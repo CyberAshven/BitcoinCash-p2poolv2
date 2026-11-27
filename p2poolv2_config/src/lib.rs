@@ -541,6 +541,15 @@ pub struct StratumConfig<State = Raw> {
     pub node_label: Option<String>,
     /// Maximum concurrent stratum connections. Default: 90% of OS fd limit.
     pub max_connections: Option<u32>,
+    /// Optional port for the TLS listener. The plain `port` keeps working
+    /// unchanged; miners connect to this one with `stratum+ssl://`.
+    pub tls_port: Option<u16>,
+    /// PEM certificate chain for the TLS listener, for example a Let's Encrypt
+    /// `fullchain.pem`. Required together with `tls_port` and `tls_key_path`.
+    pub tls_cert_path: Option<String>,
+    /// PEM private key for the TLS listener, for example a Let's Encrypt
+    /// `privkey.pem`. Required together with `tls_port` and `tls_cert_path`.
+    pub tls_key_path: Option<String>,
     /// Wait for the share chain to be current before accepting stratum
     /// connections. Set to false when bootstrapping a new network.
     #[serde(default = "default_wait_for_chain_sync")]
@@ -594,6 +603,45 @@ pub struct StratumConfig<State = Raw> {
     _state: PhantomData<State>,
 }
 
+/// Check the optional TLS listener settings.
+///
+/// The three settings are all or nothing: a half configured listener would
+/// either serve plain stratum to miners that asked for TLS or fail at bind
+/// time with a message that does not name the missing key. The TLS port must
+/// also differ from the plain port, which keeps serving plain stratum.
+fn validate_tls_settings<State>(config: &StratumConfig<State>) -> Result<(), ConfigError> {
+    let tls_port_set = config.tls_port.is_some();
+    let tls_cert_path_set = config.tls_cert_path.is_some();
+    let tls_key_path_set = config.tls_key_path.is_some();
+    if !tls_port_set && !tls_cert_path_set && !tls_key_path_set {
+        return Ok(());
+    }
+    let mut missing_keys: Vec<&str> = Vec::with_capacity(3);
+    if !tls_port_set {
+        missing_keys.push("tls_port");
+    }
+    if !tls_cert_path_set {
+        missing_keys.push("tls_cert_path");
+    }
+    if !tls_key_path_set {
+        missing_keys.push("tls_key_path");
+    }
+    if !missing_keys.is_empty() {
+        let missing = missing_keys.join(", ");
+        return Err(ConfigError {
+            message: format!("TLS listener is missing {missing}"),
+        });
+    }
+    if let Some(plain_port) = config.port
+        && config.tls_port == Some(plain_port)
+    {
+        return Err(ConfigError {
+            message: format!("tls_port {plain_port} must differ from the plain port"),
+        });
+    }
+    Ok(())
+}
+
 impl<State> StratumConfig<State> {
     /// The network difficulty, P2P protocol id, and payout parsing use.
     ///
@@ -618,6 +666,8 @@ impl StratumConfig<Raw> {
     /// On Bitcoin Cash the parsed `network` is [`Self::effective_network`].
     pub fn parse(mut self) -> Result<StratumConfig<Parsed>, ConfigError> {
         self.network = self.effective_network();
+
+        validate_tls_settings(&self)?;
 
         // Bitcoin Cash has a built-in donation address, so `donation` alone is
         // enough there. Bitcoin has none.
@@ -839,6 +889,9 @@ impl StratumConfig<Raw> {
             pool_signature: self.pool_signature,
             node_label: self.node_label,
             max_connections: self.max_connections,
+            tls_port: self.tls_port,
+            tls_cert_path: self.tls_cert_path,
+            tls_key_path: self.tls_key_path,
             wait_for_chain_sync: self.wait_for_chain_sync,
             mode: self.mode,
             merge_mining_tokens: self.merge_mining_tokens,
@@ -1389,6 +1442,9 @@ impl StratumConfig<Raw> {
             pool_signature: None,
             node_label: None,
             max_connections: None,
+            tls_port: None,
+            tls_cert_path: None,
+            tls_key_path: None,
             wait_for_chain_sync: true,
             mode: PoolMode::default(),
             merge_mining_tokens: None,

@@ -45,6 +45,7 @@ use p2poolv2_lib::stratum::node_p2p_listener::{
 use p2poolv2_lib::stratum::server::{StratumServerBuilder, Sv2Listener};
 use p2poolv2_lib::stratum::sv2::start_template_provider;
 use p2poolv2_lib::stratum::work::coinbase_tag::{ShareChainId, coinbase_tag_for_node};
+use p2poolv2_lib::stratum::tls::StratumTlsConfig;
 use p2poolv2_lib::stratum::work::gbt::start_gbt;
 use p2poolv2_lib::stratum::work::notify::start_notify;
 use p2poolv2_lib::stratum::work::prepared_notify::PreparedNotifyParams;
@@ -624,6 +625,22 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         anchor_weights,
         takes_coinbase_only,
     });
+    let stratum_tls_config = match (
+        stratum_config.tls_port,
+        stratum_config.tls_cert_path.as_deref(),
+        stratum_config.tls_key_path.as_deref(),
+    ) {
+        (Some(port), Some(cert_path), Some(key_path)) => Some(StratumTlsConfig {
+            port,
+            cert_path: PathBuf::from(cert_path),
+            key_path: PathBuf::from(key_path),
+        }),
+        (None, None, None) => None,
+        _ => {
+            error!("TLS listener needs tls_port, tls_cert_path and tls_key_path");
+            return Err(ExitCode::FAILURE);
+        }
+    };
 
     tokio::spawn(async move {
         let stratum_server_builder = StratumServerBuilder::default()
@@ -657,7 +674,8 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             )
             .sv2(sv2_listener)
             .extra_submit_nodes(extra_submit_nodes)
-            .weak_share_tx(stratum_weak_share_tx);
+            .weak_share_tx(stratum_weak_share_tx)
+            .tls(stratum_tls_config);
         // Stratum V1 is optional: without a port the node serves SV2 alone.
         let stratum_server_builder = match stratum_config.port {
             Some(port) => stratum_server_builder.port(port),
