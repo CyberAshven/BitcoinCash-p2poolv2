@@ -494,8 +494,8 @@ async fn a_job_that_asks_commits_its_easier_wanted_bits_at_the_minimum() {
     );
     assert_eq!(job.weak_target, Some(weak_target));
     assert_eq!(
-        prepared.session_ceiling_bits(Some(asking_band)),
-        prepared.session_ceiling_bits(None)
+        prepared.session_ceiling_difficulty(Some(asking_band), 500),
+        prepared.session_ceiling_difficulty(None, 500)
     );
     assert!(coinbase2.contains(&hex::encode(commitment.hash().as_byte_array())));
 }
@@ -570,32 +570,113 @@ async fn a_heavier_job_held_at_the_minimum_has_the_weak_target() {
     );
 }
 
-/// The session difficulty of a miner on a job at the minimum is capped at
-/// the weak difficulty, so it submits every hash a weak share needs.
+/// While the share chain sits below the configured minimum, a session on a
+/// job at the minimum is capped at the weak difficulty, so it submits every
+/// hash a weak share needs. The configured minimum is ignored here: it must
+/// not raise a session above the chain's own weight.
 #[test]
-fn a_job_at_the_minimum_caps_its_session_at_the_weak_target() {
+fn a_chain_below_the_floor_caps_its_session_at_the_weak_target() {
     let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
     prepared.weak_target = Some(Target::from_compact(CompactTarget::from_consensus(
-        0x1d00_ffff,
+        0x1c38_4bd7,
     )));
+    // A chain share difficulty of 4 (0x1c38_4bd7), below a floor of 500.
+    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1c38_4bd7));
+
+    assert_eq!(prepared.session_ceiling_difficulty(None, 500), Some(4));
+}
+
+/// While the share chain is at or above the configured minimum, a session on
+/// a job at the minimum is granted the configured floor: well above the
+/// template's own share difficulty, but never above what the chain pays for.
+#[test]
+fn a_chain_above_the_floor_lifts_a_session_on_a_minimum_job_to_the_floor() {
+    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
+    // A chain share difficulty of 16307 (0x1b0404cb), above a floor of 500.
+    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1b04_04cb));
+
+    assert_eq!(prepared.session_ceiling_difficulty(None, 500), Some(500));
+}
+
+/// A heavier job's own share difficulty stands while it sits inside the
+/// chain's and above the floor, so the session mines at the job's bits.
+#[test]
+fn a_heavier_job_inside_the_chain_asks_for_its_own_bits() {
+    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
+    // A chain share difficulty of 16307 (0x1b04_04cb), above a floor of 500.
+    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1b04_04cb));
+    // A job band at difficulty 1164 (0x1b38_4bd7), above the floor and
+    // below the chain.
+    prepared.bits = CompactTarget::from_consensus(0x1b38_4bd7);
+    let job_band = heavier_job_band(prepared.bits(), 4096, u64::from(BAND_CAP_UNIT));
+    let job_share_difficulty = share_difficulty_ceiling(job_band.bits).unwrap();
+    assert!(job_share_difficulty > 500 && job_share_difficulty < 16307);
 
     assert_eq!(
-        prepared.session_ceiling_bits(None),
-        CompactTarget::from_consensus(0x1d00_ffff)
+        prepared.session_ceiling_difficulty(Some(job_band), 500),
+        Some(job_share_difficulty)
     );
 }
 
-/// A heavier job makes no weak shares, so its session cap stays at its own
-/// share target.
+/// A job asking for more than the chain's own weight is held down to the
+/// chain: no session sits above what the share chain pays for.
 #[test]
-fn a_heavier_job_caps_its_session_at_its_own_bits() {
+fn a_job_above_the_chain_asks_for_the_chain() {
+    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
+    // A chain share difficulty of 1164 (0x1b38_4bd7), above a floor of 500.
+    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1b38_4bd7));
+    // A job band at difficulty 16307 (0x1b04_04cb): above the chain.
+    prepared.bits = CompactTarget::from_consensus(0x1b04_04cb);
+    let job_band = heavier_job_band(prepared.bits(), 4096, u64::from(BAND_CAP_UNIT));
+    assert!(share_difficulty_ceiling(job_band.bits).unwrap() > 1164);
+
+    assert_eq!(
+        prepared.session_ceiling_difficulty(Some(job_band), 500),
+        Some(1164)
+    );
+}
+
+/// A connect is granted the chain tip's own share difficulty while the
+/// chain sits at or above the floor: the seed clamps against it.
+#[test]
+fn a_connect_above_the_floor_is_granted_the_chains_share_difficulty() {
+    let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
+    // A chain share difficulty of 16307 (0x1b0404cb), above a floor of 500.
+    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1b04_04cb));
+
+    assert_eq!(prepared.connect_ceiling_difficulty(500), Some(16307));
+}
+
+/// A chain below the floor grants a connect exactly what it always was:
+/// the first job's weak-path ceiling, floor and start ignored -- the 03:47
+/// regime.
+#[test]
+fn a_connect_below_the_floor_gets_the_weak_path() {
     let mut prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
     prepared.weak_target = Some(Target::from_compact(CompactTarget::from_consensus(
-        0x1d00_ffff,
+        0x1c38_4bd7,
     )));
-    let job_band = heavier_job_band(prepared.bits(), 4096, 2 * u64::from(BAND_CAP_UNIT));
+    // A chain share difficulty of 4 (0x1c38_4bd7), below a floor of 500.
+    prepared.chain_share_bits = Some(CompactTarget::from_consensus(0x1c38_4bd7));
 
-    assert_eq!(prepared.session_ceiling_bits(Some(job_band)), job_band.bits);
+    assert_eq!(
+        prepared.connect_ceiling_difficulty(500),
+        prepared.session_ceiling_difficulty(None, 500)
+    );
+    assert_eq!(prepared.connect_ceiling_difficulty(500), Some(4));
+}
+
+/// With no chain to measure against, a connect keeps today's behaviour:
+/// the first job's own weak-path ceiling.
+#[test]
+fn a_connect_without_a_chain_keeps_the_first_jobs_ceiling() {
+    let prepared = Arc::try_unwrap(test_bch_prepared()).ok().unwrap();
+
+    assert_eq!(prepared.chain_share_bits, None);
+    assert_eq!(
+        prepared.connect_ceiling_difficulty(500),
+        prepared.session_ceiling_difficulty(None, 500)
+    );
 }
 
 /// The lengths a channel checks before it builds a job are the lengths of

@@ -17,9 +17,7 @@ use crate::stratum::client_connections::ClientConnectionsHandle;
 #[cfg(test)]
 #[mockall_double::double]
 use crate::stratum::client_connections::ClientConnectionsHandle;
-use crate::stratum::difficulty_adjuster::{
-    DifficultyAdjuster, DifficultyAdjusterTrait, share_difficulty_ceiling,
-};
+use crate::stratum::difficulty_adjuster::{DifficultyAdjuster, DifficultyAdjusterTrait};
 use crate::stratum::emission::EmissionSender;
 use crate::stratum::error::Error;
 use crate::stratum::error::StratumErrorCode;
@@ -914,13 +912,13 @@ fn session_hashrate<D: DifficultyAdjusterTrait>(
 }
 
 /// The lines that send `prepared` to an SV1 miner: its `mining.notify`,
-/// preceded by a `mining.set_difficulty` when the session difficulty was
-/// above the job's share difficulty and had to come down to it.
+/// preceded by a `mining.set_difficulty` when the session difficulty had to
+/// move to this job's own share difficulty: down to it from above, or up to
+/// the configured floor while the chain sits at or above that floor.
 ///
 /// A miner submits only hashes that meet its session difficulty, so a session
-/// above the share difficulty throws away hashes that are valid shares
-/// ([`share_difficulty_ceiling`]). Hydrapool mode has no share chain and
-/// clears the ceiling.
+/// above the share difficulty throws away hashes that are valid shares.
+/// Hydrapool mode has no share chain and clears the ceiling.
 ///
 /// A miner whose login chose their own `donation=` gets the job at that
 /// donation (`PreparedNotifyParams::for_miner_donation`).
@@ -932,8 +930,9 @@ fn session_hashrate<D: DifficultyAdjusterTrait>(
 /// On Bitcoin Cash a miner whose `miner_hashrate` would make too many shares
 /// at the minimum gets a heavier job inside the difficulty band
 /// (`band_policy::miner_job_band`); the ceiling then follows that job's own
-/// bits. Its job carries its payout level: the one its login chose, or the
-/// node's, lowered when it would expect fewer than 3 payments a month
+/// share difficulty, held between the configured floor and the chain's. Its
+/// job carries its payout level: the one its login chose, or the node's,
+/// lowered when it would expect fewer than 3 payments a month
 /// (`level_policy::session_payout_level`).
 ///
 /// A job on another previous block or other nBits than the last one the
@@ -961,21 +960,22 @@ fn job_lines<D: DifficultyAdjusterTrait>(
             Some(session_payout_level(session, prepared, miner_hashrate)),
         )
     };
-    //* A job at the minimum makes weak shares, so its ceiling follows the
-    //* weak target (`PreparedNotifyParams::session_ceiling_bits`).
-    let ceiling_bits = prepared.session_ceiling_bits(job_band);
-    let (commitment_address, share_address, ceiling) = if is_hydrapool {
-        (None, None, None)
+    //* Hold the session at this job's own share difficulty: at the floor
+    //* while the chain is above it, never above the chain or the job
+    //* (`PreparedNotifyParams::session_ceiling_difficulty`).
+    let ceiling = if is_hydrapool {
+        None
     } else {
-        (
-            session.parsed_address.as_ref(),
-            session.share_owner,
-            share_difficulty_ceiling(ceiling_bits),
-        )
+        prepared.session_ceiling_difficulty(job_band, session.minimum_difficulty)
     };
-    let lowered = session
-        .difficulty_adjuster
-        .set_share_difficulty_ceiling(ceiling);
+    //* The lift to the floor happens inside the hold: only a session below
+    //* the floor moves up, only a session above the ceiling moves down.
+    let moved = session.hold_share_difficulty_ceiling(ceiling);
+    let (commitment_address, share_address) = if is_hydrapool {
+        (None, None)
+    } else {
+        (session.parsed_address.as_ref(), session.share_owner)
+    };
     let (mut notify_json, job_id) = build_notify_with_job_id(
         prepared,
         commitment_address,
@@ -995,7 +995,7 @@ fn job_lines<D: DifficultyAdjusterTrait>(
         set_clean_jobs(&mut notify_json);
     }
     let mut lines = String::with_capacity(notify_json.len() + 1024);
-    if let Some(difficulty) = lowered {
+    if let Some(difficulty) = moved {
         lines.push_str(&serialize_line(&Message::SetDifficulty(
             SetDifficultyNotification::new(difficulty),
         ))?);

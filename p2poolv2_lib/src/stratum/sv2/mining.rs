@@ -41,7 +41,7 @@ use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::accounting::stats::metrics::MetricsHandle;
 use crate::config::{BitcoinCashNetwork, Chain, PoolMode};
 use crate::stratum::difficulty_adjuster::{
-    DifficultyAdjuster, DifficultyAdjusterTrait, TARGET_DRR, share_difficulty_ceiling,
+    DifficultyAdjuster, DifficultyAdjusterTrait, TARGET_DRR,
 };
 use crate::stratum::merge_disclosure::{
     JOB_LEAVES, MERGE_DISCLOSURE_EXTENSION, WIN_PROOF, job_leaves_payload, win_proof_payload,
@@ -969,13 +969,16 @@ impl MiningChannels {
         session.subscribed = true;
         // Open at or below the share difficulty of the job about to be sent,
         // so the first job needs no `SetTarget` (see `job_frames`).
+        //* The connect is granted the chain tip's own share difficulty while
+        //* the chain sits at or above the floor, so a seed above the chain
+        //* comes down and a seed below the floor comes up, all inside this
+        //* handshake before any job is sent.
         if let Some(prepared) = &current {
-            session
-                .difficulty_adjuster
-                .set_share_difficulty_ceiling(job_share_difficulty_ceiling(
-                    self.ctx.mode,
-                    prepared.session_ceiling_bits(None),
-                ));
+            let ceiling = job_share_difficulty_ceiling(
+                self.ctx.mode,
+                prepared.connect_ceiling_difficulty(session.minimum_difficulty),
+            );
+            session.hold_share_difficulty_ceiling(ceiling);
         }
         let channel_target =
             target_for_difficulty(session.difficulty_adjuster.get_current_difficulty())
@@ -1151,15 +1154,15 @@ impl MiningChannels {
                 )),
             )
         };
-        let ceiling =
-            job_share_difficulty_ceiling(self.ctx.mode, prepared.session_ceiling_bits(job_band));
+        let ceiling = job_share_difficulty_ceiling(
+            self.ctx.mode,
+            prepared.session_ceiling_difficulty(job_band, channel.session.minimum_difficulty),
+        );
         let mut frames = Vec::with_capacity(3);
-        if let Some(lowered) = channel
-            .session
-            .difficulty_adjuster
-            .set_share_difficulty_ceiling(ceiling)
-        {
-            let target = target_for_difficulty(lowered)
+        // A session that moved (down to the job's share difficulty, or up to
+        // the configured floor) hears `SetTarget` before this job.
+        if let Some(moved) = channel.session.hold_share_difficulty_ceiling(ceiling) {
+            let target = target_for_difficulty(moved)
                 .min(channel.max_target)
                 .to_le_bytes();
             frames.push(encode_frame(
@@ -1528,17 +1531,15 @@ fn tlv_value(mut trailing: &[u8], extension_type: u16, field_type: u8) -> Option
     found
 }
 
-/// Share difficulty ceiling of a job whose shares are mined at `share_bits`:
-/// the session difficulty a channel may have without losing share-chain
-/// shares (see [`share_difficulty_ceiling`]). It follows each job's own bits,
-/// or for a Bitcoin Cash job at the minimum its weak target
-/// (`PreparedNotifyParams::session_ceiling_bits`),
-/// a heavier one's on Bitcoin Cash. `None` in Hydrapool mode, which has no
-/// share chain.
-fn job_share_difficulty_ceiling(mode: PoolMode, share_bits: CompactTarget) -> Option<u64> {
+/// Share difficulty ceiling of a session whose job asks for `job_ceiling` in
+/// pool `mode`: `None` in Hydrapool mode, which has no share chain, and the
+/// job's own ceiling otherwise. The ceiling itself comes from
+/// `PreparedNotifyParams::session_ceiling_difficulty` (each job) or
+/// [`PreparedNotifyParams::connect_ceiling_difficulty`] (a connect).
+fn job_share_difficulty_ceiling(mode: PoolMode, job_ceiling: Option<u64>) -> Option<u64> {
     match mode {
         PoolMode::Hydrapool => None,
-        PoolMode::P2poolv2 => share_difficulty_ceiling(share_bits),
+        PoolMode::P2poolv2 => job_ceiling,
     }
 }
 

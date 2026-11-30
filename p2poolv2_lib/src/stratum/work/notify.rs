@@ -142,7 +142,10 @@ fn build_prepared_notify(
     context.tracker.set_pool_target(target);
     // Bitcoin Cash shares follow the mining base's rule version, or the next
     // one once 95% of the vote span's work desires it (`next_share_version`).
-    let (share_version, band_cap, pool_hashrate, weak) = if context.config.chain
+    //* The confirmed chain tip's own share difficulty rides every session's
+    //* difficulty ceiling: read for the band already, so carrying it costs
+    //* no extra lookup.
+    let (share_version, band_cap, pool_hashrate, weak, chain_share_bits) = if context.config.chain
         == crate::config::Chain::BitcoinCash
     {
         let mining_base = context
@@ -173,9 +176,10 @@ fn build_prepared_notify(
                 parent.height,
                 context,
             )),
+            Some(mining_base.bits),
         )
     } else {
-        (ShareVersion::CURRENT, BAND_CAP_UNIT, None, None)
+        (ShareVersion::CURRENT, BAND_CAP_UNIT, None, None, None)
     };
     let (weak_ratio, weak_shares, weak_asking, weak_target) =
         weak.unwrap_or((crate::shares::weak::GENESIS_WEAK_RATIO, Vec::new(), 0, None));
@@ -217,6 +221,7 @@ fn build_prepared_notify(
     .prev_share_blockhash(tip)
     .uncles(uncles)
     .bits(target)
+    .chain_share_bits(chain_share_bits)
     .donation_address(context.config.donation_address().cloned())
     .donation(context.config.donation)
     .fee_address(context.config.fee_address().cloned())

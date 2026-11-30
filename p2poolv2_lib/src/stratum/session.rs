@@ -88,6 +88,9 @@ pub struct Session<D: DifficultyAdjusterTrait> {
     /// node merge-mines tokens: each job's leaves and each token win's
     /// proof follow (`stratum::merge_disclosure`).
     pub merge_disclosure: bool,
+    /// The operator's configured `minimum_difficulty`, kept so the job
+    /// ceiling can be chosen against it (`session_ceiling_difficulty`).
+    pub minimum_difficulty: u64,
 }
 
 impl<D: DifficultyAdjusterTrait> Session<D> {
@@ -128,7 +131,30 @@ impl<D: DifficultyAdjusterTrait> Session<D> {
             needs_first_notify: false,
             last_job_tip: None,
             merge_disclosure: false,
+            minimum_difficulty,
         }
+    }
+
+    /// Hold the session at this job's share difficulty `ceiling`: down when
+    /// the session sits above it, and up to the configured floor when the
+    /// ceiling is at or above that floor and the session sits below it. A
+    /// ceiling below the floor (the weak regime) only ever lowers, so the
+    /// floor stays ignored while the chain is below it. Returns the
+    /// difficulty the session moved to, `None` when it did not move.
+    pub fn hold_share_difficulty_ceiling(&mut self, ceiling: Option<u64>) -> Option<u64> {
+        let moved = self
+            .difficulty_adjuster
+            .set_share_difficulty_ceiling(ceiling);
+        if moved.is_none()
+            && let Some(ceiling) = ceiling
+            && ceiling >= self.minimum_difficulty
+            && self.difficulty_adjuster.get_current_difficulty() < self.minimum_difficulty
+        {
+            self.difficulty_adjuster
+                .set_current_difficulty(self.minimum_difficulty);
+            return Some(self.minimum_difficulty);
+        }
+        moved
     }
 
     /// Generates a random session ID.
@@ -206,5 +232,51 @@ mod tests {
             Session::<DifficultyAdjuster>::new(100, 2000, Some(3000), DEFAULT_VERSION_MASK);
 
         assert_eq!(session.difficulty_adjuster.current_difficulty, 100);
+    }
+
+    /// A seed below the floor comes up to it when the ceiling is at or
+    /// above the floor: the lift half of `clamp(seed, floor, chain)`.
+    #[test]
+    fn hold_lifts_a_session_below_the_floor_to_the_floor() {
+        let mut session = Session::<DifficultyAdjuster>::new(300, 500, None, DEFAULT_VERSION_MASK);
+
+        assert_eq!(
+            session.hold_share_difficulty_ceiling(Some(16307)),
+            Some(500)
+        );
+        assert_eq!(session.difficulty_adjuster.current_difficulty, 500);
+    }
+
+    /// A seed above the chain comes down to it: the chain half of
+    /// `clamp(seed, floor, chain)`.
+    #[test]
+    fn hold_lowers_a_session_above_the_chain_to_the_chain() {
+        let mut session = Session::<DifficultyAdjuster>::new(5000, 500, None, DEFAULT_VERSION_MASK);
+
+        assert_eq!(
+            session.hold_share_difficulty_ceiling(Some(2000)),
+            Some(2000)
+        );
+        assert_eq!(session.difficulty_adjuster.current_difficulty, 2000);
+    }
+
+    /// A seed inside both the floor and the chain stands: the connect rule
+    /// reports no move.
+    #[test]
+    fn hold_leaves_a_seed_between_the_floor_and_the_chain() {
+        let mut session = Session::<DifficultyAdjuster>::new(776, 500, None, DEFAULT_VERSION_MASK);
+
+        assert_eq!(session.hold_share_difficulty_ceiling(Some(16307)), None);
+        assert_eq!(session.difficulty_adjuster.current_difficulty, 776);
+    }
+
+    /// A ceiling below the floor (the weak regime) only ever lowers: the
+    /// floor must not raise a session above the chain's own weight.
+    #[test]
+    fn hold_never_lifts_a_session_to_a_ceiling_below_the_floor() {
+        let mut session = Session::<DifficultyAdjuster>::new(300, 500, None, DEFAULT_VERSION_MASK);
+
+        assert_eq!(session.hold_share_difficulty_ceiling(Some(4)), Some(4));
+        assert_eq!(session.difficulty_adjuster.current_difficulty, 4);
     }
 }
