@@ -29,7 +29,7 @@ p2poolv2_config = { workspace = true }
 p2poolv2_wallet = { workspace = true }
 # The landing page's donation QR codes. No image or font crates: the SVG is
 # written by hand from the module grid.
-qrcode = { version = "0.14.1", default-features = false }
+qrcode = { version = "0.15.0", default-features = false }
 # SVG only: no font or image crates, and already in the tree through criterion.
 plotters = { version = "0.3.7", default-features = false, features = ["svg_backend", "line_series", "point_series"] }
 regex = "1"
