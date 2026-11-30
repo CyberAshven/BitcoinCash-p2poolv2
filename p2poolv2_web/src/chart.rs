@@ -510,7 +510,11 @@ pub fn draw(
         Vec::new()
     };
     let local = if local_on {
-        series(history, range, |point| point.local_hashrate)
+        // A null local point draws as zero, the figure the KPI card shows
+        // for an unknown rate, so the line never gaps on it.
+        series(history, range, |point| {
+            Some(point.local_hashrate.unwrap_or(0.0))
+        })
     } else {
         Vec::new()
     };
@@ -2381,12 +2385,12 @@ mod tests {
         assert_eq!((drawn.frame.start, drawn.frame.end), (0.0, 200.0));
         // 10 H/s up to 800 H/s: whole decades, one gridline each.
         assert_eq!((drawn.frame.log_floor, drawn.frame.log_top), (1, 3));
-        assert_eq!(drawn.local, vec![(100, 800.0)]);
+        assert_eq!(drawn.local, vec![(0, 0.0), (100, 800.0), (200, 0.0)]);
         let zoomed = draw(&history, &[], Some((150.0, 200.0)), true, true, false).unwrap();
         assert_eq!(
             (zoomed.frame.log_floor, zoomed.frame.log_top),
             (1, 2),
-            "the zoomed window only holds the pool's 20.0"
+            "the zoomed window only holds the pool's 20.0 as a positive value"
         );
         assert!(draw(&[], &[], None, true, true, false).is_none());
     }
@@ -2404,7 +2408,7 @@ mod tests {
         assert!(pool_only.local.is_empty());
         let node_only = draw(&history, &[], None, false, true, false).unwrap();
         assert!(node_only.pool.is_empty());
-        assert_eq!(node_only.local, vec![(100, 800.0)]);
+        assert_eq!(node_only.local, vec![(0, 0.0), (100, 800.0), (200, 0.0)]);
         assert_eq!((node_only.frame.log_floor, node_only.frame.log_top), (2, 3));
         // All off: nothing to draw, which the component turns into its
         // "All series hidden" note.

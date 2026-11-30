@@ -1281,7 +1281,9 @@ pub(crate) fn overview(view: &Overview) -> Markup {
         shown.push(Series {
             label: "This node",
             class: "local",
-            points: series(&samples, |sample| sample.local),
+            // A null local sample draws as zero, the figure the KPI card
+            // shows for an unknown rate, so the line never gaps on it.
+            points: series(&samples, |sample| Some(sample.local.unwrap_or(0.0))),
         });
     }
     if view.network_on {
@@ -1435,7 +1437,9 @@ pub(crate) fn overview(view: &Overview) -> Markup {
         div.kpi-grid {
             (kpi_card("Pool hashrate", optional(view.pool_hashrate, fmt_hashrate), "kpi-value-green", None,
                 &["Confirmed shares, last hour".to_string()]))
-            (kpi_card("Node hashrate", optional(view.local_hashrate, fmt_hashrate), "kpi-value-local", Some("/dashboard/miners"),
+            (kpi_card("Node hashrate",
+                view.local_hashrate.map_or_else(|| fmt_hashrate(0.0), fmt_hashrate),
+                "kpi-value-local", Some("/dashboard/miners"),
                 &[format!("{} miners, {} workers online", view.miners_online, view.workers_online),
                   format!("{} rejected of {} shares", view.rejected_shares_total, view.accepted_shares_total)]))
             (kpi_card("network hashrate", optional(view.network_hashrate, fmt_hashrate), "kpi-value-net", None,
@@ -2727,6 +2731,32 @@ mod tests {
         assert!(page.contains("Collecting data"));
         assert!(page.contains("has not found a Bitcoin Cash block yet"));
         assert!(!page.contains("<script"));
+    }
+
+    #[test]
+    fn the_node_hashrate_card_shows_zero_when_the_rate_is_unknown() {
+        // No rate and no samples: the Node card prints zero, not the dash
+        // the pool and network cards keep for an unknown value.
+        let page = overview(&empty_overview()).into_string();
+        let card = page.split("kpi-label\">Node hashrate").nth(1).unwrap();
+        assert!(card.contains("0.00 H/s"));
+    }
+
+    #[test]
+    fn a_null_local_sample_still_draws_the_node_line() {
+        // A sample with no local rate draws the node line at zero rather
+        // than dropping the point and gapping the series.
+        let mut view = empty_overview();
+        view.samples = vec![Sample {
+            time: 1_000,
+            pool: Some(100.0),
+            local: None,
+            network: None,
+            miners: None,
+            workers: None,
+        }];
+        let page = overview(&view).into_string();
+        assert!(page.contains("polyline class=\"line local\""));
     }
 
     #[test]
