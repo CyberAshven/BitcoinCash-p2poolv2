@@ -66,6 +66,14 @@ struct JsonRpcError {
     message: String,
 }
 
+/// The error part of a JSON-RPC 1.0 response, read from the body of a
+/// non-success HTTP reply. Bitcoin Core answers a failed 1.0 request with
+/// HTTP 500 (400 or 404 for some codes) and the error object in the body.
+#[derive(Deserialize, Debug)]
+struct JsonRpcErrorResponse {
+    error: JsonRpcError,
+}
+
 #[derive(Deserialize, Clone)]
 #[allow(dead_code)]
 pub struct BitcoinRpcConfig {
@@ -83,6 +91,30 @@ impl std::fmt::Debug for BitcoinRpcConfig {
             .field("username", &self.username)
             .field("password", &"[redacted]")
             .finish()
+    }
+}
+
+/// Build the error for a non-success HTTP reply.
+///
+/// A body holding a JSON-RPC error object becomes `RpcError` with the node's
+/// code and message, so callers can tell RPC failures apart. Any other body,
+/// such as a 401 from bad credentials, becomes `HttpError`.
+fn error_from_failed_response(status_code: u16, body: String) -> BitcoindRpcError {
+    match serde_json::from_str::<JsonRpcErrorResponse>(&body) {
+        Ok(response) => BitcoindRpcError::RpcError {
+            code: response.error.code,
+            message: response.error.message,
+        },
+        Err(_) => {
+            error!(
+                "Error reaching bitcoin node with status={:?}. Message={:?}",
+                status_code, body
+            );
+            BitcoindRpcError::HttpError {
+                status_code,
+                message: body,
+            }
+        }
     }
 }
 
@@ -195,6 +227,21 @@ impl BitcoindRpcError {
             self,
             BitcoindRpcError::RpcError { code, .. }
                 if [RPC_METHOD_NOT_FOUND, RPC_INVALID_PARAMS, RPC_INVALID_PARAMETER].contains(code)
+        )
+    }
+
+    /// True when the node rejected the request parameters
+    /// (`RPC_INVALID_PARAMETER`).
+    ///
+    /// Classified by code only: the node's messages are free text and may
+    /// differ between implementations and versions. Sending the same request
+    /// again gets the same answer. For `getblocktemplate` this is how a node
+    /// refuses a client that does not declare a rule it requires, such as
+    /// an active deployment the client does not support.
+    pub fn is_invalid_parameter(&self) -> bool {
+        matches!(
+            self,
+            BitcoindRpcError::RpcError { code, .. } if *code == RPC_INVALID_PARAMETER
         )
     }
 }
@@ -478,23 +525,7 @@ impl BitcoindRpcClient {
                 .text()
                 .await
                 .unwrap_or_else(|_| "Failed to read error body".to_string());
-            if let Ok(JsonRpcResponse {
-                error: Some(error), ..
-            }) = serde_json::from_str::<JsonRpcResponse>(&error_body)
-            {
-                return Err(BitcoindRpcError::RpcError {
-                    code: error.code,
-                    message: error.message,
-                });
-            }
-            error!(
-                "Error reaching bitcoin node with status={:?}. Message={:?}",
-                status_code, error_body
-            );
-            return Err(BitcoindRpcError::HttpError {
-                status_code,
-                message: error_body,
-            });
+            return Err(error_from_failed_response(status_code, error_body));
         }
 
         let rpc_response: JsonRpcResponse =
@@ -680,6 +711,10 @@ impl BitcoindRpcClient {
         Ok(result.to_string())
     }
 
+    /// Retries failed requests with backoff, except a rejection of the request
+    /// parameters (see `BitcoindRpcError::is_invalid_parameter`), such as a
+    /// rule we do not declare, which is returned at once because a retry gets
+    /// the same answer.
     async fn request_block_template(
         &self,
         params: Vec<serde_json::Value>,
@@ -704,6 +739,10 @@ impl BitcoindRpcClient {
                     return Ok(result.to_string());
                 }
                 Err(e) => {
+                    //* Rejected parameters are rejected the same way on every retry
+                    if e.is_invalid_parameter() {
+                        return Err(e);
+                    }
                     attempt += 1;
                     last_error = Some(e);
 

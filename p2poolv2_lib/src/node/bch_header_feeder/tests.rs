@@ -910,7 +910,7 @@ async fn a_chipnet_pool_switches_at_the_mark_and_takes_the_nodes_template_next()
         notify_tx,
         Some(refresh_tx),
     ));
-    start_gbt(
+    let _handle = tokio::spawn(start_gbt(
         config,
         learning_tx,
         60,
@@ -918,9 +918,7 @@ async fn a_chipnet_pool_switches_at_the_mark_and_takes_the_nodes_template_next()
         Chain::BitcoinCash,
         false,
         trigger_rx,
-    )
-    .await
-    .unwrap();
+    ));
 
     let Some(NotifyCmd::SendToAll { template }) = timeout(Duration::from_secs(5), notify_rx.recv())
         .await

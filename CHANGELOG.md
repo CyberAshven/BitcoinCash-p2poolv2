@@ -505,6 +505,11 @@ format and genesis re-pin.
   a column family this build does not know, or without one it uses, instead
   of leaving it out; the node creates missing ones when it starts. From
   upstream `abcbbbe9`.
+- Block template fetcher (`start_gbt`) stops the node cleanly when the node
+  rejects `getblocktemplate` with `RPC_INVALID_PARAMETER` (`-8`) or serves a
+  template requiring an unsupported `!rule`, while keeping Bitcoin Cash
+  light-template fallbacks (`BCHD`, `Knuth`) non-fatal (upstream `p2poolv2`
+  #835).
 - A Bitcoin Cash window no longer pays from a paying chain cut short by a
   header the node lacks. The walk from the paying block's prev stopped at
   the first unknown header and paid only the shares above it, so a node
