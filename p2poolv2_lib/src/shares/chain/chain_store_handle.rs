@@ -18,7 +18,7 @@ use crate::shares::share_block::{
 };
 use crate::shares::weak::WeakSummary;
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
-use crate::store::dag_store::{BlockValidSearch, ShareDag, UncleInfo};
+use crate::store::dag_store::{BlockValidSearch, MAX_UNCLES_DEPTH, ShareDag, UncleInfo};
 use crate::store::found_block::{EffortSnapshot, FoundBlock, LatestFoundBlocks};
 use crate::store::payout_tree::StoredPayoutTree;
 use crate::store::prune_blocks::{PruneStats, get_range_to_prune};
@@ -52,6 +52,18 @@ const MAX_TIP_AGE_SECS: u64 = 300;
 /// clock: `is_current` fetches the tip and the time, this decides.
 fn is_tip_current(tip_time: u32, now_secs: u64) -> bool {
     now_secs.saturating_sub(tip_time as u64) <= MAX_TIP_AGE_SECS
+}
+
+/// The block to mine the next share on, from `ChainStoreHandle::get_mining_base`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MiningBase {
+    /// The mining base.
+    pub blockhash: BlockHash,
+    /// Stored blocks above the confirmed tip searched without finding a
+    /// validated one. Non-zero only when the base fell back to the confirmed
+    /// tip while blocks above it are stored but not validated yet: validation
+    /// running behind block download. Header-only blocks are not counted.
+    pub unvalidated_above: usize,
 }
 
 /// Handle for chain-level store operations.
@@ -860,22 +872,72 @@ impl ChainStoreHandle {
     /// Each share then adds work to the validated branch, so once that branch
     /// out-works the candidate tip, the candidate chain reorgs onto it and
     /// confirmation follows.
-    pub fn get_mining_base(&self) -> Result<BlockHash, StoreError> {
+    ///
+    /// Also reports how many blocks above the confirmed tip were searched
+    /// without finding a validated one (`MiningBase::unvalidated_above`), for
+    /// callers that warn about it. It does not log itself: it runs for every
+    /// found share and organised block, where a warning would repeat on every
+    /// call while validation runs behind block download.
+    pub fn get_mining_base(&self) -> Result<MiningBase, StoreError> {
         let store = self.store_handle.store();
         let top_confirmed = store.get_top_confirmed()?;
         match store.find_best_block_valid_descendant(&top_confirmed.hash)? {
-            BlockValidSearch::Found(blockhash) => Ok(blockhash),
+            BlockValidSearch::Found(blockhash) => Ok(MiningBase {
+                blockhash,
+                unvalidated_above: 0,
+            }),
             // Nothing above the confirmed tip: the ordinary state when
             // confirmation is keeping up with what we have validated.
-            BlockValidSearch::NotFound { visited: 0 } => Ok(top_confirmed.hash),
-            BlockValidSearch::NotFound { visited } => {
-                warn!(
-                    "Mining on confirmed tip {}: none of the {visited} blocks above it is BlockValid",
-                    top_confirmed.hash
-                );
-                Ok(top_confirmed.hash)
-            }
+            BlockValidSearch::NotFound { visited: 0 } => Ok(MiningBase {
+                blockhash: top_confirmed.hash,
+                unvalidated_above: 0,
+            }),
+            BlockValidSearch::NotFound { visited } => Ok(MiningBase {
+                blockhash: top_confirmed.hash,
+                unvalidated_above: visited,
+            }),
         }
+    }
+
+    /// Whether a share was mined recently: its header time is within the age
+    /// `is_current` allows the confirmed tip. False when its header cannot be
+    /// read.
+    pub fn is_share_recent(&self, share_hash: &BlockHash) -> bool {
+        let Ok(header) = self.get_share_header(share_hash) else {
+            return false;
+        };
+        let now_secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        is_tip_current(header.time, now_secs)
+    }
+
+    /// Whether a share built on `parent` can no longer be referenced as an
+    /// uncle: `parent` is more than `MAX_UNCLES_DEPTH` below the mining base.
+    ///
+    /// A future block on the mining base B can reference a share as an uncle
+    /// only if the share's parent is at most `MAX_UNCLES_DEPTH` below B
+    /// (`validate_uncle_positions`; `find_uncles` selects from the same
+    /// depth). Measured against this node's mining base rather than the
+    /// candidate tip, so a share on the current base is never beyond, even
+    /// when a body-withholding chain leads the candidate chain. A base that
+    /// moved below `parent`, after a reorg, never makes it beyond.
+    ///
+    /// `Ok(false)` when either block has no height recorded.
+    pub fn is_beyond_uncle_depth_of_mining_base(
+        &self,
+        parent: &BlockHash,
+    ) -> Result<bool, StoreError> {
+        let mining_base = self.get_mining_base()?.blockhash;
+        let base_height = self.get_block_metadata(&mining_base)?.expected_height;
+        let parent_height = self.get_block_metadata(parent)?.expected_height;
+        Ok(match (base_height, parent_height) {
+            (Some(base_height), Some(parent_height)) => {
+                base_height > parent_height.saturating_add(u32::from(MAX_UNCLES_DEPTH))
+            }
+            _ => false,
+        })
     }
 
     /// The mining base and the uncles to reference when building on it.
@@ -894,7 +956,15 @@ impl ChainStoreHandle {
     /// `get_distribution_from_start_hash` follows the same parent pointers to
     /// build the payout and errors on a missing header.
     pub fn get_mining_base_and_uncles(&self) -> Result<(BlockHash, Vec<BlockHash>), StoreError> {
-        let mining_base = self.get_mining_base()?;
+        let MiningBase {
+            blockhash: mining_base,
+            unvalidated_above,
+        } = self.get_mining_base()?;
+        if unvalidated_above > 0 {
+            warn!(
+                "Mining on confirmed tip {mining_base}: none of the {unvalidated_above} blocks above it is BlockValid"
+            );
+        }
         let uncles = self.store_handle.store().find_uncles(&mining_base)?;
         Ok((mining_base, uncles))
     }
@@ -1384,7 +1454,9 @@ mockall::mock! {
         pub fn get_chain_tip_header(&self) -> Result<ShareHeader, StoreError>;
         pub fn get_candidate_tip_header(&self) -> Result<ShareHeader, StoreError>;
         pub fn is_current(&self) -> bool;
-        pub fn get_mining_base(&self) -> Result<BlockHash, StoreError>;
+        pub fn get_mining_base(&self) -> Result<MiningBase, StoreError>;
+        pub fn is_share_recent(&self, share_hash: &BlockHash) -> bool;
+        pub fn is_beyond_uncle_depth_of_mining_base(&self, parent: &BlockHash) -> Result<bool, StoreError>;
         pub fn get_mining_base_and_uncles(&self) -> Result<(BlockHash, Vec<BlockHash>), StoreError>;
         pub fn get_asert_parent(&self, share_hash: &BlockHash) -> Result<AsertParent, StoreError>;
         pub fn get_genesis_blockhash(&self) -> Option<BlockHash>;

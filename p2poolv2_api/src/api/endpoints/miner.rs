@@ -373,7 +373,8 @@ pub(crate) async fn miner_report(
                 ApiError::NotFound("No share chain tip to anchor the window on".to_string())
             }
             error => ApiError::ServerError(format!("Failed to get the mining base: {error}")),
-        })?;
+        })?
+        .blockhash;
     let window_credits = window_source
         .credits_at(anchor, &state.chain_store_handle)
         .await?;

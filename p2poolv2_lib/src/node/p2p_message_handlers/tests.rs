@@ -1,6 +1,7 @@
 use super::*;
 use crate::node::SwarmSend;
 use crate::node::messages::{GetShareHeaders, InventoryMessage};
+use crate::node::organise_worker::create_candidate_changed_signal;
 use crate::node::p2p_message_handlers::receivers::block_receiver::{
     BlockReceiverEvent, create_block_receiver_channel,
 };
@@ -849,6 +850,7 @@ async fn test_handle_response_share_headers() {
         swarm_tx,
         block_fetcher_handle,
         validation_tx,
+        &create_candidate_changed_signal(),
         block_receiver_handle,
         Arc::new(mock_validator),
     )
@@ -875,6 +877,7 @@ async fn test_handle_response_not_found_notifies_block_fetcher() {
         swarm_tx,
         block_fetcher_handle,
         validation_tx,
+        &create_candidate_changed_signal(),
         block_receiver_handle,
         Arc::new(MockDefaultShareValidator::default()),
     )
@@ -914,6 +917,7 @@ async fn test_handle_response_inventory() {
         swarm_tx,
         block_fetcher_handle,
         validation_tx,
+        &create_candidate_changed_signal(),
         block_receiver_handle,
         Arc::new(MockDefaultShareValidator::default()),
     )
@@ -936,6 +940,7 @@ async fn test_handle_response_unexpected_message() {
         swarm_tx,
         block_fetcher_handle,
         validation_tx,
+        &create_candidate_changed_signal(),
         block_receiver_handle,
         Arc::new(MockDefaultShareValidator::default()),
     )

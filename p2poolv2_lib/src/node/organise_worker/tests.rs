@@ -2,7 +2,7 @@ use super::*;
 use crate::accounting::payout::sharechain_pplns::pplns_window::PAYOUT_DEPTH;
 use crate::monitoring_events::create_monitoring_event_channel;
 use crate::node::validation_worker::create_validation_channel;
-use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
+use crate::shares::chain::chain_store_handle::{MiningBase, MockChainStoreHandle};
 use crate::shares::validation::MockDefaultShareValidator;
 use crate::shares::validation::ValidationError;
 use crate::store::block_tx_metadata::Status;
@@ -79,6 +79,7 @@ fn worker_with_parent_metadata(
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     )
 }
 
@@ -167,6 +168,15 @@ async fn test_parent_state() {
 async fn test_organise_worker_stops_on_channel_close() {
     let (_organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
     mock_chain_handle
         .expect_get_candidate_blocks_needing_validation()
         .returning(|_, _| Ok(Vec::new()));
@@ -196,6 +206,7 @@ async fn test_organise_worker_stops_on_channel_close() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     // Drop sender so recv() returns None immediately
@@ -209,6 +220,21 @@ async fn test_organise_worker_stops_on_channel_close() {
 async fn test_organise_worker_calls_organise_block() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
+    //* Each event is a first delivery: the block is not BlockValid yet.
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -262,6 +288,7 @@ async fn test_organise_worker_calls_organise_block() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -278,6 +305,172 @@ async fn test_organise_worker_calls_organise_block() {
     assert!(result.is_ok());
 }
 
+/// A fresh event for a block that is already BlockValid is a copy queued
+/// while the first one was still HeaderValid; the first copy has since been
+/// organised. Re-running chain-context validation, mark and promote for it
+/// is the repeated work that can stall the organise worker in a long queue.
+#[tokio::test]
+async fn test_fresh_event_for_block_valid_block_does_no_validation_or_promote() {
+    let (organise_tx, organise_rx) = create_organise_channel();
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .returning(|_, _| Ok(Vec::new()));
+    mock_chain_handle
+        .expect_get_confirmed_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    mock_chain_handle
+        .expect_clone()
+        .return_once(MockChainStoreHandle::new);
+    //* The block itself is already BlockValid.
+    mock_chain_handle
+        .expect_has_status()
+        .returning(|_, status| status == Status::BlockValid);
+    //* Parent on the confirmed chain, so without the check the block would
+    //* pass the parent gate and be validated, marked and promoted again.
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .returning(|_| {
+            Ok(BlockMetadata {
+                expected_height: Some(1),
+                chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+                status: Status::BlockValid,
+                chain: ChainMembership::Confirmed,
+            })
+        });
+    mock_chain_handle
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(1)));
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(Some(1)));
+    mock_chain_handle.expect_mark_block_valid().never();
+    mock_chain_handle.expect_promote_block().never();
+    mock_chain_handle.expect_organise_block().never();
+
+    let mut mock_validator = MockDefaultShareValidator::new();
+    mock_validator.expect_validate_with_chain_context().never();
+    mock_validator.expect_validate_share_block().never();
+
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let worker = OrganiseWorker::new(
+        organise_rx,
+        create_validation_channel().0,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        Arc::new(mock_validator),
+        create_candidate_changed_signal(),
+    );
+
+    let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    organise_tx
+        .send(OrganiseEvent::Block {
+            share_block: share,
+            content_validated: true,
+        })
+        .await
+        .unwrap();
+    drop(organise_tx);
+
+    let result = worker.run().await;
+    assert!(result.is_ok());
+}
+
+/// The fresh-event check must not reach the drain path: a block marked
+/// BlockValid whose promote_block then failed is re-buffered, and the drain
+/// has to retry its promotion even though it is already BlockValid.
+#[tokio::test]
+async fn test_rebuffered_block_valid_block_is_still_promoted_by_drain() {
+    let (_organise_tx, organise_rx) = create_organise_channel();
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .returning(|_, _| Ok(Vec::new()));
+    mock_chain_handle
+        .expect_get_confirmed_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(Some(5)));
+    //* The block is BlockValid from the first attempt's mark.
+    mock_chain_handle
+        .expect_has_status()
+        .returning(|_, status| status == Status::BlockValid);
+    //* Parent confirmed at height 5.
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .returning(|_| {
+            Ok(BlockMetadata {
+                expected_height: Some(5),
+                chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+                status: Status::BlockValid,
+                chain: ChainMembership::Confirmed,
+            })
+        });
+    mock_chain_handle
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(6)));
+    mock_chain_handle
+        .expect_mark_block_valid()
+        .returning(|_| Ok(()));
+    //* First promote fails transiently, the retry succeeds.
+    let mut promote_attempts = 0;
+    mock_chain_handle
+        .expect_promote_block()
+        .times(2)
+        .returning(move |_| {
+            promote_attempts += 1;
+            if promote_attempts == 1 {
+                Err(StoreError::Database("transient".to_string()))
+            } else {
+                Ok(Some(6))
+            }
+        });
+
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let mut worker = OrganiseWorker::new(
+        organise_rx,
+        create_validation_channel().0,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+
+    let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    let outcome = worker.process_share_block(share, true).await.unwrap();
+    assert!(matches!(outcome, ProcessOutcome::NotAdvanced));
+
+    //* Draining the parent height retries the buffered block.
+    worker.drain_pending_blocks(5).await.unwrap();
+    assert!(
+        !worker.pending_blocks.contains_key(&5),
+        "the retried block must leave the buffer once promoted"
+    );
+}
+
 /// A prune-window block (below the PPLNS zone) must be marked BlockValid so
 /// the promotion gate -- which requires BlockValid down to the prune depth
 /// -- can confirm it. It was ASERT/PoW-validated by the validation worker,
@@ -286,6 +479,15 @@ async fn test_organise_worker_calls_organise_block() {
 async fn test_organise_worker_marks_prune_window_block_block_valid() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -348,6 +550,7 @@ async fn test_organise_worker_marks_prune_window_block_block_valid() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         share_validator,
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -371,6 +574,19 @@ async fn test_organise_worker_marks_prune_window_block_block_valid() {
 async fn test_block_not_marked_valid_when_parent_unvalidated() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* Each event is a first delivery: the block is not BlockValid yet.
+    mock_chain_handle
+        .expect_has_status()
+        .returning(|_, _| false);
     mock_chain_handle
         .expect_get_candidate_blocks_needing_validation()
         .returning(|_, _| Ok(Vec::new()));
@@ -423,6 +639,7 @@ async fn test_block_not_marked_valid_when_parent_unvalidated() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -448,6 +665,20 @@ async fn test_block_not_marked_valid_when_parent_unvalidated() {
 async fn test_organise_worker_advances_confirmed_after_consensus_invalidation() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -513,6 +744,7 @@ async fn test_organise_worker_advances_confirmed_after_consensus_invalidation() 
         create_test_metrics_handle(),
         create_test_pplns_window(),
         share_validator,
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -541,6 +773,19 @@ async fn test_organise_worker_advances_confirmed_after_consensus_invalidation() 
 async fn test_organise_worker_marks_invalid_block_event() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* No candidate chain: the seed scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(None));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
     mock_chain_handle
         .expect_get_candidate_blocks_needing_validation()
         .returning(|_, _| Ok(Vec::new()));
@@ -583,6 +828,7 @@ async fn test_organise_worker_marks_invalid_block_event() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         share_validator,
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -595,10 +841,193 @@ async fn test_organise_worker_marks_invalid_block_event() {
     assert!(worker.run().await.is_ok());
 }
 
+/// A header-only reorg onto a branch that is already BlockValid raises the
+/// candidate changed signal, and that signal alone advances the confirmed
+/// chain: organise_block runs with no block event, and no block is
+/// validated, marked or promoted again.
+#[tokio::test]
+async fn test_candidate_changed_confirms_block_valid_branch_without_block_event() {
+    let (organise_tx, organise_rx) = create_organise_channel();
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    // After the startup lookup, the mining base is the recent branch tip,
+    //* so confirming the branch sends miners new work.
+    let mut mining_base_lookups = 0;
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(move || {
+            mining_base_lookups += 1;
+            if mining_base_lookups == 1 {
+                Err(StoreError::NotFound("startup".to_string()))
+            } else {
+                Ok(MiningBase {
+                    blockhash: TestShareBlockBuilder::new()
+                        .nonce(0x0000ba5e)
+                        .build()
+                        .block_hash(),
+                    unvalidated_above: 0,
+                })
+            }
+        });
+    mock_chain_handle
+        .expect_is_share_recent()
+        .returning(|_| true);
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .returning(|_, _| Ok(Vec::new()));
+    // The confirmed-block follow-up reads each newly confirmed block
+    // back; this test is not about the share feed, so let it find
+    // nothing and skip.
+    mock_chain_handle
+        .expect_get_confirmed_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    mock_chain_handle
+        .expect_clone()
+        .return_once(MockChainStoreHandle::new);
+    //* The candidate branch is BlockValid up to 12; confirmed is at 10.
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(Some(10)));
+    mock_chain_handle
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(12)));
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(Some(12)));
+    mock_chain_handle.expect_mark_block_valid().never();
+    mock_chain_handle.expect_promote_block().never();
+
+    let mut mock_validator = MockDefaultShareValidator::new();
+    mock_validator.expect_validate_with_chain_context().never();
+    let share_validator: Arc<dyn ShareValidator + Send + Sync> = Arc::new(mock_validator);
+
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, mut notify_rx) = create_test_notify_channel();
+    let candidate_changed_signal = create_candidate_changed_signal();
+    let worker = OrganiseWorker::new(
+        organise_rx,
+        create_validation_channel().0,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        share_validator,
+        candidate_changed_signal.clone(),
+    );
+
+    candidate_changed_signal.notify_one();
+    drop(organise_tx);
+
+    assert!(worker.run().await.is_ok());
+    //* Confirmed caught up to the candidate tip, so miners get new work.
+    assert!(matches!(notify_rx.try_recv(), Ok(NotifyCmd::NewNotify)));
+}
+
+/// Regression: the candidate changed signal is not lost behind queued
+/// events that never run organise_block.
+///
+/// Duplicate events for blocks that are already BlockValid are skipped
+/// before any organise_block call, so a backlog of them cannot stand in
+/// for the signal; a `try_send` event dropped on a full channel used to
+/// rely on exactly that. The signal is raised while those events wait, and
+/// organise_block must still run for it.
+#[tokio::test]
+async fn test_candidate_changed_signal_runs_organise_block_behind_duplicate_events() {
+    let (organise_tx, organise_rx) = create_organise_channel();
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .returning(|_, _| Ok(Vec::new()));
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(Some(10)));
+    mock_chain_handle
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(12)));
+    mock_chain_handle
+        .expect_clone()
+        .return_once(MockChainStoreHandle::new);
+    //* Every queued block is a duplicate of a BlockValid block.
+    mock_chain_handle.expect_has_status().returning(|_, _| true);
+    //* Once for the startup pass, once for the signal.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(2)
+        .returning(|| Ok(None));
+    mock_chain_handle.expect_mark_block_valid().never();
+    mock_chain_handle.expect_promote_block().never();
+
+    let mut mock_validator = MockDefaultShareValidator::new();
+    mock_validator.expect_validate_with_chain_context().never();
+    let share_validator: Arc<dyn ShareValidator + Send + Sync> = Arc::new(mock_validator);
+
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let candidate_changed_signal = create_candidate_changed_signal();
+    let worker = OrganiseWorker::new(
+        organise_rx,
+        create_validation_channel().0,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        share_validator,
+        candidate_changed_signal.clone(),
+    );
+
+    let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    organise_tx
+        .send(OrganiseEvent::Block {
+            share_block: share,
+            content_validated: true,
+        })
+        .await
+        .unwrap();
+    candidate_changed_signal.notify_one();
+    drop(organise_tx);
+
+    assert!(worker.run().await.is_ok());
+}
+
 #[tokio::test]
 async fn test_organise_worker_fatal_on_channel_closed() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -648,6 +1077,7 @@ async fn test_organise_worker_fatal_on_channel_closed() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -668,6 +1098,21 @@ async fn test_organise_worker_fatal_on_channel_closed() {
 async fn test_organise_worker_continues_on_non_fatal_error() {
     let (tx, rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
+    //* Each event is a first delivery: the block is not BlockValid yet.
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -717,6 +1162,7 @@ async fn test_organise_worker_continues_on_non_fatal_error() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -733,10 +1179,24 @@ async fn test_organise_worker_continues_on_non_fatal_error() {
     assert!(result.is_ok());
 }
 
+/// The mining base moved and the confirmed chain has caught up with the
+/// candidate tip: miners get new work, even though the base is not a
+/// recent share (the end of a sync on a quiet chain).
 #[tokio::test]
-async fn test_organise_worker_sends_new_notify_when_confirmed_catches_up() {
+async fn test_new_work_when_mining_base_moves_and_confirmed_caught_up() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
+    //* Each event is a first delivery: the block is not BlockValid yet.
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -767,13 +1227,36 @@ async fn test_organise_worker_sends_new_notify_when_confirmed_catches_up() {
         });
     mock_chain_handle
         .expect_get_tip_height()
-        .returning(|| Ok(Some(1)));
+        .returning(|| Ok(Some(5)));
     mock_chain_handle
         .expect_promote_block()
         .returning(|_| Ok(Some(5)));
     mock_chain_handle
         .expect_get_candidate_tip_height()
         .returning(|| Ok(Some(5)));
+    //* The startup lookup fails, so no work is sent before the event;
+    //* after it the mining base is a block this test names.
+    let mining_base = TestShareBlockBuilder::new()
+        .nonce(0x0000ba5e)
+        .build()
+        .block_hash();
+    let mut mining_base_lookups = 0;
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(move || {
+            mining_base_lookups += 1;
+            if mining_base_lookups == 1 {
+                Err(StoreError::NotFound("startup".to_string()))
+            } else {
+                Ok(MiningBase {
+                    blockhash: mining_base,
+                    unvalidated_above: 0,
+                })
+            }
+        });
+    mock_chain_handle
+        .expect_is_share_recent()
+        .returning(|_| false);
     mock_chain_handle.expect_is_current().returning(|| true);
     mock_chain_handle
         .expect_get_uncle_infos()
@@ -790,6 +1273,7 @@ async fn test_organise_worker_sends_new_notify_when_confirmed_catches_up() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -805,16 +1289,31 @@ async fn test_organise_worker_sends_new_notify_when_confirmed_catches_up() {
     let result = worker.run().await;
     assert!(result.is_ok());
 
-    // Verify NewNotify was sent on the notify channel
-    let cmd = notify_rx.try_recv();
-    assert!(cmd.is_ok());
-    assert!(matches!(cmd.unwrap(), NotifyCmd::NewNotify));
+    assert!(matches!(notify_rx.try_recv(), Ok(NotifyCmd::NewNotify)));
+    assert!(
+        notify_rx.try_recv().is_err(),
+        "new work once per mining base"
+    );
 }
 
+/// While syncing, the mining base moves with every block but is an old
+/// share and confirmed is behind the candidate tip: no new work, so the
+/// backlog does not refresh jobs for every block.
 #[tokio::test]
-async fn test_organise_worker_no_new_notify_when_confirmed_below_candidate() {
+async fn test_no_new_work_while_syncing_behind_candidate_tip() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
+    //* Each event is a first delivery: the block is not BlockValid yet.
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -845,14 +1344,36 @@ async fn test_organise_worker_no_new_notify_when_confirmed_below_candidate() {
         });
     mock_chain_handle
         .expect_get_tip_height()
-        .returning(|| Ok(Some(1)));
-    // Confirmed height 3 is below candidate tip 5
+        .returning(|| Ok(Some(5)));
     mock_chain_handle
         .expect_promote_block()
-        .returning(|_| Ok(Some(3)));
+        .returning(|_| Ok(Some(5)));
     mock_chain_handle
         .expect_get_candidate_tip_height()
-        .returning(|| Ok(Some(5)));
+        .returning(|| Ok(Some(50)));
+    //* The startup lookup fails, so no work is sent before the event;
+    //* after it the mining base is a block this test names.
+    let mining_base = TestShareBlockBuilder::new()
+        .nonce(0x0000ba5e)
+        .build()
+        .block_hash();
+    let mut mining_base_lookups = 0;
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(move || {
+            mining_base_lookups += 1;
+            if mining_base_lookups == 1 {
+                Err(StoreError::NotFound("startup".to_string()))
+            } else {
+                Ok(MiningBase {
+                    blockhash: mining_base,
+                    unvalidated_above: 0,
+                })
+            }
+        });
+    mock_chain_handle
+        .expect_is_share_recent()
+        .returning(|_| false);
     mock_chain_handle.expect_is_current().returning(|| true);
     mock_chain_handle
         .expect_get_uncle_infos()
@@ -869,6 +1390,7 @@ async fn test_organise_worker_no_new_notify_when_confirmed_below_candidate() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -884,14 +1406,266 @@ async fn test_organise_worker_no_new_notify_when_confirmed_below_candidate() {
     let result = worker.run().await;
     assert!(result.is_ok());
 
-    // No NewNotify should have been sent
-    assert!(notify_rx.try_recv().is_err());
+    assert!(notify_rx.try_recv().is_err(), "no new work expected");
+}
+
+/// Regression: while a header-only chain leads, confirmed stays behind
+/// the candidate tip, but this node's recent shares move the mining base.
+/// Miners must get work on the new base, or their shares on the old one
+/// end up beyond uncle depth and are dropped.
+#[tokio::test]
+async fn test_new_work_when_mining_base_moves_during_header_only_lead() {
+    let (organise_tx, organise_rx) = create_organise_channel();
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
+    //* Each event is a first delivery: the block is not BlockValid yet.
+    mock_chain_handle
+        .expect_has_status()
+        .returning(|_, _| false);
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .returning(|_, _| Ok(Vec::new()));
+    // The confirmed-block follow-up reads each newly confirmed block
+    // back; this test is not about the share feed, so let it find
+    // nothing and skip.
+    mock_chain_handle
+        .expect_get_confirmed_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    mock_chain_handle
+        .expect_clone()
+        .return_once(MockChainStoreHandle::new);
+    mock_chain_handle
+        .expect_mark_block_valid()
+        .returning(|_| Ok(()));
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .returning(|_| {
+            Ok(BlockMetadata {
+                expected_height: Some(1),
+                chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+                status: Status::BlockValid,
+                chain: ChainMembership::Confirmed,
+            })
+        });
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(Some(5)));
+    mock_chain_handle
+        .expect_promote_block()
+        .returning(|_| Ok(Some(5)));
+    mock_chain_handle
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(50)));
+    //* The startup lookup fails, so no work is sent before the event;
+    //* after it the mining base is a block this test names.
+    let mining_base = TestShareBlockBuilder::new()
+        .nonce(0x0000ba5e)
+        .build()
+        .block_hash();
+    let mut mining_base_lookups = 0;
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(move || {
+            mining_base_lookups += 1;
+            if mining_base_lookups == 1 {
+                Err(StoreError::NotFound("startup".to_string()))
+            } else {
+                Ok(MiningBase {
+                    blockhash: mining_base,
+                    unvalidated_above: 0,
+                })
+            }
+        });
+    mock_chain_handle
+        .expect_is_share_recent()
+        .returning(|_| true);
+    mock_chain_handle.expect_is_current().returning(|| true);
+    mock_chain_handle
+        .expect_get_uncle_infos()
+        .returning(|_| Vec::new());
+
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, mut notify_rx) = create_test_notify_channel();
+    let worker = OrganiseWorker::new(
+        organise_rx,
+        create_validation_channel().0,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+
+    let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    organise_tx
+        .send(OrganiseEvent::Block {
+            share_block: share,
+            content_validated: true,
+        })
+        .await
+        .unwrap();
+    drop(organise_tx);
+
+    let result = worker.run().await;
+    assert!(result.is_ok());
+
+    assert!(matches!(notify_rx.try_recv(), Ok(NotifyCmd::NewNotify)));
+    assert!(
+        notify_rx.try_recv().is_err(),
+        "new work once per mining base"
+    );
+}
+
+/// Two events that leave the mining base where it is send new work once.
+#[tokio::test]
+async fn test_new_work_once_per_mining_base() {
+    let (organise_tx, organise_rx) = create_organise_channel();
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
+    //* Each event is a first delivery: the block is not BlockValid yet.
+    mock_chain_handle
+        .expect_has_status()
+        .returning(|_, _| false);
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .returning(|_, _| Ok(Vec::new()));
+    // The confirmed-block follow-up reads each newly confirmed block
+    // back; this test is not about the share feed, so let it find
+    // nothing and skip.
+    mock_chain_handle
+        .expect_get_confirmed_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    mock_chain_handle
+        .expect_clone()
+        .return_once(MockChainStoreHandle::new);
+    mock_chain_handle
+        .expect_mark_block_valid()
+        .returning(|_| Ok(()));
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .returning(|_| {
+            Ok(BlockMetadata {
+                expected_height: Some(1),
+                chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+                status: Status::BlockValid,
+                chain: ChainMembership::Confirmed,
+            })
+        });
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(Some(5)));
+    mock_chain_handle
+        .expect_promote_block()
+        .returning(|_| Ok(Some(5)));
+    mock_chain_handle
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(5)));
+    //* The startup lookup fails, so no work is sent before the event;
+    //* after it the mining base is a block this test names.
+    let mining_base = TestShareBlockBuilder::new()
+        .nonce(0x0000ba5e)
+        .build()
+        .block_hash();
+    let mut mining_base_lookups = 0;
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(move || {
+            mining_base_lookups += 1;
+            if mining_base_lookups == 1 {
+                Err(StoreError::NotFound("startup".to_string()))
+            } else {
+                Ok(MiningBase {
+                    blockhash: mining_base,
+                    unvalidated_above: 0,
+                })
+            }
+        });
+    mock_chain_handle
+        .expect_is_share_recent()
+        .returning(|_| true);
+    mock_chain_handle.expect_is_current().returning(|| true);
+    mock_chain_handle
+        .expect_get_uncle_infos()
+        .returning(|_| Vec::new());
+
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, mut notify_rx) = create_test_notify_channel();
+    let worker = OrganiseWorker::new(
+        organise_rx,
+        create_validation_channel().0,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+
+    let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    organise_tx
+        .send(OrganiseEvent::Block {
+            share_block: share,
+            content_validated: true,
+        })
+        .await
+        .unwrap();
+    let second_share = TestShareBlockBuilder::new().nonce(0xe9695792).build();
+    organise_tx
+        .send(OrganiseEvent::Block {
+            share_block: second_share,
+            content_validated: true,
+        })
+        .await
+        .unwrap();
+    drop(organise_tx);
+
+    let result = worker.run().await;
+    assert!(result.is_ok());
+
+    assert!(matches!(notify_rx.try_recv(), Ok(NotifyCmd::NewNotify)));
+    assert!(
+        notify_rx.try_recv().is_err(),
+        "new work once per mining base"
+    );
 }
 
 #[tokio::test]
 async fn test_organise_worker_buffers_block_when_parent_above_confirmed_tip() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* No candidate chain: the seed scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(None));
+    //* Each event is a first delivery: the block is not BlockValid yet.
+    mock_chain_handle
+        .expect_has_status()
+        .returning(|_, _| false);
     mock_chain_handle
         .expect_get_candidate_blocks_needing_validation()
         .returning(|_, _| Ok(Vec::new()));
@@ -939,6 +1713,7 @@ async fn test_organise_worker_buffers_block_when_parent_above_confirmed_tip() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -959,6 +1734,20 @@ async fn test_organise_worker_buffers_block_when_parent_above_confirmed_tip() {
 async fn test_organise_worker_does_not_buffer_when_parent_at_confirmed_tip() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -1011,6 +1800,7 @@ async fn test_organise_worker_does_not_buffer_when_parent_at_confirmed_tip() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -1108,6 +1898,7 @@ async fn test_confirming_a_prefix_reports_every_block_at_its_own_height() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     worker
@@ -1138,6 +1929,20 @@ fn by_height_hash(confirmed: &[ShareBlock], height: u32) -> BlockHash {
 async fn test_confirmed_block_skips_effort_while_syncing() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -1200,6 +2005,7 @@ async fn test_confirmed_block_skips_effort_while_syncing() {
         metrics.clone(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     organise_tx
@@ -1226,6 +2032,20 @@ async fn test_confirmed_block_skips_effort_while_syncing() {
 async fn test_confirmed_share_counts_its_weak_shares_as_carried_on_the_chain() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -1288,6 +2108,7 @@ async fn test_confirmed_share_counts_its_weak_shares_as_carried_on_the_chain() {
         metrics.clone(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
     organise_tx
         .send(OrganiseEvent::Block {
@@ -1310,6 +2131,20 @@ async fn test_confirmed_share_counts_its_weak_shares_as_carried_on_the_chain() {
 async fn test_confirmed_claimed_bitcoin_target_does_not_reset_block_effort() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -1372,6 +2207,7 @@ async fn test_confirmed_claimed_bitcoin_target_does_not_reset_block_effort() {
         metrics.clone(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     // The header meets its own target, but BCHN has supplied no verdict.
@@ -1397,6 +2233,15 @@ async fn test_confirmed_claimed_bitcoin_target_does_not_reset_block_effort() {
 async fn test_organise_worker_drains_buffered_block_after_promotion() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -1433,17 +2278,19 @@ async fn test_organise_worker_drains_buffered_block_after_promotion() {
             })
         });
 
-    // First call (should_buffer for block A): tip is 5 -> buffer.
-    // Second call (should_buffer for block B): tip is 5 -> proceed.
-    // Third call (drain after B promotes): tip is 100 -> drain A.
-    // Fourth call (drain loop re-check): tip is 100 -> empty, stop.
+    // Call sequence for `get_tip_height`:
+    // 0: startup `seed_revalidation`
+    // 1: startup `advance_confirmed_and_drain`
+    // 2: `should_buffer` for block A (parent at 100, tip is 5 -> buffer)
+    // 3: `should_buffer` for block B (parent at 5, tip is 5 -> proceed)
+    // 4+: `drain_pending_blocks` after B promotes -> tip is 100 -> drain A
     let tip_call_count = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
     let tip_counter = tip_call_count.clone();
     mock_chain_handle
         .expect_get_tip_height()
         .returning(move || {
             let count = tip_counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let tip = if count < 2 { 5 } else { 100 };
+            let tip = if count < 4 { 5 } else { 100 };
             Ok(Some(tip))
         });
 
@@ -1472,6 +2319,7 @@ async fn test_organise_worker_drains_buffered_block_after_promotion() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     // Block A: parent height 100, will be buffered
@@ -1582,6 +2430,7 @@ async fn test_stalled_confirmation_retries_the_block_wedging_it() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -1658,6 +2507,7 @@ async fn test_repeated_delivery_takes_one_buffer_slot() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -1816,6 +2666,7 @@ async fn test_transient_promote_failure_rebuffers_the_block() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -1882,6 +2733,7 @@ fn worker_in_pplns_zone(share_validator: Arc<dyn ShareValidator + Send + Sync>) 
         create_test_metrics_handle(),
         create_test_pplns_window(),
         share_validator,
+        create_candidate_changed_signal(),
     )
 }
 
@@ -1983,6 +2835,7 @@ async fn test_block_valid_block_is_promoted_without_checking_it_again() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         Arc::new(mock_validator),
+        create_candidate_changed_signal(),
     );
 
     let outcome = worker.process_share_block(share, true).await.unwrap();
@@ -2052,6 +2905,7 @@ async fn test_failed_mark_invalid_rebuffers_instead_of_reporting_invalidated() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         Arc::new(mock_validator),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -2105,6 +2959,7 @@ async fn test_failed_mark_invalid_event_does_not_advance_confirmed() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let blockhash = TestShareBlockBuilder::new()
@@ -2147,6 +3002,7 @@ async fn test_mark_invalid_channel_closed_is_fatal() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let blockhash = TestShareBlockBuilder::new()
@@ -2223,6 +3079,7 @@ async fn test_unresolvable_validation_error_drops_without_buffering() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         Arc::new(mock_validator),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -2289,6 +3146,7 @@ async fn test_invalid_status_transition_does_not_rebuffer() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -2367,6 +3225,7 @@ async fn test_drain_reattempts_all_blocks_sharing_a_parent_height() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     // Two distinct blocks buffered under the same parent height (5).
@@ -2404,6 +3263,15 @@ async fn test_out_of_order_child_becomes_valid_after_parent() {
 
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup seed finds no candidate block at the lower tip, so it
+    //* scans from confirmed tip + 1.
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .returning(|_| Err(StoreError::NotFound("not under test".to_string())));
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -2505,6 +3373,7 @@ async fn test_out_of_order_child_becomes_valid_after_parent() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     // Deliver the child before the parent (out of order).
@@ -2631,6 +3500,7 @@ async fn test_buffered_follow_up_drains_intermediate_confirmed_heights() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     // C buffered under intermediate height 7 (between old tip 5 and new tip 10).
@@ -2655,6 +3525,15 @@ async fn test_buffered_follow_up_drains_intermediate_confirmed_heights() {
 async fn test_organise_worker_fatal_on_store_access_validation_error() {
     let (organise_tx, organise_rx) = create_organise_channel();
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    //* The startup confirmation pass finds nothing to confirm.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
     mock_chain_handle
         .expect_has_status()
         .returning(|_, _| false);
@@ -2709,6 +3588,7 @@ async fn test_organise_worker_fatal_on_store_access_validation_error() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         share_validator,
+        create_candidate_changed_signal(),
     );
 
     let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
@@ -2773,6 +3653,7 @@ async fn test_stranded_parent_is_redriven_and_child_buffered() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let outcome = worker
@@ -2837,6 +3718,7 @@ async fn test_waiting_parent_is_not_redriven() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let outcome = worker
@@ -2851,8 +3733,9 @@ async fn test_waiting_parent_is_not_redriven() {
     assert_eq!(worker.pending_blocks.get(&7).map(Vec::len), Some(1));
 }
 
-/// At startup the worker re-drives validation for the stranded run above the
-/// confirmed tip, so a restart resumes promotion with no peer re-send.
+/// At startup the worker re-drives validation for the stranded run from
+/// where the candidate chain leaves the confirmed chain, so a restart
+/// resumes promotion with no peer re-send.
 #[tokio::test]
 async fn test_startup_seed_redrives_stranded_run() {
     let stranded: Vec<BlockHash> = vec![
@@ -2871,17 +3754,42 @@ async fn test_startup_seed_redrives_stranded_run() {
     ];
 
     let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
     mock_chain_handle
         .expect_get_tip_height()
         .returning(|| Ok(Some(10)));
     let seed = stranded.clone();
+    //* The candidate chain is a shorter fork, tip at 9, below the confirmed
+    //* tip at 10; walking down from its tip meets confirmed at height 6.
+    let fork_tip = TestShareBlockBuilder::new()
+        .nonce(0x88888888)
+        .build()
+        .block_hash();
+    mock_chain_handle
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(9)));
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .withf(|height| *height == 9)
+        .returning(move |_| Ok(fork_tip));
+    mock_chain_handle
+        .expect_find_fork_point_height()
+        .withf(move |hash| *hash == fork_tip)
+        .returning(|_| Ok(Some(6)));
     mock_chain_handle
         .expect_get_candidate_blocks_needing_validation()
         .returning(move |from_height, limit| {
-            assert_eq!(from_height, 11, "seed scans from confirmed tip + 1");
+            assert_eq!(from_height, 7, "seed scans from above the fork point");
             assert_eq!(limit, REVALIDATION_WINDOW);
             Ok(seed.clone())
         });
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
 
     let (organise_tx, organise_rx) = create_organise_channel();
     let monitoring_tx = create_monitoring_event_channel();
@@ -2896,6 +3804,7 @@ async fn test_startup_seed_redrives_stranded_run() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     // Close the organise channel so run() exits once the seed has fired.
@@ -2939,6 +3848,7 @@ async fn test_startup_seed_is_fatal_on_confirmed_tip_read_error() {
         create_test_metrics_handle(),
         create_test_pplns_window(),
         stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
     );
 
     let result = worker.run().await;
@@ -2946,4 +3856,63 @@ async fn test_startup_seed_is_fatal_on_confirmed_tip_read_error() {
         result.is_err(),
         "a confirmed-tip read error at startup must be fatal, not a full-history scan"
     );
+}
+
+/// At startup the worker runs one confirmation pass before any event: a
+/// restart between `mark_block_valid` and `promote_block` leaves a
+/// BlockValid candidate unconfirmed, and validation and organise both skip
+/// BlockValid blocks, so nothing else would retry it.
+#[tokio::test]
+async fn test_startup_runs_confirmation_pass() {
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(Some(10)));
+    //* The candidate chain extends the confirmed tip: the fork point walk
+    //* from the candidate block at height 10 ends at that block.
+    let confirmed_tip = TestShareBlockBuilder::new()
+        .nonce(0x99999999)
+        .build()
+        .block_hash();
+    mock_chain_handle
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(12)));
+    mock_chain_handle
+        .expect_get_candidate_at_height()
+        .withf(|height| *height == 10)
+        .returning(move |_| Ok(confirmed_tip));
+    mock_chain_handle
+        .expect_find_fork_point_height()
+        .returning(|_| Ok(Some(10)));
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .returning(|_, _| Ok(Vec::new()));
+    //* The pass asks the store to confirm, once, with no event received.
+    mock_chain_handle
+        .expect_organise_block()
+        .times(1)
+        .returning(|| Ok(None));
+
+    let (organise_tx, organise_rx) = create_organise_channel();
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let worker = OrganiseWorker::new(
+        organise_rx,
+        create_validation_channel().0,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+
+    //* No event is ever sent: the channel closes straight away.
+    drop(organise_tx);
+    worker.run().await.expect("run");
 }

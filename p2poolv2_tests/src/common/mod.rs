@@ -76,3 +76,6 @@ pub fn default_test_config() -> Config {
         electrum: ElectrumConfig::default(),
     }
 }
+
+#[cfg(feature = "sim")]
+pub mod sim_node;

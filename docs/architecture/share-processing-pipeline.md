@@ -55,6 +55,8 @@ The share processing pipeline is designed to:
     |   | - Receives ValidateBlock events          |
     |   | - Spawns capped concurrent tasks         |
     |   |   (semaphore = available CPUs)           |
+    |   | - Peer block already BlockValid or       |
+    |   |   Invalid: dropped, nothing emitted      |
     |   | - validate_share_block():                |
     |   |   returns Ok early if already BlockValid |
     |   |   validates uncles in store              |
@@ -74,18 +76,27 @@ The share processing pipeline is designed to:
 | OrganiseWorker    |       |   NodeActor     |
 | (tokio task)      |       |                 |
 |                   |       | - Receives      |
-| Two event types:  |       |   SwarmSend::   |
-|                   |       |   Inv/Broadcast |
+| Two event types,  |       |   SwarmSend::   |
+| and one signal:   |       |   Inv/Broadcast |
 | Block(ShareBlock):|       | - Relays inv to |
-|   organise_block  |       |   peers via     |
-|   -> confirmed    |       |   peer knowledge|
-|   promotion       |       +-----------------+
+|   skip if already |       |   peers via     |
+|   BlockValid;     |       |   peer knowledge|
+|   organise_block  |       +-----------------+
+|   -> confirmed    |
+|   promotion       |
 |                   |
 | InvalidBlock(hash)|
 |   mark_invalid,   |
 |   then catch the  |
 |   confirmed chain |
 |   up              |
+|                   |
+| Candidate changed |
+| signal (Notify):  |
+|   organise_block  |
+|   after header    |
+|   sync moved the  |
+|   candidate chain |
 |                   |
 | Fatal errors      |
 | stop the node     |
@@ -124,7 +135,8 @@ The share processing pipeline is designed to:
 
 ## Two-Event Model
 
-The organisation pipeline processes two distinct event types:
+The organisation pipeline processes two event types and a signal; headers are
+organised outside it:
 
 ### Header organisation is not an organise event
 
@@ -137,6 +149,10 @@ header and block writes are already serialised there without a second queue.
 Routing headers through the worker would buy nothing. It would not change
 ordering, and it would not unblock anything in `pending_blocks` -- those blocks
 wait on a parent reaching `BlockValid`, which no arriving header supplies.
+
+Header sync does tell the worker when a batch changed the candidate chain, by
+raising the candidate changed signal once per batch (below). The headers
+themselves are already organised by then.
 
 ### Retrying a block that failed without a verdict
 
@@ -256,6 +272,26 @@ relayed share carries proof of work in the band bound to its header and
 body, so relaying invalid bodies costs as much work as mining valid ones,
 and each is relayed once, then marked `Invalid`.
 
+### Candidate changed signal (`CandidateChangedSignal`)
+- **Purpose**: Confirm a candidate branch whose blocks are already `BlockValid`
+- **Raised by**: `handle_share_headers`, once per batch in which any
+  `organise_header` call changed the candidate chain, including a batch cut
+  short by a rejected header.
+- **Not an organise channel event**: it is a shared `tokio::sync::Notify`.
+  `notify_one` never blocks the ResponseWorker, and a signal raised while the
+  worker is busy is kept as one stored permit, so it is never lost and repeated
+  changes collapse into one pass. An event sent with `try_send` could be dropped
+  on a full channel, and a full channel can hold only events that never run
+  `organise_block`: duplicates of `BlockValid` blocks are skipped first.
+- **Behavior**: the worker waits on the signal and the channel together, taking
+  a pending signal first (it holds one permit, so it cannot starve the
+  channel). It runs `organise_block`, then drains the blocks buffered at each
+  newly confirmed height (the same follow-up as a buffered block)
+- **Why**: a header-only reorg can move the candidate chain back onto a fork
+  this node validated earlier. Its blocks are `BlockValid`, so no block event
+  follows for them (peer duplicates are dropped before validation), and the
+  confirmed chain would wait for the next unrelated block event.
+
 ### OrganiseEvent::InvalidBlock(BlockHash)
 - **Purpose**: Record that a block failed pre-context validation
 - **Sent by**: the ValidationWorker, on a `Consensus` failure from
@@ -274,14 +310,31 @@ and each is relayed once, then marked `Invalid`.
   RocksDB, then extends or reorgs the confirmed chain if conditions are met.
 - **Does NOT**: Modify the candidate chain
 
-Both events concern the confirmed chain only. The candidate chain is maintained
-outside the worker, by the direct `organise_header` calls described above.
+The events and the signal all concern the confirmed chain only. The candidate
+chain is maintained outside the worker, by the direct `organise_header` calls
+described above.
 
 ## Key Components
 
 ### EmissionWorker (`node/emission_worker.rs`)
 - Runs in dedicated tokio task, spawned by NodeActor
 - Receives `Emission` from stratum server via `EmissionReceiver`
+- Drops a found share that can never be an uncle: its parent is more than
+  `MAX_UNCLES_DEPTH` below the mining base
+  (`ChainStoreHandle::is_beyond_uncle_depth_of_mining_base`). A block built on
+  base B can reference a share as an uncle only if the share's parent is at
+  most `MAX_UNCLES_DEPTH` below B (`validate_uncle_positions`; `find_uncles`
+  selects from the same depth), so such a share would only be stored,
+  validated and relayed to become an orphan. A stuck miner replaying an old
+  job produces exactly these. Stratum is unaware of the rule: it has already
+  submitted any block that met the node target and credited the miner. Measured
+  against the mining base, not the candidate tip, so fresh work is never
+  dropped while a body-withholding chain leads the candidate chain. A failed
+  read keeps the share. A stale share whose header meets its own block target
+  is always stored, so every block the pool finds stays on record in the share
+  chain. `get_mining_base` does not log; only job building warns when blocks
+  stored above the confirmed tip are not yet validated, as that would otherwise
+  repeat for every share while validation runs behind block download.
 - Calls `handle_stratum_share()` which builds the share, stores it, and
   organises its header onto the candidate chain
 - On success: sends
@@ -346,13 +399,43 @@ witness root bound, it follows from the header. See
 ### OrganiseWorker (`node/organise_worker.rs`)
 - Runs in dedicated tokio task, spawned by NodeActor
 - Receives `OrganiseEvent` via bounded mpsc channel (capacity 512)
+- On startup, before the first event, the worker runs `seed_revalidation`
+  and then one `organise_block` pass.
+  - `seed_revalidation` re-drives candidate blocks stored with their bodies
+    but left `HeaderValid` by a restart. The scan starts above the candidate
+    chain's fork point with the confirmed chain, not at confirmed tip + 1:
+    after a reorg onto a fork below the confirmed tip a stranded block can sit
+    at or below the tip, and a shorter fork with more work lies wholly below
+    it. The fork point walk (`find_fork_point_height`) starts from the
+    candidate block at the lower of the two tips, so it ends at once when the
+    candidate chain extends the confirmed tip.
+  - The `organise_block` pass confirms `BlockValid` candidates left behind by a
+    restart between `mark_block_valid` and `promote_block`: validation and
+    organise both skip `BlockValid` blocks, so no later event would retry them.
 - Matches on event type:
-  - `Block(share_block)`: gated on its parent's validation state before any
-    chain-context validation runs (see "Parent-gated block processing" under
-    Organisation Logic). A block already `BlockValid` goes straight to
-    promotion, as `validate_share_block` skips it too
+  - `Block(share_block)`: skips duplicates already marked `BlockValid`;
+    otherwise gated on its parent's validation state before any chain-context
+    validation runs (see "Parent-gated block processing" under Organisation
+    Logic). A re-buffered block already `BlockValid` goes straight to
+    promotion during drain.
   - `InvalidBlock(blockhash)`: marks the block `Invalid` and advances the
     confirmed chain; no validation or promotion runs for it
+- Also waits on the candidate changed signal (taken before channel events):
+  runs `organise_block` and drains the newly confirmed heights; no block is
+  validated or promoted for it
+- After each event (and after the startup pass) sends miners new work
+  (`NotifyCmd::NewNotify`) when the mining base has moved since the last
+  work sent (`notify_if_mining_base_moved`), and either the new base is a
+  recent share (`ChainStoreHandle::is_share_recent`) or the confirmed chain
+  has caught up with the candidate tip.
+  - The mining base can move while the confirmed chain does not: while a
+    header-only chain leads the candidate chain, this node's own shares become
+    `BlockValid` and move the base. Without new work, miners would keep building
+    on the old base, and once it falls more than `MAX_UNCLES_DEPTH` behind,
+    the `EmissionWorker` drops their shares as never referenceable.
+  - The caught-up case covers the end of a sync on a quiet chain, whose last
+    share may be old. During a sync neither holds, so the backlog does not
+    refresh jobs for every block.
 - Error handling reacts to the validation failure kind (`FailureKind`):
   - `Consensus` (a rule broken with all data present): mark the block `Invalid`
     and continue; confirmation can then advance onto a valid sibling.

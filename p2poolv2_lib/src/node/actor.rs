@@ -21,7 +21,9 @@ use crate::node::emission_worker::EmissionWorker;
 use crate::node::found_block_verifier::FoundBlockVerifier;
 use crate::node::messages::{InventoryMessage, Message};
 use crate::node::nostr_seeds;
-use crate::node::organise_worker::{OrganiseWorker, create_organise_channel};
+use crate::node::organise_worker::{
+    OrganiseWorker, create_candidate_changed_signal, create_organise_channel,
+};
 use crate::node::p2p_health::P2pHealth;
 use crate::node::p2p_message_handlers::receivers::block_receiver::{
     BlockReceiver, create_block_receiver_channel,
@@ -662,8 +664,9 @@ impl NodeActor {
         share_transaction_relay: Option<RelayReceiver>,
         weak_shares: Option<WeakShareNetwork>,
     ) -> Result<(Self, oneshot::Receiver<()>), Box<dyn Error>> {
-        // Create organise channel
+        // Create organise channel and candidate-changed wakeup signal
         let (organise_tx, organise_rx) = create_organise_channel();
+        let candidate_changed_signal = create_candidate_changed_signal();
 
         // Create validation channel
         let (validation_tx, validation_rx) = create_validation_channel();
@@ -760,6 +763,7 @@ impl NodeActor {
             metrics.clone(),
             pplns_window.clone(),
             share_validator.clone(),
+            candidate_changed_signal.clone(),
         )
         .with_depths(ChainDepths::for_chain(chain));
         let mut workers: JoinSet<Result<(), String>> = JoinSet::new();
@@ -848,6 +852,7 @@ impl NodeActor {
             node.swarm_tx.clone(),
             block_fetcher_tx_for_response,
             validation_tx_for_response,
+            candidate_changed_signal,
             block_receiver_tx_for_response,
             share_validator.clone(),
         );
@@ -866,6 +871,7 @@ impl NodeActor {
             emissions_rx,
             chain_store_handle.clone(),
             validation_tx_for_emission,
+            metrics.clone(),
         );
         let emission_worker_id = workers
             .spawn(async move {

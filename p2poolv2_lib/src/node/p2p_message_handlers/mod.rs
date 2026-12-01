@@ -7,6 +7,7 @@ pub mod senders;
 
 use crate::node::SwarmSend;
 use crate::node::messages::{GetData, Message};
+use crate::node::organise_worker::CandidateChangedSignal;
 use crate::node::p2p_message_handlers::receivers::bch_headers::learn_carried_bch_headers;
 use crate::node::p2p_message_handlers::receivers::block_receiver::BlockReceiverHandle;
 use crate::node::request_response_handler::block_fetcher::{BlockFetcherEvent, BlockFetcherHandle};
@@ -384,6 +385,7 @@ pub async fn handle_response<C: Send + Sync>(
     swarm_tx: mpsc::Sender<SwarmSend<C>>,
     block_fetcher_handle: BlockFetcherHandle,
     validation_tx: ValidationSender,
+    candidate_changed_signal: &CandidateChangedSignal,
     block_receiver_handle: BlockReceiverHandle,
     share_validator: Arc<dyn ShareValidator + Send + Sync>,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
@@ -395,6 +397,7 @@ pub async fn handle_response<C: Send + Sync>(
             chain_store_handle,
             swarm_tx,
             block_fetcher_handle,
+            candidate_changed_signal,
             share_validator.as_ref(),
         )
         .await

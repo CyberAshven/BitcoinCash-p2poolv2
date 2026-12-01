@@ -97,6 +97,12 @@ format and genesis re-pin.
 
 ### Added
 
+- Multi-node `sim` integration tests exercising partition heals, concurrent
+  mining convergence, late joiners, restarts, and stale shares beyond uncle
+  depth (upstream `p2poolv2` #833, #836, #837).
+- Prometheus `stale_shares_dropped_total` counter tracking found shares
+  dropped beyond `MAX_UNCLES_DEPTH` below the mining base (upstream
+  `p2poolv2` #834).
 - The coinbase tag: every coinbase a node builds names P2Pool v2, the
   operator, the node and the share chain in its signature push,
   `P2Poolv2 0x0F <operator> 0x0F <node> 0x0F <chain>`, separated by 0x0F as
@@ -496,6 +502,20 @@ format and genesis re-pin.
   needs a node that checks proposals, such as BCHN. Every refused
   declaration is now logged at warn with the reason from the node; it was
   debug only.
+- Partition-heal and header-lead stalls: `ValidationWorker` and
+  `OrganiseWorker` skip already-decided `BlockValid`/`Invalid` duplicates,
+  `ResponseWorker` wakes `OrganiseWorker` via a `Notify` signal when header
+  sync changes the candidate chain, startup revalidation scans from the
+  candidate fork point and runs an initial confirmation pass, and
+  `PplnsWindow::find_start_index` searches `confirmed_entries` in O(1) via an
+  internal hash index (upstream `p2poolv2` #833).
+- `EmissionWorker` drops found shares whose parent is more than
+  `MAX_UNCLES_DEPTH` below the mining base (unless the header meets its target
+  block difficulty), preventing stuck-miner floods from polluting the share
+  chain (upstream `p2poolv2` #834).
+- `OrganiseWorker` notifies miners when the mining base moves onto a recent
+  share even while a header-only chain leads the candidate tip (upstream
+  `p2poolv2` #836).
 - A bad `[stratum]` setting, such as a `pool_signature` over 16 bytes, no
   longer makes the node panic after it has opened its store and waited for
   its Bitcoin node. The node now refuses to start at once and logs the
