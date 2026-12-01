@@ -1809,7 +1809,10 @@ fn default_stats_dir() -> String {
 
 #[derive(Deserialize, Clone)]
 pub struct ApiConfig {
-    /// The hostname for the API server
+    /// The address the API server listens on: an IP literal or a
+    /// hostname. A hostname is resolved at startup and the server
+    /// listens on every address it resolves to. Prefer an IP literal
+    /// in production so the bound addresses do not depend on DNS.
     pub hostname: String,
     /// The port for the API server
     pub port: u16,
@@ -2084,7 +2087,20 @@ impl Config {
         }
         loaded.validate_submit_nodes()?;
         loaded.validate_tor_proxy()?;
+        loaded.validate_api_port()?;
         Ok(loaded.with_bitcoin_cash_network_derived())
+    }
+
+    /// Reject `api.port = 0`. Port 0 asks the OS for a random port on
+    /// every start, which clients reading this config (the CLI,
+    /// metrics scrapers) cannot find.
+    fn validate_api_port(&self) -> Result<(), config::ConfigError> {
+        if self.api.port == 0 {
+            return Err(config::ConfigError::Message(
+                "api.port must be non-zero".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Refuse `[[submit_nodes]]` with `template_source = "rpc_light"`. A

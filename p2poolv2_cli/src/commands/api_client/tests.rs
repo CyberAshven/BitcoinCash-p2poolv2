@@ -27,6 +27,28 @@ fn test_new_without_auth() {
 }
 
 #[test]
+fn test_new_brackets_ipv6_hostname() {
+    let api_config = ApiConfig {
+        hostname: "::1".to_string(),
+        ..make_api_config(8080)
+    };
+    let client = ApiClient::new(&api_config);
+
+    assert_eq!(client.base_url, "http://[::1]:8080");
+}
+
+#[test]
+fn test_new_keeps_dns_hostname_unbracketed() {
+    let api_config = ApiConfig {
+        hostname: "localhost".to_string(),
+        ..make_api_config(8080)
+    };
+    let client = ApiClient::new(&api_config);
+
+    assert_eq!(client.base_url, "http://localhost:8080");
+}
+
+#[test]
 fn test_new_with_auth() {
     let mut api_config = make_api_config(8080);
     api_config.auth_user = Some("admin".to_string());

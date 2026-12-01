@@ -1237,3 +1237,11 @@ fn bitcoin_keeps_its_configured_network() {
     let config = StratumConfig::<Raw>::new_for_test_default();
     assert_eq!(config.effective_network(), Network::Signet);
 }
+
+#[test]
+fn load_rejects_zero_api_port() {
+    with_var("P2POOL_API__PORT", Some("0"), || {
+        let error = Config::load("../config.sample.toml").unwrap_err();
+        assert_eq!(error.to_string(), "api.port must be non-zero");
+    });
+}
