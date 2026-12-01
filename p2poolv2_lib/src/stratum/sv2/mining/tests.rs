@@ -7,6 +7,7 @@ use crate::shares::bch_headers::MinDifficultyMark;
 use crate::shares::coinbase_proof::CoinbaseProof;
 use crate::shares::merge_mining::MergeMiningCommitment;
 use crate::stratum::block_submit::FoundBlockSubmitter;
+use crate::stratum::difficulty_adjuster::share_difficulty_ceiling;
 use crate::stratum::merge_disclosure::{LineLog, MergeMiningLogs};
 use crate::stratum::sv2::session::encode_message;
 use crate::stratum::work::block_template::BlockTemplate;
