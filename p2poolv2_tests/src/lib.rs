@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+#[cfg(all(test, feature = "sim"))]
+mod branch_sync_test;
 #[cfg(test)]
 mod common;
 #[cfg(test)]
@@ -28,8 +30,12 @@ mod share_payout_rights_test;
 mod share_trading_test;
 #[cfg(test)]
 mod share_transaction_relay_test;
+#[cfg(all(test, feature = "sim"))]
+mod stale_share_test;
 #[cfg(test)]
 mod stratum_server_test;
+#[cfg(all(test, feature = "sim"))]
+mod sync_scenarios_test;
 #[cfg(test)]
 mod test_api_server_health_check;
 #[cfg(test)]

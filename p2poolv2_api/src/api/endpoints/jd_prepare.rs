@@ -83,7 +83,8 @@ pub(crate) async fn prepare(
     let current = state
         .chain_store_handle
         .get_mining_base()
-        .map_err(|_| ApiError::ServiceUnavailable("share-chain anchor unavailable".into()))?;
+        .map_err(|_| ApiError::ServiceUnavailable("share-chain anchor unavailable".into()))?
+        .blockhash;
     if anchor != current {
         return Err(ApiError::ServiceUnavailable(
             "preparation node and pool token anchors differ; retry after synchronization".into(),

@@ -108,6 +108,7 @@ Every channel is bounded, and every edge has an explicit policy:
 | ValidationWorker -> OrganiseWorker | 512 | awaited send, holding the validation permit |
 | Validation task -> ValidationWorker loop (check finished) | unbounded, one message per task | send never blocks; bounded by the tasks, which the permits bound |
 | OrganiseWorker -> ValidationWorker (stranded re-drive, startup seed) | 8192 | `try_send`; skip (next arrival re-drives) |
+| ResponseWorker -> OrganiseWorker (candidate changed signal) | 1 stored permit (`Notify`) | `notify_one`, never blocks; repeats collapse into one permit, never lost |
 | Share transaction pool -> Actor (relay, Bitcoin Cash) | 256 | `try_send`; drop the relay (the transaction stays in the pool and is mined) |
 | OrganiseWorker (`Share`), actor (`Peer`) -> monitoring broadcast (API `/ws` clients, Electrum tip watcher) | 256 | `broadcast` send, never blocks; a receiver that falls behind gets `Lagged` and skips ahead |
 

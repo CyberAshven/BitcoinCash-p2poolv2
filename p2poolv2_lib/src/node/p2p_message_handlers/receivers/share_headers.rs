@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::node::messages::{GetShareHeaders, ShareHeaderBatch};
+use crate::node::organise_worker::CandidateChangedSignal;
 use crate::node::p2p_message_handlers::MAX_HEADERS_IN_RESPONSE;
 use crate::node::p2p_message_handlers::receivers::bch_headers::learn_carried_bch_headers;
 use crate::node::p2p_message_handlers::senders::send_getheaders;
@@ -200,14 +201,21 @@ impl From<ValidationError> for HeaderSyncError {
 ///     already organised, so the check sees them.
 ///   - Store validated headers via organise_header (persists metadata for later
 ///     validate_with_pool_difficulty in validate_share_block)
+///   - If any header changed the candidate chain, raise the candidate changed
+///     signal so the organise worker confirms a branch whose blocks are
+///     already BlockValid. Raised even when a later header in the batch fails,
+///     since the earlier ones stay organised. Raising it never blocks and is
+///     never lost (`CandidateChangedSignal`).
 ///
 /// Then either request more headers or trigger block fetch.
+#[allow(clippy::too_many_arguments)] // handler entry point: each parameter is a distinct collaborator, a params struct would only move the list
 pub async fn handle_share_headers<C: Send + Sync>(
     peer_id: libp2p::PeerId,
     header_batch: ShareHeaderBatch,
     chain_store_handle: ChainStoreHandle,
     swarm_tx: mpsc::Sender<SwarmSend<C>>,
     block_fetcher_handle: BlockFetcherHandle,
+    candidate_changed_signal: &CandidateChangedSignal,
     share_validator: &(dyn ShareValidator + Send + Sync),
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
     learn_carried_bch_headers(
@@ -267,15 +275,18 @@ pub async fn handle_share_headers<C: Send + Sync>(
     chain_store_handle
         .add_header_template_merkle_branches(header_batch.blockhashes_with_branches())
         .await?;
-    for header in share_headers {
-        if let Err(error) = share_validator.validate_uncles(header, &chain_store_handle) {
-            error!(
-                "Rejecting header {} from peer {peer_id}: {error}",
-                header.block_hash()
-            );
-            return Err(error.into());
+    match organise_headers(peer_id, share_headers, &chain_store_handle, share_validator).await {
+        Ok(candidate_changed) => {
+            if candidate_changed {
+                candidate_changed_signal.notify_one();
+            }
         }
-        chain_store_handle.organise_header(header.clone()).await?;
+        Err(stopped) => {
+            if stopped.candidate_changed {
+                candidate_changed_signal.notify_one();
+            }
+            return Err(stopped.source);
+        }
     }
 
     let first_blockhash = share_headers[0].block_hash();
@@ -289,6 +300,53 @@ pub async fn handle_share_headers<C: Send + Sync>(
         &block_fetcher_handle,
     )
     .await
+}
+
+/// A header batch that stopped part way through organising.
+///
+/// The headers before the failing one stay organised, so the error carries
+/// whether they changed the candidate chain.
+struct OrganiseHeadersError {
+    candidate_changed: bool,
+    source: Box<dyn Error + Send + Sync>,
+}
+
+/// Validate each header's uncles, then organise it into the candidate chain.
+///
+/// Returns whether any header changed the candidate chain. A header with
+/// invalid uncles, or a failed `organise_header`, stops the batch; the error
+/// still reports whether the headers organised before it changed the
+/// candidate chain.
+async fn organise_headers(
+    peer_id: libp2p::PeerId,
+    share_headers: &[ShareHeader],
+    chain_store_handle: &ChainStoreHandle,
+    share_validator: &(dyn ShareValidator + Send + Sync),
+) -> Result<bool, OrganiseHeadersError> {
+    let mut candidate_changed = false;
+    for header in share_headers {
+        if let Err(error) = share_validator.validate_uncles(header, chain_store_handle) {
+            error!(
+                "Rejecting header {} from peer {peer_id}: {error}",
+                header.block_hash()
+            );
+            return Err(OrganiseHeadersError {
+                candidate_changed,
+                source: error.into(),
+            });
+        }
+        match chain_store_handle.organise_header(header.clone()).await {
+            Ok(Some(_)) => candidate_changed = true,
+            Ok(None) => {}
+            Err(error) => {
+                return Err(OrganiseHeadersError {
+                    candidate_changed,
+                    source: error.into(),
+                });
+            }
+        }
+    }
+    Ok(candidate_changed)
 }
 
 /// Validate the received header batch as a connected DAG.

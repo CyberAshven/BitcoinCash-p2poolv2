@@ -26,13 +26,10 @@ _default:
 
 # Run tests for entire workspace or a specific package.
 # The full-workspace run (no package arg) adds a second pass that runs the
-# whole p2poolv2_lib suite with the `sim` feature enabled. p2poolv2_lib is the
-# only crate with sim-conditional code, so this covers every sim-gated test
-# without a fragile name filter. The lib already recompiles under `--features
-# sim` regardless, so the extra cost is only re-executing the unit tests.
+# sim-gated unit and integration tests with the `sim` feature enabled.
 test package="":
     cargo nextest run {{ if package == "" { "" } else { "-p " + package } }}
-    {{ if package == "" { "cargo nextest run -p p2poolv2_lib --features sim" } else { "true" } }}
+    {{ if package == "" { "cargo nextest run -p p2poolv2_lib -p p2poolv2_tests --features sim" } else { "true" } }}
 
 # Run a specific test in a package with debug logging and no output capture
 debug-test package="p2poolv2_tests" testname="":

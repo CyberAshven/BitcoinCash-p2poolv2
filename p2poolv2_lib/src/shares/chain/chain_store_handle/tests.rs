@@ -9,6 +9,7 @@ use crate::test_utils::{
 };
 use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A store already holding another share chain must be rejected, not
 /// quietly given a second genesis. This is the stale-store case an
@@ -291,7 +292,7 @@ async fn test_get_mining_base_defaults_to_confirmed_tip() {
 
     // No BlockValid block yet -> mining base is the confirmed (genesis) tip.
     assert_eq!(
-        chain_handle.get_mining_base().unwrap(),
+        chain_handle.get_mining_base().unwrap().blockhash,
         genesis.block_hash()
     );
 }
@@ -320,7 +321,10 @@ async fn test_get_mining_base_prefers_higher_work_block_valid() {
         .unwrap();
     store.commit_batch(batch).unwrap();
 
-    assert_eq!(chain_handle.get_mining_base().unwrap(), block.block_hash());
+    assert_eq!(
+        chain_handle.get_mining_base().unwrap().blockhash,
+        block.block_hash()
+    );
 }
 
 /// A validated block that forks off below the confirmed tip is never the
@@ -358,7 +362,7 @@ async fn test_get_mining_base_ignores_validated_sibling_of_confirmed_tip() {
     store.commit_batch(batch).unwrap();
 
     assert_eq!(
-        chain_handle.get_mining_base().unwrap(),
+        chain_handle.get_mining_base().unwrap().blockhash,
         confirmed.block_hash(),
         "a sibling of the confirmed tip is not a descendant of it"
     );
@@ -403,7 +407,7 @@ async fn test_get_mining_base_tiebreak_smallest_hash_on_equal_work() {
     let expected = std::cmp::min(child_a.block_hash(), child_b.block_hash());
     let other = std::cmp::max(child_a.block_hash(), child_b.block_hash());
     assert_ne!(expected, other, "fixture must produce two distinct hashes");
-    assert_eq!(chain_handle.get_mining_base().unwrap(), expected);
+    assert_eq!(chain_handle.get_mining_base().unwrap().blockhash, expected);
 }
 
 /// Blocks sit above the confirmed tip but none is validated yet -- the
@@ -433,7 +437,7 @@ async fn test_get_mining_base_returns_confirmed_tip_when_nothing_above_is_valida
     store.commit_batch(batch).unwrap();
 
     assert_eq!(
-        chain_handle.get_mining_base().unwrap(),
+        chain_handle.get_mining_base().unwrap().blockhash,
         genesis.block_hash()
     );
 }
@@ -1390,4 +1394,128 @@ async fn test_get_script_history_unknown_scripthash_is_empty() {
             has_more: false,
         }
     );
+}
+
+/// A parent four below the mining base (the confirmed tip at 5, nothing
+/// validated above it) can no longer be an uncle's parent.
+#[tokio::test]
+async fn test_parent_beyond_uncle_depth_of_mining_base() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let blocks = build_confirmed_test_chain(&chain_store_handle, 5).await;
+
+    assert!(
+        chain_store_handle
+            .is_beyond_uncle_depth_of_mining_base(&blocks[1].block_hash())
+            .unwrap()
+    );
+}
+
+/// A parent three below the mining base is still within uncle depth.
+#[tokio::test]
+async fn test_parent_at_uncle_depth_of_mining_base() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let blocks = build_confirmed_test_chain(&chain_store_handle, 5).await;
+
+    assert!(
+        !chain_store_handle
+            .is_beyond_uncle_depth_of_mining_base(&blocks[2].block_hash())
+            .unwrap()
+    );
+}
+
+/// The mining base itself is the parent of every fresh share.
+#[tokio::test]
+async fn test_mining_base_is_not_beyond_uncle_depth() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let blocks = build_confirmed_test_chain(&chain_store_handle, 5).await;
+
+    assert!(
+        !chain_store_handle
+            .is_beyond_uncle_depth_of_mining_base(&blocks[5].block_hash())
+            .unwrap()
+    );
+}
+
+/// An unknown parent is a read error, not a verdict.
+#[tokio::test]
+async fn test_unknown_parent_uncle_depth_is_an_error() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    build_confirmed_test_chain(&chain_store_handle, 5).await;
+
+    assert!(
+        chain_store_handle
+            .is_beyond_uncle_depth_of_mining_base(&BlockHash::all_zeros())
+            .is_err()
+    );
+}
+
+/// A share stamped now is recent.
+#[tokio::test]
+async fn test_share_stamped_now_is_recent() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let blocks = build_confirmed_test_chain(&chain_store_handle, 1).await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as u32;
+    let share = TestShareBlockBuilder::new()
+        .prev_share_blockhash(blocks[1].block_hash().to_string())
+        .time(now)
+        .build();
+    chain_store_handle
+        .add_share_block(share.clone())
+        .await
+        .unwrap();
+    chain_store_handle
+        .organise_header(share.header.clone())
+        .await
+        .unwrap();
+    chain_store_handle
+        .mark_block_valid(share.block_hash())
+        .await
+        .unwrap();
+    chain_store_handle.organise_block().await.unwrap();
+
+    assert!(chain_store_handle.is_share_recent(&share.block_hash()));
+}
+
+/// A share stamped in 2023, as `build_confirmed_test_chain` stamps them,
+/// is not recent.
+#[tokio::test]
+async fn test_old_share_is_not_recent() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let blocks = build_confirmed_test_chain(&chain_store_handle, 2).await;
+
+    assert!(!chain_store_handle.is_share_recent(&blocks[2].block_hash()));
+}
+
+/// A share whose header is not stored is not recent.
+#[tokio::test]
+async fn test_unknown_share_is_not_recent() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    build_confirmed_test_chain(&chain_store_handle, 1).await;
+
+    assert!(!chain_store_handle.is_share_recent(&BlockHash::all_zeros()));
+}
+
+/// A block stored above the confirmed tip but not yet validated leaves the
+/// mining base on the confirmed tip, and is counted as unvalidated, which
+/// job building warns about.
+#[tokio::test]
+async fn test_mining_base_counts_unvalidated_blocks_above_confirmed_tip() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let blocks = build_confirmed_test_chain(&chain_store_handle, 2).await;
+    //* Stored with its body, still HeaderValid: validation has not run.
+    let unvalidated = TestShareBlockBuilder::new()
+        .prev_share_blockhash(blocks[2].block_hash().to_string())
+        .nonce(0x0000c0de)
+        .build();
+    chain_store_handle
+        .add_share_block_and_organise_header(unvalidated)
+        .await
+        .unwrap();
+
+    let mining_base = chain_store_handle.get_mining_base().unwrap();
+    assert_eq!(mining_base.blockhash, blocks[2].block_hash());
+    assert_eq!(mining_base.unvalidated_above, 1);
 }

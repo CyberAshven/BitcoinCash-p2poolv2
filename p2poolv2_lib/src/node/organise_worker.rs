@@ -36,6 +36,7 @@ use crate::stratum::work::notify::{NotifyCmd, NotifySender};
 use bitcoin::BlockHash;
 use std::fmt;
 use std::sync::{Arc, RwLock};
+use tokio::sync::Notify;
 use tokio::sync::mpsc::error::TrySendError;
 use tracing::{debug, error, info, warn};
 
@@ -129,6 +130,38 @@ pub enum OrganiseEvent {
     InvalidBlock(BlockHash),
 }
 
+/// Signal from header sync that the candidate chain changed.
+///
+/// A header-only reorg can move the candidate chain onto a branch whose blocks
+/// are already BlockValid. No block event follows for those blocks, so the
+/// organise worker must catch the confirmed chain up when told.
+///
+/// A `Notify` rather than an event on the organise channel: `notify_one`
+/// never blocks the response worker that calls it, and a signal sent while
+/// the worker is busy is kept as one stored permit, so it is never lost and
+/// repeated changes collapse into one confirmation pass. An event could be
+/// dropped by `try_send` on a full channel, and a full channel can hold only
+/// events that never run `organise_block` (duplicates of BlockValid blocks).
+pub type CandidateChangedSignal = Arc<Notify>;
+
+/// Create the candidate changed signal shared by header sync and the organise
+/// worker.
+pub fn create_candidate_changed_signal() -> CandidateChangedSignal {
+    Arc::new(Notify::new())
+}
+
+/// What woke the organise worker.
+///
+/// One value is alive at a time and Event is the common case, so boxing it
+/// would only add an allocation per event.
+#[allow(clippy::large_enum_variant)]
+enum OrganiseWakeup {
+    /// An event from the organise channel.
+    Event(OrganiseEvent),
+    /// Header sync changed the candidate chain.
+    CandidateChanged,
+}
+
 /// Create an organise channel bounded at `ORGANISE_CHANNEL_CAPACITY` events
 /// and `ORGANISE_CHANNEL_BYTES` bytes.
 pub fn create_organise_channel() -> (OrganiseSender, OrganiseReceiver) {
@@ -180,6 +213,12 @@ pub struct OrganiseWorker {
     pplns_window: Arc<RwLock<PplnsWindow>>,
     share_validator: Arc<dyn ShareValidator + Send + Sync>,
     metrics: MetricsHandle,
+    /// Set by header sync when the candidate chain changes; see
+    /// `CandidateChangedSignal`.
+    candidate_changed: CandidateChangedSignal,
+    /// The mining base miners were last sent new work for; see
+    /// `notify_if_mining_base_moved`.
+    last_notified_mining_base: Option<BlockHash>,
     /// Blocks deferred because their parent is not yet validated, keyed by the
     /// parent's expected height. Multiple blocks may share the same parent
     /// height during forks or rapid sync. Drained when the parent becomes
@@ -247,6 +286,7 @@ impl OrganiseWorker {
         metrics: MetricsHandle,
         pplns_window: Arc<RwLock<PplnsWindow>>,
         share_validator: Arc<dyn ShareValidator + Send + Sync>,
+        candidate_changed: CandidateChangedSignal,
     ) -> Self {
         Self {
             organise_rx,
@@ -257,6 +297,8 @@ impl OrganiseWorker {
             pplns_window,
             share_validator,
             metrics,
+            candidate_changed,
+            last_notified_mining_base: None,
             pending_blocks: PendingBuffer::new(BufferLimits::default()),
             depths: ChainDepths::BITCOIN,
         }
@@ -271,6 +313,15 @@ impl OrganiseWorker {
 
     /// Runs the organise worker until the channel closes or a fatal error occurs.
     ///
+    /// Before the first event it re-drives stranded blocks and runs one
+    /// confirmation pass: a restart between `mark_block_valid` and
+    /// `promote_block` leaves a BlockValid candidate unconfirmed, and nothing
+    /// else retries it, as validation and organise both skip BlockValid
+    /// blocks.
+    ///
+    /// After that it handles organise channel events and candidate changed
+    /// signals as they come (`next_wakeup`).
+    ///
     /// Returns `Ok(())` on clean shutdown (channel closed).
     /// Returns `Err(OrganiseError)` on fatal failure (store writer dead).
     pub async fn run(mut self) -> Result<(), OrganiseError> {
@@ -284,25 +335,54 @@ impl OrganiseWorker {
         // re-drive yet, so seed the cascade from the confirmed tip.
         self.seed_revalidation()?;
 
-        while let Some(event) = self.organise_rx.recv().await {
-            match event {
-                OrganiseEvent::Block {
+        // Confirm BlockValid candidates whose promotion a restart cut short.
+        self.advance_confirmed_and_drain().await?;
+        self.notify_if_mining_base_moved().await;
+
+        while let Some(wakeup) = self.next_wakeup().await {
+            match wakeup {
+                OrganiseWakeup::Event(OrganiseEvent::Block {
                     share_block,
                     content_validated,
-                } => {
+                }) => {
                     self.handle_organise_block_event(share_block, content_validated)
                         .await?;
                 }
-                OrganiseEvent::InvalidBlock(blockhash) => {
+                OrganiseWakeup::Event(OrganiseEvent::InvalidBlock(blockhash)) => {
                     self.handle_invalid_block_event(blockhash).await?;
                 }
+                OrganiseWakeup::CandidateChanged => {
+                    self.advance_confirmed_and_drain().await?;
+                }
             }
+            self.notify_if_mining_base_moved().await;
         }
         info!("Organise worker stopped - channel closed");
         Ok(())
     }
 
+    /// Wait for the next thing to handle: a candidate changed signal or an
+    /// organise channel event. `None` once the channel closes.
+    ///
+    /// A pending candidate changed signal is taken first, so confirmation
+    /// catches up before the events queued behind it. It holds one stored
+    /// permit at most, so it cannot starve the channel.
+    async fn next_wakeup(&mut self) -> Option<OrganiseWakeup> {
+        tokio::select! {
+            biased;
+            () = self.candidate_changed.notified() => Some(OrganiseWakeup::CandidateChanged),
+            event = self.organise_rx.recv() => event.map(OrganiseWakeup::Event),
+        }
+    }
+
     /// Handle a single share block: gate it on its parent, then follow up.
+    ///
+    /// A fresh event for a block that is already BlockValid is dropped: it is
+    /// a copy queued while an earlier one was still HeaderValid, and that copy
+    /// has been organised. The check lives here rather than in
+    /// `process_share_block`, which the drain shares, because a block marked
+    /// BlockValid whose promotion then failed is re-buffered and must still be
+    /// retried by the drain.
     ///
     /// A block that advances (becomes BlockValid or is promoted) drains its
     /// dependents. A buffered block opportunistically tries to advance the
@@ -314,6 +394,14 @@ impl OrganiseWorker {
         share_block: ShareBlock,
         content_validated: bool,
     ) -> Result<(), OrganiseError> {
+        let blockhash = share_block.block_hash();
+        if self
+            .chain_store_handle
+            .has_status(&blockhash, Status::BlockValid)
+        {
+            debug!("Block {blockhash} is already BlockValid, skipping duplicate organise event");
+            return Ok(());
+        }
         match self
             .process_share_block(share_block, content_validated)
             .await?
@@ -445,9 +533,10 @@ impl OrganiseWorker {
         }
     }
 
-    /// At startup, re-drive validation of the stranded run above the confirmed
-    /// tip -- blocks whose bodies are stored but which were left `HeaderValid`
-    /// when their validation events were lost on restart.
+    /// At startup, re-drive validation of the stranded run on the candidate
+    /// chain where it leaves the confirmed chain -- blocks whose bodies are
+    /// stored but which were left `HeaderValid` when their validation events
+    /// were lost on restart.
     ///
     /// The inline re-drive (`redrive_stranded_parent`) only fires when a
     /// descendant arrives on top of a stranded block; on a fresh restart nothing
@@ -456,27 +545,25 @@ impl OrganiseWorker {
     /// pending buffer; validating the seeded run promotes it and the inline path
     /// carries any blocks beyond the window as the confirmed tip climbs.
     ///
-    /// A store read failure (the confirmed tip or the stranded scan) is fatal:
+    /// The scan starts above the candidate chain's fork point with the
+    /// confirmed chain (`revalidation_start_height`), not at confirmed tip + 1:
+    /// after a candidate reorg onto a fork below the confirmed tip, a stranded
+    /// block on that fork sits at or below the tip, and a shorter fork with
+    /// more work lies below it entirely.
+    ///
+    /// A store read failure (the start height or the stranded scan) is fatal:
     /// it must not be mistaken for an empty chain, which would run a full-history
-    /// recovery scan and continue past a real store fault. `Ok(None)` for the
-    /// tip is the genuine empty case and scans from the first height.
+    /// recovery scan and continue past a real store fault. An empty chain scans
+    /// from the first height.
     fn seed_revalidation(&self) -> Result<(), OrganiseError> {
-        let confirmed = match self.chain_store_handle.get_tip_height() {
-            Ok(Some(height)) => height,
-            // No confirmed tip yet (empty or genesis-only chain): scan from the
-            // first height above genesis.
-            Ok(None) => 0,
-            Err(error) => {
-                return Err(OrganiseError {
-                    message: format!(
-                        "Failed to read confirmed tip for startup re-validation: {error}"
-                    ),
-                });
-            }
-        };
+        let from_height = self
+            .revalidation_start_height()
+            .map_err(|error| OrganiseError {
+                message: format!("Failed to find the startup re-validation start height: {error}"),
+            })?;
         let stranded = self
             .chain_store_handle
-            .get_candidate_blocks_needing_validation(confirmed + 1, REVALIDATION_WINDOW)
+            .get_candidate_blocks_needing_validation(from_height, REVALIDATION_WINDOW)
             .map_err(|error| OrganiseError {
                 message: format!("Failed to scan for stranded blocks at startup: {error}"),
             })?;
@@ -484,7 +571,7 @@ impl OrganiseWorker {
             return Ok(());
         }
         info!(
-            "Re-driving validation of {} stranded block(s) above confirmed height {confirmed} at startup",
+            "Re-driving validation of {} stranded block(s) from height {from_height} at startup",
             stranded.len()
         );
         for blockhash in stranded {
@@ -499,6 +586,37 @@ impl OrganiseWorker {
             }
         }
         Ok(())
+    }
+
+    /// First height above where the candidate chain leaves the confirmed chain.
+    ///
+    /// Walks back from the candidate block at `min(confirmed, candidate)` so a
+    /// fork whose tip sits below the confirmed tip still reaches its fork point;
+    /// starting above `confirmed` would miss the entire fork. Falls back to
+    /// `confirmed + 1` when the candidate chain has no height or no confirmed
+    /// ancestor is reachable.
+    fn revalidation_start_height(&self) -> Result<u32, StoreError> {
+        let confirmed_height = match self.chain_store_handle.get_tip_height()? {
+            Some(height) => height,
+            // No confirmed tip yet (empty or genesis-only chain): scan from the
+            // first height above genesis.
+            None => return Ok(1),
+        };
+        let Some(candidate_height) = self.chain_store_handle.get_candidate_tip_height()? else {
+            return Ok(confirmed_height + 1);
+        };
+        let lower_tip_candidate = match self
+            .chain_store_handle
+            .get_candidate_at_height(confirmed_height.min(candidate_height))
+        {
+            Ok(blockhash) => blockhash,
+            Err(StoreError::NotFound(_)) => return Ok(confirmed_height + 1),
+            Err(error) => return Err(error),
+        };
+        let fork_height = self
+            .chain_store_handle
+            .find_fork_point_height(&lower_tip_candidate)?;
+        Ok(fork_height.map_or(confirmed_height + 1, |height| height + 1))
     }
 
     /// Re-drive validation of a stranded parent -- a block whose body is stored
@@ -797,14 +915,6 @@ impl OrganiseWorker {
         for height in from..=new_tip {
             self.record_confirmed_block(height).await;
         }
-
-        match self.chain_store_handle.get_candidate_tip_height() {
-            Ok(Some(candidate_tip_height)) if new_tip >= candidate_tip_height => {
-                self.send_new_notify(new_tip, candidate_tip_height).await;
-            }
-            Ok(Some(_)) => {}
-            _ => debug!("No candidate tip found"),
-        }
     }
 
     /// Record one newly confirmed share's work and the weak shares it
@@ -953,17 +1063,62 @@ impl OrganiseWorker {
         }
     }
 
-    /// Send new notify message to workers after share chain is
-    /// extended. This is important to keep uncles from being generated.
+    /// Send new work to miners when the mining base moves onto another block.
     ///
-    /// Sends a NewNotify command to the notifier when the confirmed chain
-    /// catches up to the candidate tip.
-    async fn send_new_notify(&self, confirmed_height: u32, candidate_tip_height: u32) {
-        debug!(
-            "Confirmed height {confirmed_height} caught up to candidate tip {candidate_tip_height}. Sending new work to miners."
-        );
+    /// While a header-only chain leads the candidate chain, confirmation is
+    /// frozen, so confirmed height never reaches the candidate tip; yet each
+    /// share mined here becomes BlockValid and moves `get_mining_base`. If
+    /// miners keep old jobs they fall more than `MAX_UNCLES_DEPTH` behind it
+    /// and their shares are dropped.
+    ///
+    /// Sending on every base change would also notify during initial sync,
+    /// where each promoted backlog block moves the confirmed tip. So work is
+    /// sent when the base moved and either it is a recent share
+    /// (`ChainStoreHandle::is_share_recent`) or the confirmed chain has caught
+    /// up with the candidate tip. The first covers live mining, including that
+    /// header-only lead; the second covers the end of a sync on a quiet chain,
+    /// whose last share may be old. During a sync neither holds, so the backlog
+    /// does not send work for every block.
+    ///
+    /// Run after each organise event. A failed mining base read is logged and
+    /// skipped; the next event retries.
+    async fn notify_if_mining_base_moved(&mut self) {
+        let mining_base = match self.chain_store_handle.get_mining_base() {
+            Ok(mining_base) => mining_base.blockhash,
+            Err(error) => {
+                warn!("Cannot read the mining base to send new work: {error}");
+                return;
+            }
+        };
+        if self.last_notified_mining_base == Some(mining_base)
+            || !self.should_extend_chain_with_new_work(&mining_base)
+        {
+            return;
+        }
+        self.last_notified_mining_base = Some(mining_base);
+        debug!("Mining base moved to {mining_base}. Sending new work to miners.");
         if self.notify_tx.send(NotifyCmd::NewNotify).await.is_err() {
             error!("Notify channel closed. Cannot send new work to miners.");
+        }
+    }
+
+    /// Whether miners should be sent work on a mining base that just moved:
+    /// it is a recent share, or the confirmed chain has caught up with the
+    /// candidate tip. See `notify_if_mining_base_moved`.
+    fn should_extend_chain_with_new_work(&self, mining_base: &BlockHash) -> bool {
+        self.is_confirmed_caught_up() || self.chain_store_handle.is_share_recent(mining_base)
+    }
+
+    /// Whether the confirmed chain has reached the candidate tip height.
+    /// False when either tip cannot be read.
+    fn is_confirmed_caught_up(&self) -> bool {
+        let confirmed_height = self.chain_store_handle.get_tip_height();
+        let candidate_height = self.chain_store_handle.get_candidate_tip_height();
+        match (confirmed_height, candidate_height) {
+            (Ok(Some(confirmed_height)), Ok(Some(candidate_height))) => {
+                confirmed_height >= candidate_height
+            }
+            _ => false,
         }
     }
 
