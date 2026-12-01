@@ -13,7 +13,7 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 #[cfg(not(test))]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_block::ShareBlock;
-use crate::shares::validation::ShareValidator;
+use crate::shares::validation::{ShareValidator, validate_coinbase_only_at_index_zero};
 use std::error::Error;
 use tokio::sync::oneshot;
 use tracing::{debug, error, warn};
@@ -105,6 +105,17 @@ pub async fn handle_share_block(
         );
     }
 
+    // A coinbase-shaped transaction after index 0 makes the block itself
+    // invalid, since the header commits to it. Reject it here: the store
+    // refuses such transactions, so rejecting here avoids a BlockReceiver
+    // write failure and drops a bad batch cleanly.
+    if let Err(validation_error) = validate_coinbase_only_at_index_zero(&share_block) {
+        warn!(
+            "Rejecting share block {block_hash} with a coinbase after index 0: {validation_error}"
+        );
+        return Err(format!("Share block has a coinbase after index 0: {validation_error}").into());
+    }
+
     // Send to BlockReceiver actor for dependency buffering, ASERT
     // validation, storage, and forwarding to the validation worker.
     let (result_tx, result_rx) = oneshot::channel();
@@ -146,6 +157,7 @@ mod tests {
     use crate::shares::weak::WeakShare;
     use crate::test_utils::{
         TestShareBlockBuilder, empty_share_block_from_header, load_share_headers_test_data,
+        test_coinbase_transaction,
     };
     use bitcoin::hashes::Hash;
     use bitcoin::{Address, CompactTarget, Network, PubkeyHash, ScriptBuf, TxMerkleNode};
@@ -230,6 +242,74 @@ mod tests {
             .try_recv()
             .expect("Expected BlockRequestCompleted event for new block");
         match fetcher_event {
+            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
+            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+        }
+    }
+
+    /// A block whose header commits to a coinbase-shaped transaction after
+    /// index 0 is rejected before it is buffered or stored.
+    #[tokio::test]
+    async fn test_handle_share_block_coinbase_after_index_zero_rejected_before_buffering() {
+        let mut chain_store_handle = ChainStoreHandle::default();
+        let share_block = TestShareBlockBuilder::new()
+            .prev_share_blockhash(
+                "0000000086704a35f17580d06f76d4c02d2b1f68774800675fb45f0411205bb5".to_string(),
+            )
+            .add_transaction(test_coinbase_transaction(1))
+            .build();
+        let block_hash = share_block.block_hash();
+
+        chain_store_handle
+            .expect_share_block_exists()
+            .with(eq(block_hash))
+            .returning(|_| false);
+
+        let mut mock_validator = MockDefaultShareValidator::default();
+        mock_validator
+            .expect_validate_header_on_arrival()
+            .returning(|_| Ok(()));
+        mock_validator
+            .expect_validate_coinbase_proof()
+            .returning(|_, _| Ok(()));
+        mock_validator
+            .expect_validate_block_size()
+            .returning(|_| Ok(()));
+        mock_validator
+            .expect_validate_body_matches_header()
+            .returning(|_| Ok(()));
+
+        let (validation_tx, mut validation_rx) = validation_worker::create_validation_channel();
+        let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
+        let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
+
+        let result = handle_share_block(
+            share_block,
+            &chain_store_handle,
+            validation_tx,
+            &block_receiver_handle,
+            &block_fetcher_handle,
+            &mock_validator,
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(
+            result.unwrap_err().to_string().contains("only index 0"),
+            "expected a coinbase position rejection"
+        );
+        assert!(
+            block_receiver_rx.try_recv().is_err(),
+            "a block with a coinbase after index 0 must never be buffered or stored"
+        );
+        assert!(
+            validation_rx.try_recv().is_err(),
+            "a block rejected on arrival must not be queued for validation"
+        );
+        match block_fetcher_rx
+            .try_recv()
+            .expect("Expected BlockRequestCompleted event even for rejected block")
+        {
             BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
             other => panic!("Expected BlockRequestCompleted, got: {other}"),
         }

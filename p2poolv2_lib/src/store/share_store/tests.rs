@@ -440,8 +440,8 @@ fn test_store_share_block_with_transactions_should_retreive_txs() {
 fn test_get_share_returns_none_when_transaction_output_row_missing() {
     let temp_dir = tempdir().unwrap();
     let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
-    let mut transaction = test_funding_transaction(1_000);
-    transaction.input[0].previous_output.vout = 0;
+    let transaction =
+        test_funding_transaction(bitcoin::OutPoint::new(bitcoin::Txid::all_zeros(), 0), 1_000);
     let txid = transaction.compute_txid();
     let block = TestShareBlockBuilder::new()
         .add_transaction(transaction)
@@ -459,6 +459,40 @@ fn test_get_share_returns_none_when_transaction_output_row_missing() {
         .unwrap();
 
     assert!(store.get_share(&blockhash).is_none());
+}
+
+/// A share Y can carry a copy of share X's coinbase with another witness:
+/// the txid leaves the witness out, so it is the same txid. The copy is
+/// coinbase-shaped after index 0, so storing Y is refused, and X still
+/// rebuilds to its own block.
+#[test]
+fn test_coinbase_copy_with_other_witness_leaves_original_block_intact() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let original = TestShareBlockBuilder::new().nonce(1).build();
+    let mut copy = original.transactions[0].0.clone();
+    copy.input[0].witness.push([0xabu8; 4]);
+    let copier = TestShareBlockBuilder::new()
+        .nonce(2)
+        .add_transaction(copy)
+        .build();
+
+    //* Store X, then try Y carrying the altered copy of X's coinbase
+    let mut batch = Store::get_write_batch();
+    store.add_share_block(&original, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    let result = store.add_share_block(&copier, &mut batch);
+    assert!(
+        matches!(
+            result,
+            Err(StoreError::CoinbaseAfterIndexZero { position: 1, .. })
+        ),
+        "unexpected: {result:?}"
+    );
+
+    //* X still rebuilds with its own coinbase witness
+    assert_eq!(store.get_share(&original.block_hash()).unwrap(), original);
 }
 
 #[test]

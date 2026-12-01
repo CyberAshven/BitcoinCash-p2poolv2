@@ -187,13 +187,17 @@ relative to the candidate tip:
 
 `validate_below_pplns_depth` runs:
 - Pool difficulty (PoW)
+- Body-matches-header (commitment, witness root, and on Bitcoin Cash no witness data on share transactions)
 - Uncle validity
 - Block size
 - Transaction count
+- No coinbase-shaped transaction after index 0 (any transaction with a
+  single null-prevout input); both tiers run this, so such a block is
+  Invalid at any depth. Peer blocks are also rejected for it on arrival,
+  and the store refuses to write one
 
-Skips: coinbase structure, merkle root, witness commitment,
-transaction structure, script verification, prevout validation, MTP,
-bitcoin coinbase payout verification.
+Skips: coinbase structure, transaction structure, script verification,
+prevout validation, MTP, bitcoin coinbase payout verification.
 
 ### PPLNS zone (height > tip - PAYOUT_DEPTH)
 
@@ -229,6 +233,12 @@ height of the oldest coinbase ancestor in the output's spending chain
 - Coinbase outputs: `Height(block_height)`
 - Spending tx outputs: the oldest root of all inputs, where `Unknown` is
   older than every height
+- The coinbase is the transaction at index 0, by position. A
+  coinbase-shaped transaction at a later index could copy another
+  block's coinbase and overwrite the root its outputs record, so
+  `add_sharechain_txs` refuses such transactions with
+  `CoinbaseAfterIndexZero` and writes nothing. Every output row is
+  therefore a function of its txid, and rewriting it is harmless.
 
 Computed at write time in `add_sharechain_txs`
 (`oldest_coinbase_root_for_inputs`). In-block spending chains (output

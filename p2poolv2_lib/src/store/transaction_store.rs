@@ -5,6 +5,7 @@
 use super::{ColumnFamily, Store, writer::StoreError};
 use crate::shares::share_block::{
     ShareTransaction, SpendingPrevouts, Txids, extract_spending_prevouts,
+    first_coinbase_after_index_zero,
 };
 use crate::store::block_tx_metadata::{ChainMembership, TxMetadata};
 use bitcoin::consensus::{self, Decodable, Encodable, encode};
@@ -36,6 +37,18 @@ pub(crate) fn txids_key(blockhash: &BlockHash, suffix: &[u8]) -> Vec<u8> {
 /// `SpendsIndex` CFs.
 pub(crate) fn outpoint_key(txid: &Txid, index: u32) -> String {
     format!("{txid}:{index}")
+}
+
+/// Refuse share transactions that have a coinbase-shaped transaction after
+/// index 0, naming the first one.
+fn refuse_coinbase_after_index_zero(transactions: &[ShareTransaction]) -> Result<(), StoreError> {
+    match first_coinbase_after_index_zero(transactions) {
+        Some((position, transaction)) => Err(StoreError::CoinbaseAfterIndexZero {
+            txid: transaction.compute_txid(),
+            position,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Encoding tag of [`CoinbaseRoot::Height`].
@@ -618,12 +631,22 @@ impl Store {
     /// input is missing. A missing input is never an error here: the store
     /// cannot tell an output that never existed from one below its prune
     /// height that it never fetched, so validation gives the verdict.
+    ///
+    /// The coinbase is `transactions[0]`, by position, and also shape.
+    /// Returns `CoinbaseAfterIndexZero`, writing nothing, if a transaction
+    /// at a later index is coinbase-shaped: its outputs would overwrite the
+    /// `coinbase_root` of a coinbase with the same txid. With that rule in
+    /// place every output row is a function of its txid alone, so rewriting
+    /// one never changes the root of a previous transaction. Peer blocks are
+    /// rejected for it on arrival (`handle_share_block`); this refusal keeps
+    /// the rule for every other path into the store.
     pub(crate) fn add_sharechain_txs(
         &self,
         transactions: &[ShareTransaction],
         block_height: u32,
         batch: &mut rocksdb::WriteBatch,
     ) -> Result<Vec<TxMetadata>, StoreError> {
+        refuse_coinbase_after_index_zero(transactions)?;
         let inputs_cf = self.db.cf_handle(&ColumnFamily::Inputs).unwrap();
         let outputs_cf = self.db.cf_handle(&ColumnFamily::Outputs).unwrap();
         let mut txs_metadata = Vec::new();
@@ -632,7 +655,7 @@ impl Store {
         let mut batch_roots: HashMap<String, CoinbaseRoot> =
             HashMap::with_capacity(transactions.len() * 2);
 
-        for tx in transactions {
+        for (position, tx) in transactions.iter().enumerate() {
             let txid = tx.compute_txid();
             let metadata = self.add_tx_metadata(txid, tx, false, batch)?;
             txs_metadata.push(metadata);
@@ -646,7 +669,7 @@ impl Store {
                 batch.put_cf::<&[u8], Vec<u8>>(&inputs_cf, input_key.as_ref(), serialized);
             }
 
-            let is_coinbase = tx.0.is_coinbase();
+            let is_coinbase = position == 0 && tx.0.is_coinbase();
             let coinbase_root = if is_coinbase {
                 CoinbaseRoot::Height(block_height)
             } else {

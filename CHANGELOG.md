@@ -478,6 +478,10 @@ format and genesis re-pin.
 
 ### Fixed
 
+- Share coinbase is stored and looked up at transaction index 0 without a
+  redundant `Transactions` CF entry, and non-coinbase share transactions
+  carrying witness data are rejected on Bitcoin Cash admission (upstream
+  `p2poolv2` #820).
 - A share more than 120 seconds ahead of the local clock is no longer marked
   invalid for good. The verdict depends on the clock of each node, so the
   share is refused for now and accepted when offered again once its time has

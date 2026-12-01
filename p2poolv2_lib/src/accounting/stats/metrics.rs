@@ -1090,8 +1090,9 @@ mod tests {
     use crate::accounting::stats::pool_local_stats::save_pool_local_stats;
     use crate::store::found_block::FoundBlock;
     use crate::test_utils::{
-        TestShareBlockBuilder, build_confirmed_test_chain, confirm_test_block, genesis_for_tests,
-        setup_test_chain_store_handle, test_funding_transaction,
+        TestShareBlockBuilder, build_confirmed_test_chain, coinbase_outpoint, confirm_test_block,
+        funding_outpoint, genesis_for_tests, setup_test_chain_store_handle,
+        test_funding_transaction,
     };
     use bitcoin::TxMerkleNode;
     use bitcoin::hashes::Hash;
@@ -1620,7 +1621,7 @@ mod tests {
         let mut uncle = TestShareBlockBuilder::new()
             .prev_share_blockhash(blocks[1].block_hash().to_string())
             .time(1_700_000_050)
-            .add_transaction(test_funding_transaction(50))
+            .add_transaction(test_funding_transaction(coinbase_outpoint(&blocks[1]), 50))
             .build();
         uncle.template_merkle_branches = vec![TxMerkleNode::from_byte_array([50u8; 32])];
         chain_store_handle
@@ -1639,7 +1640,7 @@ mod tests {
         let mut extending_block = TestShareBlockBuilder::new()
             .prev_share_blockhash(blocks[2].block_hash().to_string())
             .time(1_700_000_003)
-            .add_transaction(test_funding_transaction(3))
+            .add_transaction(test_funding_transaction(funding_outpoint(&blocks[2]), 3))
             .uncles(vec![uncle.block_hash()])
             .build();
         extending_block.template_merkle_branches = vec![TxMerkleNode::from_byte_array([3u8; 32])];

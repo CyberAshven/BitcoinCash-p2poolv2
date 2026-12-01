@@ -275,9 +275,10 @@ mod tests {
     use p2poolv2_lib::address::Address;
     use p2poolv2_lib::address::share_owner::{self, ShareOwner};
     use p2poolv2_lib::test_utils::{
-        TestShareBlockBuilder, build_confirmed_test_chain, confirm_test_block, genesis_for_tests,
-        make_test_share_address, setup_test_bitcoin_cash_chain_store_handle,
-        setup_test_chain_store_handle, test_funding_transaction,
+        TestShareBlockBuilder, build_confirmed_test_chain, coinbase_outpoint, confirm_test_block,
+        funding_outpoint, genesis_for_tests, make_test_share_address,
+        setup_test_bitcoin_cash_chain_store_handle, setup_test_chain_store_handle,
+        test_funding_transaction,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -384,7 +385,7 @@ mod tests {
             .prev_share_blockhash(genesis.block_hash().to_string())
             .time(now_secs)
             .share_owner(owner)
-            .add_transaction(test_funding_transaction(1))
+            .add_transaction(test_funding_transaction(coinbase_outpoint(&genesis), 1))
             .build();
         confirm_test_block(&chain_store_handle, &block).await;
         let coinbase = &block.transactions[0].0;
@@ -434,7 +435,7 @@ mod tests {
         let unconfirmed = TestShareBlockBuilder::new()
             .prev_share_blockhash(blocks[2].block_hash().to_string())
             .time(blocks[2].header.time)
-            .add_transaction(test_funding_transaction(99))
+            .add_transaction(test_funding_transaction(funding_outpoint(&blocks[2]), 99))
             .build();
         chain_store_handle
             .add_share_block_and_organise_header(unconfirmed.clone())
