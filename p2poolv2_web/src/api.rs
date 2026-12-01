@@ -139,6 +139,12 @@ pub struct Site {
     /// the node runs without SV2; the help page then prints a placeholder.
     #[serde(default)]
     pub sv2_port: Option<u16>,
+    /// The node's stratum V2 authority public key, or absent when it runs
+    /// without Noise keys; the help page then prints `Not configured`.
+    /// Defaults while `/network` has not answered yet or an older node does
+    /// not send it.
+    #[serde(default)]
+    pub sv2_pubkey: Option<String>,
 }
 
 /// `/chain_info`.

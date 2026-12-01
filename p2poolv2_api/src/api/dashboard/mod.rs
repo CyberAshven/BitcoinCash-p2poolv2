@@ -117,6 +117,7 @@ pub(crate) fn site(state: &AppState) -> Site {
         auth: state.auth_user.is_some(),
         stratum_port: state.stratum_port,
         sv2_port: state.sv2_port,
+        sv2_pubkey: state.sv2_pubkey.clone(),
     }
 }
 

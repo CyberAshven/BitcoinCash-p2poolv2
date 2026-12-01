@@ -59,6 +59,7 @@ async fn build_test_state(node_handle: NodeHandle) -> (Arc<AppState>, tempfile::
         auth_token: None,
         stratum_port: 3333,
         sv2_port: None,
+        sv2_pubkey: None,
         pplns_window: None,
     });
     (state, temp_dir)
@@ -399,6 +400,7 @@ async fn test_metrics_endpoint_exposes_coinbase_split() {
         auth_token: None,
         stratum_port: 3333,
         sv2_port: None,
+        sv2_pubkey: None,
         pplns_window: None,
     });
 
@@ -509,6 +511,7 @@ async fn build_auth_test_state() -> (Arc<AppState>, tempfile::TempDir, String) {
         auth_token: Some(token),
         stratum_port: 3333,
         sv2_port: None,
+        sv2_pubkey: None,
         pplns_window: None,
     });
     (state, temp_dir, base64_credentials)
@@ -838,6 +841,7 @@ async fn test_cors_headers_present_when_enabled() {
         auth_token: None,
         stratum_port: 3333,
         sv2_port: None,
+        sv2_pubkey: None,
         pplns_window: None,
     });
 

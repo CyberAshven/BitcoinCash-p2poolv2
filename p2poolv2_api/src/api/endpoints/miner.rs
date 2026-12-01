@@ -758,6 +758,7 @@ mod tests {
             auth_token: None,
             stratum_port: 3333,
             sv2_port: None,
+            sv2_pubkey: None,
             pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
         });
         (state, temp_dir)

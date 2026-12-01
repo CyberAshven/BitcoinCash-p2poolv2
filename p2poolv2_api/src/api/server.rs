@@ -61,6 +61,10 @@ pub(crate) struct AppState {
     /// The port the stratum V2 endpoint listens on, or `None` when the node
     /// runs without SV2.
     pub(crate) sv2_port: Option<u16>,
+    /// The stratum V2 authority public key the node's SV2 endpoint pins, or
+    /// `None` when the node runs without Noise keys; the help page then
+    /// prints `Not configured`.
+    pub(crate) sv2_pubkey: Option<String>,
     /// The node's share chain PPLNS window, shared with the payout and
     /// validation code, with the snapshot `/miner` answers from. `None` when
     /// the node does not pay from it (Hydrapool mode), which turns `/miner`
@@ -279,7 +283,9 @@ pub(crate) fn build_router_with_history(
 /// node does not pay from it; `/miner` reads it. `stratum_port` and
 /// `sv2_port` are the ports the node's stratum endpoints listen on; the
 /// help page tells a miner to connect there, and `sv2_port` is `None` when
-/// the node runs without SV2.
+/// the node runs without SV2. `sv2_pubkey` is the authority public key the
+/// SV2 endpoint pins, or `None` without Noise keys; the help page prints
+/// `Not configured` then.
 #[allow(clippy::too_many_arguments)] // wiring constructor: each parameter is a distinct collaborator, a params struct would only move the list
 pub async fn start_api_server(
     config: ApiConfig,
@@ -293,6 +299,7 @@ pub async fn start_api_server(
     pplns_window: Option<Arc<RwLock<PplnsWindow>>>,
     stratum_port: u16,
     sv2_port: Option<u16>,
+    sv2_pubkey: Option<String>,
 ) -> Result<(oneshot::Sender<()>, u16), std::io::Error> {
     let app_config = AppConfig {
         network,
@@ -311,6 +318,7 @@ pub async fn start_api_server(
         auth_token: config.auth_token.clone(),
         stratum_port,
         sv2_port,
+        sv2_pubkey,
         pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
     });
 
