@@ -315,11 +315,12 @@ const SUBMISSION_WINDOW_SECS: u64 = 600;
 /// read live, else the newest of `history` inside the window that has one.
 /// Samples only accumulate when a metric goes quiet, so the newest one can
 /// be the stale value a stopped miner left behind; `fresh` cuts a sample
-/// that has outlived the window it measures, leaving the card a dash
-/// instead of frozen. With history, `current` is the newest sample's own
-/// value, so it takes the same test; with no samples `current` is the live
-/// window read and passes on its own. `now` is unix seconds the caller
-/// holds already (the page clock), not a clock read of its own.
+/// that has outlived the window it measures, so the card shows zero
+/// instead of a frozen value. With history, `current` is the newest
+/// sample's own value, so it takes the same test; with no samples
+/// `current` is the live window read and passes on its own. `now` is unix
+/// seconds the caller holds already (the page clock), not a clock read of
+/// its own.
 fn local_rate(
     current: Option<f64>,
     history: &[HashratePoint],
@@ -341,6 +342,12 @@ fn local_rate(
             .filter(|point| fresh(now.saturating_sub(point.time)))
             .find_map(|point| point.local_hashrate)
     })
+}
+
+/// The Node hashrate card's text for `rate`: formatted, or `0.00 H/s`
+/// when no rate is known, so the card shows zero instead of the dash.
+fn fmt_local_rate(rate: Option<f64>) -> String {
+    rate.map_or_else(|| fmt_hashrate(0.0), fmt_hashrate)
 }
 
 /// The first error among the overview's requests, shown above it as the
@@ -506,8 +513,9 @@ pub fn OverviewPage() -> impl IntoView {
         loaded(&sharechain, |data| to_points(&data.workers)).unwrap_or_default()
     });
     // Harmonize the KPI cards: fall back to the newest non-null history
-    // sample when the live read is unknown, so all three cards show a value
-    // (or all show the dash) together.
+    // sample when the live read is unknown. Pool and network then show a
+    // value or the dash together; the node card prints zero for a rate
+    // still unknown.
     let pool_rate = Signal::derive(move || {
         loaded(&hashrate, |hashrate| {
             let newest = hashrate.pool_hashrate.or_else(|| {
@@ -559,7 +567,7 @@ pub fn OverviewPage() -> impl IntoView {
             let newest = local_rate(hashrate.local_hashrate, &hashrate.history, now, |age| {
                 age <= SUBMISSION_WINDOW_SECS
             });
-            optional(newest, fmt_hashrate)
+            fmt_local_rate(newest)
         })
         .unwrap_or_else(|| UNKNOWN.to_string())
     });
@@ -1390,5 +1398,15 @@ mod tests {
         // No samples yet: the response's rate is the live window read, not
         // a stored value, and stands on its own.
         assert_eq!(local_rate(Some(42.0e9), &[], 10_000, fresh), Some(42.0e9));
+    }
+
+    #[test]
+    fn test_the_node_hashrate_card_prints_zero_when_no_rate_is_known() {
+        assert_eq!(fmt_local_rate(None), "0.00 H/s");
+        assert_eq!(
+            fmt_local_rate(Some(37.3e9)),
+            "37.3 GH/s",
+            "a known rate still formats the same way"
+        );
     }
 }
