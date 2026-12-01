@@ -582,6 +582,7 @@ format and genesis re-pin.
 
 ### Security
 
+- Updated `curve25519-dalek` to `5.1.0` (upstream `p2poolv2` #838).
 - `p2poolv2_cli gen-auth` prints no credential: the `auth_user` and
   `auth_token` lines go to a new owner-only file, `api-credentials.toml` by
   default (`--credentials-file`), and an existing file stops the run before
