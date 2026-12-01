@@ -74,7 +74,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::ops::ControlFlow;
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 use tracing::{debug, error, info};
@@ -602,6 +602,9 @@ struct NodeActor {
     weak_share_relay: Option<WeakRelayReceiver>,
     /// Peer-sourced weak-share hashes waiting for the next announce.
     pending_weak_announcements: PendingWeakAnnouncements,
+    /// Peer asked at the previous stale-tip retry, so the next retry asks a
+    /// different peer.
+    last_sync_retry_peer: Option<libp2p::PeerId>,
 }
 
 /// The next weak share to relay, or never when there is no relay.
@@ -922,6 +925,7 @@ impl NodeActor {
                 share_transaction_relay,
                 weak_share_relay,
                 pending_weak_announcements: PendingWeakAnnouncements::new(),
+                last_sync_retry_peer: None,
             },
             stopping_rx,
         ))
@@ -1351,12 +1355,8 @@ impl NodeActor {
         }
 
         let peers = self.node.share_chain_peers();
-        if !peers.is_empty() {
-            let now_secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs() as usize;
-            let peer_id = peers[now_secs % peers.len()];
+        if let Some(peer_id) = next_sync_retry_peer(&peers, self.last_sync_retry_peer) {
+            self.last_sync_retry_peer = Some(peer_id);
             info!("Chain tip stale, sending getheaders to peer {peer_id}");
             match build_getheaders_message(&self.chain_store_handle, 0) {
                 Ok(getheaders_request) => {
@@ -1383,6 +1383,25 @@ pub(crate) fn bitcoin_cash_tick_schedule(config: &Config) -> TickSchedule {
         .stratum
         .bitcoin_cash_network
         .map_or(TickSchedule::TEN_MINUTES, TickSchedule::for_network)
+}
+
+/// Select the next connected peer for stale-tip recovery.
+///
+/// Peers are ordered by id and selection moves to the first peer after the
+/// previous one, wrapping around. This keeps rotation stable as peers connect
+/// and disconnect.
+fn next_sync_retry_peer(
+    peers: &[libp2p::PeerId],
+    last: Option<libp2p::PeerId>,
+) -> Option<libp2p::PeerId> {
+    let mut sorted = peers.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    let next = match last {
+        Some(last) => sorted.iter().find(|peer| **peer > last).or(sorted.first()),
+        None => sorted.first(),
+    };
+    next.copied()
 }
 
 #[cfg(test)]
