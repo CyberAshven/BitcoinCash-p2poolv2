@@ -534,7 +534,7 @@ async fn overview(
     // submissions. The sample fallback keeps the card alive through the gap
     // before the first sample, but only for samples inside the same
     // submission window they measure: an older sample cannot say what the
-    // rate is now, so a card whose miner stopped ages to a dash instead of
+    // rate is now, so a card whose miner stopped shows zero instead of
     // freezing on the last value it saw.
     let local_hashrate = metrics.local_submission_hashrate(now).or_else(|| {
         samples
@@ -545,7 +545,8 @@ async fn overview(
     });
     // Harmonize with the pool KPI: fall back to the newest non-null sample
     // when the live recompute has too few shares to form a span, so both
-    // cards show a value (or both show the dash) together.
+    // cards read the same history. The node card then prints zero for a
+    // rate still unknown; the pool card keeps the dash.
     let pool_hashrate =
         pool_hashrate.or_else(|| samples.iter().rev().find_map(|sample| sample.pool));
     let blocks_found = blocks.len();
