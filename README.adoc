@@ -268,7 +268,7 @@ https://cyberashven.github.io/BitcoinCash-p2poolv2/#donate[donate section]
 shows both with QR codes and Open in wallet links, and GitHub's Sponsor
 button (link:.github/FUNDING.yml[.github/FUNDING.yml]) links there.
 
-== License
+=== License
 
 The fork, as distributed, is licensed under the GNU Affero General Public
 License, version 3 (AGPL-3.0): see decision 13 in
