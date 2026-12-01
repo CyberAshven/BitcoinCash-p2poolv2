@@ -20,6 +20,7 @@ use crate::api::endpoints::miner::{MinerResponse, MinerShare};
 use crate::api::endpoints::share::ShareLookupOutput;
 use bitcoin::{BlockHash, CompactTarget, Target};
 use maud::{DOCTYPE, Markup, html};
+use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
 use p2poolv2_lib::store::found_block::EffortSnapshot;
@@ -209,6 +210,9 @@ pub(crate) struct Site {
     /// The port the stratum V2 endpoint listens on, or `None` when the node
     /// runs without SV2; the help page then prints a placeholder.
     pub(crate) sv2_port: Option<u16>,
+    /// The stratum V2 authority public key the node pins, or `None` when it
+    /// runs without Noise keys; the help page then prints `Not configured`.
+    pub(crate) sv2_pubkey: Option<String>,
 }
 
 /// The menu bar's pages.
@@ -2040,41 +2044,156 @@ pub(crate) fn share(view: &ShareView) -> Markup {
     )
 }
 
+/// The network this node's badge names, or `None` when the badge is not one
+/// of the four Bitcoin Cash networks, so the help page never prints a prefix
+/// or a CLI network name from the wrong network.
+fn badge_network(badge: &str) -> Option<BchShareNetwork> {
+    match badge {
+        "mainnet" => Some(BchShareNetwork::Mainnet),
+        "chipnet" => Some(BchShareNetwork::Chipnet),
+        "regtest" => Some(BchShareNetwork::Regtest),
+        "scalenet" => Some(BchShareNetwork::Scalenet),
+        _ => None,
+    }
+}
+
+/// The share address prefix `p2p=` expects on this node's network, with its
+/// trailing colon, or an empty string when the badge names no known network,
+/// so the page renders the bare placeholder rather than a prefix that might
+/// not be this node's.
+fn share_prefix(badge: &str) -> String {
+    badge_network(badge).map_or_else(String::new, |network| format!("{}:", network.prefix()))
+}
+
+/// The CashAddr prefix of a payout address on this node's network, with its
+/// trailing colon, or an empty string when the badge names no known network,
+/// so the example renders bare rather than with a prefix from the wrong
+/// network.
+fn payout_prefix(badge: &str) -> String {
+    badge_network(badge).map_or_else(String::new, |network| {
+        format!("{}:", network.payout_prefix())
+    })
+}
+
+/// The badge as the CLI's `--network` name, or the placeholder when it is
+/// not one of the four Bitcoin Cash networks.
+fn network_name(badge: &str) -> &str {
+    badge_network(badge).map_or("<network>", |_| badge)
+}
+
 pub(crate) fn help(site: &Site, host: &str) -> Markup {
     // The host the operator browsed the dashboard with: a miner on the
     // same network reaches this node at it. Absent (HTTP/1.0, or a client
     // that sent no Host header) falls back to the placeholder.
     let stratum_host = if host.is_empty() { "<this node>" } else { host };
     let stratum_url = format!("stratum+tcp://{stratum_host}:{}", site.stratum_port);
-    // SV2 mirrors the SV1 list: the same host on the SV2 port, the
-    // identity packed into SV2's user_identity field, and the authority
-    // public key pinned instead of a password (SV2 has none; the pin
-    // matters only when the node runs Noise keys).
+    // Stratum V2 leads inside the section: the same discovered host on
+    // the SV2 port, the identity packed into SV2's user_identity field,
+    // and the authority public key pinned for the Noise handshake (SV2 has
+    // no password itself: p2p= and the options ride after a comma in the
+    // identity, and the page labels them Password: and Options: so the
+    // list reads like the SV1 one below; the pin matters only when the
+    // node runs Noise keys, whose handshake encrypts every frame).
     let sv2_port = site
         .sv2_port
         .map_or_else(|| "<sv2 port>".to_string(), |port| port.to_string());
     let sv2_host = format!("{stratum_host}:{sv2_port}");
+    let sv2_pubkey = site.sv2_pubkey.as_deref().unwrap_or("Not configured");
+    // The Pickaxe example must stay runnable-looking: with no key on the
+    // node it carries a placeholder, never the bullet's "Not configured"
+    // status word.
+    let upstream_key = site
+        .sv2_pubkey
+        .as_deref()
+        .unwrap_or("<SV2 authority pubkey>");
+    let p2p_prefix = share_prefix(&site.badge);
+    let payout_example = payout_prefix(&site.badge);
+    let network = network_name(&site.badge);
     let body = html! {
         div.panel {
             div.banner-warn role="status" {
                 "P2Poolv2 is alpha software, mine at your own risk!"
             }
             div.help-section {
-                h3 { "Connect a miner" }
-                p { "Stratum V1: point the miner at this node's stratum port." }
-                ul {
-                    li { "URL: " code { (stratum_url) } }
-                    li { "User: " code { "<payout address>.<worker name>" } }
-                    li { "Password: " code { "p2p=<share chain address>" } ", which names who owns your shares." }
+                h3 { "Derive your share chain address" }
+                p {
+                    "A share chain address owns the shares your miner produces on this pool."
+                    br;
+                    "It is a separate address from your payout address: a found block pays "
+                    "the payout address, while the shares the address owns can be sold."
                 }
+                p {
+                    "Make it from a P2PKH receiving address of a wallet you control, on "
+                    "this node's network. The command takes an address, never a private key."
+                }
+                ul {
+                    li {
+                        "Command: "
+                        code { "p2poolv2_cli bch-share-address --network <network> <payout address>" }
+                        br;
+                        "Example: "
+                        code { "p2poolv2_cli bch-share-address --network " (network) " " (payout_example) "qz..." }
+                    }
+                }
+                p {
+                    "p2poolv2_cli available at "
+                    a href="https://github.com/CyberAshven/BitcoinCash-p2poolv2" {
+                        "https://github.com/CyberAshven/BitcoinCash-p2poolv2"
+                    }
+                }
+            }
+            div.help-section {
+                h3 { "Connect a miner" }
                 p { "Stratum V2: point the miner at this node's SV2 port and pin its authority key." }
                 ul {
                     li { "Host: " code { (sv2_host) } }
-                    li { "User: " code { "<payout address>.<worker>,p2p=<share chain address>" } }
-                    li { "Key: pin the node's authority public key" }
+                    li {
+                        "User: " code { "<payout address>.<worker>" }
+                        ", e.g. " code { (payout_example) "qz....bitaxe" }
+                    }
+                    li {
+                        "Password: " code { "p2p=<share chain address>" }
+                        ", e.g. " code { "p2p=" (p2p_prefix) "qq..." }
+                        br;
+                        "Options: " code { "donation=<%>" } ", " code { "min-payout=<sats>" }
+                        " and " code { "fee-tolerance=<%>" } " after a comma in the password."
+                        br;
+                        "Example: " code { "p2p=" (p2p_prefix) "qq...,donation=1.5,min-payout=10000" }
+                    }
+                    li {
+                        "If miner config has no password field: "
+                        code { "<payout address>.<worker>,p2p=<share chain address>,donation=<%>" }
+                        br;
+                        "Example: "
+                        code { (payout_example) "qz....bitaxe,p2p=" (p2p_prefix) "qq...,donation=1.5" }
+                    }
+                    li { "SV2 Authority Pubkey: " code { (sv2_pubkey) } }
                 }
-                p { "SV1 devices can mine through an SV2 translator." }
-                p { "Get a share chain address with " code { "p2poolv2_cli bch-share-address" } "." }
+                p {
+                    "Stratum V1: SV1 devices can mine through an SV2 translator such as "
+                    a href="https://github.com/CyberAshven/pickaxe-miner" { "Pickaxe" } "."
+                }
+                p { "Launch Pickaxe:" }
+                code {
+                    "pickaxe stratum-v2 serve \\"
+                    br;
+                    "--sv1-listen <your IP>:<port> \\"
+                    br;
+                    "--upstream " (sv2_host) " \\"
+                    br;
+                    "--upstream-key " (upstream_key) " \\"
+                    br;
+                    "--upstream-user <payout address>.<worker>,p2p=<share chain address> \\"
+                    br;
+                    "--donation 0"
+                }
+                p { "Point your SV1 miner at " code { "sv1-listen IP:port" } }
+                p { "Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port." }
+                ul {
+                    li { "URL: " code { (stratum_url) } }
+                    li { "User: " code { "<payout address>.<worker name>" } }
+                    li { "Password: " code { "p2p=<share chain address>" } }
+                }
             }
             div.help-section {
                 h3 { "Pages" }
@@ -2212,6 +2331,7 @@ mod tests {
             auth: true,
             stratum_port: 3333,
             sv2_port: Some(3336),
+            sv2_pubkey: Some("9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8".to_string()),
         }
     }
 
@@ -2690,6 +2810,7 @@ mod tests {
                 auth: false,
                 stratum_port: 3333,
                 sv2_port: None,
+                sv2_pubkey: None,
             },
             "Dashboard",
             Tab::Dashboard,
@@ -2922,10 +3043,176 @@ mod tests {
         assert!(
             page.contains("&lt;payout address&gt;.&lt;worker&gt;,p2p=&lt;share chain address&gt;")
         );
-        assert!(page.contains("Key: pin the node's authority public key"));
-        assert!(page.contains("SV1 devices can mine through an SV2 translator."));
+        assert!(page.contains(
+            "SV2 Authority Pubkey: <code>9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8</code>"
+        ));
+        assert!(page.contains("SV1 devices can mine through an SV2 translator such as"));
         assert!(!page.contains("&lt;stratum port&gt;"));
         assert!(!page.contains("&lt;sv2 port&gt;"));
+    }
+
+    #[test]
+    fn the_help_page_writes_the_generic_share_address_command() {
+        let page = help(&site(), "").into_string();
+        assert!(page.contains(
+            "Command: <code>p2poolv2_cli bch-share-address --network &lt;network&gt; &lt;payout address&gt;</code>"
+        ));
+        assert!(page.contains(
+            "Example: <code>p2poolv2_cli bch-share-address --network chipnet bchtest:qz...</code>"
+        ));
+    }
+
+    #[test]
+    fn the_password_bullet_lists_the_options_after_the_p2p_identity() {
+        let page = help(&site(), "").into_string();
+        assert!(page.contains(
+            "Options: <code>donation=&lt;%&gt;</code>, <code>min-payout=&lt;sats&gt;</code> and <code>fee-tolerance=&lt;%&gt;</code> after a comma in the password."
+        ));
+        assert!(
+            page.contains("Example: <code>p2p=tp2pool:qq...,donation=1.5,min-payout=10000</code>")
+        );
+    }
+
+    #[test]
+    fn the_no_password_bullet_joins_the_user_identity_and_the_p2p_identity() {
+        let page = help(&site(), "").into_string();
+        assert!(page.contains(
+            "If miner config has no password field: <code>&lt;payout address&gt;.&lt;worker&gt;,p2p=&lt;share chain address&gt;,donation=&lt;%&gt;</code>"
+        ));
+        assert!(
+            page.contains(
+                "Example: <code>bchtest:qz....bitaxe,p2p=tp2pool:qq...,donation=1.5</code>"
+            )
+        );
+    }
+
+    #[test]
+    fn the_pubkey_bullet_pins_the_configured_key() {
+        let page = help(&site(), "").into_string();
+        assert!(page.contains(
+            "SV2 Authority Pubkey: <code>9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8</code>"
+        ));
+        assert!(
+            page.contains("--upstream-key 9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8 \\")
+        );
+    }
+
+    #[test]
+    fn the_pubkey_bullet_says_not_configured_without_noise_keys() {
+        let mut site = site();
+        site.sv2_pubkey = None;
+        let page = help(&site, "").into_string();
+        assert!(page.contains("SV2 Authority Pubkey: <code>Not configured</code>"));
+    }
+
+    #[test]
+    fn the_pickaxe_command_carries_a_placeholder_without_noise_keys() {
+        let mut site = site();
+        site.sv2_pubkey = None;
+        let page = help(&site, "").into_string();
+        assert!(page.contains("--upstream-key &lt;SV2 authority pubkey&gt; \\"));
+        // The status word never lands inside the runnable command.
+        assert!(!page.contains("--upstream-key Not configured"));
+    }
+
+    #[test]
+    fn the_pickaxe_upstream_user_carries_the_share_address() {
+        let page = help(&site(), "").into_string();
+        // Pickaxe sends --upstream-user as both SV1 username and password,
+        // so p2p= must ride in it after a comma.
+        assert!(page.contains(
+            "--upstream-user &lt;payout address&gt;.&lt;worker&gt;,p2p=&lt;share chain address&gt;"
+        ));
+        // The bare form, without the share address, is gone.
+        assert!(!page.contains("--upstream-user &lt;payout address&gt;.&lt;worker&gt;</code>"));
+    }
+
+    #[test]
+    fn the_pickaxe_launch_block_ends_with_zero_donation() {
+        let page = help(&site(), "").into_string();
+        // The runnable command ends with the donation flag, after the
+        // upstream-user line's continuation.
+        assert!(page.contains("&lt;share chain address&gt; \\<br>--donation 0</code>"));
+    }
+
+    #[test]
+    fn the_pickaxe_launch_block_runs_the_release_binary_name() {
+        let page = help(&site(), "").into_string();
+        // Releases ship the binary as `pickaxe` (release.yml installs it
+        // to dist/.../pickaxe); pickaxe_miner is only the cargo artifact
+        // name, so the command a copy-paste runs starts with pickaxe.
+        assert!(page.contains("<code>pickaxe stratum-v2 serve \\<br>"));
+        assert!(!page.contains("pickaxe_miner stratum-v2"));
+    }
+
+    #[test]
+    fn the_pickaxe_launch_block_has_no_bullet() {
+        let page = help(&site(), "").into_string();
+        // The command sits in a bare code element, not a list item.
+        assert!(page.contains("<p>Launch Pickaxe:</p><code>"));
+        assert!(!page.contains("Launch Pickaxe:</p><ul><li><code>"));
+    }
+
+    #[test]
+    fn the_sv1_password_line_ends_after_the_share_address() {
+        let page = help(&site(), "").into_string();
+        assert!(page.contains("<li>Password: <code>p2p=&lt;share chain address&gt;</code></li>"));
+        assert!(!page.contains("which names who owns your shares"));
+    }
+
+    #[test]
+    fn the_chipnet_badge_uses_the_testnet_prefixes() {
+        let page = help(&site(), "").into_string();
+        assert!(page.contains("<code>p2p=tp2pool:qq...</code>"));
+        assert!(page.contains("<code>bchtest:qz....bitaxe</code>"));
+    }
+
+    #[test]
+    fn the_mainnet_badge_uses_the_mainnet_prefixes() {
+        let mut site = site();
+        site.badge = "mainnet".to_string();
+        let page = help(&site, "").into_string();
+        assert!(page.contains("<code>p2p=p2pool:qq...</code>"));
+        assert!(page.contains("<code>bitcoincash:qz....bitaxe</code>"));
+        assert!(page.contains("--network mainnet bitcoincash:qz...</code>"));
+    }
+
+    #[test]
+    fn the_regtest_badge_uses_the_regtest_prefixes() {
+        let mut site = site();
+        site.badge = "regtest".to_string();
+        let page = help(&site, "").into_string();
+        assert!(page.contains("<code>p2p=rp2pool:qq...</code>"));
+        assert!(page.contains("<code>bchreg:qz....bitaxe</code>"));
+        assert!(page.contains("--network regtest bchreg:qz...</code>"));
+    }
+
+    #[test]
+    fn the_scalenet_badge_uses_the_scalenet_prefixes() {
+        let mut site = site();
+        site.badge = "scalenet".to_string();
+        let page = help(&site, "").into_string();
+        assert!(page.contains("<code>p2p=sp2pool:qq...</code>"));
+        assert!(page.contains("<code>bchtest:qz....bitaxe</code>"));
+        assert!(page.contains("--network scalenet bchtest:qz...</code>"));
+    }
+
+    #[test]
+    fn an_unknown_badge_renders_bare_prefixes_and_the_network_placeholder() {
+        let mut site = site();
+        site.badge = "bitcoin".to_string();
+        let page = help(&site, "").into_string();
+        assert!(page.contains(", e.g. <code>p2p=qq...</code>"));
+        assert!(page.contains("Example: <code>p2p=qq...,donation=1.5,min-payout=10000</code>"));
+        assert!(page.contains("Example: <code>qz....bitaxe,p2p=qq...,donation=1.5</code>"));
+        assert!(page.contains("--network &lt;network&gt; qz...</code>"));
+        // No prefix from any of the four networks leaks in.
+        assert!(!page.contains("p2pool:"));
+        assert!(!page.contains("rp2pool:"));
+        assert!(!page.contains("sp2pool:"));
+        assert!(!page.contains("bitcoincash:"));
+        assert!(!page.contains("bchtest:"));
+        assert!(!page.contains("bchreg:"));
     }
 
     #[test]

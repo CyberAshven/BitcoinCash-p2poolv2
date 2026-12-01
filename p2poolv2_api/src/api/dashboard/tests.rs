@@ -51,6 +51,7 @@ async fn build_state(
         auth_token,
         stratum_port: 3333,
         sv2_port: Some(3336),
+        sv2_pubkey: Some("9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8".to_string()),
         pplns_window: None,
     });
     (state, store_dir, metrics_dir)
@@ -612,7 +613,7 @@ async fn the_network_is_named_as_the_header_names_it() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
-        r#"{"network":"Bitcoin Cash chipnet","badge":"chipnet","auth":false,"stratum_port":3333,"sv2_port":3336}"#
+        r#"{"network":"Bitcoin Cash chipnet","badge":"chipnet","auth":false,"stratum_port":3333,"sv2_port":3336,"sv2_pubkey":"9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8"}"#
     );
 }
 
