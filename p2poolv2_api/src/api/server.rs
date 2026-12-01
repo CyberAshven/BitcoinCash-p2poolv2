@@ -31,13 +31,15 @@ use p2poolv2_lib::{
     store::found_block::FoundBlock,
 };
 use serde::Deserialize;
+use std::io;
+use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use std::{net::SocketAddr, sync::Arc};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio::sync::oneshot;
+use tokio::net::{TcpListener, lookup_host};
+use tokio::sync::{oneshot, watch};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
 use tower_http::services::{ServeDir, ServeFile};
@@ -267,6 +269,12 @@ pub(crate) fn build_router_with_history(
 
 /// Start the API server and return a shutdown channel and the actual bound port.
 ///
+/// `config.hostname` may be an IP literal or a hostname. A hostname is
+/// resolved and the server listens on every address it resolves to,
+/// all on the same port. Addresses that fail to bind are logged as
+/// warnings; startup fails only if no address could be bound. Sending
+/// on (or dropping) the returned channel stops every listener.
+///
 /// `pplns_window` is the node's share chain PPLNS window, or `None` when the
 /// node does not pay from it; `/miner` reads it. `stratum_port` and
 /// `sv2_port` are the ports the node's stratum endpoints listen on; the
@@ -307,10 +315,6 @@ pub async fn start_api_server(
     });
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-    let addr = SocketAddr::new(
-        std::net::IpAddr::V4(config.hostname.parse().unwrap()),
-        config.port,
-    );
     // The dashboard's history, filled once a minute. The sampler holds it
     // weakly and is aborted when the server stops, so neither outlives it.
     let history = Arc::new(dashboard::history::HashrateHistory::default());
@@ -348,32 +352,112 @@ pub async fn start_api_server(
     }
     let app = build_router_with_history(app_state, app_config, history, web);
 
-    let listener = match tokio::net::TcpListener::bind(addr).await {
-        Ok(listener) => listener,
-        Err(e) => return Err(e),
-    };
+    let addresses = resolve_addresses(&config.hostname, config.port).await?;
+    let (listeners, actual_port) = bind_addresses(&addresses).await?;
 
-    let actual_port = listener.local_addr()?.port();
-    info!(
-        "API server listening on {}:{}",
-        config.hostname, actual_port
-    );
-
+    //* Fan the single shutdown signal out to every listener.
+    let (stop_sender, stop_receiver) = watch::channel(false);
     tokio::spawn(async move {
-        let result = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = shutdown_rx.await;
-                info!("API server shutdown signal received");
-            })
-            .await
-            .map_err(|e| ApiError::ServerError(e.to_string()));
+        let _ = shutdown_rx.await;
+        info!("API server shutdown signal received");
         sampler.abort();
-        result?;
-
-        info!("API server stopped");
-        Ok::<(), ApiError>(())
+        let _ = stop_sender.send(true);
     });
+
+    for listener in listeners {
+        tokio::spawn(serve_listener(listener, app.clone(), stop_receiver.clone()));
+    }
     Ok((shutdown_tx, actual_port))
+}
+
+/// Resolve the configured hostname and port to the socket addresses to
+/// bind, in resolver order with duplicates removed.
+///
+/// Resolvers can return the same address more than once (for example
+/// when /etc/hosts lists localhost on two lines); binding it twice
+/// would log a spurious bind failure. A lookup failure is returned with
+/// the hostname and port added, so the operator can tell which
+/// `api.hostname` value failed to resolve.
+async fn resolve_addresses(hostname: &str, port: u16) -> Result<Vec<SocketAddr>, io::Error> {
+    let resolved = lookup_host((hostname, port)).await.map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("API server could not resolve {hostname}:{port}: {error}"),
+        )
+    })?;
+    let mut addresses = Vec::with_capacity(resolved.size_hint().0);
+    for address in resolved {
+        if !addresses.contains(&address) {
+            addresses.push(address);
+        }
+    }
+    Ok(addresses)
+}
+
+/// Bind a listener on each address and return the listeners with their
+/// shared port.
+///
+/// When the requested port is 0 (used by tests; the node config rejects
+/// it), the port the OS picks for the first successful bind is reused
+/// for the remaining addresses, so all listeners share one port. An
+/// address that fails to bind is logged as a warning and skipped. If no
+/// address binds, returns the last bind error with context added, or
+/// `AddrNotAvailable` when there are no addresses.
+///
+/// Serving on a subset of the resolved addresses is intended policy,
+/// matching Bitcoin Core's RPC server: startup succeeds as long as at
+/// least one address binds, and each failed address is reported in the
+/// log.
+async fn bind_addresses(addresses: &[SocketAddr]) -> Result<(Vec<TcpListener>, u16), io::Error> {
+    let mut listeners = Vec::with_capacity(addresses.len());
+    let mut bound_port = addresses.first().map_or(0, SocketAddr::port);
+    let mut last_error = None;
+    for address in addresses {
+        let mut address = *address;
+        address.set_port(bound_port);
+        match TcpListener::bind(address).await {
+            Ok(listener) => {
+                let local_address = listener.local_addr()?;
+                info!("API server listening on {local_address}");
+                bound_port = local_address.port();
+                listeners.push(listener);
+            }
+            Err(error) => {
+                warn!("API server could not bind {address}: {error}");
+                last_error = Some(error);
+            }
+        }
+    }
+    if listeners.is_empty() {
+        let error = last_error.unwrap_or_else(|| {
+            io::Error::new(io::ErrorKind::AddrNotAvailable, "no addresses to bind")
+        });
+        return Err(io::Error::new(
+            error.kind(),
+            format!("API server could not bind any address: {error}"),
+        ));
+    }
+    Ok((listeners, bound_port))
+}
+
+/// Serve the router on one listener until the stop signal is set.
+async fn serve_listener(
+    listener: TcpListener,
+    app: Router,
+    mut stop_receiver: watch::Receiver<bool>,
+) -> Result<(), ApiError> {
+    let local_address = listener
+        .local_addr()
+        .map_err(|error| ApiError::ServerError(error.to_string()))?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            let _ = stop_receiver.wait_for(|stopped| *stopped).await;
+        })
+        .await
+        .map_err(|error| ApiError::ServerError(error.to_string()))?;
+
+    info!("API server stopped listening on {local_address}");
+    Ok(())
 }
 
 async fn health_check() -> String {

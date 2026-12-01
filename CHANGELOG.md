@@ -117,6 +117,9 @@ format and genesis re-pin.
   read newest first from the end of the store without walking the rest, from
   upstream `64934868` and `9afcdeff`. The response stays a bare array, and
   without `num` it still lists every found block, as the dashboards need.
+- API server resolves hostnames and binds every resolved address (including
+  IPv6 literals) on one shared port, `p2poolv2_cli` brackets IPv6 literals in
+  API URLs, and `Config::load` rejects `api.port = 0` (upstream `p2poolv2` #829).
 - `p2poolv2_cli --db-path <store> db version` prints the store format version
   a store records and the one the binary writes. It opens the store
   read-only as it is on disk and reports an older or newer store instead of
