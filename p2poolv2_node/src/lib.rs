@@ -469,7 +469,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         if let Err(e) = started
             && *exit_receiver_gbt.borrow() == ShutdownReason::None
         {
-            tracing::error!("Failed to fetch block template. Shutting down. \n {e}");
+            error!("Block template fetcher failed. Shutting down. \n {e}");
             let _ = exit_sender_gbt.send(ShutdownReason::Error);
         }
     });

@@ -1011,3 +1011,82 @@ async fn test_request_with_4xx_http_error() {
         panic!("Expected BitcoindRpcError::HttpError, got {result:?}");
     }
 }
+
+/// Bitcoin Core answers a failed JSON-RPC 1.0 request with HTTP 500 and
+/// the error object in the body. The client reports the node's code and
+/// message rather than the raw body, even when `result` and `id` are omitted.
+#[tokio::test]
+async fn test_request_with_http_500_json_rpc_error_returns_rpc_error() {
+    let mock_server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(header("Authorization", "Basic cDJwb29sOnAycG9vbA=="))
+        .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+            "result": null,
+            "error": {"code": -32601, "message": "Method not found"},
+            "id": 0
+        })))
+        .mount(&mock_server)
+        .await;
+
+    let client = BitcoindRpcClient::new(&mock_server.uri(), "p2pool", "p2pool").unwrap();
+    let result: Result<f64, BitcoindRpcError> = client.get_difficulty().await;
+
+    if let Err(BitcoindRpcError::RpcError { code, message }) = result {
+        assert_eq!(code, -32601);
+        assert_eq!(message, "Method not found");
+    } else {
+        panic!("Expected BitcoindRpcError::RpcError, got {result:?}");
+    }
+}
+
+/// A node refuses getblocktemplate with RPC_INVALID_PARAMETER when an active
+/// deployment requires a rule we did not declare. The refusal is reported as
+/// an invalid parameter and is not retried.
+#[tokio::test]
+async fn test_getblocktemplate_invalid_parameter_is_not_retried() {
+    let mock_server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(header("Authorization", "Basic cDJwb29sOnAycG9vbA=="))
+        .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+            "result": null,
+            "error": {
+                "code": -8,
+                "message": "Support for 'futurerule' rule requires explicit client support"
+            },
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&mock_server)
+        .await;
+
+    let client = BitcoindRpcClient::new(&mock_server.uri(), "p2pool", "p2pool").unwrap();
+    let error = client
+        .getblocktemplate(bitcoin::Network::Bitcoin)
+        .await
+        .unwrap_err();
+
+    assert!(error.is_invalid_parameter());
+    assert_eq!(
+        error.to_string(),
+        "RPC error -8: Support for 'futurerule' rule requires explicit client support"
+    );
+    //* Dropping the server checks the single expected request
+    drop(mock_server);
+}
+
+/// A node in initial block download refuses getblocktemplate with
+/// RPC_CLIENT_IN_INITIAL_DOWNLOAD. That passes on its own and is not an
+/// invalid parameter.
+#[test]
+fn test_is_invalid_parameter_false_for_initial_download() {
+    let error = BitcoindRpcError::RpcError {
+        code: -10,
+        message: "Bitcoin Core is in initial sync and waiting for blocks...".to_string(),
+    };
+
+    assert!(!error.is_invalid_parameter());
+}

@@ -8,7 +8,7 @@ use crate::stratum::work::error::WorkError;
 use crate::stratum::work::notify::{NotifyCmd, NotifySender};
 use bitcoin::TxMerkleNode;
 use bitcoin::hashes::{Hash, sha256d};
-use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient};
+use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -159,6 +159,72 @@ fn parse_bch_block_template(json: &str) -> Result<BlockTemplate, WorkError> {
     Ok(template)
 }
 
+/// Template fetch outcome: a ready template, or no usable template this cycle.
+enum TemplateOutcome {
+    Ready(Arc<BlockTemplate>),
+    Unavailable,
+}
+
+/// Template fetch failure classified by whether polling may recover.
+#[derive(Debug)]
+enum FetchError {
+    /// Node rejected the request parameters (`-8`) or required an unknown
+    /// `!rule`. Retrying gets the same refusal, so `start_gbt` must exit.
+    Fatal(WorkError),
+    /// Transient node, parse, or BCH template validation error that leaves the
+    /// node running to retry on the next tick or trigger.
+    Transient(WorkError),
+}
+
+impl FetchError {
+    fn into_work_error(self) -> WorkError {
+        match self {
+            FetchError::Fatal(error) | FetchError::Transient(error) => error,
+        }
+    }
+}
+
+/// Validate a full BCH `getblocktemplate` result, separating fatal required-rule
+/// or `-8` parameter refusals from transient failures and mismatched Bitcoin rules.
+fn finish_bch_full_template(
+    rpc_result: Result<String, BitcoindRpcError>,
+    mut light_log: Option<&mut LightTemplateLog>,
+    unavailable_detail: Option<&str>,
+) -> Result<Option<BlockTemplate>, FetchError> {
+    let json = match rpc_result {
+        Ok(json) => json,
+        Err(error) if error.is_method_not_found() => {
+            if let Some(log) = light_log.as_deref_mut()
+                && !log.reported_no_template
+            {
+                let detail = unavailable_detail.unwrap_or("none usable");
+                error!(
+                    "The node offers neither a usable light template ({detail}) nor getblocktemplate; \
+                     no mining work until it gives a template"
+                );
+                log.reported_no_template = true;
+            }
+            return Ok(None);
+        }
+        Err(error) if error.is_invalid_parameter() => {
+            return Err(FetchError::Fatal(WorkError {
+                message: format!("bitcoind rejected getblocktemplate request: {error}"),
+            }));
+        }
+        Err(error) => {
+            return Err(FetchError::Transient(WorkError {
+                message: error.to_string(),
+            }));
+        }
+    };
+    if let Some(log) = light_log {
+        log.reported_no_template = false;
+    }
+    let template = parse_bch_block_template(&json).map_err(FetchError::Transient)?;
+    template.check_required_rules().map_err(FetchError::Fatal)?;
+    Ok(Some(template))
+}
+
 /// Fetch a light template for `template_source = "rpc_light"`, or the
 /// node's full template when it gives no usable light one: per template,
 /// so a node that gains or loses light templates is followed. BCHN gives
@@ -167,13 +233,26 @@ fn parse_bch_block_template(json: &str) -> Result<BlockTemplate, WorkError> {
 /// Each fallback reason is warned about the first time only. `Ok(None)`
 /// when the node has no `getblocktemplate` either, as Knuth, which is
 /// logged once until the node gives a template again.
+#[cfg_attr(not(test), allow(dead_code))]
 async fn get_bch_light_or_full_template(
     bitcoind: &BitcoindRpcClient,
     log: &mut LightTemplateLog,
 ) -> Result<Option<BlockTemplate>, WorkError> {
+    get_bch_light_or_full_template_checked(bitcoind, log)
+        .await
+        .map_err(FetchError::into_work_error)
+}
+
+/// Same as [`get_bch_light_or_full_template`], keeping fatal required-rule or
+/// parameter refusals distinct from transient fallbacks.
+async fn get_bch_light_or_full_template_checked(
+    bitcoind: &BitcoindRpcClient,
+    log: &mut LightTemplateLog,
+) -> Result<Option<BlockTemplate>, FetchError> {
     let unavailable = match get_bch_light_block_template(bitcoind).await {
         Ok(template) => {
             log.reported_no_template = false;
+            template.check_required_rules().map_err(FetchError::Fatal)?;
             return Ok(Some(template));
         }
         Err(unavailable) => unavailable,
@@ -188,26 +267,11 @@ async fn get_bch_light_or_full_template(
         );
         log.warned.push(unavailable.reason);
     }
-    match bitcoind.get_bch_block_template().await {
-        Ok(json) => {
-            log.reported_no_template = false;
-            parse_bch_block_template(&json).map(Some)
-        }
-        Err(error) if error.is_method_not_found() => {
-            if !log.reported_no_template {
-                error!(
-                    "The node offers neither a usable light template ({}) nor getblocktemplate; \
-                     no mining work until it gives a template",
-                    unavailable.detail
-                );
-                log.reported_no_template = true;
-            }
-            Ok(None)
-        }
-        Err(error) => Err(WorkError {
-            message: error.to_string(),
-        }),
-    }
+    finish_bch_full_template(
+        bitcoind.get_bch_block_template().await,
+        Some(log),
+        Some(&unavailable.detail),
+    )
 }
 
 /// Fetch a light template: `getblocktemplatelight`, then `getmininginfo`
@@ -354,63 +418,121 @@ pub(crate) fn compute_merkle_branches(input_txids: Vec<sha256d::Hash>) -> Vec<sh
 
 /// Fetch the template for the configured chain.
 ///
-/// Bitcoin keeps the SegWit and Signet rule negotiation. Bitcoin Cash uses
-/// the BCHN request and rejects the template before it can become a job.
-/// With `light_log` (`template_source = "rpc_light"`) Bitcoin Cash asks for
-/// a light template first ([`get_bch_light_or_full_template`]). `Ok(None)`
-/// when the node gives no template and that was already logged.
+/// Returns `Ok(TemplateOutcome::Ready)` when a template was fetched and
+/// validated, and `Ok(TemplateOutcome::Unavailable)` when a transient failure
+/// occurred or the node has no usable template yet.
+///
+/// Returns an error when the node requires a consensus rule P2Poolv2 does not
+/// implement (`RPC_INVALID_PARAMETER` on a non-fallback full template request
+/// or an unknown `!`-prefixed rule in the served template), because retrying
+/// gets the same answer.
 async fn fetch_template(
     bitcoind: &BitcoindRpcClient,
     network: bitcoin::Network,
     chain: Chain,
     light_log: Option<&mut LightTemplateLog>,
-) -> Result<Option<BlockTemplate>, WorkError> {
+) -> Result<TemplateOutcome, WorkError> {
     match (chain, light_log) {
-        (Chain::Bitcoin, _) => get_block_template(bitcoind, network)
-            .await
-            .map(Some)
-            .map_err(|error| WorkError {
-                message: error.to_string(),
+        (Chain::Bitcoin, _) => match get_block_template(bitcoind, network).await {
+            Ok(template) => {
+                template.check_required_rules()?;
+                Ok(TemplateOutcome::Ready(Arc::new(template)))
+            }
+            Err(error) if error.is_invalid_parameter() => Err(WorkError {
+                message: format!("bitcoind rejected getblocktemplate request: {error}"),
             }),
-        (Chain::BitcoinCash, None) => get_bch_block_template(bitcoind).await.map(Some),
-        (Chain::BitcoinCash, Some(log)) => get_bch_light_or_full_template(bitcoind, log).await,
+            Err(error) => {
+                error!("Error polling block template: {error}");
+                Ok(TemplateOutcome::Unavailable)
+            }
+        },
+        (Chain::BitcoinCash, None) => {
+            match finish_bch_full_template(bitcoind.get_bch_block_template().await, None, None) {
+                Ok(Some(template)) => Ok(TemplateOutcome::Ready(Arc::new(template))),
+                Ok(None) => Ok(TemplateOutcome::Unavailable),
+                Err(FetchError::Fatal(error)) => Err(error),
+                Err(FetchError::Transient(error)) => {
+                    error!("Error polling block template: {error}");
+                    Ok(TemplateOutcome::Unavailable)
+                }
+            }
+        }
+        (Chain::BitcoinCash, Some(log)) => {
+            match get_bch_light_or_full_template_checked(bitcoind, log).await {
+                Ok(Some(template)) => Ok(TemplateOutcome::Ready(Arc::new(template))),
+                Ok(None) => Ok(TemplateOutcome::Unavailable),
+                Err(FetchError::Fatal(error)) => Err(error),
+                Err(FetchError::Transient(error)) => {
+                    error!("Error polling block template: {error}");
+                    Ok(TemplateOutcome::Unavailable)
+                }
+            }
+        }
+    }
+}
+
+/// Fetch a block template for `chain` and forward it to the notifier.
+///
+/// Returns `Ok(true)` when a template was sent, `Ok(false)` when no usable
+/// template arrived (withdrawing work if the outage passes
+/// `LOST_CONTACT_AFTER`), or `Err` on a fatal rule refusal.
+async fn fetch_and_send_template(
+    bitcoind: &BitcoindRpcClient,
+    network: bitcoin::Network,
+    chain: Chain,
+    light_log: Option<&mut LightTemplateLog>,
+    result_tx: &NotifySender,
+    contact: &mut TemplateContact,
+) -> Result<bool, WorkError> {
+    match fetch_template(bitcoind, network, chain, light_log).await? {
+        TemplateOutcome::Ready(template) => {
+            note_template(contact);
+            if result_tx
+                .send(NotifyCmd::SendToAll { template })
+                .await
+                .is_err()
+            {
+                error!("Failed to send block template to channel");
+            }
+            Ok(true)
+        }
+        TemplateOutcome::Unavailable => {
+            withdraw_if_lost(contact, result_tx).await;
+            Ok(false)
+        }
     }
 }
 
 /// Get a new blocktemplate from the bitcoind server
 /// Parse the received JSON into a BlockTemplate struct and return it.
 ///
-/// Returns an error, and so mines nothing on the template, when the template
-/// requires a rule (`!` prefix) that P2Poolv2 does not implement.
+/// Keeps bitcoind's error as is, so the caller can tell rejected request
+/// parameters apart from a passing failure. A template that does not parse is
+/// returned as `BitcoindRpcError::ParseError`.
 #[instrument(level = "debug", skip(bitcoind))]
 async fn get_block_template(
     bitcoind: &BitcoindRpcClient,
     network: bitcoin::Network,
-) -> Result<BlockTemplate, Box<dyn std::error::Error + Send + Sync>> {
-    match bitcoind.getblocktemplate(network).await {
-        Ok(blocktemplate_json) => {
-            match serde_json::from_str::<BlockTemplate>(blocktemplate_json.as_str()) {
-                Ok(template) => {
-                    template.check_required_rules()?;
-                    Ok(template)
-                }
-                Err(e) => Err(Box::new(WorkError {
-                    message: e.to_string(),
-                })),
-            }
+) -> Result<BlockTemplate, BitcoindRpcError> {
+    let blocktemplate_json = bitcoind.getblocktemplate(network).await?;
+    serde_json::from_str::<BlockTemplate>(blocktemplate_json.as_str()).map_err(|error| {
+        BitcoindRpcError::ParseError {
+            message: format!("Failed to parse block template: {error}"),
         }
-        Err(e) => Err(Box::new(WorkError {
-            message: e.to_string(),
-        })),
-    }
+    })
 }
 
-/// Start a task to fetch block templates from bitcoind
+/// Fetch block templates from the node and send them to the notifier.
 ///
-/// Listen to zmqpubhashblock from bitcoind.
+/// Listen to zmqpubhashblock from the node.
 /// Otherwise, poll for new block templates every poll_interval seconds.
 /// With `light_templates` (`template_source = "rpc_light"`, Bitcoin Cash)
-/// each fetch asks for a light template first.
+/// each fetch asks for a light template first, falling back to full templates
+/// when a node offers no usable light one.
+///
+/// Runs until the ZMQ/trigger channel closes, then returns Ok. Returns an
+/// error when the RPC client cannot be built or when the node requires a rule
+/// P2Poolv2 does not implement; the node shuts down on either error.
 pub async fn start_gbt(
     bitcoin_config: BitcoinRpcConfig,
     result_tx: NotifySender,
@@ -440,75 +562,51 @@ pub async fn start_gbt(
         debug!("Bitcoin network difficulty: {}", difficulty);
     }
 
-    tokio::spawn(async move {
-        // first tick will happen instantly
-        let mut interval = tokio::time::interval(std::time::Duration::from_secs(poll_interval));
-        // avoid spamming if it is taking longer than [poll_internal]
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut light_log = light_templates.then(LightTemplateLog::default);
-        let mut contact = TemplateContact::new(Instant::now());
+    // first tick will happen instantly
+    let mut interval = tokio::time::interval(std::time::Duration::from_secs(poll_interval));
+    // avoid spamming if it is taking longer than [poll_internal]
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut light_log = light_templates.then(LightTemplateLog::default);
+    let mut contact = TemplateContact::new(Instant::now());
 
-        loop {
-            tokio::select! {
-                _ = interval.tick() => {
-                    match fetch_template(&bitcoind, network, chain, light_log.as_mut()).await {
-                        Ok(Some(template)) => {
-                            note_template(&mut contact);
-                            if result_tx
-                                .send(NotifyCmd::SendToAll {
-                                    template: Arc::new(template),
-                                })
-                                .await
-                                .is_err()
-                            {
-                                error!("Failed to send block template to channel");
-                            }
-                        }
-                        Ok(None) => withdraw_if_lost(&mut contact, &result_tx).await,
-                        Err(e) => {
-                            error!("Error polling block template: {}", e);
-                            withdraw_if_lost(&mut contact, &result_tx).await;
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                fetch_and_send_template(
+                    &bitcoind,
+                    network,
+                    chain,
+                    light_log.as_mut(),
+                    &result_tx,
+                    &mut contact,
+                )
+                .await?;
+            }
+            result = zmq_trigger_rx.recv() => {
+                match result {
+                    Some(_) => {
+                        debug!("Received ZMQ block notification");
+                        if fetch_and_send_template(
+                            &bitcoind,
+                            network,
+                            chain,
+                            light_log.as_mut(),
+                            &result_tx,
+                            &mut contact,
+                        )
+                        .await?
+                        {
+                            interval.reset();
                         }
                     }
-                }
-                result = zmq_trigger_rx.recv() => {
-                    match result {
-                        Some(_) => {
-                            debug!("Received ZMQ block notification");
-                            match fetch_template(&bitcoind, network, chain, light_log.as_mut()).await {
-                                Ok(Some(template)) => {
-                                    note_template(&mut contact);
-                                    if result_tx
-                                        .send(NotifyCmd::SendToAll {
-                                            template: Arc::new(template),
-                                        })
-                                        .await
-                                        .is_err()
-                                    {
-                                        error!("Failed to send block template to channel");
-                                    }
-                                    interval.reset();
-                                }
-                                Ok(None) => withdraw_if_lost(&mut contact, &result_tx).await,
-                                Err(e) => {
-                                    error!(
-                                        "Error getting block template after ZMQ notification: {}",
-                                        e
-                                    );
-                                    withdraw_if_lost(&mut contact, &result_tx).await;
-                                }
-                            }
-                        }
-                        None => {
-                            debug!("ZMQ channel closed, stopping GBT task");
-                            break;
-                        }
+                    None => {
+                        debug!("ZMQ channel closed, stopping GBT task");
+                        return Ok(());
                     }
                 }
             }
         }
-    });
-    Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -1085,6 +1183,8 @@ mod gbt_server_tests {
     use super::*;
     use bitcoindrpc::test_utils::{mock_method, setup_mock_bitcoin_rpc};
     use tokio::sync::mpsc;
+    use wiremock::matchers::{body_partial_json, method, path};
+    use wiremock::{Mock, ResponseTemplate};
 
     /// Failed fetches within a minute of the last template keep the work;
     /// the first failure a minute after it withdraws the work, once.
@@ -1156,7 +1256,7 @@ mod gbt_server_tests {
         let (template_tx, mut template_rx) = mpsc::channel(10);
 
         // Start GBT server
-        let result = start_gbt(
+        let _handle = tokio::spawn(start_gbt(
             bitcoinrpc_config,
             template_tx,
             1,
@@ -1164,10 +1264,7 @@ mod gbt_server_tests {
             Chain::Bitcoin,
             false,
             zmq_trigger_rx,
-        )
-        .await;
-
-        assert!(result.is_ok());
+        ));
 
         // We should receive a template after a second, but we wait for 2 seconds to ensure it is received
         let timeout =
@@ -1212,7 +1309,7 @@ mod gbt_server_tests {
         let (template_tx, mut template_rx) = mpsc::channel(10);
 
         // Start GBT server
-        let result = start_gbt(
+        let _handle = tokio::spawn(start_gbt(
             bitcoinrpc_config,
             template_tx,
             60,
@@ -1220,12 +1317,7 @@ mod gbt_server_tests {
             Chain::Bitcoin,
             false,
             zmq_trigger_rx,
-        )
-        .await;
-
-        println!("Result: {result:?}");
-
-        assert!(result.is_ok());
+        ));
 
         // send message from ZMQ server
         zmq_trigger_tx.send(()).await.unwrap();
@@ -1265,7 +1357,7 @@ mod gbt_server_tests {
 
         let (_zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(1);
         let (template_tx, mut template_rx) = mpsc::channel(10);
-        let result = start_gbt(
+        let _handle = tokio::spawn(start_gbt(
             bitcoinrpc_config,
             template_tx,
             60,
@@ -1273,9 +1365,7 @@ mod gbt_server_tests {
             Chain::BitcoinCash,
             false,
             zmq_trigger_rx,
-        )
-        .await;
-        assert!(result.is_ok());
+        ));
 
         let timeout =
             tokio::time::timeout(std::time::Duration::from_secs(2), template_rx.recv()).await;
@@ -1310,7 +1400,7 @@ mod gbt_server_tests {
 
         let (_zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(1);
         let (template_tx, mut template_rx) = mpsc::channel(10);
-        let result = start_gbt(
+        let _handle = tokio::spawn(start_gbt(
             bitcoinrpc_config,
             template_tx,
             60,
@@ -1318,15 +1408,197 @@ mod gbt_server_tests {
             Chain::BitcoinCash,
             false,
             zmq_trigger_rx,
-        )
-        .await;
-        assert!(result.is_ok());
+        ));
 
         let received =
             tokio::time::timeout(std::time::Duration::from_secs(1), template_rx.recv()).await;
         assert!(
             received.is_err(),
             "a Bitcoin template must not be forwarded on the Bitcoin Cash path"
+        );
+    }
+
+    /// A template that requires a rule P2Poolv2 does not implement stops the
+    /// fetcher with an error, which the node turns into a shutdown, instead of
+    /// leaving miners on the last template that passed the check.
+    #[tokio::test]
+    async fn test_start_gbt_returns_error_on_unsupported_required_rule() {
+        //* bitcoind serves the signet fixture with a required rule we do not know
+        let mut template: serde_json::Value =
+            serde_json::from_str(GBT_NO_TRANSACTIONS_FIXTURE).unwrap();
+        template["rules"] =
+            serde_json::json!(["csv", "!segwit", "!signet", "taproot", "!futurerule"]);
+
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        let params = serde_json::json!([{
+            "capabilities": ["coinbasetxn", "coinbase/append", "workid"],
+            "rules": ["segwit", "signet", "consensuscleanup"],
+        }]);
+        mock_method(
+            &mock_server,
+            "getblocktemplate",
+            params,
+            template.to_string(),
+        )
+        .await;
+        mock_method(
+            &mock_server,
+            "getdifficulty",
+            serde_json::json!([]),
+            "1".into(),
+        )
+        .await;
+
+        let (_zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(1);
+        let (template_tx, mut template_rx) = mpsc::channel(10);
+
+        //* The first poll tick fires at once, so start_gbt returns on the first template
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            start_gbt(
+                bitcoinrpc_config,
+                template_tx,
+                1,
+                bitcoin::Network::Signet,
+                Chain::Bitcoin,
+                false,
+                zmq_trigger_rx,
+            ),
+        )
+        .await
+        .expect("start_gbt should return instead of running on");
+
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Block template requires unsupported rules: futurerule"
+        );
+
+        //* The rejected template never reached the notifier
+        assert!(template_rx.try_recv().is_err());
+    }
+
+    /// Bitcoin Core refuses getblocktemplate, rather than serving a template,
+    /// when an active deployment requires a rule we did not declare. That
+    /// refusal stops the fetcher with an error, like an unsupported rule in a
+    /// served template, instead of being treated as a passing failure.
+    #[tokio::test]
+    async fn test_start_gbt_returns_error_when_bitcoind_refuses_unsupported_rule() {
+        //* bitcoind answers getblocktemplate the way Core's JSON-RPC 1.0 handler does
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .and(body_partial_json(
+                serde_json::json!({"method": "getblocktemplate"}),
+            ))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "result": null,
+                "error": {
+                    "code": -8,
+                    "message": "Support for 'futurerule' rule requires explicit client support"
+                },
+                "id": 0
+            })))
+            .mount(&mock_server)
+            .await;
+        mock_method(
+            &mock_server,
+            "getdifficulty",
+            serde_json::json!([]),
+            "1".into(),
+        )
+        .await;
+
+        let (_zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(1);
+        let (template_tx, mut template_rx) = mpsc::channel(10);
+
+        //* The first poll tick fires at once, so start_gbt returns on the first refusal
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            start_gbt(
+                bitcoinrpc_config,
+                template_tx,
+                1,
+                bitcoin::Network::Signet,
+                Chain::Bitcoin,
+                false,
+                zmq_trigger_rx,
+            ),
+        )
+        .await
+        .expect("start_gbt should return instead of running on");
+
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "bitcoind rejected getblocktemplate request: RPC error -8: Support for 'futurerule' rule requires explicit client support"
+        );
+
+        //* No template reached the notifier
+        assert!(template_rx.try_recv().is_err());
+    }
+
+    /// A Bitcoin Cash node without getblocktemplatelight (such as BCHD,
+    /// answering -32601 Method not found) falls back to getblocktemplate and
+    /// keeps the GBT task alive rather than exiting.
+    #[tokio::test]
+    async fn bitcoin_cash_light_fallback_does_not_stop_gbt() {
+        let (mock_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        Mock::given(method("POST"))
+            .and(path("/"))
+            .and(body_partial_json(
+                serde_json::json!({"method": "getblocktemplatelight"}),
+            ))
+            .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+                "result": null,
+                "error": {"code": -32601, "message": "Method not found"},
+                "id": 0
+            })))
+            .mount(&mock_server)
+            .await;
+        mock_method(
+            &mock_server,
+            "getblocktemplate",
+            serde_json::json!([{
+                "capabilities": ["coinbasevalue", "coinbase/append", "workid"],
+            }]),
+            include_str!("../../../../bitcoindrpc/test_data/bchn-regtest-template.json")
+                .to_string(),
+        )
+        .await;
+        mock_method(
+            &mock_server,
+            "getdifficulty",
+            serde_json::json!([]),
+            "1".into(),
+        )
+        .await;
+
+        let (zmq_trigger_tx, zmq_trigger_rx) = mpsc::channel(1);
+        let (template_tx, mut template_rx) = mpsc::channel(10);
+        let handle = tokio::spawn(start_gbt(
+            bitcoinrpc_config,
+            template_tx,
+            60,
+            bitcoin::Network::Regtest,
+            Chain::BitcoinCash,
+            true,
+            zmq_trigger_rx,
+        ));
+
+        let cmd = tokio::time::timeout(std::time::Duration::from_secs(2), template_rx.recv())
+            .await
+            .expect("fallback template must arrive")
+            .expect("channel open");
+        assert!(matches!(cmd, NotifyCmd::SendToAll { .. }));
+
+        drop(zmq_trigger_tx);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), handle)
+                .await
+                .expect("start_gbt closes cleanly with ZMQ channel")
+                .unwrap()
+                .is_ok()
         );
     }
 }
