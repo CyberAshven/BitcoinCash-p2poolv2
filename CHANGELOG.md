@@ -136,6 +136,9 @@ format and genesis re-pin.
   `/onion3/<address>:<port>` peers through a Tor SOCKS5 proxy, as
   `-onion` does in Bitcoin Cash Node, and learns onion addresses from peers. Without
   it, onion addresses are ignored.
+- Private Node Grafana dashboard adds a *Stale shares dropped* panel, and Pool
+  Grafana dashboards add *Latest Coinbase: All Outputs* alongside *Latest
+  Coinbase: Top 25 Outputs* in BCH (upstream `p2poolv2` #832, #834).
 - Onion services set up by hand: `external_address` may be the address of the
   service, `/onion3/<address>:6884`. With `[network] onion_only`, the node announces
   only that address: no address from what peers observe or from its listen
@@ -550,6 +553,8 @@ format and genesis re-pin.
   routed some requests there, which got no answer, timeout or failure; the
   limits are now asked first. In the sim swarm, restarted nodes lost 13% to
   87% of their requests and fell behind.
+- Ansible role sets execute traversal (`u=rwX,g=rX,o=rX`) on installed
+  dashboard directories (upstream `p2poolv2` #840).
 - Chipnet blocks are no longer lost as `bad-diffbits` at the
   minimum-difficulty mark: a share's time must suit its job's nBits, and a
   new template is fetched a second after the mark (#155).
