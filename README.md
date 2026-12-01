@@ -2,6 +2,7 @@
 [![Docs](https://github.com/CyberAshven/BitcoinCash-p2poolv2/actions/workflows/docs.yml/badge.svg?branch=alpha)](https://github.com/CyberAshven/BitcoinCash-p2poolv2/actions/workflows/docs.yml)
 [![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](#license)
 [![Sponsor with BCH](https://img.shields.io/badge/sponsor-BCH-0ac18e.svg)](#sponsor)
+
 # P2Poolv2 for Bitcoin Cash
 
 **Mission:** Replace pool operators with miners
@@ -69,7 +70,7 @@ hardware, disk and ports are in
 
 1.  Run BCHN, synced, with in `bitcoin.conf`:
 
-    ``` highlight
+    ```ini
     server=1
     rpcuser=p2pool
     rpcpassword=<a long random password>
@@ -83,7 +84,7 @@ hardware, disk and ports are in
     wallet, ideally not your payout address. The command takes an
     address, never a key:
 
-    ``` highlight
+    ```shell
     p2poolv2_cli bch-share-address --network chipnet bchtest:qq...
     # tp2pool:qq...
     ```
@@ -91,7 +92,7 @@ hardware, disk and ports are in
 3.  Copy `config.sample.toml`, a Bitcoin Cash chipnet node, and set
     under `[stratum]` your own addresses (and the network, for mainnet):
 
-    ``` highlight
+    ```toml
     bitcoin_cash_network = "chipnet"     # or "mainnet", "scalenet", "regtest"
     miner_address = "tp2pool:qq..."      # optional: owns every share this node mines
     bootstrap_address = "bchtest:qq..."
@@ -114,7 +115,7 @@ page](https://github.com/CyberAshven/BitcoinCash-p2poolv2/releases), and
 check the archive against its `.sha256` file. On Linux and macOS the
 installer does both:
 
-``` highlight
+```shell
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/CyberAshven/BitcoinCash-p2poolv2/releases/download/v0.0.1-alpha/p2poolv2_node-installer.sh | sh
 curl --proto '=https' --tlsv1.2 -LsSf -o config.toml https://github.com/CyberAshven/BitcoinCash-p2poolv2/releases/download/v0.0.1-alpha/config.sample.toml
 ```
@@ -133,7 +134,7 @@ release tag, Linux amd64 and arm64). Its default config is
 with Docker Compose, on regtest, chipnet or mainnet. On regtest the
 stack also mines, with a CPU miner written in Rust:
 
-``` highlight
+```shell
 just setup-dev
 cd docker
 docker compose up -d --build
@@ -193,7 +194,7 @@ and peers with a live feed, and an editor for the node's `config.toml`.
 Point it at that file and it reads the API, BCHN and the network from
 it:
 
-``` highlight
+```shell
 cargo build --release -p p2poolv2_tui
 ./target/release/p2poolv2_tui --config config.toml
 ```
@@ -221,7 +222,7 @@ Use [p2poolv2@.service](./p2poolv2@.service), one instance per network:
 3.  Create `/var/lib/p2poolv2`, `/var/log/p2poolv2` and `/etc/p2poolv2/`
     for that user, with one config per instance.
 
-``` highlight
+```shell
 sudo systemctl daemon-reload
 sudo systemctl enable --now p2poolv2@chipnet
 ```
@@ -287,7 +288,7 @@ section](https://cyberashven.github.io/BitcoinCash-p2poolv2/#donate)
 shows both with QR codes and Open in wallet links, and GitHub's Sponsor
 button ([.github/FUNDING.yml](.github/FUNDING.yml)) links there.
 
-# License
+## License
 
 The fork, as distributed, is licensed under the GNU Affero General
 Public License, version 3 (AGPL-3.0): see decision 13 in
