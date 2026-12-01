@@ -340,7 +340,7 @@ async fn a_miner_without_submissions_has_no_hashrate() {
     }
     assert!(
         rates.stat.is_none(),
-        "the node's own figure is a dash before its first submission"
+        "the metrics window has no span before the first submission"
     );
 }
 
@@ -980,8 +980,8 @@ fn node_hashrate_value(body: &str) -> &str {
 async fn the_node_hashrate_card_drops_a_sample_older_than_the_window() {
     let (state, _store, _metrics) = build_state(None, None).await;
     // A miner stopped and the sample froze on its last decay value; the
-    // card must age to a dash rather than carry it past the window it
-    // measures (the live rate is None with no submissions at all).
+    // card must drop it rather than carry it past the window it measures
+    // (the live rate is None with no submissions at all) and show zero.
     let history = Arc::new(HashrateHistory::default());
     history.load(vec![local_sample(unix_now() - 1200, 37.3e9)]);
     let (status, body, _) =
@@ -989,9 +989,19 @@ async fn the_node_hashrate_card_drops_a_sample_older_than_the_window() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         node_hashrate_value(&body),
-        "—",
+        "0.00 H/s",
         "a sample outside the submission window cannot stand in for the live rate"
     );
+}
+
+#[tokio::test]
+async fn the_node_hashrate_card_shows_zero_when_no_rate_is_known() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    // No submissions and an empty history: the live rate is None, and the
+    // card prints zero instead of the dash.
+    let (status, body, _) = get(&state, "/dashboard").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(node_hashrate_value(&body), "0.00 H/s");
 }
 
 #[tokio::test]
