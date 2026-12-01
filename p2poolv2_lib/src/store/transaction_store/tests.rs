@@ -1,6 +1,6 @@
 use super::*;
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
-use crate::test_utils::{TestShareBlockBuilder, test_funding_transaction};
+use crate::test_utils::{TestShareBlockBuilder, coinbase_outpoint, test_funding_transaction};
 use bitcoin::hashes::Hash;
 use bitcoin::pow::Work;
 use tempfile::tempdir;
@@ -288,17 +288,16 @@ fn test_get_txs_returns_every_requested_transaction() {
     };
     let funding_txid_3 = funding_tx_3.compute_txid();
 
+    //* Each funding coinbase is stored as its own block's transactions, at index 0
     let mut batch = Store::get_write_batch();
     store
-        .add_sharechain_txs(
-            &[
-                ShareTransaction(funding_tx_1),
-                ShareTransaction(funding_tx_2),
-                ShareTransaction(funding_tx_3),
-            ],
-            1,
-            &mut batch,
-        )
+        .add_sharechain_txs(&[ShareTransaction(funding_tx_1)], 1, &mut batch)
+        .unwrap();
+    store
+        .add_sharechain_txs(&[ShareTransaction(funding_tx_2)], 1, &mut batch)
+        .unwrap();
+    store
+        .add_sharechain_txs(&[ShareTransaction(funding_tx_3)], 1, &mut batch)
         .unwrap();
     store.commit_batch(batch).unwrap();
 
@@ -1189,7 +1188,10 @@ fn test_recheck_accepts_a_spend_of_an_output_this_node_never_held() {
 fn test_recheck_still_rejects_a_spend_of_a_held_unconfirmed_output() {
     let temp_dir = tempdir().unwrap();
     let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
-    let source = test_funding_transaction(5_000);
+    let source = test_funding_transaction(
+        bitcoin::OutPoint::new(Txid::from_byte_array([0x11; 32]), 0),
+        5_000,
+    );
     let source_txid = source.compute_txid();
     let source_block = TestShareBlockBuilder::new()
         .nonce(0xe9695801)
@@ -1364,20 +1366,7 @@ fn test_confirmable_prefix_accepts_spend_of_source_confirmed_in_same_batch() {
     store.setup_genesis(&genesis, &mut batch).unwrap();
     store.commit_batch(batch).unwrap();
 
-    let funding_tx = Transaction {
-        version: bitcoin::transaction::Version::ONE,
-        lock_time: bitcoin::absolute::LockTime::ZERO,
-        input: vec![bitcoin::TxIn {
-            previous_output: bitcoin::OutPoint::null(),
-            script_sig: bitcoin::ScriptBuf::new(),
-            sequence: bitcoin::Sequence::MAX,
-            witness: bitcoin::Witness::new(),
-        }],
-        output: vec![bitcoin::TxOut {
-            value: bitcoin::Amount::from_sat(50_000),
-            script_pubkey: bitcoin::ScriptBuf::new(),
-        }],
-    };
+    let funding_tx = test_funding_transaction(coinbase_outpoint(&genesis), 50_000);
     let funding_txid = funding_tx.compute_txid();
     let source_block = TestShareBlockBuilder::new()
         .nonce(0xdd01)
@@ -1443,20 +1432,7 @@ fn test_confirmable_prefix_rejects_spend_of_source_later_in_batch() {
     store.setup_genesis(&genesis, &mut batch).unwrap();
     store.commit_batch(batch).unwrap();
 
-    let funding_tx = Transaction {
-        version: bitcoin::transaction::Version::ONE,
-        lock_time: bitcoin::absolute::LockTime::ZERO,
-        input: vec![bitcoin::TxIn {
-            previous_output: bitcoin::OutPoint::null(),
-            script_sig: bitcoin::ScriptBuf::new(),
-            sequence: bitcoin::Sequence::MAX,
-            witness: bitcoin::Witness::new(),
-        }],
-        output: vec![bitcoin::TxOut {
-            value: bitcoin::Amount::from_sat(50_000),
-            script_pubkey: bitcoin::ScriptBuf::new(),
-        }],
-    };
+    let funding_tx = test_funding_transaction(coinbase_outpoint(&genesis), 50_000);
     let funding_txid = funding_tx.compute_txid();
     let source_block = TestShareBlockBuilder::new()
         .nonce(0xde01)
@@ -2277,7 +2253,7 @@ fn test_oldest_coinbase_root_is_unknown_when_an_input_is_missing() {
     let temp_dir = tempdir().unwrap();
     let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
 
-    let funding_tx = test_funding_transaction(1_000_000);
+    let funding_tx = test_funding_transaction(bitcoin::OutPoint::null(), 1_000_000);
     let funding_txid = funding_tx.compute_txid();
     let mut batch = Store::get_write_batch();
     store
@@ -2449,7 +2425,7 @@ fn test_coinbase_root_height_zero_stays_distinct_from_unknown() {
 
     let temp_dir = tempdir().unwrap();
     let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
-    let genesis_coinbase = test_funding_transaction(1_000);
+    let genesis_coinbase = test_funding_transaction(bitcoin::OutPoint::null(), 1_000);
     let genesis_coinbase_txid = genesis_coinbase.compute_txid();
     let mut batch = Store::get_write_batch();
     store
@@ -2538,4 +2514,88 @@ fn test_coinbase_root_height_propagates_through_spending_chain() {
         CoinbaseRoot::Height(200),
         "Spending tx output should inherit its coinbase root from its input"
     );
+}
+
+/// A share Y may carry a copy of another share X's coinbase after its own.
+/// Storing the copy's outputs would overwrite X's, so Y's transactions are
+/// refused, and X's coinbase outputs keep X's `coinbase_root`.
+#[test]
+fn test_add_sharechain_txs_refuses_coinbase_copy_after_index_zero() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let original = TestShareBlockBuilder::new().nonce(1).build();
+    let copier = TestShareBlockBuilder::new().nonce(2).build();
+    let original_coinbase = original.transactions[0].clone();
+    let original_coinbase_txid = original_coinbase.compute_txid();
+    assert_ne!(
+        copier.transactions[0].compute_txid(),
+        original_coinbase_txid
+    );
+
+    //* Store X at height 7
+    let mut batch = Store::get_write_batch();
+    store
+        .add_sharechain_txs(&original.transactions, 7, &mut batch)
+        .unwrap();
+    store.commit_batch(batch).unwrap();
+
+    //* Y at height 9 carrying X's coinbase at index 1 is refused
+    let mut batch = Store::get_write_batch();
+    let result = store.add_sharechain_txs(
+        &[copier.transactions[0].clone(), original_coinbase],
+        9,
+        &mut batch,
+    );
+    assert!(
+        matches!(
+            result,
+            Err(StoreError::CoinbaseAfterIndexZero { txid, position: 1 })
+                if txid == original_coinbase_txid
+        ),
+        "unexpected: {result:?}"
+    );
+
+    //* X's coinbase outputs still carry X's height
+    let outputs_cf = store.db.cf_handle(&ColumnFamily::Outputs).unwrap();
+    let bytes = store
+        .db
+        .get_cf(
+            &outputs_cf,
+            outpoint_key(&original_coinbase_txid, 0).as_bytes(),
+        )
+        .unwrap()
+        .unwrap();
+    let stored_out = consensus::deserialize::<StoredTxOut>(&bytes).unwrap();
+    assert_eq!(stored_out.coinbase_root, CoinbaseRoot::Height(7));
+    assert!(stored_out.is_coinbase);
+}
+
+/// The refusal happens before anything is written, so a caller's batch
+/// holds no row of the refused transactions, not even of the valid
+/// coinbase at index 0.
+#[test]
+fn test_add_sharechain_txs_refuses_coinbase_after_index_zero_before_writing() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let first = TestShareBlockBuilder::new().nonce(1).build();
+    let second = TestShareBlockBuilder::new().nonce(2).build();
+
+    let mut batch = Store::get_write_batch();
+    let result = store.add_sharechain_txs(
+        &[
+            first.transactions[0].clone(),
+            second.transactions[0].clone(),
+        ],
+        9,
+        &mut batch,
+    );
+
+    assert!(
+        matches!(
+            result,
+            Err(StoreError::CoinbaseAfterIndexZero { position: 1, .. })
+        ),
+        "unexpected: {result:?}"
+    );
+    assert!(batch.is_empty(), "refused transactions must write nothing");
 }

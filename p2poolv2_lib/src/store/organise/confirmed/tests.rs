@@ -1867,7 +1867,7 @@ fn test_reorg_confirmed_rejects_fork_block_spending_reorged_out_source() {
         version: bitcoin::transaction::Version::ONE,
         lock_time: bitcoin::absolute::LockTime::ZERO,
         input: vec![bitcoin::TxIn {
-            previous_output: bitcoin::OutPoint::new(bitcoin::Txid::all_zeros(), u32::MAX),
+            previous_output: bitcoin::OutPoint::new(genesis.transactions[0].0.compute_txid(), 0),
             script_sig: bitcoin::ScriptBuf::new(),
             sequence: bitcoin::Sequence::MAX,
             witness: bitcoin::Witness::new(),
@@ -2015,7 +2015,7 @@ fn test_reorg_confirmed_aborts_when_validated_prefix_lacks_work() {
         version: bitcoin::transaction::Version::ONE,
         lock_time: bitcoin::absolute::LockTime::ZERO,
         input: vec![bitcoin::TxIn {
-            previous_output: bitcoin::OutPoint::new(bitcoin::Txid::all_zeros(), u32::MAX),
+            previous_output: bitcoin::OutPoint::new(genesis.transactions[0].0.compute_txid(), 0),
             script_sig: bitcoin::ScriptBuf::new(),
             sequence: bitcoin::Sequence::MAX,
             witness: bitcoin::Witness::new(),
@@ -2192,7 +2192,7 @@ fn test_reorg_confirmed_accepts_spend_of_source_confirmed_in_same_reorg() {
         version: bitcoin::transaction::Version::ONE,
         lock_time: bitcoin::absolute::LockTime::ZERO,
         input: vec![bitcoin::TxIn {
-            previous_output: bitcoin::OutPoint::new(bitcoin::Txid::all_zeros(), u32::MAX),
+            previous_output: bitcoin::OutPoint::new(genesis.transactions[0].0.compute_txid(), 0),
             script_sig: bitcoin::ScriptBuf::new(),
             sequence: bitcoin::Sequence::MAX,
             witness: bitcoin::Witness::new(),

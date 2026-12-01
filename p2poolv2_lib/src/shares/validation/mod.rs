@@ -50,7 +50,7 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::coinbase_proof::CoinbaseProof;
 use crate::shares::share_block::{
     ShareBlock, ShareTransaction, SpendingPrevouts, extract_spending_prevouts,
-    is_terminal_blockhash, share_has_token_commitment,
+    first_coinbase_after_index_zero, is_terminal_blockhash, share_has_token_commitment,
 };
 use crate::shares::share_commitment::ShareCommitment;
 use crate::shares::share_version::{
@@ -556,6 +556,30 @@ pub fn check_pplns_zone(
     Ok(is_within_payout_depth(depths, block_height, candidate_tip))
 }
 
+/// Validate that no transaction after the share coinbase is
+/// coinbase-shaped.
+///
+/// The coinbase is the transaction at index 0. A coinbase-shaped
+/// transaction at a later index can only be a copy of another share's
+/// coinbase, since a share coinbase carries its weak block hash. It is not
+/// part of `validate_body_matches_header`: the header commits to the copy,
+/// so the block itself is bad, not a bad copy of it.
+///
+/// Reads only the block, so `handle_share_block` runs it before the block
+/// is buffered or stored; the store would refuse it anyway (see
+/// `add_sharechain_txs`). Both validation tiers run it too, so such a block
+/// is Invalid at any depth, including below the PPLNS depth, where
+/// transactions are not otherwise validated.
+pub fn validate_coinbase_only_at_index_zero(share: &ShareBlock) -> Result<(), ValidationError> {
+    match first_coinbase_after_index_zero(&share.transactions) {
+        Some((position, transaction)) => Err(ValidationError::consensus(format!(
+            "Share transaction {} at index {position} is a coinbase; only index 0 may be",
+            transaction.compute_txid()
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Trait for share validation operations.
 ///
 /// Provides methods to validate share headers, share blocks, uncles,
@@ -596,7 +620,8 @@ pub trait ShareValidator {
 
     /// Validate a share block that is below the PPLNS depth (in the
     /// prune zone). Only checks the coinbase proof, that the body matches
-    /// the header, PoW, uncles, block size, and transaction count. Skips
+    /// the header, that no transaction after the coinbase is coinbase-shaped,
+    /// PoW, uncles, block size, and transaction count. Skips
     /// the bitcoin payout, transaction structure, and script validation
     /// since these blocks will not participate in PPLNS accounting.
     fn validate_below_pplns_depth(
@@ -727,9 +752,10 @@ pub trait ShareValidator {
     /// `share_witness_root`, which the proof of work commits to: the
     /// non-coinbase transactions must each appear once and have that witness
     /// root, and the share coinbase must be the one the header implies
-    /// (`build_sharechain_coinbase_for_witness_root`). The bitcoin coinbase
-    /// must have the txid the header's proof gives and no witness, which the
-    /// txid does not cover.
+    /// (`build_sharechain_coinbase_for_witness_root`). On Bitcoin Cash,
+    /// non-coinbase share transactions must also carry no witness data. The
+    /// bitcoin coinbase must have the txid the header's proof gives and no
+    /// witness, which the txid does not cover.
     ///
     /// Part of the ddos prevention gate alongside
     /// `validate_header_on_arrival` and `validate_block_size`: a block's
@@ -1929,6 +1955,24 @@ impl ShareValidator for DefaultShareValidator {
             )));
         }
 
+        // Bitcoin Cash has no SegWit, so stored transactions are keyed by txid
+        // and txid must equal wtxid. Rejecting witness data here stops a
+        // witness-stuffed copy from overwriting a valid transaction before
+        // full validation runs.
+        if self.chain == Chain::BitcoinCash
+            && let Some(transaction) = other_share_transactions.iter().find(|transaction| {
+                transaction
+                    .input
+                    .iter()
+                    .any(|input| !input.witness.is_empty())
+            })
+        {
+            return Err(ValidationError::consensus(format!(
+                "Bitcoin Cash share transaction {} carries witness data",
+                transaction.compute_txid()
+            )));
+        }
+
         // Rebuild the coinbase this share must carry and compare, rather than
         // checking its fields one at a time. That proves it is the canonical
         // coinbase, not merely a well shaped one, which is what the share unit
@@ -2184,6 +2228,7 @@ impl ShareValidator for DefaultShareValidator {
         self.validate_header_on_arrival(&share.header)?;
         self.validate_coinbase_proof(&share.header, &share.template_merkle_branches)?;
         self.validate_body_matches_header(share)?;
+        validate_coinbase_only_at_index_zero(share)?;
         self.validate_with_pool_difficulty(&share.header, chain_store_handle)?;
         self.validate_share_version(&share.header, chain_store_handle)?;
         // With the BCH prev known, a token share's band follows the prev's
@@ -2208,6 +2253,7 @@ impl ShareValidator for DefaultShareValidator {
         }
         self.validate_coinbase_proof(&share.header, &share.template_merkle_branches)?;
         self.validate_body_matches_header(share)?;
+        validate_coinbase_only_at_index_zero(share)?;
         self.validate_with_pool_difficulty(&share.header, chain_store_handle)?;
         self.validate_share_version(&share.header, chain_store_handle)?;
         self.validate_uncles(&share.header, chain_store_handle)?;
@@ -4605,6 +4651,38 @@ mod tests {
         );
     }
 
+    /// Below the PPLNS depth transactions are not validated, so a coinbase
+    /// copy after index 0 that the header commits to used to pass. It is
+    /// rejected as a bad block, not dropped as a bad copy: the header binds it.
+    #[test]
+    fn test_validate_below_pplns_depth_rejects_coinbase_after_index_zero() {
+        let mut chain_store_handle = ChainStoreHandle::default();
+        let share_block = TestShareBlockBuilder::new()
+            .prev_share_blockhash(
+                "0000000086704a35f17580d06f76d4c02d2b1f68774800675fb45f0411205bb5".to_string(),
+            )
+            .add_transaction(test_coinbase_transaction(1))
+            .build();
+        assert!(
+            validator()
+                .validate_body_matches_header(&share_block)
+                .is_ok()
+        );
+
+        chain_store_handle
+            .expect_has_status()
+            .returning(|_, _| false);
+
+        let error = validator()
+            .validate_below_pplns_depth(&share_block, &chain_store_handle)
+            .unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error.to_string().contains("only index 0"),
+            "unexpected error: {error}"
+        );
+    }
+
     /// The coinbase proof binds every share field to the bitcoin header's proof
     /// of work, so a bitcoin header replayed under another parent is rejected
     /// at the gate.
@@ -4964,6 +5042,36 @@ mod tests {
             .validate_body_matches_header(&share)
             .unwrap_err();
         assert!(error.to_string().contains("witness root"));
+    }
+
+    /// A Bitcoin Cash share carrying a non-coinbase transaction with witness
+    /// data is rejected on arrival even when the header's witness root commits
+    /// to it, so `txid == wtxid` holds for every stored BCH transaction.
+    #[test]
+    fn test_validate_body_matches_header_bch_rejects_share_transaction_witness() {
+        let mut witnessed_transaction = deserialize_hex::<Transaction>(BCH_TRANSFER_SCHNORR_ALL)
+            .expect("valid BCH transaction fixture");
+        witnessed_transaction.input[0].witness.push([0x01u8]);
+        let share = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .add_transaction(witnessed_transaction)
+            .build();
+
+        let bch_error = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_body_matches_header(&share)
+            .unwrap_err();
+        assert_eq!(bch_error.kind(), FailureKind::Consensus);
+        assert!(
+            bch_error.to_string().contains("carries witness data"),
+            "unexpected error: {bch_error}"
+        );
+
+        let btc_share = TestShareBlockBuilder::new()
+            .miner_pubkey("020202020202020202020202020202020202020202020202020202020202020202")
+            .add_transaction(share.transactions[1].0.clone())
+            .build();
+        assert!(validator().validate_body_matches_header(&btc_share).is_ok());
     }
 
     /// A transaction's witness is bound by the header: a copy of the block
