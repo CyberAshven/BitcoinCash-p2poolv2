@@ -403,7 +403,6 @@ impl Node {
         .upgrade(libp2p::core::upgrade::Version::V1)
         .authenticate(noise_config)
         .multiplex(libp2p::yamux::Config::default())
-        .timeout(Duration::from_secs(dial_timeout_secs))
         .boxed();
 
         let mut swarm = SwarmBuilder::with_existing_identity(id_keys)
@@ -419,6 +418,7 @@ impl Node {
                     None => cfg,
                 }
             })
+            // The only connection setup timeout, covering dials and inbound upgrades
             .with_connection_timeout(Duration::from_secs(dial_timeout_secs))
             .build();
 
