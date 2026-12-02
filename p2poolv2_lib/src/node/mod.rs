@@ -69,7 +69,7 @@ use libp2p::tcp::tokio::{TcpStream, Transport as TcpTransport};
 use libp2p::{
     Multiaddr, Swarm,
     kad::{Event as KademliaEvent, QueryResult},
-    swarm::{DialError, ListenError, SwarmEvent, dial_opts::DialOpts},
+    swarm::{ConnectionError, DialError, ListenError, SwarmEvent, dial_opts::DialOpts},
 };
 use std::collections::HashSet;
 use std::error::Error;
@@ -1027,6 +1027,7 @@ impl Node {
                 peer_id,
                 connection_id,
                 num_established,
+                cause,
                 ..
             } => {
                 self.connection_tracker.clear_ping_failures(connection_id);
@@ -1035,13 +1036,16 @@ impl Node {
                 let closed_lookup = self
                     .outgoing_peer_target
                     .record_connection_closed(connection_id);
+                let close_cause = connection_close_cause(cause.as_ref());
                 if num_established > 0 {
                     info!(
-                        "Closed connection {connection_id} to peer {peer_id}, {num_established} still open"
+                        "Closed connection {connection_id} to peer {peer_id} ({close_cause}), {num_established} still open"
                     );
                     return Ok(());
                 }
-                info!("Disconnected from peer: {peer_id} on connection {connection_id}");
+                info!(
+                    "Disconnected from peer: {peer_id} on connection {connection_id} ({close_cause})"
+                );
                 // A peer whose lookup connection this node closed is still up:
                 // Kademlia keeps it in its routing table, as disconnected.
                 if !closed_lookup {
@@ -1297,6 +1301,21 @@ impl Node {
     }
 }
 
+/// Describe why an established connection closed, for logging.
+///
+/// libp2p reports `None` for a successful active close, otherwise the I/O
+/// error or keep-alive timeout that ended the connection. It does not report
+/// which side initiated an active close. Only the I/O error kind is reported,
+/// so peer addresses that some transports put in error messages never reach
+/// the log.
+fn connection_close_cause(cause: Option<&ConnectionError>) -> String {
+    match cause {
+        None => "active close".to_string(),
+        Some(ConnectionError::KeepAliveTimeout) => "keep-alive timeout".to_string(),
+        Some(ConnectionError::IO(io_error)) => format!("I/O error: {:?}", io_error.kind()),
+    }
+}
+
 /// This test verifies that dialing an unreachable peer does not hang indefinitely,
 /// and that the libp2p Swarm emits a connection error within a reasonable timeout.
 ///
@@ -1326,6 +1345,7 @@ impl Node {
 mod tests {
     use super::ChainStoreHandle;
     use super::P2PoolBehaviourEvent;
+    use super::connection_close_cause;
     use super::connection_tracker::BlockedIps;
     use super::dns_or_tcp_transport;
     use super::outgoing_peer_target::OutgoingPeerTarget;
@@ -1349,7 +1369,7 @@ mod tests {
     use libp2p::identify;
     use libp2p::identity::Keypair;
     use libp2p::ping::Failure;
-    use libp2p::swarm::{ConnectionId, DialError, SwarmEvent};
+    use libp2p::swarm::{ConnectionError, ConnectionId, DialError, SwarmEvent};
     use libp2p::tcp::Config as TcpConfig;
     use libp2p::tcp::tokio::Transport as TcpTransport;
     use libp2p::{Multiaddr, PeerId, TransportError};
@@ -2785,5 +2805,32 @@ mod tests {
         let health = node.p2p_health();
         assert_eq!(health.outgoing_peers, 0);
         assert_eq!(health.incoming_peers, 1);
+    }
+
+    #[test]
+    fn test_connection_close_cause_reports_active_close() {
+        assert_eq!(connection_close_cause(None), "active close");
+    }
+
+    #[test]
+    fn test_connection_close_cause_reports_keep_alive_timeout() {
+        assert_eq!(
+            connection_close_cause(Some(&ConnectionError::KeepAliveTimeout)),
+            "keep-alive timeout"
+        );
+    }
+
+    /// The I/O error message can carry a peer address, so only its kind
+    /// may appear in the log.
+    #[test]
+    fn test_connection_close_cause_reports_io_error_kind_only() {
+        let error = ConnectionError::IO(io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "reset by /onion3/exampleonionaddress:56886",
+        ));
+        let cause = connection_close_cause(Some(&error));
+
+        assert_eq!(cause, "I/O error: ConnectionReset");
+        assert!(!cause.contains("onion"));
     }
 }
