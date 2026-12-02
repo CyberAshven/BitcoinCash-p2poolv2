@@ -2155,17 +2155,17 @@ pub(crate) fn help(site: &Site, host: &str) -> Markup {
                         "Password: " code { "p2p=<share chain address>" }
                         ", e.g. " code { "p2p=" (p2p_prefix) "qq..." }
                         br;
-                        "Options: " code { "donation=<%>" } ", " code { "min-payout=<sats>" }
+                        "Options: " code { "min-payout=<sats>" }
                         " and " code { "fee-tolerance=<%>" } " after a comma in the password."
                         br;
-                        "Example: " code { "p2p=" (p2p_prefix) "qq...,donation=1.5,min-payout=10000" }
+                        "Example: " code { "p2p=" (p2p_prefix) "qq...,min-payout=10000" }
                     }
                     li {
                         "If miner config has no password field: "
-                        code { "<payout address>.<worker>,p2p=<share chain address>,donation=<%>" }
+                        code { "<payout address>.<worker>,p2p=<share chain address>" }
                         br;
                         "Example: "
-                        code { (payout_example) "qz....bitaxe,p2p=" (p2p_prefix) "qq...,donation=1.5" }
+                        code { (payout_example) "qz....bitaxe,p2p=" (p2p_prefix) "qq..." }
                     }
                     li { "SV2 Authority Pubkey: " code { (sv2_pubkey) } }
                 }
@@ -2183,18 +2183,14 @@ pub(crate) fn help(site: &Site, host: &str) -> Markup {
                     br;
                     "--upstream-key " (upstream_key) " \\"
                     br;
-                    "--upstream-user <payout address>.<worker>,p2p=<share chain address> \\"
-                    br;
-                    "--donation 1"
+                    "--upstream-user <payout address>.<worker>,p2p=<share chain address>"
                 }
                 p {
                     "A source build is the same command with "
                     code { "pickaxe_miner" }
                     " in place of "
                     code { "pickaxe" }
-                    ". "
-                    code { "--donation 1" }
-                    " is 1%."
+                    "."
                 }
                 p { "Point your SV1 miner at " code { "sv1-listen IP:port" } }
                 p { "Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port." }
@@ -3075,24 +3071,18 @@ mod tests {
     fn the_password_bullet_lists_the_options_after_the_p2p_identity() {
         let page = help(&site(), "").into_string();
         assert!(page.contains(
-            "Options: <code>donation=&lt;%&gt;</code>, <code>min-payout=&lt;sats&gt;</code> and <code>fee-tolerance=&lt;%&gt;</code> after a comma in the password."
+            "Options: <code>min-payout=&lt;sats&gt;</code> and <code>fee-tolerance=&lt;%&gt;</code> after a comma in the password."
         ));
-        assert!(
-            page.contains("Example: <code>p2p=tp2pool:qq...,donation=1.5,min-payout=10000</code>")
-        );
+        assert!(page.contains("Example: <code>p2p=tp2pool:qq...,min-payout=10000</code>"));
     }
 
     #[test]
     fn the_no_password_bullet_joins_the_user_identity_and_the_p2p_identity() {
         let page = help(&site(), "").into_string();
         assert!(page.contains(
-            "If miner config has no password field: <code>&lt;payout address&gt;.&lt;worker&gt;,p2p=&lt;share chain address&gt;,donation=&lt;%&gt;</code>"
+            "If miner config has no password field: <code>&lt;payout address&gt;.&lt;worker&gt;,p2p=&lt;share chain address&gt;</code>"
         ));
-        assert!(
-            page.contains(
-                "Example: <code>bchtest:qz....bitaxe,p2p=tp2pool:qq...,donation=1.5</code>"
-            )
-        );
+        assert!(page.contains("Example: <code>bchtest:qz....bitaxe,p2p=tp2pool:qq...</code>"));
     }
 
     #[test]
@@ -3137,13 +3127,9 @@ mod tests {
     }
 
     #[test]
-    fn the_pickaxe_launch_block_ends_with_one_percent_donation() {
+    fn the_help_page_does_not_mention_donation() {
         let page = help(&site(), "").into_string();
-        // The runnable command ends with the donation flag, after the
-        // upstream-user line's continuation. 1% is explicit; omitting the
-        // flag would use Pickaxe's own 1.5% default.
-        assert!(page.contains("&lt;share chain address&gt; \\<br>--donation 1</code>"));
-        assert!(!page.contains("--donation 0"));
+        assert!(!page.contains("donation"));
     }
 
     #[test]
@@ -3215,8 +3201,8 @@ mod tests {
         site.badge = "bitcoin".to_string();
         let page = help(&site, "").into_string();
         assert!(page.contains(", e.g. <code>p2p=qq...</code>"));
-        assert!(page.contains("Example: <code>p2p=qq...,donation=1.5,min-payout=10000</code>"));
-        assert!(page.contains("Example: <code>qz....bitaxe,p2p=qq...,donation=1.5</code>"));
+        assert!(page.contains("Example: <code>p2p=qq...,min-payout=10000</code>"));
+        assert!(page.contains("Example: <code>qz....bitaxe,p2p=qq...</code>"));
         assert!(page.contains("--network &lt;network&gt; qz...</code>"));
         // No prefix from any of the four networks leaks in.
         assert!(!page.contains("p2pool:"));

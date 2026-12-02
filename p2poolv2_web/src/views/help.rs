@@ -156,21 +156,21 @@ pub fn HelpPage() -> impl IntoView {
                             "qq..."
                         </code>
                         <br/>
-                        "Options: " <code>"donation=<%>"</code> ", " <code>"min-payout=<sats>"</code>
+                        "Options: " <code>"min-payout=<sats>"</code>
                         " and " <code>"fee-tolerance=<%>"</code> " after a comma in the password."
                         <br/>
                         "Example: " <code>
                             "p2p="
                             {p2p_prefix}
-                            "qq...,donation=1.5,min-payout=10000"
+                            "qq...,min-payout=10000"
                         </code>
                     </li>
                     <li>
                         "If miner config has no password field: "
-                        <code>"<payout address>.<worker>,p2p=<share chain address>,donation=<%>"</code>
+                        <code>"<payout address>.<worker>,p2p=<share chain address>"</code>
                         <br/>
                         "Example: " <code>
-                            {payout_example} "qz....bitaxe,p2p=" {p2p_prefix} "qq...,donation=1.5"
+                            {payout_example} "qz....bitaxe,p2p=" {p2p_prefix} "qq..."
                         </code>
                     </li>
                     <li>"SV2 Authority Pubkey: " <code>{pubkey}</code></li>
@@ -189,13 +189,11 @@ pub fn HelpPage() -> impl IntoView {
                     <br/>
                     "--upstream-key " {upstream_key} " \\"
                     <br/>
-                    "--upstream-user <payout address>.<worker>,p2p=<share chain address> \\"
-                    <br/>
-                    "--donation 1"
+                    "--upstream-user <payout address>.<worker>,p2p=<share chain address>"
                 </code>
                 <p>
                     "A source build is the same command with " <code>"pickaxe_miner"</code>
-                    " in place of " <code>"pickaxe"</code> ". " <code>"--donation 1"</code> " is 1%."
+                    " in place of " <code>"pickaxe"</code> "."
                 </p>
                 <p>"Point your SV1 miner at " <code>"sv1-listen IP:port"</code></p>
                 <p>"Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port."</p>
