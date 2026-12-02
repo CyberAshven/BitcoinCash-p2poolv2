@@ -44,8 +44,8 @@ use p2poolv2_lib::stratum::node_p2p_listener::{
 };
 use p2poolv2_lib::stratum::server::{StratumServerBuilder, Sv2Listener};
 use p2poolv2_lib::stratum::sv2::start_template_provider;
-use p2poolv2_lib::stratum::work::coinbase_tag::{ShareChainId, coinbase_tag_for_node};
 use p2poolv2_lib::stratum::tls::StratumTlsConfig;
+use p2poolv2_lib::stratum::work::coinbase_tag::{ShareChainId, coinbase_tag_for_node};
 use p2poolv2_lib::stratum::work::gbt::start_gbt;
 use p2poolv2_lib::stratum::work::notify::start_notify;
 use p2poolv2_lib::stratum::work::prepared_notify::PreparedNotifyParams;

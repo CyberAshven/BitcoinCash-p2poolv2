@@ -45,6 +45,7 @@ use crate::stratum::work::tracker::JobTracker;
 use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient};
 use std::future::pending;
+use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1017,7 +1018,7 @@ where
                 ) {
                     Ok(job_lines) => {
                         debug!("Tx {addr} first notify after authorize {job_lines:?}");
-                        if let Err(e) = writer.write_all(job_lines.as_bytes()).await {
+                        if let Err(e) = write_lines(&mut writer, &job_lines).await {
                             error!("Failed to write first notify to {addr}: {e}");
                             break;
                         }
@@ -1041,7 +1042,7 @@ where
                     // Ignore messages until the user has authorized
                 } else {
                     debug!("Tx {addr} {message:?}");
-                    if let Err(e) = writer.write_all(format!("{message}\n").as_bytes()).await {
+                    if let Err(e) = write_line(&mut writer, &message).await {
                         error!("Failed to write to {}: {}", addr, e);
                         break;
                     }
@@ -1067,7 +1068,7 @@ where
                     ) {
                         Ok(job_lines) => {
                             debug!("Tx {addr} notify for new template {job_lines:?}");
-                            if let Err(e) = writer.write_all(job_lines.as_bytes()).await {
+                            if let Err(e) = write_lines(&mut writer, &job_lines).await {
                                 error!("Failed to write notify to {addr}: {e}");
                                 break;
                             }
@@ -1264,6 +1265,30 @@ fn serialize_line(message: &Message<'_>) -> Result<String, WorkError> {
         })
 }
 
+/// Write one newline terminated stratum message and flush it.
+///
+/// The flush is what puts a TLS message on the wire: tokio-rustls returns from
+/// `write_all` with encrypted records still buffered in the session when the
+/// socket would block, and nothing sends them until the next write. On plain
+/// TCP the flush is a no-op.
+async fn write_line<W>(writer: &mut W, message: &str) -> io::Result<()>
+where
+    W: AsyncWriteExt + Unpin,
+{
+    writer.write_all(format!("{message}\n").as_bytes()).await?;
+    writer.flush().await
+}
+
+/// Write stratum lines that already end in newlines, as `job_lines` gives
+/// them, and flush them, as [`write_line`] does.
+async fn write_lines<W>(writer: &mut W, lines: &str) -> io::Result<()>
+where
+    W: AsyncWriteExt + Unpin,
+{
+    writer.write_all(lines.as_bytes()).await?;
+    writer.flush().await
+}
+
 async fn process_incoming_message<W, D>(
     line: &str,
     writer: &mut W,
@@ -1291,10 +1316,7 @@ where
                     };
 
                     debug!("Tx {addr} {response_json:?}");
-                    if let Err(e) = writer
-                        .write_all(format!("{response_json}\n").as_bytes())
-                        .await
-                    {
+                    if let Err(e) = write_line(writer, &response_json).await {
                         return Err(Box::new(e));
                     }
                 }
@@ -1311,7 +1333,7 @@ where
         Err(_) => {
             let error_response = Response::new_error(None, StratumErrorCode::ParseError);
             if let Ok(json) = serde_json::to_string(&error_response) {
-                let _ = writer.write_all(format!("{json}\n").as_bytes()).await;
+                let _ = write_line(writer, &json).await;
             }
             Err(Box::new(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -1340,7 +1362,10 @@ mod stratum_server_tests {
     use p2poolv2_config::DEFAULT_VERSION_MASK;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{BufWriter, duplex};
     use tokio::sync::mpsc;
+    use tokio::time::timeout;
 
     #[tokio::test]
     async fn withdrawing_work_closes_the_sv1_connection() {
@@ -1580,6 +1605,94 @@ mod stratum_server_tests {
         );
 
         assert!(response.ends_with("\n"),);
+    }
+
+    #[tokio::test]
+    async fn test_handle_connection_flushes_response_while_connection_is_open() {
+        let (_mock_rpc_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 8080);
+        let (_, message_rx) = mpsc::channel(10);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let tracker_handle = start_tracker_actor();
+        let (emissions_tx, _emissions_rx) = mpsc::channel(10);
+        let (pplns_shares_tx, _pplns_shares_rx) = mpsc::channel(10);
+        let stats_dir = tempfile::tempdir().unwrap();
+        let metrics_handle = metrics::start_metrics(stats_dir.path().to_str().unwrap().to_string())
+            .await
+            .unwrap();
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+
+        let ctx = StratumContext {
+            found_block_submitter: FoundBlockSubmitter::single_attempt(),
+            tracker_handle: tracker_handle.clone(),
+            bitcoindrpc_client: BitcoindRpcClient::new(
+                &bitcoinrpc_config.url,
+                &bitcoinrpc_config.username,
+                &bitcoinrpc_config.password,
+            )
+            .unwrap(),
+            metrics: metrics_handle,
+            start_difficulty: 10000,
+            minimum_difficulty: 1,
+            maximum_difficulty: Some(2),
+            ignore_difficulty: false,
+            validate_addresses: true,
+            emissions_tx,
+            pplns_shares_tx,
+            network: bitcoin::network::Network::Regtest,
+            chain_store_handle,
+            mode: PoolMode::P2poolv2,
+            miner_address: Some(make_test_share_address(1, bitcoin::Network::Testnet4)),
+            share_chain: crate::config::Chain::Bitcoin,
+            bch_share_network: None,
+            cash_share: None,
+            template_refresh_tx: None,
+            merge_mining_logs: None,
+            weak_share_tx: None,
+        };
+
+        //* The server writes through a BufWriter, which like a TLS session
+        //* accepts bytes it has not yet put on the wire.
+        let (client_stream, server_stream) = duplex(64 * 1024);
+        let (server_reader, server_writer) = split(server_stream);
+        let (client_reader, mut client_writer) = split(client_stream);
+        let (_template_tx, template_rx) = watch::channel(None);
+        let handler = tokio::spawn(async move {
+            handle_connection(
+                BufReader::new(server_reader),
+                BufWriter::new(server_writer),
+                addr,
+                message_rx,
+                shutdown_rx,
+                DEFAULT_VERSION_MASK,
+                ctx,
+                &SystemTimeProvider {},
+                template_rx,
+            )
+            .await
+        });
+
+        let request = SimpleRequest::new_subscribe(1, "agent".to_string(), "1.0".to_string(), None);
+        let request_line = serde_json::to_string(&request).unwrap() + "\n";
+        client_writer
+            .write_all(request_line.as_bytes())
+            .await
+            .unwrap();
+
+        //* The connection stays open, so the response only arrives if the
+        //* server flushed it after writing.
+        let mut client_lines = BufReader::new(client_reader).lines();
+        let response_line = timeout(Duration::from_secs(2), client_lines.next_line())
+            .await
+            .expect("subscribe response should reach the client while the connection is open")
+            .unwrap()
+            .expect("connection should still be open");
+        let response_json: serde_json::Value = serde_json::from_str(&response_line).unwrap();
+        assert_eq!(response_json["id"], 1);
+        assert!(response_json["result"].is_array());
+
+        shutdown_tx.send(()).unwrap();
+        assert!(handler.await.unwrap().is_ok());
     }
 
     #[tokio::test]
