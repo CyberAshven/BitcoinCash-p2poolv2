@@ -9,6 +9,21 @@ use crate::layout::{Crumb, dashboard_crumb};
 use crate::route::Tab;
 use leptos::prelude::*;
 
+/// The share address prefix and the payout address prefix this badge's
+/// network uses, each with its trailing colon, or `None` when the badge
+/// names none of the four Bitcoin Cash networks, so an unknown badge
+/// renders the bare placeholder rather than a prefix from the wrong
+/// network.
+fn network_prefixes(badge: &str) -> Option<(&'static str, &'static str)> {
+    match badge {
+        "mainnet" => Some(("p2pool:", "bitcoincash:")),
+        "chipnet" => Some(("tp2pool:", "bchtest:")),
+        "regtest" => Some(("rp2pool:", "bchreg:")),
+        "scalenet" => Some(("sp2pool:", "bchtest:")),
+        _ => None,
+    }
+}
+
 #[component]
 pub fn HelpPage() -> impl IntoView {
     ctx().frame.set(
@@ -47,35 +62,146 @@ pub fn HelpPage() -> impl IntoView {
             .map_or_else(|| "<sv2 port>".to_string(), |port| port.to_string());
         format!("{host}:{port}")
     };
+    // The authority key arrives with `/network` too: the bullet shows the
+    // node's status word when it is absent, while the Pickaxe command keeps
+    // a runnable placeholder instead.
+    let pubkey = move || {
+        site.get()
+            .and_then(|site| site.sv2_pubkey)
+            .unwrap_or_else(|| "Not configured".to_string())
+    };
+    let upstream_key = move || {
+        site.get()
+            .and_then(|site| site.sv2_pubkey)
+            .unwrap_or_else(|| "<SV2 authority pubkey>".to_string())
+    };
+    // The share and payout address prefixes come from the badge once
+    // `/network` answers, so an unknown badge renders the bare placeholder
+    // rather than a prefix from the wrong network.
+    let p2p_prefix = move || {
+        site.get()
+            .and_then(|site| network_prefixes(&site.badge))
+            .map_or("", |(share, _)| share)
+    };
+    let payout_example = move || {
+        site.get()
+            .and_then(|site| network_prefixes(&site.badge))
+            .map_or("", |(_, payout)| payout)
+    };
+    let network = move || {
+        site.get().map_or_else(
+            || "<network>".to_string(),
+            |site| {
+                if network_prefixes(&site.badge).is_some() {
+                    site.badge
+                } else {
+                    "<network>".to_string()
+                }
+            },
+        )
+    };
     view! {
         <div class="panel">
             <div class="banner-warn" role="status">
                 "P2Poolv2 is alpha software, mine at your own risk!"
             </div>
             <div class="help-section">
-                <h3>"Connect a miner"</h3>
-                <p>"Stratum V1: point the miner at this node's stratum port."</p>
+                <h3>"Derive your share chain address"</h3>
+                <p>
+                    "A share chain address owns the shares your miner produces on this pool."
+                    <br/>
+                    "It is a separate address from your payout address: a found block pays "
+                    "the payout address, while the shares the address owns can be sold."
+                </p>
+                <p>
+                    "Make it from a P2PKH receiving address of a wallet you control, on "
+                    "this node's network. The command takes an address, never a private key."
+                </p>
                 <ul>
-                    <li>"URL: " <code>{url}</code></li>
-                    <li>"User: " <code>"<payout address>.<worker name>"</code></li>
                     <li>
-                        "Password: " <code>"p2p=<share chain address>"</code>
-                        ", which names who owns your shares."
+                        "Command: "
+                        <code>"p2poolv2_cli bch-share-address --network <network> <payout address>"</code>
+                        <br/>
+                        "Example: "
+                        <code>
+                            "p2poolv2_cli bch-share-address --network "
+                            {network}
+                            " "
+                            {payout_example}
+                            "qz..."
+                        </code>
                     </li>
                 </ul>
                 <p>
-                    "Stratum V2: point the miner at this node's SV2 port and pin its authority key."
+                    "p2poolv2_cli available at "
+                    <a href="https://github.com/CyberAshven/BitcoinCash-p2poolv2">
+                        "https://github.com/CyberAshven/BitcoinCash-p2poolv2"
+                    </a>
                 </p>
+            </div>
+            <div class="help-section">
+                <h3>"Connect a miner"</h3>
+                <p>"Stratum V2: point the miner at this node's SV2 port and pin its authority key."</p>
                 <ul>
-                    <li>"Host: " <code>{sv2}</code></li>
-                    <li>"User: " <code>"<payout address>.<worker>,p2p=<share chain address>"</code></li>
-                    <li>"Key: pin the node's authority public key"</li>
+                    <li>"Host: " <code>{sv2.clone()}</code></li>
+                    <li>
+                        "User: " <code>"<payout address>.<worker>"</code> ", e.g. " <code>
+                            {payout_example} "qz....bitaxe"
+                        </code>
+                    </li>
+                    <li>
+                        "Password: " <code>"p2p=<share chain address>"</code> ", e.g. " <code>
+                            "p2p="
+                            {p2p_prefix}
+                            "qq..."
+                        </code>
+                        <br/>
+                        "Options: " <code>"min-payout=<sats>"</code>
+                        " and " <code>"fee-tolerance=<%>"</code> " after a comma in the password."
+                        <br/>
+                        "Example: " <code>
+                            "p2p="
+                            {p2p_prefix}
+                            "qq...,min-payout=10000"
+                        </code>
+                    </li>
+                    <li>
+                        "If miner config has no password field: "
+                        <code>"<payout address>.<worker>,p2p=<share chain address>"</code>
+                        <br/>
+                        "Example: " <code>
+                            {payout_example} "qz....bitaxe,p2p=" {p2p_prefix} "qq..."
+                        </code>
+                    </li>
+                    <li>"SV2 Authority Pubkey: " <code>{pubkey}</code></li>
                 </ul>
-                <p>"SV1 devices can mine through an SV2 translator."</p>
                 <p>
-                    "Get a share chain address with " <code>"p2poolv2_cli bch-share-address"</code>
-                    "."
+                    "Stratum V1: SV1 devices can mine through an SV2 translator such as "
+                    <a href="https://github.com/CyberAshven/pickaxe-miner">"Pickaxe"</a> "."
                 </p>
+                <p>"Launch Pickaxe:"</p>
+                <code>
+                    "pickaxe stratum-v2 serve \\"
+                    <br/>
+                    "--sv1-listen <your IP>:<port> \\"
+                    <br/>
+                    "--upstream " {sv2} " \\"
+                    <br/>
+                    "--upstream-key " {upstream_key} " \\"
+                    <br/>
+                    "--upstream-user <payout address>.<worker>,p2p=<share chain address>"
+                </code>
+                <p>
+                    "A source build is the same command with " <code>"pickaxe_miner"</code>
+                    " in place of " <code>"pickaxe"</code> "."
+                </p>
+                <p>"Point your SV1 miner at " <code>"sv1-listen IP:port"</code></p>
+                <p>"Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port."</p>
+                <ul>
+                    <li>"URL: " <code>{url}</code></li>
+                    <li>"User: " <code>"<payout address>.<worker name>"</code></li>
+                    <li>"Password: " <code>"p2p=<share chain address>"</code></li>
+                </ul>
             </div>
             <div class="help-section">
                 <h3>"Pages"</h3>

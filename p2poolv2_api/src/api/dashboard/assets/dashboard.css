@@ -578,6 +578,19 @@ table.table td {
   padding: 0.08rem 0.35rem;
   font-size: 0.8rem;
   color: var(--ms-green);
+  /* Every help code element stays on one line and scrolls inside its own
+     box (min-content = its longest line, so cap it at the panel width):
+     tokens like the SV2 authority pubkey never break mid-text, and the
+     page never widens past the panel. overflow needs a non-inline box. */
+  display: inline-block;
+  max-width: 100%;
+  box-sizing: border-box;
+  white-space: pre;
+  overflow-x: auto;
+  /* An overflow:auto inline-block takes its bottom edge as the baseline,
+     lifting the code text off the line; the length drops it back level
+     with its label. */
+  vertical-align: -0.4em;
 }
 
 footer.site-footer {

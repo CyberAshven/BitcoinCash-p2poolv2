@@ -45,6 +45,7 @@ async fn build_test_state() -> (Arc<AppState>, tempfile::TempDir) {
         auth_token: None,
         stratum_port: 3333,
         sv2_port: None,
+        sv2_pubkey: None,
         pplns_window: None,
     });
     (state, temp_dir)
