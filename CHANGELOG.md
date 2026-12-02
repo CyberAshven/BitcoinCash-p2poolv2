@@ -123,6 +123,15 @@ format and genesis re-pin.
   read newest first from the end of the store without walking the rest, from
   upstream `64934868` and `9afcdeff`. The response stays a bare array, and
   without `num` it still lists every found block, as the dashboards need.
+- Orphaned pool blocks are tracked. A block BCHN accepted is checked again
+  each time BCHN's best block changes, until BCHN finalizes its height
+  (6,000 ticks); a block a Bitcoin Cash reorganisation takes out of BCHN's
+  best chain leaves the found blocks for the new `/orphaned_blocks` list and
+  the `orphaned_blocks_total` and `orphaned_block_time_seconds` metrics, and
+  comes back if BCHN reorganises to it again. `found_blocks_total` and
+  `/found_blocks` now hold only blocks in BCHN's best chain. Effort is
+  unchanged: an orphaned find still ends its round. New store column family
+  `orphaned_found_blocks`, created on start; no share-chain rule change.
 - API server resolves hostnames and binds every resolved address (including
   IPv6 literals) on one shared port, `p2poolv2_cli` brackets IPv6 literals in
   API URLs, and `Config::load` rejects `api.port = 0` (upstream `p2poolv2` #829).

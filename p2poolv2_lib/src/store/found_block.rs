@@ -13,6 +13,11 @@
 //! Each acceptance also snapshots the block effort metric (work since the
 //! previous find and the network difficulty at that moment) into the
 //! AcceptedBlockEffort column family, keyed by the accepted blockhash.
+//!
+//! An accepted block that later leaves BCHN's best chain, orphaned by a
+//! Bitcoin Cash reorganisation, moves to the OrphanedFoundBlocks column
+//! family under the same key, and back if BCHN reorganises to it again
+//! before finalizing its height. Its effort snapshot stays where it is.
 
 use super::{ColumnFamily, Store, writer::StoreError};
 use crate::shares::share_block::ShareHeader;
@@ -58,6 +63,18 @@ pub struct LatestFoundBlocks {
     /// True when more entries exist beyond the scan limit, so `counted`
     /// is a lower bound rather than the total
     pub scan_limit_reached: bool,
+}
+
+/// Where BCHN's best chain stood on an accepted pool block when it was last
+/// checked, as returned by
+/// `Store::get_latest_accepted_and_orphaned_found_blocks`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FoundBlockStatus {
+    /// In BCHN's best chain: an AcceptedFoundBlocks entry.
+    Accepted,
+    /// Accepted once and since left BCHN's best chain: an
+    /// OrphanedFoundBlocks entry.
+    Orphaned,
 }
 
 /// The block effort metric captured when a find resets it: the confirmed
@@ -217,6 +234,9 @@ impl Store {
     /// BCHN's chain before calling. StoreWriter serializes the existence
     /// check and write so duplicate submissions cannot count a find twice.
     /// The share need not be persisted yet when our own submission succeeds.
+    /// A block already recorded as orphaned is not inserted: only
+    /// [`Self::restore_orphaned_found_block`] brings it back, so its find is
+    /// never counted twice.
     pub(crate) fn record_accepted_found_block(
         &self,
         found_block: &FoundBlock,
@@ -225,8 +245,14 @@ impl Store {
             .db
             .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
             .unwrap();
+        let orphaned = self
+            .db
+            .cf_handle(&ColumnFamily::OrphanedFoundBlocks)
+            .unwrap();
         let key = found_block_key(found_block.bitcoin_height, &found_block.bitcoin_blockhash);
-        if self.db.get_pinned_cf(&column_family, &key)?.is_some() {
+        if self.db.get_pinned_cf(&column_family, &key)?.is_some()
+            || self.db.get_pinned_cf(&orphaned, &key)?.is_some()
+        {
             return Ok(false);
         }
         let value = FoundBlockValue {
@@ -236,6 +262,57 @@ impl Store {
         };
         let mut batch = Self::get_write_batch();
         batch.put_cf(&column_family, key, encode::serialize(&value));
+        self.commit_batch(batch)?;
+        Ok(true)
+    }
+
+    /// Record that an accepted block has left BCHN's best chain: move its
+    /// entry from AcceptedFoundBlocks to OrphanedFoundBlocks in one batch.
+    /// Returns whether it was accepted, so a second call changes nothing.
+    /// The caller must have read another block at its height from BCHN.
+    pub(crate) fn record_orphaned_found_block(
+        &self,
+        found_block: &FoundBlock,
+    ) -> Result<bool, StoreError> {
+        self.move_found_block(
+            found_block,
+            ColumnFamily::AcceptedFoundBlocks,
+            ColumnFamily::OrphanedFoundBlocks,
+        )
+    }
+
+    /// Record that an orphaned block is back in BCHN's best chain: move its
+    /// entry from OrphanedFoundBlocks back to AcceptedFoundBlocks. Returns
+    /// whether it was orphaned. Its effort snapshot never moved, so the find
+    /// is listed as it was before.
+    pub(crate) fn restore_orphaned_found_block(
+        &self,
+        found_block: &FoundBlock,
+    ) -> Result<bool, StoreError> {
+        self.move_found_block(
+            found_block,
+            ColumnFamily::OrphanedFoundBlocks,
+            ColumnFamily::AcceptedFoundBlocks,
+        )
+    }
+
+    /// Move `found_block`'s entry from `from` to `to` in one batch, value
+    /// unchanged, returning whether `from` held it.
+    fn move_found_block(
+        &self,
+        found_block: &FoundBlock,
+        from: ColumnFamily,
+        to: ColumnFamily,
+    ) -> Result<bool, StoreError> {
+        let from_family = self.db.cf_handle(&from).unwrap();
+        let to_family = self.db.cf_handle(&to).unwrap();
+        let key = found_block_key(found_block.bitcoin_height, &found_block.bitcoin_blockhash);
+        let Some(value) = self.db.get_cf(&from_family, &key)? else {
+            return Ok(false);
+        };
+        let mut batch = Self::get_write_batch();
+        batch.delete_cf(&from_family, &key);
+        batch.put_cf(&to_family, &key, value);
         self.commit_batch(batch)?;
         Ok(true)
     }
@@ -350,16 +427,88 @@ impl Store {
         })
     }
 
+    /// Return pool blocks BCHN accepted and that have since left its best
+    /// chain, ordered by Bitcoin Cash height, with their effort snapshots.
+    /// A store opened read-only from before orphans were kept has none.
+    pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError> {
+        let Some(column_family) = self.db.cf_handle(&ColumnFamily::OrphanedFoundBlocks) else {
+            return Ok(Vec::new());
+        };
+        let mut orphaned_blocks = Vec::new();
+        for item in self
+            .db
+            .iterator_cf(&column_family, rocksdb::IteratorMode::Start)
+        {
+            let (key, value) = item?;
+            let mut orphaned_block = decode_found_block(&key, &value)?;
+            orphaned_block.effort =
+                self.get_accepted_found_block_effort(&orphaned_block.bitcoin_blockhash)?;
+            orphaned_blocks.push(orphaned_block);
+        }
+        Ok(orphaned_blocks)
+    }
+
+    /// Return up to `limit` accepted and up to `limit` orphaned pool blocks,
+    /// the highest Bitcoin Cash heights of each, merged highest first and cut
+    /// to `limit`, each with where BCHN's best chain stood on it when last
+    /// checked. Only keys and values are read, no effort snapshots, so the
+    /// cost is bounded by `limit` however many blocks have been found.
+    pub fn get_latest_accepted_and_orphaned_found_blocks(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(FoundBlock, FoundBlockStatus)>, StoreError> {
+        let mut latest: Vec<(FoundBlock, FoundBlockStatus)> = self
+            .latest_entries(ColumnFamily::AcceptedFoundBlocks, limit)?
+            .into_iter()
+            .map(|found_block| (found_block, FoundBlockStatus::Accepted))
+            .chain(
+                self.latest_entries(ColumnFamily::OrphanedFoundBlocks, limit)?
+                    .into_iter()
+                    .map(|found_block| (found_block, FoundBlockStatus::Orphaned)),
+            )
+            .collect();
+        latest.sort_by_key(|(found_block, _)| std::cmp::Reverse(found_block.bitcoin_height));
+        latest.truncate(limit);
+        Ok(latest)
+    }
+
+    /// The `limit` entries of `column_family` with the highest Bitcoin Cash
+    /// heights, highest first, without effort snapshots. A column family the
+    /// store does not have reads as empty.
+    fn latest_entries(
+        &self,
+        column_family: ColumnFamily,
+        limit: usize,
+    ) -> Result<Vec<FoundBlock>, StoreError> {
+        let Some(column_family) = self.db.cf_handle(&column_family) else {
+            return Ok(Vec::new());
+        };
+        let mut iterator = self.db.raw_iterator_cf(&column_family);
+        let mut entries = Vec::new();
+        iterator.seek_to_last();
+        while entries.len() < limit
+            && let (Some(key), Some(value)) = (iterator.key(), iterator.value())
+        {
+            entries.push(decode_found_block(key, value)?);
+            iterator.prev();
+        }
+        iterator.status()?;
+        Ok(entries)
+    }
+
     /// Return claimed block candidates still awaiting BCHN verification.
     ///
     /// A FoundBlocks entry never establishes BCHN acceptance. Accepted keys
-    /// are skipped so periodic verification does not query them again.
+    /// are skipped so periodic verification does not query them again, and
+    /// orphaned keys so a block BCHN reorganises back to is restored, never
+    /// accepted a second time.
     pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError> {
         let candidates = self.db.cf_handle(&ColumnFamily::FoundBlocks).unwrap();
         let accepted = self
             .db
             .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
             .unwrap();
+        let orphaned = self.db.cf_handle(&ColumnFamily::OrphanedFoundBlocks);
         let mut found_blocks = Vec::new();
         for item in self
             .db
@@ -367,7 +516,11 @@ impl Store {
         {
             let (key, value) = item?;
             let is_accepted = self.db.get_pinned_cf(&accepted, &key)?.is_some();
-            if !is_accepted {
+            let is_orphaned = match &orphaned {
+                Some(orphaned) => self.db.get_pinned_cf(orphaned, &key)?.is_some(),
+                None => false,
+            };
+            if !is_accepted && !is_orphaned {
                 found_blocks.push(decode_found_block(&key, &value)?);
             }
         }

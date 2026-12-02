@@ -196,6 +196,10 @@ pub(crate) fn build_router_with_history(
             get(endpoints::share_headers::share_headers),
         )
         .route("/found_blocks", get(endpoints::found_blocks::found_blocks))
+        .route(
+            "/orphaned_blocks",
+            get(endpoints::found_blocks::orphaned_blocks),
+        )
         .route("/payout_trees", get(endpoints::payout_trees::payout_trees))
         .route("/payout_tree", get(endpoints::payout_trees::payout_tree))
         .route("/miners", get(endpoints::miners::miners))
@@ -543,6 +547,13 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
         )),
         Err(error) => warn!("Failed to read found blocks for /metrics: {error}"),
     }
+    match state.chain_store_handle.get_orphaned_found_blocks() {
+        Ok(orphaned_blocks) => exposition.push_str(&orphaned_blocks_exposition(
+            &orphaned_blocks,
+            state.app_config.network,
+        )),
+        Err(error) => warn!("Failed to read orphaned blocks for /metrics: {error}"),
+    }
 
     match tokio::time::timeout(P2P_HEALTH_TIMEOUT, state.node_handle.get_p2p_health()).await {
         Ok(Ok(p2p_health)) => exposition.push_str(&p2p_health.exposition()),
@@ -595,8 +606,8 @@ fn tip_weak_ratio_and_band_cap_exposition(tip: &ShareHeader) -> String {
 /// its bitcoin header time and labeled with blockhash, height, miner and the
 /// bitcoin network so Grafana can list the blocks and link each to the block
 /// explorer for that network. The network label uses bitcoin core's names
-/// (main, testnet4, signet, regtest). Entries are never deleted from the
-/// store, so the counter is monotonic.
+/// (main, testnet4, signet, regtest). The counter only falls when a block
+/// leaves BCHN's best chain: it then moves to [`orphaned_blocks_exposition`].
 ///
 /// A block whose acceptance kept an effort snapshot also gets a
 /// `found_block_effort` line: the work since the previous find over the
@@ -640,6 +651,40 @@ fn found_blocks_exposition(found_blocks: &[FoundBlock], network: bitcoin::Networ
                 snapshot.work / difficulty
             ));
         }
+    }
+    output
+}
+
+/// Exposition for the pool blocks BCHN accepted that a Bitcoin Cash
+/// reorganisation later took out of its best chain: a count, and one gauge
+/// line per block set to its header time, labeled like
+/// `found_block_time_seconds`. The count over the count plus
+/// `found_blocks_total` is the pool's orphan rate. A block BCHN reorganises
+/// back to leaves this list and is found again.
+fn orphaned_blocks_exposition(orphaned_blocks: &[FoundBlock], network: bitcoin::Network) -> String {
+    let mut output = String::with_capacity(256 + orphaned_blocks.len() * 192);
+    output.push_str(
+        "# HELP orphaned_blocks_total Blocks found by the pool that BCHN accepted and a reorganisation took out of its best chain\n",
+    );
+    output.push_str("# TYPE orphaned_blocks_total counter\n");
+    output.push_str(&format!(
+        "orphaned_blocks_total {}\n",
+        orphaned_blocks.len()
+    ));
+    output.push_str(
+        "# HELP orphaned_block_time_seconds Header time of an orphaned pool block, labeled with blockhash, height, miner (payout address) and network\n",
+    );
+    output.push_str("# TYPE orphaned_block_time_seconds gauge\n");
+    let network_name = network.to_core_arg();
+    for orphaned_block in orphaned_blocks {
+        output.push_str(&format!(
+            "orphaned_block_time_seconds{{blockhash=\"{}\",height=\"{}\",miner=\"{}\",network=\"{}\"}} {}\n",
+            orphaned_block.bitcoin_blockhash,
+            orphaned_block.bitcoin_height,
+            escape_label_value(&orphaned_block.miner_bitcoin_address),
+            network_name,
+            orphaned_block.bitcoin_time
+        ));
     }
     output
 }

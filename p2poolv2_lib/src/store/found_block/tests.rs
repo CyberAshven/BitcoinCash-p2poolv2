@@ -402,3 +402,123 @@ fn test_read_only_open_reads_found_blocks_with_effort() {
     expected.effort = Some(snapshot);
     assert_eq!(read_only.get_found_blocks().unwrap(), vec![expected]);
 }
+
+/// An accepted block at `bitcoin_height` whose hash is that height's low
+/// byte repeated.
+fn accepted_block(bitcoin_height: u64) -> FoundBlock {
+    FoundBlock {
+        bitcoin_height,
+        bitcoin_blockhash: BlockHash::from_byte_array([bitcoin_height as u8; 32]),
+        share_blockhash: BlockHash::from_byte_array([0x22; 32]),
+        bitcoin_time: 1_700_000_000,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    }
+}
+
+/// An orphaned block leaves the found blocks with its effort snapshot,
+/// survives a reopen, cannot be accepted a second time, and comes back as
+/// it was when restored.
+#[test]
+fn test_orphaned_block_moves_out_of_found_blocks_and_back() {
+    let temp_dir = tempdir().unwrap();
+    let path = temp_dir.path().to_str().unwrap().to_string();
+    let store = Store::new(path.clone(), false).unwrap();
+    let block = accepted_block(100);
+    let snapshot = EffortSnapshot {
+        work: 460.5,
+        network_difficulty: Some(447_000.0),
+    };
+    assert!(store.record_accepted_found_block(&block).unwrap());
+    store
+        .set_accepted_found_block_effort(&block.bitcoin_blockhash, snapshot)
+        .unwrap();
+    let mut with_effort = block.clone();
+    with_effort.effort = Some(snapshot);
+
+    assert!(store.record_orphaned_found_block(&block).unwrap());
+    assert!(!store.record_orphaned_found_block(&block).unwrap());
+    assert!(store.get_found_blocks().unwrap().is_empty());
+    assert_eq!(
+        store.get_orphaned_found_blocks().unwrap(),
+        vec![with_effort.clone()]
+    );
+    drop(store);
+
+    let store = Store::new(path, false).unwrap();
+    assert_eq!(
+        store.get_orphaned_found_blocks().unwrap(),
+        vec![with_effort.clone()]
+    );
+    assert!(!store.record_accepted_found_block(&block).unwrap());
+    assert!(store.get_found_blocks().unwrap().is_empty());
+
+    assert!(store.restore_orphaned_found_block(&block).unwrap());
+    assert!(!store.restore_orphaned_found_block(&block).unwrap());
+    assert!(store.get_orphaned_found_blocks().unwrap().is_empty());
+    assert_eq!(store.get_found_blocks().unwrap(), vec![with_effort]);
+}
+
+/// A candidate whose block was accepted and then orphaned is not offered
+/// for verification again: only a restore brings it back, so its find is
+/// never counted twice.
+#[test]
+fn test_orphaned_block_is_not_a_candidate() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let mut share = TestShareBlockBuilder::new().nonce(0xe9695792).build();
+    share.header.bitcoin_header = genesis_block(bitcoin::Network::Regtest).header;
+    let mut batch = Store::get_write_batch();
+    store.put_found_block_if_bitcoin_block(&share.header, &mut batch);
+    store.commit_batch(batch).unwrap();
+    let candidate = store.get_candidate_found_blocks().unwrap().remove(0);
+    assert!(store.record_accepted_found_block(&candidate).unwrap());
+
+    assert!(store.record_orphaned_found_block(&candidate).unwrap());
+
+    assert!(store.get_candidate_found_blocks().unwrap().is_empty());
+}
+
+/// The latest accepted and orphaned blocks come merged, highest height
+/// first, each with its status, cut to the limit.
+#[test]
+fn test_latest_accepted_and_orphaned_blocks_merge_highest_first() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    assert!(
+        store
+            .get_latest_accepted_and_orphaned_found_blocks(10)
+            .unwrap()
+            .is_empty()
+    );
+    for height in [100, 101, 102, 103] {
+        assert!(
+            store
+                .record_accepted_found_block(&accepted_block(height))
+                .unwrap()
+        );
+    }
+    assert!(
+        store
+            .record_orphaned_found_block(&accepted_block(101))
+            .unwrap()
+    );
+    assert!(
+        store
+            .record_orphaned_found_block(&accepted_block(103))
+            .unwrap()
+    );
+
+    let latest = store
+        .get_latest_accepted_and_orphaned_found_blocks(3)
+        .unwrap();
+
+    assert_eq!(
+        latest,
+        vec![
+            (accepted_block(103), FoundBlockStatus::Orphaned),
+            (accepted_block(102), FoundBlockStatus::Accepted),
+            (accepted_block(101), FoundBlockStatus::Orphaned),
+        ]
+    );
+}
