@@ -191,8 +191,12 @@ pub fn HelpPage() -> impl IntoView {
                     <br/>
                     "--upstream-user <payout address>.<worker>,p2p=<share chain address> \\"
                     <br/>
-                    "--donation 0"
+                    "--donation 1"
                 </code>
+                <p>
+                    "A source build is the same command with " <code>"pickaxe_miner"</code>
+                    " in place of " <code>"pickaxe"</code> ". " <code>"--donation 1"</code> " is 1%."
+                </p>
                 <p>"Point your SV1 miner at " <code>"sv1-listen IP:port"</code></p>
                 <p>"Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port."</p>
                 <ul>

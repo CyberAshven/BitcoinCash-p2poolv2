@@ -2185,7 +2185,16 @@ pub(crate) fn help(site: &Site, host: &str) -> Markup {
                     br;
                     "--upstream-user <payout address>.<worker>,p2p=<share chain address> \\"
                     br;
-                    "--donation 0"
+                    "--donation 1"
+                }
+                p {
+                    "A source build is the same command with "
+                    code { "pickaxe_miner" }
+                    " in place of "
+                    code { "pickaxe" }
+                    ". "
+                    code { "--donation 1" }
+                    " is 1%."
                 }
                 p { "Point your SV1 miner at " code { "sv1-listen IP:port" } }
                 p { "Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port." }
@@ -3128,20 +3137,23 @@ mod tests {
     }
 
     #[test]
-    fn the_pickaxe_launch_block_ends_with_zero_donation() {
+    fn the_pickaxe_launch_block_ends_with_one_percent_donation() {
         let page = help(&site(), "").into_string();
         // The runnable command ends with the donation flag, after the
-        // upstream-user line's continuation.
-        assert!(page.contains("&lt;share chain address&gt; \\<br>--donation 0</code>"));
+        // upstream-user line's continuation. 1% is explicit; omitting the
+        // flag would use Pickaxe's own 1.5% default.
+        assert!(page.contains("&lt;share chain address&gt; \\<br>--donation 1</code>"));
+        assert!(!page.contains("--donation 0"));
     }
 
     #[test]
     fn the_pickaxe_launch_block_runs_the_release_binary_name() {
         let page = help(&site(), "").into_string();
-        // Releases ship the binary as `pickaxe` (release.yml installs it
-        // to dist/.../pickaxe); pickaxe_miner is only the cargo artifact
-        // name, so the command a copy-paste runs starts with pickaxe.
+        // Releases ship the binary as `pickaxe`. A source build is
+        // `pickaxe_miner` with the same flags, so the page names both and
+        // the copy-paste command starts with the release name.
         assert!(page.contains("<code>pickaxe stratum-v2 serve \\<br>"));
+        assert!(page.contains("<code>pickaxe_miner</code>"));
         assert!(!page.contains("pickaxe_miner stratum-v2"));
     }
 
