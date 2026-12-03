@@ -298,11 +298,19 @@ bytes, so `OP_SIZE` gives the same one byte as the serialized length.
 | No token on any output | An executor minting a token (a node that spends output 0 of its parent is a token genesis input) and attaching it to payees' outputs |
 | Version, lock time, sequence, exact zero filler | Variants of the same transaction. Minimal pushes fix the unlocking form, so every txid at each permitted fee rate is known as soon as the block is found |
 
+The hash covers the outputs only. The spent outpoint and the spent output's
+locking bytecode both commit to the redeem script, which holds `H`. A
+covenant that hashed them too would need `H` to be the hash of a message
+containing `H`, so it could never be spent.
+
 There are no signatures and no keys. After a root variant is selected, its
 descendants are fixed. BCH is first-seen with no replace-by-fee, so another
 variant cannot replace a root a node already accepted. This is the
 "congestion control tree" idea (BIP119 on Bitcoin, which needs a new opcode
 there); on BCH the 2022 introspection and 2026 loop opcodes already do it.
+bitcoincashautist proposed the same keyless switch for P2Pool, one input
+committed to a hash of all payouts and unrolled in later transactions, as a
+[CashScript contract](https://gist.github.com/A60AB5450353F40E/56e61ea9f90e78e64e6e0d6d3dc3a343).
 
 ### 5.3 Fees: exact, per byte, from the tree
 
@@ -531,6 +539,8 @@ format v3 (section 7), which needs Pickaxe's agreement first.
 - Other: [Elements opcodes](https://github.com/ElementsProject/elements/blob/master/doc/tapscript_opcodes.md)
   (a resumable hash), [BIP119](https://github.com/bitcoin/bips/blob/master/bip-0119.mediawiki)
   (congestion control trees),
+  [bitcoincashautist's commitment switch](https://gist.github.com/A60AB5450353F40E/56e61ea9f90e78e64e6e0d6d3dc3a343)
+  (the same payout commitment in CashScript, 2026-12-03),
   [0zkbrewer BCH-FRI-STARK-Verifier](https://github.com/0zkbrewer/BCH-FRI-STARK-Verifier)
   (multi-input verifier and its binding audits),
   [OCEAN DATUM gateway](https://github.com/OCEAN-xyz/datum_gateway)
