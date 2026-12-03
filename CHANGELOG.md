@@ -514,6 +514,16 @@ format and genesis re-pin.
 
 ### Fixed
 
+- A block candidate whose height BCHN has finalized under another block is
+  recorded as lost in the new `lost_found_blocks` column family, created on
+  start, and is no longer a candidate. It used to be skipped only until the
+  next restart, so each restart asked BCHN about every such candidate again:
+  564 on the chipnet pool, 85 seconds of RPC calls and an INFO line each,
+  with new candidates waiting behind them. A check BCHN does not
+  answer within 5 seconds now ends the round, where every candidate in it
+  waited out the time-out in turn, and an outage is logged once when it
+  starts and once when BCHN answers again, where the chipnet pool logged a
+  warning every 5 seconds (130 in one day). No share-chain rule change.
 - An SV2 extended channel whose coinbase grows past the 65,535 bytes an
   extended job carries (about 1,900 P2PKH payouts) is closed with
   `CloseChannel` and reason `coinbase-too-large`. The node used to skip its
