@@ -166,8 +166,11 @@ How the cuts are taken: [Payout distribution](architecture/payout-distribution.m
 
 ### Stratum V2
 
-Set `sv2_port` to serve Stratum V2 (standard and extended channels, and Job
-Declaration) beside Stratum V1. The identities are in
+`sv2_port` is required on Bitcoin Cash: miners connect over Stratum V2
+(standard and extended channels, and Job Declaration). Stratum V1 on
+`[stratum] port` is off unless set; it is plain text, so turn it on only on
+the miners' own network, and the node logs a warning while it is on. The
+identities are in
 [Miner options](miner-options.md#stratum-v2). Without keys, frames are
 unencrypted, which the specification allows only between local roles: keep
 the port on localhost or a trusted LAN. To require Noise, set an authority key
@@ -254,18 +257,20 @@ computer reaches directly.
 Every option (`p2p=`, `d=`, `th=` and the Stratum V2 identity) is in
 [miner-options.md](miner-options.md).
 
-Stratum V1:
-
-```
-url:      stratum+tcp://<node>:3333
-user:     <payout CashAddr>.<worker>      (the bitcoincash: prefix is optional)
-password: x                                (or p2p=<share address> if miner_address is unset)
-```
-
 Stratum V2: `<node>:<sv2_port>`, user identity `<payout CashAddr>.<worker>`
 (add `,p2p=<share address>` if `miner_address` is unset), and the authority
 public key when Noise is on. Work selection with Job Declaration, in both
 modes, is in [bch-job-declaration.md](bch-job-declaration.md).
+
+Stratum V1 devices mine through a translator on the miner's side, such as
+Pickaxe ([Stratum V1 devices through Stratum V2](miner-options.md#stratum-v1-devices-through-stratum-v2)).
+On a node that sets `[stratum] port`, they can also connect directly:
+
+```
+url:      stratum+tcp://<node>:<port>
+user:     <payout CashAddr>.<worker>      (the bitcoincash: prefix is optional)
+password: x                                (or p2p=<share address> if miner_address is unset)
+```
 
 Payouts arrive in the coinbase of each block the pool finds and are spendable
 after 100 blocks, as for any Bitcoin Cash coinbase.

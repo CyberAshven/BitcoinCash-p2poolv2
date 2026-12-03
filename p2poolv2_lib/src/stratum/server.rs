@@ -49,13 +49,15 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio_stream::StreamExt;
 use tokio_util::codec::{FramedRead, LinesCodec};
-use tracing::{debug, error, info};
+use tracing::{debug, error, info, warn};
 
 // A struct to represent a Stratum server configuration
 // This struct contains the port and address of the Stratum server
 pub struct StratumServer {
     pub hostname: String,
-    pub port: u16,
+    /// The Stratum V1 port; `None` serves no Stratum V1, only the SV2
+    /// listener.
+    pub port: Option<u16>,
     pub start_difficulty: u64,
     pub minimum_difficulty: u64,
     pub maximum_difficulty: Option<u64>,
@@ -92,7 +94,8 @@ pub struct StratumServer {
     weak_share_tx: Option<WeakShareEventSender>,
 }
 
-/// Local Stratum V2 listener served beside SV1 on the same host name.
+/// Local Stratum V2 listener, on the same host name as Stratum V1 when the
+/// node serves that too.
 ///
 /// It shares the SV1 job tracker, templates, share pipeline and shutdown, so
 /// a Stratum V2 miner earns shares exactly as an SV1 miner does.
@@ -299,9 +302,12 @@ impl StratumServerBuilder {
     }
 
     pub async fn build(self) -> Result<StratumServer, Box<dyn std::error::Error + Send + Sync>> {
+        if self.port.is_none() && self.sv2.is_none() {
+            return Err("port or sv2 is required".into());
+        }
         Ok(StratumServer {
             hostname: self.hostname.ok_or("hostname is required")?,
-            port: self.port.ok_or("port is required")?,
+            port: self.port,
             start_difficulty: self
                 .start_difficulty
                 .ok_or("start_difficulty is required")?,
@@ -361,6 +367,17 @@ fn extra_submit_clients(
         .collect()
 }
 
+/// The next Stratum V1 connection, or never when the node serves no Stratum
+/// V1, so the accept loop then waits for shutdown alone.
+async fn accept_stratum_v1(
+    listener: Option<&TcpListener>,
+) -> std::io::Result<(tokio::net::TcpStream, std::net::SocketAddr)> {
+    match listener {
+        Some(listener) => listener.accept().await,
+        None => std::future::pending().await,
+    }
+}
+
 /// Wait for the share chain to become current before accepting miners.
 ///
 /// Returns true when the chain is current, false if shutdown was
@@ -406,7 +423,7 @@ impl StratumServer {
         metrics: metrics::MetricsHandle,
         template_rx: watch::Receiver<Option<Arc<PreparedNotifyParams>>>,
     ) -> Result<(), Box<dyn std::error::Error + Send>> {
-        info!("Starting Stratum server at {}:{}", self.hostname, self.port);
+        info!("Starting Stratum server at {}", self.hostname);
 
         let bitcoindrpc_client = BitcoindRpcClient::new(
             &bitcoinrpc_config.url,
@@ -431,13 +448,28 @@ impl StratumServer {
             return Ok(());
         }
 
-        let bind_address = format!("{}:{}", self.hostname, self.port);
-        let listener = match TcpListener::bind(&bind_address).await {
-            Ok(listener) => listener,
-            Err(e) => {
-                error!("Failed to bind to {}: {}", bind_address, e);
-                return Err(Box::new(e));
+        // Stratum V1 is optional: without a port the node serves Stratum V2
+        // alone, and the accept loop below only waits for shutdown.
+        let listener = match self.port {
+            Some(port) => {
+                let bind_address = format!("{}:{}", self.hostname, port);
+                match TcpListener::bind(&bind_address).await {
+                    Ok(listener) => {
+                        if self.share_chain == Chain::BitcoinCash {
+                            warn!(
+                                "Stratum V1 is on at {bind_address}: it is plain text, so keep \
+                                 it on the miners' own network; Stratum V2 is the protocol to use"
+                            );
+                        }
+                        Some(listener)
+                    }
+                    Err(e) => {
+                        error!("Failed to bind to {}: {}", bind_address, e);
+                        return Err(Box::new(e));
+                    }
+                }
             }
+            None => None,
         };
 
         // SV1 and SV2 connections share one limit, so opening the SV2 port
@@ -447,7 +479,7 @@ impl StratumServer {
         let connection_semaphore = Arc::new(Semaphore::new(max_connections as usize));
 
         // The SV2 listener stops when this sender sends or is dropped, which
-        // happens when the SV1 accept loop below ends for any reason.
+        // happens when the accept loop below ends for any reason.
         let (sv2_stop_sender, sv2_stop_receiver) = watch::channel(());
         if let Some(sv2) = self.sv2.take() {
             let sv2_listener = sv2::bind(&self.hostname, sv2.port).await.map_err(
@@ -485,7 +517,7 @@ impl StratumServer {
         if let Some(ready_tx) = ready_tx {
             info!(
                 "Stratum server is ready to accept connections on {}",
-                bind_address
+                self.hostname
             );
             ready_tx.send(()).ok();
         }
@@ -495,7 +527,7 @@ impl StratumServer {
                     info!("Shutdown signal received");
                     break;
                 }
-                connection = listener.accept() => {
+                connection = accept_stratum_v1(listener.as_ref()) => {
                     match connection {
                         Ok((stream, addr)) => {
                             match connection_semaphore.clone().try_acquire_owned() {
@@ -1181,7 +1213,7 @@ mod stratum_server_tests {
             .unwrap();
 
         // Verify the server was created with the correct parameters
-        assert_eq!(server.port, 12345);
+        assert_eq!(server.port, Some(12345));
         assert_eq!(server.hostname, "127.0.0.1");
 
         let (ready_tx, ready_rx) = oneshot::channel();

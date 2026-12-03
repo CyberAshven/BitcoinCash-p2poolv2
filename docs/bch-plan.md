@@ -29,6 +29,8 @@ move most BCH hashrate to the share chain.
    Declaration, beside SV1 as ckpool added it. SV1 stays for firmware that
    cannot speak SV2 (Pickaxe already translates SV1 devices). Prior art:
    [average-gary/sv2-p2pool](https://github.com/average-gary/sv2-p2pool).
+   Since 2026-12-03 a Bitcoin Cash node requires `sv2_port` and serves SV1
+   only when `[stratum] port` is set, with a warning while it is on.
 3. **Job Declaration: both modes**, Full-Template and Coinbase-Only. On BCH,
    declared jobs must keep canonical transaction order (CTOR), or they
    declare invalid blocks.

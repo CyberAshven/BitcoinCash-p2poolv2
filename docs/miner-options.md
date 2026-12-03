@@ -1,7 +1,8 @@
 # Miner options
 
 Everything a miner sets to mine on a P2Poolv2 Bitcoin Cash node, over
-Stratum V1 or Stratum V2, and the node settings miners notice.
+Stratum V2, or Stratum V1 where the operator turns it on, and the node
+settings miners notice.
 
 A miner needs two addresses, on two different chains:
 
@@ -24,9 +25,17 @@ A miner needs two addresses, on two different chains:
 
 ## Stratum V1
 
+A Bitcoin Cash node serves Stratum V1 only when its operator sets
+`[stratum] port`; the samples and packages leave it off. Stratum V1 sends
+logins, payout addresses and jobs in plain text, so a node that turns it on
+keeps it on the miners' own network. Without it, Stratum V1 devices mine
+through a translator on the miner's side
+([Stratum V1 devices through Stratum V2](#stratum-v1-devices-through-stratum-v2)).
+The logins and options below are the same either way.
+
 | Field | Value |
 |---|---|
-| URL | `stratum+tcp://<node>:3333` (the node's `[stratum] port`) |
+| URL | `stratum+tcp://<node>:<port>` (the node's `[stratum] port`, when set) |
 | Username | `<payout CashAddr>.<worker>`, optionally followed by options after a comma |
 | Password | options, see below; anything else (such as `x`) is ignored |
 
@@ -187,7 +196,7 @@ password: x
 
 | Field | Value |
 |---|---|
-| Endpoint | `<node>:<sv2_port>` (no SV2 port unless `sv2_port` is set) |
+| Endpoint | `<node>:<sv2_port>` (required on Bitcoin Cash; the samples use 3336) |
 | Authority public key | the node's `sv2_authority_public_key`, when it requires the Noise handshake |
 | `user_identity` | `<payout CashAddr>.<worker>`, then a separator and options, as the SV1 username and password |
 
@@ -218,7 +227,12 @@ password: x
   `invalid-share-address` (bad or conflicting `p2p=`),
   `share-address-required` (no `p2p=` and no `miner_address`),
   `invalid-donation` or `invalid-payout-level` (a bad option, or one on a
-  node that cannot honour it).
+  node that cannot honour it), or `coinbase-too-large` (an extended channel
+  whose coinbase does not fit an extended job; a standard channel mines it).
+- An open extended channel whose coinbase grows past what an extended job
+  carries gets `CloseChannel` with reason `coinbase-too-large` and is
+  closed, unless its miner mines a job it declared on the current parent
+  (see [Stratum](stratum.md)).
 - `version_rolling_allowed` is set when `version_mask` is not 0.
 - Without authority keys SV2 is plaintext, which the specification allows
   only between local roles: keep it on localhost or a trusted LAN. Remote
@@ -252,13 +266,44 @@ behind each share with Worker-Specific Hashrate Tracking (`0x0002`):
 - A channel takes at most 1,024 names; later new names count as the
   channel's own worker.
 
+## Stratum V1 devices through Stratum V2
+
+Stratum V1 devices, such as most ASICs on stock firmware and many small
+miners, can mine on a node that serves only Stratum V2 through a translator
+on the miner's side: it takes the devices' Stratum V1 connections and opens
+Stratum V2 channels to the node.
+[Pickaxe](https://github.com/CyberAshven/pickaxe-miner) is one such
+translator, and the Stratum V2 reference implementation's translator proxy
+is another.
+
+With Pickaxe:
+
+```sh
+pickaxe stratum-v2 serve \
+  --sv1-listen <your IP>:<port> \
+  --upstream <node>:<sv2_port> \
+  --upstream-key <SV2 authority pubkey> \
+  --upstream-user <payout CashAddr>.<worker>,p2p=<share address>
+```
+
+- `--upstream-user` is the Stratum V2 user identity, with the options above
+  ([Username](#username), [Options](#options)).
+- `--upstream-key` pins the node's authority public key.
+- A source build runs the same command with `pickaxe_miner` in place of
+  `pickaxe`.
+- Point the Stratum V1 device at `stratum+tcp://<your IP>:<port>`.
+
+The node's dashboard Help page shows this command with the node's own host,
+port and key. Stratum V1 is plain text, so keep the translator on the
+devices' own network.
+
 ## Node settings miners notice
 
 Set by the operator under `[stratum]` (see `config.sample.toml`):
 
 | Setting | Effect on miners |
 |---|---|
-| `port`, `sv2_port` | Where miners connect. |
+| `sv2_port`, `port` | Where miners connect: Stratum V2 on `sv2_port`, Stratum V1 on `port` only when it is set. |
 | `start_difficulty` | Difficulty before vardiff has data, when the miner asks for none. |
 | `minimum_difficulty`, `maximum_difficulty` | Bounds for `d=`, `th=`, `mining.suggest_difficulty` and vardiff. Public nodes should set `maximum_difficulty`. The share difficulty caps both: a `minimum_difficulty` above it is not applied, with a warning logged once. |
 | `miner_address` | Owns every share; `p2p=` becomes optional and must match. |

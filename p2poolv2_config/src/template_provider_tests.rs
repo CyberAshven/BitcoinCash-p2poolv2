@@ -12,6 +12,7 @@ const PUBLIC_KEY: &str = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan";
 fn bitcoin_cash_config() -> StratumConfig<Raw> {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
     config.bootstrap_address = "bchreg:qqzldt8u5mafprrw6uljppyqg30uhl97ey890dqm34".to_string();
     config

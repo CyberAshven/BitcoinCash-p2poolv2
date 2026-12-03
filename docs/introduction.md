@@ -24,7 +24,8 @@ P2Poolv2 developers.
   most 10% each, enforced by the share chain.
 - **Stratum V2 first** (Noise, standard and extended channels, both Job
   Declaration modes, Template Providers); Stratum V1 for older firmware
-  ([Miner options](miner-options.md)).
+  only where the operator turns it on, or through a translator such as
+  Pickaxe ([Miner options](miner-options.md)).
 - **Share trading:** a share's payout right can be sold for BCH through a
   hash time locked contract ([Trading shares for BCH](atomic-swap/bch-share-trading.md)).
 - **All Rust,** the built-in dashboard included.

@@ -479,6 +479,67 @@ is 10 GH/s of 10 MH/s miners on 3.7 TH/s, where the chain's ceiling holds
 the weak ratio in force near 5; its big miner is 1 TH/s, and its last rows
 add 1% of the hashrate asking whatever it finds.
 
+### Selfish mining
+
+`--scenario selfish-mining`. Upstream issue #162 and `docs/known-attacks.md`:
+an attacker withholds shares to orphan honest ones. An orphaned honest share
+is still paid 9/10 as an uncle, and since upstream commit 604fe3ce an
+uncle's work counts in its nephew's chain work. Does withholding pay under
+these rules, and from what part of the pool's hashrate?
+
+It pays only a large attacker, and much less than under Bitcoin's rules.
+With `gamma` 0.5 no strategy gains more than 1% below 30% of the pool's
+hashrate, and with `gamma` 0 none below 35%: an attacker at 20% loses 1.1%
+(4.1% at `gamma` 0), where Bitcoin's rules cost it 9.1% (34.7%), as a lost
+race costs it a tenth of a share, not the share. Above that it pays: at 45%
+it gains 19.0% (31.0%), against 67.5% (45.6%) under Bitcoin's rules. Only an
+attacker whose ties win every honest miner (`gamma` 1) gains at small
+sizes, 0.9% at 10% and 2.7% at 20%, against 11.1% and 25.1% under Bitcoin's
+rules: it names the honest shares it orphans as its own uncles and keeps
+their tenth. The pool pays for nearly every share: at `gamma` 0.5 it pays
+nothing for 0.5% of the shares found with an attacker at 20% and 4.4% at
+30%, against 15.0% and 21.2% under Bitcoin's rules.
+
+Counting uncle work in fork choice (604fe3ce) cut the large attacker's
+gain: at 45% and `gamma` 0.5, 19.0% against 55.7% with uncles paid but not
+counted. At small sizes with `gamma` 1 it added under a point (0.9% against
+0.1% at 10%). The best strategies under the share chain rules name honest
+shares as uncles; a large attacker names them only when behind.
+
+SM1 under Bitcoin's rules is within 0.6 points of Eyal and Sirer's closed
+form everywhere. A second seed moves the gains by at most 0.6 points below
+45% and 2 points at 45%.
+
+`src/selfish.rs` keeps every share in a tree, with its parent, height,
+owner, uncles and chain work, and applies the node's rules to it rather
+than a Markov chain of leads:
+
+| Rule | As in the node |
+|---|---|
+| Chain work | Parent's, plus 1 for the share, plus 1 for each uncle it names (share chain rules only) |
+| Honest fork choice | The published share with the most chain work; the first seen keeps a tie. A part `gamma` of the honest hashrate mines on a share the attacker publishes to tie the honest tip, as in Eyal and Sirer |
+| Honest uncles | `find_uncles`: siblings of the nephew's three nearest ancestors, not named by them, most chain work then lowest hash, at most 3 |
+| Attacker's uncles | What `validate_uncle_positions` accepts: 1 to 3 heights below the nephew, not one of its three nearest ancestors, not named by them. The uncle's parent need not be on the nephew's chain, so a withheld share may name honest shares of the public chain it races ("absorbs"); its own abandoned shares it names first |
+| Pay | The final chain pays each of its shares 1, each uncle 9/10 to its owner and 1/10 to its nephew's |
+
+The attacker's strategies are Eyal and Sirer's SM1 and the stubborn
+variations of Nayak et al. (*Stubborn Mining*, 2016): lead-stubborn (L),
+equal-fork-stubborn (F) and trail-stubborn by 1, 2, 4 or 8 (T`j`), leads
+counted in chain work. Under the share chain rules each is tried never
+naming honest uncles, naming them only on a share found behind or tied
+("absorbs behind"), and always ("absorbs"): 60 strategies, 20 under the
+other rules. A run finds 400,000 shares; the plans of one attacker part and
+`gamma` see the same sequence of finders. The gain is the attacker's part
+of the pay over its part of the shares found, less one.
+
+Left out: latency, and so honest stale shares (`gamma` stands for the
+attacker's network edge); more than one attacker; weak shares, whose work
+never counts in fork choice; the Bitcoin Cash blocks, taken to pay the
+final chain's window, which is long against any fork here. The strategies
+are a family, not the optimum: under Bitcoin's rules the optimum
+(Sapirshtein et al., 2016) pays from 23.2% at `gamma` 0, where SM1 needs a
+third, so every threshold here is an upper bound.
+
 ## Code
 
 | What | Where |
@@ -494,6 +555,7 @@ add 1% of the hashrate asking whatever it finds.
 | Scenarios, credit, reports | `src/scenario.rs` |
 | Share races, fork choice and siblings of light tips (study) | `src/races.rs` |
 | A big miner joining or leaving, and genesis, share by share, with or without the asks (study) | `src/transition.rs` |
+| Selfish mining: the share tree, `find_uncles`, validation's uncle rules, SM1 and the stubborn strategies | `src/selfish.rs` |
 | The tables | `src/tables.rs`, `src/study.rs`, `src/ask_study.rs`, `src/ask_paths.rs`, `src/report.rs` |
 | Command line | `src/bin/payout_sim.rs` |
 
@@ -1849,5 +1911,93 @@ share chain constants it reuses. It does not link `p2poolv2_lib`.
 | carries no asking weak share | 90.00% | x10, 30% | v1 down to R/2 | 0.36% | 13.6 | 14.3 | 49.79% | 1.36 | 1.19 | 8.79 | 0.380 | 1.23 | 68.70% | 1.84 | 1.00 | 31.9 | 102 | 0.00% | 0.20 | 1.00 |
 | carries no asking weak share | 90.00% | x10, 30% | v2 cap follows asks | 0.59% | 67.8 | 67.8 | 49.71% | 6.82 | 5.56 | 1.85 | 1.83 | 4.70 | 18.40% | 0.86 | 0.95 | 159 | 206 | 0.00% | 0.11 | 1.00 |
 | carries no asking weak share | 90.00% | x10, 30% | v5 = v4, one ask opens | 0.58% | 67.9 | 67.8 | 49.72% | 6.83 | 5.56 | 1.85 | 1.83 | 4.65 | 19.80% | 0.89 | 0.94 | 159 | 207 | 0.00% | 0.10 | 1.00 |
+
+## Selfish mining: when withholding shares pays under the share chain's fork choice and uncle rules
+
+### Check: SM1 under Bitcoin's rules against Eyal and Sirer
+
+The attacker's revenue, simulated and from the closed form.
+
+| attacker | gamma 0 simulated | gamma 0 formula | gamma 0.5 simulated | gamma 0.5 formula | gamma 1 simulated | gamma 1 formula |
+|---|---|---|---|---|---|---|
+| 5% | 1.0% | 0.9% | 3.1% | 3.1% | 5.3% | 5.2% |
+| 10% | 3.6% | 3.6% | 7.3% | 7.2% | 10.9% | 10.9% |
+| 15% | 7.6% | 7.6% | 12.2% | 12.3% | 17.0% | 17.0% |
+| 20% | 13.1% | 13.0% | 18.1% | 18.2% | 23.6% | 23.5% |
+| 25% | 19.6% | 19.5% | 25.1% | 25.0% | 30.5% | 30.5% |
+| 30% | 27.2% | 27.3% | 32.8% | 32.7% | 38.1% | 38.1% |
+| 35% | 36.7% | 36.7% | 41.5% | 41.6% | 46.6% | 46.6% |
+| 40% | 48.5% | 48.4% | 52.8% | 52.6% | 56.7% | 56.7% |
+| 45% | 65.4% | 65.2% | 68.2% | 68.1% | 71.5% | 70.9% |
+
+### Best strategy: Bitcoin (no uncles)
+
+The attacker's revenue over its part of the shares found, less one, for the best of 20 withholding strategies.
+
+| attacker | gamma 0 | gamma 0.5 | gamma 1 |
+|---|---|---|---|
+| 5% | -81.3% (T8) | -38.1% (T8) | +5.3% (LFT8) |
+| 10% | -64.1% (T8) | -27.4% (T8) | +11.1% (LFT8) |
+| 15% | -49.1% (T8) | -18.0% (T8) | +17.6% (LFT8) |
+| 20% | -34.7% (T8) | -9.1% (T8) | +25.1% (LFT8) |
+| 25% | -21.8% (T8) | +0.1% (T8) | +33.4% (LFT8) |
+| 30% | -9.2% (T8) | +9.2% (T8) | +42.9% (LFT8) |
+| 35% | +4.8% (T8) | +20.8% (LFT8) | +53.9% (LFT8) |
+| 40% | +21.1% (T8) | +41.4% (LFT8) | +66.7% (LFT8) |
+| 45% | +45.6% (FT8) | +67.5% (LFT8) | +82.2% (LFT8) |
+
+### Best strategy: uncles paid, not in fork choice
+
+The attacker's revenue over its part of the shares found, less one, for the best of 20 withholding strategies.
+
+| attacker | gamma 0 | gamma 0.5 | gamma 1 |
+|---|---|---|---|
+| 5% | -8.2% (T8) | -4.1% (T8) | +0.0% (LFT8) |
+| 10% | -6.6% (T8) | -3.2% (T8) | +0.1% (LFT8) |
+| 15% | -5.0% (T8) | -2.3% (T8) | +0.6% (LFT8) |
+| 20% | -3.0% (T8) | -1.1% (T8) | +1.9% (LFT8) |
+| 25% | -0.4% (T8) | +1.1% (FT8) | +4.5% (LFT8) |
+| 30% | +3.2% (T8) | +6.1% (LFT8) | +9.0% (LFT8) |
+| 35% | +9.1% (T8) | +15.7% (LFT8) | +16.7% (LFT8) |
+| 40% | +21.1% (FT8) | +30.9% (LFT8) | +30.1% (LFT8) |
+| 45% | +43.6% (FT8) | +55.7% (LFT8) | +54.5% (LFT8) |
+
+### Best strategy: share chain (uncle work in fork choice)
+
+The attacker's revenue over its part of the shares found, less one, for the best of 60 withholding strategies.
+
+| attacker | gamma 0 | gamma 0.5 | gamma 1 |
+|---|---|---|---|
+| 5% | -8.2% (T8, absorbs) | -3.7% (T8, absorbs) | +0.5% (FT2, absorbs) |
+| 10% | -6.8% (T2, absorbs) | -2.8% (SM1, absorbs) | +0.9% (FT2, absorbs) |
+| 15% | -5.6% (T1, absorbs) | -2.0% (T1, absorbs) | +1.7% (LFT2, absorbs) |
+| 20% | -4.1% (T2, absorbs) | -1.1% (T2, absorbs) | +2.7% (LFT2, absorbs) |
+| 25% | -2.2% (T1, absorbs behind) | +0.3% (FT2, absorbs behind) | +3.8% (LFT2, absorbs behind) |
+| 30% | +0.3% (FT1, absorbs behind) | +2.6% (FT2, absorbs behind) | +6.0% (LFT8, absorbs behind) |
+| 35% | +6.1% (FT2, absorbs behind) | +6.2% (LFT8, absorbs behind) | +11.3% (LFT8, absorbs behind) |
+| 40% | +14.3% (FT2, absorbs behind) | +12.5% (LFT8, absorbs behind) | +15.2% (LFT8, absorbs behind) |
+| 45% | +31.0% (FT2, absorbs behind) | +19.0% (LFT8, absorbs behind) | +18.7% (LFT8, absorbs behind) |
+
+### Shares the final chain pays nothing for (best strategy, gamma 0.5)
+
+| attacker | Bitcoin (no uncles) | uncles paid, not in fork choice | share chain (uncle work in fork choice) |
+|---|---|---|---|
+| 5% | 4.6% | 0.0% | 0.0% |
+| 10% | 8.4% | 0.1% | 0.1% |
+| 15% | 11.8% | 0.4% | 0.2% |
+| 20% | 15.0% | 1.2% | 0.5% |
+| 25% | 18.1% | 4.6% | 2.9% |
+| 30% | 21.2% | 12.6% | 4.4% |
+| 35% | 35.0% | 18.7% | 11.2% |
+| 40% | 40.1% | 26.8% | 13.6% |
+| 45% | 45.1% | 37.2% | 16.8% |
+
+### Smallest attacker part where withholding gains more than 1.0%
+
+| rules | gamma 0 | gamma 0.5 | gamma 1 |
+|---|---|---|---|
+| Bitcoin (no uncles) | 35% | 30% | 5% or less |
+| uncles paid, not in fork choice | 30% | 25% | 20% |
+| share chain (uncle work in fork choice) | 35% | 30% | 15% |
 
 

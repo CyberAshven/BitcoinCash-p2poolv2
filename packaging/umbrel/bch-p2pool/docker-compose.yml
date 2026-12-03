@@ -8,11 +8,12 @@
 # endpoint never need typing in. Values on the app's settings page override
 # the variables here.
 #
-# Ports: Stratum V1 3340 and share chain P2P 6890 are published on the
-# Umbrel. They differ from the Bitcoin P2Poolv2 app's 3333 and 6884, from
-# Umbrel's Bitcoin and Bitcoin Cash Node apps, and from this store's external
-# node app (3341, 6891), so all of them can run side by side. The API and
-# dashboard (46884) are reached only through Umbrel's app proxy.
+# Ports: Stratum V2 3345 and share chain P2P 6890 are published on the
+# Umbrel, and 3340 for Stratum V1, which is off until p2pool.toml sets
+# port = 3340. They differ from the Bitcoin P2Poolv2 app's 3333 and 6884,
+# from Umbrel's Bitcoin and Bitcoin Cash Node apps, and from this store's
+# external node app (3346, 3341, 6891), so all of them can run side by side.
+# The API and dashboard (46884) are reached only through Umbrel's app proxy.
 
 services:
   app_proxy:
@@ -28,6 +29,7 @@ services:
     # Lets the share store close cleanly on stop.
     stop_grace_period: 1m
     ports:
+      - "3345:3345"
       - "3340:3340"
       - "6890:6890"
     volumes:
@@ -44,8 +46,9 @@ services:
       - P2POOL_BITCOINRPC__PASSWORD=${APP_BITCOIN_CASH_NODE_RPC_PASS}
       - P2POOL_STRATUM__ZMQPUBHASHBLOCK=tcp://${APP_BITCOIN_CASH_NODE_NODE_IP}:${APP_BITCOIN_CASH_NODE_ZMQ_HASHBLOCK_PORT}
       # The ports published above, and the API port the app proxy and the
-      # image's health check use.
-      - P2POOL_STRATUM__PORT=3340
+      # image's health check use. Stratum V1 stays off here, so that
+      # p2pool.toml can turn it on.
+      - P2POOL_STRATUM__SV2_PORT=3345
       - P2POOL_NETWORK__LISTEN_ADDRESS=/ip4/0.0.0.0/tcp/6890
       - P2POOL_API__PORT=46884
 

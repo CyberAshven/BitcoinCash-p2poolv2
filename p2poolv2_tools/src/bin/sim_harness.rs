@@ -26,7 +26,7 @@ an rp2pool: share address of their own.
 Env:
   RUN_DIR        work dir for configs/stores/logs   (default /tmp/p2pool-sim)
   BASE_P2P       first libp2p port                  (default 7000)
-  BASE_STRATUM   first stratum port                 (default 7300)
+  BASE_STRATUM   first Stratum V2 port              (default 7300)
   BASE_API       first API port                     (default 7600)
   RPC_URL        BCHN rpc url                       (default http://127.0.0.1:19443)
   RPC_USER       BCHN rpc user                      (default p2pool)

@@ -10,7 +10,7 @@
 #   mainnet, the network the Bitcoin Cash Node app runs;
 # - [bitcoinrpc] and stratum.zmqpubhashblock: the Bitcoin Cash Node app's RPC
 #   login and ZMQ endpoint;
-# - stratum.port, network.listen_address and api.port: the ports the app
+# - stratum.sv2_port, network.listen_address and api.port: the ports the app
 #   publishes.
 # The app's settings page (umbrelOS 2.0 and later) sets miner_address,
 # external_address and the log level.
@@ -57,6 +57,12 @@ pplns_ttl_days = 7
 hostname = "0.0.0.0"
 start_difficulty = 10000
 minimum_difficulty = 100
+
+# Miners connect over Stratum V2 on port 3345. Stratum V1 is off: it sends
+# everything in plain text, so run it only on your own network, for devices
+# without Stratum V2 firmware. The app publishes 3340 for it; uncomment to
+# turn it on. Pickaxe can translate for those devices instead.
+# port = 3340
 
 # Share address owning every share this node mines: a p2pool: address made
 # from a P2PKH key in your own wallet with `p2poolv2_cli bch-share-address`.

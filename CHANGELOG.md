@@ -233,6 +233,10 @@ format and genesis re-pin.
   (#98, #100, #107, #116, #117, #119, #124).
 - The network and payout simulators model one-minute Bitcoin Cash blocks
   (#135, #140).
+- Payout simulator table `selfish-mining`: SM1 and the stubborn strategies
+  against the share chain's fork choice and uncle rules, checked against
+  Eyal and Sirer; withholding gains no more than 1% below 30% of the pool's
+  hashrate at `gamma` 0.5 (#222).
 - A test loads the dashboard in headless Chrome and follows every link a
   visitor could; CI keeps a screenshot of each page (#108).
 - Stratum V2 Worker-Specific Hashrate Tracking (`0x0002`): a proxy can name
@@ -318,6 +322,17 @@ format and genesis re-pin.
 
 ### Changed
 
+- A Bitcoin Cash node requires `[stratum] sv2_port` and refuses to start
+  without it; Stratum V1 on `[stratum] port` is optional and off in the
+  samples, Docker, Ansible and Umbrel configs. A node that keeps Stratum V1
+  on logs a warning, as it is plain text, and the dashboard's Help page shows
+  Stratum V1 only then. A config with only `port` must add `sv2_port` (3336
+  in the samples). Bitcoin, as upstream, needs `port` or `sv2_port`. The
+  Umbrel apps publish Stratum V2 on 3345 and 3346; their Stratum V1 ports
+  stay published for an operator who turns it on (#223).
+- A Bitcoin Cash node refuses `mode = "hydrapool"` at startup: it runs the
+  share chain only. Hydrapool, upstream's standalone pool mode, stays for
+  Bitcoin (#224).
 - Chipnet has a share-chain P2P port of its own, 6886; mainnet, regtest and
   scalenet keep 6884, so one host runs a mainnet and a chipnet node on their
   defaults. Built-in and `dns_seed_hosts` seeds and the virtual port of the
@@ -499,6 +514,12 @@ format and genesis re-pin.
 
 ### Fixed
 
+- An SV2 extended channel whose coinbase grows past the 65,535 bytes an
+  extended job carries (about 1,900 P2PKH payouts) is closed with
+  `CloseChannel` and reason `coinbase-too-large`. The node used to skip its
+  jobs without a word, so a device with only extended channels kept
+  hashing its last job. A channel whose miner mines a job it declared on the
+  current parent stays open. No share-chain rule changes (#220).
 - Share coinbase is stored and looked up at transaction index 0 without a
   redundant `Transactions` CF entry, and non-coinbase share transactions
   carrying witness data are rejected on Bitcoin Cash admission (upstream

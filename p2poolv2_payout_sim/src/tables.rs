@@ -155,11 +155,14 @@ pub enum Table {
     WindowCap,
     /// What a node stores, by payees, payout level and window cap.
     Storage,
+    /// Selfish mining against the share chain's fork choice and uncle
+    /// rules (upstream issue #162).
+    SelfishMining,
 }
 
 impl Table {
     /// Every table, in the order of the default run.
-    pub const ALL: [Table; 36] = [
+    pub const ALL: [Table; 37] = [
         Table::Designs,
         Table::Hashrate,
         Table::Pool,
@@ -196,6 +199,7 @@ impl Table {
         Table::WeakAsksRules,
         Table::WeakAsksRuleMixes,
         Table::WeakAsksRuleAttacks,
+        Table::SelfishMining,
     ];
 
     /// Name on the command line.
@@ -237,6 +241,7 @@ impl Table {
             Table::WeakAsksRuleAttacks => "weak-asks-rule-attacks",
             Table::WindowCap => "window-cap",
             Table::Storage => "storage",
+            Table::SelfishMining => "selfish-mining",
         }
     }
 
@@ -340,6 +345,9 @@ impl Table {
             Table::Storage => {
                 "Storage: what a node keeps, by payees, payout level and window cap (arithmetic, no fees)"
             }
+            Table::SelfishMining => {
+                "Selfish mining: when withholding shares pays under the share chain's fork choice and uncle rules"
+            }
         }
     }
 
@@ -383,6 +391,7 @@ impl Table {
             Table::WeakAsksRuleAttacks => ask_paths::attacks(base),
             Table::WindowCap => study::window_cap(base),
             Table::Storage => crate::storage::storage(),
+            Table::SelfishMining => crate::selfish::selfish_mining(base.seed),
         };
         format!("## {}\n\n{body}", self.title())
     }

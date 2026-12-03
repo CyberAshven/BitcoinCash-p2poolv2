@@ -63,7 +63,10 @@ all:
               # Share chain peers: Bitcoin Cash has no DNS seeds yet.
               dial_peers: []
               wait_for_chain_sync: true
-              stratum_port: 3333
+              sv2_port: 3336
+              # Stratum V1 is off unless set. It is plain text: only on the
+              # miners' own network, for devices without SV2 firmware.
+              # stratum_port: 3333
               start_difficulty: 10000
               minimum_difficulty: 100
               bootstrap_address: "bitcoincash:YOUR_MAINNET_ADDRESS"
@@ -84,8 +87,7 @@ all:
               # api_auth_token: "{{ vault_api_auth_token }}"
               # public_dashboard: true
               pool_signature: "P2Poolv2"
-              # Stratum V2 with Noise encryption (keys from an external tool):
-              # sv2_port: 3336
+              # Stratum V2 Noise encryption (keys from an external tool):
               # sv2_authority_public_key: "9b..."
               # sv2_authority_secret_key: "{{ vault_sv2_authority_secret_key }}"
 
@@ -95,7 +97,8 @@ all:
               p2p_listen_address: "/ip4/0.0.0.0/tcp/6885"
               dial_peers: []
               wait_for_chain_sync: true
-              stratum_port: 3334
+              sv2_port: 3337
+              # stratum_port: 3334
               start_difficulty: 10000
               minimum_difficulty: 100
               bootstrap_address: "bchtest:YOUR_CHIPNET_ADDRESS"
@@ -110,5 +113,4 @@ all:
               # api_auth_pass: "{{ vault_api_auth_pass }}"
               # api_auth_token: "{{ vault_api_auth_token }}"
               pool_signature: "P2Poolv2"
-              # sv2_port: 3337
               # stats_dir: "/var/lib/p2poolv2/chipnet/stats"
