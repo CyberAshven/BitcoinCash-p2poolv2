@@ -66,6 +66,8 @@ fn bitcoin_cash_mainnet_default_pays_the_published_address() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
     config.sv2_port = Some(3336);
+    // Mainnet serves Stratum V2 alone.
+    config.port = None;
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Mainnet);
     config.bootstrap_address = MAINNET_BOOTSTRAP.to_string();
     let parsed = config.parse().unwrap();

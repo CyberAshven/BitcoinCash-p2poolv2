@@ -75,8 +75,9 @@ p2poolv2_stratum_hostname: "0.0.0.0"
 # Stratum V2, required on Bitcoin Cash. Without authority keys (below), SV2
 # frames are unencrypted: keep the port on localhost or a trusted LAN.
 p2poolv2_sv2_port: 3336
-# Stratum V1, off unless set. It sends everything in plain text, so turn it on
-# only on the miners' own network, for devices without Stratum V2 firmware.
+# Stratum V1, off unless set, on test networks only: a mainnet node refuses
+# it. It sends everything in plain text, so turn it on only on the miners'
+# own network, for test devices without Stratum V2 firmware.
 # p2poolv2_stratum_port: 3333
 p2poolv2_start_difficulty: 10000
 p2poolv2_minimum_difficulty: 100

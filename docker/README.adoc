@@ -105,7 +105,8 @@ start over.
 . In `.env`, set `NETWORK=chipnet` (or `mainnet`), `COMPOSE_PROFILES=` (empty),
   `BCHN_RPC_PORT=48332` (or `8332`) and `P2POOL_CONFIG=config.toml`. Delete
   `P2POOL_STRATUM__PORT`: it turns on Stratum V1, which is plain text and
-  only for the miners' own network. Miners connect over Stratum V2 on
+  only for the miners' own network, and which a mainnet node refuses. Miners
+  connect over Stratum V2 on
   `P2POOL_STRATUM_SV2_PORT` (3336).
 . Start BCHN first and let it sync; P2Poolv2 waits for BCHN to leave initial
   block download:

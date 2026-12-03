@@ -168,8 +168,10 @@ How the cuts are taken: [Payout distribution](architecture/payout-distribution.m
 
 `sv2_port` is required on Bitcoin Cash: miners connect over Stratum V2
 (standard and extended channels, and Job Declaration). Stratum V1 on
-`[stratum] port` is off unless set; it is plain text, so turn it on only on
-the miners' own network, and the node logs a warning while it is on. The
+`[stratum] port` is off unless set, and only test networks take it: a
+mainnet node refuses it and serves Stratum V2 alone. It is plain text, so
+turn it on only on the miners' own network; the node logs a warning while it
+is on. The
 identities are in
 [Miner options](miner-options.md#stratum-v2). Without keys, frames are
 unencrypted, which the specification allows only between local roles: keep
@@ -264,7 +266,8 @@ modes, is in [bch-job-declaration.md](bch-job-declaration.md).
 
 Stratum V1 devices mine through a translator on the miner's side, such as
 Pickaxe ([Stratum V1 devices through Stratum V2](miner-options.md#stratum-v1-devices-through-stratum-v2)).
-On a node that sets `[stratum] port`, they can also connect directly:
+On a test network node that sets `[stratum] port`, they can also connect
+directly:
 
 ```
 url:      stratum+tcp://<node>:<port>
