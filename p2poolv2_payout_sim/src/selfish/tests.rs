@@ -18,6 +18,7 @@ fn uncle_work_counts_only_under_the_share_chain_rules() {
         (Rules::Bitcoin, 2),
         (Rules::UnclesPaid, 2),
         (Rules::ShareChain, 3),
+        (Rules::SiblingUncles, 3),
     ]
     .into_iter()
     .for_each(|(rules, expected)| {
@@ -41,7 +42,7 @@ fn honest_uncles_are_siblings_of_the_three_nearest_ancestors() {
     assert_eq!(uncles, vec![second[1]]);
     assert!(!uncles.contains(&orphan_child));
     // The attacker's rule is validation's: any share at the right height.
-    let attacker = tree.attacker_uncles(third, true);
+    let attacker = tree.attacker_uncles(third, Naming::AnyHonest, GENESIS);
     assert!(attacker.contains(&orphan_child));
     assert!(attacker.contains(&second[1]));
 }
@@ -52,7 +53,10 @@ fn an_uncle_is_named_once_on_a_chain() {
     let first = honest_children(&mut tree, GENESIS, &[1, 2]);
     let nephew = tree.add(first[0], Owner::Honest, &[first[1]], 3, true);
     assert!(tree.honest_uncles(nephew).is_empty());
-    assert!(tree.attacker_uncles(nephew, true).is_empty());
+    assert!(
+        tree.attacker_uncles(nephew, Naming::AnyHonest, GENESIS)
+            .is_empty()
+    );
 }
 
 #[test]
@@ -73,7 +77,11 @@ fn unpublished_shares_are_never_uncles() {
     let withheld = tree.add(GENESIS, Owner::Attacker, &[], 2, false);
     let base = tree.add(first[0], Owner::Honest, &[], 3, true);
     assert!(!tree.honest_uncles(base).contains(&withheld));
-    assert!(!tree.attacker_uncles(base, true).contains(&withheld));
+    assert!(
+        !tree
+            .attacker_uncles(base, Naming::AnyHonest, GENESIS)
+            .contains(&withheld)
+    );
 }
 
 #[test]
@@ -83,10 +91,69 @@ fn the_attacker_names_its_own_shares_before_honest_ones() {
     let own = tree.add(GENESIS, Owner::Attacker, &[], 4, true);
     let base = tree.add(first[0], Owner::Honest, &[], 5, true);
     assert_eq!(
-        tree.attacker_uncles(base, true),
+        tree.attacker_uncles(base, Naming::AnyHonest, GENESIS),
         vec![own, first[1], first[2]]
     );
-    assert_eq!(tree.attacker_uncles(base, false), vec![own]);
+    assert_eq!(tree.attacker_uncles(base, Naming::Own, GENESIS), vec![own]);
+}
+
+#[test]
+fn racing_names_the_public_chain_but_not_its_strays() {
+    let mut tree = ShareTree::new(Rules::ShareChain);
+    let first = honest_children(&mut tree, GENESIS, &[1]);
+    // The public chain runs through the first child of height 2; the other
+    // is a stray, a sibling of nothing on the attacker's chain.
+    let second = honest_children(&mut tree, first[0], &[2, 3]);
+    let attacker_first = tree.add(GENESIS, Owner::Attacker, &[], 4, false);
+    let attacker_second = tree.add(attacker_first, Owner::Attacker, &[], 5, false);
+    assert_eq!(
+        tree.attacker_uncles(attacker_second, Naming::Racing, second[0]),
+        vec![first[0], second[0]]
+    );
+    assert_eq!(
+        tree.attacker_uncles(attacker_second, Naming::AnyHonest, second[0]),
+        vec![first[0], second[0], second[1]]
+    );
+}
+
+#[test]
+fn racing_also_names_honest_siblings_off_the_public_chain() {
+    let mut tree = ShareTree::new(Rules::ShareChain);
+    let first = honest_children(&mut tree, GENESIS, &[1, 2]);
+    let attacker_first = tree.add(GENESIS, Owner::Attacker, &[], 3, false);
+    let attacker_second = tree.add(attacker_first, Owner::Attacker, &[], 4, false);
+    // The public tip is the first child; the second is only a sibling of
+    // the attacker's first share.
+    assert_eq!(
+        tree.attacker_uncles(attacker_second, Naming::Racing, first[0]),
+        first
+    );
+}
+
+#[test]
+fn sibling_uncles_leave_only_siblings_of_the_nearest_ancestors() {
+    let mut tree = ShareTree::new(Rules::SiblingUncles);
+    let first = honest_children(&mut tree, GENESIS, &[1]);
+    let second = honest_children(&mut tree, first[0], &[2, 3]);
+    let orphan = tree.add(GENESIS, Owner::Attacker, &[], 4, true);
+    let orphan_child = tree.add(orphan, Owner::Attacker, &[], 5, true);
+    let attacker_first = tree.add(GENESIS, Owner::Attacker, &[], 6, false);
+    let attacker_second = tree.add(attacker_first, Owner::Attacker, &[], 7, false);
+    // Of the shares in reach, only the first honest share and the first
+    // orphan of the attacker are siblings of its chain.
+    assert_eq!(
+        tree.attacker_uncles(attacker_second, Naming::AnyHonest, second[0]),
+        vec![orphan, first[0]]
+    );
+    assert_eq!(
+        tree.attacker_uncles(attacker_second, Naming::Own, second[0]),
+        vec![orphan]
+    );
+    assert!(
+        !tree
+            .attacker_uncles(attacker_second, Naming::AnyHonest, second[0])
+            .contains(&orphan_child)
+    );
 }
 
 #[test]

@@ -30,6 +30,7 @@ pub mod report;
 pub mod sampling;
 pub mod scenario;
 pub mod selfish;
+pub mod selfish_mdp;
 pub mod storage;
 pub mod study;
 pub mod tables;

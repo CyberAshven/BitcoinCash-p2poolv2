@@ -32,7 +32,7 @@ struct Cli {
     /// weak-credit, band-cap, weak-constants, includer-cut, levels, period,
     /// attack-minimum, attack-carriers, attack-spam, and study #85's
     /// refusing-races, mixes, arrivals, tiny-pool, floods, draw-steering,
-    /// losses, weak-depth, r-max, and selfish-mining).
+    /// losses, weak-depth, r-max, selfish-mining and selfish-mdp).
     #[arg(long, default_value = "all")]
     scenario: String,
     /// Months each scenario simulates.

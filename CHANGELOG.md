@@ -235,8 +235,14 @@ format and genesis re-pin.
   (#135, #140).
 - Payout simulator table `selfish-mining`: SM1 and the stubborn strategies
   against the share chain's fork choice and uncle rules, checked against
-  Eyal and Sirer; withholding gains no more than 1% below 30% of the pool's
-  hashrate at `gamma` 0.5 (#222).
+  Eyal and Sirer (#222).
+- Payout simulator table `selfish-mdp`: the best selfish-mining attack, a
+  Markov decision process checked against Sapirshtein et al. and played on
+  the share tree. Under the share chain's rules withholding pays from 13% of
+  the pool's hashrate. `selfish-mining` gives `gamma` only to a tie
+  published right after an honest share, and both tables add a proposed
+  rule set where an uncle must be a sibling of one of the nephew's three
+  nearest ancestors.
 - A test loads the dashboard in headless Chrome and follows every link a
   visitor could; CI keeps a screenshot of each page (#108).
 - Stratum V2 Worker-Specific Hashrate Tracking (`0x0002`): a proxy can name
