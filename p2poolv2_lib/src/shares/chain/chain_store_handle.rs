@@ -19,7 +19,7 @@ use crate::shares::share_block::{
 use crate::shares::weak::WeakSummary;
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
 use crate::store::dag_store::{BlockValidSearch, MAX_UNCLES_DEPTH, ShareDag, UncleInfo};
-use crate::store::found_block::{EffortSnapshot, FoundBlock, LatestFoundBlocks};
+use crate::store::found_block::{EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks};
 use crate::store::payout_tree::StoredPayoutTree;
 use crate::store::prune_blocks::{PruneStats, get_range_to_prune};
 use crate::store::script_history::{ScriptHash, ScriptHistoryPage};
@@ -572,6 +572,22 @@ impl ChainStoreHandle {
         self.store_handle.get_candidate_found_blocks()
     }
 
+    /// Get pool blocks BCHN accepted that have since left its best chain,
+    /// ordered by Bitcoin Cash height.
+    pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError> {
+        self.store_handle.get_orphaned_found_blocks()
+    }
+
+    /// Get up to `limit` accepted and orphaned pool blocks, highest Bitcoin
+    /// Cash height first, each with its status.
+    pub fn get_latest_accepted_and_orphaned_found_blocks(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(FoundBlock, FoundBlockStatus)>, StoreError> {
+        self.store_handle
+            .get_latest_accepted_and_orphaned_found_blocks(limit)
+    }
+
     /// The known Bitcoin Cash header with hash `block_hash`, if any.
     pub fn get_bch_header(
         &self,
@@ -632,6 +648,30 @@ impl ChainStoreHandle {
     ) -> Result<bool, StoreError> {
         self.store_handle
             .record_accepted_found_block(found_block)
+            .await
+    }
+
+    /// Record that an accepted block has left BCHN's best chain, returning
+    /// whether it was accepted. The caller must have read another block at
+    /// its height from BCHN.
+    pub async fn record_orphaned_found_block(
+        &self,
+        found_block: FoundBlock,
+    ) -> Result<bool, StoreError> {
+        self.store_handle
+            .record_orphaned_found_block(found_block)
+            .await
+    }
+
+    /// Record that an orphaned block is back in BCHN's best chain,
+    /// returning whether it was orphaned. The caller must have read it at
+    /// its height from BCHN.
+    pub async fn restore_orphaned_found_block(
+        &self,
+        found_block: FoundBlock,
+    ) -> Result<bool, StoreError> {
+        self.store_handle
+            .restore_orphaned_found_block(found_block)
             .await
     }
 
@@ -1435,12 +1475,16 @@ mockall::mock! {
         pub fn get_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_found_blocks(&self, limit: usize, scan_limit: usize) -> Result<LatestFoundBlocks, StoreError>;
         pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
+        pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
+        pub fn get_latest_accepted_and_orphaned_found_blocks(&self, limit: usize) -> Result<Vec<(FoundBlock, FoundBlockStatus)>, StoreError>;
         pub fn get_bch_header(&self, block_hash: &BlockHash) -> Result<Option<KnownBchHeader>, StoreError>;
         pub async fn add_bch_headers(&self, headers: Vec<KnownBchHeader>) -> Result<(), StoreError>;
         pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError>;
         pub fn carried_bch_headers(&self, shares: &[ShareHeader]) -> Vec<bitcoin::block::Header>;
         pub async fn set_bch_best_chain(&self, updates: Vec<(u32, BlockHash)>, tip_height: u32) -> Result<(), StoreError>;
         pub async fn record_accepted_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
+        pub async fn record_orphaned_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
+        pub async fn restore_orphaned_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn set_accepted_found_block_effort(&self, bitcoin_blockhash: BlockHash, snapshot: EffortSnapshot) -> Result<(), StoreError>;
         pub fn get_payout_trees(&self) -> Result<Vec<StoredPayoutTree>, StoreError>;
         pub fn get_payout_tree(&self, coinbase_txid: &Txid) -> Result<Option<StoredPayoutTree>, StoreError>;

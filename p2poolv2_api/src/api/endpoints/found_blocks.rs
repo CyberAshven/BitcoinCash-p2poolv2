@@ -106,3 +106,25 @@ pub(crate) async fn found_blocks(
         .collect();
     Ok(Json(response))
 }
+
+/// Returns the pool blocks BCHN accepted that a Bitcoin Cash reorganisation
+/// later took out of its best chain, newest first, in the same form as
+/// `/found_blocks`. `/metrics` exposes them as `orphaned_block_time_seconds`.
+/// A block BCHN reorganises back to moves back to `/found_blocks`.
+pub(crate) async fn orphaned_blocks(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<FoundBlockResponse>>, ApiError> {
+    let cash_network = state.app_config.cash_network;
+    let orphaned_blocks = state
+        .chain_store_handle
+        .get_orphaned_found_blocks()
+        .map_err(|error| {
+            ApiError::ServerError(format!("Failed to read orphaned blocks: {error}"))
+        })?;
+    let mut response: Vec<FoundBlockResponse> = orphaned_blocks
+        .iter()
+        .map(|block| FoundBlockResponse::new(block, cash_network))
+        .collect();
+    response.sort_by_key(|block| std::cmp::Reverse(block.bitcoin_height));
+    Ok(Json(response))
+}

@@ -125,6 +125,8 @@ contributed work.
 | `found_blocks_total` | counter | live read of `AcceptedFoundBlocks` CF |
 | `found_block_time_seconds{blockhash,height,miner,network}` | gauge | live read of `AcceptedFoundBlocks` CF |
 | `found_block_effort{blockhash,height,miner,network}` | gauge | join of `AcceptedFoundBlocks` with `AcceptedBlockEffort` CF |
+| `orphaned_blocks_total` | counter | live read of `OrphanedFoundBlocks` CF |
+| `orphaned_block_time_seconds{blockhash,height,miner,network}` | gauge | live read of `OrphanedFoundBlocks` CF |
 
 Before PR #33 these were `bitcoin_blocks_found_total` and
 `bitcoin_block_found_time_seconds`, and the per-user and per-worker series
@@ -141,8 +143,25 @@ hash at the claimed height matching. Inconclusive, rejected and failed
 submissions establish nothing, RPC failures only defer the check, and a
 duplicate acceptance adds no find, so nodes can report different counts
 while verification catches up. An accepted find is never deleted by a share
-chain reorg; whether the block later left the node's best chain is left to
-the block explorer.
+chain reorg.
+
+**Orphaned blocks.** A Bitcoin Cash reorganisation can still take an
+accepted block out of the node's best chain, more often with one-minute
+blocks than with ten-minute ones. The same worker checks
+every accepted block again each time the node's best block changes
+(`getbestblockhash`), with `getblockhash` at the block's height, until the
+node has finalized that height: 6,000 ticks below its tip
+(`BCHN_FINALIZATION_TICKS`, ten ten-minute or a hundred one-minute blocks).
+A block the node's chain no longer holds moves from `AcceptedFoundBlocks`
+to `OrphanedFoundBlocks` under the same key, so `found_blocks_total` falls
+by one and `orphaned_blocks_total` rises by one, and moves back if the node
+reorganises to it again. RPC failures only defer a check. While the best
+block is unchanged a round costs one `getbestblockhash`. The pool's orphan
+rate is `orphaned_blocks_total / (orphaned_blocks_total +
+found_blocks_total)`. An orphaned block keeps its effort snapshot and
+still ends its round for `work_since_last_block`, as the live counter reset
+when the node accepted it; nobody was paid by it, since a coinbase that is
+not in the best chain never matures.
 
 - **Not limited by Prometheus retention.** Every scrape carries the full
   list, so an instant query always shows every found block.

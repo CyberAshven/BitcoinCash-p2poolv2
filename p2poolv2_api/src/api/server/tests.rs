@@ -244,11 +244,34 @@ async fn test_metrics_endpoint_exposes_found_blocks() {
         .record_accepted_found_block(candidate[0].clone())
         .await
         .unwrap();
-    let exposition = metrics(State(state)).await;
+    let exposition = metrics(State(state.clone())).await;
 
     assert!(exposition.contains("found_blocks_total 1\n"));
+    assert!(exposition.contains("orphaned_blocks_total 0\n"));
     assert!(exposition.contains(&format!(
             "found_block_time_seconds{{blockhash=\"{}\",height=\"{}\",miner=\"{}\",network=\"signet\"}} {}\n",
+            share.header.bitcoin_header.block_hash(),
+            share.header.bitcoin_height,
+            share.header.miner_bitcoin_address,
+            share.header.bitcoin_header.time
+        )));
+
+    // A Bitcoin Cash reorganisation takes the block out of BCHN's best
+    // chain: it leaves the found blocks and is counted as orphaned.
+    assert!(
+        state
+            .chain_store_handle
+            .record_orphaned_found_block(candidate[0].clone())
+            .await
+            .unwrap()
+    );
+    let orphaned = metrics(State(state)).await;
+
+    assert!(orphaned.contains("found_blocks_total 0\n"));
+    assert!(!orphaned.contains("found_block_time_seconds{"));
+    assert!(orphaned.contains("# TYPE orphaned_blocks_total counter\norphaned_blocks_total 1\n"));
+    assert!(orphaned.contains(&format!(
+            "orphaned_block_time_seconds{{blockhash=\"{}\",height=\"{}\",miner=\"{}\",network=\"signet\"}} {}\n",
             share.header.bitcoin_header.block_hash(),
             share.header.bitcoin_height,
             share.header.miner_bitcoin_address,
@@ -1030,6 +1053,76 @@ async fn test_found_blocks_route_reports_effort_snapshots() {
     );
     assert_eq!(blocks[1]["bitcoin_height"], 99);
     assert!(blocks[1]["effort"].is_null());
+}
+
+/// A pool block a Bitcoin Cash reorganisation orphaned moves from
+/// `/found_blocks` to `/orphaned_blocks`, keeping its effort snapshot.
+#[tokio::test]
+async fn test_orphaned_blocks_route_lists_orphaned_blocks() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let kept = FoundBlock {
+        bitcoin_height: 100,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"aa".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"bb".repeat(32)).unwrap(),
+        bitcoin_time: 1_700_000_000,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    let orphaned = FoundBlock {
+        bitcoin_height: 99,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"cc".repeat(32)).unwrap(),
+        share_blockhash: bitcoin::BlockHash::from_str(&"dd".repeat(32)).unwrap(),
+        bitcoin_time: 1_699_999_999,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    for block in [&kept, &orphaned] {
+        state
+            .chain_store_handle
+            .record_accepted_found_block(block.clone())
+            .await
+            .unwrap();
+    }
+    state
+        .chain_store_handle
+        .set_accepted_found_block_effort(
+            orphaned.bitcoin_blockhash,
+            EffortSnapshot {
+                work: 900_000.0,
+                network_difficulty: Some(600_000.0),
+            },
+        )
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .record_orphaned_found_block(orphaned.clone())
+        .await
+        .unwrap();
+
+    let (status, found) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    let found = found.as_array().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["bitcoin_height"], 100);
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/orphaned_blocks",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    let orphans = body.as_array().unwrap();
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(orphans[0]["bitcoin_height"], 99);
+    assert_eq!(
+        orphans[0]["bitcoin_blockhash"],
+        orphaned.bitcoin_blockhash.to_string()
+    );
+    assert_eq!(orphans[0]["effort"]["work"], serde_json::json!(900_000.0));
 }
 
 #[tokio::test]

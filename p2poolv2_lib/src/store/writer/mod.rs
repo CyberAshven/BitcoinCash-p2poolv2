@@ -173,6 +173,20 @@ pub enum WriteCommand {
         reply: oneshot::Sender<Result<bool, StoreError>>,
     },
 
+    /// Move an accepted block BCHN's best chain no longer holds to the
+    /// orphaned blocks.
+    RecordOrphanedFoundBlock {
+        found_block: FoundBlock,
+        reply: oneshot::Sender<Result<bool, StoreError>>,
+    },
+
+    /// Move an orphaned block BCHN's best chain holds again back to the
+    /// accepted blocks.
+    RestoreOrphanedFoundBlock {
+        found_block: FoundBlock,
+        reply: oneshot::Sender<Result<bool, StoreError>>,
+    },
+
     /// Keep the effort snapshot a find took when it reset the block effort
     /// metric, written after the accepted block it annotates.
     SetAcceptedFoundBlockEffort {
@@ -385,6 +399,14 @@ impl StoreWriter {
             }
             WriteCommand::RecordAcceptedFoundBlock { found_block, reply } => {
                 let result = self.store.record_accepted_found_block(&found_block);
+                let _ = reply.send(result);
+            }
+            WriteCommand::RecordOrphanedFoundBlock { found_block, reply } => {
+                let result = self.store.record_orphaned_found_block(&found_block);
+                let _ = reply.send(result);
+            }
+            WriteCommand::RestoreOrphanedFoundBlock { found_block, reply } => {
+                let result = self.store.restore_orphaned_found_block(&found_block);
                 let _ = reply.send(result);
             }
 

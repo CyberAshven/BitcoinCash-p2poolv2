@@ -358,6 +358,18 @@ is the same array either way.
   "bitcoin_time":1792675942,"miner_bitcoin_address":"bchtest:qr..."}]
 ```
 
+Only blocks in the node's best chain are listed. A block a Bitcoin Cash
+reorganisation took out of it moves to `/orphaned_blocks`.
+
+### GET /orphaned_blocks
+
+Blocks found by the pool that the node accepted and a Bitcoin Cash
+reorganisation later took out of its best chain, newest first, in the same
+form as `/found_blocks`. The same data `/metrics` exposes as
+`orphaned_block_time_seconds`. The node checks each accepted block again
+whenever its best block changes, until it has finalized the block's height;
+a block it reorganises back to returns to `/found_blocks`.
+
 ### GET /payout_trees
 
 Bitcoin Cash only: the payout trees this node keeps for found blocks whose
