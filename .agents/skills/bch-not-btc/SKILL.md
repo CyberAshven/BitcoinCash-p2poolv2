@@ -53,9 +53,20 @@ rules allow today, at least 32 MB or about 128,000 transactions of 250
 bytes, not for what is usually mined. "Today's blocks are small" is not an
 argument.
 
-Example: SV2's full-template messages are sized for Bitcoin (lists of up to
-64K entries, 16-bit positions, one message of at most 16 MiB) and cannot
-carry a 32 MB block. A coinbase-only job with a merkle path, as BCHN's
+Example: plain Stratum V2 is sized for Bitcoin: lists of up to 65,535
+entries, 16-bit positions, one message of at most 16 MiB and `B0_64K` byte
+fields. Those limits bind only a client that speaks plain SV2. The BCH SV2
+extensions of this fork, in P2Pool and in Knuth, lift them on Bitcoin Cash:
+`0x4C54` pages the transactions of Job Declaration and Template
+Distribution, so only the block size limit bounds a template
+(`docs/architecture/sv2-large-templates-extension.md`), and `0x5052` lets a
+standard Job Declaration client take P2Pool payouts
+(`docs/architecture/sv2-payout-extension.md`). Both are read before any SV2
+size work. A plain-SV2 limit is never presented as a Bitcoin Cash limit.
+Where no extension reaches yet, as with the coinbase fields (`B0_64K` in
+extended jobs, `DeclareMiningJob`, `SetCustomMiningJob` and the `0x5052`
+outputs), the limit is reported as a gap in the extensions, not designed
+around. A coinbase-only job with a merkle path, as BCHN's
 `getblocktemplatelight` gives, scales.
 
 ## Where this fork records it
