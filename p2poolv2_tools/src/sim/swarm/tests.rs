@@ -285,6 +285,25 @@ fn late_miner_starts_with_its_emitter_off() {
     assert!(config.contains("seed = 2\n"));
 }
 
+/// Swarm nodes serve Stratum V2 alone, on `BASE_STRATUM` plus their index.
+#[test]
+fn node_config_serves_stratum_v2_alone() {
+    let shape = NodeShape {
+        hashrate: "5".to_string(),
+        latency_ms: 0,
+    };
+    let config = node_config(
+        &settings(3),
+        &NodeIdentity {
+            index: 1,
+            payout_address: "bchreg:qpayout",
+            shape: &shape,
+        },
+    );
+    assert!(config.contains("\nsv2_port = 7301\n"));
+    assert!(!config.contains("\nport = 7301\n"));
+}
+
 /// "P2Pool-sim-swarm-nodes-99" is 25 characters, one past the 24 of an
 /// operator line.
 #[test]
