@@ -58,11 +58,10 @@ hostname = "0.0.0.0"
 start_difficulty = 10000
 minimum_difficulty = 100
 
-# Miners connect over Stratum V2 on port 3345. Stratum V1 is off: it sends
-# everything in plain text, so run it only on your own network, for devices
-# without Stratum V2 firmware. The app publishes 3340 for it; uncomment to
-# turn it on. Pickaxe can translate for those devices instead.
-# port = 3340
+# Miners connect over Stratum V2 on port 3345. Mainnet serves Stratum V2
+# alone: Stratum V1 sends everything in plain text, and the node refuses a
+# Stratum V1 port on mainnet. A device without Stratum V2 firmware mines
+# through a translator such as Pickaxe.
 
 # Share address owning every share this node mines: a p2pool: address made
 # from a P2PKH key in your own wallet with `p2poolv2_cli bch-share-address`.
