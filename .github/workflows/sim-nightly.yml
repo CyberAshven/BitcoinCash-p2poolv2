@@ -213,7 +213,8 @@ jobs:
             --init_run --network regtest --node.display daemon \
             --db.directory /data/db --db.db_mode full \
             --rpc.enabled true --rpc.bind 127.0.0.1 --rpc.port 18443 \
-            --rpc.user p2pool --rpc.password p2pool
+            --rpc.user p2pool --rpc.password p2pool \
+            --log.debug_file /data/debug.log --log.error_file /data/error.log
           for _ in $(seq 1 60); do
             if curl -fsS -m 5 --user p2pool:p2pool -H 'content-type: application/json' \
               --data-binary '{"method":"getblockchaininfo","params":[],"id":1}' \
@@ -282,6 +283,8 @@ jobs:
         if: always() && matrix.node == 'knuth'
         run: |
           docker logs kth-regtest > "$RUNNER_TEMP/kth-regtest.log" 2>&1 || true
+          docker cp kth-regtest:/data/debug.log "$RUNNER_TEMP/kth-debug.log" || true
+          docker cp kth-regtest:/data/error.log "$RUNNER_TEMP/kth-error.log" || true
           docker stop kth-regtest || true
 
       - name: Stop BCHN regtest
@@ -300,6 +303,8 @@ jobs:
           path: |
             ${{ runner.temp }}/bchn-regtest/regtest/debug.log
             ${{ runner.temp }}/kth-regtest.log
+            ${{ runner.temp }}/kth-debug.log
+            ${{ runner.temp }}/kth-error.log
             ${{ runner.temp }}/payout-tree-${{ matrix.node }}.log
           if-no-files-found: ignore
           retention-days: 7
