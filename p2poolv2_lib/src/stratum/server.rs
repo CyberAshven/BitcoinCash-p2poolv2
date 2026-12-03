@@ -455,10 +455,14 @@ impl StratumServer {
                 let bind_address = format!("{}:{}", self.hostname, port);
                 match TcpListener::bind(&bind_address).await {
                     Ok(listener) => {
+                        // Config refuses Stratum V1 on Bitcoin Cash mainnet,
+                        // so this is a test network.
                         if self.share_chain == Chain::BitcoinCash {
                             warn!(
-                                "Stratum V1 is on at {bind_address}: it is plain text, so keep \
-                                 it on the miners' own network; Stratum V2 is the protocol to use"
+                                "Stratum V1 is on at {bind_address}. It is legacy, plain text \
+                                 and kept for test networks only, where some test miners speak \
+                                 nothing else: keep it on the miners' own network. Mainnet \
+                                 serves Stratum V2 alone"
                             );
                         }
                         Some(listener)
