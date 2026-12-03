@@ -132,10 +132,11 @@ chain = "bitcoin-cash"
 # unless [bitcoinrpc] is BCHN on this network.
 bitcoin_cash_network = "chipnet"
 hostname = "0.0.0.0"
-# Stratum V1 port. Off unless set: Stratum V1 sends everything in plain text,
-# so turn it on only on your own network, for devices without Stratum V2
-# firmware. Pickaxe can translate for those devices instead. Miners connect
-# over Stratum V2, on sv2_port below.
+# Stratum V1 port, for test networks only: a mainnet node refuses it and
+# serves Stratum V2 alone. Off unless set: Stratum V1 sends everything in
+# plain text, so turn it on only on your own network, for test devices
+# without Stratum V2 firmware. Pickaxe can translate for those devices
+# instead. Miners connect over Stratum V2, on sv2_port below.
 # port = 3333
 # Set true once dial_peers lists a node of a running share chain, so miners
 # connect only after this node has synced it. A new share chain never looks

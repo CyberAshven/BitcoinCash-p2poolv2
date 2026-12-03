@@ -1249,6 +1249,57 @@ fn bitcoin_cash_parses_without_a_stratum_v1_port() {
     assert_eq!(parsed.sv2_port, Some(3336));
 }
 
+/// A Bitcoin Cash stratum config on `network`, Stratum V2 on 3336 and
+/// Stratum V1 on 3333, as [`StratumConfig::new_for_test_default`] sets it.
+fn bitcoin_cash_config_with_stratum_v1(network: BitcoinCashNetwork) -> StratumConfig<Raw> {
+    let mut config = StratumConfig::<Raw>::new_for_test_default();
+    config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
+    config.bitcoin_cash_network = Some(network);
+    config.bootstrap_address = bitcoin_cash_donation_cashaddr(network).to_string();
+    assert_eq!(config.port, Some(3333));
+    config
+}
+
+/// Bitcoin Cash mainnet serves Stratum V2 alone: a Stratum V1 port there is
+/// a config error, not a listener.
+#[test]
+fn bitcoin_cash_mainnet_refuses_a_stratum_v1_port() {
+    let error = bitcoin_cash_config_with_stratum_v1(BitcoinCashNetwork::Mainnet)
+        .parse()
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("port (Stratum V1) is not allowed on Bitcoin Cash mainnet"),
+        "unexpected message: {}",
+        error.message
+    );
+
+    let mut config = bitcoin_cash_config_with_stratum_v1(BitcoinCashNetwork::Mainnet);
+    config.port = None;
+    let parsed = config.parse().unwrap();
+    assert_eq!(parsed.port, None);
+    assert_eq!(parsed.sv2_port, Some(3336));
+}
+
+/// The test networks keep Stratum V1 as an opt-in, for test miners that
+/// speak nothing else.
+#[test]
+fn bitcoin_cash_test_networks_keep_an_opt_in_stratum_v1_port() {
+    for network in [
+        BitcoinCashNetwork::Chipnet,
+        BitcoinCashNetwork::Scalenet,
+        BitcoinCashNetwork::Regtest,
+    ] {
+        let parsed = bitcoin_cash_config_with_stratum_v1(network)
+            .parse()
+            .unwrap_or_else(|error| panic!("{network:?}: {}", error.message));
+        assert_eq!(parsed.port, Some(3333), "{network:?}");
+        assert_eq!(parsed.sv2_port, Some(3336), "{network:?}");
+    }
+}
+
 /// A Bitcoin node keeps Stratum V1 on `port`, but one with no stratum
 /// listener at all could take no work.
 #[test]

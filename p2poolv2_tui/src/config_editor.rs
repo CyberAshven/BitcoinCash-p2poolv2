@@ -138,7 +138,8 @@ pub const FIELDS: [FieldSpec; 45] = [
     optional(
         "stratum",
         "port",
-        "Stratum V1 port (unset: no SV1). Plain text: keep it on the miners' own network",
+        "Stratum V1 port (unset: no SV1), test networks only: mainnet refuses it. \
+         Plain text: keep it on the miners' own network",
         ValueKind::Integer,
         None,
     ),

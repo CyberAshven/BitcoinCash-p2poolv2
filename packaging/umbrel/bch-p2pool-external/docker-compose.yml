@@ -10,9 +10,10 @@
 #
 # Ports: Stratum V2 3346 and share chain P2P 6891 are published on the
 # Umbrel, and 3341 for Stratum V1, which is off until p2pool.toml sets
-# port = 3341. They differ from the Bitcoin P2Poolv2 app's 3333 and 6884,
-# from Umbrel's Bitcoin and Bitcoin Cash Node apps, and from this store's
-# bch-p2pool app (3345, 3340, 6890), so all of them can run side by side.
+# port = 3341, on chipnet only: mainnet serves Stratum V2 alone. They differ
+# from the Bitcoin P2Poolv2 app's 3333 and 6884, from Umbrel's Bitcoin and
+# Bitcoin Cash Node apps, and from this store's bch-p2pool app (3345, 6890),
+# so all of them can run side by side.
 # The API and dashboard (46884) are reached only through Umbrel's app proxy.
 
 services:
@@ -41,7 +42,7 @@ services:
       - P2POOL_STRATUM__CHAIN=bitcoin-cash
       # The ports published above, and the API port the app proxy and the
       # image's health check use. Stratum V1 stays off here, so that
-      # p2pool.toml can turn it on.
+      # p2pool.toml can turn it on on chipnet.
       - P2POOL_STRATUM__SV2_PORT=3346
       - P2POOL_NETWORK__LISTEN_ADDRESS=/ip4/0.0.0.0/tcp/6891
       - P2POOL_API__PORT=46884

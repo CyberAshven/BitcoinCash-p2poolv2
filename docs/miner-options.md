@@ -1,8 +1,8 @@
 # Miner options
 
 Everything a miner sets to mine on a P2Poolv2 Bitcoin Cash node, over
-Stratum V2, or Stratum V1 where the operator turns it on, and the node
-settings miners notice.
+Stratum V2, or Stratum V1 where the operator of a test network node turns
+it on, and the node settings miners notice.
 
 A miner needs two addresses, on two different chains:
 
@@ -25,10 +25,12 @@ A miner needs two addresses, on two different chains:
 
 ## Stratum V1
 
-A Bitcoin Cash node serves Stratum V1 only when its operator sets
-`[stratum] port`; the samples and packages leave it off. Stratum V1 sends
-logins, payout addresses and jobs in plain text, so a node that turns it on
-keeps it on the miners' own network. Without it, Stratum V1 devices mine
+A Bitcoin Cash node serves Stratum V1 only on a test network (chipnet,
+scalenet, regtest), and only when its operator sets `[stratum] port`; the
+samples and packages leave it off. A mainnet node refuses the setting and
+serves Stratum V2 alone. Stratum V1 sends logins, payout addresses and jobs
+in plain text, so a node that turns it on keeps it on the miners' own
+network. Without it, Stratum V1 devices mine
 through a translator on the miner's side
 ([Stratum V1 devices through Stratum V2](#stratum-v1-devices-through-stratum-v2)).
 The logins and options below are the same either way.
@@ -303,7 +305,7 @@ Set by the operator under `[stratum]` (see `config.sample.toml`):
 
 | Setting | Effect on miners |
 |---|---|
-| `sv2_port`, `port` | Where miners connect: Stratum V2 on `sv2_port`, Stratum V1 on `port` only when it is set. |
+| `sv2_port`, `port` | Where miners connect: Stratum V2 on `sv2_port`, Stratum V1 on `port` only when it is set, on a test network; mainnet refuses `port`. |
 | `start_difficulty` | Difficulty before vardiff has data, when the miner asks for none. |
 | `minimum_difficulty`, `maximum_difficulty` | Bounds for `d=`, `th=`, `mining.suggest_difficulty` and vardiff. Public nodes should set `maximum_difficulty`. The share difficulty caps both: a `minimum_difficulty` above it is not applied, with a warning logged once. |
 | `miner_address` | Owns every share; `p2p=` becomes optional and must match. |

@@ -16,9 +16,9 @@ description: >-
   on chipnet (the default) or mainnet. Set BCHN's RPC address, login and ZMQ
   endpoint on the app's settings page or in its p2pool.toml; the store's
   README lists the bitcoin.conf options BCHN needs. Point your miners at port
-  3346 of your Umbrel over Stratum V2; Stratum V1 on port 3341 is off until
-  you turn it on in p2pool.toml. Grafana shows the node's dashboards on port
-  3343.
+  3346 of your Umbrel over Stratum V2. On chipnet, Stratum V1 on port 3341 is
+  off until you turn it on in p2pool.toml; mainnet serves Stratum V2 alone.
+  Grafana shows the node's dashboards on port 3343.
 
 
   Alpha software. The pool runs on chipnet; mainnet has not started.
