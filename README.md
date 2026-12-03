@@ -54,7 +54,8 @@ The full list, with reasons, is in [docs/bch-plan.md](docs/bch-plan.md),
 
 - **Stratum V2 first:** Noise encryption, standard and extended
   channels, both Job Declaration modes, templates from a Template
-  Provider. Stratum V1 stays for older firmware.
+  Provider. Stratum V1 is off unless the operator turns it on, for
+  older firmware on the miners' own network.
 
 - **Share trading on Bitcoin Cash:** a share's payout right can be sold
   for BCH through a hash time locked contract. No Lightning.
@@ -104,7 +105,8 @@ hardware, disk and ports are in
     `[network] dial_peers`: Bitcoin Cash has no P2Poolv2 DNS seeds yet.
     `config-bitcoin.sample.toml` is upstream's Bitcoin sample.
 
-4.  Run `p2poolv2 --config config.toml` and point miners at port 3333.
+4.  Run `p2poolv2 --config config.toml` and point miners at its
+    Stratum V2 port, 3336.
 
 ## Install a release
 
@@ -148,19 +150,22 @@ Prometheus and Grafana to Debian and Ubuntu hosts.
 Every option, with examples, is in
 [docs/miner-options.md](docs/miner-options.md).
 
-Stratum V1:
+Stratum V2: miners connect to `<node>:<sv2_port>` with `user_identity`
+set to `<payout CashAddr>.<worker>,p2p=<share address>` and pin the
+node's authority public key (set the authority keys on the node for
+Noise).
 
-    url:      stratum+tcp://<node>:3333
+Stratum V1 devices mine through a translator on the miner's side, such
+as [Pickaxe](https://github.com/CyberAshven/pickaxe-miner). A node can
+also serve Stratum V1 itself, off unless `[stratum] port` is set and
+plain text, so only on the miners' own network:
+
+    url:      stratum+tcp://<node>:<port>
     user:     <payout CashAddr>.<worker>        (the bitcoincash: prefix is optional)
     password: p2p=<share address>               (leave out if the node sets miner_address)
 
 Add `d=<difficulty>` or `th=<TH/s>` to the password to choose the
 starting difficulty, for example `p2p=tp2pool:qq...,d=65536`.
-
-Stratum V2: set `sv2_port` (and authority keys for Noise) on the node;
-miners connect to `<node>:<sv2_port>` with `user_identity` set to
-`<payout CashAddr>.<worker>,p2p=<share address>` and pin the node's
-authority public key.
 
 How often a small miner finds shares and gets paid on the main and mini
 chains is in [docs/small-miners.md](docs/small-miners.md).

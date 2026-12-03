@@ -46,6 +46,7 @@ pub struct SwarmSettings {
     pub node_count: usize,
     pub run_dir: RunDir,
     pub base_p2p: u32,
+    /// The first Stratum V2 port. Swarm nodes serve no Stratum V1.
     pub base_stratum: u32,
     pub base_api: u32,
     pub rpc: RpcSettings,
@@ -361,7 +362,7 @@ pplns_ttl_days = 7
 [stratum]
 wait_for_chain_sync = false
 hostname = "127.0.0.1"
-port = {stratum_port}
+sv2_port = {stratum_port}
 start_difficulty = 1
 minimum_difficulty = 1
 solo_address = "{miner}"

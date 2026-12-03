@@ -1,10 +1,10 @@
 # Landing page
 
 The landing page for P2Poolv2 for Bitcoin Cash: what the pool is, how to
-mine on it (Stratum V2 first, Stratum V1 supported), how to run a node, what
-has been measured so far, and links to the source, the docs, the releases,
-the dashboard and the terminal UI, and a donate section with the project's
-donation addresses.
+mine on it (Stratum V2, Stratum V1 off unless the operator turns it on), how
+to run a node, what has been measured so far, and links to the source, the
+docs, the releases, the dashboard and the terminal UI, and a donate section
+with the project's donation addresses.
 
 ```
 index.html         the page: HTML only, no script
@@ -103,7 +103,7 @@ moves:
 | Donation 1% by default; window of three blocks' work, at most 120,960 shares, behind a 100-share maturity | `docs/architecture/payout-distribution.md`, `docs/bch-design.md` |
 | Every miner paid directly in the coinbase; a payout tree past 3,072 bytes for token shares | decision 14 in `docs/bch-plan.md` |
 | Share trading tested in-process, not yet through BCHN | `docs/atomic-swap/bch-share-trading.md`, "Status and limits" |
-| Stratum ports 3333 and 3336, `p2p=`, share address prefixes | `config.sample.toml`, `docs/bch-quickstart.md` |
+| Stratum V2 port 3336, Stratum V1 (3333) off unless set, `p2p=`, share address prefixes | `config.sample.toml`, `docs/bch-quickstart.md` |
 | The dated chipnet and regtest results, and the "Not yet" list | `docs/bch-design.md`, "Open" in `docs/bch-plan.md` |
 | The donation address and its token-aware form; a miner's own donation, 0 to 10%, with `donation=` | `BITCOIN_CASH_DONATION_ADDRESS` in `p2poolv2_config`, `docs/miner-options.md` (the tests check the addresses) |
 

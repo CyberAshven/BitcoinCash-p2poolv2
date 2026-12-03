@@ -72,7 +72,12 @@ p2poolv2_pplns_ttl_days: 7
 
 # --- Stratum config ---
 p2poolv2_stratum_hostname: "0.0.0.0"
-p2poolv2_stratum_port: 3333
+# Stratum V2, required on Bitcoin Cash. Without authority keys (below), SV2
+# frames are unencrypted: keep the port on localhost or a trusted LAN.
+p2poolv2_sv2_port: 3336
+# Stratum V1, off unless set. It sends everything in plain text, so turn it on
+# only on the miners' own network, for devices without Stratum V2 firmware.
+# p2poolv2_stratum_port: 3333
 p2poolv2_start_difficulty: 10000
 p2poolv2_minimum_difficulty: 100
 # p2poolv2_maximum_difficulty:
@@ -118,12 +123,10 @@ p2poolv2_pool_mode: "p2poolv2"
 # sets false, or its Stratum port never opens.
 p2poolv2_wait_for_chain_sync: true
 
-# --- Stratum V2 (optional) ---
-# Without authority keys, SV2 frames are unencrypted: keep the port on
-# localhost or a trusted LAN. With both keys every SV2 connection must
-# complete the Noise handshake. Make the keys with an external tool; keep the
-# secret in the vault (vault_sv2_authority_secret_key).
-# p2poolv2_sv2_port: 3336
+# --- Stratum V2 encryption (optional) ---
+# With both keys every SV2 connection must complete the Noise handshake. Make
+# the keys with an external tool; keep the secret in the vault
+# (vault_sv2_authority_secret_key).
 # p2poolv2_sv2_authority_public_key: "9b..."
 # p2poolv2_sv2_authority_secret_key: "{{ vault_sv2_authority_secret_key }}"
 # p2poolv2_sv2_cert_validity_secs: 3600

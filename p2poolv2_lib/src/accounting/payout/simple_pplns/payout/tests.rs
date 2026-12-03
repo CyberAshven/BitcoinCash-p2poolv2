@@ -8,6 +8,7 @@ use p2poolv2_config::{Chain, StratumConfig, parse_payout_address};
 async fn bitcoin_cash_payout_combines_prefixed_and_prefixless_usernames() {
     let mut config = StratumConfig::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Mainnet);
     config.bootstrap_address = "bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a".into();
     config.fee_address = Some("bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k".into());
@@ -130,6 +131,7 @@ async fn bitcoin_cash_payout_rejects_a_different_network() {
 async fn bootstrap_payout_preserves_donation_and_fee() {
     let mut config = StratumConfig::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Mainnet);
     config.bootstrap_address = "bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a".into();
     config.fee_address = Some("bitcoincash:ppm2qsznhks23z7629mms6s4cwef74vcwvn0h829pq".into());

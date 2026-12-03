@@ -49,7 +49,7 @@ async fn build_state(
         monitoring_event_sender: create_monitoring_event_channel(),
         auth_user,
         auth_token,
-        stratum_port: 3333,
+        stratum_port: Some(3333),
         sv2_port: Some(3336),
         sv2_pubkey: Some("9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8".to_string()),
         pplns_window: None,

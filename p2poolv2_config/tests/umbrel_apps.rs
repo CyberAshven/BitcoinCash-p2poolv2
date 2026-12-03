@@ -367,8 +367,21 @@ fn umbrel_app_settings_reach_the_node_config() {
     }
 }
 
+/// The Stratum V1 port an app's `p2pool.toml` offers in its commented
+/// `# port = ` line: Stratum V1 is off until the operator uncomments it.
+fn offered_stratum_v1_port(app: &App) -> u16 {
+    let path = format!("../packaging/umbrel/{}/p2pool.toml", app.id);
+    let toml = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    toml.lines()
+        .find_map(|line| line.trim().strip_prefix("# port = "))
+        .unwrap_or_else(|| panic!("{}: no commented Stratum V1 port", app.id))
+        .parse()
+        .unwrap()
+}
+
 /// The node listens on the ports the app publishes, and Umbrel's app proxy
-/// finds its API.
+/// finds its API. Stratum V1 is off by default, and the port `p2pool.toml`
+/// offers for it is published, so uncommenting that line turns it on.
 #[test]
 fn umbrel_apps_publish_the_ports_their_nodes_listen_on() {
     for app in &APPS {
@@ -381,14 +394,21 @@ fn umbrel_apps_publish_the_ports_their_nodes_listen_on() {
             .unwrap()
             .parse()
             .unwrap();
+        let sv2_port = config
+            .stratum
+            .sv2_port
+            .unwrap_or_else(|| panic!("{}: no Stratum V2 port", app.id));
+        let sv1_port = offered_stratum_v1_port(app);
+        assert_eq!(config.stratum.port, None, "{}: Stratum V1 is off", app.id);
 
         assert_eq!(
             published_ports(&service_block(app.compose, "p2pool")),
             [
-                (config.stratum.port, config.stratum.port),
+                (sv2_port, sv2_port),
+                (sv1_port, sv1_port),
                 (listen_port, listen_port)
             ],
-            "{}: Stratum V1 then P2P, on the same port inside and out",
+            "{}: Stratum V2, Stratum V1 then P2P, on the same port inside and out",
             app.id
         );
         assert_eq!(

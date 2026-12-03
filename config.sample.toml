@@ -132,7 +132,11 @@ chain = "bitcoin-cash"
 # unless [bitcoinrpc] is BCHN on this network.
 bitcoin_cash_network = "chipnet"
 hostname = "0.0.0.0"
-port = 3333
+# Stratum V1 port. Off unless set: Stratum V1 sends everything in plain text,
+# so turn it on only on your own network, for devices without Stratum V2
+# firmware. Pickaxe can translate for those devices instead. Miners connect
+# over Stratum V2, on sv2_port below.
+# port = 3333
 # Set true once dial_peers lists a node of a running share chain, so miners
 # connect only after this node has synced it. A new share chain never looks
 # current, so leave it false when you start one: with true, the first node's
@@ -213,15 +217,15 @@ zmqpubhashblock = "tcp://127.0.0.1:28332"
 # never fires and can stay as it is. Absent means template fetches on ZMQ
 # and every 10 seconds only.
 # node_p2p_address = "127.0.0.1:48333"
-# Stratum V2 listen port. Absent means the node does not open an SV2 socket.
-# Local frames are unencrypted, so keep it on localhost or a trusted LAN.
+# Stratum V2 listen port, required on Bitcoin Cash. Without the authority
+# keys below, frames are unencrypted, so keep it on localhost or a trusted LAN.
 # A Mining connection opens standard or extended channels with
 # user_identity "<payout address>.<worker>"; its shares belong to
 # miner_address. Without miner_address, a miner appends its own share
 # address as in the SV1 password: "<payout address>.<worker>,p2p=<address>".
 # Job Declaration connections are served too. Bitcoin Cash jobs include one
 # AuxPoW output.
-# sv2_port = 3336
+sv2_port = 3336
 # Noise encryption for Stratum V2, signed by your authority key. Set both
 # keys, in the Stratum V2 reference implementation's text form, to require
 # the encrypted handshake on every SV2 connection; miners pin the public key.

@@ -77,8 +77,9 @@ RUN groupadd --gid 2001 bchn-rpc \
 WORKDIR /p2poolv2
 VOLUME /p2poolv2
 
-# stratum, api, p2p
-EXPOSE 3333 \
+# stratum V2, stratum V1 (off unless configured), api, p2p
+EXPOSE 3336 \
+    3333 \
     46884 \
     6884
 

@@ -50,6 +50,7 @@ fn regtest_donation_string_decodes_to_the_built_in_key() {
 fn bitcoin_cash_donates_one_percent_by_default() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
     let parsed = config.parse().unwrap();
@@ -64,6 +65,7 @@ fn bitcoin_cash_donates_one_percent_by_default() {
 fn bitcoin_cash_mainnet_default_pays_the_published_address() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Mainnet);
     config.bootstrap_address = MAINNET_BOOTSTRAP.to_string();
     let parsed = config.parse().unwrap();
@@ -78,6 +80,7 @@ fn bitcoin_cash_mainnet_default_pays_the_published_address() {
 fn bitcoin_cash_donation_can_be_raised() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
     config.donation = Some(300);
@@ -90,6 +93,7 @@ fn bitcoin_cash_donation_can_be_raised() {
 fn bitcoin_cash_donation_can_be_lowered() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
     config.donation = Some(50);
@@ -102,6 +106,7 @@ fn bitcoin_cash_donation_can_be_lowered() {
 fn bitcoin_cash_donation_of_zero_opts_out() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
     config.donation = Some(0);
@@ -114,6 +119,7 @@ fn bitcoin_cash_donation_of_zero_opts_out() {
 fn bitcoin_cash_accepts_the_built_in_donation_address_written_out() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
     config.donation_address =
@@ -130,6 +136,7 @@ fn bitcoin_cash_accepts_the_built_in_donation_address_written_out() {
 fn bitcoin_cash_rejects_another_donation_address() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
     config.donation_address = Some(CHIPNET_BOOTSTRAP.to_string());
@@ -148,6 +155,7 @@ fn bitcoin_cash_rejects_another_donation_address() {
 fn bitcoin_cash_pays_an_operator_fee_beside_the_donation() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
     config.fee_address = Some(CHIPNET_BOOTSTRAP.to_string());
@@ -163,6 +171,7 @@ fn bitcoin_cash_pays_an_operator_fee_beside_the_donation() {
 fn bitcoin_cash_fee_address_alone_takes_the_default_fee() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
     config.fee_address = Some(CHIPNET_BOOTSTRAP.to_string());
@@ -177,6 +186,7 @@ fn bitcoin_cash_fee_address_alone_takes_the_default_fee() {
 fn bitcoin_cash_rejects_a_fee_without_an_address() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
     config.fee = Some(100);
@@ -191,6 +201,7 @@ fn bitcoin_cash_rejects_a_fee_without_an_address() {
 fn bitcoin_cash_config_with_cuts(donation: u16, fee: u16) -> StratumConfig<Raw> {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
     config.donation = Some(donation);

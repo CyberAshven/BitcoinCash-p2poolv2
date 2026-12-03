@@ -251,8 +251,9 @@
 <section class="landing-band" id="mine">
   <h2>How to mine</h2>
   <p>
-    Point your miners at a node: your own, or one you trust. Stratum V2 comes
-    first. Stratum V1 is there for firmware that cannot speak V2.
+    Point your miners at a node: your own, or one you trust. Nodes serve
+    Stratum V2. Firmware that cannot speak V2 mines through a translator such
+    as Pickaxe, or over Stratum V1 where the node's operator turns it on.
   </p>
 
   <div class="help-section">
@@ -276,7 +277,7 @@
 
   <div class="help-section">
     <h3>Stratum V2</h3>
-<pre class="landing-term"><code><span class="term-comment"># the node's sv2_port; config.sample.toml suggests 3336</span>
+<pre class="landing-term"><code><span class="term-comment"># the node's sv2_port, 3336 in config.sample.toml</span>
 host           &lt;node&gt;:&lt;sv2_port&gt;
 user identity  &lt;payout CashAddr&gt;.&lt;worker&gt;
                add ,p2p=&lt;share address&gt; when the node sets no miner_address
@@ -292,7 +293,15 @@ authority key  the node's public key, when it requires encryption</code></pre>
 
   <div class="help-section">
     <h3>Stratum V1</h3>
-<pre class="landing-term"><code>url       stratum+tcp://&lt;node&gt;:3333
+    <p>
+      Stratum V1 devices mine through a translator on your side, such as
+      <a href="https://github.com/CyberAshven/pickaxe-miner">Pickaxe</a>,
+      which takes their Stratum V1 and opens Stratum V2 channels to the node;
+      the node's Help page shows the command. A node serves Stratum V1 itself
+      only when its operator sets <code>[stratum] port</code>, and only on the
+      miners' own network, since Stratum V1 is plain text:
+    </p>
+<pre class="landing-term"><code>url       stratum+tcp://&lt;node&gt;:&lt;port&gt;
 user      &lt;payout CashAddr&gt;.&lt;worker&gt;    <span class="term-comment"># the bitcoincash: prefix is optional</span>
 password  x, or p2p=&lt;share address&gt; when the node sets no miner_address</code></pre>
   </div>

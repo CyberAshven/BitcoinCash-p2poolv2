@@ -12,8 +12,11 @@ rate.
 
 The server follows CKPool's parameters: one share about every 3.3 seconds
 per rig, and CKPool's vardiff algorithm, which years of use have tested. It
-is written in Rust in `p2poolv2_lib/src/stratum/`. Stratum V1 is served on
-`[stratum] port`, and Stratum V2 on `sv2_port` when it is set.
+is written in Rust in `p2poolv2_lib/src/stratum/`. Stratum V2 is served on
+`sv2_port`, which a Bitcoin Cash node requires, and Stratum V1 on
+`[stratum] port` only when it is set; a Bitcoin Cash node logs a warning
+while Stratum V1 is on, since it is plain text. A Bitcoin node, as upstream,
+needs `port` or `sv2_port`.
 
 ## Components
 

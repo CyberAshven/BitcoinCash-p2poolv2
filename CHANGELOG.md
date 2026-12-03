@@ -322,6 +322,14 @@ format and genesis re-pin.
 
 ### Changed
 
+- A Bitcoin Cash node requires `[stratum] sv2_port` and refuses to start
+  without it; Stratum V1 on `[stratum] port` is optional and off in the
+  samples, Docker, Ansible and Umbrel configs. A node that keeps Stratum V1
+  on logs a warning, as it is plain text, and the dashboard's Help page shows
+  Stratum V1 only then. A config with only `port` must add `sv2_port` (3336
+  in the samples). Bitcoin, as upstream, needs `port` or `sv2_port`. The
+  Umbrel apps publish Stratum V2 on 3345 and 3346; their Stratum V1 ports
+  stay published for an operator who turns it on (#223).
 - A Bitcoin Cash node refuses `mode = "hydrapool"` at startup: it runs the
   share chain only. Hydrapool, upstream's standalone pool mode, stays for
   Bitcoin (#224).

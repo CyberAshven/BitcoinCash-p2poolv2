@@ -26,7 +26,7 @@ pplns_ttl_days = 7
 
 [stratum]
 hostname = "0.0.0.0"
-port = 3334
+sv2_port = 3337
 start_difficulty = 10000
 minimum_difficulty = 100
 chain = "bitcoin-cash"
