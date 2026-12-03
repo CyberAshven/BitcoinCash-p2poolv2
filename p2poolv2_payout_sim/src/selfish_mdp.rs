@@ -27,11 +27,12 @@
 //! every withheld share, as those may still be paid as uncles; override it
 //! with the shortest prefix that has more chain work; match it with the
 //! prefix of equal chain work right after an honest share; or wait. Where
-//! uncle work counts, the attacker may also wait while naming the honest
-//! shares in reach as uncles, for their work: under the share chain's rules
-//! those of the public chain it races and the orphans an honest share could
-//! name too, under the proposed sibling rule only the race's first honest
-//! share and those orphans, the siblings of its chain.
+//! uncle work counts, the attacker may also wait or override with its next
+//! share naming the honest shares in reach as uncles, for their work (after
+//! an override, the orphans of the race just won): under the share chain's
+//! rules those of the public chain it races and the orphans an honest share
+//! could name too, under the proposed sibling rule only the race's first
+//! honest share and those orphans, the siblings of its chain.
 //!
 //! The model leaves out some moves of the tree, all the attacker's, so its
 //! optimum still bounds what withholding earns from below: a private chain
@@ -187,6 +188,16 @@ pub enum Action {
     /// Keep mining on the private tip, naming the race's honest shares in
     /// reach as uncles.
     WaitAbsorbing,
+    /// Override, and name the honest shares in the next share's reach as
+    /// uncles: the orphans of the race just won.
+    OverrideAbsorbing,
+}
+
+impl Action {
+    /// Whether the attacker's next share names the honest shares in reach.
+    fn absorbs(self) -> bool {
+        matches!(self, Action::WaitAbsorbing | Action::OverrideAbsorbing)
+    }
 }
 
 /// Who finds the next share.
@@ -578,6 +589,13 @@ impl State {
                     && self.fork != Fork::Active
                     && self.absorbable(rules) != 0,
             ),
+            (
+                Action::OverrideAbsorbing,
+                rules.counts_uncle_work()
+                    && self.overriding_prefix(rules).is_some_and(|prefix| {
+                        self.attacker_wins(rules, prefix).1.absorbable(rules) != 0
+                    }),
+            ),
         ]
         .into_iter()
         .filter(|(_, offered)| *offered)
@@ -616,12 +634,12 @@ impl State {
                 let (reward, after) = self.adopt(rules);
                 (reward, after, false)
             }
-            Action::Override => {
+            Action::Override | Action::OverrideAbsorbing => {
                 let prefix = self
                     .overriding_prefix(rules)
                     .expect("override is open only with an overriding prefix");
                 let (reward, after) = self.attacker_wins(rules, prefix);
-                (reward, after, false)
+                (reward, after, action == Action::OverrideAbsorbing)
             }
             Action::Match => (
                 Reward::default(),
@@ -1001,7 +1019,7 @@ impl Model {
             let published = usize::from(state.attacker_shares) - race.withheld();
             match action {
                 Action::Adopt => race.adopt(),
-                Action::Override => {
+                Action::Override | Action::OverrideAbsorbing => {
                     let prefix = state
                         .overriding_prefix(self.rules)
                         .expect("override is open only with an overriding prefix");
@@ -1018,7 +1036,7 @@ impl Model {
             let tie_running =
                 action == Action::Match || (state.fork == Fork::Active && action == Action::Wait);
             let event = if race.attacker_is_next() {
-                race.withhold(if action == Action::WaitAbsorbing {
+                race.withhold(if action.absorbs() {
                     Naming::Racing
                 } else {
                     Naming::Own
@@ -1081,17 +1099,17 @@ impl Model {
         frequencies
     }
 
-    /// The part of the attacker's shares found while naming the race's
-    /// honest shares as uncles under `policy`: every decision is followed
-    /// by the attacker's share with the same probability, so it is how often
-    /// the policy waits naming them.
+    /// The part of the attacker's shares found while naming honest shares
+    /// as uncles under `policy`: every decision is followed by the
+    /// attacker's share with the same probability, so it is how often the
+    /// policy's next share names them.
     pub fn absorbing_part(&self, alpha: f64, gamma: f64, policy: &[u8]) -> f64 {
         self.frequencies(alpha, gamma, policy)
             .iter()
             .enumerate()
             .filter(|(state, _)| {
                 let choice = self.first_choice[*state] as usize + policy[*state] as usize;
-                self.actions[choice] == Action::WaitAbsorbing
+                self.actions[choice].absorbs()
             })
             .map(|(_, frequency)| frequency)
             .sum()
@@ -1221,10 +1239,14 @@ fn tree_check_table(models: &[Model], seed: u64, shares: u64) -> String {
 
 /// What the best attack under `rules` leaves out, for its table.
 fn scope(rules: Rules) -> &'static str {
-    if rules.counts_uncle_work() && !rules.siblings_only() {
-        " Its withheld shares name, besides its own orphans, only honest shares of the public chain they race and those an honest share could name. Validation accepts more, so these gains are lower bounds."
-    } else {
-        ""
+    match rules {
+        Rules::ShareChain => {
+            " Its withheld shares name, besides its own orphans, only honest shares of the public chain they race and those an honest share could name, and a chain naming them is published whole. Validation accepts more, so these gains are lower bounds."
+        }
+        Rules::SiblingUncles => {
+            " A withheld chain naming honest uncles is published whole, never in part or to tie, so these gains are lower bounds."
+        }
+        Rules::Bitcoin | Rules::UnclesPaid => "",
     }
 }
 

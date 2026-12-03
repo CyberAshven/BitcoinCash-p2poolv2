@@ -32,12 +32,7 @@ fn bitcoin_rules_keep_only_sapirshtein_states() {
             && state.absorbed == 0
             && state.named == 0
     }));
-    assert!(
-        model
-            .actions
-            .iter()
-            .all(|&action| action != Action::WaitAbsorbing)
-    );
+    assert!(model.actions.iter().all(|&action| !action.absorbs()));
 }
 
 #[test]
@@ -210,11 +205,19 @@ fn an_override_leaves_the_first_honest_share_to_the_next_honest_one() {
 #[test]
 fn the_attacker_can_name_the_honest_orphan_of_a_race_it_won() {
     let rules = Rules::ShareChain;
-    let (_, next) = race(2, 1, Fork::Relevant).attacker_wins(rules, 2);
+    let won = race(2, 1, Fork::Relevant);
+    assert!(won.actions(rules, 8).contains(&Action::OverrideAbsorbing));
+    let (_, next) = won.attacker_wins(rules, 2);
     // The orphan, one below the fork point, is a sibling of the attacker's
     // first share: in reach of its next share's middle offset.
     assert_eq!(next.absorbable(rules), 0b010);
-    let ahead = next.attacker_finds(rules, true);
+    let ahead = won
+        .outcomes(rules, Action::OverrideAbsorbing)
+        .into_iter()
+        .find(|(event, _, _)| *event == Event::Attacker)
+        .map(|(_, _, after)| after)
+        .expect("the attacker may find the next share");
+    assert_eq!(ahead, next.attacker_finds(rules, true));
     assert_eq!(ahead.absorbed, 1);
     assert_eq!(
         ahead.pending,
