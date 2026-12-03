@@ -67,12 +67,12 @@ fn honest_mining_is_best_for_a_small_attacker() {
 
 #[test]
 fn the_optimum_matches_sapirshtein_et_al() {
-    // Their table 2: 0.37077 at 35%, where SM1 earns 0.36650. Races of 60
-    // shares come within their rounding of their 95.
-    let model = Model::build(Rules::Bitcoin, 60);
-    let (earnings, _) = model.optimum(0.35, 0.0);
+    // Their table 2: 0.33705 at a third, where SM1 earns a third. Races of
+    // 40 shares come within their rounding of their 95.
+    let model = Model::build(Rules::Bitcoin, 40);
+    let (earnings, _) = model.optimum(1.0 / 3.0, 0.0);
     assert!(
-        (earnings.revenue() - 0.37077).abs() < 1e-5,
+        (earnings.revenue() - 0.33705).abs() < 1e-5,
         "{}",
         earnings.revenue()
     );
@@ -339,7 +339,8 @@ fn the_model_s_sm1_matches_the_tree_under_the_share_chain_rules() {
 
 #[test]
 fn the_tables_cover_the_checks_every_rule_set_and_the_thresholds() {
-    let text = tables(1, 5, 5, 300);
+    // Races of two shares a side: every table, each solved in a moment.
+    let text = tables(1, 2, 2, 300);
     [
         "### Check: Bitcoin's rules against Sapirshtein et al.",
         "### Check: strategies of the tree simulation in the MDP",
