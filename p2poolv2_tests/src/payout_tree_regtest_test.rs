@@ -2,24 +2,28 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The Bitcoin Cash hybrid payout against a real BCHN regtest node.
+//! The Bitcoin Cash hybrid payout against a real regtest node: Knuth, and
+//! BCHN as a second backend.
 //!
-//! BCHN is the authority on both consensus and relay policy, so the payout
-//! tree must pass a real BCHN mempool, not only the test script machine.
-//! These tests mine a block whose coinbase the hybrid payout splits, mature
-//! it, run the node's own payout tree executor against BCHN and check every
-//! payee's output to the satoshi. They need a BCHN regtest node and are
-//! ignored by default; run them with
+//! The node is the authority on both consensus and relay policy, so the
+//! payout tree must pass a real node's mempool, not only the test script
+//! machine. These tests mine a block whose coinbase the hybrid payout
+//! splits, mature it, run the node's own payout tree executor against the
+//! node and check every payee's output to the satoshi. The tests build and
+//! submit every block themselves over `submitblock`, so they need no wallet
+//! and no `generatetoaddress`, which Knuth does not have. They need a
+//! regtest node and are ignored by default; run them with
 //!
 //! ```text
-//! P2POOL_TEST_BCHN_RPC_URL=http://127.0.0.1:18443 \
-//! P2POOL_TEST_BCHN_RPC_USER=user P2POOL_TEST_BCHN_RPC_PASSWORD=password \
-//! cargo nextest run -p p2poolv2_tests --run-ignored only -E 'test(bchn_regtest)'
+//! P2POOL_TEST_NODE_RPC_URL=http://127.0.0.1:18443 \
+//! P2POOL_TEST_NODE_RPC_USER=user P2POOL_TEST_NODE_RPC_PASSWORD=password \
+//! cargo nextest run -p p2poolv2_tests --run-ignored only -E 'test(node_regtest)' -j 1
 //! ```
 //!
-//! BCHN regtest requires standard transactions (`fRequireStandard`), as
-//! mainnet does, so the node transactions are checked against relay policy
-//! too.
+//! Knuth and BCHN both refuse non-standard transactions on regtest, as on
+//! mainnet (Knuth's `accept_non_standard_transactions`, BCHN's
+//! `-acceptnonstdtxn=0`), so the node transactions are checked against
+//! relay policy too.
 
 use bitcoin::absolute::LockTime;
 use bitcoin::block::{Header, Version as BlockVersion};
@@ -28,8 +32,8 @@ use bitcoin::hashes::Hash;
 use bitcoin::script::Builder;
 use bitcoin::transaction::Version;
 use bitcoin::{
-    Address, Amount, Block, BlockHash, CompactTarget, Network, OutPoint, PubkeyHash, Sequence,
-    Transaction, TxIn, TxMerkleNode, TxOut, Txid, Witness,
+    Address, Amount, Block, BlockHash, CompactTarget, Network, OutPoint, PubkeyHash, ScriptBuf,
+    Sequence, Transaction, TxIn, TxMerkleNode, TxOut, Txid, Witness,
 };
 use bitcoindrpc::BitcoindRpcClient;
 use p2poolv2_lib::accounting::CoinbasePayouts;
@@ -47,12 +51,12 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::str::FromStr;
 
-/// The node the tests mine on, from the environment.
-pub(crate) fn bchn() -> BitcoindRpcClient {
-    let url = std::env::var("P2POOL_TEST_BCHN_RPC_URL")
-        .expect("set P2POOL_TEST_BCHN_RPC_URL to a BCHN regtest node's RPC URL");
-    let user = std::env::var("P2POOL_TEST_BCHN_RPC_USER").unwrap_or_default();
-    let password = std::env::var("P2POOL_TEST_BCHN_RPC_PASSWORD").unwrap_or_default();
+/// The regtest node the tests mine on, from the environment.
+pub(crate) fn regtest_node() -> BitcoindRpcClient {
+    let url = std::env::var("P2POOL_TEST_NODE_RPC_URL")
+        .expect("set P2POOL_TEST_NODE_RPC_URL to a regtest node's RPC URL");
+    let user = std::env::var("P2POOL_TEST_NODE_RPC_USER").unwrap_or_default();
+    let password = std::env::var("P2POOL_TEST_NODE_RPC_PASSWORD").unwrap_or_default();
     BitcoindRpcClient::new(&url, &user, &password).unwrap()
 }
 
@@ -62,18 +66,35 @@ pub(crate) async fn call(node: &BitcoindRpcClient, method: &str, params: Vec<Val
         .unwrap_or_else(|error| panic!("{method} failed: {error}"))
 }
 
-/// An address no test spends from, for blocks mined only to move the tip.
-fn burn_address() -> String {
-    Address::p2pkh(PubkeyHash::from_byte_array([0xee; 20]), Network::Regtest).to_string()
+/// A locking script no test spends from, for blocks mined only to move the
+/// tip.
+fn burn_script() -> ScriptBuf {
+    Address::p2pkh(PubkeyHash::from_byte_array([0xee; 20]), Network::Regtest).script_pubkey()
 }
 
+/// Mine `blocks` blocks on the node's tip, each paying the subsidy to
+/// [`burn_script`] and carrying every transaction in the node's mempool.
 async fn mine(node: &BitcoindRpcClient, blocks: u64) {
-    call(
-        node,
-        "generatetoaddress",
-        vec![json!(blocks), json!(burn_address())],
-    )
-    .await;
+    for _ in 0..blocks {
+        let next = next_block(node).await;
+        let mempool = call(node, "getrawmempool", Vec::new()).await;
+        let mut transactions = Vec::new();
+        for txid in mempool.as_array().unwrap() {
+            let raw = call(node, "getrawtransaction", vec![txid.clone()]).await;
+            transactions.push(deserialize_hex(raw.as_str().unwrap()).unwrap());
+        }
+        let output = TxOut {
+            value: Amount::from_sat(next.coinbase_value),
+            script_pubkey: burn_script(),
+        };
+        submit_block(
+            node,
+            &next,
+            coinbase(next.height, vec![output]),
+            transactions,
+        )
+        .await;
+    }
 }
 
 /// `count` P2PKH payees weighing their number.
@@ -90,11 +111,12 @@ fn weights(count: u32, seed: u8) -> HashMap<PayoutAddress, u128> {
         .collect()
 }
 
-/// What the next block on BCHN's tip needs: its height, the tip's hash,
-/// time and bits, and the coinbase value. BCHN serves `getblocktemplate`
-/// only to a connected node, so this reads the tip instead: regtest never
-/// retargets, halves the 50-coin subsidy every 150 blocks, and the block
-/// carries no transaction, so no fees.
+/// What the next block on the node's tip needs: its height, the tip's hash,
+/// time and bits, and the coinbase value. A node serves `getblocktemplate`
+/// only once it counts itself synced, which a regtest node alone may not,
+/// so this reads the tip instead: regtest never retargets and halves the
+/// 50-coin subsidy every 150 blocks. The value is the subsidy alone; a block
+/// that carries transactions leaves their fees unclaimed.
 pub(crate) struct NextBlock {
     pub(crate) height: u64,
     pub(crate) previous: BlockHash,
@@ -116,24 +138,9 @@ pub(crate) async fn next_block(node: &BitcoindRpcClient) -> NextBlock {
     }
 }
 
-/// Mine one block whose coinbase pays `payouts` on top of BCHN's tip,
-/// returning the coinbase. Asserts BCHN accepts the block.
-pub(crate) async fn mine_coinbase(
-    node: &BitcoindRpcClient,
-    payouts: &CoinbasePayouts,
-) -> (Transaction, BlockHash, u64) {
-    let next = next_block(node).await;
-    let height = next.height;
-    let mut outputs: Vec<TxOut> = payouts
-        .outputs
-        .iter()
-        .map(|pair| TxOut {
-            value: pair.amount,
-            script_pubkey: pair.address.script_pubkey(),
-        })
-        .collect();
-    outputs.extend(payouts.tree_output());
-    let coinbase = Transaction {
+/// A coinbase for a block at `height` paying `output`.
+fn coinbase(height: u64, output: Vec<TxOut>) -> Transaction {
+    Transaction {
         version: Version::TWO,
         lock_time: LockTime::ZERO,
         input: vec![TxIn {
@@ -145,29 +152,67 @@ pub(crate) async fn mine_coinbase(
             sequence: Sequence::MAX,
             witness: Witness::new(),
         }],
-        output: outputs,
-    };
-    let mut header = Header {
-        version: BlockVersion::from_consensus(0x2000_0000),
-        prev_blockhash: next.previous,
-        merkle_root: TxMerkleNode::from_raw_hash(coinbase.compute_txid().to_raw_hash()),
-        time: next.time,
-        bits: next.bits,
-        nonce: 0,
-    };
-    while header.validate_pow(header.target()).is_err() {
-        header.nonce += 1;
+        output,
     }
-    let block = Block {
-        header,
-        txdata: vec![coinbase.clone()],
-    };
-    let verdict = call(node, "submitblock", vec![json!(serialize_hex(&block))]).await;
-    assert!(verdict.is_null(), "BCHN refused the block: {verdict}");
-    (coinbase, block.block_hash(), height)
 }
 
-/// The value of output `vout` of `txid` in BCHN's UTXO set, mempool
+/// Mine `coinbase` and `transactions` into one block on the node's tip and
+/// submit it. The transactions follow the coinbase in canonical order,
+/// ascending txid compared as a number, as Bitcoin Cash has required since
+/// November 2018. Asserts the node accepts the block.
+async fn submit_block(
+    node: &BitcoindRpcClient,
+    next: &NextBlock,
+    coinbase: Transaction,
+    mut transactions: Vec<Transaction>,
+) -> Block {
+    transactions.sort_by_cached_key(|transaction| {
+        let mut txid = transaction.compute_txid().to_byte_array();
+        txid.reverse();
+        txid
+    });
+    let mut block = Block {
+        header: Header {
+            version: BlockVersion::from_consensus(0x2000_0000),
+            prev_blockhash: next.previous,
+            merkle_root: TxMerkleNode::all_zeros(),
+            time: next.time,
+            bits: next.bits,
+            nonce: 0,
+        },
+        txdata: std::iter::once(coinbase).chain(transactions).collect(),
+    };
+    block.header.merkle_root = block.compute_merkle_root().unwrap();
+    while block.header.validate_pow(block.header.target()).is_err() {
+        block.header.nonce += 1;
+    }
+    let verdict = call(node, "submitblock", vec![json!(serialize_hex(&block))]).await;
+    assert!(verdict.is_null(), "the node refused the block: {verdict}");
+    block
+}
+
+/// Mine one block whose coinbase pays `payouts` on top of the node's tip,
+/// returning the coinbase. Asserts the node accepts the block.
+pub(crate) async fn mine_coinbase(
+    node: &BitcoindRpcClient,
+    payouts: &CoinbasePayouts,
+) -> (Transaction, BlockHash, u64) {
+    let next = next_block(node).await;
+    let mut outputs: Vec<TxOut> = payouts
+        .outputs
+        .iter()
+        .map(|pair| TxOut {
+            value: pair.amount,
+            script_pubkey: pair.address.script_pubkey(),
+        })
+        .collect();
+    outputs.extend(payouts.tree_output());
+    let coinbase = coinbase(next.height, outputs);
+    let block = submit_block(node, &next, coinbase.clone(), Vec::new()).await;
+    (coinbase, block.block_hash(), next.height)
+}
+
+/// The value of output `vout` of `txid` in the node's UTXO set, mempool
 /// excluded.
 async fn utxo_value(node: &BitcoindRpcClient, txid: Txid, vout: u32) -> Option<u64> {
     let output = call(
@@ -182,14 +227,14 @@ async fn utxo_value(node: &BitcoindRpcClient, txid: Txid, vout: u32) -> Option<u
 }
 
 /// A token share's coinbase with 700 payees: 79 are paid directly and 621
-/// through a two-level payout tree. After 100 blocks the node's executor
-/// broadcasts the tree at 1 sat/byte, BCHN accepts every node transaction
-/// into its mempool and a block, every payee holds its amount to the
-/// satoshi, and the executor marks the tree executed once it settles.
+/// through a two-level payout tree. After 100 blocks P2Pool's executor
+/// broadcasts the tree at 1 sat/byte, the regtest node accepts every tree
+/// transaction into its mempool and a block, every payee holds its amount to
+/// the satoshi, and the executor marks the tree executed once it settles.
 #[tokio::test]
-#[ignore = "needs a BCHN regtest node: set P2POOL_TEST_BCHN_RPC_URL"]
-async fn bchn_regtest_executes_a_two_level_payout_tree() {
-    let node = bchn();
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_executes_a_two_level_payout_tree() {
+    let node = regtest_node();
     let info = call(&node, "getblockchaininfo", Vec::new()).await;
     assert_eq!(info["chain"], "regtest");
     mine(&node, 1).await;
@@ -256,7 +301,7 @@ async fn bchn_regtest_executes_a_two_level_payout_tree() {
 
     mine(&node, 1).await;
     // Every payee output of the two nodes paying the payees, to the satoshi,
-    // as BCHN's UTXO set holds it.
+    // as the node's UTXO set holds it.
     let expected: Vec<(Txid, u32, u64)> = transactions[1..]
         .iter()
         .flat_map(|transaction| {
@@ -295,13 +340,13 @@ async fn bchn_regtest_executes_a_two_level_payout_tree() {
     );
 }
 
-/// A no-token share pays every miner directly: BCHN accepts a coinbase
+/// A no-token share pays every miner directly: the node accepts a coinbase
 /// paying 3,000 payees, about 102 KB, past the 100 KB relay limit, which a
 /// coinbase never meets.
 #[tokio::test]
-#[ignore = "needs a BCHN regtest node: set P2POOL_TEST_BCHN_RPC_URL"]
-async fn bchn_regtest_accepts_a_no_token_coinbase_paying_every_miner() {
-    let node = bchn();
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_accepts_a_no_token_coinbase_paying_every_miner() {
+    let node = regtest_node();
     let info = call(&node, "getblockchaininfo", Vec::new()).await;
     assert_eq!(info["chain"], "regtest");
     let next = next_block(&node).await;
