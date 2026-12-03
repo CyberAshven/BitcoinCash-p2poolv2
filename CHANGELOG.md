@@ -517,7 +517,7 @@ format and genesis re-pin.
 - The dashboard Help page no longer tells miners to make their share chain
   address from their payout address: `p2poolv2_cli bch-share-address` takes
   a fresh P2PKH receiving address, not the payout address, as its own help
-  says.
+  says (#228).
 - An SV2 extended channel whose coinbase grows past the 65,535 bytes an
   extended job carries (about 1,900 P2PKH payouts) is closed with
   `CloseChannel` and reason `coinbase-too-large`. The node used to skip its
