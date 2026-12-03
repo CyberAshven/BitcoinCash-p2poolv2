@@ -265,6 +265,7 @@ jobs:
 
       # Do not enable sim here: this job exercises production payout rules.
       # The ignored tests all mine on the same node, so nextest must serialize them.
+      # Each test reads the node's tip, so one failure does not stop the others.
       - name: Run the payout tree and per-share donation tests against ${{ matrix.label }}
         env:
           P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18443
@@ -274,7 +275,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo nextest run --locked -p p2poolv2_tests --no-default-features \
-            --run-ignored only -E 'test(node_regtest)' -j 1 \
+            --run-ignored only -E 'test(node_regtest)' -j 1 --no-fail-fast \
             2>&1 | tee "$RUNNER_TEMP/payout-tree-${{ matrix.node }}.log"
 
       - name: Stop Knuth regtest
