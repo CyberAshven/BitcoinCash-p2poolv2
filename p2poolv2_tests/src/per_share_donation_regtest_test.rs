@@ -2,16 +2,17 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The Bitcoin Cash per-share donation against a real BCHN regtest node.
+//! The Bitcoin Cash per-share donation against a real regtest node: Knuth,
+//! and BCHN as a second backend.
 //!
 //! Each window share's own donation comes off its own weight, and the
 //! donation key is a payee like any other (`BCH_PER_SHARE_CUTS_RULE_TAG`).
 //! These tests build a real share chain on the regtest mini genesis share,
-//! size its window for BCHN's next block, split that block's coinbase as the
-//! producer and every validator do (`build_pplns_outputs`), mine it on BCHN
-//! and read the coinbase back from BCHN. Each payee's amount is checked to
-//! the satoshi against amounts the test derives itself from what each share
-//! committed.
+//! size its window for the node's next block, split that block's coinbase as
+//! the producer and every validator do (`build_pplns_outputs`), mine it on
+//! the node and read the coinbase back from it. Each payee's amount is
+//! checked to the satoshi against amounts the test derives itself from what
+//! each share committed.
 //!
 //! Every regtest block is at the proof-of-work limit, so its window falls
 //! back to the share cap and holds every mature share, genesis included
@@ -28,16 +29,16 @@
 //! how a paid share's cut is split, so the shortfall above holds only where
 //! the rule pays genesis beside other shares.
 //!
-//! They need a BCHN regtest node and are ignored by default; the nightly
-//! sim workflow runs them with the payout tree tests:
+//! They need a regtest node and are ignored by default; the nightly sim
+//! workflow runs them with the payout tree tests, on Knuth and on BCHN:
 //!
 //! ```text
-//! P2POOL_TEST_BCHN_RPC_URL=http://127.0.0.1:18443 \
-//! P2POOL_TEST_BCHN_RPC_USER=user P2POOL_TEST_BCHN_RPC_PASSWORD=password \
-//! cargo nextest run -p p2poolv2_tests --run-ignored only -E 'test(bchn_regtest)' -j 1
+//! P2POOL_TEST_NODE_RPC_URL=http://127.0.0.1:18443 \
+//! P2POOL_TEST_NODE_RPC_USER=user P2POOL_TEST_NODE_RPC_PASSWORD=password \
+//! cargo nextest run -p p2poolv2_tests --run-ignored only -E 'test(node_regtest)' -j 1
 //! ```
 
-use crate::payout_tree_bchn_test::{NextBlock, bchn, call, mine_coinbase, next_block};
+use crate::payout_tree_regtest_test::{NextBlock, call, mine_coinbase, next_block, regtest_node};
 use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::hashes::Hash;
 use bitcoin::{Address, Block, PubkeyHash, ScriptBuf, Target, Transaction};
@@ -153,7 +154,7 @@ impl ShareChain {
     }
 }
 
-/// The payouts of BCHN's next block for a share on `chain`'s tip: the
+/// The payouts of the node's next block for a share on `chain`'s tip: the
 /// window's weights for that block, split as the producer and every
 /// validator split them. The finding node's own donation and fee are passed,
 /// as the notifier passes them, and Bitcoin Cash takes neither.
@@ -176,13 +177,13 @@ fn next_payouts(chain: &ShareChain, next: &NextBlock) -> CoinbasePayouts {
     .unwrap()
 }
 
-/// Mine `payouts` on BCHN and return the coinbase of the block BCHN stored.
+/// Mine `payouts` on the node and return the coinbase of the block it stored.
 async fn mine_and_read_back(node: &BitcoindRpcClient, payouts: &CoinbasePayouts) -> Transaction {
     let (coinbase, hash, _) = mine_coinbase(node, payouts).await;
     assert_eq!(
         call(node, "getbestblockhash", Vec::new()).await,
         json!(hash.to_string()),
-        "BCHN did not make the block its tip"
+        "the node did not make the block its tip"
     );
     let raw = call(node, "getblock", vec![json!(hash.to_string()), json!(0)]).await;
     let block: Block = deserialize_hex(raw.as_str().unwrap()).unwrap();
@@ -260,9 +261,9 @@ fn expected_donation(value: u64, shares: &[ShareBlock]) -> u64 {
 /// neither the donation key nor the finding node's fee address, though the
 /// node donates 1%.
 #[tokio::test]
-#[ignore = "needs a BCHN regtest node: set P2POOL_TEST_BCHN_RPC_URL"]
-async fn bchn_regtest_a_window_of_only_genesis_pays_genesis_alone() {
-    let node = bchn();
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_a_window_of_only_genesis_pays_genesis_alone() {
+    let node = regtest_node();
     let chain = ShareChain::new().await;
     let genesis_payee = chain.genesis.header.miner_bitcoin_address.clone();
     assert!(
@@ -297,9 +298,9 @@ async fn bchn_regtest_a_window_of_only_genesis_pays_genesis_alone() {
 /// their cut, genesis its whole part, and the finding node's fee address
 /// nothing.
 #[tokio::test]
-#[ignore = "needs a BCHN regtest node: set P2POOL_TEST_BCHN_RPC_URL"]
-async fn bchn_regtest_default_donations_pay_the_key_each_shares_cut() {
-    let node = bchn();
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_default_donations_pay_the_key_each_shares_cut() {
+    let node = regtest_node();
     let mut chain = ShareChain::new().await;
     for payout in [miner(1), miner(2), miner(1)] {
         chain
@@ -330,9 +331,9 @@ async fn bchn_regtest_default_donations_pay_the_key_each_shares_cut() {
 /// show each login commits). The key gets exactly the sum of those cuts, and
 /// the miner that opted out is paid its whole part.
 #[tokio::test]
-#[ignore = "needs a BCHN regtest node: set P2POOL_TEST_BCHN_RPC_URL"]
-async fn bchn_regtest_each_miners_chosen_donation_is_its_own_shares_cut() {
-    let node = bchn();
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_each_miners_chosen_donation_is_its_own_shares_cut() {
+    let node = regtest_node();
     let mut chain = ShareChain::new().await;
     chain.mine(&miner(1), Some(50)).await;
     chain.mine(&miner(2), None).await;

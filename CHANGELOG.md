@@ -322,6 +322,10 @@ format and genesis re-pin.
 
 ### Changed
 
+- The payout tree and per-share donation regtest tests run on Knuth first
+  and on BCHN second, and mine their own blocks over `submitblock`; the
+  nightly Knuth row builds k-nuth/kth master e48d8496, which carries
+  k-nuth/kth#1131 (#227).
 - A Bitcoin Cash node requires `[stratum] sv2_port` and refuses to start
   without it; Stratum V1 on `[stratum] port` is optional and off in the
   samples, Docker, Ansible and Umbrel configs. A node that keeps Stratum V1
