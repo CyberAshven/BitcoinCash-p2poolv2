@@ -887,6 +887,26 @@ fn parse_allows_an_unusable_network_in_hydrapool_mode() {
     assert!(config.parse().is_ok());
 }
 
+/// A Bitcoin Cash node runs the share chain only: Hydrapool is refused at
+/// startup, before any other Bitcoin Cash setting is read.
+#[test]
+fn bitcoin_cash_refuses_hydrapool_mode() {
+    let mut config = StratumConfig::<Raw>::new_for_test_default();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
+    config.mode = PoolMode::Hydrapool;
+
+    let error = config.parse().unwrap_err();
+
+    assert!(
+        error
+            .message
+            .contains("mode hydrapool is not available when chain is bitcoin-cash"),
+        "unexpected message: {}",
+        error.message
+    );
+}
+
 #[test]
 fn test_pool_signature_option() {
     // Test with None

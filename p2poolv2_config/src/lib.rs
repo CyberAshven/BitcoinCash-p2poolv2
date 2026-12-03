@@ -647,6 +647,16 @@ impl StratumConfig<Raw> {
             });
         }
 
+        // A Bitcoin Cash node runs the share chain only. Hydrapool, upstream's
+        // standalone pool mode, stays for Bitcoin.
+        if self.chain == Chain::BitcoinCash && self.mode == PoolMode::Hydrapool {
+            return Err(ConfigError {
+                message: "mode hydrapool is not available when chain is bitcoin-cash; \
+                          a Bitcoin Cash node runs the share chain (mode p2poolv2)"
+                    .to_string(),
+            });
+        }
+
         // Hydrapool never builds a share commitment, so a share chain address
         // could not be used there. Fail at startup rather than let an operator
         // believe their shares are being assigned to it.

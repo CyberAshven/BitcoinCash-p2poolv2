@@ -112,6 +112,7 @@ p2poolv2_zmq_endpoint: "tcp://127.0.0.1:28332"
 p2poolv2_version_mask: "1fffe000"
 # p2poolv2_pool_signature: "P2Poolv2"
 # p2poolv2_max_connections: 1000
+# The share chain. A Bitcoin Cash node refuses "hydrapool" at startup.
 p2poolv2_pool_mode: "p2poolv2"
 # true when joining a running share chain. A node starting a new share chain
 # sets false, or its Stratum port never opens.

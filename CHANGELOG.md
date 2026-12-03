@@ -322,6 +322,9 @@ format and genesis re-pin.
 
 ### Changed
 
+- A Bitcoin Cash node refuses `mode = "hydrapool"` at startup: it runs the
+  share chain only. Hydrapool, upstream's standalone pool mode, stays for
+  Bitcoin (#224).
 - Chipnet has a share-chain P2P port of its own, 6886; mainnet, regtest and
   scalenet keep 6884, so one host runs a mainnet and a chipnet node on their
   defaults. Built-in and `dns_seed_hosts` seeds and the virtual port of the
