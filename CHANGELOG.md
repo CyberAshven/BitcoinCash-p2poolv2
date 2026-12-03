@@ -499,6 +499,12 @@ format and genesis re-pin.
 
 ### Fixed
 
+- An SV2 extended channel whose coinbase grows past the 65,535 bytes an
+  extended job carries (about 1,900 P2PKH payouts) is closed with
+  `CloseChannel` and reason `coinbase-too-large`. The node used to skip its
+  jobs without a word, so a device with only extended channels kept
+  hashing its last job. A channel whose miner mines a job it declared on the
+  current parent stays open. No share-chain rule changes.
 - Share coinbase is stored and looked up at transaction index 0 without a
   redundant `Transactions` CF entry, and non-coinbase share transactions
   carrying witness data are rejected on Bitcoin Cash admission (upstream
