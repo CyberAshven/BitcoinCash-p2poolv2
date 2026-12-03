@@ -14,11 +14,13 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 filter = 'package(p2poolv2_api) and test(a_visitor_can_open_every_page_the_overview_links_to)'
 slow-timeout = { period = "30s", terminate-after = 4 }
 
-# Ignored by default; waits out the verifier's real 5-second time-outs
-# while the node does not answer, every check of every round on a build
-# without the round-ending fix. Allow it four minutes.
+# The found block verifier regtest tests, ignored by default: they wait out
+# the verifier's real 5-second time-outs while the node does not answer,
+# every check of every round on a build without the round-ending fix, and
+# the RPC client's 30 seconds on a node that does not answer submitblock.
+# Allow them four minutes.
 [[profile.default.overrides]]
-filter = 'package(p2poolv2_tests) and test(node_regtest_found_block_verifier)'
+filter = 'package(p2poolv2_tests) and test(found_block_verifier_regtest_test::)'
 slow-timeout = { period = "30s", terminate-after = 8 }
 
 # Explicitly selected only for the ignored PHOTON feasibility stress tests.

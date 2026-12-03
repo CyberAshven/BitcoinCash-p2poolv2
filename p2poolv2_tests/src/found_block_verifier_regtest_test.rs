@@ -5,23 +5,32 @@
 //! The found block verifier against a real regtest node: Knuth, and BCHN
 //! as a second backend.
 //!
-//! The verifier runs on a real store against real blocks: pool blocks the
-//! node accepts, one a reorganisation takes out of its chain, candidates
-//! that lose their height to a block the node then finalizes, and
-//! candidates still pending while the node stops answering. A restart is
-//! the store closed and opened again under a new verifier. The node is
-//! reached through a proxy in the test, which counts the requests by
-//! method and can stop answering, as a node behind a dropped link does.
+//! The verifier runs on a real store against real blocks: a pool block the
+//! node accepts, candidates that lose their height to a block the node then
+//! finalizes, and candidates still pending while the node stops answering.
+//! A restart is the store closed and opened again under a new verifier.
+//! The node is reached through a proxy in the test, which counts the
+//! requests by method and can stop answering, as a node behind a dropped
+//! link does. A second test takes an accepted pool block out of the node's
+//! chain with a reorganisation.
 //!
-//! The test prints what it counted on `found block verifier:` lines
-//! before it checks anything, so a run on a build without the fix still
-//! shows the numbers. It needs a regtest node and is ignored by default:
+//! Each test prints what it counted on `found block verifier:` lines before
+//! it checks anything, so a run on a build without the fix still shows the
+//! numbers. They need a regtest node and are ignored by default:
 //!
 //! ```text
 //! P2POOL_TEST_NODE_RPC_URL=http://127.0.0.1:18443 \
 //! P2POOL_TEST_NODE_RPC_USER=user P2POOL_TEST_NODE_RPC_PASSWORD=password \
-//! cargo nextest run -p p2poolv2_tests --run-ignored only -E 'test(node_regtest)' -j 1
+//! cargo nextest run -p p2poolv2_tests --run-ignored only \
+//!     -E 'test(node_regtest_found_block_verifier) or test(reorg_regtest_found_block_verifier)' -j 1
 //! ```
+//!
+//! The reorganisation test is named apart from the `node_regtest` tests, so
+//! the nightly runs it on BCHN only and last: Knuth e48d8496 keeps only the
+//! header of a block submitted at the same work as its tip, and when a
+//! child submitted next makes that branch longer, it rewinds to the fork and
+//! waits for a peer to send the dropped body, which a regtest node without
+//! peers never gets. The `submitblock` call does not return meanwhile.
 
 use crate::payout_tree_regtest_test::{NextBlock, call, next_block, regtest_node};
 use bitcoin::absolute::LockTime;
@@ -35,7 +44,7 @@ use bitcoin::{
     TxMerkleNode, TxOut, Witness,
 };
 use bitcoindrpc::BitcoindRpcClient;
-use p2poolv2_lib::accounting::stats::metrics::start_metrics;
+use p2poolv2_lib::accounting::stats::metrics::{MetricsHandle, start_metrics};
 use p2poolv2_lib::config::Chain;
 use p2poolv2_lib::node::TestFoundBlockVerifier;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -48,6 +57,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
@@ -380,74 +390,85 @@ fn hashes(found_blocks: &[FoundBlock]) -> HashSet<BlockHash> {
         .collect()
 }
 
-/// Accepted and orphaned pool blocks settle; candidates the node has
+/// A regtest node, the proxy in front of it, a store directory and the
+/// verifier's log at info and above.
+struct Bench {
+    node: BitcoindRpcClient,
+    lines: LogLines,
+    _subscriber: tracing::subscriber::DefaultGuard,
+    proxy: NodeProxy,
+    store_dir: TempDir,
+    _metrics_dir: TempDir,
+    metrics: MetricsHandle,
+}
+
+impl Bench {
+    async fn start() -> Self {
+        let node = regtest_node();
+        let info = call(&node, "getblockchaininfo", Vec::new()).await;
+        assert_eq!(info["chain"], "regtest");
+        let lines = LogLines::default();
+        let subscriber = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .with_writer(lines.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .finish(),
+        );
+        let metrics_dir = tempfile::tempdir().unwrap();
+        let metrics = start_metrics(metrics_dir.path().to_str().unwrap().to_string())
+            .await
+            .unwrap();
+        Self {
+            node,
+            lines,
+            _subscriber: subscriber,
+            proxy: NodeProxy::start().await,
+            store_dir: tempfile::tempdir().unwrap(),
+            _metrics_dir: metrics_dir,
+            metrics,
+        }
+    }
+
+    fn verifier(&self, store: &ChainStoreHandle) -> TestFoundBlockVerifier {
+        TestFoundBlockVerifier::new(self.proxy.client(), store.clone(), self.metrics.clone())
+    }
+}
+
+/// A pool block the node accepts settles; candidates the node has
 /// finalized another block over are dropped and, after a restart, not
 /// asked about again; and a node that stops answering is logged once and
 /// costs one wait a round, not one a candidate.
 #[tokio::test]
 #[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
-async fn node_regtest_found_block_verifier_settles_lost_candidates_and_outages() {
-    let node = regtest_node();
-    let info = call(&node, "getblockchaininfo", Vec::new()).await;
-    assert_eq!(info["chain"], "regtest");
-    let lines = LogLines::default();
-    let _subscriber = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_writer(lines.clone())
-            .with_ansi(false)
-            .with_max_level(tracing::Level::INFO)
-            .finish(),
-    );
-    let proxy = NodeProxy::start().await;
-    let store_dir = tempfile::tempdir().unwrap();
-    let metrics_dir = tempfile::tempdir().unwrap();
-    let metrics = start_metrics(metrics_dir.path().to_str().unwrap().to_string())
-        .await
-        .unwrap();
-    let (store, raw_store, writer) = open_store(store_dir.path());
-    let mut verifier = TestFoundBlockVerifier::new(proxy.client(), store.clone(), metrics.clone());
+async fn node_regtest_found_block_verifier_drops_lost_candidates_and_logs_an_outage_once() {
+    let bench = Bench::start().await;
+    let (node, lines, proxy) = (&bench.node, &bench.lines, &bench.proxy);
+    let (store, raw_store, writer) = open_store(bench.store_dir.path());
+    let mut verifier = bench.verifier(&store);
 
-    // Two pool blocks the node accepts, then a reorganisation that takes
-    // the second out of its chain.
-    let (accepted, accepted_height) = mine(&node, "accepted").await;
-    let (orphaned, orphaned_height) = mine(&node, "orphaned").await;
+    let (accepted, accepted_height) = mine(node, "accepted").await;
     raw_store
         .add_candidate_found_block(&found(&accepted, accepted_height, 1))
         .unwrap();
-    raw_store
-        .add_candidate_found_block(&found(&orphaned, orphaned_height, 2))
-        .unwrap();
     verifier.verify_round().await;
-    let both_accepted = hashes(&store.get_found_blocks().unwrap());
-    let rival = build_block(&next_on(&accepted, orphaned_height), "rival");
-    let rival_child = build_block(&next_on(&rival, orphaned_height + 1), "rival child");
-    submit_side(&node, &rival).await;
-    submit(&node, &rival_child).await;
-    let best = call(&node, "getbestblockhash", Vec::new()).await;
-    assert_eq!(
-        best.as_str().unwrap(),
-        rival_child.block_hash().to_string(),
-        "the node did not reorganise to the longer branch"
-    );
-    verifier.verify_round().await;
-    let accepted_after_reorg = hashes(&store.get_found_blocks().unwrap());
-    let orphaned_after_reorg = hashes(&store.get_orphaned_found_blocks().unwrap());
+    let accepted_first = hashes(&store.get_found_blocks().unwrap());
 
     // Candidates that lose their height: another block wins it, and the
     // node finalizes that block.
     let mut lost_heights = HashSet::new();
     for index in 0..LOST_CANDIDATES {
-        let next = next_block(&node).await;
+        let next = next_block(node).await;
         let winner = build_block(&next, &format!("winner {index}"));
         let loser = build_block(&next, &format!("lost {index}"));
-        submit(&node, &winner).await;
+        submit(node, &winner).await;
         raw_store
             .add_candidate_found_block(&found(&loser, next.height, 10 + index))
             .unwrap();
         lost_heights.insert(next.height);
     }
     for depth in 0..FINAL_DEPTH {
-        mine(&node, &format!("depth {depth}")).await;
+        mine(node, &format!("depth {depth}")).await;
     }
     verifier.verify_round().await;
     verifier.verify_round().await;
@@ -460,9 +481,9 @@ async fn node_regtest_found_block_verifier_settles_lost_candidates_and_outages()
     drop(store);
     drop(raw_store);
     writer.await.unwrap();
-    let (store, raw_store, writer) = open_store(store_dir.path());
+    let (store, raw_store, writer) = open_store(bench.store_dir.path());
     let candidates_after_restart = store.get_candidate_found_blocks().unwrap().len();
-    let mut verifier = TestFoundBlockVerifier::new(proxy.client(), store.clone(), metrics.clone());
+    let mut verifier = bench.verifier(&store);
     verifier.verify_round().await;
     let lost_logged_after_restart = lines.count("lost its height") - lost_logged_before_restart;
     let lost_asked_after_restart =
@@ -470,7 +491,7 @@ async fn node_regtest_found_block_verifier_settles_lost_candidates_and_outages()
 
     // Candidates still pending, one block above the tip, while the node
     // stops answering; then it answers again and one of them is mined.
-    let next = next_block(&node).await;
+    let next = next_block(node).await;
     let pending: Vec<Block> = (0..PENDING_CANDIDATES)
         .map(|index| build_block(&next, &format!("pending {index}")))
         .collect();
@@ -491,23 +512,21 @@ async fn node_regtest_found_block_verifier_settles_lost_candidates_and_outages()
     let silent_requests = proxy.request_count() - requests_before;
     let timed_out_lines = lines.count("The node timed out") - timed_out_before;
     proxy.set_silent(false);
-    submit(&node, &pending[0]).await;
+    submit(node, &pending[0]).await;
     verifier.verify_round().await;
     let answered_lines = lines.count("The node answers pool block checks again");
     let accepted_after_outage = hashes(&store.get_found_blocks().unwrap());
     let candidates_after_outage = store.get_candidate_found_blocks().unwrap().len();
 
     println!(
-        "found block verifier: accepted and orphaned: accepted after the first round {}, \
-         accepted after the reorganisation {}, orphaned after it {}",
-        both_accepted.len(),
-        accepted_after_reorg.len(),
-        orphaned_after_reorg.len()
+        "found block verifier: accepted: {} of 1 pool blocks in the node's chain accepted in the \
+         first round",
+        accepted_first.len()
     );
     println!(
-        "found block verifier: lost candidates: {LOST_CANDIDATES} lost, logged {lost_logged_before_restart} \
-         times and asked about {lost_asked_before_restart} times over two rounds; \
-         {candidates_before_restart} candidates left before the restart"
+        "found block verifier: lost candidates: {LOST_CANDIDATES} lost, logged \
+         {lost_logged_before_restart} times and asked about {lost_asked_before_restart} times \
+         over two rounds; {candidates_before_restart} candidates left before the restart"
     );
     println!(
         "found block verifier: restart: {candidates_after_restart} candidates on reopening, \
@@ -526,12 +545,7 @@ async fn node_regtest_found_block_verifier_settles_lost_candidates_and_outages()
         lines.text()
     );
 
-    assert_eq!(
-        both_accepted,
-        HashSet::from([accepted.block_hash(), orphaned.block_hash()])
-    );
-    assert_eq!(accepted_after_reorg, HashSet::from([accepted.block_hash()]));
-    assert_eq!(orphaned_after_reorg, HashSet::from([orphaned.block_hash()]));
+    assert_eq!(accepted_first, HashSet::from([accepted.block_hash()]));
     assert_eq!(lost_logged_before_restart, usize::from(LOST_CANDIDATES));
     assert_eq!(lost_asked_before_restart, usize::from(LOST_CANDIDATES));
     assert_eq!(candidates_before_restart, 0);
@@ -545,6 +559,75 @@ async fn node_regtest_found_block_verifier_settles_lost_candidates_and_outages()
         HashSet::from([accepted.block_hash(), pending[0].block_hash()])
     );
     assert_eq!(candidates_after_outage, usize::from(PENDING_CANDIDATES) - 1);
+
+    drop(verifier);
+    drop(store);
+    drop(raw_store);
+    writer.await.unwrap();
+}
+
+/// Two pool blocks the node accepts, then a reorganisation takes the
+/// second out of its chain: it is recorded as orphaned and the first stays
+/// accepted.
+#[tokio::test]
+#[ignore = "needs a regtest node that reorganises onto a branch it is sent over submitblock"]
+async fn reorg_regtest_found_block_verifier_orphans_a_block_the_node_reorganises_out() {
+    let bench = Bench::start().await;
+    let node = &bench.node;
+    let (store, raw_store, writer) = open_store(bench.store_dir.path());
+    let mut verifier = bench.verifier(&store);
+
+    let (accepted, accepted_height) = mine(node, "accepted").await;
+    let (orphaned, orphaned_height) = mine(node, "orphaned").await;
+    raw_store
+        .add_candidate_found_block(&found(&accepted, accepted_height, 1))
+        .unwrap();
+    raw_store
+        .add_candidate_found_block(&found(&orphaned, orphaned_height, 2))
+        .unwrap();
+    verifier.verify_round().await;
+    let accepted_before = hashes(&store.get_found_blocks().unwrap());
+
+    let rival = build_block(&next_on(&accepted, orphaned_height), "rival");
+    let rival_child = build_block(&next_on(&rival, orphaned_height + 1), "rival child");
+    submit_side(node, &rival).await;
+    let verdict = node
+        .request("submitblock", vec![json!(serialize_hex(&rival_child))])
+        .await;
+    println!(
+        "found block verifier: reorganisation: the node answered submitblock of the block that \
+         makes the branch longer with {verdict:?}"
+    );
+    let best = call(node, "getbestblockhash", Vec::new()).await;
+    let reorganised = verdict.as_ref().is_ok_and(Value::is_null)
+        && best.as_str() == Some(rival_child.block_hash().to_string().as_str());
+    println!("found block verifier: reorganisation: the node's best block is {best}");
+    assert!(
+        reorganised,
+        "the node did not reorganise to the longer branch"
+    );
+
+    verifier.verify_round().await;
+    let accepted_after = hashes(&store.get_found_blocks().unwrap());
+    let orphaned_after = hashes(&store.get_orphaned_found_blocks().unwrap());
+    println!(
+        "found block verifier: reorganisation: {} accepted before it; {} accepted and {} \
+         orphaned after it",
+        accepted_before.len(),
+        accepted_after.len(),
+        orphaned_after.len()
+    );
+    println!(
+        "found block verifier: log at info and above:\n{}",
+        bench.lines.text()
+    );
+
+    assert_eq!(
+        accepted_before,
+        HashSet::from([accepted.block_hash(), orphaned.block_hash()])
+    );
+    assert_eq!(accepted_after, HashSet::from([accepted.block_hash()]));
+    assert_eq!(orphaned_after, HashSet::from([orphaned.block_hash()]));
 
     drop(verifier);
     drop(store);
