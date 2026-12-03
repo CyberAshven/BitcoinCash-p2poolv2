@@ -338,6 +338,24 @@ impl Store {
         Ok(true)
     }
 
+    /// Add `found_block` as an unverified candidate, as confirming the share
+    /// that carries it does, for tests that drive the found block verifier
+    /// against a real node without building a share chain.
+    #[cfg(feature = "test-utils")]
+    pub fn add_candidate_found_block(&self, found_block: &FoundBlock) -> Result<(), StoreError> {
+        let candidates = self.db.cf_handle(&ColumnFamily::FoundBlocks).unwrap();
+        let key = found_block_key(found_block.bitcoin_height, &found_block.bitcoin_blockhash);
+        let value = FoundBlockValue {
+            share_blockhash: found_block.share_blockhash,
+            bitcoin_time: found_block.bitcoin_time,
+            miner_bitcoin_address: found_block.miner_bitcoin_address.clone(),
+        };
+        let mut batch = Self::get_write_batch();
+        batch.put_cf(&candidates, key, encode::serialize(&value));
+        self.commit_batch(batch)?;
+        Ok(())
+    }
+
     /// Move `found_block`'s entry from `from` to `to` in one batch, value
     /// unchanged, returning whether `from` held it.
     fn move_found_block(

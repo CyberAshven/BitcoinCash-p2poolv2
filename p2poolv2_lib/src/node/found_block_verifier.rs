@@ -541,5 +541,26 @@ impl FoundBlockVerifier {
     }
 }
 
+/// The found block verifier for tests outside this crate, which run its
+/// rounds one at a time against a real node instead of every
+/// `VERIFICATION_INTERVAL`.
+#[cfg(feature = "test-utils")]
+pub struct TestFoundBlockVerifier(FoundBlockVerifier);
+
+#[cfg(feature = "test-utils")]
+impl TestFoundBlockVerifier {
+    /// The verifier the node starts on a Bitcoin Cash network whose blocks
+    /// come every ten minutes.
+    pub fn new(client: BitcoindRpcClient, store: ChainStoreHandle, metrics: MetricsHandle) -> Self {
+        Self(FoundBlockVerifier::new(client, store, metrics))
+    }
+
+    /// One round: the candidates, then the recheck of accepted and orphaned
+    /// pool blocks.
+    pub async fn verify_round(&mut self) {
+        self.0.verify_round().await;
+    }
+}
+
 #[cfg(test)]
 mod tests;
