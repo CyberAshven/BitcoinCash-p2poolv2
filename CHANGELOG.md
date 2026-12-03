@@ -325,7 +325,7 @@ format and genesis re-pin.
   Stratum V1 only then. A config with only `port` must add `sv2_port` (3336
   in the samples). Bitcoin, as upstream, needs `port` or `sv2_port`. The
   Umbrel apps publish Stratum V2 on 3345 and 3346; their Stratum V1 ports
-  stay published for an operator who turns it on.
+  stay published for an operator who turns it on (#223).
 - Chipnet has a share-chain P2P port of its own, 6886; mainnet, regtest and
   scalenet keep 6884, so one host runs a mainnet and a chipnet node on their
   defaults. Built-in and `dns_seed_hosts` seeds and the virtual port of the
