@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The experimental BCH large templates extension (`0x4C54`, "LT").
+//! The Bitcoin Cash large templates extension (`0x4C54`, "LT").
 //!
 //! Standard Job Declaration was sized for Bitcoin. `DeclareMiningJob` lists
 //! at most 65,535 transactions, `ProvideMissingTransactions` names them by
