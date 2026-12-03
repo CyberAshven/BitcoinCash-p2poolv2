@@ -175,7 +175,8 @@ jobs:
   payout-tree-regtest:
     name: Payout tree on ${{ matrix.label }} regtest
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Knuth is built from source first (see "Build the Knuth node image").
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
@@ -201,12 +202,50 @@ jobs:
         with:
           tool: nextest
 
-      # Knuth's official image (k-nuth/docker-images, built with JSON-RPC),
-      # pinned by digest.
+      # Knuth master at e48d8496: v1.9.0 plus k-nuth/kth#1131, which answers
+      # sendrawtransaction refusals with the standard codes the payout tree
+      # executor reads (-27 in a block, -25 missing inputs, -26 rejected). No
+      # kth release carries it yet, so the node image is built from that
+      # commit with upstream's own from-source recipe, kth/source.Dockerfile
+      # of k-nuth/docker-images (JSON-RPC on, toolchain pinned by digest). The
+      # first kth release with #1131 replaces these steps with its official
+      # image, pinned by digest.
+      - name: Make room for the Knuth build
+        if: matrix.node == 'knuth'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Fetch Knuth
+        if: matrix.node == 'knuth'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: k-nuth/kth
+          ref: e48d8496bcca0ee2e33969711d3aac428304f303
+          path: kth-src
+          persist-credentials: false
+
+      - name: Fetch the Knuth image recipe
+        if: matrix.node == 'knuth'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: k-nuth/docker-images
+          ref: 8b8745b6aa54a34c8b200bd1c29900176cf03188
+          path: kth-docker-images
+          persist-credentials: false
+
+      - name: Build the Knuth node image
+        if: matrix.node == 'knuth'
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 \
+            -f kth-docker-images/kth/source.Dockerfile \
+            --build-arg KNUTH_VERSION=1.9.0-commit.e48d8496 \
+            -t kth-regtest-node kth-src
+          docker run --rm --network none kth-regtest-node --version
+
       - name: Start Knuth regtest
         if: matrix.node == 'knuth'
         env:
-          KTH_IMAGE: ghcr.io/k-nuth/kth:1.9.0@sha256:d7202b39dcbf4f13d1e280769fbf72aeb2a72c928e068f05ad7937a1f383d67e
+          KTH_IMAGE: kth-regtest-node
         run: |
           set -euo pipefail
           docker run -d --name kth-regtest --network host "$KTH_IMAGE" \

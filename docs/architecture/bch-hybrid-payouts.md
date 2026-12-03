@@ -482,8 +482,11 @@ about 1,900 payees, and BCHN's `-percentblockmaxsize`) are on
   with 700 payees (79 direct, a two-level tree for 621) that the executor
   broadcasts only after maturity, each payee checked to the satoshi, and a
   no-token coinbase over 100 KB paying 3,000 miners directly. The tests mine
-  their own blocks over `submitblock`. Start Knuth regtest with
-  `--rpc.enabled true`, or BCHN regtest with `-acceptnonstdtxn=0`, then:
+  their own blocks over `submitblock`. Knuth needs k-nuth/kth#1131 (master
+  from e48d8496, not in 1.9.0), whose `sendrawtransaction` answers the
+  refusal codes the executor settles a tree on; the job builds that commit.
+  Start Knuth regtest with `--rpc.enabled true`, or BCHN regtest with
+  `-acceptnonstdtxn=0`, then:
 
   ```sh
   P2POOL_TEST_NODE_RPC_URL=http://127.0.0.1:18443 \
