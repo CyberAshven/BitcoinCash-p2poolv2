@@ -14,7 +14,7 @@ and [SV2 Job Declaration Protocol](https://stratumprotocol.org/specification/06-
 
 | Key | Default | Effect |
 |---|---|---|
-| `[stratum] sv2_port` | unset | Opens the SV2 listener, for Mining and Job Declaration connections |
+| `[stratum] sv2_port` | required on Bitcoin Cash (samples: 3336) | Opens the SV2 listener, for Mining and Job Declaration connections |
 | `sv2_authority_public_key`, `sv2_authority_secret_key`, `sv2_cert_validity_secs` | unset, unset, 3600 | Noise encryption; clients pin the public key ([setup](bch-quickstart.md#stratum-v2)) |
 | `sv2_coinbase_only_from` | `["127.0.0.0/8", "::1/128"]` | Clients that may use Coinbase-Only ([below](#which-clients-may-use-coinbase-only)) |
 | `merge_mining_tokens` | unset | Tokens the node merge-mines ([Auxiliary work proofs](bch-auxpow.md#merge-mining-tokens-on-a-public-node)) |

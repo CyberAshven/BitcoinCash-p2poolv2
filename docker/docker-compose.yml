@@ -113,7 +113,7 @@ services:
     network_mode: host
     entrypoint: ["/bin/sh", "-c", "set -a && . /shared/miner.env && exec mujina-minerd"]
     environment:
-      - MUJINA_POOL_URL=stratum+tcp://127.0.0.1:${P2POOL_STRATUM_PORT:-3333}
+      - MUJINA_POOL_URL=stratum+tcp://127.0.0.1:${P2POOL_STRATUM__PORT:-3333}
       - MUJINA_CPUMINER_THREADS=${MUJINA_CPUMINER_THREADS:-1}
       - MUJINA_CPUMINER_DUTY=${MUJINA_CPUMINER_DUTY:-50}
       - MUJINA_POOL_FORCED_RATE=${MUJINA_POOL_FORCED_RATE:-6}

@@ -623,7 +623,6 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             .emissions_tx(emissions_tx)
             .pplns_shares_tx(pplns_shares_tx)
             .hostname(stratum_config.hostname)
-            .port(stratum_config.port)
             .start_difficulty(stratum_config.start_difficulty)
             .minimum_difficulty(stratum_config.minimum_difficulty)
             .maximum_difficulty(stratum_config.maximum_difficulty)
@@ -650,6 +649,11 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             .sv2(sv2_listener)
             .extra_submit_nodes(extra_submit_nodes)
             .weak_share_tx(stratum_weak_share_tx);
+        // Stratum V1 is optional: without a port the node serves SV2 alone.
+        let stratum_server_builder = match stratum_config.port {
+            Some(port) => stratum_server_builder.port(port),
+            None => stratum_server_builder,
+        };
         let mut stratum_server = match template_refresh_tx {
             Some(template_refresh_tx) => {
                 stratum_server_builder.template_refresh_tx(template_refresh_tx)

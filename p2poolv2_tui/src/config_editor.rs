@@ -131,14 +131,14 @@ pub const FIELDS: [FieldSpec; 45] = [
     required(
         "stratum",
         "hostname",
-        "Stratum V1 listen address",
+        "Stratum listen address, for SV2 and for SV1 when it is on",
         ValueKind::Text,
     ),
-    required("stratum", "port", "Stratum V1 port", ValueKind::Integer),
+    required("stratum", "sv2_port", "Stratum V2 port", ValueKind::Integer),
     optional(
         "stratum",
-        "sv2_port",
-        "Stratum V2 port (unset: no SV2 socket)",
+        "port",
+        "Stratum V1 port (unset: no SV1). Plain text: keep it on the miners' own network",
         ValueKind::Integer,
         None,
     ),

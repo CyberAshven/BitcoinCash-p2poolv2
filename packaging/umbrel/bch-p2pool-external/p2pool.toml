@@ -9,7 +9,8 @@
 # instead; values set there override this file.
 #
 # The app's docker-compose.yml sets stratum.chain (bitcoin-cash),
-# stratum.port, network.listen_address and api.port, so they are not here.
+# stratum.sv2_port, network.listen_address and api.port, so they are not
+# here.
 #
 # Chipnet and mainnet run the same rules. To mine on mainnet, point
 # [bitcoinrpc] and zmqpubhashblock at a mainnet BCHN and change the three
@@ -57,6 +58,11 @@ pplns_ttl_days = 7
 hostname = "0.0.0.0"
 start_difficulty = 10000
 minimum_difficulty = 100
+# Miners connect over Stratum V2 on port 3346. Stratum V1 is off: it sends
+# everything in plain text, so run it only on your own network, for devices
+# without Stratum V2 firmware. The app publishes 3341 for it; uncomment to
+# turn it on. Pickaxe can translate for those devices instead.
+# port = 3341
 # network: "chipnet" or "mainnet". BCHN must run the same network.
 bitcoin_cash_network = "chipnet"
 

@@ -12,8 +12,11 @@ rate.
 
 The server follows CKPool's parameters: one share about every 3.3 seconds
 per rig, and CKPool's vardiff algorithm, which years of use have tested. It
-is written in Rust in `p2poolv2_lib/src/stratum/`. Stratum V1 is served on
-`[stratum] port`, and Stratum V2 on `sv2_port` when it is set.
+is written in Rust in `p2poolv2_lib/src/stratum/`. Stratum V2 is served on
+`sv2_port`, which a Bitcoin Cash node requires, and Stratum V1 on
+`[stratum] port` only when it is set; a Bitcoin Cash node logs a warning
+while Stratum V1 is on, since it is plain text. A Bitcoin node, as upstream,
+needs `port` or `sv2_port`.
 
 ## Components
 
@@ -91,9 +94,13 @@ cost bandwidth and the firmware must handle them. An
 [SV2 extended job](https://stratumprotocol.org/specification/05-mining-protocol/)
 carries its coinbase prefix and suffix as `B0_64K` fields of at most 65,535
 bytes, about 1,922 P2PKH payouts. A channel whose first job is larger gets
-`OpenMiningChannelError` with `coinbase-too-large`; a later oversized job
-is skipped for that channel only, logged, and resumes when a coinbase
-fits. Standard channels get a merkle root and keep working. These are
+`OpenMiningChannelError` with `coinbase-too-large`. An open extended
+channel whose coinbase grows past the limit gets `CloseChannel` with
+reason `coinbase-too-large` and is closed, so its device stops hashing its
+last job and learns why; its firmware can open a standard channel, or an
+extended one again once a coinbase fits. A channel whose miner mines a job
+it declared on the parent of the template keeps it, and only the job the
+pool builds is skipped for it. Standard channels get a merkle root and keep working. These are
 transport limits, not payout limits. Job Declaration has the same field
 limit, and a found block too large for `SubmitSolution` goes to BCHN over
 RPC. See [Pool size limits](sharechain/pool-size.md).

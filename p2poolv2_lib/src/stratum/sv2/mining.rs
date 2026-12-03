@@ -123,14 +123,21 @@ const MAX_DECLARED_CHANNEL_JOBS: usize = 8;
 /// in its suffix: each is a `B0_64K` field in the SV2 specification.
 const MAX_EXTENDED_JOB_COINBASE_PART: usize = 65_535;
 
+/// The error code of an extended channel whose coinbase does not fit its
+/// jobs: in `OpenMiningChannel.Error` when it opens, and as the
+/// `reason_code` of the `CloseChannel` that closes it later.
+const ERROR_CODE_COINBASE_TOO_LARGE: &str = "coinbase-too-large";
+
 /// Refuse a job whose coinbase an extended channel cannot carry.
 ///
 /// A Bitcoin Cash coinbase that pays every miner directly may reach BCH's
 /// 1,000,000-byte transaction limit, but an extended job carries the bytes
 /// after the extranonce in one `B0_64K` field, about 1,900 P2PKH payouts.
 /// Such a job is refused for the channel with this error rather than sent
-/// truncated or malformed. Standard channels are header-only and never carry
-/// the coinbase, so they keep working; a share-chain rule is not involved.
+/// truncated or malformed, and the channel is closed with
+/// [`ERROR_CODE_COINBASE_TOO_LARGE`] ([`MiningChannels::on_template`]).
+/// Standard channels are header-only and never carry the coinbase, so they
+/// keep working; a share-chain rule is not involved.
 fn check_extended_job_fits(prefix_length: usize, suffix_length: usize) -> Result<(), String> {
     if prefix_length > MAX_EXTENDED_JOB_COINBASE_PART
         || suffix_length > MAX_EXTENDED_JOB_COINBASE_PART
@@ -278,6 +285,33 @@ impl Channel {
         self.jobs.retain(|_, job| Some(job.tip) == previous);
         self.last_tip = Some(tip);
         true
+    }
+
+    /// Why this channel is closed instead of being given a job for
+    /// `prepared`: it is an extended channel, and its coinbase, with the
+    /// donation the channel chose, does not fit an extended job.
+    ///
+    /// `None` when the job fits, on a standard channel, and on a channel
+    /// whose miner mines a job it declared on the parent of the template:
+    /// that miner hashes its own coinbase, so only the job the pool builds
+    /// is skipped for it. A donation the params cannot carry fails the job
+    /// itself, in [`MiningChannels::job_frames`].
+    fn outgrown_by(&self, prepared: &PreparedNotifyParams) -> Option<String> {
+        if self.kind != ChannelKind::Extended {
+            return None;
+        }
+        let miner_prepared = prepared.for_miner_donation(self.session.donation).ok()?;
+        let (prefix_length, suffix_length) = miner_prepared
+            .as_deref()
+            .unwrap_or(prepared)
+            .coinbase_part_lengths();
+        let reason = check_extended_job_fits(prefix_length, suffix_length).err()?;
+        let parent = BlockHash::from_str(&prepared.template().previousblockhash).ok();
+        let mines_declared_job = self
+            .jobs
+            .values()
+            .any(|job| job.declared && Some(job.tip.0) == parent);
+        (!mines_declared_job).then_some(reason)
     }
 
     /// Whether this channel gave out `job_id`, now or before. Ids count up
@@ -823,21 +857,67 @@ impl MiningChannels {
 
     /// Send every open channel a job for `prepared`.
     ///
-    /// A coinbase that exceeds an extended channel's wire fields is logged
-    /// and skipped only for that channel. Standard channels still receive
-    /// their header jobs, and a later template can fit the extended channel.
-    pub fn on_template(&mut self, prepared: &PreparedNotifyParams) -> Vec<Vec<u8>> {
+    /// An extended channel whose coinbase has outgrown its jobs
+    /// ([`Channel::outgrown_by`]) is closed instead: it gets `CloseChannel`
+    /// with reason `coinbase-too-large` (sv2-spec 5.3.9 lets the server send
+    /// it), so its device stops hashing its last job and learns why. Its
+    /// firmware can then open a standard channel, which is header-only and
+    /// carries any coinbase, or an extended one again once a coinbase fits;
+    /// until then that open is refused with the same code. Standard channels
+    /// on the same connection still receive their header jobs. A channel
+    /// whose miner mines a job it declared on the parent of the template
+    /// keeps it, and the job the pool builds is logged and skipped for that
+    /// channel.
+    pub async fn on_template(&mut self, prepared: &PreparedNotifyParams) -> Vec<Vec<u8>> {
         let channel_ids: Vec<u32> = self.channels.keys().copied().collect();
         let mut frames = Vec::with_capacity(channel_ids.len() * 2);
         for channel_id in channel_ids {
-            match self.job_frames(channel_id, prepared) {
-                Ok(job_frames) => frames.extend(job_frames),
-                Err(job_error) => {
-                    error!("Failed to build SV2 job for channel {channel_id}: {job_error}")
-                }
+            let outgrown = self
+                .channels
+                .get(&channel_id)
+                .and_then(|channel| channel.outgrown_by(prepared));
+            match outgrown {
+                Some(reason) => match self.close_outgrown_channel(channel_id, &reason).await {
+                    Ok(close) => frames.push(close),
+                    Err(close_error) => {
+                        error!("Failed to close SV2 channel {channel_id}: {close_error}")
+                    }
+                },
+                None => match self.job_frames(channel_id, prepared) {
+                    Ok(job_frames) => frames.extend(job_frames),
+                    Err(job_error) => {
+                        error!("Failed to build SV2 job for channel {channel_id}: {job_error}")
+                    }
+                },
             }
         }
         frames
+    }
+
+    /// Close extended channel `channel_id`, whose coinbase has outgrown its
+    /// jobs for `reason`, and return the `CloseChannel` that tells its
+    /// client, with reason code `coinbase-too-large`. The frame is built
+    /// before the channel closes, so the channel never closes unannounced.
+    async fn close_outgrown_channel(
+        &mut self,
+        channel_id: u32,
+        reason: &str,
+    ) -> Result<Vec<u8>, String> {
+        let close = encode_frame(
+            CloseChannel {
+                channel_id,
+                reason_code: string_field(ERROR_CODE_COINBASE_TOO_LARGE)?,
+            },
+            MESSAGE_TYPE_CLOSE_CHANNEL,
+        )?;
+        let username = self
+            .channels
+            .get(&channel_id)
+            .and_then(|channel| channel.session.username.clone())
+            .unwrap_or_default();
+        warn!("Closing SV2 extended channel {channel_id} for {username}: {reason}");
+        self.close_channel(channel_id).await;
+        Ok(close)
     }
 
     async fn open(
@@ -943,7 +1023,7 @@ impl MiningChannels {
                 .coinbase_part_lengths();
             if let Err(reason) = check_extended_job_fits(prefix_length, suffix_length) {
                 error!("Refusing SV2 extended channel for {username}: {reason}");
-                return open_error(request_id, "coinbase-too-large");
+                return open_error(request_id, ERROR_CODE_COINBASE_TOO_LARGE);
             }
         }
         let user_id = self

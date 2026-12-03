@@ -117,6 +117,7 @@ fn miner_address_with_p2poolv2_mode_is_accepted() {
 fn a_bitcoin_cash_p2pool_node_takes_a_token_file() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = "bchtest:pr6m7j9njldwwzlg9v7v53unlr4jkmx6eyvwc0uz5t".to_string();
     config.merge_mining_tokens = Some("merge-tokens.json".to_string());
@@ -145,6 +146,7 @@ fn a_token_file_needs_a_bitcoin_cash_p2pool_node() {
 
     let mut hydrapool = StratumConfig::<Raw>::new_for_test_default();
     hydrapool.chain = Chain::BitcoinCash;
+    hydrapool.sv2_port = Some(3336);
     hydrapool.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     hydrapool.bootstrap_address = "bchtest:pr6m7j9njldwwzlg9v7v53unlr4jkmx6eyvwc0uz5t".to_string();
     hydrapool.mode = PoolMode::Hydrapool;

@@ -357,8 +357,10 @@ The address is network-checked at config parse time, so a wrong-network
 or malformed value fails at startup with
 `Invalid share chain address: <reason>` rather than at authorize.
 
-Setting `miner_address` together with `mode = "hydrapool"` is rejected
-at startup with `miner_address cannot be set when mode is hydrapool,
+A Bitcoin Cash node refuses `mode = "hydrapool"` itself at startup
+(`mode hydrapool is not available when chain is bitcoin-cash`), so the
+rest of this paragraph applies to Bitcoin. Setting `miner_address`
+together with `mode = "hydrapool"` is rejected at startup with `miner_address cannot be set when mode is hydrapool,
 which has no share chain`. Hydrapool builds no share commitment, so the
 field could never be used and its presence is a misconfiguration worth
 failing on.
