@@ -165,7 +165,8 @@ Most modules are discoverable by name; these are the non-obvious ones:
 - **ASERT**: difficulty adjustment algorithm for share target
 - **PPLNS**: pay-per-last-N-shares payout scheme
 - **Pool modes**: P2Poolv2 (sharechain PPLNS) vs Hydrapool (time-window
-  PPLNS)
+  PPLNS). Hydrapool is Bitcoin only: a Bitcoin Cash node refuses it at
+  startup.
 
 ## Testing
 
