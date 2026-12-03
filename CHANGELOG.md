@@ -242,7 +242,7 @@ format and genesis re-pin.
   the pool's hashrate. `selfish-mining` gives `gamma` only to a tie
   published right after an honest share, and both tables add a proposed
   rule set where an uncle must be a sibling of one of the nephew's three
-  nearest ancestors.
+  nearest ancestors (#231).
 - A test loads the dashboard in headless Chrome and follows every link a
   visitor could; CI keeps a screenshot of each page (#108).
 - Stratum V2 Worker-Specific Hashrate Tracking (`0x0002`): a proxy can name
