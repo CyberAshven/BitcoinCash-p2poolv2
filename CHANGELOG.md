@@ -233,6 +233,10 @@ format and genesis re-pin.
   (#98, #100, #107, #116, #117, #119, #124).
 - The network and payout simulators model one-minute Bitcoin Cash blocks
   (#135, #140).
+- Payout simulator table `selfish-mining`: SM1 and the stubborn strategies
+  against the share chain's fork choice and uncle rules, checked against
+  Eyal and Sirer; withholding gains no more than 1% below 30% of the pool's
+  hashrate at `gamma` 0.5 (#222).
 - A test loads the dashboard in headless Chrome and follows every link a
   visitor could; CI keeps a screenshot of each page (#108).
 - Stratum V2 Worker-Specific Hashrate Tracking (`0x0002`): a proxy can name
