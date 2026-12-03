@@ -165,15 +165,26 @@ jobs:
             /tmp/nightly-output.log
           retention-days: 7
 
-  # The Bitcoin Cash payout tree against a real BCHN: a token share's coinbase
-  # pays 623 of 700 payees through a two-level tree, the node's own executor
-  # broadcasts it after 100 blocks, and BCHN must accept every node
-  # transaction (regtest requires standard transactions, as mainnet does);
-  # a no-token coinbase paying 3,000 miners directly must be a valid block.
-  payout-tree-bchn:
-    name: Payout tree on BCHN regtest
+  # The Bitcoin Cash payout tree against a real node, Knuth first and BCHN as
+  # a second backend: a token share's coinbase pays 621 of 700 payees through
+  # a two-level tree, the node's own executor broadcasts it after 100 blocks,
+  # and the node must accept every tree transaction (regtest refuses
+  # non-standard transactions on both, as mainnet does); a no-token coinbase
+  # paying 3,000 miners directly must be a valid block. The tests mine their
+  # own blocks over submitblock, which both nodes serve.
+  payout-tree-regtest:
+    name: Payout tree on ${{ matrix.label }} regtest
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Knuth is built from source first (see "Build the Knuth node image").
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - node: knuth
+            label: Knuth
+          - node: bchn
+            label: BCHN
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -191,8 +202,73 @@ jobs:
         with:
           tool: nextest
 
+      # Knuth master at e48d8496: v1.9.0 plus k-nuth/kth#1131, which answers
+      # sendrawtransaction refusals with the standard codes the payout tree
+      # executor reads (-27 in a block, -25 missing inputs, -26 rejected). No
+      # kth release carries it yet, so the node image is built from that
+      # commit with upstream's own from-source recipe, kth/source.Dockerfile
+      # of k-nuth/docker-images (JSON-RPC on, toolchain pinned by digest). The
+      # first kth release with #1131 replaces these steps with its official
+      # image, pinned by digest.
+      - name: Make room for the Knuth build
+        if: matrix.node == 'knuth'
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+
+      - name: Fetch Knuth
+        if: matrix.node == 'knuth'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: k-nuth/kth
+          ref: e48d8496bcca0ee2e33969711d3aac428304f303
+          path: kth-src
+          persist-credentials: false
+
+      - name: Fetch the Knuth image recipe
+        if: matrix.node == 'knuth'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: k-nuth/docker-images
+          ref: 8b8745b6aa54a34c8b200bd1c29900176cf03188
+          path: kth-docker-images
+          persist-credentials: false
+
+      - name: Build the Knuth node image
+        if: matrix.node == 'knuth'
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 \
+            -f kth-docker-images/kth/source.Dockerfile \
+            --build-arg KNUTH_VERSION=1.9.0-commit.e48d8496 \
+            -t kth-regtest-node kth-src
+          docker run --rm --network none kth-regtest-node --version
+
+      - name: Start Knuth regtest
+        if: matrix.node == 'knuth'
+        env:
+          KTH_IMAGE: kth-regtest-node
+        run: |
+          set -euo pipefail
+          docker run -d --name kth-regtest --network host "$KTH_IMAGE" \
+            --init_run --network regtest --node.display daemon \
+            --db.directory /data/db --db.db_mode full \
+            --rpc.enabled true --rpc.bind 127.0.0.1 --rpc.port 18443 \
+            --rpc.user p2pool --rpc.password p2pool \
+            --log.debug_file /data/debug.log --log.error_file /data/error.log
+          for _ in $(seq 1 60); do
+            if curl -fsS -m 5 --user p2pool:p2pool -H 'content-type: application/json' \
+              --data-binary '{"method":"getblockchaininfo","params":[],"id":1}' \
+              http://127.0.0.1:18443/; then
+              echo
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs kth-regtest >&2
+          exit 1
+
       # The same verified BCHN release the sim swarm uses.
       - name: Install BCHN
+        if: matrix.node == 'bchn'
         run: |
           set -euo pipefail
           dockerfile=docker/bchn/Dockerfile
@@ -216,6 +292,7 @@ jobs:
           bitcoind --version
 
       - name: Start BCHN regtest
+        if: matrix.node == 'bchn'
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bchn-regtest"
@@ -228,20 +305,29 @@ jobs:
 
       # Do not enable sim here: this job exercises production payout rules.
       # The ignored tests all mine on the same node, so nextest must serialize them.
-      - name: Run the payout tree and per-share donation tests against BCHN
+      # Each test reads the node's tip, so one failure does not stop the others.
+      - name: Run the payout tree and per-share donation tests against ${{ matrix.label }}
         env:
-          P2POOL_TEST_BCHN_RPC_URL: http://127.0.0.1:18443
-          P2POOL_TEST_BCHN_RPC_USER: p2pool
-          P2POOL_TEST_BCHN_RPC_PASSWORD: p2pool
+          P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18443
+          P2POOL_TEST_NODE_RPC_USER: p2pool
+          P2POOL_TEST_NODE_RPC_PASSWORD: p2pool
           RUST_BACKTRACE: '1'
         run: |
           set -euo pipefail
           cargo nextest run --locked -p p2poolv2_tests --no-default-features \
-            --run-ignored only -E 'test(bchn_regtest)' -j 1 \
-            2>&1 | tee "$RUNNER_TEMP/payout-tree-bchn.log"
+            --run-ignored only -E 'test(node_regtest)' -j 1 --no-fail-fast \
+            2>&1 | tee "$RUNNER_TEMP/payout-tree-${{ matrix.node }}.log"
+
+      - name: Stop Knuth regtest
+        if: always() && matrix.node == 'knuth'
+        run: |
+          docker logs kth-regtest > "$RUNNER_TEMP/kth-regtest.log" 2>&1 || true
+          docker cp kth-regtest:/data/debug.log "$RUNNER_TEMP/kth-debug.log" || true
+          docker cp kth-regtest:/data/error.log "$RUNNER_TEMP/kth-error.log" || true
+          docker stop kth-regtest || true
 
       - name: Stop BCHN regtest
-        if: always()
+        if: always() && matrix.node == 'bchn'
         run: |
           if [ -f "$RUNNER_TEMP/bchn-regtest/regtest/bitcoind.pid" ]; then
             bitcoin-cli -regtest -datadir="$RUNNER_TEMP/bchn-regtest" -rpcport=18443 \
@@ -252,9 +338,12 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: payout-tree-bchn-logs
+          name: payout-tree-${{ matrix.node }}-logs
           path: |
             ${{ runner.temp }}/bchn-regtest/regtest/debug.log
-            ${{ runner.temp }}/payout-tree-bchn.log
+            ${{ runner.temp }}/kth-regtest.log
+            ${{ runner.temp }}/kth-debug.log
+            ${{ runner.temp }}/kth-error.log
+            ${{ runner.temp }}/payout-tree-${{ matrix.node }}.log
           if-no-files-found: ignore
           retention-days: 7

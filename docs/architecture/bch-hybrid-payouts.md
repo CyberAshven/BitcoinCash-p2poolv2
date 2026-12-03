@@ -476,18 +476,23 @@ about 1,900 payees, and BCHN's `-percentblockmaxsize`) are on
   from scratch, in `bch_payout_covenant/tests.rs`; producer and validator
   agreement in `sharechain_pplns/payout.rs`; the executor in
   `payout_tree_executor/tests.rs`.
-- **BCHN regtest** (`p2poolv2_tests/src/payout_tree_bchn_test.rs`, ignored by
-  default, run nightly by the `payout-tree-bchn` job of `sim-nightly.yml`):
-  a token-share coinbase with 700 payees (79 direct, a two-level tree for
-  621) that the executor broadcasts only after maturity, each payee checked
-  to the satoshi, and a no-token coinbase over 100 KB paying 3,000 miners
-  directly. Start BCHN regtest with `-acceptnonstdtxn=0`, then:
+- **Knuth and BCHN regtest** (`p2poolv2_tests/src/payout_tree_regtest_test.rs`,
+  ignored by default, run nightly on Knuth and on BCHN by the
+  `payout-tree-regtest` job of `sim-nightly.yml`): a token-share coinbase
+  with 700 payees (79 direct, a two-level tree for 621) that the executor
+  broadcasts only after maturity, each payee checked to the satoshi, and a
+  no-token coinbase over 100 KB paying 3,000 miners directly. The tests mine
+  their own blocks over `submitblock`. Knuth needs k-nuth/kth#1131 (master
+  from e48d8496, not in 1.9.0), whose `sendrawtransaction` answers the
+  refusal codes the executor settles a tree on; the job builds that commit.
+  Start Knuth regtest with `--rpc.enabled true`, or BCHN regtest with
+  `-acceptnonstdtxn=0`, then:
 
   ```sh
-  P2POOL_TEST_BCHN_RPC_URL=http://127.0.0.1:18443 \
-  P2POOL_TEST_BCHN_RPC_USER=user P2POOL_TEST_BCHN_RPC_PASSWORD=password \
+  P2POOL_TEST_NODE_RPC_URL=http://127.0.0.1:18443 \
+  P2POOL_TEST_NODE_RPC_USER=user P2POOL_TEST_NODE_RPC_PASSWORD=password \
   cargo nextest run -p p2poolv2_tests --no-default-features \
-    --run-ignored only -E 'test(bchn_regtest)' -j 1
+    --run-ignored only -E 'test(node_regtest)' -j 1
   ```
 
 - **Chipnet** (a follow-up): coinbases of about 1 to 16 KB mined by an

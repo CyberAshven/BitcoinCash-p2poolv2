@@ -337,7 +337,7 @@ test with small values (for example 3 and 2).
 | Tree shapes, fee variants, dust, covenant execution | `payout_tree/tests.rs`, `bch_payout_covenant/tests.rs` |
 | Maturity, rebroadcast and settlement; a refused child keeps a tree open; unknown blocks expire, never during initial block download | `node/payout_tree_executor/tests.rs`, `store/payout_tree.rs` |
 | A found block's tree is kept before submission, over SV1, SV2 and declared jobs, and the block goes out even if the store fails | `stratum/message_handlers/submit/handle_submit_tests.rs`, `stratum/sv2/mining/tests.rs`, `stratum/sv2/custom_job/tests.rs` |
-| BCHN relay and end-to-end payout execution | `p2poolv2_tests/src/payout_tree_bchn_test.rs` |
+| Node relay and end-to-end payout execution on Knuth and BCHN | `p2poolv2_tests/src/payout_tree_regtest_test.rs` |
 | Fixture coinbases match | `test_fixture_coinbase_reconstruction_matches_bitcoin_merkle_root` (`shares/share_block/mod.rs`, mirrors the walk by hand) |
 
 The offline `pplns_compare` binary (`p2poolv2_sim`, `pplns-compare` feature) pays one
