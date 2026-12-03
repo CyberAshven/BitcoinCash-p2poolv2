@@ -140,7 +140,7 @@ fn test_config_builder() {
     assert_eq!(config.store.path, "/tmp/store");
 
     assert_eq!(config.stratum.hostname, "stratum.example.com");
-    assert_eq!(config.stratum.port, 3333);
+    assert_eq!(config.stratum.port, Some(3333));
     assert_eq!(config.stratum.start_difficulty, 1);
     assert_eq!(config.stratum.minimum_difficulty, 1);
     assert_eq!(config.stratum.maximum_difficulty, Some(100));
@@ -439,7 +439,7 @@ fn env_overrides_used_by_docker_compose_all_apply() {
             );
             assert_eq!(config.stratum.network, Network::Regtest);
             assert_eq!(config.store.path, "/p2poolv2/data/regtest");
-            assert_eq!(config.stratum.port, 3333);
+            assert_eq!(config.stratum.port, Some(3333));
             assert_eq!(config.api.port, 46884);
             assert_eq!(config.network.listen_address, "/ip4/0.0.0.0/tcp/6884");
         },
@@ -1114,6 +1114,7 @@ fn absent_chain_stays_on_bitcoin() {
 fn bitcoin_cash_chipnet_accepts_a_matching_cashaddr_payout() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = "bchtest:pr6m7j9njldwwzlg9v7v53unlr4jkmx6eyvwc0uz5t".to_string();
 
@@ -1136,6 +1137,7 @@ fn bitcoin_cash_chipnet_accepts_a_matching_cashaddr_payout() {
 fn bitcoin_cash_accepts_a_share_address_and_rejects_a_payout_address() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = "bchtest:pr6m7j9njldwwzlg9v7v53unlr4jkmx6eyvwc0uz5t".to_string();
     config.miner_address =
@@ -1149,6 +1151,7 @@ fn bitcoin_cash_accepts_a_share_address_and_rejects_a_payout_address() {
 
     let mut payout_as_share = StratumConfig::<Raw>::new_for_test_default();
     payout_as_share.chain = Chain::BitcoinCash;
+    payout_as_share.sv2_port = Some(3336);
     payout_as_share.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     payout_as_share.bootstrap_address =
         "bchtest:pr6m7j9njldwwzlg9v7v53unlr4jkmx6eyvwc0uz5t".to_string();
@@ -1161,6 +1164,7 @@ fn bitcoin_cash_accepts_a_share_address_and_rejects_a_payout_address() {
 fn bitcoin_cash_rejects_a_bitcoin_witness_payout() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
 
     let error = config.parse().unwrap_err();
@@ -1177,12 +1181,65 @@ fn bitcoin_cash_rejects_a_bitcoin_witness_payout() {
 fn bitcoin_cash_requires_its_network() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
 
     let error = config.parse().unwrap_err();
     assert!(
         error
             .message
             .contains("bitcoin_cash_network is required when chain is bitcoin-cash"),
+        "unexpected message: {}",
+        error.message
+    );
+}
+
+/// A Bitcoin Cash node serves Stratum V2, so it needs an SV2 port even when
+/// it also serves Stratum V1.
+#[test]
+fn bitcoin_cash_requires_an_sv2_port() {
+    let mut config = StratumConfig::<Raw>::new_for_test_default();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+    config.bootstrap_address = "bchreg:qqzldt8u5mafprrw6uljppyqg30uhl97ey890dqm34".to_string();
+    assert_eq!(config.port, Some(3333));
+
+    let error = config.parse().unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("sv2_port is required when chain is bitcoin-cash"),
+        "unexpected message: {}",
+        error.message
+    );
+}
+
+/// Stratum V1 is optional on Bitcoin Cash: without `port` the node serves
+/// Stratum V2 alone.
+#[test]
+fn bitcoin_cash_parses_without_a_stratum_v1_port() {
+    let mut config = StratumConfig::<Raw>::new_for_test_default();
+    config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
+    config.port = None;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+    config.bootstrap_address = "bchreg:qqzldt8u5mafprrw6uljppyqg30uhl97ey890dqm34".to_string();
+
+    let parsed = config.parse().unwrap();
+    assert_eq!(parsed.port, None);
+    assert_eq!(parsed.sv2_port, Some(3336));
+}
+
+/// A Bitcoin node keeps Stratum V1 on `port`, but one with no stratum
+/// listener at all could take no work.
+#[test]
+fn bitcoin_requires_a_stratum_listener() {
+    let mut config = StratumConfig::<Raw>::new_for_test_default();
+    config.port = None;
+    config.sv2_port = None;
+
+    let error = config.parse().unwrap_err();
+    assert!(
+        error.message.contains("port or sv2_port is required"),
         "unexpected message: {}",
         error.message
     );
@@ -1207,6 +1264,7 @@ fn bitcoin_rejects_a_bitcoin_cash_network() {
 fn bitcoin_cash_regtest_parses_on_the_regtest_network_whatever_network_says() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
     config.network = Network::Signet;
     config.bootstrap_address = "bchreg:qqzldt8u5mafprrw6uljppyqg30uhl97ey890dqm34".to_string();
@@ -1218,6 +1276,7 @@ fn bitcoin_cash_regtest_parses_on_the_regtest_network_whatever_network_says() {
 fn bitcoin_cash_mainnet_uses_the_bitcoin_network() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Mainnet);
     config.network = Network::Signet;
     assert_eq!(config.effective_network(), Network::Bitcoin);
@@ -1227,6 +1286,7 @@ fn bitcoin_cash_mainnet_uses_the_bitcoin_network() {
 fn bitcoin_cash_chipnet_uses_the_testnet_network() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.network = Network::Signet;
     assert_eq!(config.effective_network(), Network::Testnet);

@@ -229,8 +229,10 @@ Miner-facing rules are in [miner-options.md](miner-options.md#donation).
   ([Hybrid payouts](architecture/bch-hybrid-payouts.md); audit items A1 and
   A2). If a BCH coinbase limit is adopted, lowering the no-token limit to it
   is a new share-chain rule; the tree already pays the rest.
-- **Stratum V2.** A local listener starts when `stratum.sv2_port` is set.
-  SV1 stays. Without authority keys, frames are the unencrypted framing the
+- **Stratum V2.** A listener starts on `stratum.sv2_port`, which Bitcoin
+  Cash requires (2026-12-03). SV1 stays, off unless `stratum.port` is set,
+  with a warning in the log while it is on. Without authority keys, frames
+  are the unencrypted framing the
   Stratum V2 specification allows between local roles; with them, the Noise
   handshake described below is required.
   `SetupConnection` flag bit 0 (`DECLARE_TX_DATA`) selects the Job Declaration
@@ -253,7 +255,8 @@ Miner-facing rules are in [miner-options.md](miner-options.md#donation).
   The listener binds `hostname:port` the way SV1 does, so `localhost` and
   other host names work; a bind failure stops the node instead of leaving it
   running without the socket, and a failed accept is logged without closing
-  the listener. Omitting `sv2_port` does not open the socket.
+  the listener. Without `sv2_port` a Bitcoin Cash node refuses to start; a
+  Bitcoin node, as upstream, then opens no SV2 socket.
 
   Mining Protocol channels (2026-10-14). The listener now runs inside the
   stratum server and shares its job tracker, templates, share pipeline, and

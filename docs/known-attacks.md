@@ -78,8 +78,11 @@ count in red at zero.
 **Stratum hijacking and eavesdropping** (Recabarren and Carbunar, PETS
 2017, [arXiv:1703.06545](https://arxiv.org/abs/1703.06545)) on plaintext
 Stratum V1. **Mitigated for Stratum V2:** Noise encryption under the
-operator's authority key, which miners pin (`sv2_authority_public_key`). Run
-Stratum V1 on the miners' LAN, P2Poolv2's intended setup.
+operator's authority key, which miners pin (`sv2_authority_public_key`). A
+Bitcoin Cash node serves Stratum V1 only when the operator sets
+`[stratum] port`, and logs a warning while it does; run it on the miners'
+LAN only. Stratum V1 devices can instead reach the node through a translator
+on their own LAN, such as Pickaxe.
 
 **Coinbase size and stock firmware.** Upstream reports that stock Antminer
 firmware accepts only about a dozen outputs, and many tiny addresses could

@@ -14,8 +14,9 @@ description: >-
 
   This app mines on the Bitcoin Cash Node app on this Umbrel (mainnet): it
   takes block templates from BCHN and hears about new blocks over ZMQ, with
-  no setup. Point your miners at port 3340 of your Umbrel. Grafana shows the
-  node's dashboards on port 3342.
+  no setup. Point your miners at port 3345 of your Umbrel over Stratum V2;
+  Stratum V1 on port 3340 is off until you turn it on in p2pool.toml.
+  Grafana shows the node's dashboards on port 3342.
 
 
   Alpha software. The pool runs on chipnet; mainnet has not started. To try

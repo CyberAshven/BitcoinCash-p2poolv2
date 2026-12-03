@@ -393,8 +393,10 @@ pub struct Parsed;
 pub struct StratumConfig<State = Raw> {
     /// The hostname for the Stratum server
     pub hostname: String,
-    /// The port for the Stratum server
-    pub port: u16,
+    /// The Stratum V1 port. Absent means the node serves no Stratum V1; on
+    /// Bitcoin Cash it then serves Stratum V2 alone, on `sv2_port`.
+    #[serde(default)]
+    pub port: Option<u16>,
     /// The start difficulty for all miners that connect to the server
     pub start_difficulty: u64,
     /// The minimum difficulty for the pool
@@ -459,8 +461,9 @@ pub struct StratumConfig<State = Raw> {
     /// `mainnet` (alias `main`), `chipnet`, and `regtest`.
     #[serde(default)]
     pub bitcoin_cash_network: Option<BitcoinCashNetwork>,
-    /// Stratum V2 listen port. Absent means the node does not open an SV2
-    /// socket, which is what every existing configuration does.
+    /// Stratum V2 listen port. Required on Bitcoin Cash, where Stratum V1 is
+    /// the optional one. On Bitcoin, absent means the node does not open an
+    /// SV2 socket.
     #[serde(default)]
     pub sv2_port: Option<u16>,
     /// Stratum V2 authority public key, in the Stratum V2 reference
@@ -794,6 +797,7 @@ impl StratumConfig<Raw> {
             self.template_provider_proxy.as_deref(),
         )?;
         let sv2_coinbase_only_networks = parse_client_networks(&self.sv2_coinbase_only_from)?;
+        validate_listeners(self.chain, self.port, self.sv2_port)?;
 
         Ok(StratumConfig {
             hostname: self.hostname,
@@ -1178,6 +1182,27 @@ impl std::fmt::Debug for Sv2Authority {
     }
 }
 
+/// A Bitcoin Cash node serves Stratum V2, so it needs `sv2_port`; Stratum V1
+/// on `port` is optional there. A Bitcoin node needs `port`, `sv2_port` or
+/// both, since a node without a stratum listener can take no work.
+fn validate_listeners(
+    chain: Chain,
+    port: Option<u16>,
+    sv2_port: Option<u16>,
+) -> Result<(), ConfigError> {
+    match (chain, port, sv2_port) {
+        (Chain::BitcoinCash, _, None) => Err(ConfigError {
+            message:
+                "sv2_port is required when chain is bitcoin-cash; port (Stratum V1) is optional"
+                    .to_string(),
+        }),
+        (Chain::Bitcoin, None, None) => Err(ConfigError {
+            message: "port or sv2_port is required: the node needs a stratum listener".to_string(),
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// Decode the configured Stratum V2 authority keys, if any.
 ///
 /// Both keys or neither; they need `sv2_port`; and the public key must be
@@ -1319,7 +1344,7 @@ impl StratumConfig<Raw> {
     pub fn new_for_test_default() -> Self {
         StratumConfig {
             hostname: "127.0.0.1".to_string(),
-            port: 3333,
+            port: Some(3333),
             start_difficulty: 1,
             minimum_difficulty: 1,
             maximum_difficulty: Some(1000),
@@ -2216,7 +2241,7 @@ impl Config {
     }
 
     pub fn with_stratum_port(mut self, stratum_port: u16) -> Self {
-        self.stratum.port = stratum_port;
+        self.stratum.port = Some(stratum_port);
         self
     }
 

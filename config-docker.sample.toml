@@ -76,7 +76,11 @@ pplns_ttl_days = 7
 
 [stratum]
 hostname = "0.0.0.0"
-port = 3333
+# Stratum V1 port. Off unless set: Stratum V1 sends everything in plain text,
+# so turn it on only on your own network, for devices without Stratum V2
+# firmware. Under compose, P2POOL_STRATUM__PORT in .env sets it; the sample
+# .env sets it on regtest for the CPU miner.
+# port = 3333
 start_difficulty = 10000
 minimum_difficulty = 100
 # Highest difficulty a miner gets, also when it asks for more with d= or
@@ -118,10 +122,11 @@ bootstrap_address = "bchreg:qqzldt8u5mafprrw6uljppyqg30uhl97ey890dqm34"
 # BCHN's ZMQ hashblock endpoint, as docker-compose.yml publishes it.
 zmqpubhashblock = "tcp://127.0.0.1:28332"
 
-# Stratum V2 next to Stratum V1. Without the authority keys below, frames are
-# unencrypted, which only suits localhost or a trusted LAN; this container
-# listens on every interface, so set the keys before opening the port.
-# sv2_port = 3336
+# Stratum V2, required on Bitcoin Cash. Under compose, P2POOL_STRATUM_SV2_PORT
+# in .env sets it. Without the authority keys below, frames are unencrypted,
+# which only suits localhost or a trusted LAN; this container listens on every
+# interface, so set the keys before opening the port.
+sv2_port = 3336
 # sv2_authority_public_key = "9b..."
 # Keep the secret out of the file: P2POOL_STRATUM__SV2_AUTHORITY_SECRET_KEY
 # sv2_authority_secret_key = "..."
