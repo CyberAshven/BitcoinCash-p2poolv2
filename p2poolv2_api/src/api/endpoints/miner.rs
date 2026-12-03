@@ -756,7 +756,7 @@ mod tests {
             monitoring_event_sender: create_monitoring_event_channel(),
             auth_user: None,
             auth_token: None,
-            stratum_port: 3333,
+            stratum_port: Some(3333),
             sv2_port: None,
             sv2_pubkey: None,
             pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),

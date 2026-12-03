@@ -424,6 +424,10 @@ impl Store {
             ColumnFamily::AcceptedBlockEffort,
             RocksDbOptions::default(),
         );
+        let orphaned_found_blocks_cf = ColumnFamilyDescriptor::new(
+            ColumnFamily::OrphanedFoundBlocks,
+            RocksDbOptions::default(),
+        );
         let payout_trees_cf =
             ColumnFamilyDescriptor::new(ColumnFamily::PayoutTrees, RocksDbOptions::default());
         let bch_headers_cf =
@@ -464,6 +468,7 @@ impl Store {
             hashrate_samples_cf,
             accepted_found_blocks_cf,
             accepted_block_effort_cf,
+            orphaned_found_blocks_cf,
             payout_trees_cf,
             bch_headers_cf,
             bch_best_chain_cf,

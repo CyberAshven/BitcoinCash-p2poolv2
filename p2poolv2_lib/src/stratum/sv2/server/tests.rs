@@ -17,6 +17,7 @@ use crate::stratum::sv2::session::encode_message;
 use crate::stratum::work::merge_tokens::{MergeMinedToken, TokenSet};
 use crate::stratum::work::prepared_notify::token_split;
 use crate::stratum::work::tracker::start_tracker_actor;
+use crate::test_utils::test_bch_prepared_with_payee_count;
 use crate::test_utils::{
     TestSv2Client, bch_template_transaction, test_bch_custom_job, test_bch_custom_job_with_leaves,
     test_bch_prepared, test_bch_prepared_on_anchor, test_bch_prepared_with_cuts,
@@ -45,6 +46,12 @@ use job_declaration_sv2::{
     MESSAGE_TYPE_DECLARE_MINING_JOB_SUCCESS, MESSAGE_TYPE_PROVIDE_MISSING_TRANSACTIONS,
     MESSAGE_TYPE_PROVIDE_MISSING_TRANSACTIONS_SUCCESS, MESSAGE_TYPE_PUSH_SOLUTION,
     ProvideMissingTransactions, ProvideMissingTransactionsSuccess, PushSolution,
+};
+use mining_sv2::{
+    CloseChannel, MESSAGE_TYPE_CLOSE_CHANNEL, MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB,
+    MESSAGE_TYPE_NEW_MINING_JOB, MESSAGE_TYPE_OPEN_MINING_CHANNEL_ERROR,
+    MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL, MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL_SUCCESS,
+    NewExtendedMiningJob, NewMiningJob, OpenMiningChannelError, OpenStandardMiningChannel,
 };
 use mining_sv2::{
     MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL, MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS,
@@ -1994,6 +2001,141 @@ async fn a_connection_over_the_shared_limit_is_closed() {
     let mut response = vec![0u8; 64];
     let read = stream.read(&mut response).await.unwrap_or(0);
     assert_eq!(read, 0, "a connection without a permit gets no reply");
+
+    shutdown_sender.send(()).unwrap();
+    server.await.unwrap();
+}
+
+/// Over the wire, with Noise: one connection mines on an extended and a
+/// standard channel while the coinbase grows from 1,900 direct P2PKH payouts,
+/// which an extended job carries, to 2,000, whose suffix of about 68 KB it
+/// cannot. The extended client hears `CloseChannel` with `coinbase-too-large`
+/// instead of hashing its last job, the standard channel gets its header
+/// job, and a new extended channel is refused with the same code while the
+/// coinbase stays too large. Each step is printed as the record of the run.
+#[tokio::test]
+async fn an_extended_client_hears_why_its_channel_closes_when_the_coinbase_outgrows_its_jobs() {
+    let fitting = test_bch_prepared_with_payee_count(1_900);
+    let (template_sender, template_rx) = watch::channel(Some(Arc::clone(&fitting)));
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let authority = test_sv2_authority();
+    let listener = bind("127.0.0.1", 0).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (shutdown_sender, shutdown_receiver) = watch::channel(());
+    let server = tokio::spawn(serve(
+        listener,
+        Arc::new(Semaphore::new(1)),
+        PoolTransactionCache::new(),
+        Some(MergeMiningCommitment::empty()),
+        Some(Sv2Mining {
+            ctx,
+            version_mask: DEFAULT_VERSION_MASK,
+            template_rx,
+        }),
+        Some(authority),
+        None,
+        test_coinbase_only_from(),
+        shutdown_receiver,
+    ));
+    let mut client = TestSv2Client::connect(address, authority.public_key).await;
+    client
+        .send_message(
+            MESSAGE_TYPE_SETUP_CONNECTION,
+            test_sv2_setup(Protocol::MiningProtocol, 0),
+        )
+        .await;
+    client.receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS).await;
+    let payout = bitcoin::Address::p2pkh(
+        bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    );
+    let identity = encode_payout_address(&payout, BchShareNetwork::Regtest).unwrap();
+    client
+        .send_message(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            OpenExtendedMiningChannel {
+                request_id: 1,
+                user_identity: identity.as_str().try_into().unwrap(),
+                nominal_hash_rate: 1.0e12,
+                max_target: U256::new(&[0xff; 32]).unwrap(),
+                min_extranonce_size: 8,
+            },
+        )
+        .await;
+    let mut open_payload = client
+        .receive(MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS)
+        .await;
+    let extended_channel = OpenExtendedMiningChannelSuccess::from_bytes(&mut open_payload)
+        .unwrap()
+        .channel_id;
+    let mut job_payload = client.receive(MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB).await;
+    let job = NewExtendedMiningJob::from_bytes(&mut job_payload).unwrap();
+    println!(
+        "1,900 payouts: extended channel {extended_channel} got job {} with a {}-byte coinbase suffix",
+        job.job_id,
+        job.coinbase_tx_suffix.as_bytes().len()
+    );
+    client
+        .send_message(
+            MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL,
+            OpenStandardMiningChannel {
+                request_id: 2,
+                user_identity: identity.as_str().try_into().unwrap(),
+                nominal_hash_rate: 1.0e12,
+                max_target: U256::new(&[0xff; 32]).unwrap(),
+            },
+        )
+        .await;
+    client
+        .receive(MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL_SUCCESS)
+        .await;
+    client.receive(MESSAGE_TYPE_NEW_MINING_JOB).await;
+
+    let grown = test_bch_prepared_with_payee_count(2_000);
+    let (_, grown_suffix_length) = grown.coinbase_part_lengths();
+    template_sender.send(Some(grown)).unwrap();
+    println!(
+        "2,000 payouts: a {grown_suffix_length}-byte coinbase suffix; waiting up to 5 s for what \
+         extended channel {extended_channel} hears"
+    );
+    let mut close_payload = client.receive(MESSAGE_TYPE_CLOSE_CHANNEL).await;
+    let close = CloseChannel::from_bytes(&mut close_payload).unwrap();
+    println!(
+        "2,000 payouts: extended channel {} got CloseChannel, reason {}",
+        close.channel_id,
+        close.reason_code.as_utf8_or_hex()
+    );
+    let mut standard_payload = client.receive(MESSAGE_TYPE_NEW_MINING_JOB).await;
+    let standard_job = NewMiningJob::from_bytes(&mut standard_payload).unwrap();
+    println!(
+        "2,000 payouts: standard channel {} got job {}",
+        standard_job.channel_id, standard_job.job_id
+    );
+    client
+        .send_message(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            OpenExtendedMiningChannel {
+                request_id: 3,
+                user_identity: identity.as_str().try_into().unwrap(),
+                nominal_hash_rate: 1.0e12,
+                max_target: U256::new(&[0xff; 32]).unwrap(),
+                min_extranonce_size: 8,
+            },
+        )
+        .await;
+    let mut refused_payload = client.receive(MESSAGE_TYPE_OPEN_MINING_CHANNEL_ERROR).await;
+    let refused = OpenMiningChannelError::from_bytes(&mut refused_payload).unwrap();
+    println!(
+        "2,000 payouts: a new extended channel got OpenMiningChannel.Error {}",
+        refused.error_code.as_utf8_or_hex()
+    );
+
+    assert!(grown_suffix_length > 65_535);
+    assert_eq!(close.channel_id, extended_channel);
+    assert_eq!(close.reason_code.as_utf8_or_hex(), "coinbase-too-large");
+    assert_ne!(standard_job.channel_id, extended_channel);
+    assert_eq!(refused.request_id, 3);
+    assert_eq!(refused.error_code.as_utf8_or_hex(), "coinbase-too-large");
 
     shutdown_sender.send(()).unwrap();
     server.await.unwrap();

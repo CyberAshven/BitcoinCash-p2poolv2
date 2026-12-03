@@ -22,7 +22,7 @@ pub struct NetworkBadge {
     network: String,
     badge: String,
     auth: bool,
-    stratum_port: u16,
+    stratum_port: Option<u16>,
     sv2_port: Option<u16>,
     sv2_pubkey: Option<String>,
 }

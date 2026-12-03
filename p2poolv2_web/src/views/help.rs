@@ -41,18 +41,25 @@ pub fn HelpPage() -> impl IntoView {
         .filter(|hostname| !hostname.is_empty())
         .unwrap_or_else(|| "<this node>".to_string());
     let site = ctx().site;
-    // The ports arrive with `/network`, so the placeholders stand in until
-    // it answers; a node that sends no stratum port (default `0`) gets one
-    // too.
-    let url = {
+    // The ports arrive with `/network`. The Stratum V1 lines appear only
+    // for a node that sends a Stratum V1 port, since it is off unless the
+    // operator turns it on.
+    let stratum_v1 = {
         let host = host.clone();
         move || {
-            let port = site
-                .get()
-                .map(|site| site.stratum_port)
-                .filter(|port| *port > 0)
-                .map_or_else(|| "<stratum port>".to_string(), |port| port.to_string());
-            format!("stratum+tcp://{host}:{port}")
+            site.get()
+                .and_then(|site| site.stratum_port)
+                .map(|port| {
+                    let url = format!("stratum+tcp://{host}:{port}");
+                    view! {
+                        <p>"Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port."</p>
+                        <ul>
+                            <li>"URL: " <code>{url}</code></li>
+                            <li>"User: " <code>"<payout address>.<worker name>"</code></li>
+                            <li>"Password: " <code>"p2p=<share chain address>"</code></li>
+                        </ul>
+                    }
+                })
         }
     };
     let sv2 = move || {
@@ -156,21 +163,21 @@ pub fn HelpPage() -> impl IntoView {
                             "qq..."
                         </code>
                         <br/>
-                        "Options: " <code>"donation=<%>"</code> ", " <code>"min-payout=<sats>"</code>
+                        "Options: " <code>"min-payout=<sats>"</code>
                         " and " <code>"fee-tolerance=<%>"</code> " after a comma in the password."
                         <br/>
                         "Example: " <code>
                             "p2p="
                             {p2p_prefix}
-                            "qq...,donation=1.5,min-payout=10000"
+                            "qq...,min-payout=10000"
                         </code>
                     </li>
                     <li>
                         "If miner config has no password field: "
-                        <code>"<payout address>.<worker>,p2p=<share chain address>,donation=<%>"</code>
+                        <code>"<payout address>.<worker>,p2p=<share chain address>"</code>
                         <br/>
                         "Example: " <code>
-                            {payout_example} "qz....bitaxe,p2p=" {p2p_prefix} "qq...,donation=1.5"
+                            {payout_example} "qz....bitaxe,p2p=" {p2p_prefix} "qq..."
                         </code>
                     </li>
                     <li>"SV2 Authority Pubkey: " <code>{pubkey}</code></li>
@@ -189,17 +196,14 @@ pub fn HelpPage() -> impl IntoView {
                     <br/>
                     "--upstream-key " {upstream_key} " \\"
                     <br/>
-                    "--upstream-user <payout address>.<worker>,p2p=<share chain address> \\"
-                    <br/>
-                    "--donation 0"
+                    "--upstream-user <payout address>.<worker>,p2p=<share chain address>"
                 </code>
+                <p>
+                    "A source build is the same command with " <code>"pickaxe_miner"</code>
+                    " in place of " <code>"pickaxe"</code> "."
+                </p>
                 <p>"Point your SV1 miner at " <code>"sv1-listen IP:port"</code></p>
-                <p>"Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port."</p>
-                <ul>
-                    <li>"URL: " <code>{url}</code></li>
-                    <li>"User: " <code>"<payout address>.<worker name>"</code></li>
-                    <li>"Password: " <code>"p2p=<share chain address>"</code></li>
-                </ul>
+                {stratum_v1}
             </div>
             <div class="help-section">
                 <h3>"Pages"</h3>

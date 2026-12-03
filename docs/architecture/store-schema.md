@@ -412,6 +412,22 @@ the family. Read-only tools (`verify_chain`, `db_query`) open it like every
 other column family and report effort; they refuse an older store without
 it until the node has opened that store once.
 
+### 14c. `OrphanedFoundBlocks` - Pool Blocks Taken Out of BCHN's Chain
+
+Same key and value as `AcceptedFoundBlocks`. When `FoundBlockVerifier`
+reads another block at an accepted block's height from the node's best
+chain, one StoreWriter batch deletes the `AcceptedFoundBlocks` entry and
+writes the same bytes here; if the node reorganises back to the block, the
+move runs the other way. The `AcceptedBlockEffort` snapshot stays where it
+is, keyed by hash, so it joins onto either. A key here is never accepted
+again through `record_accepted_found_block`, and `get_candidate_found_blocks`
+skips it, so an orphaned find is never counted twice. Feeds
+`/orphaned_blocks` and `orphaned_blocks_total`; the effort seed counts it
+as a find. No share validity or payout rule depends on it. Never pruned. The
+store format does not change: a read-write open creates the family, and
+read-only tools refuse an older store without it until the node has opened
+that store once, as with 14b.
+
 ---
 
 ### 15. `HashrateSamples` - Dashboard Hashrate History

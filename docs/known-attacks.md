@@ -26,9 +26,18 @@ forks Bitcoin Cash: its blocks are ordinary BCH blocks.
 Sapirshtein et al., [arXiv:1507.06183](https://arxiv.org/abs/1507.06183)):
 withholding shares to orphan honest ones. Ten-second shares give latency more
 weight. **Partial:** an orphaned honest share is still paid 9/10 as an
-uncle, and fast relay keeps the attacker's edge small. Uncle rewards can also
-make selfish mining pay in some ranges, as Ethereum analyses found; an MDP
-model of the 9/10 split is still to be done (upstream issue #162).
+uncle, and fast relay keeps the attacker's edge small. The payout
+simulator's `selfish-mining` table runs SM1 and Nayak et al.'s stubborn
+strategies against the share chain's own fork choice and uncle rules
+(`p2poolv2_payout_sim/README.md`, "Selfish mining"). While at most half the
+honest hashrate takes the attacker's side of a tie (`gamma` 0.5),
+withholding gains no more than 1% below 30% of the pool's hashrate, and
+above that far less than under Bitcoin's rules: 19% against 68% at 45%. An
+attacker that wins every tie (`gamma` 1) gains 0.9% to 2.7% at 10% to 20%, by
+naming the honest shares it orphans as its own uncles and keeping their
+tenth, against 11% to 25% under Bitcoin's rules. Those strategies bound the
+threshold from above; an MDP of the optimum under the 9/10 split is still to
+be done (upstream issue #162).
 
 **Share withholding and timestamp games** (Chang, SecureComm 2020): timing
 submissions, or skewing timestamps to lower the share difficulty.
@@ -78,8 +87,11 @@ count in red at zero.
 **Stratum hijacking and eavesdropping** (Recabarren and Carbunar, PETS
 2017, [arXiv:1703.06545](https://arxiv.org/abs/1703.06545)) on plaintext
 Stratum V1. **Mitigated for Stratum V2:** Noise encryption under the
-operator's authority key, which miners pin (`sv2_authority_public_key`). Run
-Stratum V1 on the miners' LAN, P2Poolv2's intended setup.
+operator's authority key, which miners pin (`sv2_authority_public_key`). A
+Bitcoin Cash node serves Stratum V1 only when the operator sets
+`[stratum] port`, and logs a warning while it does; run it on the miners'
+LAN only. Stratum V1 devices can instead reach the node through a translator
+on their own LAN, such as Pickaxe.
 
 **Coinbase size and stock firmware.** Upstream reports that stock Antminer
 firmware accepts only about a dozen outputs, and many tiny addresses could

@@ -152,7 +152,9 @@ Each entry of `p2poolv2_instances` takes these keys; the role's
 | `fee_address`, `fee` | Optional public pool fee, after the donation; 100 (1%) when `fee_address` is set without `fee`. The donation and the fee are each capped at 1000 (10%) by the share chain.
 | `dial_peers` | Share chain peers, `/ip4/<address>/tcp/<port>`. Bitcoin Cash has no DNS seeds yet, so a node joining a running share chain lists at least one.
 | `wait_for_chain_sync` | `true` to open Stratum only once synced; `false` for the first node of a new share chain.
-| `sv2_port`, `sv2_authority_public_key`, `sv2_authority_secret_key`, `sv2_cert_validity_secs` | Optional Stratum V2. Without the keys frames are unencrypted (localhost or LAN only). Keep the secret key in the vault.
+| `sv2_port` | Required: the Stratum V2 port miners connect to.
+| `stratum_port` | Optional Stratum V1 port, off when unset. Stratum V1 is plain text: turn it on only on the miners' own network, for devices without Stratum V2 firmware.
+| `sv2_authority_public_key`, `sv2_authority_secret_key`, `sv2_cert_validity_secs` | Optional Stratum V2 Noise encryption. Without the keys frames are unencrypted (localhost or LAN only). Keep the secret key in the vault.
 | `template_source`, `template_provider_address`, `template_provider_authority_public_key` | Optional: templates from a Stratum V2 Template Provider.
 | `public_dashboard`, `web_root` | Optional `[api]` settings: open the dashboard to anyone, serve a self-hosted frontend.
 | `bitcoin_rpc_url`, `bitcoin_rpc_user`, `bitcoin_rpc_pass`, `zmq_endpoint` | The instance's BCHN.
@@ -168,8 +170,8 @@ Define multiple entries in `p2poolv2_instances` in your inventory to run mainnet
 |===
 | Port | Mainnet | Chipnet
 
-| Stratum V1 | 3333 | 3334
-| Stratum V2 (optional) | 3336 | 3337
+| Stratum V2 | 3336 | 3337
+| Stratum V1 (off unless set) | 3333 | 3334
 | P2P | 6884 | 6885
 | API | 46884 | 46885
 | BCHN RPC | 8332 | 48332

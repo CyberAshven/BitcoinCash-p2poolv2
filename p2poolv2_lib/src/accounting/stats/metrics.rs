@@ -1043,13 +1043,18 @@ pub fn work_since_last_block_from_chain(
 
 /// The confirmed height of the share the effort window starts above: the
 /// accepted found block's share with the greatest height, or the genesis
-/// share when no block has been accepted yet.
+/// share when no block has been accepted yet. A block BCHN accepted and a
+/// Bitcoin Cash reorganisation later orphaned still counts: the live
+/// counter reset when BCHN accepted it and is not wound back when it is
+/// orphaned, so a restart starts the window where the running node had.
 fn effort_anchor_height(chain_store_handle: &ChainStoreHandle) -> Result<u32, StoreError> {
     let genesis_hash = chain_store_handle
         .get_genesis_blockhash()
         .ok_or_else(|| StoreError::NotFound("genesis share".to_string()))?;
     let mut anchor_height = share_confirmed_height(chain_store_handle, &genesis_hash)?;
-    for found_block in chain_store_handle.get_found_blocks()? {
+    let accepted = chain_store_handle.get_found_blocks()?;
+    let orphaned = chain_store_handle.get_orphaned_found_blocks()?;
+    for found_block in accepted.into_iter().chain(orphaned) {
         let found_height =
             share_confirmed_height(chain_store_handle, &found_block.share_blockhash)?;
         anchor_height = anchor_height.max(found_height);
@@ -1604,6 +1609,36 @@ mod tests {
             .record_accepted_found_block(&found_block)
             .unwrap();
         assert!(stored);
+
+        let expected: f64 = blocks
+            .iter()
+            .skip(3)
+            .map(|block| bitcoin::Target::from_compact(block.header.bits).difficulty_float())
+            .sum();
+        let work = work_since_last_block_from_chain(&chain_store_handle).unwrap();
+
+        assert_eq!(work, expected);
+    }
+
+    /// A found block a Bitcoin Cash reorganisation orphaned still anchors
+    /// the window: the running node reset its counter when BCHN accepted the
+    /// block, so a restart must not count the work before it again.
+    #[tokio::test]
+    async fn test_effort_seed_starts_after_an_orphaned_found_block() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        let found_block = FoundBlock {
+            bitcoin_height: 900_000,
+            bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([1u8; 32]),
+            share_blockhash: blocks[2].block_hash(),
+            bitcoin_time: 1_700_000_002,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        let store = chain_store_handle.store_handle().store();
+        assert!(store.record_accepted_found_block(&found_block).unwrap());
+        assert!(store.record_orphaned_found_block(&found_block).unwrap());
+        assert!(chain_store_handle.get_found_blocks().unwrap().is_empty());
 
         let expected: f64 = blocks
             .iter()

@@ -219,7 +219,7 @@ async fn handle_connection<ShutdownSignal>(
             prepared = next_template(template_rx.as_mut()) => {
                 match (prepared, channels.as_mut()) {
                     (Some(prepared), Some(channels)) => {
-                        let mut frames = channels.on_template(&prepared);
+                        let mut frames = channels.on_template(&prepared).await;
                         match connection.on_template(&prepared) {
                             Ok(stale) => frames.extend(stale),
                             Err(_) => break,

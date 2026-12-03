@@ -204,9 +204,10 @@ pub(crate) struct Site {
     /// Whether the node has an API login, so the header offers the Admin
     /// button that leads to `/dashboard/signin`.
     pub(crate) auth: bool,
-    /// The port the stratum server listens on, which the help page prints
-    /// in the URL a miner points at.
-    pub(crate) stratum_port: u16,
+    /// The Stratum V1 port, which the help page prints in the URL a miner
+    /// points at, or `None` when the node serves no Stratum V1; the help
+    /// page then leaves the Stratum V1 lines out.
+    pub(crate) stratum_port: Option<u16>,
     /// The port the stratum V2 endpoint listens on, or `None` when the node
     /// runs without SV2; the help page then prints a placeholder.
     pub(crate) sv2_port: Option<u16>,
@@ -2086,7 +2087,10 @@ pub(crate) fn help(site: &Site, host: &str) -> Markup {
     // same network reaches this node at it. Absent (HTTP/1.0, or a client
     // that sent no Host header) falls back to the placeholder.
     let stratum_host = if host.is_empty() { "<this node>" } else { host };
-    let stratum_url = format!("stratum+tcp://{stratum_host}:{}", site.stratum_port);
+    // Stratum V1 lines only for a node that serves it.
+    let stratum_url = site
+        .stratum_port
+        .map(|port| format!("stratum+tcp://{stratum_host}:{port}"));
     // Stratum V2 leads inside the section: the same discovered host on
     // the SV2 port, the identity packed into SV2's user_identity field,
     // and the authority public key pinned for the Noise handshake (SV2 has
@@ -2155,17 +2159,17 @@ pub(crate) fn help(site: &Site, host: &str) -> Markup {
                         "Password: " code { "p2p=<share chain address>" }
                         ", e.g. " code { "p2p=" (p2p_prefix) "qq..." }
                         br;
-                        "Options: " code { "donation=<%>" } ", " code { "min-payout=<sats>" }
+                        "Options: " code { "min-payout=<sats>" }
                         " and " code { "fee-tolerance=<%>" } " after a comma in the password."
                         br;
-                        "Example: " code { "p2p=" (p2p_prefix) "qq...,donation=1.5,min-payout=10000" }
+                        "Example: " code { "p2p=" (p2p_prefix) "qq...,min-payout=10000" }
                     }
                     li {
                         "If miner config has no password field: "
-                        code { "<payout address>.<worker>,p2p=<share chain address>,donation=<%>" }
+                        code { "<payout address>.<worker>,p2p=<share chain address>" }
                         br;
                         "Example: "
-                        code { (payout_example) "qz....bitaxe,p2p=" (p2p_prefix) "qq...,donation=1.5" }
+                        code { (payout_example) "qz....bitaxe,p2p=" (p2p_prefix) "qq..." }
                     }
                     li { "SV2 Authority Pubkey: " code { (sv2_pubkey) } }
                 }
@@ -2183,16 +2187,23 @@ pub(crate) fn help(site: &Site, host: &str) -> Markup {
                     br;
                     "--upstream-key " (upstream_key) " \\"
                     br;
-                    "--upstream-user <payout address>.<worker>,p2p=<share chain address> \\"
-                    br;
-                    "--donation 0"
+                    "--upstream-user <payout address>.<worker>,p2p=<share chain address>"
+                }
+                p {
+                    "A source build is the same command with "
+                    code { "pickaxe_miner" }
+                    " in place of "
+                    code { "pickaxe" }
+                    "."
                 }
                 p { "Point your SV1 miner at " code { "sv1-listen IP:port" } }
-                p { "Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port." }
-                ul {
-                    li { "URL: " code { (stratum_url) } }
-                    li { "User: " code { "<payout address>.<worker name>" } }
-                    li { "Password: " code { "p2p=<share chain address>" } }
+                @if let Some(stratum_url) = &stratum_url {
+                    p { "Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port." }
+                    ul {
+                        li { "URL: " code { (stratum_url) } }
+                        li { "User: " code { "<payout address>.<worker name>" } }
+                        li { "Password: " code { "p2p=<share chain address>" } }
+                    }
                 }
             }
             div.help-section {
@@ -2329,7 +2340,7 @@ mod tests {
             network: "Bitcoin Cash chipnet".to_string(),
             badge: "chipnet".to_string(),
             auth: true,
-            stratum_port: 3333,
+            stratum_port: Some(3333),
             sv2_port: Some(3336),
             sv2_pubkey: Some("9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8".to_string()),
         }
@@ -2808,7 +2819,7 @@ mod tests {
                 network: "Bitcoin Cash chipnet".to_string(),
                 badge: "chipnet".to_string(),
                 auth: false,
-                stratum_port: 3333,
+                stratum_port: Some(3333),
                 sv2_port: None,
                 sv2_pubkey: None,
             },
@@ -3066,24 +3077,18 @@ mod tests {
     fn the_password_bullet_lists_the_options_after_the_p2p_identity() {
         let page = help(&site(), "").into_string();
         assert!(page.contains(
-            "Options: <code>donation=&lt;%&gt;</code>, <code>min-payout=&lt;sats&gt;</code> and <code>fee-tolerance=&lt;%&gt;</code> after a comma in the password."
+            "Options: <code>min-payout=&lt;sats&gt;</code> and <code>fee-tolerance=&lt;%&gt;</code> after a comma in the password."
         ));
-        assert!(
-            page.contains("Example: <code>p2p=tp2pool:qq...,donation=1.5,min-payout=10000</code>")
-        );
+        assert!(page.contains("Example: <code>p2p=tp2pool:qq...,min-payout=10000</code>"));
     }
 
     #[test]
     fn the_no_password_bullet_joins_the_user_identity_and_the_p2p_identity() {
         let page = help(&site(), "").into_string();
         assert!(page.contains(
-            "If miner config has no password field: <code>&lt;payout address&gt;.&lt;worker&gt;,p2p=&lt;share chain address&gt;,donation=&lt;%&gt;</code>"
+            "If miner config has no password field: <code>&lt;payout address&gt;.&lt;worker&gt;,p2p=&lt;share chain address&gt;</code>"
         ));
-        assert!(
-            page.contains(
-                "Example: <code>bchtest:qz....bitaxe,p2p=tp2pool:qq...,donation=1.5</code>"
-            )
-        );
+        assert!(page.contains("Example: <code>bchtest:qz....bitaxe,p2p=tp2pool:qq...</code>"));
     }
 
     #[test]
@@ -3128,20 +3133,19 @@ mod tests {
     }
 
     #[test]
-    fn the_pickaxe_launch_block_ends_with_zero_donation() {
+    fn the_help_page_does_not_mention_donation() {
         let page = help(&site(), "").into_string();
-        // The runnable command ends with the donation flag, after the
-        // upstream-user line's continuation.
-        assert!(page.contains("&lt;share chain address&gt; \\<br>--donation 0</code>"));
+        assert!(!page.contains("donation"));
     }
 
     #[test]
     fn the_pickaxe_launch_block_runs_the_release_binary_name() {
         let page = help(&site(), "").into_string();
-        // Releases ship the binary as `pickaxe` (release.yml installs it
-        // to dist/.../pickaxe); pickaxe_miner is only the cargo artifact
-        // name, so the command a copy-paste runs starts with pickaxe.
+        // Releases ship the binary as `pickaxe`. A source build is
+        // `pickaxe_miner` with the same flags, so the page names both and
+        // the copy-paste command starts with the release name.
         assert!(page.contains("<code>pickaxe stratum-v2 serve \\<br>"));
+        assert!(page.contains("<code>pickaxe_miner</code>"));
         assert!(!page.contains("pickaxe_miner stratum-v2"));
     }
 
@@ -3203,8 +3207,8 @@ mod tests {
         site.badge = "bitcoin".to_string();
         let page = help(&site, "").into_string();
         assert!(page.contains(", e.g. <code>p2p=qq...</code>"));
-        assert!(page.contains("Example: <code>p2p=qq...,donation=1.5,min-payout=10000</code>"));
-        assert!(page.contains("Example: <code>qz....bitaxe,p2p=qq...,donation=1.5</code>"));
+        assert!(page.contains("Example: <code>p2p=qq...,min-payout=10000</code>"));
+        assert!(page.contains("Example: <code>qz....bitaxe,p2p=qq...</code>"));
         assert!(page.contains("--network &lt;network&gt; qz...</code>"));
         // No prefix from any of the four networks leaks in.
         assert!(!page.contains("p2pool:"));
@@ -3222,6 +3226,19 @@ mod tests {
         let page = help(&site, "").into_string();
         assert!(page.contains("stratum+tcp://&lt;this node&gt;:3333"));
         assert!(page.contains("&lt;this node&gt;:&lt;sv2 port&gt;"));
+    }
+
+    /// A node that serves no Stratum V1 offers only Stratum V2 and the
+    /// translator.
+    #[test]
+    fn the_help_page_leaves_stratum_v1_out_when_the_node_serves_none() {
+        let mut site = site();
+        site.stratum_port = None;
+        let page = help(&site, "pool.example").into_string();
+        assert!(!page.contains("stratum+tcp://"));
+        assert!(!page.contains("this node's SV1 port"));
+        assert!(page.contains("Host: <code>pool.example:3336</code>"));
+        assert!(page.contains("pickaxe stratum-v2 serve"));
     }
 
     #[test]
