@@ -338,7 +338,7 @@ format and genesis re-pin.
   start with `[stratum] port` set. Chipnet, scalenet and regtest keep
   Stratum V1 as an opt-in for test miners, with a warning that calls it
   legacy. The mainnet Umbrel app no longer publishes 3340; the external node
-  app keeps 3341 for chipnet.
+  app keeps 3341 for chipnet (#230).
 - A Bitcoin Cash node refuses `mode = "hydrapool"` at startup: it runs the
   share chain only. Hydrapool, upstream's standalone pool mode, stays for
   Bitcoin (#224).
