@@ -218,7 +218,12 @@ password: x
   `invalid-share-address` (bad or conflicting `p2p=`),
   `share-address-required` (no `p2p=` and no `miner_address`),
   `invalid-donation` or `invalid-payout-level` (a bad option, or one on a
-  node that cannot honour it).
+  node that cannot honour it), or `coinbase-too-large` (an extended channel
+  whose coinbase does not fit an extended job; a standard channel mines it).
+- An open extended channel whose coinbase grows past what an extended job
+  carries gets `CloseChannel` with reason `coinbase-too-large` and is
+  closed, unless its miner mines a job it declared on the current parent
+  (see [Stratum](stratum.md)).
 - `version_rolling_allowed` is set when `version_mask` is not 0.
 - Without authority keys SV2 is plaintext, which the specification allows
   only between local roles: keep it on localhost or a trusted LAN. Remote

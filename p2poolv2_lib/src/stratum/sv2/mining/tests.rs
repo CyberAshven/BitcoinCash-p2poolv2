@@ -590,7 +590,7 @@ async fn active_custom_job_keeps_its_share_credit_after_difficulty_changes() {
     // The share chain share carries no PPLNS credit; the reply above is
     // where the job's difficulty shows.
     assert_eq!(emissions.try_recv().unwrap().header, header);
-    channels.on_template(&test_bch_prepared());
+    channels.on_template(&test_bch_prepared()).await;
     let next_job = channels.channels[&1].jobs.values().next_back().unwrap();
     assert_eq!(next_job.target, next_target);
     assert_eq!(next_job.difficulty, 1000);
@@ -754,7 +754,9 @@ async fn new_bits_on_the_same_parent_send_a_new_prev_hash() {
     ))
     .unwrap();
     easier.bits = "1e0ffff0".to_string();
-    let frames = channels.on_template(&test_bch_prepared_for_template(easier));
+    let frames = channels
+        .on_template(&test_bch_prepared_for_template(easier))
+        .await;
     assert_eq!(frames.len(), 2);
     assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB);
     let mut job_payload = payload(&frames[0]);
@@ -807,7 +809,9 @@ async fn a_template_switched_past_its_mark_sends_a_new_prev_hash_with_the_limits
     let opened_tip = SetNewPrevHash::from_bytes(&mut opened_tip_payload).unwrap();
     assert_eq!(opened_tip.nbits, asert_bits.to_consensus());
 
-    let frames = channels.on_template(&test_bch_prepared_for_template(switched));
+    let frames = channels
+        .on_template(&test_bch_prepared_for_template(switched))
+        .await;
 
     assert_eq!(frames.len(), 2);
     assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB);
@@ -979,7 +983,7 @@ async fn a_channel_above_the_share_difficulty_gets_set_target_before_the_job() {
             > 1
     );
 
-    let frames = channels.on_template(&test_bch_prepared());
+    let frames = channels.on_template(&test_bch_prepared()).await;
 
     assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_SET_TARGET);
     let mut target_payload = payload(&frames[0]);
@@ -1242,7 +1246,7 @@ async fn extended_channel_mines_the_job_it_is_sent_and_its_share_is_emitted() {
     // Same tip: the next template is an active job with no new prev hash.
     // The channel was set to difficulty 77 above, over this job's share
     // difficulty (1), so a `SetTarget` bringing it down comes first.
-    let refreshed = channels.on_template(&prepared);
+    let refreshed = channels.on_template(&prepared).await;
     assert_eq!(refreshed.len(), 2);
     assert_eq!(frame_type(&refreshed[0]), MESSAGE_TYPE_SET_TARGET);
     assert_eq!(
@@ -2645,9 +2649,11 @@ async fn a_standard_channel_mines_a_coinbase_an_extended_job_cannot_carry() {
 }
 
 /// An open extended channel gets no job for a template whose coinbase it
-/// cannot carry, keeps its state, and gets the next template that fits.
+/// cannot carry: it is closed with `CloseChannel` and reason
+/// `coinbase-too-large` instead of being left hashing its last job, and its
+/// device can open an extended channel again once a coinbase fits.
 #[tokio::test]
-async fn an_open_extended_channel_skips_a_template_it_cannot_carry() {
+async fn an_open_extended_channel_is_closed_when_its_coinbase_outgrows_its_jobs() {
     let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut open = open_extended_request(&bch_identity());
@@ -2659,32 +2665,77 @@ async fn an_open_extended_channel_skips_a_template_it_cannot_carry() {
         )
         .await
         .unwrap();
-    let jobs_before = channels.channels[&1].jobs.len();
-    let next_job_before = channels.channels[&1].next_job_id;
-    let tip_before = channels.channels[&1].last_tip;
     let tracker_job_before = channels.ctx.tracker_handle.get_latest_job_id();
 
-    let too_large = channels.on_template(&test_bch_prepared_with_payee_count(2_000));
+    let too_large = channels
+        .on_template(&test_bch_prepared_with_payee_count(2_000))
+        .await;
 
-    assert!(too_large.is_empty());
-    assert_eq!(channels.channels[&1].jobs.len(), jobs_before);
-    assert_eq!(channels.channels[&1].next_job_id, next_job_before);
-    assert_eq!(channels.channels[&1].last_tip, tip_before);
+    assert_eq!(too_large.len(), 1);
+    assert_eq!(frame_type(&too_large[0]), MESSAGE_TYPE_CLOSE_CHANNEL);
+    let mut close_payload = payload(&too_large[0]);
+    let close = CloseChannel::from_bytes(&mut close_payload).unwrap();
+    assert_eq!(close.channel_id, 1);
+    assert_eq!(close.reason_code.as_utf8_or_hex(), "coinbase-too-large");
+    assert!(channels.channels.is_empty());
     assert_eq!(
         channels.ctx.tracker_handle.get_latest_job_id(),
         tracker_job_before
     );
 
-    let fitting = channels.on_template(&test_bch_prepared());
+    let mut reopen = open_extended_request(&bch_identity());
+    let reopened = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut reopen,
+            Some(test_bch_prepared()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        frame_type(&reopened[0]),
+        MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL_SUCCESS
+    );
     assert!(
-        fitting
+        reopened
             .iter()
             .any(|frame| frame_type(frame) == MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB)
     );
 }
 
-/// An extended channel's refusal does not prevent a standard channel on
-/// the same connection from receiving a complete header job.
+/// A miner that mines a job it declared on the parent of the template hashes
+/// its own coinbase, so its channel stays open when the coinbase of the pool
+/// outgrows an extended job: only the job the pool builds is skipped for it.
+#[tokio::test]
+async fn an_extended_channel_mining_a_declared_job_on_the_parent_stays_open() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let mut open = open_extended_request(&bch_identity());
+    channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open,
+            Some(test_bch_prepared()),
+        )
+        .await
+        .unwrap();
+    let too_large = test_bch_prepared_with_payee_count(2_000);
+    let parent = BlockHash::from_str(&too_large.template().previousblockhash).unwrap();
+    let declared_tracker_job = channels.ctx.tracker_handle.get_next_declared_job_id();
+    channels.channels.get_mut(&1).unwrap().insert_job(
+        declared_tracker_job,
+        (parent, 0x207f_ffff),
+        true,
+    );
+
+    let frames = channels.on_template(&too_large).await;
+
+    assert!(frames.is_empty());
+    assert!(channels.channels.contains_key(&1));
+}
+
+/// Closing an extended channel whose coinbase outgrew its jobs leaves a
+/// standard channel on the same connection open, with a complete header job.
 #[tokio::test]
 async fn a_standard_channel_gets_templates_an_open_extended_channel_cannot_carry() {
     let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
@@ -2714,18 +2765,27 @@ async fn a_standard_channel_gets_templates_an_open_extended_channel_cannot_carry
         )
         .await
         .unwrap();
-    let extended_next_job = channels.channels[&1].next_job_id;
     let standard_next_job = channels.channels[&2].next_job_id;
 
-    let frames = channels.on_template(&test_bch_prepared_with_payee_count(2_000));
+    let frames = channels
+        .on_template(&test_bch_prepared_with_payee_count(2_000))
+        .await;
 
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_NEW_MINING_JOB);
-    let mut job_payload = payload(&frames[0]);
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_CLOSE_CHANNEL);
+    let mut close_payload = payload(&frames[0]);
+    assert_eq!(
+        CloseChannel::from_bytes(&mut close_payload)
+            .unwrap()
+            .channel_id,
+        1
+    );
+    assert_eq!(frame_type(&frames[1]), MESSAGE_TYPE_NEW_MINING_JOB);
+    let mut job_payload = payload(&frames[1]);
     let job = NewMiningJob::from_bytes(&mut job_payload).unwrap();
     assert_eq!(job.channel_id, 2);
     assert_eq!(job.job_id, standard_next_job);
-    assert_eq!(channels.channels[&1].next_job_id, extended_next_job);
+    assert!(!channels.channels.contains_key(&1));
     let channel = &channels.channels[&2];
     let tracker_job = channels
         .ctx
@@ -2868,7 +2928,7 @@ async fn an_identity_donation_is_the_channels_on_every_job() {
         )
     );
     assert_eq!(newest_job_donation(&channels), Some(50));
-    channels.on_template(&node);
+    channels.on_template(&node).await;
     assert_eq!(newest_job_donation(&channels), Some(50));
 }
 
@@ -3262,14 +3322,14 @@ async fn a_new_tip_keeps_the_previous_tips_jobs_and_older_ones_are_stale() {
         .channel_id;
     let first = extended_job_id(&opened);
 
-    let second = extended_job_id(&channels.on_template(&prepared_on_parent(0x32)));
+    let second = extended_job_id(&channels.on_template(&prepared_on_parent(0x32)).await);
 
     assert_eq!(
         short_extranonce_reply(&mut channels, channel_id, first).await,
         ERROR_CODE_SUBMIT_SHARES_BAD_EXTRANONCE_SIZE
     );
 
-    channels.on_template(&prepared_on_parent(0x33));
+    channels.on_template(&prepared_on_parent(0x33)).await;
 
     assert_eq!(
         short_extranonce_reply(&mut channels, channel_id, second).await,
@@ -3338,7 +3398,7 @@ async fn a_declared_job_outlasts_the_pool_s_own_jobs() {
     let declared = install_declared_job(&mut channels, &prepared, 1).await;
 
     for _ in 0..=MAX_CHANNEL_JOBS {
-        extended_job_id(&channels.on_template(&prepared));
+        extended_job_id(&channels.on_template(&prepared).await);
     }
 
     assert_eq!(
@@ -3382,10 +3442,10 @@ async fn the_pool_s_own_jobs_keep_their_limit_beside_declared_ones() {
     let prepared = test_bch_prepared();
     install_declared_job(&mut channels, &prepared, 1).await;
 
-    let first = extended_job_id(&channels.on_template(&prepared));
-    let second = extended_job_id(&channels.on_template(&prepared));
+    let first = extended_job_id(&channels.on_template(&prepared).await);
+    let second = extended_job_id(&channels.on_template(&prepared).await);
     for _ in 1..MAX_CHANNEL_JOBS {
-        channels.on_template(&prepared);
+        channels.on_template(&prepared).await;
     }
 
     let jobs = &channels.channels[&1].jobs;
