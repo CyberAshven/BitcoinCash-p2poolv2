@@ -64,7 +64,7 @@ jobs:
           set -euo pipefail
           for _ in $(seq 1 60); do
             curl -s -m 2 --user p2pool:p2pool -H 'content-type: application/json' \
-              --data-binary '{"method":"getblockcount","params":[],"id":1}' http://127.0.0.1:19981/ | grep -q result && break
+              --data-binary '{"method":"getblockcount","params":[],"id":1}' http://127.0.0.1:19981/ | grep -q '"result":[0-9]' && break
             sleep 1
           done
           python3 - <<'EOF'
