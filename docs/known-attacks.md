@@ -25,19 +25,25 @@ forks Bitcoin Cash: its blocks are ordinary BCH blocks.
 **Selfish mining** (Eyal and Sirer 2013, [arXiv:1311.0243](https://arxiv.org/abs/1311.0243);
 Sapirshtein et al., [arXiv:1507.06183](https://arxiv.org/abs/1507.06183)):
 withholding shares to orphan honest ones. Ten-second shares give latency more
-weight. **Partial:** an orphaned honest share is still paid 9/10 as an
-uncle, and fast relay keeps the attacker's edge small. The payout
-simulator's `selfish-mining` table runs SM1 and Nayak et al.'s stubborn
-strategies against the share chain's own fork choice and uncle rules
-(`p2poolv2_payout_sim/README.md`, "Selfish mining"). While at most half the
-honest hashrate takes the attacker's side of a tie (`gamma` 0.5),
-withholding gains no more than 1% below 30% of the pool's hashrate, and
-above that far less than under Bitcoin's rules: 19% against 68% at 45%. An
-attacker that wins every tie (`gamma` 1) gains 0.9% to 2.7% at 10% to 20%, by
-naming the honest shares it orphans as its own uncles and keeping their
-tenth, against 11% to 25% under Bitcoin's rules. Those strategies bound the
-threshold from above; an MDP of the optimum under the 9/10 split is still to
-be done (upstream issue #162).
+weight. **Open:** an orphaned honest share is still paid 9/10 as an uncle,
+but since upstream commit 604fe3ce an uncle's work also counts in its
+nephew's chain work, and a withheld share may name the public honest shares
+it races as uncles. Their work then counts for the attacker's chain, while
+the honest chain cannot name shares it has not seen. The payout simulator's
+`selfish-mdp` table finds the best attack, a Markov decision process in the
+manner of Sapirshtein et al., checked against their table 2 and played on
+the share tree (`p2poolv2_payout_sim/README.md`, "Selfish mining, the best
+attack"). Under the share chain's rules withholding pays from 13% of the
+pool's hashrate, whatever part `gamma` of the honest hashrate takes the
+attacker's side of a tie, and an attacker at 30% gains 26% at `gamma` 0.5.
+With uncles paid but their work left out of fork choice it needs 21% (24%
+at `gamma` 0) and gains 9.5% at 30%; under Bitcoin's rules, 25% (33%) and
+9.0%. A proposed uncle rule, that an uncle be a sibling of one of the
+nephew's three nearest ancestors, cuts the gain at 30% to 17% but leaves
+the threshold at 13%. The model leaves out latency, so it shows what
+counting uncle work costs, not what it buys against honest forks; a rule
+change needs that measured too (upstream issue #162). The SM1 and stubborn
+strategies of the `selfish-mining` table are far from this optimum.
 
 **Share withholding and timestamp games** (Chang, SecureComm 2020): timing
 submissions, or skewing timestamps to lower the share difficulty.
