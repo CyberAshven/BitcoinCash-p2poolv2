@@ -328,6 +328,9 @@ format and genesis re-pin.
 
 ### Changed
 
+- A failed RPC request to the node logs the method and every cause under
+  the request error (refused, closed before answering, timed out), and
+  `BitcoindRpcError::Transport` carries the same text (#241).
 - The payout tree and per-share donation regtest tests run on Knuth first
   and on BCHN second, and mine their own blocks over `submitblock`; the
   nightly Knuth row builds k-nuth/kth master e48d8496, which carries
