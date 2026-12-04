@@ -23,7 +23,6 @@ p2poolv2_coinbase_tag = { workspace = true }
 bitcoindrpc = { workspace = true }
 config = { workspace = true }
 serde = { workspace = true }
-ipnet = { workspace = true }
 
 [dev-dependencies]
 temp-env = { workspace = true }

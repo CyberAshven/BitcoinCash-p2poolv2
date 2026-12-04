@@ -9,6 +9,8 @@ mod common;
 #[cfg(test)]
 mod dense_height_serving_test;
 #[cfg(test)]
+mod found_block_rule_regtest_test;
+#[cfg(test)]
 mod found_block_verifier_regtest_test;
 #[cfg(test)]
 mod missing_input_test;

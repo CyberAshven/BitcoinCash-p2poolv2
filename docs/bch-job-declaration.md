@@ -16,7 +16,7 @@ and [SV2 Job Declaration Protocol](https://stratumprotocol.org/specification/06-
 |---|---|---|
 | `[stratum] sv2_port` | required on Bitcoin Cash (samples: 3336) | Opens the SV2 listener, for Mining and Job Declaration connections |
 | `sv2_authority_public_key`, `sv2_authority_secret_key`, `sv2_cert_validity_secs` | unset, unset, 3600 | Noise encryption; clients pin the public key ([setup](bch-quickstart.md#stratum-v2)) |
-| `sv2_coinbase_only_from` | `["127.0.0.0/8", "::1/128"]` | Clients that may use Coinbase-Only ([below](#which-clients-may-use-coinbase-only)) |
+| `sv2_coinbase_only` | `true` | Coinbase-Only for every client, or `false` for none ([below](#coinbase-only-for-every-miner)) |
 | `merge_mining_tokens` | unset | Tokens the node merge-mines ([Auxiliary work proofs](bch-auxpow.md#merge-mining-tokens-on-a-public-node)) |
 | `[[submit_nodes]]` | none | Extra BCHN nodes a found block also goes to |
 
@@ -220,29 +220,33 @@ complete block; the node never broadcasts an incomplete substitute. A
 Coinbase-Only job declares no leaves, so it merge-mines no token: its
 output 0 must be the exact empty commitment.
 
-### Which clients may use Coinbase-Only
+### Coinbase-Only for every miner
 
 A Coinbase-Only declarator's shares are credited on a block whose
-transactions the node never sees (`block_available = false`). A declarator
-that never lets a block through costs the other miners their part of it:
-block withholding, not theft (sv2-spec 6.3.1; Delving Bitcoin "PPLNS with
-job declaration"; jtoomim/p2pool#21). So a node takes Coinbase-Only only
-from the IP addresses or CIDR ranges in `[stratum] sv2_coinbase_only_from`,
-by default this computer. Add your own declarator, such as the Tailscale
-address of your own Knuth node. `[]` refuses everyone and
-`["0.0.0.0/0", "::/0"]` takes everyone; an IPv4-mapped IPv6 address counts
-as its IPv4 address. Full-Template is taken from every client, since the
-node checks the template. A refused client gets `SetupConnection.Error`
+transactions the node never sees (`block_available = false`), and only the
+declarator can broadcast it. A declarator that withheld its block, or made
+it invalid with a transaction or a fee the node cannot check, would cost the
+other miners their part of it: block withholding, not theft (sv2-spec
+6.3.1; Delving Bitcoin "PPLNS with job declaration"; jtoomim/p2pool#21).
+
+The share chain takes the gain away. A share whose hash meets the nBits
+Bitcoin Cash requires after its BCH prev found a block, and a coinbase pays
+it only when the paying chain holds that block (`found-block-on-chain`,
+[A share that found a block](sharechain/current-chain.md#a-share-that-found-a-block)).
+An honest block's share is paid by every block built after it; a withheld,
+invalid or orphaned block's share earns nothing on every node, in either
+mode. The declarator is then where a miner who never sends a winning share
+is, which no pool can prevent.
+
+So every client may use Coinbase-Only, from any address, Tor and I2P
+included. `[stratum] sv2_coinbase_only = false` refuses it from every
+client: a refused client gets `SetupConnection.Error`
 `unsupported-feature-flags` with `flags` set to `DECLARE_TX_DATA` (`0x1`),
 and may set up again in Full-Template mode on the same connection.
-
-Behind a Tor onion service or an I2P server tunnel
-(`HiddenServicePort 3336 127.0.0.1:3336` in `torrc`), every miner connects
-from this computer's own address and would get Coinbase-Only: set
-`sv2_coinbase_only_from = []`, or point the onion service at an address of
-this computer that is not in the list. Tokens and declared jobs are counted
-per connection, not per address, so miners behind one onion service do not
-use up each other's.
+Full-Template is always taken. A node without the rule, on Bitcoin or in
+Hydrapool mode, refuses Coinbase-Only whatever the setting. Tokens and
+declared jobs are counted per connection, not per address, so miners behind
+one onion service do not use up each other's.
 
 ## Installed jobs
 

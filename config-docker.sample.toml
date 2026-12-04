@@ -130,10 +130,9 @@ sv2_port = 3336
 # sv2_authority_public_key = "9b..."
 # Keep the secret out of the file: P2POOL_STRATUM__SV2_AUTHORITY_SECRET_KEY
 # sv2_authority_secret_key = "..."
-# Clients that may declare Coinbase-Only jobs (IP addresses or CIDR ranges);
-# Full-Template is taken from everyone. In a container, a declarator in
-# another container connects from the Docker network, not from loopback.
-# sv2_coinbase_only_from = ["127.0.0.0/8", "::1/128"]
+# Coinbase-Only Job Declaration is open to every client; false refuses it.
+# Full-Template is always taken.
+# sv2_coinbase_only = true
 
 # Ignored on Bitcoin Cash (derived from bitcoin_cash_network) but required.
 network = "regtest"
