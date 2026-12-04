@@ -328,6 +328,9 @@ format and genesis re-pin.
 
 ### Changed
 
+- A failed RPC request to the node logs the method and every cause under
+  the request error (refused, closed before answering, timed out), and
+  `BitcoindRpcError::Transport` carries the same text (#241).
 - Coverage leaves out the `*_regtest_test.rs` tests, in CI, Codecov and the
   justfile. They need a regtest node, run in the nightly and e2e jobs rather
   than the coverage job, and so say nothing about coverage (#229).
