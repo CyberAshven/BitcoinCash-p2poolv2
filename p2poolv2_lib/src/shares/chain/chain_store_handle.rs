@@ -675,6 +675,17 @@ impl ChainStoreHandle {
             .await
     }
 
+    /// Record that a candidate lost its height to a block BCHN has
+    /// finalized, returning whether it was newly recorded. It is no longer
+    /// a candidate. The caller must have read another block at its height
+    /// from BCHN's best chain, finalized there.
+    pub async fn record_lost_found_block(
+        &self,
+        found_block: FoundBlock,
+    ) -> Result<bool, StoreError> {
+        self.store_handle.record_lost_found_block(found_block).await
+    }
+
     /// Keep the effort snapshot for a recorded acceptance, written only
     /// after [`Self::record_accepted_found_block`] inserted the block.
     pub async fn set_accepted_found_block_effort(
@@ -1485,6 +1496,7 @@ mockall::mock! {
         pub async fn record_accepted_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn record_orphaned_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn restore_orphaned_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
+        pub async fn record_lost_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn set_accepted_found_block_effort(&self, bitcoin_blockhash: BlockHash, snapshot: EffortSnapshot) -> Result<(), StoreError>;
         pub fn get_payout_trees(&self) -> Result<Vec<StoredPayoutTree>, StoreError>;
         pub fn get_payout_tree(&self, coinbase_txid: &Txid) -> Result<Option<StoredPayoutTree>, StoreError>;

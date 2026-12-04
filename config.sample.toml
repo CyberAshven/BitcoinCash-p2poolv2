@@ -286,15 +286,16 @@ version_mask = "1fffe000"
 # by the byte 0x0F, as DATUM tags are (docs/stratum.md, "The coinbase tag").
 # Explorers that read DATUM tags show the operator line.
 # pool_signature is the operator line: at most 24 characters. Unset, empty
-# or "P2Poolv2" (the old default) leaves the operator line empty, so the
-# node line never stands in its place.
+# or "P2Poolv2" (the old default) writes "Unknown", so the node line never
+# stands in its place.
 # node_label goes on the node line after the node software and version the
 # node reports, such as "BCHN 29.2.1 node1": at most 8 characters.
 # The chain line is computed from the share chain and never configured.
 # A name holds only letters, digits, spaces, '.', '_' and '-', and no word
 # of 20 or more characters made only of base58, hex or CashAddr characters,
-# so no address, email or URL goes on chain. A name that breaks a rule stops
-# the node at start; it is never cut short.
+# so no address, email or URL goes on chain. A name never stops the node: a
+# longer one is cut to fit, and one that still breaks a rule is left out
+# ("Unknown" for the operator line), with a warning at start.
 # The tag only marks the coinbases this node builds. It is not a share-chain
 # rule: peers read the tag of each block from its coinbase, so nodes with
 # different tags, or none, still accept the shares of one another.

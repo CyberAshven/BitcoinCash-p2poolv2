@@ -116,7 +116,7 @@ format and genesis re-pin.
   (the fork). Every line is always written, so the positions stay fixed;
   parsers ignore lines after the chain line. A node without
   `getnetworkinfo`, or node software outside the name rules, gets the label
-  alone and a warning, and the node starts. The tag fits the 100-byte
+  alone, or `Unknown` without one, and a warning, and the node starts. The tag fits the 100-byte
   scriptSig at the largest of every other push; it is not a share-chain
   rule (`docs/stratum.md`, "The coinbase tag").
 - `/found_blocks?num=N` returns the N most recent found blocks (1 to 100),
@@ -261,7 +261,7 @@ format and genesis re-pin.
   Declaration client gets a job's exact coinbase outputs on its Job
   Declaration connection, without `/jd_prepare` (#47).
 - Full-Template Job Declaration of any template the Bitcoin Cash block size
-  limit allows, through the experimental extension `0x4C54` (#63).
+  limit allows, through the Bitcoin Cash extension `0x4C54` (#63).
 - Electrum `blockchain.transaction.get` and `blockchain.block.header` for the
   share chain, ported from upstream, with Bitcoin Cash depths (#54, #56).
 - `node_p2p_address`: hear new blocks on the Bitcoin Cash node's P2P port,
@@ -335,6 +335,9 @@ format and genesis re-pin.
   builds, which the covenant tests spent most of their time in. `run-swarm`
   starts a prebuilt sim node from `SIM_BIN`, as `failures` does, so a swarm
   workflow can build it once for all its runs (#239).
+- Coverage leaves out the `*_regtest_test.rs` tests, in CI, Codecov and the
+  justfile. They need a regtest node, run in the nightly and e2e jobs rather
+  than the coverage job, and so say nothing about coverage (#229).
 - The payout tree and per-share donation regtest tests run on Knuth first
   and on BCHN second, and mine their own blocks over `submitblock`; the
   nightly Knuth row builds k-nuth/kth master e48d8496, which carries
@@ -367,17 +370,19 @@ format and genesis re-pin.
   most 24 characters (the 16-byte limit is gone), a label of at most 8, only
   letters, digits, spaces, `.`, `_` and `-`, and no word of 20 or more
   characters made only of base58, hex or CashAddr characters, so no address,
-  email or URL goes on chain. A name that breaks a rule stops the node at
-  start with the reason; it is never cut short. A `pool_signature` with `/`
-  or `:`, accepted before, now stops the start. Unset, empty or `P2Poolv2`,
-  the old default, leaves the operator line empty.
-- A declared Stratum V2 job must carry a coinbase tag in its scriptSig
+  email or URL goes on chain. A name never stops the node: one too long is
+  cut to fit, one that still breaks a rule is left out, each with a warning
+  at start, and the node software keeps its version when its name is cut.
+  A `pool_signature` with `/` or `:`, written before, is now left out.
+  Unset, empty, `P2Poolv2` (the old default) or left out, the operator line
+  is `Unknown`.
+- A declared Stratum V2 job is checked for a coinbase tag in its scriptSig
   prefix, after the height push: a push with the `P2Poolv2` line, operator
   and node lines of its own under the name rules, and the chain line of the
-  node, which the tag of every job the node sends shows. Otherwise it gets
-  `SetCustomMiningJob.Error` `invalid-coinbase-tag`, with the reason logged
-  as a warning. A Job Declaration client that writes another signature
-  needs an update.
+  node, which the tag of every job the node sends shows. A job without one
+  is accepted all the same, as the tag is not a share-chain rule; the
+  reason, that explorers will not attribute its blocks to the share chain,
+  is logged as a warning the first time on a channel.
 - `/metrics` finds the coinbase outputs after the coinbase tag at whatever
   length the tag has, and `start_api_server` no longer takes the pool
   signature.
@@ -536,6 +541,16 @@ format and genesis re-pin.
 
 ### Fixed
 
+- A block candidate whose height BCHN has finalized under another block is
+  recorded as lost in the new `lost_found_blocks` column family, created on
+  start, and is no longer a candidate. It used to be skipped only until the
+  next restart, so each restart asked BCHN about every such candidate again:
+  564 on the chipnet pool, 85 seconds of RPC calls and an INFO line each,
+  with new candidates waiting behind them. A check BCHN does not
+  answer within 5 seconds now ends the round, where every candidate in it
+  waited out the time-out in turn, and an outage is logged once when it
+  starts and once when BCHN answers again, where the chipnet pool logged a
+  warning every 5 seconds (130 in one day). No share-chain rule change (#229).
 - The dashboard Help page no longer tells miners to make their share chain
   address from their payout address: `p2poolv2_cli bch-share-address` takes
   a fresh P2PKH receiving address, not the payout address, as its own help

@@ -21,11 +21,11 @@ use crate::test_utils::{make_test_share_address, setup_test_chain_store_handle};
 #[cfg(not(feature = "sim"))]
 use crate::test_utils::{solve_job_submit, test_bch_prepared_with_tree_payees};
 use crate::test_utils::{
-    test_bch_custom_job, test_bch_prepared, test_bch_prepared_for_template,
-    test_bch_prepared_with_payee_count, test_bch_prepared_with_tokens, test_bch_solve_custom_job,
-    test_bch_stratum_context, test_merge_token_set,
+    test_bch_custom_job, test_bch_custom_job_with_prefix, test_bch_prepared,
+    test_bch_prepared_for_template, test_bch_prepared_with_payee_count,
+    test_bch_prepared_with_tokens, test_bch_solve_custom_job, test_bch_stratum_context,
+    test_merge_token_set,
 };
-use binary_sv2::B0255;
 use bitcoin::consensus::{deserialize, serialize};
 use bitcoin::hashes::sha256d;
 use bitcoin::script::Builder;
@@ -259,11 +259,11 @@ async fn a_declared_job_past_the_minimum_difficulty_mark_is_refused() {
     assert_eq!(channels.channels[&1].jobs.len(), 1);
 }
 
-/// A declared job whose scriptSig prefix carries no coinbase tag, or the
-/// tag of another share chain, is refused with `invalid-coinbase-tag`; with
-/// the tag of this share chain it is installed.
+/// A declared job is installed whatever its coinbase tag: none, the tag of
+/// another share chain, or the tag of this one. The tag is not a share
+/// chain rule; the channel notes that it warned once.
 #[tokio::test]
-async fn a_declared_job_must_carry_the_coinbase_tag_of_this_share_chain() {
+async fn a_declared_job_is_installed_whatever_its_coinbase_tag() {
     let (ctx, _emissions, _directories) = test_bch_stratum_context("http://127.0.0.1:1").await;
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut open = open_extended_request(&bch_identity());
@@ -285,43 +285,35 @@ async fn a_declared_job_must_carry_the_coinbase_tag_of_this_share_chain() {
     let token = prepared
         .mining_job_token([1; 32], prepared.template().curtime)
         .unwrap();
-    let (mut request_bytes, declared) = test_bch_custom_job(
-        Arc::clone(&prepared),
-        token,
-        vec![],
-        false,
-        prepared.template().coinbasevalue,
-    );
-    let mut request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
-    request.coinbase_prefix = B0255::new(&untagged).unwrap();
+    let (mut request_bytes, declared) =
+        test_bch_custom_job_with_prefix(Arc::clone(&prepared), token, untagged);
+    let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
         .install_custom_job(&request, declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
-    let mut response_payload = payload(&frames[0]);
-    let error = SetCustomMiningJobError::from_bytes(&mut response_payload).unwrap();
-    assert_eq!(error.error_code.as_utf8_or_hex(), "invalid-coinbase-tag");
+    assert_eq!(
+        frame_type(&frames[0]),
+        MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS
+    );
+    assert_eq!(channels.channels[&1].jobs.len(), 1);
+    assert!(channels.channels[&1].tag_warned);
 
     let token = prepared
         .mining_job_token([2; 32], prepared.template().curtime)
         .unwrap();
-    let (mut request_bytes, declared) = test_bch_custom_job(
-        Arc::clone(&prepared),
-        token,
-        vec![],
-        false,
-        prepared.template().coinbasevalue,
-    );
-    let mut request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
-    request.coinbase_prefix = B0255::new(&other_chain).unwrap();
+    let (mut request_bytes, declared) =
+        test_bch_custom_job_with_prefix(Arc::clone(&prepared), token, other_chain);
+    let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
         .install_custom_job(&request, declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
-    let mut response_payload = payload(&frames[0]);
-    let error = SetCustomMiningJobError::from_bytes(&mut response_payload).unwrap();
-    assert_eq!(error.error_code.as_utf8_or_hex(), "invalid-coinbase-tag");
-    assert!(channels.channels[&1].jobs.is_empty());
+    assert_eq!(
+        frame_type(&frames[0]),
+        MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS
+    );
+    assert_eq!(channels.channels[&1].jobs.len(), 2);
 
     let token = prepared
         .mining_job_token([3; 32], prepared.template().curtime)
@@ -342,7 +334,7 @@ async fn a_declared_job_must_carry_the_coinbase_tag_of_this_share_chain() {
         frame_type(&frames[0]),
         MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS
     );
-    assert_eq!(channels.channels[&1].jobs.len(), 1);
+    assert_eq!(channels.channels[&1].jobs.len(), 3);
 }
 
 /// A second past the mark ASERT's bits are `bad-diffbits`: the SV2 share is

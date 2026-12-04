@@ -245,8 +245,11 @@ jobs:
       # job. Plain `cargo test` runs the whole workspace in one process per
       # crate, which changes test semantics for anything touching process
       # state and can fail here while passing there.
+      # The *_regtest_test.rs tests need a regtest node, so they are ignored
+      # here and run in the nightly and e2e jobs instead. They say nothing
+      # about coverage, so their lines are left out of the report.
       - name: Generate code coverage
-        run: cargo llvm-cov nextest --all-features --workspace --lcov --output-path lcov.info
+        run: cargo llvm-cov nextest --all-features --workspace --ignore-filename-regex '_regtest_test\.rs$' --lcov --output-path lcov.info
       # This job compiles and runs PR code, including build scripts of newly
       # proposed dependency versions, so it holds no secrets. It only saves the
       # report; coverage-upload.yml sends it to Codecov from a workflow_run
