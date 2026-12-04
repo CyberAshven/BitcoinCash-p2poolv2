@@ -2,13 +2,15 @@ use super::*;
 use crate::stratum::sv2::custom_job::validate_custom_job;
 use crate::stratum::sv2::preparation::prepare_coinbase;
 use crate::stratum::sv2::session::DeclaredJob;
+use crate::stratum::work::coinbase_tag::{MAX_COINBASE_TAG_BYTES, MAX_SCRIPT_HEAD_BYTES};
 use crate::test_utils::{
-    test_bch_custom_job_with_aux, test_bch_prepared, test_bch_prepared_with_cuts,
-    test_bch_prepared_with_payee_count, test_custom_job_from_payout_outputs,
-    test_declared_script_prefix, test_payout_outputs_request,
+    TEST_DECLARED_COINBASE_TAG, test_bch_custom_job_with_aux, test_bch_prepared,
+    test_bch_prepared_with_cuts, test_bch_prepared_with_payee_count,
+    test_custom_job_from_payout_outputs, test_declared_script_head, test_declared_script_prefix,
+    test_payout_outputs_request, test_share_chain_id,
 };
 use bitcoin::consensus::{deserialize, serialize};
-use bitcoin::script::Builder;
+use bitcoin::script::{Builder, PushBytesBuf};
 use bitcoin::{Address, Amount, Network, PubkeyHash, TxOut};
 use mining_sv2::SetCustomMiningJob;
 use p2poolv2_config::DEFAULT_VERSION_MASK;
@@ -18,7 +20,7 @@ use std::sync::Arc;
 fn request_payout_outputs_encodes_its_fields_in_order_little_endian() {
     let token = [0xaa; 3];
     let prev_hash = [0x11; 32];
-    let prefix = [0x51, 0x52];
+    let head = [0x51, 0x52];
     let request = RequestPayoutOutputs {
         request_id: 0x0102_0304,
         mining_job_token: B0255::new(&token).unwrap(),
@@ -26,7 +28,9 @@ fn request_payout_outputs_encodes_its_fields_in_order_little_endian() {
         height: 0x0d0e_0f10,
         prev_hash: U256::new(&prev_hash).unwrap(),
         nbits: 0x1112_1314,
-        coinbase_prefix: B0255::new(&prefix).unwrap(),
+        coinbase_script_head: B0255::new(&head).unwrap(),
+        operator_name: "op".try_into().unwrap(),
+        node_subversion: "/n:1/".try_into().unwrap(),
     };
 
     let mut bytes = binary_sv2::to_bytes(request.clone()).unwrap();
@@ -41,6 +45,10 @@ fn request_payout_outputs_encodes_its_fields_in_order_little_endian() {
             &[0x11; 32],
             &[0x14, 0x13, 0x12, 0x11],
             &[2, 0x51, 0x52],
+            &[2],
+            b"op",
+            &[5],
+            b"/n:1/",
         ]
         .concat()
     );
@@ -54,7 +62,7 @@ fn request_payout_outputs_encodes_its_fields_in_order_little_endian() {
 fn verify_payout_outputs_encodes_its_fields_in_order_little_endian() {
     let token = [0xaa; 3];
     let prev_hash = [0x11; 32];
-    let prefix = [0x51, 0x52];
+    let head = [0x51, 0x52];
     let request = VerifyPayoutOutputs {
         request_id: 0x0102_0304,
         mining_job_token: B0255::new(&token).unwrap(),
@@ -63,7 +71,9 @@ fn verify_payout_outputs_encodes_its_fields_in_order_little_endian() {
         height: 0x0d0e_0f10,
         prev_hash: U256::new(&prev_hash).unwrap(),
         nbits: 0x1112_1314,
-        coinbase_prefix: B0255::new(&prefix).unwrap(),
+        coinbase_script_head: B0255::new(&head).unwrap(),
+        operator_name: "op".try_into().unwrap(),
+        node_subversion: "/n:1/".try_into().unwrap(),
     };
 
     let mut bytes = binary_sv2::to_bytes(request.clone()).unwrap();
@@ -80,6 +90,10 @@ fn verify_payout_outputs_encodes_its_fields_in_order_little_endian() {
             &[0x11; 32],
             &[0x14, 0x13, 0x12, 0x11],
             &[2, 0x51, 0x52],
+            &[2],
+            b"op",
+            &[5],
+            b"/n:1/",
         ]
         .concat()
     );
@@ -92,6 +106,7 @@ fn verify_payout_outputs_encodes_its_fields_in_order_little_endian() {
 #[test]
 fn success_and_error_replies_round_trip() {
     let outputs = [0x00];
+    let prefix = [0x51];
     let success = RequestPayoutOutputsSuccess {
         request_id: 7,
         flags: EXACT_OUTPUTS,
@@ -99,6 +114,7 @@ fn success_and_error_replies_round_trip() {
         coinbase_tx_input_n_sequence: 0xffff_fffe,
         coinbase_tx_locktime: 99,
         coinbase_tx_outputs: B064K::new(&outputs).unwrap(),
+        coinbase_prefix: B0255::new(&prefix).unwrap(),
     };
     let error = RequestPayoutOutputsError {
         request_id: 7,
@@ -111,7 +127,8 @@ fn success_and_error_replies_round_trip() {
     assert_eq!(
         success_bytes,
         [
-            7, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff, 99, 0, 0, 0, 1, 0, 0x00
+            7, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0xfe, 0xff, 0xff, 0xff, 99, 0, 0, 0, 1, 0, 0x00, 1,
+            0x51
         ]
     );
     assert_eq!(
@@ -145,9 +162,7 @@ fn verify_replies_match_request_replies_except_the_message_type() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let identity = PayoutIdentity {
         payout: PayoutAddress::from(Address::p2pkh(
             PubkeyHash::from_byte_array([0x22; 20]),
@@ -156,7 +171,7 @@ fn verify_replies_match_request_replies_except_the_message_type() {
         owner: ShareOwner::CashP2pkh([0x22; 20]),
     };
     let mut request_bytes =
-        test_payout_outputs_request(7, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(7, &token, template, template.coinbasevalue, &head);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
     let build = || {
         prepare_payout_outputs(
@@ -188,7 +203,8 @@ fn verify_replies_match_request_replies_except_the_message_type() {
 
 /// The outputs a request gets are the ones `/jd_prepare`'s builder makes for
 /// the same token, identity, weights, revenue, height and prefix, and the
-/// ones the custom-job validator rebuilds from the token's snapshot.
+/// ones the custom-job validator rebuilds from the token's snapshot. The
+/// prefix is the request's head, then the push of the tag the node writes.
 #[test]
 fn requested_outputs_are_the_bytes_jd_prepare_builds() {
     let fee_address = Address::p2pkh(PubkeyHash::from_byte_array([0xfe; 20]), Network::Regtest);
@@ -198,13 +214,14 @@ fn requested_outputs_are_the_bytes_jd_prepare_builds() {
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
     let value = template.coinbasevalue + 219;
+    let head = test_declared_script_head(template.height);
     let prefix = test_declared_script_prefix(template.height);
     let payout = PayoutAddress::from(Address::p2pkh(
         PubkeyHash::from_byte_array([0x22; 20]),
         Network::Regtest,
     ));
     let owner = ShareOwner::CashP2pkh([0x22; 20]);
-    let mut request_bytes = test_payout_outputs_request(1, &token, template, value, &prefix);
+    let mut request_bytes = test_payout_outputs_request(1, &token, template, value, &head);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
     let identity = PayoutIdentity {
         payout: payout.clone(),
@@ -231,6 +248,7 @@ fn requested_outputs_are_the_bytes_jd_prepare_builds() {
         },
     )
     .unwrap();
+    assert_eq!(answered.script_prefix(), prefix);
     assert_eq!(answered.prefix, jd_prepare.prefix);
     assert_eq!(answered.suffix, jd_prepare.suffix);
     let (mut custom_bytes, _) = test_bch_custom_job_with_aux(
@@ -322,11 +340,11 @@ async fn requested_outputs_pay_the_per_share_donation_the_nodes_own_job_pays() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
+    let head = Builder::new()
         .push_int(i64::from(template.height))
         .push_slice(b"miner")
         .into_bytes();
-    let mut request_bytes = test_payout_outputs_request(1, &token, template, value, &prefix);
+    let mut request_bytes = test_payout_outputs_request(1, &token, template, value, &head);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
     let identity = PayoutIdentity {
         payout: payee(2),
@@ -355,9 +373,10 @@ async fn requested_outputs_pay_the_per_share_donation_the_nodes_own_job_pays() {
     assert!(!own_payouts.contains_key(&fee_address.script_pubkey()));
 }
 
-/// A client that builds its custom job from the reply alone, with the prefix
-/// it asked for, gets it validated; the reply says exact outputs, version 2,
-/// sequence `0xfffffffe` and the height less one.
+/// A client that builds its custom job from the reply alone gets it
+/// validated; the reply says exact outputs, version 2, sequence `0xfffffffe`,
+/// the height less one, and the prefix: the head the client sent, then the
+/// push of the tag the node writes.
 #[test]
 fn a_custom_job_built_from_the_reply_alone_is_valid() {
     let prepared = test_bch_prepared();
@@ -365,7 +384,7 @@ fn a_custom_job_built_from_the_reply_alone_is_valid() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
+    let head = Builder::new()
         .push_int(i64::from(template.height))
         .push_slice(b"kth")
         .into_bytes();
@@ -375,7 +394,7 @@ fn a_custom_job_built_from_the_reply_alone_is_valid() {
     ));
     let owner = ShareOwner::CashP2pkh([0x22; 20]);
     let mut request_bytes =
-        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &head);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
     let answered = prepare_payout_outputs(
         &request,
@@ -397,8 +416,11 @@ fn a_custom_job_built_from_the_reply_alone_is_valid() {
     assert_eq!(success.coinbase_tx_version, 2);
     assert_eq!(success.coinbase_tx_input_n_sequence, 0xffff_fffe);
     assert_eq!(success.coinbase_tx_locktime, template.height - 1);
-    let mut custom_bytes =
-        test_custom_job_from_payout_outputs(&success, &token, template, &prefix, &[]);
+    assert_eq!(
+        success.coinbase_prefix.as_bytes(),
+        [head, tag_push(TEST_DECLARED_COINBASE_TAG)].concat()
+    );
+    let mut custom_bytes = test_custom_job_from_payout_outputs(&success, &token, template, &[]);
     let custom = SetCustomMiningJob::from_bytes(&mut custom_bytes).unwrap();
     let declared = DeclaredJob {
         prepared: Arc::clone(&prepared),
@@ -408,30 +430,29 @@ fn a_custom_job_built_from_the_reply_alone_is_valid() {
     assert!(validate_custom_job(&custom, declared, payout, owner, DEFAULT_VERSION_MASK).is_ok());
 }
 
-/// The share commitment binds the scriptSig prefix, so outputs asked for one
-/// prefix do not validate under another.
+/// The share commitment binds the scriptSig prefix, so outputs answered for
+/// one prefix do not validate under another: a job that writes another tag
+/// after the same head is refused.
 #[test]
-fn a_custom_job_with_another_prefix_than_requested_is_refused() {
+fn a_custom_job_with_another_prefix_than_answered_is_refused() {
     let prepared = test_bch_prepared();
     let template = prepared.template();
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .push_slice(b"kth")
-        .into_bytes();
-    let other_prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .push_slice(b"other")
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
+    let other_prefix = [
+        head.clone(),
+        tag_push(b"P2Poolv2\x0fother\x0fKnuth 1.7.0\x0fzg690z"),
+    ]
+    .concat();
     let payout = PayoutAddress::from(Address::p2pkh(
         PubkeyHash::from_byte_array([0x22; 20]),
         Network::Regtest,
     ));
     let owner = ShareOwner::CashP2pkh([0x22; 20]);
     let mut request_bytes =
-        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &head);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
     let answered = prepare_payout_outputs(
         &request,
@@ -444,9 +465,12 @@ fn a_custom_job_with_another_prefix_than_requested_is_refused() {
     );
     let mut payload = answer_frame(&request, answered).unwrap()[6..].to_vec();
     let success = RequestPayoutOutputsSuccess::from_bytes(&mut payload).unwrap();
+    let other = RequestPayoutOutputsSuccess {
+        coinbase_prefix: B0255::new(&other_prefix).unwrap(),
+        ..success
+    };
 
-    let mut custom_bytes =
-        test_custom_job_from_payout_outputs(&success, &token, template, &other_prefix, &[]);
+    let mut custom_bytes = test_custom_job_from_payout_outputs(&other, &token, template, &[]);
 
     let custom = SetCustomMiningJob::from_bytes(&mut custom_bytes).unwrap();
     let declared = DeclaredJob {
@@ -470,17 +494,14 @@ fn a_custom_job_paying_another_value_than_requested_is_refused() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .push_slice(b"kth")
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let payout = PayoutAddress::from(Address::p2pkh(
         PubkeyHash::from_byte_array([0x22; 20]),
         Network::Regtest,
     ));
     let owner = ShareOwner::CashP2pkh([0x22; 20]);
     let mut request_bytes =
-        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &head);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
     let answered = prepare_payout_outputs(
         &request,
@@ -501,8 +522,7 @@ fn a_custom_job_paying_another_value_than_requested_is_refused() {
         ..success
     };
 
-    let mut custom_bytes =
-        test_custom_job_from_payout_outputs(&more, &token, template, &prefix, &[]);
+    let mut custom_bytes = test_custom_job_from_payout_outputs(&more, &token, template, &[]);
 
     let custom = SetCustomMiningJob::from_bytes(&mut custom_bytes).unwrap();
     let declared = DeclaredJob {
@@ -523,11 +543,9 @@ fn a_token_on_an_earlier_anchor_is_stale() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let mut request_bytes =
-        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &head);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
     let identity = PayoutIdentity {
         payout: PayoutAddress::from(Address::p2pkh(
@@ -554,11 +572,9 @@ fn a_request_for_another_height_than_the_tokens_template_is_stale() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height + 1))
-        .into_bytes();
+    let head = test_declared_script_head(template.height + 1);
     let mut request_bytes =
-        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &head);
     let mut request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
     request.height += 1;
     let identity = PayoutIdentity {
@@ -588,11 +604,9 @@ fn a_token_without_an_identity_is_an_invalid_request() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let mut request_bytes =
-        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &head);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
 
     let answered = prepare_payout_outputs(
@@ -605,10 +619,10 @@ fn a_token_without_an_identity_is_an_invalid_request() {
     assert_eq!(answered.unwrap_err(), INVALID_REQUEST);
 }
 
-/// The prefix must begin with the template's height push, as `/jd_prepare`
+/// The head must begin with the template's height push, as `/jd_prepare`
 /// requires.
 #[test]
-fn a_prefix_without_the_height_push_is_an_invalid_request() {
+fn a_head_without_the_height_push_is_an_invalid_request() {
     let prepared = test_bch_prepared();
     let template = prepared.template();
     let token = prepared
@@ -647,11 +661,9 @@ fn a_value_above_the_monetary_range_is_an_invalid_request() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let mut request_bytes =
-        test_payout_outputs_request(1, &token, template, Amount::MAX_MONEY.to_sat() + 1, &prefix);
+        test_payout_outputs_request(1, &token, template, Amount::MAX_MONEY.to_sat() + 1, &head);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
     let identity = PayoutIdentity {
         payout: PayoutAddress::from(Address::p2pkh(
@@ -680,11 +692,9 @@ fn outputs_past_a_declared_field_are_too_large() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let mut request_bytes =
-        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &head);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
     let identity = PayoutIdentity {
         payout: PayoutAddress::from(Address::p2pkh(
@@ -751,9 +761,7 @@ fn a_verify_for_an_anchor_past_the_depth_limit_is_unknown_without_the_window() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let prev_hash = BlockHash::from_str(&template.previousblockhash).unwrap();
     let request = VerifyPayoutOutputs {
         request_id: 1,
@@ -765,7 +773,9 @@ fn a_verify_for_an_anchor_past_the_depth_limit_is_unknown_without_the_window() {
         nbits: CompactTarget::from_unprefixed_hex(&template.bits)
             .unwrap()
             .to_consensus(),
-        coinbase_prefix: B0255::new(&prefix).unwrap(),
+        coinbase_script_head: B0255::new(&head).unwrap(),
+        operator_name: "miner".try_into().unwrap(),
+        node_subversion: "/Knuth:1.7.0/".try_into().unwrap(),
     };
     let identity = PayoutIdentity {
         payout: PayoutAddress::from(Address::p2pkh(
@@ -775,7 +785,127 @@ fn a_verify_for_an_anchor_past_the_depth_limit_is_unknown_without_the_window() {
         owner: ShareOwner::CashP2pkh([0x22; 20]),
     };
 
-    let answer = verify_payout_outputs(&request, Some(&identity), Some(&DeepAnchor));
+    let answer = verify_payout_outputs(
+        &request,
+        Some(&identity),
+        Some(&DeepAnchor),
+        Some(test_share_chain_id()),
+    );
 
     assert_eq!(answer.err(), Some(UNKNOWN_ANCHOR));
+}
+
+/// A head of [`MAX_SCRIPT_HEAD_BYTES`] leaves room for the longest tag: the
+/// node answers a prefix that fills the scriptSig before the extranonce. A
+/// head one byte longer is `invalid-request`.
+#[test]
+fn a_head_past_its_room_is_an_invalid_request() {
+    let prepared = test_bch_prepared();
+    let template = prepared.template();
+    let token = prepared
+        .mining_job_token([0x11; 32], template.curtime)
+        .unwrap();
+    let identity = PayoutIdentity {
+        payout: PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        )),
+        owner: ShareOwner::CashP2pkh([0x22; 20]),
+    };
+    // Longer than the 36 characters the Knuth node line and the chain line
+    // leave the operator line, so the tag is cut to its 64 bytes.
+    let operator = "Long-Pool-Name-".repeat(3);
+    let head_of = |length: usize| {
+        let height = test_declared_script_head(template.height);
+        let filler = vec![0x61; length - height.len() - 1];
+        [height, tag_push(&filler)].concat()
+    };
+    let answer = |head: &[u8]| {
+        let mut request_bytes =
+            test_payout_outputs_request(1, &token, template, template.coinbasevalue, head);
+        let mut request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
+        request.operator_name = operator.as_str().try_into().unwrap();
+        prepare_payout_outputs(
+            &request,
+            &prepared,
+            Some(&identity),
+            Some(prepared.prev_share_blockhash()),
+        )
+    };
+
+    let head = head_of(MAX_SCRIPT_HEAD_BYTES);
+    let answered = answer(&head).unwrap();
+    assert!(answered.script_prefix().starts_with(&head));
+    assert_eq!(
+        answered.script_prefix().len(),
+        MAX_SCRIPT_HEAD_BYTES + 1 + MAX_COINBASE_TAG_BYTES
+    );
+
+    let longer = answer(&head_of(MAX_SCRIPT_HEAD_BYTES + 1));
+    assert_eq!(longer.unwrap_err(), INVALID_REQUEST);
+}
+
+/// A name the name rules refuse is left out of the tag, never refused: an
+/// operator name with `@` is written as `Unknown`, and so is a subversion
+/// whose bytes are not UTF-8.
+#[test]
+fn a_name_the_rules_refuse_is_left_out_of_the_tag() {
+    let prepared = test_bch_prepared();
+    let template = prepared.template();
+    let token = prepared
+        .mining_job_token([0x11; 32], template.curtime)
+        .unwrap();
+    let identity = PayoutIdentity {
+        payout: PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        )),
+        owner: ShareOwner::CashP2pkh([0x22; 20]),
+    };
+    let head = test_declared_script_head(template.height);
+    let subversion = b"/\xffKnuth:1.7.0/".to_vec();
+    let answer = |operator: Option<&str>, subversion: Option<&[u8]>| {
+        let mut request_bytes =
+            test_payout_outputs_request(1, &token, template, template.coinbasevalue, &head);
+        let mut request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
+        if let Some(operator) = operator {
+            request.operator_name = operator.try_into().unwrap();
+        }
+        if let Some(subversion) = subversion {
+            request.node_subversion = B0255::new(subversion).unwrap();
+        }
+        prepare_payout_outputs(
+            &request,
+            &prepared,
+            Some(&identity),
+            Some(prepared.prev_share_blockhash()),
+        )
+        .unwrap()
+        .script_prefix()
+        .to_vec()
+    };
+
+    assert_eq!(
+        answer(Some("pool@example.com"), None),
+        [
+            head.clone(),
+            tag_push(b"P2Poolv2\x0fUnknown\x0fKnuth 1.7.0\x0fzg690z")
+        ]
+        .concat()
+    );
+    assert_eq!(
+        answer(None, Some(&subversion)),
+        [
+            head.clone(),
+            tag_push(b"P2Poolv2\x0fminer\x0fUnknown\x0fzg690z")
+        ]
+        .concat()
+    );
+}
+
+/// The push of `data` in a scriptSig.
+fn tag_push(data: &[u8]) -> Vec<u8> {
+    Builder::new()
+        .push_slice(PushBytesBuf::try_from(data.to_vec()).unwrap())
+        .into_bytes()
 }

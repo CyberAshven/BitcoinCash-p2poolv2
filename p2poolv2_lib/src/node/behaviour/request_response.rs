@@ -164,6 +164,40 @@ impl ProtocolVersion {
 pub const SUPPORTED_PROTOCOL_VERSIONS: [ProtocolVersion; 2] =
     [ProtocolVersion::V1_1, ProtocolVersion::V1_0];
 
+/// Request-response versions a node on `chain` offers, most preferred first.
+///
+/// A Bitcoin node offers [`SUPPORTED_PROTOCOL_VERSIONS`], as upstream does.
+/// A Bitcoin Cash node offers 1.1.0 alone: the `headers-resume` segment of
+/// its protocol strings came with 1.1.0, so every peer that can negotiate
+/// with it speaks 1.1.0, and 1.0.0 would never be picked. With one version
+/// offered, an outbound stream settles on it without waiting for the peer's
+/// answer (multistream-select `V1Lazy`, [`substream_negotiation`]), so a
+/// relayed share leaves with the stream's first bytes, not one round trip
+/// later.
+pub fn protocol_versions(chain: Chain) -> &'static [ProtocolVersion] {
+    match chain {
+        Chain::Bitcoin => &SUPPORTED_PROTOCOL_VERSIONS,
+        Chain::BitcoinCash => &[ProtocolVersion::V1_1],
+    }
+}
+
+/// How a node on `chain` negotiates the protocol of a new stream, when it
+/// overrides libp2p's default (`V1`, which waits one round trip for the peer
+/// to accept before the first byte of the request).
+///
+/// A Bitcoin Cash node uses `V1Lazy`: on a stream that offers one protocol
+/// (each of its protocols does, [`protocol_versions`]) the proposal and the
+/// request go out together, and a peer that refuses the protocol is seen
+/// when the answer is read. Every share relay, weak share and request then
+/// saves one round trip per hop, which on a Tor or home link is most of the
+/// hop. A Bitcoin node keeps upstream's default.
+pub fn substream_negotiation(chain: Chain) -> Option<libp2p::core::upgrade::Version> {
+    match chain {
+        Chain::Bitcoin => None,
+        Chain::BitcoinCash => Some(libp2p::core::upgrade::Version::V1Lazy),
+    }
+}
+
 /// Build the network identifier for a bitcoin network and share chain.
 ///
 /// Used as the Noise prologue and the Identify protocol version. Network
@@ -419,7 +453,8 @@ pub enum RequestResponseError {
 mod tests {
     use super::{
         BCH_MESSAGES_TAG, ConsensusCodec, GENESIS_TAG_LEN, P2PoolRequestResponseProtocol,
-        ProtocolVersion, kad_protocol_string, network_prologue, request_response_protocol_string,
+        ProtocolVersion, SUPPORTED_PROTOCOL_VERSIONS, kad_protocol_string, network_prologue,
+        protocol_versions, request_response_protocol_string, substream_negotiation,
     };
     use crate::config::Chain;
     use crate::node::messages::{GetShareHeaders, Message};
@@ -623,6 +658,31 @@ mod tests {
             ),
             format!("{share_chain_part}/1.1.0")
         );
+    }
+
+    /// A Bitcoin Cash node offers one version and sends a request with the
+    /// stream's protocol proposal, so a relay waits no round trip for the
+    /// peer's answer.
+    #[test]
+    fn a_bitcoin_cash_node_offers_1_1_0_alone_and_negotiates_lazily() {
+        assert_eq!(
+            protocol_versions(Chain::BitcoinCash),
+            [ProtocolVersion::V1_1]
+        );
+        assert_eq!(
+            substream_negotiation(Chain::BitcoinCash),
+            Some(libp2p::core::upgrade::Version::V1Lazy)
+        );
+    }
+
+    /// A Bitcoin node offers both versions and negotiates as upstream does.
+    #[test]
+    fn a_bitcoin_node_keeps_upstreams_versions_and_negotiation() {
+        assert_eq!(
+            protocol_versions(Chain::Bitcoin),
+            SUPPORTED_PROTOCOL_VERSIONS
+        );
+        assert_eq!(substream_negotiation(Chain::Bitcoin), None);
     }
 
     /// Bitcoin shares carry no weak shares, so a Bitcoin node's messages did

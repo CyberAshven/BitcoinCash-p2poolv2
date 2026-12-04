@@ -15,8 +15,8 @@ use libp2p::{
     swarm::NetworkBehaviour,
 };
 use request_response::{
-    ConsensusCodec, P2PoolRequestResponseProtocol, SUPPORTED_PROTOCOL_VERSIONS,
-    kad_protocol_string, network_prologue,
+    ConsensusCodec, P2PoolRequestResponseProtocol, kad_protocol_string, network_prologue,
+    protocol_versions,
 };
 use request_response::{RequestResponseBehaviour, RequestResponseEvent};
 use std::convert::Infallible;
@@ -114,17 +114,19 @@ impl P2PoolBehaviour {
             ping: ping_behaviour,
             request_response: RequestResponseBehaviour::with_codec(
                 ConsensusCodec,
-                SUPPORTED_PROTOCOL_VERSIONS.into_iter().map(|version| {
-                    (
-                        P2PoolRequestResponseProtocol::new(
-                            config.stratum.network,
-                            config.stratum.chain,
-                            genesis_hash,
-                            version,
-                        ),
-                        ProtocolSupport::Full,
-                    )
-                }),
+                protocol_versions(config.stratum.chain)
+                    .iter()
+                    .map(|&version| {
+                        (
+                            P2PoolRequestResponseProtocol::new(
+                                config.stratum.network,
+                                config.stratum.chain,
+                                genesis_hash,
+                                version,
+                            ),
+                            ProtocolSupport::Full,
+                        )
+                    }),
                 libp2p::request_response::Config::default(),
             ),
             limits,

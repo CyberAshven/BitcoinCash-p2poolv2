@@ -70,9 +70,10 @@ job meanwhile, and on a node runner's own P2Pool node the call is local.
 
 The messages are those of sv2-spec PR #202 ("non-custodial pool payouts",
 `RequestPayoutOutputs`, closed in favour of `0x0003`; PR #195, "Dynamic
-Coinbase Outputs", had the same shape with `RequestCoinbaseOutputs`). P2Pool adds the template fields and
-the scriptSig prefix to the request, exact output placement with the
-coinbase version, sequence and lock time to the reply, a push when the
+Coinbase Outputs", had the same shape with `RequestCoinbaseOutputs`). P2Pool adds the template fields, the
+scriptSig head and the names of the coinbase tag to the request, exact
+output placement with the coinbase version, sequence and lock time and the
+scriptSig prefix with the tag to the reply, a push when the
 share chain moves, and a check by a second node. Proposed upstream as
 sv2-spec PR #249 with id `0x0004`, it was closed unmerged; `0x5052` stays
 its id, a Bitcoin Cash extension this project maintains.
@@ -114,7 +115,9 @@ Integers are little endian, and `prev_hash` is in the byte order of
 | `height` | U32 | The template's block height |
 | `prev_hash` | U256 | The template's previous block hash |
 | `nbits` | U32 | The template's compact target |
-| `coinbase_prefix` | B0_255 | The coinbase scriptSig before the extranonce, exactly as the job will declare it |
+| `coinbase_script_head` | B0_255 | The coinbase scriptSig before the coinbase tag: the height push, then any push the client's node adds; at most 23 bytes |
+| `operator_name` | STR0_255 | The operator or pool name the client is configured with, as it is; empty when none |
+| `node_subversion` | STR0_255 | The BIP 14 subversion of the node that built the template, such as `/Knuth:1.9.0/`; empty when unknown |
 
 `RequestPayoutOutputs.Success`:
 
@@ -126,6 +129,7 @@ Integers are little endian, and `prev_hash` is in the byte order of
 | `coinbase_tx_input_nSequence` | U32 | Required input sequence when `EXACT_OUTPUTS` is set |
 | `coinbase_tx_locktime` | U32 | Required lock time when `EXACT_OUTPUTS` is set |
 | `coinbase_tx_outputs` | B0_64K | A CompactSize count, then that many serialized outputs, as in `SetCustomMiningJob` |
+| `coinbase_prefix` | B0_255 | The coinbase scriptSig before the extranonce: `coinbase_script_head`, then the push of the coinbase tag the node wrote |
 
 `RequestPayoutOutputs.Error` is `request_id` (U32) and `error_code`
 (STR0_255). `PayoutOutputsStale` has no fields. `VerifyPayoutOutputs` has
@@ -158,10 +162,24 @@ node issued. Its Success and Error have the fields of
   declaration does.
 - **The outputs.** The node pays `available_payout_value` over the PPLNS
   window at the token's share-chain anchor, at the template's height,
-  previous hash and bits, with the share commitment over `coinbase_prefix`:
-  the exact empty merge-mining commitment as output 0, the PPLNS outputs,
-  padding, and the share commitment last. It always sets `EXACT_OUTPUTS`,
-  with version 2, sequence `0xfffffffe` and lock time `height - 1`.
+  previous hash and bits, with the share commitment over the
+  `coinbase_prefix` it answers: the exact empty merge-mining commitment as
+  output 0, the PPLNS outputs, padding, and the share commitment last. It
+  always sets `EXACT_OUTPUTS`, with version 2, sequence `0xfffffffe` and
+  lock time `height - 1`.
+- **The coinbase tag.** The node writes the
+  [coinbase tag](../stratum.md#the-coinbase-tag), so a client carries no
+  tag rules. It fits `operator_name` and the node line it makes from
+  `node_subversion` by the shared tag rules (`p2poolv2_coinbase_tag`), with
+  its own chain line: nothing is refused, a name that breaks the rules is
+  cut or left out, and an empty line is `Unknown`. `coinbase_prefix` is
+  `coinbase_script_head` followed by one push of the tag. Every node on a
+  share chain writes the same bytes for the same request, so a
+  `VerifyPayoutOutputs` answer matches. A `coinbase_script_head` that does
+  not start with the height push, or is longer than 23 bytes, is
+  `invalid-request`: 23 bytes, the push of a 64-byte tag and the 12-byte
+  extranonce fill the 100-byte scriptSig, and the height and the largest
+  aux flags of a node P2Pool runs on take 13.
 - **`EXACT_OUTPUTS`.** The coinbase's outputs are exactly these, in this
   order (only a witness commitment may follow, and BCH has none), with the
   given version, sequence and lock time, and its scriptSig is
@@ -173,10 +191,9 @@ node issued. Its Success and Error have the fields of
   own cannot use the set and moves to its next pool.
 - **Validation.** The job is checked as any declared job
   ([Rules a declared job must meet](../bch-job-declaration.md#rules-a-declared-job-must-meet)).
-  Its `coinbase_prefix` should carry a [coinbase tag](../stratum.md#the-coinbase-tag)
-  with the chain line of the node; a custom job without one is accepted
-  with a warning, and the outputs answer does not check it.
-  A coinbase that differs from the set is refused with the usual
+  Its scriptSig prefix is the answered `coinbase_prefix`, since the share
+  commitment binds it: a job that declares another prefix does not match
+  the outputs. A coinbase that differs from the set is refused with the usual
   `DeclareMiningJob.Error` or `SetCustomMiningJob.Error`; for a custom job
   the code is `invalid-custom-job`, with the reason, such as
   `invalid-pplns-outputs` or `invalid-coinbase-layout`, in the node's log.
@@ -247,7 +264,8 @@ takes over; none is set.
   learns nothing of the miner's transaction set. Full-Template reveals what
   base Job Declaration reveals.
 - The pool learns the token, the template's height, previous hash and bits
-  (public anyway), the scriptSig prefix, and the revenue, which hints at the
+  (public anyway), the scriptSig head, the operator name and node version
+  the block will show anyway, and the revenue, which hints at the
   template's total fees.
 - The pool chooses no transactions and cannot change the client's
   template; a refusal moves the client to its next pool.

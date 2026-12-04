@@ -2745,6 +2745,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "p2poolv2_coinbase_tag"
+version = "0.0.1-alpha"
+
+[[package]]
 name = "p2poolv2_config"
 version = "0.0.1-alpha"
 dependencies = [
@@ -2752,6 +2756,7 @@ dependencies = [
  "bitcoindrpc",
  "config",
  "ipnet",
+ "p2poolv2_coinbase_tag",
  "p2poolv2_wallet",
  "serde",
 ]

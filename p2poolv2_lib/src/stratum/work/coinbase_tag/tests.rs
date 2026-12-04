@@ -186,152 +186,15 @@ fn a_tag_without_an_operator_or_a_node_line_writes_every_line() {
     assert_eq!(tag.share_chain_id(), test_share_chain_id());
 }
 
-#[test]
-fn the_bchn_subversion_becomes_bchn_and_its_version() {
-    assert_eq!(
-        node_software_line("/Bitcoin Cash Node:29.2.1(EB32.0)/", MAX_NODE_LINE_LENGTH),
-        Ok("BCHN 29.2.1".to_string())
-    );
-}
-
-#[test]
-fn the_comments_of_a_bchn_subversion_are_dropped() {
-    assert_eq!(
-        node_software_line(
-            "/Bitcoin Cash Node:29.2.1(EB32.0; rig 7)/",
-            MAX_NODE_LINE_LENGTH
-        ),
-        Ok("BCHN 29.2.1".to_string())
-    );
-}
-
-#[test]
-fn the_knuth_subversion_becomes_knuth_and_its_version() {
-    assert_eq!(
-        node_software_line("/Knuth:1.7.0/", MAX_NODE_LINE_LENGTH),
-        Ok("Knuth 1.7.0".to_string())
-    );
-}
-
-/// BCHD announces its user agent name `/bchd` in lower case.
-#[test]
-fn the_bchd_subversion_becomes_bchd_and_its_version() {
-    assert_eq!(
-        node_software_line("/bchd:0.22.4/", MAX_NODE_LINE_LENGTH),
-        Ok("BCHD 0.22.4".to_string())
-    );
-}
-
-#[test]
-fn an_upper_case_bchd_subversion_becomes_bchd_and_its_version() {
-    assert_eq!(
-        node_software_line("/BCHD:0.22.4(EB32.0)/", MAX_NODE_LINE_LENGTH),
-        Ok("BCHD 0.22.4".to_string())
-    );
-}
-
-#[test]
-fn other_software_keeps_its_own_name_and_version() {
-    assert_eq!(
-        node_software_line("/Flowee:2025.10.1/", MAX_NODE_LINE_LENGTH),
-        Ok("Flowee 2025.10.1".to_string())
-    );
-}
-
-#[test]
-fn a_subversion_with_a_character_outside_the_name_rules_is_left_out() {
-    let error = node_software_line("/Cash+Node:1.0/", MAX_NODE_LINE_LENGTH).unwrap_err();
-    assert!(error.contains("'+'"), "{error}");
-}
-
-#[test]
-fn a_subversion_longer_than_the_node_line_cuts_its_name_and_keeps_its_version() {
-    assert_eq!(
-        node_software_line("/A Very Long Node Software:1.0.0/", MAX_NODE_LINE_LENGTH),
-        Ok("A Very Long Node 1.0.0".to_string())
-    );
-}
-
-#[test]
-fn an_empty_subversion_is_left_out() {
-    assert!(node_software_line("", MAX_NODE_LINE_LENGTH).is_err());
-}
-
-#[test]
-fn node_software_beside_the_longest_label_cuts_its_name_and_keeps_its_version() {
-    assert_eq!(
-        node_software_line("/Flowee:2025.10.1/", software_room("label-08")),
-        Ok("Flow 2025.10.1".to_string())
-    );
-}
-
-#[test]
-fn a_version_that_leaves_the_name_no_room_is_cut_with_the_line() {
-    assert_eq!(
-        node_software_line(
-            "/Node:2025.10.1-very-long-build/",
-            software_room("label-08")
-        ),
-        Ok("Node 2025.10.1".to_string())
-    );
-}
-
-#[test]
-fn a_subversion_without_a_version_is_cut_to_the_room() {
-    assert_eq!(
-        node_software_line(
-            "/A Very Long Node Software Name/",
-            software_room("label-08")
-        ),
-        Ok("A Very Long No".to_string())
-    );
-}
-
-#[test]
-fn bchn_fits_beside_the_longest_label() {
-    assert_eq!(
-        node_software_line(
-            "/Bitcoin Cash Node:29.2.1(EB32.0)/",
-            software_room("label-08")
-        ),
-        Ok("BCHN 29.2.1".to_string())
-    );
-}
-
-#[test]
-fn the_node_line_is_the_software_then_the_label() {
-    assert_eq!(node_line("BCHN 29.2.1", "node1"), "BCHN 29.2.1 node1");
-}
-
-#[test]
-fn the_node_line_is_the_label_alone_without_software() {
-    assert_eq!(node_line("", "node1"), "node1");
-}
-
-#[test]
-fn the_node_line_is_the_software_alone_without_a_label() {
-    assert_eq!(node_line("BCHN 29.2.1", ""), "BCHN 29.2.1");
-}
-
-#[test]
-fn the_node_line_is_unknown_without_software_or_a_label() {
-    assert_eq!(node_line("", ""), "Unknown");
-}
-
 /// The longest tag at the worst case of every other push of the scriptSig:
 /// a height past 8,388,607, the BCHD aux flags (`/bchd/` pushed), the
 /// extranonce and the nanosecond time, with merge mining, fills the 100
 /// bytes of a Bitcoin Cash scriptSig exactly.
 #[test]
 fn the_longest_tag_at_the_largest_other_pushes_fits_the_scriptsig() {
-    let software = node_software_line(
-        "/Bitcoin Cash Node:129.20.10(EB32.0)/",
-        software_room("label-08"),
-    )
-    .unwrap();
     let tag = NodeCoinbaseTag::new(
         "Longest-Operator-Name-24",
-        &node_line(&software, "label-08"),
+        "BCHN 129.20.10 label-08",
         test_share_chain_id(),
     );
     assert_eq!(tag.as_bytes().len(), MAX_COINBASE_TAG_BYTES);
@@ -517,6 +380,55 @@ fn an_empty_declared_prefix_is_refused() {
     assert!(check_declared_coinbase_tag(&[], test_share_chain_id()).is_err());
 }
 
+/// The prefix a node writes for a declared job is the head, then one push
+/// of the tag every example without a node label fits from the names the
+/// client sends: a name is cut or left out, never refused, and the tag
+/// passes the node's own check.
+#[test]
+fn a_declared_prefix_is_the_head_then_the_push_of_the_fitted_tag() {
+    let head = Builder::new().push_int(702).into_bytes();
+    let chains = [
+        test_share_chain_id(),
+        ShareChainId::from_parts(
+            BlockHash::from_byte_array([1; 32]),
+            "/p2pool/regtest/0101010/rules-a/1.0.0",
+        ),
+    ];
+    let examples = crate::config::coinbase_tag::examples::examples().unwrap();
+    let mut checked = 0;
+    for example in examples
+        .tags
+        .iter()
+        .filter(|example| example.node_label.is_none())
+    {
+        let Some(&chain) = chains
+            .iter()
+            .find(|chain| chain.as_bytes() == example.chain.as_slice())
+        else {
+            continue;
+        };
+        let prefix = declared_coinbase_prefix(
+            &head,
+            example.operator.as_deref().unwrap_or_default(),
+            example.subversion.as_deref().unwrap_or_default(),
+            chain,
+        )
+        .unwrap();
+
+        let tag = PushBytesBuf::try_from(example.tag.clone()).unwrap();
+        let push = Builder::new().push_slice(tag).into_bytes();
+        assert_eq!(prefix, [head.clone(), push].concat(), "{}", example.case);
+        assert_eq!(
+            check_declared_coinbase_tag(&prefix, chain),
+            Ok(()),
+            "{}",
+            example.case
+        );
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
 #[tokio::test]
 async fn the_node_tag_names_the_node_software_and_the_label() {
     let mock_server = MockServer::start().await;
@@ -583,8 +495,9 @@ async fn a_node_without_getnetworkinfo_gets_the_label_alone() {
     assert_eq!(tag.as_bytes(), b"P2Poolv2\x0fUnknown\x0fnode1\x0fzg690z");
 }
 
-/// Names that break the rules never stop the start: a long signature and
-/// label are cut to fit, and the tag is still written.
+/// Names that break the rules never stop the start: a long label is cut to
+/// fit, the signature is cut to what the node line leaves, and the tag is
+/// still written.
 #[tokio::test]
 async fn long_names_are_cut_and_the_tag_is_written() {
     let mock_server = MockServer::start().await;
@@ -597,7 +510,7 @@ async fn long_names_are_cut_and_the_tag_is_written() {
         .mount(&mock_server)
         .await;
     let mut stratum = StratumConfig::new_for_test_default();
-    stratum.pool_signature = Some("This Pool Name Is Too Long".to_string());
+    stratum.pool_signature = Some("This Pool Name Is Far Too Long To Fit".to_string());
     stratum.node_label = Some("node-label".to_string());
     let bitcoinrpc = BitcoinRpcConfig {
         url: mock_server.uri(),
@@ -614,6 +527,6 @@ async fn long_names_are_cut_and_the_tag_is_written() {
 
     assert_eq!(
         tag.as_bytes(),
-        b"P2Poolv2\x0fThis Pool Name Is Too Lo\x0fBCHN 29.2.1 node-lab\x0fzg690z"
+        b"P2Poolv2\x0fThis Pool Name Is Far Too L\x0fBCHN 29.2.1 node-lab\x0fzg690z"
     );
 }

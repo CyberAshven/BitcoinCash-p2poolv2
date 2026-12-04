@@ -1,0 +1,18 @@
+[package]
+name = "p2poolv2_coinbase_tag"
+description = "The coinbase tag of a P2Pool v2 share chain: its name rules, its lines and the shared examples, with no dependency"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+readme.workspace = true
+homepage.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lib]
+name = "p2poolv2_coinbase_tag"
+path = "src/lib.rs"

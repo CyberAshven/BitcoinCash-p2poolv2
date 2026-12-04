@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::block_template::BlockTemplate;
+use super::coinbase_tag::ShareChainId;
 use super::merge_tokens::MinerTokenJob;
 use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::shares::share_block::ShareTransaction;
@@ -105,6 +106,10 @@ pub struct JobTracker {
     /// from jobs so the current pool difficulty survives job expiry and
     /// reads the same live feed. `None` until the first notify is built.
     pool_target: RwLock<Option<CompactTarget>>,
+    /// The share chain the coinbase tag of this node names, whose chain line
+    /// `/jd_prepare` writes into the tag of a declared job. `None` until the
+    /// notifier starts.
+    share_chain_id: RwLock<Option<ShareChainId>>,
     /// Ids for jobs miners declare, apart from `latest_job_id`.
     declared_job_id: AtomicU64,
 }
@@ -122,6 +127,7 @@ impl JobTracker {
             latest_job_id: AtomicU64::new(timestamp),
             latest_network_bits: RwLock::new(None),
             pool_target: RwLock::new(None),
+            share_chain_id: RwLock::new(None),
             declared_job_id: AtomicU64::new(DECLARED_JOB_ID_BASE),
         }
     }
@@ -207,6 +213,28 @@ impl JobTracker {
             .write()
             .expect("network bits lock poisoned");
         *slot = Some(bits);
+    }
+
+    /// Record the share chain the coinbase tag of this node names.
+    ///
+    /// Called when the notifier starts, with the chain line every coinbase
+    /// it builds carries, so `/jd_prepare` writes the same one.
+    pub fn set_share_chain_id(&self, share_chain_id: ShareChainId) {
+        let mut slot = self
+            .share_chain_id
+            .write()
+            .expect("share chain id lock poisoned");
+        *slot = Some(share_chain_id);
+    }
+
+    /// The share chain the coinbase tag of this node names
+    /// ([`Self::set_share_chain_id`]). Returns None until the notifier
+    /// starts.
+    pub fn share_chain_id(&self) -> Option<ShareChainId> {
+        *self
+            .share_chain_id
+            .read()
+            .expect("share chain id lock poisoned")
     }
 
     /// Record the share target of the newest prepared notify.

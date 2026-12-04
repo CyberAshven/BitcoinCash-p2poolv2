@@ -931,14 +931,29 @@ fn test_pool_signature_option() {
         parsed_with_sig.pool_signature,
         Some("MyPool 1.0".to_string())
     );
-    assert_eq!(parsed_with_sig.coinbase_operator().name, "MyPool 1.0");
+    assert_eq!(coinbase_tag_of(&parsed_with_sig).operator, "MyPool 1.0");
 
     // A signature too long for the operator line is cut, never refused.
     let mut config_with_sig = StratumConfig::<Raw>::new_for_test_default();
-    config_with_sig.pool_signature = Some("MyPool 1.0 and some more bytes".to_string());
-    let parsed = config_with_sig.parse().unwrap();
-    assert_eq!(parsed.coinbase_operator().name, "MyPool 1.0 and some more");
-    assert!(parsed.coinbase_operator().change.is_some());
+    config_with_sig.pool_signature =
+        Some("MyPool 1.0 and some more bytes that do not fit".to_string());
+    let tag = coinbase_tag_of(&config_with_sig.parse().unwrap());
+    assert_eq!(tag.operator, "MyPool 1.0 and some more bytes that do n");
+    assert!(change_of(&tag, coinbase_tag::TagName::Operator).is_some());
+}
+
+/// The coinbase tag of a parsed config on a node that reports no
+/// subversion.
+fn coinbase_tag_of(config: &StratumConfig<Parsed>) -> coinbase_tag::FittedCoinbaseTag {
+    coinbase_tag::fit_coinbase_tag(config.coinbase_tag_names(None), b"zg690z")
+}
+
+/// What was done to the name `name` in `tag`.
+fn change_of(tag: &coinbase_tag::FittedCoinbaseTag, name: coinbase_tag::TagName) -> Option<&str> {
+    tag.changes
+        .iter()
+        .find(|change| change.name == name)
+        .map(|change| change.change.as_str())
 }
 
 /// The old 16-byte limit is gone: an operator line of 24 characters is
@@ -947,71 +962,93 @@ fn test_pool_signature_option() {
 fn test_a_pool_signature_of_24_characters_is_accepted() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.pool_signature = Some("Longest-Operator-Name-24".to_string());
-    let parsed = config.parse().unwrap();
-    assert_eq!(parsed.coinbase_operator().name, "Longest-Operator-Name-24");
-    assert_eq!(parsed.coinbase_operator().change, None);
+    let tag = coinbase_tag_of(&config.parse().unwrap());
+    assert_eq!(tag.operator, "Longest-Operator-Name-24");
+    assert_eq!(tag.changes, []);
 }
 
 #[test]
 fn test_the_old_default_pool_signature_gives_the_unknown_operator() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.pool_signature = Some("P2Poolv2".to_string());
-    assert_eq!(config.parse().unwrap().coinbase_operator().name, "Unknown");
+    assert_eq!(
+        coinbase_tag_of(&config.parse().unwrap()).operator,
+        "Unknown"
+    );
 }
 
 #[test]
 fn test_an_unset_pool_signature_gives_the_unknown_operator() {
     let config = StratumConfig::<Raw>::new_for_test_default();
-    assert_eq!(config.parse().unwrap().coinbase_operator().name, "Unknown");
+    assert_eq!(
+        coinbase_tag_of(&config.parse().unwrap()).operator,
+        "Unknown"
+    );
 }
 
 #[test]
 fn test_a_pool_signature_with_an_email_starts_with_the_unknown_operator() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.pool_signature = Some("pool@example.com".to_string());
-    let operator = config.parse().unwrap().coinbase_operator();
-    assert_eq!(operator.name, "Unknown");
-    assert!(operator.change.unwrap().contains("'@'"));
+    let tag = coinbase_tag_of(&config.parse().unwrap());
+    assert_eq!(tag.operator, "Unknown");
+    assert!(
+        change_of(&tag, coinbase_tag::TagName::Operator)
+            .unwrap()
+            .contains("'@'")
+    );
 }
 
 #[test]
 fn test_a_pool_signature_with_an_address_starts_with_the_unknown_operator() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.pool_signature = Some("qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a".to_string());
-    let operator = config.parse().unwrap().coinbase_operator();
-    assert_eq!(operator.name, "Unknown");
-    assert!(operator.change.unwrap().contains("may be an address"));
+    let tag = coinbase_tag_of(&config.parse().unwrap());
+    assert_eq!(tag.operator, "Unknown");
+    assert!(
+        change_of(&tag, coinbase_tag::TagName::Operator)
+            .unwrap()
+            .contains("may be an address")
+    );
 }
 
 #[test]
 fn test_a_node_label_is_kept() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.node_label = Some("node1".to_string());
-    assert_eq!(config.parse().unwrap().coinbase_node_label().name, "node1");
+    assert_eq!(coinbase_tag_of(&config.parse().unwrap()).node, "node1");
 }
 
 #[test]
-fn test_an_unset_node_label_is_empty() {
+fn test_an_unset_node_label_leaves_the_node_line_unknown() {
     let config = StratumConfig::<Raw>::new_for_test_default();
-    assert_eq!(config.parse().unwrap().coinbase_node_label().name, "");
+    assert_eq!(coinbase_tag_of(&config.parse().unwrap()).node, "Unknown");
 }
 
 #[test]
 fn test_a_node_label_over_its_length_is_cut() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.node_label = Some("node-label".to_string());
-    let label = config.parse().unwrap().coinbase_node_label();
-    assert_eq!(label.name, "node-lab");
-    assert!(label.change.unwrap().contains("the 8 characters that fit"));
+    let tag = coinbase_tag_of(&config.parse().unwrap());
+    assert_eq!(tag.node, "node-lab");
+    assert!(
+        change_of(&tag, coinbase_tag::TagName::NodeLabel)
+            .unwrap()
+            .contains("the 8 characters that fit")
+    );
 }
 
 #[test]
 fn test_a_node_label_with_a_url_is_left_out() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.node_label = Some("x.io/a".to_string());
-    let label = config.parse().unwrap().coinbase_node_label();
-    assert_eq!(label.name, "");
-    assert!(label.change.unwrap().contains("'/'"));
+    let tag = coinbase_tag_of(&config.parse().unwrap());
+    assert_eq!(tag.node, "Unknown");
+    assert!(
+        change_of(&tag, coinbase_tag::TagName::NodeLabel)
+            .unwrap()
+            .contains("'/'")
+    );
 }
 
 #[test]

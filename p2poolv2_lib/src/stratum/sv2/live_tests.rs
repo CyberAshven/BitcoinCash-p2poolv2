@@ -25,12 +25,12 @@ use crate::test_utils::{
     TestSv2Client, test_bch_custom_coinbase, test_bch_custom_job_with_aux,
     test_bch_prepared_for_template, test_bch_solve_custom_job, test_bch_stratum_context,
     test_coinbase_only_from, test_custom_job_from_payout_outputs, test_declared_coinbase_parts,
-    test_declared_script_prefix, test_payout_outputs_request, test_sv2_authority, test_sv2_setup,
+    test_declared_script_head, test_payout_outputs_request, test_sv2_authority, test_sv2_setup,
 };
 use binary_sv2::{B016M, B032, B064K, B0255, Deserialize, Seq064K, U256};
 use bitcoin::consensus::{deserialize, serialize};
 use bitcoin::hashes::Hash;
-use bitcoin::script::{Builder, Instruction, PushBytesBuf, Script};
+use bitcoin::script::{Builder, Instruction, Script};
 use bitcoin::{Address, Amount, Block, BlockHash, Network, PubkeyHash, Transaction, TxOut};
 use bitcoindrpc::BitcoindRpcClient;
 use common_messages_sv2::{
@@ -673,8 +673,8 @@ async fn bchn_jobs_on_requested_payout_outputs_reach_both_real_nodes() {
         &extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION]),
     )
     .unwrap();
-    // The client's own scriptSig prefix, which P2Pool never chose.
-    let full_prefix = test_declared_script_prefix(full_height);
+    // The client's own scriptSig head, which P2Pool never chose.
+    let full_head = test_declared_script_head(full_height);
 
     let mut full_jdc = TestSv2Client::connect(address, authority.public_key).await;
     full_jdc
@@ -718,7 +718,7 @@ async fn bchn_jobs_on_requested_payout_outputs_reach_both_real_nodes() {
                     &token,
                     prepared.template(),
                     full_value,
-                    &full_prefix,
+                    &full_head,
                 ),
             )
             .unwrap(),
@@ -729,13 +729,8 @@ async fn bchn_jobs_on_requested_payout_outputs_reach_both_real_nodes() {
         .await;
     let success = RequestPayoutOutputsSuccess::from_bytes(&mut success_payload).unwrap();
     assert_eq!(success.flags, EXACT_OUTPUTS);
-    let mut request_bytes = test_custom_job_from_payout_outputs(
-        &success,
-        &token,
-        prepared.template(),
-        &full_prefix,
-        &transactions,
-    );
+    let mut request_bytes =
+        test_custom_job_from_payout_outputs(&success, &token, prepared.template(), &transactions);
     let mut request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let (coinbase_prefix, coinbase_suffix) = test_declared_coinbase_parts(&request);
     let transaction_bytes = transactions.iter().map(serialize).collect::<Vec<_>>();
@@ -867,7 +862,7 @@ async fn bchn_jobs_on_requested_payout_outputs_reach_both_real_nodes() {
     template_sender.send(Some(Arc::clone(&prepared))).unwrap();
     mining.receive(MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB).await;
     mining.receive(MESSAGE_TYPE_MINING_SET_NEW_PREV_HASH).await;
-    let private_prefix = test_declared_script_prefix(private_height);
+    let private_head = test_declared_script_head(private_height);
     let mut private_jdc = TestSv2Client::connect(address, authority.public_key).await;
     private_jdc
         .send_message(
@@ -907,7 +902,7 @@ async fn bchn_jobs_on_requested_payout_outputs_reach_both_real_nodes() {
                     &token,
                     prepared.template(),
                     private_value,
-                    &private_prefix,
+                    &private_head,
                 ),
             )
             .unwrap(),
@@ -921,7 +916,6 @@ async fn bchn_jobs_on_requested_payout_outputs_reach_both_real_nodes() {
         &success,
         &token,
         prepared.template(),
-        &private_prefix,
         std::slice::from_ref(&private_transaction),
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
@@ -1120,12 +1114,7 @@ async fn a_running_node_serves_requested_payout_outputs() {
     let mut mining = TestSv2Client::connect(address, authority).await;
     let job = running_node_job(&mut mining, &identity).await;
     let template = job.template;
-    let mut tag = b"P2Poolv2\x0fstandard client\x0f\x0f".to_vec();
-    tag.extend_from_slice(&job.chain_line);
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .push_slice(PushBytesBuf::try_from(tag).unwrap())
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let extensions = encode_extension_frame(
         EXTENSIONS_NEGOTIATION,
         REQUEST_EXTENSIONS,
@@ -1156,7 +1145,7 @@ async fn a_running_node_serves_requested_payout_outputs() {
             PAYOUT_OUTPUTS_EXTENSION,
             REQUEST_PAYOUT_OUTPUTS,
             false,
-            &test_payout_outputs_request(3, &token, &stale, template.coinbasevalue, &prefix),
+            &test_payout_outputs_request(3, &token, &stale, template.coinbasevalue, &head),
         )
         .unwrap(),
     )
@@ -1170,11 +1159,19 @@ async fn a_running_node_serves_requested_payout_outputs() {
         json!({"step": "refused", "prev_hash": stale.previousblockhash, "error_code": String::from_utf8_lossy(refused.error_code.as_bytes())})
     );
 
-    let mut success_payload = request_payout_outputs(&mut jdc, 4, &token, &template, &prefix).await;
+    let mut success_payload = request_payout_outputs(&mut jdc, 4, &token, &template, &head).await;
     let success = RequestPayoutOutputsSuccess::from_bytes(&mut success_payload).unwrap();
     let outputs: Vec<TxOut> = deserialize(success.coinbase_tx_outputs.as_bytes()).unwrap();
     assert_eq!(success.flags, EXACT_OUTPUTS);
     assert_eq!(success.coinbase_tx_locktime, template.height - 1);
+    // The node writes the tag after the head, with its own chain line.
+    assert!(success.coinbase_prefix.as_bytes().starts_with(&head));
+    assert!(
+        success
+            .coinbase_prefix
+            .as_bytes()
+            .ends_with(&job.chain_line)
+    );
     assert_eq!(
         outputs
             .iter()
@@ -1188,8 +1185,7 @@ async fn a_running_node_serves_requested_payout_outputs() {
     );
 
     // Declare an empty block on the answered outputs, then install it.
-    let mut request_bytes =
-        test_custom_job_from_payout_outputs(&success, &token, &template, &prefix, &[]);
+    let mut request_bytes = test_custom_job_from_payout_outputs(&success, &token, &template, &[]);
     let mut request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     request.channel_id = job.channel_id;
     let (coinbase_prefix, coinbase_suffix) = test_declared_coinbase_parts(&request);
@@ -1244,13 +1240,13 @@ async fn a_running_node_serves_requested_payout_outputs() {
     .await;
     let mut current = TestSv2Client::connect(address, authority).await;
     let current_template = running_node_job(&mut current, &identity).await.template;
-    let fresh_prefix = Builder::new()
+    let fresh_head = Builder::new()
         .push_int(i64::from(current_template.height))
         .push_slice(b"standard client")
         .into_bytes();
     let fresh_token = allocate_token(&mut jdc, 6, &identity).await;
     let mut fresh_payload =
-        request_payout_outputs(&mut jdc, 7, &fresh_token, &current_template, &fresh_prefix).await;
+        request_payout_outputs(&mut jdc, 7, &fresh_token, &current_template, &fresh_head).await;
     let fresh = RequestPayoutOutputsSuccess::from_bytes(&mut fresh_payload).unwrap();
     let fresh_outputs: Vec<TxOut> = deserialize(fresh.coinbase_tx_outputs.as_bytes()).unwrap();
     assert_ne!(fresh_outputs, outputs);
@@ -1281,26 +1277,21 @@ async fn allocate_token(jdc: &mut TestSv2Client, request_id: u32, identity: &str
 }
 
 /// Ask for the outputs of `token` on `template`, paying out the template's
-/// whole coinbase value. Returns the `RequestPayoutOutputs.Success` payload.
+/// whole coinbase value, after the scriptSig `head`. Returns the
+/// `RequestPayoutOutputs.Success` payload.
 async fn request_payout_outputs(
     jdc: &mut TestSv2Client,
     request_id: u32,
     token: &[u8],
     template: &BlockTemplate,
-    prefix: &[u8],
+    head: &[u8],
 ) -> Vec<u8> {
     jdc.send(
         encode_extension_frame(
             PAYOUT_OUTPUTS_EXTENSION,
             REQUEST_PAYOUT_OUTPUTS,
             false,
-            &test_payout_outputs_request(
-                request_id,
-                token,
-                template,
-                template.coinbasevalue,
-                prefix,
-            ),
+            &test_payout_outputs_request(request_id, token, template, template.coinbasevalue, head),
         )
         .unwrap(),
     )

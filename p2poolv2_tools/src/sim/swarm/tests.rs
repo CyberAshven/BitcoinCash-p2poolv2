@@ -35,6 +35,7 @@ fn settings(node_count: usize) -> SwarmSettings {
         pool_signature_prefix: "P2Pool-sim-".to_string(),
         dial_fanout: 3,
         profile: "release".to_string(),
+        sim_binary: None,
         payout_levels: Vec::new(),
         weak_shares: false,
         weak_asks: Vec::new(),

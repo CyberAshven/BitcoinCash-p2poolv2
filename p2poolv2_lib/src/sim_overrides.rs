@@ -247,7 +247,8 @@ pub fn init_propagation_delay(ms: u64) {
     SIM_PROPAGATION_DELAY_MS.set(ms).ok();
 }
 
-/// Spawn a delayed broadcast of a share block to peers.
+/// Spawn a delayed broadcast of a share block to peers, with `bch_headers`,
+/// the Bitcoin Cash headers it carries, as a production node sends them.
 ///
 /// Computes a jittered delay from the configured base propagation delay,
 /// then spawns a task that sleeps and sends. All delay/jitter complexity
@@ -258,6 +259,7 @@ pub fn init_propagation_delay(ms: u64) {
 pub fn spawn_delayed_broadcast(
     swarm_tx: tokio::sync::mpsc::Sender<SwarmSend<ResponseChannel<Message>>>,
     share_block: ShareBlock,
+    bch_headers: Vec<bitcoin::block::Header>,
 ) {
     let mut share_block = share_block;
     alter_weak_copy(&mut share_block);
@@ -273,7 +275,7 @@ pub fn spawn_delayed_broadcast(
             tokio::time::sleep(delay).await;
         }
         if swarm_tx
-            .send(SwarmSend::BroadcastBlock(share_block, Vec::new()))
+            .send(SwarmSend::BroadcastBlock(share_block, bch_headers))
             .await
             .is_err()
         {

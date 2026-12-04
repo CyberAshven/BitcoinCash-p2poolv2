@@ -2,6 +2,7 @@
 members = [
     "bitcoindrpc",
     "p2poolv2_wallet",
+    "p2poolv2_coinbase_tag",
     "p2poolv2_config",
     "p2poolv2_lib",
     "p2poolv2_node",
@@ -44,6 +45,41 @@ panic = "abort"
 
 [profile.bench]
 debug = true
+
+# Bitcoin Cash fork: the covenant tests run Bitcoin Cash scripts in the
+# libauth VM, which checks signatures and hashes with pure-Rust crates. Built
+# without optimisation those crates made the covenant tests over half of the
+# test suite's time. Only these packages are optimised in dev and test
+# builds; debug assertions and overflow checks stay on, and the workspace
+# crates keep opt-level 0 for debugging.
+[profile.dev.package.libauth]
+opt-level = 2
+[profile.dev.package.k256]
+opt-level = 2
+[profile.dev.package.ecdsa]
+opt-level = 2
+[profile.dev.package.elliptic-curve]
+opt-level = 2
+[profile.dev.package.primeorder]
+opt-level = 2
+[profile.dev.package.crypto-bigint]
+opt-level = 2
+[profile.dev.package.ff]
+opt-level = 2
+[profile.dev.package.group]
+opt-level = 2
+[profile.dev.package.sha1]
+opt-level = 2
+[profile.dev.package.sha2]
+opt-level = 2
+[profile.dev.package.ripemd]
+opt-level = 2
+[profile.dev.package.hmac]
+opt-level = 2
+[profile.dev.package.digest]
+opt-level = 2
+[profile.dev.package.block-buffer]
+opt-level = 2
 
 # The profile that 'dist' will build with
 [profile.dist]
@@ -96,6 +132,7 @@ tokio-util = { version = "0.7.15", features = ["codec"] }
 tokio-stream = "0.1.17"
 bitcoindrpc = { path = "bitcoindrpc" }
 p2poolv2_wallet = { path = "p2poolv2_wallet" }
+p2poolv2_coinbase_tag = { path = "p2poolv2_coinbase_tag" }
 p2poolv2_config = { path = "p2poolv2_config" }
 p2poolv2_api = { path = "p2poolv2_api" }
 p2poolv2_electrum = { path = "p2poolv2_electrum" }

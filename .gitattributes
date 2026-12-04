@@ -20,3 +20,6 @@ p2poolv2_photon_payout/*.cash text eol=lf
 
 # The supply-chain scanner runs under bash on every OS, Git Bash included.
 .agents/skills/**/*.sh text eol=lf
+
+# The shared coinbase tag examples: other programs keep a byte-for-byte copy.
+p2poolv2_coinbase_tag/coinbase-tag-examples.tsv text eol=lf

@@ -591,6 +591,8 @@ pub async fn start_notify(
             return;
         }
     };
+    // `/jd_prepare` writes the chain line of the jobs built here.
+    tracker.set_share_chain_id(coinbase_tag.share_chain_id());
 
     let mut notify_context = NotifyContext {
         chain_store_handle,

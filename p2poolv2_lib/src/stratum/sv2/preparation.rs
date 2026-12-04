@@ -21,6 +21,11 @@ use bitcoin::consensus::serialize;
 use bitcoin::hashes::Hash;
 use std::fmt;
 
+/// The bytes of a declared coinbase before its scriptSig: the version, the
+/// count of its one input, the null outpoint and the one-byte length of a
+/// scriptSig of at most 100 bytes.
+const SCRIPT_SIG_OFFSET: usize = 4 + 1 + 36 + 1;
+
 #[derive(Debug)]
 pub struct PreparedCoinbase {
     pub prefix: Vec<u8>,
@@ -29,6 +34,14 @@ pub struct PreparedCoinbase {
 }
 
 impl PreparedCoinbase {
+    /// The coinbase scriptSig before the extranonce, as
+    /// `SetCustomMiningJob.coinbase_prefix` carries it. In the prefix it
+    /// follows the version, the input count, the null outpoint and the
+    /// scriptSig length.
+    pub fn script_prefix(&self) -> &[u8] {
+        &self.prefix[SCRIPT_SIG_OFFSET..]
+    }
+
     /// The coinbase's outputs as `SetCustomMiningJob.coinbase_tx_outputs`
     /// carries them: a CompactSize count, then the serialized outputs. In
     /// the suffix they sit between the input's sequence and the lock time.
@@ -134,8 +147,7 @@ pub fn prepare_declared_coinbase(
     check_bch_coinbase_limit(&coinbase, split)
         .map_err(|error| PreparationError::TooLarge(error.to_string()))?;
     let raw = serialize(&coinbase);
-    // Version, singleton input count, null outpoint and bounded script length.
-    let offset = 4 + 1 + 36 + 1 + descriptor.prefix.len();
+    let offset = SCRIPT_SIG_OFFSET + descriptor.prefix.len();
     let end = offset + EXTRANONCE_SEPARATOR.len();
     if raw.get(offset..end) != Some(EXTRANONCE_SEPARATOR.as_slice()) {
         return Err(PreparationError::Invalid(

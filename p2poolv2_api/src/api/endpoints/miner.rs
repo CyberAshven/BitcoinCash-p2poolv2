@@ -726,7 +726,7 @@ mod tests {
     use p2poolv2_lib::shares::merge_mining::MergeMiningCommitment;
     use p2poolv2_lib::shares::share_commitment::ShareCommitment;
     use p2poolv2_lib::stratum::sv2::preparation::prepare_coinbase;
-    use p2poolv2_lib::test_utils::test_bch_job_token_and_template;
+    use p2poolv2_lib::test_utils::{test_bch_job_token_and_template, test_share_chain_id};
     use std::collections::HashMap;
 
     /// Hash of the Bitcoin Cash share owner the BCH test genesis names.
@@ -912,6 +912,9 @@ mod tests {
             .await
             .unwrap();
         update_window(&state);
+        state
+            .tracker_handle
+            .set_share_chain_id(test_share_chain_id());
         let (mut token, template) = test_bch_job_token_and_template();
         state.tracker_handle.insert_job(
             Arc::clone(&template),
@@ -929,12 +932,19 @@ mod tests {
             hash: CASH_SHARE_HASH,
         }
         .encode();
-        let prefix = Builder::new()
+        let head = Builder::new()
             .push_int(i64::from(template.height))
             .into_bytes();
-        let mut body = serde_json::json!({"version":1,"token":hex::encode(&token),"payout":payout,
+        // The node writes the tag after the head, with the chain line of its
+        // share chain.
+        let prefix = Builder::new()
+            .push_int(i64::from(template.height))
+            .push_slice(b"P2Poolv2\x0fminer\x0fKnuth 1.7.0\x0fzg690z")
+            .into_bytes();
+        let mut body = serde_json::json!({"version":2,"token":hex::encode(&token),"payout":payout,
             "share_owner":owner,"height":template.height,"nbits":u32::from_str_radix(&template.bits,16).unwrap(),
-            "previous_hash":template.previousblockhash,"coinbase_value":template.coinbasevalue,"script_prefix":hex::encode(&prefix),
+            "previous_hash":template.previousblockhash,"coinbase_value":template.coinbasevalue,"script_head":hex::encode(&head),
+            "operator_name":"miner","node_subversion":"/Knuth:1.7.0/",
             "auxiliary":{"root":vec![0u8;32],"height":0,"salt":0}});
         let response = super::super::jd_prepare::prepare(
             State(Arc::clone(&state)),
@@ -969,13 +979,25 @@ mod tests {
             template.coinbasevalue,
             template.height,
             BchCoinbase {
-                prefix,
+                prefix: prefix.clone(),
                 merge_mining: MergeMiningCommitment::empty(),
             },
         )
         .unwrap();
+        assert_eq!(response["version"], 2);
+        assert_eq!(response["script_prefix"], hex::encode(&prefix));
         assert_eq!(response["coinbase_prefix"], hex::encode(expected.prefix));
         assert_eq!(response["coinbase_suffix"], hex::encode(expected.suffix));
+        body["version"] = serde_json::json!(1);
+        assert!(
+            super::super::jd_prepare::prepare(
+                State(Arc::clone(&state)),
+                Json(serde_json::from_value(body.clone()).unwrap())
+            )
+            .await
+            .is_err()
+        );
+        body["version"] = serde_json::json!(2);
         body["previous_hash"] = serde_json::json!("00".repeat(32));
         assert!(
             super::super::jd_prepare::prepare(
