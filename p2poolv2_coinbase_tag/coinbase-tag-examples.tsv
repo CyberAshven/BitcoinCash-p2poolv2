@@ -1,9 +1,11 @@
 # The coinbase tag of a P2Pool v2 share chain: shared examples.
 #
 # Every program that writes or reads the tag tests against this file:
-# P2Pool (p2poolv2_coinbase_tag), and the Job Declaration clients that mine
-# on it. Programs in other languages keep a copy, byte for byte. The rules
-# are in docs/stratum.md, "The coinbase tag", and p2poolv2_coinbase_tag/src.
+# P2Pool (p2poolv2_coinbase_tag), and programs that read tags, such as
+# explorers. A Job Declaration client of 0x5052 or /jd_prepare sends names
+# and the node writes its tag, so it needs no copy. Programs in other
+# languages keep a copy, byte for byte. The rules are in docs/stratum.md,
+# "The coinbase tag", and p2poolv2_coinbase_tag/src.
 #
 # One example a line, fields split by a tab; "#" starts a comment line.
 #

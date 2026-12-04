@@ -5,6 +5,8 @@
 //! Read-only preparation against this node's verified PPLNS snapshot. The
 //! external miner keeps its transaction set and uses the resulting coinbase
 //! in the standard SV2 Job Declaration messages on the public pool's listener.
+//! The node writes the coinbase tag after the miner's scriptSig head, as it
+//! does for the requested payout outputs (`0x5052`).
 
 use crate::api::{error::ApiError, server::AppState};
 use axum::{Json, extract::State};
@@ -15,6 +17,7 @@ use p2poolv2_lib::shares::{
     share_commitment::ShareCommitment,
 };
 use p2poolv2_lib::stratum::sv2::preparation::prepare_coinbase;
+use p2poolv2_lib::stratum::work::coinbase_tag::{MAX_SCRIPT_HEAD_BYTES, declared_coinbase_prefix};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -29,7 +32,9 @@ pub(crate) struct PrepareRequest {
     nbits: u32,
     previous_hash: String,
     coinbase_value: u64,
-    script_prefix: String,
+    script_head: String,
+    operator_name: String,
+    node_subversion: String,
     auxiliary: MergeMiningCommitment,
 }
 
@@ -40,6 +45,7 @@ pub(crate) struct PrepareResponse {
     anchor: String,
     height: u32,
     coinbase_value: u64,
+    script_prefix: String,
     coinbase_prefix: String,
     coinbase_suffix: String,
     extranonce_size: u8,
@@ -49,11 +55,13 @@ pub(crate) async fn prepare(
     State(state): State<Arc<AppState>>,
     Json(request): Json<PrepareRequest>,
 ) -> Result<Json<PrepareResponse>, ApiError> {
-    if request.version != 1
+    if request.version != 2
         || request.token.len() > 510
         || request.payout.len() > 120
         || request.share_owner.len() > 120
-        || request.script_prefix.len() > 176
+        || request.script_head.len() > 2 * MAX_SCRIPT_HEAD_BYTES
+        || request.operator_name.len() > 255
+        || request.node_subversion.len() > 255
     {
         return Err(ApiError::BadRequest(
             "unsupported or oversized preparation request".into(),
@@ -102,6 +110,10 @@ pub(crate) async fn prepare(
             "preparation and selected BCH tips differ".into(),
         ));
     }
+    let share_chain_id = state
+        .tracker_handle
+        .share_chain_id()
+        .ok_or_else(|| ApiError::ServiceUnavailable("share chain id unavailable".into()))?;
     let window = state
         .pplns_window
         .as_ref()
@@ -118,9 +130,16 @@ pub(crate) async fn prepare(
             &state.chain_store_handle,
         )
         .await?;
+    let script_head = hex::decode(&request.script_head)
+        .map_err(|_| ApiError::BadRequest("invalid script head".into()))?;
     let descriptor = BchCoinbase {
-        prefix: hex::decode(&request.script_prefix)
-            .map_err(|_| ApiError::BadRequest("invalid script prefix".into()))?,
+        prefix: declared_coinbase_prefix(
+            &script_head,
+            &request.operator_name,
+            &request.node_subversion,
+            share_chain_id,
+        )
+        .map_err(ApiError::BadRequest)?,
         merge_mining: request.auxiliary,
     };
     let prepared = prepare_coinbase(
@@ -133,11 +152,12 @@ pub(crate) async fn prepare(
     )
     .map_err(ApiError::BadRequest)?;
     Ok(Json(PrepareResponse {
-        version: 1,
+        version: 2,
         token_hash: hex::encode(prepared.token_hash),
         anchor: anchor.to_string(),
         height: request.height,
         coinbase_value: request.coinbase_value,
+        script_prefix: hex::encode(prepared.script_prefix()),
         coinbase_prefix: hex::encode(prepared.prefix),
         coinbase_suffix: hex::encode(prepared.suffix),
         extranonce_size: 12,

@@ -362,10 +362,14 @@ async fn handle_messages(
                         .as_deref()
                         .and_then(|channels| channels.payout_identity(user))
                 };
+                // The chain line of the coinbase tag the answer writes.
+                let share_chain_id =
+                    current_template(template_rx).and_then(|prepared| prepared.share_chain_id());
                 frames.extend(connection.handle_verify_payout_outputs(
                     &mut payload,
                     identity_of,
                     anchor_weights,
+                    share_chain_id,
                 )?);
             } else {
                 frames.extend(connection.handle_payout_outputs(message_type, &mut payload)?);
@@ -433,7 +437,8 @@ async fn handle_messages(
     Ok(frames)
 }
 
-/// The latest prepared template, for a new channel's first job.
+/// The latest prepared template, for a new channel's first job and for the
+/// share chain a `VerifyPayoutOutputs` answer's coinbase tag names.
 ///
 /// Reads without marking the template seen: [`next_template`] must still
 /// wake for it so every open channel gets the job. Marking it here dropped

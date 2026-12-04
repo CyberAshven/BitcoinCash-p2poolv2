@@ -15,9 +15,9 @@ use crate::stratum::sv2::payout_outputs::{
     VERIFY_PAYOUT_OUTPUTS_ERROR, VERIFY_PAYOUT_OUTPUTS_SUCCESS, VERIFY_RATE_LIMITED,
 };
 use crate::test_utils::{
-    TestShareBlockBuilder, test_bch_prepared, test_bch_prepared_anchored,
-    test_bch_prepared_for_template, test_payout_outputs_request,
-    test_verify_payout_outputs_request,
+    TEST_DECLARED_COINBASE_TAG, TestShareBlockBuilder, test_bch_prepared,
+    test_bch_prepared_anchored, test_bch_prepared_for_template, test_declared_script_head,
+    test_payout_outputs_request, test_share_chain_id, test_verify_payout_outputs_request,
 };
 use binary_sv2::{B016M, U256};
 use bitcoin::absolute::LockTime;
@@ -906,9 +906,7 @@ fn a_ninth_outstanding_payout_set_closes_the_connection() {
     };
     let prepared = test_bch_prepared();
     let template = prepared.template();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let mut tokens = Vec::with_capacity(MAX_PAYOUT_SETS + 1);
     for request_id in 0..=MAX_PAYOUT_SETS as u32 {
         let allocated = connection
@@ -920,14 +918,14 @@ fn a_ninth_outstanding_payout_set_closes_the_connection() {
     }
     for token in &tokens[..MAX_PAYOUT_SETS] {
         let mut request =
-            test_payout_outputs_request(1, token, template, template.coinbasevalue, &prefix);
+            test_payout_outputs_request(1, token, template, template.coinbasevalue, &head);
         let answered = connection
             .handle_payout_outputs(REQUEST_PAYOUT_OUTPUTS, &mut request)
             .unwrap();
         assert_eq!(answered[0][2], REQUEST_PAYOUT_OUTPUTS_SUCCESS);
     }
     let mut again =
-        test_payout_outputs_request(2, &tokens[0], template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(2, &tokens[0], template, template.coinbasevalue, &head);
     let answered = connection
         .handle_payout_outputs(REQUEST_PAYOUT_OUTPUTS, &mut again)
         .unwrap();
@@ -938,7 +936,7 @@ fn a_ninth_outstanding_payout_set_closes_the_connection() {
         &tokens[MAX_PAYOUT_SETS],
         template,
         template.coinbasevalue,
-        &prefix,
+        &head,
     );
 
     assert_eq!(
@@ -975,11 +973,9 @@ fn a_payout_request_for_a_used_token_is_refused() {
     assert!(connection.take_declared_job(&token).is_ok());
     let prepared = test_bch_prepared();
     let template = prepared.template();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let mut request =
-        test_payout_outputs_request(2, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(2, &token, template, template.coinbasevalue, &head);
 
     let answered = connection
         .handle_payout_outputs(REQUEST_PAYOUT_OUTPUTS, &mut request)
@@ -1033,11 +1029,9 @@ fn a_granted_allocation_reserves_room_for_the_answered_outputs() {
 
     let prepared = test_bch_prepared();
     let template = prepared.template();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let mut request =
-        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(1, &token, template, template.coinbasevalue, &head);
     let answered = connection
         .handle_payout_outputs(REQUEST_PAYOUT_OUTPUTS, &mut request)
         .unwrap();
@@ -1144,9 +1138,7 @@ fn issuer_and_verifier_frames() -> (Vec<u8>, Vec<u8>) {
         .expect("the issuer's window pays the share");
     let prepared = test_bch_prepared_anchored(anchor, weights);
     let template = &prepared.template().clone();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let identity = requesting_identity();
     let cache = PoolTransactionCache::new();
     cache.set_prepared(prepared);
@@ -1167,7 +1159,7 @@ fn issuer_and_verifier_frames() -> (Vec<u8>, Vec<u8>) {
     let allocated = AllocateMiningJobTokenSuccess::from_bytes(&mut payload).unwrap();
     let token = allocated.mining_job_token.as_bytes().to_vec();
     let mut request =
-        test_payout_outputs_request(11, &token, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(11, &token, template, template.coinbasevalue, &head);
     let issued = issuer
         .handle_payout_outputs(REQUEST_PAYOUT_OUTPUTS, &mut request)
         .unwrap();
@@ -1177,13 +1169,14 @@ fn issuer_and_verifier_frames() -> (Vec<u8>, Vec<u8>) {
         "miner",
         template,
         template.coinbasevalue,
-        &prefix,
+        &head,
     );
     let verified = Sv2Connection::new(registry())
         .handle_verify_payout_outputs(
             &mut verify,
             |_| Some(identity.clone()),
             Some(&verifier_window),
+            Some(test_share_chain_id()),
         )
         .unwrap();
     (issued[0].clone(), verified[0].clone())
@@ -1191,7 +1184,8 @@ fn issuer_and_verifier_frames() -> (Vec<u8>, Vec<u8>) {
 
 /// Two nodes, each with its own store of the same share chain: the issuer's
 /// `RequestPayoutOutputs.Success` payload is the verifier's
-/// `VerifyPayoutOutputs.Success` payload.
+/// `VerifyPayoutOutputs.Success` payload, the prefix with the tag both
+/// nodes write and the outputs alike.
 #[test]
 fn a_second_node_recomputes_the_issuing_nodes_outputs() {
     let (issued, verified) = issuer_and_verifier_frames();
@@ -1199,6 +1193,18 @@ fn a_second_node_recomputes_the_issuing_nodes_outputs() {
     assert_eq!(issued[2], REQUEST_PAYOUT_OUTPUTS_SUCCESS);
     assert_eq!(verified[2], VERIFY_PAYOUT_OUTPUTS_SUCCESS);
     assert_eq!(response_payload(&issued), response_payload(&verified));
+    let mut issued = response_payload(&issued);
+    let mut verified = response_payload(&verified);
+    let issued = RequestPayoutOutputsSuccess::from_bytes(&mut issued).unwrap();
+    let verified = RequestPayoutOutputsSuccess::from_bytes(&mut verified).unwrap();
+    assert_eq!(issued.coinbase_prefix, verified.coinbase_prefix);
+    assert_eq!(issued.coinbase_tx_outputs, verified.coinbase_tx_outputs);
+    assert!(
+        issued
+            .coinbase_prefix
+            .as_bytes()
+            .ends_with(TEST_DECLARED_COINBASE_TAG)
+    );
 }
 
 /// The comparison a client makes: the two success payloads, byte for byte.
@@ -1227,16 +1233,14 @@ fn a_node_without_the_anchor_answers_unknown_anchor() {
     let token = prepared
         .mining_job_token([0x11; 32], template.curtime)
         .unwrap();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let mut request = test_verify_payout_outputs_request(
         3,
         &token,
         "miner",
         template,
         template.coinbasevalue,
-        &prefix,
+        &head,
     );
     let mut store = MockChainStoreHandle::default();
     store
@@ -1249,7 +1253,12 @@ fn a_node_without_the_anchor_answers_unknown_anchor() {
     let identity = requesting_identity();
 
     let answered = Sv2Connection::new(registry())
-        .handle_verify_payout_outputs(&mut request, |_| Some(identity.clone()), Some(&weights))
+        .handle_verify_payout_outputs(
+            &mut request,
+            |_| Some(identity.clone()),
+            Some(&weights),
+            Some(test_share_chain_id()),
+        )
         .unwrap();
 
     assert_eq!(answered[0][2], VERIFY_PAYOUT_OUTPUTS_ERROR);
@@ -1274,7 +1283,7 @@ fn a_token_that_does_not_decode_is_invalid_mining_job_token() {
     let identity = requesting_identity();
 
     let answered = Sv2Connection::new(registry())
-        .handle_verify_payout_outputs(&mut request, |_| Some(identity.clone()), None)
+        .handle_verify_payout_outputs(&mut request, |_| Some(identity.clone()), None, None)
         .unwrap();
 
     assert_eq!(answered[0][2], VERIFY_PAYOUT_OUTPUTS_ERROR);
@@ -1300,7 +1309,7 @@ fn a_verify_past_the_connection_budget_is_rate_limited() {
             &[],
         );
         connection
-            .handle_verify_payout_outputs(&mut request, |_| None, None)
+            .handle_verify_payout_outputs(&mut request, |_| None, None, None)
             .unwrap()
     };
     for request_id in 1..=MAX_VERIFY_PAYOUTS_PER_SECOND {
@@ -2061,12 +2070,10 @@ fn a_token_dropped_at_the_limit_gets_invalid_mining_job_token() {
     assert!(connection.grant_payout_outputs());
     let prepared = test_bch_prepared();
     let template = prepared.template();
-    let prefix = Builder::new()
-        .push_int(i64::from(template.height))
-        .into_bytes();
+    let head = test_declared_script_head(template.height);
     let dropped = allocate_token(&mut connection, 0);
     let mut request =
-        test_payout_outputs_request(1, &dropped, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(1, &dropped, template, template.coinbasevalue, &head);
     let answered = connection
         .handle_payout_outputs(REQUEST_PAYOUT_OUTPUTS, &mut request)
         .unwrap();
@@ -2078,7 +2085,7 @@ fn a_token_dropped_at_the_limit_gets_invalid_mining_job_token() {
 
     assert!(!connection.payout_sets.contains(&dropped));
     let mut request =
-        test_payout_outputs_request(2, &dropped, template, template.coinbasevalue, &prefix);
+        test_payout_outputs_request(2, &dropped, template, template.coinbasevalue, &head);
     let answered = connection
         .handle_payout_outputs(REQUEST_PAYOUT_OUTPUTS, &mut request)
         .unwrap();

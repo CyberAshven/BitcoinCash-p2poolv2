@@ -28,6 +28,7 @@ use crate::stratum::parse_password::{
     log_unknown_options, parse_miner_donation, parse_miner_payout_level, split_user_identity,
 };
 use crate::stratum::work::coinbase::declared_reservation_outputs;
+use crate::stratum::work::coinbase_tag::ShareChainId;
 use crate::stratum::work::gbt::{compute_merkle_branches, compute_merkle_root_from_branches};
 use crate::stratum::work::prepared_notify::PreparedNotifyParams;
 use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
@@ -877,15 +878,18 @@ impl Sv2Connection {
     /// registry is not taken. `identity_of` resolves `user_identifier` the
     /// way `AllocateMiningJobToken` does. `weights` is this node's window;
     /// `None` (a node that does not pay from the share chain) is
-    /// `payout-outputs-unavailable`. A malformed payload still closes the
-    /// connection. A verify past [`MAX_VERIFY_PAYOUTS_PER_SECOND`], or one
-    /// started while another is in this function, is `verify-rate-limited`
-    /// and does not close the connection.
+    /// `payout-outputs-unavailable`, and so is no `share_chain_id`, the
+    /// share chain the coinbase tag of this node names. A malformed payload
+    /// still closes the connection. A verify past
+    /// [`MAX_VERIFY_PAYOUTS_PER_SECOND`], or one started while another is in
+    /// this function, is `verify-rate-limited` and does not close the
+    /// connection.
     pub(crate) fn handle_verify_payout_outputs(
         &mut self,
         payload: &mut [u8],
         identity_of: impl Fn(&str) -> Option<PayoutIdentity>,
         weights: Option<&dyn AnchorWeights>,
+        share_chain_id: Option<ShareChainId>,
     ) -> Result<Vec<Vec<u8>>, String> {
         let request =
             VerifyPayoutOutputs::from_bytes(payload).map_err(|error| error.to_string())?;
@@ -897,7 +901,7 @@ impl Sv2Connection {
             )?]);
         }
         let identity = identity_of(&request.user_identifier.as_utf8_or_hex());
-        let answer = verify_payout_outputs(&request, identity.as_ref(), weights);
+        let answer = verify_payout_outputs(&request, identity.as_ref(), weights, share_chain_id);
         self.verify_outstanding = false;
         Ok(vec![verify_answer_frame(
             request.request_id,

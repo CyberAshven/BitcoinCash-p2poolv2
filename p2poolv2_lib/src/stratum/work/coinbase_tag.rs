@@ -12,13 +12,14 @@
 //! split the push at 0x0F and show line 1, the operator. The name rules and
 //! the lines are in `p2poolv2_coinbase_tag`, shared with the clients that
 //! mine on this node; here are the chain line this node computes, the room
-//! of the tag in the scriptSig and the check of declared jobs. A name never
-//! stops the node: it is cut to fit or left out, with a warning, and the
-//! operator and node lines are `Unknown` rather than empty.
+//! of the tag in the scriptSig, the tag it writes into the prefix of a job
+//! declared on `0x5052` or `/jd_prepare`, and the check of declared jobs.
+//! A name never stops the node: it is cut to fit or left out, with a
+//! warning, and the operator and node lines are `Unknown` rather than empty.
 
 use crate::config::coinbase_tag::{
     CASHADDR_CHARACTERS, COINBASE_TAG_MARKER, COINBASE_TAG_SEPARATOR, SHARE_CHAIN_FAMILY_LENGTH,
-    TagName, check_coinbase_tag, coinbase_tag, fit_coinbase_tag, starts_with_marker_line,
+    TagName, TagNames, check_coinbase_tag, coinbase_tag, fit_coinbase_tag, starts_with_marker_line,
 };
 pub use crate::config::coinbase_tag::{MAX_COINBASE_TAG_BYTES, SHARE_CHAIN_ID_LENGTH};
 use crate::config::{Chain, Parsed, StratumConfig};
@@ -27,11 +28,11 @@ use crate::stratum::session::{EXTRANONCE1_SIZE, EXTRANONCE2_SIZE};
 use crate::stratum::work::coinbase::MAX_COINBASE_SCRIPT_SIG_BYTES;
 use bitcoin::BlockHash;
 use bitcoin::hashes::{Hash, sha256};
-use bitcoin::script::{Instruction, Script};
+use bitcoin::script::{Builder, Instruction, PushBytesBuf, Script};
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient};
 use std::fmt;
 use std::time::Duration;
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 /// The largest height push: a height from 8,388,608 up to the 500,000,000
 /// that a lock time of the height less one allows is a four-byte script
@@ -71,6 +72,23 @@ const SCRIPT_SIG_TAG_ROOM: usize = MAX_COINBASE_SCRIPT_SIG_BYTES
 
 // The shared tag rules fill the room the scriptSig of this node leaves.
 const _: () = assert!(SCRIPT_SIG_TAG_ROOM == MAX_COINBASE_TAG_BYTES);
+
+/// The most bytes of the scriptSig prefix a declared job writes before its
+/// 12-byte extranonce, as `BchCoinbase` holds it: 88.
+const MAX_DECLARED_PREFIX_BYTES: usize =
+    MAX_COINBASE_SCRIPT_SIG_BYTES - EXTRANONCE1_SIZE - EXTRANONCE2_SIZE;
+
+/// The most bytes of the scriptSig head a client of the requested payout
+/// outputs (`0x5052`) or `/jd_prepare` sends: what a declared prefix leaves
+/// beside the push of the largest coinbase tag, 23. The node writes the tag
+/// after it ([`declared_coinbase_prefix`]).
+pub const MAX_SCRIPT_HEAD_BYTES: usize =
+    MAX_DECLARED_PREFIX_BYTES - TAG_PUSH_OPCODE_BYTES - MAX_COINBASE_TAG_BYTES;
+
+// The head holds the height and the largest aux flags of a node P2Pool runs
+// on, and is the 23 bytes the extension documents.
+const _: () = assert!(MAX_HEIGHT_PUSH_BYTES + MAX_AUX_FLAGS_PUSH_BYTES <= MAX_SCRIPT_HEAD_BYTES);
+const _: () = assert!(MAX_SCRIPT_HEAD_BYTES == 23);
 
 /// How long the node has to answer `getnetworkinfo` at start.
 const NETWORK_INFO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -284,6 +302,50 @@ pub(crate) fn check_declared_coinbase_tag(
         ));
     }
     tags.try_for_each(|tag| check_coinbase_tag(tag, share_chain_id.as_bytes()))
+}
+
+/// The scriptSig prefix of a job declared on the requested payout outputs
+/// (`0x5052`) or `/jd_prepare`: `script_head`, the height push and any push
+/// of the client's node, then one push of the coinbase tag this node fits
+/// from `operator_name` and `node_subversion` by the shared tag rules
+/// (`fit_coinbase_tag`), with the chain line of `share_chain_id`. An empty
+/// name is none.
+///
+/// Every node on one share chain writes the same bytes for the same head and
+/// names, so the client carries no tag rules. A name is never refused: one
+/// that breaks the name rules is cut or left out, and an empty line is
+/// `Unknown`. A head longer than [`MAX_SCRIPT_HEAD_BYTES`] is an error.
+/// Whether the head starts with the height push is checked with the rest of
+/// the declared prefix (`BchCoinbase::validate`).
+pub fn declared_coinbase_prefix(
+    script_head: &[u8],
+    operator_name: &str,
+    node_subversion: &str,
+    share_chain_id: ShareChainId,
+) -> Result<Vec<u8>, String> {
+    if script_head.len() > MAX_SCRIPT_HEAD_BYTES {
+        return Err(format!(
+            "its scriptSig head is {} bytes, more than {MAX_SCRIPT_HEAD_BYTES}",
+            script_head.len()
+        ));
+    }
+    let names = TagNames {
+        operator: Some(operator_name).filter(|name| !name.is_empty()),
+        subversion: Some(node_subversion).filter(|name| !name.is_empty()),
+        node_label: None,
+    };
+    let fitted = fit_coinbase_tag(names, share_chain_id.as_bytes());
+    for change in &fitted.changes {
+        debug!(
+            "Coinbase tag of a declared job: {:?} {}",
+            change.name, change.change
+        );
+    }
+    let tag = PushBytesBuf::try_from(fitted.bytes)
+        .map_err(|_| "the coinbase tag does not fit one push".to_string())?;
+    let mut prefix = script_head.to_vec();
+    prefix.extend_from_slice(Builder::new().push_slice(tag).as_bytes());
+    Ok(prefix)
 }
 
 #[cfg(test)]

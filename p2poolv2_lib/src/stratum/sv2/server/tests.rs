@@ -22,8 +22,8 @@ use crate::test_utils::{
     TestSv2Client, bch_template_transaction, test_bch_custom_job, test_bch_custom_job_with_leaves,
     test_bch_prepared, test_bch_prepared_on_anchor, test_bch_prepared_with_cuts,
     test_bch_solve_custom_job, test_bch_stratum_context, test_coinbase_only_from,
-    test_custom_job_from_payout_outputs, test_declared_coinbase_parts, test_declared_script_prefix,
-    test_payout_outputs_request, test_sv2_authority, test_sv2_setup,
+    test_custom_job_from_payout_outputs, test_declared_coinbase_parts, test_declared_script_head,
+    test_declared_script_prefix, test_payout_outputs_request, test_sv2_authority, test_sv2_setup,
     test_verify_payout_outputs_request,
 };
 use crate::test_utils::{make_test_share_address, setup_test_chain_store_handle};
@@ -636,8 +636,8 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
         &extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION]),
     )
     .unwrap();
-    // The client's own scriptSig prefix, which P2Pool never chose.
-    let prefix = test_declared_script_prefix(template.height);
+    // The client's own scriptSig head, which P2Pool never chose.
+    let head = test_declared_script_head(template.height);
 
     let mut declarator = TestSv2Client::connect(address, authority.public_key).await;
     declarator
@@ -682,7 +682,7 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
                 PAYOUT_OUTPUTS_EXTENSION,
                 REQUEST_PAYOUT_OUTPUTS,
                 false,
-                &test_payout_outputs_request(3, &token, template, template.coinbasevalue, &prefix),
+                &test_payout_outputs_request(3, &token, template, template.coinbasevalue, &head),
             )
             .unwrap(),
         )
@@ -693,13 +693,16 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
     let success = RequestPayoutOutputsSuccess::from_bytes(&mut success_payload).unwrap();
     assert_eq!(success.request_id, 3);
     assert_eq!(success.flags, EXACT_OUTPUTS);
+    assert_eq!(
+        success.coinbase_prefix.as_bytes(),
+        test_declared_script_prefix(template.height)
+    );
     let selected: bitcoin::Transaction =
         deserialize(&hex::decode(bch_template_transaction(1).data).unwrap()).unwrap();
     let mut custom_bytes = test_custom_job_from_payout_outputs(
         &success,
         &token,
         template,
-        &prefix,
         std::slice::from_ref(&selected),
     );
     let mut custom = SetCustomMiningJob::from_bytes(&mut custom_bytes).unwrap();
@@ -841,7 +844,7 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
                     &private_token,
                     template,
                     template.coinbasevalue,
-                    &prefix,
+                    &head,
                 ),
             )
             .unwrap(),
@@ -854,13 +857,8 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
     assert_eq!(success.request_id, 6);
     let private_tx: bitcoin::Transaction =
         deserialize(&hex::decode(bch_template_transaction(9).data).unwrap()).unwrap();
-    let mut private_bytes = test_custom_job_from_payout_outputs(
-        &success,
-        &private_token,
-        template,
-        &prefix,
-        &[private_tx],
-    );
+    let mut private_bytes =
+        test_custom_job_from_payout_outputs(&success, &private_token, template, &[private_tx]);
     let private = SetCustomMiningJob::from_bytes(&mut private_bytes).unwrap();
     mining
         .send(encode_message(private.clone(), MESSAGE_TYPE_SET_CUSTOM_MINING_JOB).unwrap())
@@ -959,7 +957,7 @@ async fn a_moved_anchor_pushes_payout_outputs_stale_and_refuses_earlier_tokens()
         Network::Regtest,
     );
     let identity = encode_payout_address(&payout, BchShareNetwork::Regtest).unwrap();
-    let prefix = test_declared_script_prefix(template.height);
+    let head = test_declared_script_head(template.height);
     let mut declarator = TestSv2Client::connect(address, authority.public_key).await;
     declarator
         .send_pair(
@@ -1024,7 +1022,7 @@ async fn a_moved_anchor_pushes_payout_outputs_stale_and_refuses_earlier_tokens()
                     &earlier_token,
                     template,
                     template.coinbasevalue,
-                    &prefix,
+                    &head,
                 ),
             )
             .unwrap(),
@@ -1064,7 +1062,7 @@ async fn a_moved_anchor_pushes_payout_outputs_stale_and_refuses_earlier_tokens()
                     &later_token,
                     template,
                     template.coinbasevalue,
-                    &prefix,
+                    &head,
                 ),
             )
             .unwrap(),
