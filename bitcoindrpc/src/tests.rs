@@ -70,7 +70,10 @@ async fn a_request_the_node_does_not_answer_fails_after_the_read_timeout() {
     let result: Result<String, BitcoindRpcError> =
         client.request("getblocktemplate", Vec::new()).await;
 
-    assert!(result.is_err(), "the late answer was taken: {result:?}");
+    assert!(
+        matches!(&result, Err(BitcoindRpcError::Transport { message }) if message.contains("timed out")),
+        "the late answer was taken, or the error does not say it timed out: {result:?}"
+    );
     assert!(
         started.elapsed() < std::time::Duration::from_secs(2),
         "the request waited {:?}",
@@ -758,6 +761,37 @@ async fn a_call_on_a_connection_the_node_closes_is_sent_again() {
     assert_eq!(first, "connection 1");
     assert_eq!(second.unwrap(), "connection 2");
     assert_eq!(connections.load(Ordering::SeqCst), 2);
+}
+
+/// A node that closes the connection without answering, on the call and
+/// on the call sent again, fails it with the cause the connection gave.
+#[tokio::test]
+async fn a_call_the_node_closes_unanswered_names_the_close() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                read_http_request(&mut stream).await;
+                drop(stream);
+            });
+        }
+    });
+    let client = BitcoindRpcClient::new(&url, "p2pool", "p2pool").unwrap();
+
+    let error = client
+        .request::<String>("getbestblockhash", vec![])
+        .await
+        .unwrap_err();
+
+    let BitcoindRpcError::Transport { message } = error else {
+        panic!("expected a transport error, got {error}");
+    };
+    assert!(
+        message.starts_with("error sending request for url") && message.contains("): "),
+        "{message}"
+    );
 }
 
 #[test]

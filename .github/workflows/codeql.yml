@@ -9,6 +9,12 @@ on:
     - cron: "41 5 * * 1" # Mondays at 05:41
   workflow_dispatch:
 
+# As in rust.yml: a newer push to a pull request cancels the older run, and
+# every other run has a group of its own.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -30,10 +36,23 @@ jobs:
           # p2poolv2_safa, and no Python is left (docs/tooling.md).
           - language: rust
             sarif: rust
+    # The Rust extractor loads the workspace with cargo, which builds every
+    # build script and proc macro, RocksDB's C++ among them: 18 of its 21
+    # minutes. By default it does that in a new scratch directory each run.
+    # Pointed at target, which the cache below keeps, it builds them once.
+    env:
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ github.workspace }}/target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
           persist-credentials: false
+
+      # Saved by alpha, as in rust.yml, and by manual runs, so a branch can
+      # warm its own cache.
+      - if: matrix.language == 'rust'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/alpha' || github.event_name == 'workflow_dispatch' }}
 
       - uses: github/codeql-action/init@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:

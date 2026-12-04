@@ -328,6 +328,9 @@ format and genesis re-pin.
 
 ### Changed
 
+- A failed RPC request to the node logs the method and every cause under
+  the request error (refused, closed before answering, timed out), and
+  `BitcoindRpcError::Transport` carries the same text (#241).
 - Coverage leaves out the `*_regtest_test.rs` tests, in CI, Codecov and the
   justfile. They need a regtest node, run in the nightly and e2e jobs rather
   than the coverage job, and so say nothing about coverage (#229).
@@ -538,6 +541,10 @@ format and genesis re-pin.
   production nodes do. They sent none, so in a sim swarm the first share on
   a new Bitcoin Cash block was dropped by nodes that did not know that block
   yet (#242).
+- On regtest, BCH headers carried with shares are checked against regtest's
+  proof-of-work limit, 2^255 - 1 as in BCHN, not mainnet's. Every carried
+  regtest header used to fail, so the node refused the message and the share
+  waited for header sync. No change on any other network (#240).
 - A block candidate whose height BCHN has finalized under another block is
   recorded as lost in the new `lost_found_blocks` column family, created on
   start, and is no longer a candidate. It used to be skipped only until the
