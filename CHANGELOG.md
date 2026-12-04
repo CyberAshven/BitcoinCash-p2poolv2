@@ -261,7 +261,7 @@ format and genesis re-pin.
   Declaration client gets a job's exact coinbase outputs on its Job
   Declaration connection, without `/jd_prepare` (#47).
 - Full-Template Job Declaration of any template the Bitcoin Cash block size
-  limit allows, through the experimental extension `0x4C54` (#63).
+  limit allows, through the Bitcoin Cash extension `0x4C54` (#63).
 - Electrum `blockchain.transaction.get` and `blockchain.block.header` for the
   share chain, ported from upstream, with Bitcoin Cash depths (#54, #56).
 - `node_p2p_address`: hear new blocks on the Bitcoin Cash node's P2P port,
