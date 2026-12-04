@@ -75,6 +75,9 @@ pub struct SwarmSettings {
     pub dial_fanout: usize,
     /// `release` or `debug`.
     pub profile: String,
+    /// `SIM_BIN`: a sim node already built with the `sim` feature, as
+    /// `failures` takes it. Without it run-swarm builds one in `profile`.
+    pub sim_binary: Option<PathBuf>,
     /// `PAYOUT_LEVELS`: the `[stratum] payout_level` of each node, in node
     /// order, comma separated, such as `5,7,7`. A node past the list keeps
     /// the node's default level.
@@ -198,6 +201,7 @@ impl SwarmSettings {
             pool_signature_prefix: env_vars::string("POOL_SIGNATURE_PREFIX", "P2Pool-sim-"),
             dial_fanout: env_vars::parsed("DIAL_FANOUT", 3)?,
             profile: env_vars::string("PROFILE", "release"),
+            sim_binary: env_vars::optional_string("SIM_BIN").map(PathBuf::from),
             payout_levels: parse_payout_levels(&env_vars::string("PAYOUT_LEVELS", ""))?,
             weak_shares: env_vars::string("WEAK_SHARES", "0") == "1",
             weak_asks: parse_weak_asks(&env_vars::string("WEAK_ASKS", ""))?,
@@ -553,10 +557,10 @@ async fn kill_leftovers(run_dir: &RunDir) {
     }
 }
 
-/// Build the sim binary, check bitcoind, wipe the run directory and launch
-/// the swarm. The node processes are recorded in `processes` and, one PID
-/// per line, in `pids.txt`. Returns the sim binary's path, which restarts
-/// of the same swarm use.
+/// Build the sim binary (or take `SIM_BIN`'s), check bitcoind, wipe the run
+/// directory and launch the swarm. The node processes are recorded in
+/// `processes` and, one PID per line, in `pids.txt`. Returns the sim
+/// binary's path, which restarts of the same swarm use.
 ///
 /// This wipes the whole run directory, including any file a caller is
 /// already writing there. Do not point a `tee` or any other open handle
@@ -567,7 +571,16 @@ pub async fn run_swarm(
 ) -> ToolResult<PathBuf> {
     check_pool_signature(settings)?;
     check_payout_address(&settings.miner_address).map_err(ToolError::message)?;
-    let binary = build_sim_binary(&settings.profile)?;
+    let binary = match &settings.sim_binary {
+        Some(binary) if binary.is_file() => binary.clone(),
+        Some(binary) => {
+            return Err(ToolError::message(format!(
+                "ERROR: SIM_BIN {} is not a file.",
+                binary.display()
+            )));
+        }
+        None => build_sim_binary(&settings.profile)?,
+    };
 
     let bitcoind = Bitcoind::new(&settings.rpc)?;
     if !bitcoind.is_regtest().await {

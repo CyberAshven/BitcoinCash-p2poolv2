@@ -328,6 +328,13 @@ format and genesis re-pin.
 
 ### Changed
 
+- CI builds less twice. The dashboard pictures come from the workspace test
+  build instead of a second build of `p2poolv2_api` on its own; coverage and
+  the covenant job build with line tables only; and the pure-Rust crates the
+  libauth VM checks signatures and hashes with are optimised in dev and test
+  builds, which the covenant tests spent most of their time in. `run-swarm`
+  starts a prebuilt sim node from `SIM_BIN`, as `failures` does, so a swarm
+  workflow can build it once for all its runs (#239).
 - The payout tree and per-share donation regtest tests run on Knuth first
   and on BCHN second, and mine their own blocks over `submitblock`; the
   nightly Knuth row builds k-nuth/kth master e48d8496, which carries
