@@ -121,21 +121,25 @@ pub fn HelpPage() -> impl IntoView {
                     "the payout address, while the shares the address owns can be sold."
                 </p>
                 <p>
-                    "Make it from a P2PKH receiving address of a wallet you control, on "
-                    "this node's network. The command takes an address, never a private key."
+                    "Make it from a fresh P2PKH receiving address of a wallet you control, on "
+                    "this node's network, not from your payout address. The command takes an "
+                    "address, never a private key."
                 </p>
                 <ul>
                     <li>
                         "Command: "
-                        <code>"p2poolv2_cli bch-share-address --network <network> <payout address>"</code>
+                        <code>"p2poolv2_cli bch-share-address --network <network> <P2PKH address>"</code>
                         <br/>
+                        // The receiving address carries the CashAddr prefix of
+                        // the network, as a payout address does; its `qq...`
+                        // stem is the one the share address keeps.
                         "Example: "
                         <code>
                             "p2poolv2_cli bch-share-address --network "
                             {network}
                             " "
                             {payout_example}
-                            "qz..."
+                            "qq..."
                         </code>
                     </li>
                 </ul>

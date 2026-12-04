@@ -12,3 +12,6 @@ paths-ignore:
   - p2poolv2_safa/tests
   - "**/benches"
   - load-tests
+  # The Rust extractor's cargo output (codeql.yml): build scripts write
+  # generated sources there, which are not ours to analyse.
+  - target

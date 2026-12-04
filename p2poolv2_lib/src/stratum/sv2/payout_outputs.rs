@@ -80,8 +80,8 @@ use p2poolv2_wallet::share_owner::ShareOwner;
 use std::str::FromStr;
 use tracing::debug;
 
-/// The requested payout outputs extension: `0x5052`, "PR", from SV2's
-/// experimental range `0x4000` to `0x7fff`.
+/// The requested payout outputs extension: `0x5052`, "PR", a Bitcoin
+/// Cash extension with an id from the range `0x4000` to `0x7fff`.
 pub const PAYOUT_OUTPUTS_EXTENSION: u16 = 0x5052;
 /// `RequestPayoutOutputs`, client to pool.
 pub const REQUEST_PAYOUT_OUTPUTS: u8 = 0x00;

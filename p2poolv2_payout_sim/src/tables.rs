@@ -158,11 +158,14 @@ pub enum Table {
     /// Selfish mining against the share chain's fork choice and uncle
     /// rules (upstream issue #162).
     SelfishMining,
+    /// The best selfish mining attack, as a Markov decision process
+    /// (upstream issue #162).
+    SelfishMdp,
 }
 
 impl Table {
     /// Every table, in the order of the default run.
-    pub const ALL: [Table; 37] = [
+    pub const ALL: [Table; 38] = [
         Table::Designs,
         Table::Hashrate,
         Table::Pool,
@@ -200,6 +203,7 @@ impl Table {
         Table::WeakAsksRuleMixes,
         Table::WeakAsksRuleAttacks,
         Table::SelfishMining,
+        Table::SelfishMdp,
     ];
 
     /// Name on the command line.
@@ -242,6 +246,7 @@ impl Table {
             Table::WindowCap => "window-cap",
             Table::Storage => "storage",
             Table::SelfishMining => "selfish-mining",
+            Table::SelfishMdp => "selfish-mdp",
         }
     }
 
@@ -348,6 +353,9 @@ impl Table {
             Table::SelfishMining => {
                 "Selfish mining: when withholding shares pays under the share chain's fork choice and uncle rules"
             }
+            Table::SelfishMdp => {
+                "Selfish mining, the best attack: a Markov decision process under each rule set"
+            }
         }
     }
 
@@ -392,6 +400,7 @@ impl Table {
             Table::WindowCap => study::window_cap(base),
             Table::Storage => crate::storage::storage(),
             Table::SelfishMining => crate::selfish::selfish_mining(base.seed),
+            Table::SelfishMdp => crate::selfish_mdp::selfish_mdp(base.seed),
         };
         format!("## {}\n\n{body}", self.title())
     }

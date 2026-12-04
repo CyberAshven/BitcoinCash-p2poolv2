@@ -75,12 +75,13 @@ scriptSig head and the names of the coinbase tag to the request, exact
 output placement with the coinbase version, sequence and lock time and the
 scriptSig prefix with the tag to the reply, a push when the
 share chain moves, and a check by a second node. Proposed upstream as
-sv2-spec PR #249 with id `0x0004`, it was closed unmerged; P2Pool keeps the
-experimental id `0x5052`.
+sv2-spec PR #249 with id `0x0004`, it was closed unmerged; `0x5052` stays
+its id, a Bitcoin Cash extension this project maintains.
 
 ## Negotiation
 
-`0x5052` is from SV2's experimental range `0x4000`–`0x7fff`. The client asks
+`0x5052` is an id from the range `0x4000`–`0x7fff`, outside the sv2-spec
+registry. The client asks
 for it with `RequestExtensions` (extension `0x0001`) after `SetupConnection`
 on its Job Declaration connection, in either mode, together with `0x4C54`
 ([large templates](sv2-large-templates-extension.md)) when it wants both.

@@ -44,8 +44,8 @@
 //! headers are checked for linkage, proof of work and time, not exact nBits.
 
 use super::bch_asert::{
-    BCH_POW_LIMIT_BITS, BchAsert, MEDIAN_TIME_SPAN, TickInfo, TickSchedule, bch_pow_limit,
-    divides_600, set_compact,
+    BCH_POW_LIMIT_BITS, BchAsert, MEDIAN_TIME_SPAN, TickInfo, TickSchedule, U256, bch_pow_limit,
+    divides_600, regtest_pow_limit, set_compact,
 };
 use crate::config::BitcoinCashNetwork;
 use bitcoin::block::Header;
@@ -228,6 +228,8 @@ enum BitsRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BchHeaderRules {
     bits: BitsRule,
+    /// The easiest target a block's nBits may give (BCHN's `powLimit`).
+    pow_limit: U256,
     /// The network's block intervals (CHIP-2025-03).
     tick_schedule: TickSchedule,
 }
@@ -240,8 +242,13 @@ impl BchHeaderRules {
             (BitcoinCashNetwork::Regtest, None) => BitsRule::Parent,
             (_, None) => BitsRule::Unchecked,
         };
+        let pow_limit = match network {
+            BitcoinCashNetwork::Regtest => regtest_pow_limit(),
+            _ => bch_pow_limit(),
+        };
         Self {
             bits,
+            pow_limit,
             tick_schedule: TickSchedule::for_network(network),
         }
     }
@@ -381,7 +388,7 @@ impl BchHeaderRules {
                 required: required.to_consensus(),
             });
         }
-        if !meets_own_bits(header) {
+        if !meets_own_bits(header, self.pow_limit) {
             return Err(BchHeaderError::ProofOfWork(hash));
         }
         self.known_on(*header, parent, known)
@@ -390,12 +397,12 @@ impl BchHeaderRules {
 }
 
 /// True when the header's hash meets its nBits, and the nBits is a valid
-/// target no easier than Bitcoin Cash's proof-of-work limit.
-fn meets_own_bits(header: &Header) -> bool {
+/// target no easier than the network's proof-of-work limit, `pow_limit`.
+fn meets_own_bits(header: &Header, pow_limit: U256) -> bool {
     let Some(target) = set_compact(header.bits.to_consensus()) else {
         return false;
     };
-    if target > bch_pow_limit() {
+    if target > pow_limit {
         return false;
     }
     Target::from_compact(header.bits).is_met_by(header.block_hash())

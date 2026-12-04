@@ -2127,16 +2127,20 @@ pub(crate) fn help(site: &Site, host: &str) -> Markup {
                     "the payout address, while the shares the address owns can be sold."
                 }
                 p {
-                    "Make it from a P2PKH receiving address of a wallet you control, on "
-                    "this node's network. The command takes an address, never a private key."
+                    "Make it from a fresh P2PKH receiving address of a wallet you control, on "
+                    "this node's network, not from your payout address. The command takes an "
+                    "address, never a private key."
                 }
                 ul {
                     li {
                         "Command: "
-                        code { "p2poolv2_cli bch-share-address --network <network> <payout address>" }
+                        code { "p2poolv2_cli bch-share-address --network <network> <P2PKH address>" }
                         br;
+                        // The receiving address carries the CashAddr prefix of
+                        // the network, as a payout address does; its `qq...`
+                        // stem is the one the share address keeps.
                         "Example: "
-                        code { "p2poolv2_cli bch-share-address --network " (network) " " (payout_example) "qz..." }
+                        code { "p2poolv2_cli bch-share-address --network " (network) " " (payout_example) "qq..." }
                     }
                 }
                 p {
@@ -3066,11 +3070,22 @@ mod tests {
     fn the_help_page_writes_the_generic_share_address_command() {
         let page = help(&site(), "").into_string();
         assert!(page.contains(
-            "Command: <code>p2poolv2_cli bch-share-address --network &lt;network&gt; &lt;payout address&gt;</code>"
+            "Command: <code>p2poolv2_cli bch-share-address --network &lt;network&gt; &lt;P2PKH address&gt;</code>"
         ));
         assert!(page.contains(
-            "Example: <code>p2poolv2_cli bch-share-address --network chipnet bchtest:qz...</code>"
+            "Example: <code>p2poolv2_cli bch-share-address --network chipnet bchtest:qq...</code>"
         ));
+        assert!(page.contains("not from your payout address"));
+    }
+
+    /// The share address is never derived from the payout address: the
+    /// command must not take one.
+    #[test]
+    fn the_share_address_command_never_takes_the_payout_address() {
+        let page = help(&site(), "").into_string();
+        assert!(
+            !page.contains("bch-share-address --network &lt;network&gt; &lt;payout address&gt;")
+        );
     }
 
     #[test]
@@ -3178,7 +3193,7 @@ mod tests {
         let page = help(&site, "").into_string();
         assert!(page.contains("<code>p2p=p2pool:qq...</code>"));
         assert!(page.contains("<code>bitcoincash:qz....bitaxe</code>"));
-        assert!(page.contains("--network mainnet bitcoincash:qz...</code>"));
+        assert!(page.contains("--network mainnet bitcoincash:qq...</code>"));
     }
 
     #[test]
@@ -3188,7 +3203,7 @@ mod tests {
         let page = help(&site, "").into_string();
         assert!(page.contains("<code>p2p=rp2pool:qq...</code>"));
         assert!(page.contains("<code>bchreg:qz....bitaxe</code>"));
-        assert!(page.contains("--network regtest bchreg:qz...</code>"));
+        assert!(page.contains("--network regtest bchreg:qq...</code>"));
     }
 
     #[test]
@@ -3198,7 +3213,7 @@ mod tests {
         let page = help(&site, "").into_string();
         assert!(page.contains("<code>p2p=sp2pool:qq...</code>"));
         assert!(page.contains("<code>bchtest:qz....bitaxe</code>"));
-        assert!(page.contains("--network scalenet bchtest:qz...</code>"));
+        assert!(page.contains("--network scalenet bchtest:qq...</code>"));
     }
 
     #[test]
@@ -3209,7 +3224,7 @@ mod tests {
         assert!(page.contains(", e.g. <code>p2p=qq...</code>"));
         assert!(page.contains("Example: <code>p2p=qq...,min-payout=10000</code>"));
         assert!(page.contains("Example: <code>qz....bitaxe,p2p=qq...</code>"));
-        assert!(page.contains("--network &lt;network&gt; qz...</code>"));
+        assert!(page.contains("--network &lt;network&gt; qq...</code>"));
         // No prefix from any of the four networks leaks in.
         assert!(!page.contains("p2pool:"));
         assert!(!page.contains("rp2pool:"));
