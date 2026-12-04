@@ -51,6 +51,24 @@ fn test_raw_message_checksum_verification() {
     assert!(result.is_err());
 }
 
+/// A raw message with a correct checksum over a valid message plus an
+/// extra byte fails to decode.
+#[test]
+fn test_raw_message_rejects_trailing_payload_bytes() {
+    let raw = RawMessage::new(Message::Ack);
+    let mut encoded = Vec::new();
+    raw.consensus_encode(&mut encoded).unwrap();
+
+    encoded.push(0xff);
+    let payload_len = (encoded.len() - 8) as u32;
+    encoded[..4].copy_from_slice(&payload_len.to_le_bytes());
+    let checksum = sha256d::Hash::hash(&encoded[8..]);
+    encoded[4..8].copy_from_slice(&checksum[..4]);
+
+    let result = RawMessage::consensus_decode(&mut &encoded[..]);
+    assert!(result.is_err());
+}
+
 /// The largest legitimate message -- a full `ShareHeaders` response of
 /// worst-case headers -- must fit under `MAX_P2P_MESSAGE_SIZE`, or header
 /// sync would be rejected by our own codec. Worst case per header: the
