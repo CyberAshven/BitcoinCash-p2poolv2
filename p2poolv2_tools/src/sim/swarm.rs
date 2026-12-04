@@ -30,7 +30,7 @@ use crate::seeded::SeededSequence;
 use crate::sim::RunDir;
 use crate::sim::addresses::{DEFAULT_MINER_ADDRESS, check_payout_address, share_address};
 use crate::sim::bitcoind::{Bitcoind, CallOutcome, RpcSettings, WALLET};
-use p2poolv2_config::coinbase_tag::{MAX_OPERATOR_LENGTH, check_coinbase_name};
+use p2poolv2_config::coinbase_tag::{MIN_OPERATOR_ROOM, check_coinbase_name};
 use p2poolv2_config::{MAX_PAYOUT_LEVEL, MIN_PAYOUT_LEVEL, payout_level_below_minimum};
 use serde_json::Value;
 use std::fmt::Write as _;
@@ -470,14 +470,14 @@ fn sim_options(settings: &SwarmSettings, index: usize) -> String {
 
 /// The longest pool signature, the one of the highest node, must pass the
 /// coinbase name rules of the config for an operator line, at most
-/// `MAX_OPERATOR_LENGTH` characters.
+/// `MIN_OPERATOR_ROOM` characters, the room it has beside any node line.
 fn check_pool_signature(settings: &SwarmSettings) -> ToolResult<()> {
     let longest = format!(
         "{}{}",
         settings.pool_signature_prefix,
         settings.node_count.saturating_sub(1)
     );
-    check_coinbase_name(&longest, MAX_OPERATOR_LENGTH).map_err(|reason| {
+    check_coinbase_name(&longest, MIN_OPERATOR_ROOM).map_err(|reason| {
         ToolError::message(format!(
             "pool signature {reason}; change POOL_SIGNATURE_PREFIX"
         ))

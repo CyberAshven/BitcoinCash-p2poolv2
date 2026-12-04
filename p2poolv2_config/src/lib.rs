@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 mod cashaddr;
-pub mod coinbase_tag;
+/// The coinbase tag rules, shared with the clients that mine on a P2Pool
+/// node.
+pub use p2poolv2_coinbase_tag as coinbase_tag;
 
 use bitcoin::base58;
 use bitcoin::hashes::Hash;
@@ -524,9 +526,10 @@ pub struct StratumConfig<State = Raw> {
     /// Test config to ignore difficulty
     pub ignore_difficulty: Option<bool>,
     /// The operator line of the coinbase tag (`docs/stratum.md`, "The
-    /// coinbase tag"), cut to [`coinbase_tag::MAX_OPERATOR_LENGTH`]
-    /// characters and left out when it breaks the coinbase name rules
-    /// ([`coinbase_tag::fit_coinbase_name`]). Unset, empty, `P2Poolv2` (the
+    /// coinbase tag"), cut to what the node line and the chain line leave,
+    /// at least [`coinbase_tag::MIN_OPERATOR_ROOM`] characters, and left out
+    /// when it breaks the coinbase name rules
+    /// ([`coinbase_tag::fit_coinbase_tag`]). Unset, empty, `P2Poolv2` (the
     /// old default) or left out, the operator line is
     /// [`coinbase_tag::UNKNOWN_OPERATOR`].
     pub pool_signature: Option<String>,
@@ -889,17 +892,18 @@ impl StratumConfig<Parsed> {
         self.bch_miner_address
     }
 
-    /// The operator line of the coinbase tag, from `pool_signature`
-    /// ([`coinbase_tag::operator_line`]), and what was done to fit it.
-    pub fn coinbase_operator(&self) -> coinbase_tag::CoinbaseName {
-        coinbase_tag::operator_line(self.pool_signature.as_deref())
-    }
-
-    /// The label at the end of the node line of the coinbase tag, from
-    /// `node_label` ([`coinbase_tag::node_label_line`]): empty when it is
-    /// unset or left out.
-    pub fn coinbase_node_label(&self) -> coinbase_tag::CoinbaseName {
-        coinbase_tag::node_label_line(self.node_label.as_deref())
+    /// The names the coinbase tag is fitted from
+    /// ([`coinbase_tag::fit_coinbase_tag`]): `pool_signature`, `node_label`,
+    /// and `subversion`, the one the node reports.
+    pub fn coinbase_tag_names<'a>(
+        &'a self,
+        subversion: Option<&'a str>,
+    ) -> coinbase_tag::TagNames<'a> {
+        coinbase_tag::TagNames {
+            operator: self.pool_signature.as_deref(),
+            subversion,
+            node_label: self.node_label.as_deref(),
+        }
     }
 
     /// The payout level of a miner whose login chooses none

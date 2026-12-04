@@ -8,18 +8,19 @@
 //! The tag is the signature push of the coinbase scriptSig, after the
 //! height, the aux flags, the extranonce and the nanosecond time pushes:
 //! `P2Poolv2 0x0F <operator> 0x0F <node> 0x0F <chain>`. Every line is
-//! written, empty or not, so each keeps its position: explorers that read
-//! DATUM tags split the push at 0x0F and show line 1, the operator. This
-//! node always names an operator, `Unknown` when the config gives none; the
-//! node line may be empty, and the chain line is always there. A name never
-//! stops the node: it is cut to fit or left out, with a warning. Later
-//! versions may add lines after the chain line, and a reader ignores the
-//! lines it does not know.
+//! written, so each keeps its position: explorers that read DATUM tags
+//! split the push at 0x0F and show line 1, the operator. The name rules and
+//! the lines are in `p2poolv2_coinbase_tag`, shared with the clients that
+//! mine on this node; here are the chain line this node computes, the room
+//! of the tag in the scriptSig and the check of declared jobs. A name never
+//! stops the node: it is cut to fit or left out, with a warning, and the
+//! operator and node lines are `Unknown` rather than empty.
 
 use crate::config::coinbase_tag::{
-    CASHADDR_CHARACTERS, COINBASE_TAG_MARKER, COINBASE_TAG_SEPARATOR, MAX_NODE_LABEL_LENGTH,
-    MAX_OPERATOR_LENGTH, UNKNOWN_NODE, check_coinbase_name,
+    CASHADDR_CHARACTERS, COINBASE_TAG_MARKER, COINBASE_TAG_SEPARATOR, SHARE_CHAIN_FAMILY_LENGTH,
+    TagName, check_coinbase_tag, coinbase_tag, fit_coinbase_tag, starts_with_marker_line,
 };
+pub use crate::config::coinbase_tag::{MAX_COINBASE_TAG_BYTES, SHARE_CHAIN_ID_LENGTH};
 use crate::config::{Chain, Parsed, StratumConfig};
 use crate::node::behaviour::request_response::network_prologue;
 use crate::stratum::session::{EXTRANONCE1_SIZE, EXTRANONCE2_SIZE};
@@ -51,8 +52,9 @@ const NSECS_PUSH_BYTES: usize = 1 + 8;
 /// The opcode of the tag push: one byte for up to 75 bytes of data.
 const TAG_PUSH_OPCODE_BYTES: usize = 1;
 
-/// The most bytes of a coinbase tag: what the 100-byte scriptSig limit of
-/// Bitcoin Cash leaves beside the largest of every other push, 64 bytes.
+/// What the 100-byte scriptSig limit of Bitcoin Cash leaves the coinbase
+/// tag beside the largest of every other push: 64 bytes, the
+/// `MAX_COINBASE_TAG_BYTES` of the shared tag rules.
 ///
 /// The scriptSig this node builds holds the height (at most 5 bytes), the
 /// aux flags (8), the extranonce (13), the nanosecond time (9) and the
@@ -60,41 +62,15 @@ const TAG_PUSH_OPCODE_BYTES: usize = 1;
 /// scriptSig, as its commitment is output 0. A declared job writes the
 /// height and its own tag in a prefix of at most 88 bytes, then the 12-byte
 /// extranonce, so a tag within this limit fits there too.
-pub const MAX_COINBASE_TAG_BYTES: usize = MAX_COINBASE_SCRIPT_SIG_BYTES
+const SCRIPT_SIG_TAG_ROOM: usize = MAX_COINBASE_SCRIPT_SIG_BYTES
     - MAX_HEIGHT_PUSH_BYTES
     - MAX_AUX_FLAGS_PUSH_BYTES
     - EXTRANONCE_PUSH_BYTES
     - NSECS_PUSH_BYTES
     - TAG_PUSH_OPCODE_BYTES;
 
-/// The characters of the family part of the chain line: 20 bits of the
-/// digest of the genesis share hash.
-pub const SHARE_CHAIN_FAMILY_LENGTH: usize = 4;
-
-/// The characters of the fork part of the chain line: 10 bits of the
-/// digest of the protocol string.
-pub const SHARE_CHAIN_FORK_LENGTH: usize = 2;
-
-/// The characters of the chain line, five bits each.
-pub const SHARE_CHAIN_ID_LENGTH: usize = SHARE_CHAIN_FAMILY_LENGTH + SHARE_CHAIN_FORK_LENGTH;
-
-/// The separators between the marker, operator, node and chain lines.
-const TAG_SEPARATORS: usize = 3;
-
-/// The most characters of the node line: what the tag leaves beside the
-/// longest operator line and the chain line, 23. The node software takes
-/// what the label (at most `MAX_NODE_LABEL_LENGTH`) and the space before it
-/// leave.
-pub const MAX_NODE_LINE_LENGTH: usize = MAX_COINBASE_TAG_BYTES
-    - COINBASE_TAG_MARKER.len()
-    - TAG_SEPARATORS
-    - MAX_OPERATOR_LENGTH
-    - SHARE_CHAIN_ID_LENGTH;
-
-// A tag push stays one opcode and its data.
-const _: () = assert!(MAX_COINBASE_TAG_BYTES <= 75);
-// The longest label leaves the node software room on the node line.
-const _: () = assert!(MAX_NODE_LABEL_LENGTH + 1 < MAX_NODE_LINE_LENGTH);
+// The shared tag rules fill the room the scriptSig of this node leaves.
+const _: () = assert!(SCRIPT_SIG_TAG_ROOM == MAX_COINBASE_TAG_BYTES);
 
 /// How long the node has to answer `getnetworkinfo` at start.
 const NETWORK_INFO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -191,22 +167,8 @@ impl NodeCoinbaseTag {
     /// rules, and the chain line of `share_chain_id`. Every line is written,
     /// empty or not.
     pub fn new(operator: &str, node_line: &str, share_chain_id: ShareChainId) -> Self {
-        let mut bytes = Vec::with_capacity(
-            COINBASE_TAG_MARKER.len()
-                + TAG_SEPARATORS
-                + operator.len()
-                + node_line.len()
-                + SHARE_CHAIN_ID_LENGTH,
-        );
-        bytes.extend_from_slice(COINBASE_TAG_MARKER.as_bytes());
-        bytes.push(COINBASE_TAG_SEPARATOR);
-        bytes.extend_from_slice(operator.as_bytes());
-        bytes.push(COINBASE_TAG_SEPARATOR);
-        bytes.extend_from_slice(node_line.as_bytes());
-        bytes.push(COINBASE_TAG_SEPARATOR);
-        bytes.extend_from_slice(share_chain_id.as_bytes());
         Self {
-            bytes,
+            bytes: coinbase_tag(operator, node_line, share_chain_id.as_bytes()),
             share_chain_id,
         }
     }
@@ -227,98 +189,6 @@ impl fmt::Display for NodeCoinbaseTag {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = String::from_utf8_lossy(&self.bytes);
         formatter.write_str(&text.replace(char::from(COINBASE_TAG_SEPARATOR), " | "))
-    }
-}
-
-/// The node line: the node software, then the label after a space. Either
-/// may be empty; with neither, the line is [`UNKNOWN_NODE`], so it is never
-/// empty.
-pub fn node_line(software: &str, label: &str) -> String {
-    match (software.is_empty(), label.is_empty()) {
-        (false, false) => format!("{software} {label}"),
-        (true, false) => label.to_string(),
-        (false, true) => software.to_string(),
-        (true, true) => UNKNOWN_NODE.to_string(),
-    }
-}
-
-/// The characters the node software may take on the node line beside
-/// `label` and the space before it.
-fn software_room(label: &str) -> usize {
-    if label.is_empty() {
-        MAX_NODE_LINE_LENGTH
-    } else {
-        MAX_NODE_LINE_LENGTH.saturating_sub(label.len() + 1)
-    }
-}
-
-/// The node software and version for the node line, from the `subversion`
-/// of `getnetworkinfo` (BIP 14, `/Name:Version(comments)/`): the first user
-/// agent without its comments, named as operators know it. BCHN
-/// (`/Bitcoin Cash Node:29.2.1(EB32.0)/`) becomes `BCHN 29.2.1`, Knuth
-/// `Knuth 1.7.0` and BCHD `BCHD 0.22.4`; other software keeps its own name.
-///
-/// A line longer than `room` characters keeps its version and cuts the
-/// name before it ([`fit_software`]). A line that breaks another name rule
-/// is left out, and the reason is returned.
-pub fn node_software_line(subversion: &str, room: usize) -> Result<String, String> {
-    //* Take the first user agent, without its slashes and its comments.
-    let agent = subversion
-        .trim()
-        .trim_start_matches('/')
-        .split('/')
-        .next()
-        .unwrap_or_default();
-    let agent = agent.split('(').next().unwrap_or_default().trim();
-    //* Name the software as operators know it, followed by its version.
-    let (name, version) = match agent.split_once(':') {
-        Some((name, version)) => (software_name(name.trim()), version.trim()),
-        None => (software_name(agent), ""),
-    };
-    let line = fit_software(name, version, room);
-    if line.is_empty() {
-        return Err(format!("the subversion {subversion:?} names no software"));
-    }
-    check_coinbase_name(&line, room).map_err(|reason| format!("the node software {reason}"))?;
-    Ok(line)
-}
-
-/// `name` and `version`, a space between them, within `room` characters.
-/// When they do not fit, the name is cut so the version stays whole; when
-/// the version alone leaves the name no room, the whole line is cut at
-/// `room`. Spaces a cut leaves at an end are dropped.
-fn fit_software(name: &str, version: &str, room: usize) -> String {
-    let line = match (name.is_empty(), version.is_empty()) {
-        (false, false) => format!("{name} {version}"),
-        (true, _) => version.to_string(),
-        (false, true) => name.to_string(),
-    };
-    if line.chars().count() <= room {
-        return line;
-    }
-    let name_room = room.saturating_sub(version.chars().count() + 1);
-    let cut_name: String = name.chars().take(name_room).collect();
-    let cut_name = cut_name.trim_end();
-    if !version.is_empty() && !cut_name.is_empty() {
-        return format!("{cut_name} {version}");
-    }
-    line.chars()
-        .take(room)
-        .collect::<String>()
-        .trim_end()
-        .to_string()
-}
-
-/// The short name operators know a node software by.
-fn software_name(name: &str) -> &str {
-    if name.eq_ignore_ascii_case("Bitcoin Cash Node") {
-        "BCHN"
-    } else if name.eq_ignore_ascii_case("Knuth") {
-        "Knuth"
-    } else if name.eq_ignore_ascii_case("BCHD") {
-        "BCHD"
-    } else {
-        name
     }
 }
 
@@ -343,40 +213,44 @@ async fn read_subversion(bitcoinrpc: &BitcoinRpcConfig) -> Result<String, String
     }
 }
 
-/// The coinbase tag of this node, built once at start: the operator line
-/// and the label from `stratum`, the node software from `getnetworkinfo` on
-/// the node in `bitcoinrpc`, and the chain line `share_chain_id`.
+/// The coinbase tag of this node, built once at start by the shared tag
+/// rules (`fit_coinbase_tag`): `pool_signature` and `node_label` from
+/// `stratum`, the node software from `getnetworkinfo` on the node in
+/// `bitcoinrpc`, and the chain line `share_chain_id`. The node line is
+/// fitted first and the operator line takes the room it leaves.
 ///
 /// Nothing here stops the start, and the tag is always written. A name the
 /// config gives is cut to fit or left out by the name rules, and a node
 /// without `getnetworkinfo`, or a software line that breaks the name rules
 /// in another way than length, leaves the software out of the node line;
-/// each with a warning. A node line left with neither software nor a label
-/// is [`UNKNOWN_NODE`].
+/// each with a warning.
 pub async fn coinbase_tag_for_node(
     stratum: &StratumConfig<Parsed>,
     bitcoinrpc: &BitcoinRpcConfig,
     share_chain_id: ShareChainId,
 ) -> NodeCoinbaseTag {
-    let operator = stratum.coinbase_operator();
-    let label = stratum.coinbase_node_label();
-    for (setting, fitted) in [("pool_signature", &operator), ("node_label", &label)] {
-        if let Some(change) = &fitted.change {
-            warn!("Coinbase tag: {setting} {change}");
+    let subversion = read_subversion(bitcoinrpc)
+        .await
+        .map_err(|reason| warn!("The coinbase tag names no node software: {reason}"))
+        .ok();
+    let fitted = fit_coinbase_tag(
+        stratum.coinbase_tag_names(subversion.as_deref()),
+        share_chain_id.as_bytes(),
+    );
+    for change in &fitted.changes {
+        let change_text = &change.change;
+        match change.name {
+            TagName::Operator => warn!("Coinbase tag: pool_signature {change_text}"),
+            TagName::NodeLabel => warn!("Coinbase tag: node_label {change_text}"),
+            TagName::NodeSoftware => {
+                warn!("The coinbase tag names no node software: {change_text}")
+            }
         }
     }
-    let software = read_subversion(bitcoinrpc)
-        .await
-        .and_then(|subversion| node_software_line(&subversion, software_room(&label.name)))
-        .unwrap_or_else(|reason| {
-            warn!("The coinbase tag names no node software: {reason}");
-            String::new()
-        });
-    let tag = NodeCoinbaseTag::new(
-        &operator.name,
-        &node_line(&software, &label.name),
+    let tag = NodeCoinbaseTag {
+        bytes: fitted.bytes,
         share_chain_id,
-    );
+    };
     info!("Coinbase tag: {tag}");
     tag
 }
@@ -409,50 +283,7 @@ pub(crate) fn check_declared_coinbase_tag(
             "its scriptSig prefix has no push that starts with the {COINBASE_TAG_MARKER} line"
         ));
     }
-    tags.try_for_each(|tag| check_coinbase_tag(tag, share_chain_id))
-}
-
-/// Whether `bytes` start with the `P2Poolv2` line and its separator.
-fn starts_with_marker_line(bytes: &[u8]) -> bool {
-    bytes
-        .strip_prefix(COINBASE_TAG_MARKER.as_bytes())
-        .and_then(|rest| rest.first())
-        == Some(&COINBASE_TAG_SEPARATOR)
-}
-
-/// Check a tag that starts with the `P2Poolv2` line: an operator line and a
-/// node line under the name rules, the chain line `share_chain_id`, and any
-/// later lines under the name rules, within `MAX_COINBASE_TAG_BYTES`.
-fn check_coinbase_tag(tag: &[u8], share_chain_id: ShareChainId) -> Result<(), String> {
-    if tag.len() > MAX_COINBASE_TAG_BYTES {
-        return Err(format!(
-            "its coinbase tag is {} bytes, more than {MAX_COINBASE_TAG_BYTES}",
-            tag.len()
-        ));
-    }
-    let text = std::str::from_utf8(tag).map_err(|_| "its coinbase tag is not text".to_string())?;
-    let mut lines = text.split(char::from(COINBASE_TAG_SEPARATOR));
-    let (Some(_marker), Some(operator), Some(node), Some(chain)) =
-        (lines.next(), lines.next(), lines.next(), lines.next())
-    else {
-        return Err(
-            "its coinbase tag lacks the operator, node or chain line after the P2Poolv2 line"
-                .to_string(),
-        );
-    };
-    check_coinbase_name(operator, MAX_OPERATOR_LENGTH)
-        .map_err(|reason| format!("its operator line {reason}"))?;
-    check_coinbase_name(node, MAX_NODE_LINE_LENGTH)
-        .map_err(|reason| format!("its node line {reason}"))?;
-    if chain.as_bytes() != share_chain_id.as_bytes() {
-        return Err(format!(
-            "its chain line {chain:?} names another share chain than this one, {share_chain_id}"
-        ));
-    }
-    lines.try_for_each(|line| {
-        check_coinbase_name(line, MAX_OPERATOR_LENGTH)
-            .map_err(|reason| format!("a later line of its coinbase tag {reason}"))
-    })
+    tags.try_for_each(|tag| check_coinbase_tag(tag, share_chain_id.as_bytes()))
 }
 
 #[cfg(test)]
