@@ -9,10 +9,12 @@
 //! height, the aux flags, the extranonce and the nanosecond time pushes:
 //! `P2Poolv2 0x0F <operator> 0x0F <node> 0x0F <chain>`. Every line is
 //! written, empty or not, so each keeps its position: explorers that read
-//! DATUM tags split the push at 0x0F and show line 1, the operator. The
-//! operator and node lines may be empty; the chain line is always there.
-//! Later versions may add lines after it, and a reader ignores the lines it
-//! does not know.
+//! DATUM tags split the push at 0x0F and show line 1, the operator. This
+//! node always names an operator, `Unknown` when the config gives none; the
+//! node line may be empty, and the chain line is always there. A name never
+//! stops the node: it is cut to fit or left out, with a warning. Later
+//! versions may add lines after the chain line, and a reader ignores the
+//! lines it does not know.
 
 use crate::config::coinbase_tag::{
     CASHADDR_CHARACTERS, COINBASE_TAG_MARKER, COINBASE_TAG_SEPARATOR, MAX_NODE_LABEL_LENGTH,
@@ -254,8 +256,9 @@ fn software_room(label: &str) -> usize {
 /// (`/Bitcoin Cash Node:29.2.1(EB32.0)/`) becomes `BCHN 29.2.1`, Knuth
 /// `Knuth 1.7.0` and BCHD `BCHD 0.22.4`; other software keeps its own name.
 ///
-/// The line must pass the name rules within `room` characters; otherwise
-/// the reason is returned, and the line is left out.
+/// A line longer than `room` characters keeps its version and cuts the
+/// name before it ([`fit_software`]). A line that breaks another name rule
+/// is left out, and the reason is returned.
 pub fn node_software_line(subversion: &str, room: usize) -> Result<String, String> {
     //* Take the first user agent, without its slashes and its comments.
     let agent = subversion
@@ -266,16 +269,42 @@ pub fn node_software_line(subversion: &str, room: usize) -> Result<String, Strin
         .unwrap_or_default();
     let agent = agent.split('(').next().unwrap_or_default().trim();
     //* Name the software as operators know it, followed by its version.
-    let named = match agent.split_once(':') {
-        Some((name, version)) => format!("{} {}", software_name(name.trim()), version.trim()),
-        None => software_name(agent).to_string(),
+    let (name, version) = match agent.split_once(':') {
+        Some((name, version)) => (software_name(name.trim()), version.trim()),
+        None => (software_name(agent), ""),
     };
-    let line = named.trim();
+    let line = fit_software(name, version, room);
     if line.is_empty() {
         return Err(format!("the subversion {subversion:?} names no software"));
     }
-    check_coinbase_name(line, room).map_err(|reason| format!("the node software {reason}"))?;
-    Ok(line.to_string())
+    check_coinbase_name(&line, room).map_err(|reason| format!("the node software {reason}"))?;
+    Ok(line)
+}
+
+/// `name` and `version`, a space between them, within `room` characters.
+/// When they do not fit, the name is cut so the version stays whole; when
+/// the version alone leaves the name no room, the whole line is cut at
+/// `room`. Spaces a cut leaves at an end are dropped.
+fn fit_software(name: &str, version: &str, room: usize) -> String {
+    let line = match (name.is_empty(), version.is_empty()) {
+        (false, false) => format!("{name} {version}"),
+        (true, _) => version.to_string(),
+        (false, true) => name.to_string(),
+    };
+    if line.chars().count() <= room {
+        return line;
+    }
+    let name_room = room.saturating_sub(version.chars().count() + 1);
+    let cut_name: String = name.chars().take(name_room).collect();
+    let cut_name = cut_name.trim_end();
+    if !version.is_empty() && !cut_name.is_empty() {
+        return format!("{cut_name} {version}");
+    }
+    line.chars()
+        .take(room)
+        .collect::<String>()
+        .trim_end()
+        .to_string()
 }
 
 /// The short name operators know a node software by.
@@ -316,26 +345,33 @@ async fn read_subversion(bitcoinrpc: &BitcoinRpcConfig) -> Result<String, String
 /// and the label from `stratum`, the node software from `getnetworkinfo` on
 /// the node in `bitcoinrpc`, and the chain line `share_chain_id`.
 ///
-/// The node software is not the operator to fix, so it never stops the
-/// start: a node without `getnetworkinfo`, or a software line that fails
-/// the name rules or does not fit beside the label, leaves the software out
-/// of the node line, with a warning.
+/// Nothing here stops the start, and the tag is always written. A name the
+/// config gives is cut to fit or left out by the name rules, and a node
+/// without `getnetworkinfo`, or a software line that breaks the name rules
+/// in another way than length, leaves the software out of the node line;
+/// each with a warning.
 pub async fn coinbase_tag_for_node(
     stratum: &StratumConfig<Parsed>,
     bitcoinrpc: &BitcoinRpcConfig,
     share_chain_id: ShareChainId,
 ) -> NodeCoinbaseTag {
+    let operator = stratum.coinbase_operator();
     let label = stratum.coinbase_node_label();
+    for (setting, fitted) in [("pool_signature", &operator), ("node_label", &label)] {
+        if let Some(change) = &fitted.change {
+            warn!("Coinbase tag: {setting} {change}");
+        }
+    }
     let software = read_subversion(bitcoinrpc)
         .await
-        .and_then(|subversion| node_software_line(&subversion, software_room(label)))
+        .and_then(|subversion| node_software_line(&subversion, software_room(&label.name)))
         .unwrap_or_else(|reason| {
             warn!("The coinbase tag names no node software: {reason}");
             String::new()
         });
     let tag = NodeCoinbaseTag::new(
-        stratum.coinbase_operator(),
-        &node_line(&software, label),
+        &operator.name,
+        &node_line(&software, &label.name),
         share_chain_id,
     );
     info!("Coinbase tag: {tag}");
@@ -345,11 +381,13 @@ pub async fn coinbase_tag_for_node(
 /// Check the coinbase tag of a job a miner declares, in `script_prefix`,
 /// its scriptSig before the extranonce. A declarator builds the template,
 /// so the operator and node lines are its own, but the share lands on this
-/// share chain: after the height push, a data push must start with the
-/// `P2Poolv2` line, and every such push must be a tag whose chain line is
-/// `share_chain_id`.
+/// share chain: explorers attribute its block to this share chain when,
+/// after the height push, a data push starts with the `P2Poolv2` line and
+/// every such push is a tag whose chain line is `share_chain_id`.
 ///
-/// The error says why the tag is refused, for the log.
+/// The tag is not a share chain rule and the job is accepted either way;
+/// the error says why explorers will not attribute the block, for a
+/// warning.
 pub(crate) fn check_declared_coinbase_tag(
     script_prefix: &[u8],
     share_chain_id: ShareChainId,

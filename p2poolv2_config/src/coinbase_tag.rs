@@ -15,7 +15,12 @@
 //! written into a block: only
 //! letters, digits, spaces, `.`, `_` and `-`, which keeps out `@`, `:` and
 //! `/`, and no long word that reads as an address pasted without its prefix.
-//! A name that breaks a rule is refused, never cut short.
+//!
+//! A name never stops a node and never keeps its tag off a block. A name
+//! too long for its line is cut to fit, and a name that breaks another
+//! rule is left out, each with a warning at start
+//! ([`fit_coinbase_name`]). An operator line left without a name is
+//! [`UNKNOWN_OPERATOR`].
 
 /// The first line of every coinbase tag, written by the software and never
 /// configured.
@@ -27,6 +32,11 @@ pub const COINBASE_TAG_SEPARATOR: u8 = 0x0F;
 
 /// The most characters of the operator line, `pool_signature`.
 pub const MAX_OPERATOR_LENGTH: usize = 24;
+
+/// The operator line when `pool_signature` gives no name to write: unset,
+/// empty, `P2Poolv2` (the old default), or left out under the name rules.
+/// Explorers that show line 1 then show it, never the node line.
+pub const UNKNOWN_OPERATOR: &str = "Unknown";
 
 /// The most characters of `node_label`. The node line has room for the
 /// node software beside it; see `MAX_NODE_LINE_LENGTH` in
@@ -75,14 +85,72 @@ pub fn check_coinbase_name(name: &str, max_length: usize) -> Result<(), String> 
     Ok(())
 }
 
-/// The operator line `pool_signature` gives: empty when it is unset, empty
-/// or `P2Poolv2`, the old default, so the node line never stands in the
-/// position of the operator line.
-pub fn operator_line(pool_signature: Option<&str>) -> &str {
-    match pool_signature {
-        Some(name) if name != COINBASE_TAG_MARKER => name,
-        _ => "",
+/// A configured name as it is written into the coinbase tag.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CoinbaseName {
+    /// The name written: trimmed and cut to fit, or empty when the name is
+    /// left out.
+    pub name: String,
+    /// What was done to the configured name and why, for a warning at
+    /// start; `None` when it is written as configured, spaces at its ends
+    /// aside.
+    pub change: Option<String>,
+}
+
+/// Fit `name` into a line of the coinbase tag of at most `max_length`
+/// characters. Spaces at its ends are dropped. A longer name is cut to
+/// `max_length` characters and the spaces the cut leaves at its end are
+/// dropped. A name that then still breaks a rule, a character other than
+/// letters, digits, spaces, `.`, `_` and `-` or an address-like word, is
+/// left out: cutting cannot fix it. Nothing is refused.
+pub fn fit_coinbase_name(name: &str, max_length: usize) -> CoinbaseName {
+    let trimmed = name.trim();
+    let cut = match trimmed.char_indices().nth(max_length) {
+        Some((end, _)) => trimmed[..end].trim_end(),
+        None => trimmed,
+    };
+    if let Err(reason) = check_coinbase_name(cut, max_length) {
+        return CoinbaseName {
+            name: String::new(),
+            change: Some(format!("{reason}; it is left out")),
+        };
     }
+    CoinbaseName {
+        name: cut.to_string(),
+        change: (cut != trimmed).then(|| {
+            format!("{trimmed:?} is cut to {cut:?}, the {max_length} characters that fit")
+        }),
+    }
+}
+
+/// The operator line `pool_signature` gives, fitted by
+/// [`fit_coinbase_name`]. It is [`UNKNOWN_OPERATOR`] when `pool_signature`
+/// is unset, empty, `P2Poolv2` (the old default) or left out, so the
+/// operator line always names someone and the node line never stands in
+/// its position.
+pub fn operator_line(pool_signature: Option<&str>) -> CoinbaseName {
+    let fitted = match pool_signature {
+        Some(name) if name.trim() != COINBASE_TAG_MARKER => {
+            fit_coinbase_name(name, MAX_OPERATOR_LENGTH)
+        }
+        _ => CoinbaseName::default(),
+    };
+    if fitted.name.is_empty() {
+        CoinbaseName {
+            name: UNKNOWN_OPERATOR.to_string(),
+            change: fitted.change,
+        }
+    } else {
+        fitted
+    }
+}
+
+/// The label `node_label` gives at the end of the node line, fitted by
+/// [`fit_coinbase_name`]: empty when it is unset or left out.
+pub fn node_label_line(node_label: Option<&str>) -> CoinbaseName {
+    node_label
+        .map(|label| fit_coinbase_name(label, MAX_NODE_LABEL_LENGTH))
+        .unwrap_or_default()
 }
 
 fn is_name_character(character: char) -> bool {
@@ -220,22 +288,109 @@ mod tests {
     }
 
     #[test]
-    fn an_unset_pool_signature_gives_an_empty_operator_line() {
-        assert_eq!(operator_line(None), "");
+    fn a_name_that_fits_is_written_as_configured() {
+        assert_eq!(
+            fit_coinbase_name("  My Pool  ", MAX_OPERATOR_LENGTH),
+            CoinbaseName {
+                name: "My Pool".to_string(),
+                change: None
+            }
+        );
     }
 
     #[test]
-    fn an_empty_pool_signature_gives_an_empty_operator_line() {
-        assert_eq!(operator_line(Some("")), "");
+    fn a_long_name_is_cut_to_fit() {
+        let fitted = fit_coinbase_name("This Pool Name Is Too Long", MAX_OPERATOR_LENGTH);
+        assert_eq!(fitted.name, "This Pool Name Is Too Lo");
+        let change = fitted.change.unwrap();
+        assert!(
+            change.contains("is cut to \"This Pool Name Is Too Lo\""),
+            "{change}"
+        );
     }
 
     #[test]
-    fn the_old_default_pool_signature_gives_an_empty_operator_line() {
-        assert_eq!(operator_line(Some("P2Poolv2")), "");
+    fn a_cut_drops_the_space_it_leaves_at_the_end() {
+        assert_eq!(
+            fit_coinbase_name("Twenty-Three-Characters Pool", MAX_OPERATOR_LENGTH).name,
+            "Twenty-Three-Characters"
+        );
+    }
+
+    #[test]
+    fn a_long_label_is_cut_to_its_length() {
+        assert_eq!(
+            fit_coinbase_name("node-label", MAX_NODE_LABEL_LENGTH).name,
+            "node-lab"
+        );
+    }
+
+    #[test]
+    fn a_character_past_the_cut_does_not_leave_the_name_out() {
+        assert_eq!(
+            fit_coinbase_name("Longest-Operator-Name-24 @home", MAX_OPERATOR_LENGTH).name,
+            "Longest-Operator-Name-24"
+        );
+    }
+
+    #[test]
+    fn a_name_with_an_email_is_left_out() {
+        let fitted = fit_coinbase_name("pool@example.com", MAX_OPERATOR_LENGTH);
+        assert_eq!(fitted.name, "");
+        let change = fitted.change.unwrap();
+        assert!(
+            change.contains("'@'") && change.ends_with("it is left out"),
+            "{change}"
+        );
+    }
+
+    #[test]
+    fn a_cut_that_leaves_an_address_like_word_leaves_the_name_out() {
+        let fitted = fit_coinbase_name(
+            "qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a",
+            MAX_OPERATOR_LENGTH,
+        );
+        assert_eq!(fitted.name, "");
+        assert!(fitted.change.unwrap().contains("may be an address"));
+    }
+
+    #[test]
+    fn a_non_ascii_name_is_left_out_without_a_panic() {
+        let fitted = fit_coinbase_name(&"\u{e9}".repeat(30), MAX_OPERATOR_LENGTH);
+        assert_eq!(fitted.name, "");
+        assert!(fitted.change.is_some());
+    }
+
+    #[test]
+    fn an_unset_pool_signature_gives_the_unknown_operator() {
+        assert_eq!(operator_line(None).name, UNKNOWN_OPERATOR);
+        assert_eq!(operator_line(None).change, None);
+    }
+
+    #[test]
+    fn an_empty_pool_signature_gives_the_unknown_operator() {
+        assert_eq!(operator_line(Some("  ")).name, UNKNOWN_OPERATOR);
+    }
+
+    #[test]
+    fn the_old_default_pool_signature_gives_the_unknown_operator() {
+        assert_eq!(operator_line(Some("P2Poolv2")).name, UNKNOWN_OPERATOR);
+    }
+
+    #[test]
+    fn a_pool_signature_left_out_gives_the_unknown_operator_and_says_why() {
+        let operator = operator_line(Some("bitcoincash:qpm2qsznhks23z76"));
+        assert_eq!(operator.name, UNKNOWN_OPERATOR);
+        assert!(operator.change.unwrap().contains("':'"));
     }
 
     #[test]
     fn a_pool_signature_is_the_operator_line() {
-        assert_eq!(operator_line(Some("CyberAshven")), "CyberAshven");
+        assert_eq!(operator_line(Some("CyberAshven")).name, "CyberAshven");
+    }
+
+    #[test]
+    fn an_unset_node_label_is_empty() {
+        assert_eq!(node_label_line(None), CoinbaseName::default());
     }
 }

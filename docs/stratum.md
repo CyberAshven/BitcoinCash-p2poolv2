@@ -169,14 +169,15 @@ The byte 0x0F separates the lines, as DATUM separates its primary and
 secondary tags, so explorers that read DATUM tags split the push at 0x0F,
 show line 1, the operator, and group every P2Pool v2 block as one pool.
 Every line is always written, so the positions are fixed: [0] `P2Poolv2`,
-[1] operator, [2] node, [3] chain. Lines 1 and 2 may be empty; line 3 is
+[1] operator, [2] node, [3] chain. This node always fills line 1, with
+`Unknown` when the config names no operator; line 2 may be empty; line 3 is
 always there. Later versions may add lines after the chain line, and a
 parser ignores the lines it does not know.
 
 | Line | Comes from | Example |
 |---|---|---|
 | [0] | The software; never configured | `P2Poolv2` |
-| [1] operator | `[stratum] pool_signature`. Unset, empty or `P2Poolv2` (the old default) leaves it empty, so the node line never stands in its place | `CyberAshven` |
+| [1] operator | `[stratum] pool_signature`. Unset, empty, `P2Poolv2` (the old default) or left out by the name rules gives `Unknown`, so the node line never stands in its place | `CyberAshven` |
 | [2] node | The node software and version from the `subversion` of `getnetworkinfo` on the `[bitcoinrpc]` node, read at start, then `[stratum] node_label` after a space | `BCHN 29.2.1 node1` |
 | [3] chain | Computed from the share chain; never configured | `q7x2k8` |
 
@@ -186,7 +187,7 @@ tag at start as `Coinbase tag: ...`, with ` | ` for 0x0F):
 | Case | Tag |
 |---|---|
 | Full | `P2Poolv2 0x0F CyberAshven 0x0F BCHN 29.2.1 node1 0x0F q7x2k8` |
-| No operator | `P2Poolv2 0x0F 0x0F BCHN 29.2.1 node1 0x0F q7x2k8` |
+| No operator | `P2Poolv2 0x0F Unknown 0x0F BCHN 29.2.1 node1 0x0F q7x2k8` |
 | No node line | `P2Poolv2 0x0F CyberAshven 0x0F 0x0F q7x2k8` |
 
 **The node line.** The first user agent of the subversion (BIP 14), without
@@ -194,9 +195,10 @@ its parenthesised comments, named as operators know it:
 `/Bitcoin Cash Node:29.2.1(EB32.0)/` becomes `BCHN 29.2.1`, `/Knuth:1.7.0/`
 becomes `Knuth 1.7.0` and `/bchd:0.22.4/` becomes `BCHD 0.22.4`. Other
 software keeps its own name and version. The label follows after a space.
-The node software is not the operator to fix, so it never stops the start:
-a node without `getnetworkinfo`, or a software line that breaks the name
-rules or does not fit beside the label, leaves the software out, with a
+Software that does not fit beside the label keeps its version and has its
+name cut (`/Flowee:2025.10.1/` beside an 8-character label is
+`Flow 2025.10.1`). A node without `getnetworkinfo`, or a software line that
+breaks the name rules in another way, leaves the software out, with a
 warning, and the node line is the label alone.
 
 **The chain line.** Six characters of the CashAddr alphabet
@@ -223,10 +225,16 @@ the node software takes what the label and the space before it leave. A
 name holds only letters, digits, spaces, `.`, `_` and `-`, which keeps out
 `@`, `:` and `/`: no emails, no `bitcoincash:` or `bchtest:` addresses and
 no URLs. A word of 20 characters or more made only of base58, hex or
-CashAddr characters is refused too, as it reads as an address pasted without
-its prefix. A `pool_signature` or `node_label` that breaks a rule stops the
-node at start with the reason (`Refusing to start: [stratum] pool_signature
-...`); a name is refused, never cut short.
+CashAddr characters is kept out too, as it reads as an address pasted
+without its prefix.
+
+A name never stops the node, and the tag is always written. Spaces at the
+ends of `pool_signature` and `node_label` are dropped. A name longer than its
+line is cut to fit (`This Pool Name Is Too Long` becomes
+`This Pool Name Is Too Lo`), and a name that still breaks a rule after the
+cut is left out: an operator line left out is `Unknown`, a label left out
+leaves the software alone on the node line. Each is logged at start as a
+warning (`Coinbase tag: pool_signature ...`).
 
 **The 100-byte scriptSig.** The tag gets what the largest of every other
 push leaves (`MAX_COINBASE_TAG_BYTES` in `stratum/work/coinbase_tag.rs`):
@@ -252,11 +260,13 @@ another.
 
 **Declared jobs.** A Stratum V2 Job Declaration client builds the template,
 so the operator and node lines of the tag in its scriptSig prefix are its
-own. The share lands on this share chain, though: the prefix must carry,
-after the height push, a data push that starts with the `P2Poolv2` line and
-has the chain line of this node, with every line under the name rules. The
-chain line is in the tag of every job the node sends. Otherwise the job
-gets `invalid-coinbase-tag`, and the reason is logged as a warning
+own. The share lands on this share chain, and explorers attribute its block
+to it when the prefix carries, after the height push, a data push that
+starts with the `P2Poolv2` line and has the chain line of this node, with
+every line under the name rules. The chain line is in the tag of every job
+the node sends. A job without such a tag is accepted all the same, as the
+tag is not a share-chain rule; the reason is logged as a warning the first
+time on a channel
 ([Job Declaration](bch-job-declaration.md#rules-a-declared-job-must-meet)).
 
 ## The pool difficulty
