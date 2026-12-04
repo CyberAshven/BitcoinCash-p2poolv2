@@ -145,7 +145,8 @@ version_mask = "1fffe000"
 # connect only once the node has synced.
 wait_for_chain_sync = false
 # The operator line of the coinbase tag (docs/stratum.md); not part of
-# consensus. At most 24 characters; "P2Poolv2" leaves the line empty.
+# consensus. Cut to 24 characters; "P2Poolv2" or a name the rules leave
+# out writes "Unknown".
 pool_signature = "P2Poolv2"
 
 [bitcoinrpc]

@@ -227,6 +227,9 @@ struct Channel {
     /// of the channel's payout address in the node's metrics until the
     /// channel closes.
     worker_names: BTreeSet<String>,
+    /// A declared job of the channel carried no coinbase tag of this share
+    /// chain and the warning is logged; later ones are logged at debug.
+    tag_warned: bool,
 }
 
 impl Channel {
@@ -390,11 +393,13 @@ impl MiningChannels {
     /// eligibility. Its token must carry the channel's own donation, and a
     /// nonempty token commitment must pass this network's ASERT header band.
     ///
-    /// The declarator names itself in its own coinbase tag, but the share
-    /// lands on this share chain: its scriptSig prefix must carry a tag with
-    /// the `P2Poolv2` line and the chain line of this node, under the name
-    /// rules (`check_declared_coinbase_tag`), or the job gets
-    /// `invalid-coinbase-tag` and the reason is logged as a warning.
+    /// The declarator names itself in its own coinbase tag, and the share
+    /// lands on this share chain. A job whose scriptSig prefix carries no
+    /// tag with the `P2Poolv2` line and the chain line of this node
+    /// (`check_declared_coinbase_tag`) is accepted all the same: the tag is
+    /// not a share chain rule, only how explorers attribute the block. The
+    /// reason is logged as a warning the first time on a channel and at
+    /// debug after that.
     ///
     /// The node checks a Full-Template job's block as a proposal. Only its
     /// own answer about the block, a reject reason or an error for a block
@@ -454,8 +459,15 @@ impl MiningChannels {
                 check_declared_coinbase_tag(request.coinbase_prefix.as_bytes(), share_chain_id)
             })
         {
-            warn!("Rejected SV2 custom job: {reason}");
-            return custom_job_error(request, "invalid-coinbase-tag");
+            if channel.tag_warned {
+                debug!("SV2 custom job accepted without the tag of this share chain: {reason}");
+            } else {
+                warn!(
+                    "SV2 custom job on channel {} accepted, but explorers will not attribute its blocks to this share chain: {reason}",
+                    request.channel_id
+                );
+                channel.tag_warned = true;
+            }
         }
         let (job, proposal) =
             match validate_custom_job(request, declared, payout, owner, self.version_mask) {
@@ -1110,6 +1122,7 @@ impl MiningChannels {
                 next_job_id: 1,
                 last_tip: None,
                 worker_names: BTreeSet::new(),
+                tag_warned: false,
             },
         );
         if let Err(metrics_error) = self

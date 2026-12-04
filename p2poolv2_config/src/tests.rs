@@ -931,12 +931,14 @@ fn test_pool_signature_option() {
         parsed_with_sig.pool_signature,
         Some("MyPool 1.0".to_string())
     );
-    assert_eq!(parsed_with_sig.coinbase_operator(), "MyPool 1.0");
+    assert_eq!(parsed_with_sig.coinbase_operator().name, "MyPool 1.0");
 
-    // Test sig length limit
+    // A signature too long for the operator line is cut, never refused.
     let mut config_with_sig = StratumConfig::<Raw>::new_for_test_default();
     config_with_sig.pool_signature = Some("MyPool 1.0 and some more bytes".to_string());
-    assert_err!(config_with_sig.parse());
+    let parsed = config_with_sig.parse().unwrap();
+    assert_eq!(parsed.coinbase_operator().name, "MyPool 1.0 and some more");
+    assert!(parsed.coinbase_operator().change.is_some());
 }
 
 /// The old 16-byte limit is gone: an operator line of 24 characters is
@@ -946,61 +948,70 @@ fn test_a_pool_signature_of_24_characters_is_accepted() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.pool_signature = Some("Longest-Operator-Name-24".to_string());
     let parsed = config.parse().unwrap();
-    assert_eq!(parsed.coinbase_operator(), "Longest-Operator-Name-24");
+    assert_eq!(parsed.coinbase_operator().name, "Longest-Operator-Name-24");
+    assert_eq!(parsed.coinbase_operator().change, None);
 }
 
 #[test]
-fn test_the_old_default_pool_signature_leaves_the_operator_line_empty() {
+fn test_the_old_default_pool_signature_gives_the_unknown_operator() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.pool_signature = Some("P2Poolv2".to_string());
-    assert_eq!(config.parse().unwrap().coinbase_operator(), "");
+    assert_eq!(config.parse().unwrap().coinbase_operator().name, "Unknown");
 }
 
 #[test]
-fn test_a_pool_signature_with_an_email_is_refused() {
+fn test_an_unset_pool_signature_gives_the_unknown_operator() {
+    let config = StratumConfig::<Raw>::new_for_test_default();
+    assert_eq!(config.parse().unwrap().coinbase_operator().name, "Unknown");
+}
+
+#[test]
+fn test_a_pool_signature_with_an_email_starts_with_the_unknown_operator() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.pool_signature = Some("pool@example.com".to_string());
-    let error = config.parse().unwrap_err();
-    assert!(error.message.starts_with("pool_signature "), "{error}");
-    assert!(error.message.contains("'@'"), "{error}");
+    let operator = config.parse().unwrap().coinbase_operator();
+    assert_eq!(operator.name, "Unknown");
+    assert!(operator.change.unwrap().contains("'@'"));
 }
 
 #[test]
-fn test_a_pool_signature_with_an_address_is_refused() {
+fn test_a_pool_signature_with_an_address_starts_with_the_unknown_operator() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.pool_signature = Some("qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a".to_string());
-    let error = config.parse().unwrap_err();
-    assert!(error.message.contains("may be an address"), "{error}");
+    let operator = config.parse().unwrap().coinbase_operator();
+    assert_eq!(operator.name, "Unknown");
+    assert!(operator.change.unwrap().contains("may be an address"));
 }
 
 #[test]
 fn test_a_node_label_is_kept() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.node_label = Some("node1".to_string());
-    assert_eq!(config.parse().unwrap().coinbase_node_label(), "node1");
+    assert_eq!(config.parse().unwrap().coinbase_node_label().name, "node1");
 }
 
 #[test]
 fn test_an_unset_node_label_is_empty() {
     let config = StratumConfig::<Raw>::new_for_test_default();
-    assert_eq!(config.parse().unwrap().coinbase_node_label(), "");
+    assert_eq!(config.parse().unwrap().coinbase_node_label().name, "");
 }
 
 #[test]
-fn test_a_node_label_over_its_length_is_refused() {
+fn test_a_node_label_over_its_length_is_cut() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.node_label = Some("node-label".to_string());
-    let error = config.parse().unwrap_err();
-    assert!(error.message.starts_with("node_label "), "{error}");
-    assert!(error.message.contains("more than the 8 allowed"), "{error}");
+    let label = config.parse().unwrap().coinbase_node_label();
+    assert_eq!(label.name, "node-lab");
+    assert!(label.change.unwrap().contains("the 8 characters that fit"));
 }
 
 #[test]
-fn test_a_node_label_with_a_url_is_refused() {
+fn test_a_node_label_with_a_url_is_left_out() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.node_label = Some("x.io/a".to_string());
-    let error = config.parse().unwrap_err();
-    assert!(error.message.contains("'/'"), "{error}");
+    let label = config.parse().unwrap().coinbase_node_label();
+    assert_eq!(label.name, "");
+    assert!(label.change.unwrap().contains("'/'"));
 }
 
 #[test]

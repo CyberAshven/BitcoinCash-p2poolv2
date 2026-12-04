@@ -116,7 +116,7 @@ format and genesis re-pin.
   (the fork). Every line is always written, so the positions stay fixed;
   parsers ignore lines after the chain line. A node without
   `getnetworkinfo`, or node software outside the name rules, gets the label
-  alone and a warning, and the node starts. The tag fits the 100-byte
+  alone, or `Unknown` without one, and a warning, and the node starts. The tag fits the 100-byte
   scriptSig at the largest of every other push; it is not a share-chain
   rule (`docs/stratum.md`, "The coinbase tag").
 - `/found_blocks?num=N` returns the N most recent found blocks (1 to 100),
@@ -235,8 +235,14 @@ format and genesis re-pin.
   (#135, #140).
 - Payout simulator table `selfish-mining`: SM1 and the stubborn strategies
   against the share chain's fork choice and uncle rules, checked against
-  Eyal and Sirer; withholding gains no more than 1% below 30% of the pool's
-  hashrate at `gamma` 0.5 (#222).
+  Eyal and Sirer (#222).
+- Payout simulator table `selfish-mdp`: the best selfish-mining attack, a
+  Markov decision process checked against Sapirshtein et al. and played on
+  the share tree. Under the share chain's rules withholding pays from 13% of
+  the pool's hashrate. `selfish-mining` gives `gamma` only to a tie
+  published right after an honest share, and both tables add a proposed
+  rule set where an uncle must be a sibling of one of the nephew's three
+  nearest ancestors (#231).
 - A test loads the dashboard in headless Chrome and follows every link a
   visitor could; CI keeps a screenshot of each page (#108).
 - Stratum V2 Worker-Specific Hashrate Tracking (`0x0002`): a proxy can name
@@ -357,17 +363,19 @@ format and genesis re-pin.
   most 24 characters (the 16-byte limit is gone), a label of at most 8, only
   letters, digits, spaces, `.`, `_` and `-`, and no word of 20 or more
   characters made only of base58, hex or CashAddr characters, so no address,
-  email or URL goes on chain. A name that breaks a rule stops the node at
-  start with the reason; it is never cut short. A `pool_signature` with `/`
-  or `:`, accepted before, now stops the start. Unset, empty or `P2Poolv2`,
-  the old default, leaves the operator line empty.
-- A declared Stratum V2 job must carry a coinbase tag in its scriptSig
+  email or URL goes on chain. A name never stops the node: one too long is
+  cut to fit, one that still breaks a rule is left out, each with a warning
+  at start, and the node software keeps its version when its name is cut.
+  A `pool_signature` with `/` or `:`, written before, is now left out.
+  Unset, empty, `P2Poolv2` (the old default) or left out, the operator line
+  is `Unknown`.
+- A declared Stratum V2 job is checked for a coinbase tag in its scriptSig
   prefix, after the height push: a push with the `P2Poolv2` line, operator
   and node lines of its own under the name rules, and the chain line of the
-  node, which the tag of every job the node sends shows. Otherwise it gets
-  `SetCustomMiningJob.Error` `invalid-coinbase-tag`, with the reason logged
-  as a warning. A Job Declaration client that writes another signature
-  needs an update.
+  node, which the tag of every job the node sends shows. A job without one
+  is accepted all the same, as the tag is not a share-chain rule; the
+  reason, that explorers will not attribute its blocks to the share chain,
+  is logged as a warning the first time on a channel.
 - `/metrics` finds the coinbase outputs after the coinbase tag at whatever
   length the tag has, and `start_api_server` no longer takes the pool
   signature.
