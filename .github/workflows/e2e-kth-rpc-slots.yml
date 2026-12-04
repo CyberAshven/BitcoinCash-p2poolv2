@@ -1,0 +1,135 @@
+name: Knuth RPC slots
+
+# Does an idle keep-alive JSON-RPC connection hold one of Knuth's connection
+# slots for good? Knuth 1.9.0 and BCHN on regtest, each with 64 idle
+# keep-alive connections open, then one more request timed; then whether the
+# node closed the idle connections within 60 s.
+
+on:
+  push:
+    branches: [e2e/kth-rpc-slots]
+
+permissions:
+  contents: read
+
+env:
+  KTH_IMAGE: ghcr.io/k-nuth/kth:1.9.0@sha256:d7202b39dcbf4f13d1e280769fbf72aeb2a72c928e068f05ad7937a1f383d67e
+
+jobs:
+  slots:
+    name: RPC slots (${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [knuth, bchn]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Start Knuth
+        if: matrix.node == 'knuth'
+        run: |
+          set -euo pipefail
+          docker pull --quiet "$KTH_IMAGE"
+          docker run -d --name kth --network host "$KTH_IMAGE" \
+            --init_run --network regtest --node.display daemon \
+            --db.directory /data/db --db.db_mode full \
+            --net.inbound_port 18981 --net.outbound_connections 0 \
+            --rpc.enabled true --rpc.bind 127.0.0.1 --rpc.port 19981 \
+            --rpc.user p2pool --rpc.password p2pool > /dev/null
+
+      - name: Start BCHN
+        if: matrix.node == 'bchn'
+        run: |
+          set -euo pipefail
+          dockerfile=docker/bchn/Dockerfile
+          version=$(sed -n 's/^ARG BCHN_VERSION=//p' "$dockerfile" | head -n 1)
+          sum=$(sed -n 's/^ARG BCHN_SHA256_AMD64=//p' "$dockerfile" | head -n 1)
+          tarball="bitcoin-cash-node-${version}-x86_64-linux-gnu.tar.gz"
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/v${version}/${tarball}"
+          echo "${sum}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bchn" "$RUNNER_TEMP/data"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/bchn" --strip-components=1
+          "$RUNNER_TEMP/bchn/bin/bitcoind" -regtest -daemon -datadir="$RUNNER_TEMP/data" \
+            -rpcport=19981 -port=18981 -bind=127.0.0.1 -listen=0 \
+            -rpcuser=p2pool -rpcpassword=p2pool
+          "$RUNNER_TEMP/bchn/bin/bitcoind" --version | head -n 1
+
+      - name: Hold 64 idle connections, then ask once more
+        run: |
+          set -euo pipefail
+          for _ in $(seq 1 60); do
+            curl -s -m 2 --user p2pool:p2pool -H 'content-type: application/json' \
+              --data-binary '{"method":"getblockcount","params":[],"id":1}' http://127.0.0.1:19981/ | grep -q result && break
+            sleep 1
+          done
+          python3 - <<'EOF'
+          import base64, socket, subprocess, time
+
+          AUTH = base64.b64encode(b"p2pool:p2pool").decode()
+          BODY = b'{"method":"getblockcount","params":[],"id":1}'
+          REQUEST = (
+              "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic " + AUTH
+              + "\r\nContent-Type: application/json\r\nConnection: keep-alive\r\n"
+              + "Content-Length: " + str(len(BODY)) + "\r\n\r\n"
+          ).encode() + BODY
+
+          def one_call(sock):
+              sock.sendall(REQUEST)
+              sock.settimeout(10)
+              data = b""
+              while b"\r\n\r\n" not in data:
+                  data += sock.recv(4096)
+              head, rest = data.split(b"\r\n\r\n", 1)
+              length = int([l for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")][0].split(b":")[1])
+              while len(rest) < length:
+                  rest += sock.recv(4096)
+              return head.split(b"\r\n")[0].decode()
+
+          def timed_curl(label):
+              started = time.monotonic()
+              result = subprocess.run(
+                  ["curl", "-s", "-m", "15", "--user", "p2pool:p2pool", "-H", "content-type: application/json",
+                   "--data-binary", BODY.decode(), "http://127.0.0.1:19981/"],
+                  capture_output=True, text=True)
+              print(f"{label}: curl exit {result.returncode} after {time.monotonic() - started:.2f} s, answer {result.stdout.strip()[:60]!r}")
+
+          timed_curl("before")
+          held = []
+          for i in range(64):
+              sock = socket.create_connection(("127.0.0.1", 19981), timeout=10)
+              status = one_call(sock)
+              held.append(sock)
+          print(f"opened 64 keep-alive connections, each answered once ({status}), now idle")
+          timed_curl("with 64 idle connections held")
+          time.sleep(60)
+          closed = 0
+          for sock in held:
+              sock.setblocking(False)
+              try:
+                  if sock.recv(1) == b"":
+                      closed += 1
+              except BlockingIOError:
+                  pass
+              except OSError:
+                  closed += 1
+          print(f"after 60 s idle: the node closed {closed} of the 64")
+          timed_curl("after 60 s")
+          held[0].close()
+          time.sleep(1)
+          timed_curl("after this side closed one")
+          for sock in held:
+              sock.close()
+          time.sleep(1)
+          timed_curl("after this side closed all")
+          EOF
+
+      - name: Stop
+        if: always()
+        run: |
+          docker stop kth > /dev/null 2>&1 || true
+          "$RUNNER_TEMP/bchn/bin/bitcoin-cli" -regtest -datadir="$RUNNER_TEMP/data" -rpcport=19981 -rpcuser=p2pool -rpcpassword=p2pool stop 2> /dev/null || true
