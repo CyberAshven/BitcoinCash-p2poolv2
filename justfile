@@ -35,17 +35,18 @@ test package="":
 debug-test package="p2poolv2_tests" testname="":
     RUST_LOG=debug cargo test --package {{ package }} -- {{ testname }} --show-output --no-capture
 
-# Generates coverage report
+# Generates coverage report, without the *_regtest_test.rs tests, which need
+# a regtest node
 cov:
-    cargo llvm-cov --lcov
+    cargo llvm-cov --ignore-filename-regex '_regtest_test\.rs$' --lcov
 
 # Generates HTML coverage report
 cov-html:
-    cargo llvm-cov --html
+    cargo llvm-cov --ignore-filename-regex '_regtest_test\.rs$' --html
 
 # Opens the generated coverage report in the browser
 cov-open:
-    cargo llvm-cov --open
+    cargo llvm-cov --ignore-filename-regex '_regtest_test\.rs$' --open
 
 # Build entire workspace or a specific package
 build package="":
