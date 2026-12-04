@@ -4,7 +4,7 @@
 
 //! The settings builder on the Help page. From the miner's device, who builds
 //! the block template and the miner's addresses, it prints the settings for
-//! one of the five ways a miner connects (`docs/connecting-a-miner.md`).
+//! that setup (`docs/connecting-a-miner.md`).
 //!
 //! Pure logic, unit tested natively. Nothing here talks to the node: the
 //! addresses a miner types never leave the browser. That is why the share
@@ -39,7 +39,7 @@ const PICKAXE_SV2_PORT: u16 = 3336;
 /// Knuth's Stratum V2 port, its default.
 const KNUTH_SV2_PORT: u16 = 8442;
 
-const NODE_PLACEHOLDER: &str = "<this node>";
+const NODE_PLACEHOLDER: &str = "<this public P2Pool instance>";
 const PORT_PLACEHOLDER: &str = "<sv2 port>";
 const KEY_PLACEHOLDER: &str = "<SV2 authority pubkey>";
 const PAYOUT_PLACEHOLDER: &str = "<payout address>";
@@ -95,53 +95,95 @@ pub enum Device {
     Sv1,
 }
 
-/// Who builds the block template the device hashes.
+/// Who builds the block template the device hashes. Either way the miner
+/// mines at this public P2Pool instance.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Templates {
-    /// The P2Pool node, for a miner with no node of its own.
-    ThisNode,
-    /// The miner's own Knuth.
+    /// This public P2Pool instance, for a miner with no node of its own.
+    ThisInstance,
+    /// The miner's own Stratum V2 node: Knuth.
     Knuth,
-    /// The miner's own BCHN or BCHD, read by Pickaxe.
+    /// The miner's own node without Stratum V2, BCHN or BCHD, read by
+    /// Pickaxe.
     OtherNode,
 }
 
 /// The Job Declaration mode, when the miner's node builds the template.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JdMode {
-    /// The transactions go to the P2Pool node too, which checks the block.
+    /// The transactions go to this public P2Pool instance too, which checks
+    /// the block.
     FullTemplate,
-    /// Only the coinbase goes to the P2Pool node.
+    /// Only the coinbase goes to this public P2Pool instance.
     CoinbaseOnly,
 }
 
-/// The five ways a miner connects, numbered as in
-/// `docs/connecting-a-miner.md`.
+/// The path the work takes, as `docs/connecting-a-miner.md` describes it.
+///
+/// Pickaxe, the miner manager and SV2-to-SV1 translator, sits in front of
+/// whatever the devices mine at: this public P2Pool instance, or the miner's
+/// Knuth. It declares jobs itself only for a node without Stratum V2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// 1. A Stratum V2 device straight to the P2Pool node.
+    /// A Stratum V2 device straight to this public P2Pool instance, which
+    /// builds the template.
     Direct,
-    /// 2. A Stratum V2 device through Pickaxe.
-    PickaxeSv2,
-    /// 3. A Stratum V1 device through Pickaxe.
-    PickaxeSv1,
-    /// 4. A Stratum V2 device through the miner's Knuth.
+    /// A Stratum V1 device through Pickaxe to this public P2Pool instance,
+    /// which builds the template.
+    PickaxeToInstance,
+    /// A Stratum V2 device straight to the miner's Knuth, which builds the
+    /// template and declares it to this public P2Pool instance.
     Knuth,
-    /// 5. Either device through Pickaxe, with the miner's node's templates.
-    PickaxeTemplates,
+    /// A device through Pickaxe to the miner's Knuth, which builds the
+    /// template and declares it to this public P2Pool instance.
+    PickaxeToKnuth,
+    /// A device through Pickaxe, which takes the templates from the miner's
+    /// BCHN or BCHD and declares them to this public P2Pool instance itself.
+    PickaxeDeclares,
 }
 
 impl Route {
-    /// The way for a device and template source. `via_pickaxe` matters only
-    /// for a Stratum V2 device with no node of its own.
+    /// The path for a device and template source. `via_pickaxe` counts only
+    /// where Pickaxe is optional.
     pub fn of(device: Device, templates: Templates, via_pickaxe: bool) -> Self {
-        match (device, templates) {
-            (Device::Sv2, Templates::ThisNode) if via_pickaxe => Route::PickaxeSv2,
-            (Device::Sv2, Templates::ThisNode) => Route::Direct,
-            (Device::Sv1, Templates::ThisNode) => Route::PickaxeSv1,
-            (Device::Sv2, Templates::Knuth) => Route::Knuth,
-            (Device::Sv1, Templates::Knuth) | (_, Templates::OtherNode) => Route::PickaxeTemplates,
+        let pickaxe = Self::pickaxe_is_required(device, templates)
+            || (via_pickaxe && Self::pickaxe_is_optional(device, templates));
+        match (templates, pickaxe) {
+            (Templates::ThisInstance, false) => Route::Direct,
+            (Templates::ThisInstance, true) => Route::PickaxeToInstance,
+            (Templates::Knuth, false) => Route::Knuth,
+            (Templates::Knuth, true) => Route::PickaxeToKnuth,
+            (Templates::OtherNode, _) => Route::PickaxeDeclares,
         }
+    }
+
+    /// A Stratum V1 device needs Pickaxe to translate, and a BCHN or BCHD
+    /// speaks no Stratum V2, so Pickaxe reads it and declares the jobs.
+    pub fn pickaxe_is_required(device: Device, templates: Templates) -> bool {
+        device == Device::Sv1 || templates == Templates::OtherNode
+    }
+
+    /// The Help page offers Pickaxe as an option only to a Stratum V2 device
+    /// mining on the miner's Knuth. Straight at this public P2Pool instance
+    /// the device needs nothing else.
+    pub fn pickaxe_is_optional(device: Device, templates: Templates) -> bool {
+        device == Device::Sv2 && templates == Templates::Knuth
+    }
+
+    /// Whether the Help page offers this template source to this device. A
+    /// Stratum V2 device with a node of its own mines on Knuth; BCHN and
+    /// BCHD are offered to Stratum V1 devices, which go through Pickaxe
+    /// anyway.
+    pub fn offered(device: Device, templates: Templates) -> bool {
+        !(device == Device::Sv2 && templates == Templates::OtherNode)
+    }
+
+    /// Whether the devices go through Pickaxe.
+    pub fn uses_pickaxe(self) -> bool {
+        matches!(
+            self,
+            Route::PickaxeToInstance | Route::PickaxeToKnuth | Route::PickaxeDeclares
+        )
     }
 }
 
@@ -180,7 +222,7 @@ pub struct Block {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
     pub route: Route,
-    /// The path the work takes, such as `SV1 miner → Pickaxe → this node`.
+    /// The path the work takes, such as `SV1 miner → Pickaxe → this public P2Pool instance`.
     pub path: String,
     pub blocks: Vec<Block>,
     pub notes: Vec<String>,
@@ -250,13 +292,35 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
         .map_or_else(|| PORT_PLACEHOLDER.to_string(), |port| port.to_string());
     let upstream = format!("{host}:{port}");
     let key = node.authority_key.as_deref().unwrap_or(KEY_PLACEHOLDER);
-    let pickaxe = Pickaxe {
-        upstream: &upstream,
-        key,
-        identity: &identity,
-    };
     let pickaxe_host = given(&choices.pickaxe_host);
     let knuth_host = given(&choices.knuth_host);
+    // Knuth's devices name only the worker: its Job Declaration carries the
+    // payout and the share address to this public P2Pool instance.
+    let knuth_worker = if worker.is_empty() { "rig" } else { worker };
+    let miner = match choices.device {
+        Device::Sv1 => "SV1 miner",
+        Device::Sv2 => "SV2 miner",
+    };
+    let listen = match choices.device {
+        Device::Sv1 => Listen::Sv1(pickaxe_host),
+        Device::Sv2 => Listen::Sv2(pickaxe_host),
+    };
+    // A device behind Pickaxe names only its worker as well: Pickaxe mines
+    // under its own --upstream-user.
+    let device_at_pickaxe = |user: &str| match choices.device {
+        Device::Sv1 => sv1_device_block(pickaxe_host, user),
+        Device::Sv2 => sv2_device_block(
+            &format!(
+                "stratum2+tcp://{}:{PICKAXE_SV2_PORT}/<Pickaxe key>",
+                pickaxe_host.unwrap_or(PICKAXE_HOST_PLACEHOLDER)
+            ),
+            user,
+        ),
+    };
+    let pickaxe_role = match choices.device {
+        Device::Sv1 => "Pickaxe translates between your SV1 miner and Stratum V2",
+        Device::Sv2 => "Pickaxe manages your SV2 miner",
+    };
 
     // The node's `/network` answer has arrived and names no authority key.
     let keyless = node.network.is_some() && node.authority_key.is_none();
@@ -270,13 +334,13 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
             if node.authority_key.is_some() {
                 notes.push(
                     "Compare the key with the one this page shows. Pinning it stops anyone \
-                     between your miner and this node from taking the work."
+                     between your miner and this public P2Pool instance from taking the work."
                         .to_string(),
                 );
             } else if keyless {
                 notes.push(
-                    "This node has no authority key, so its Stratum V2 port is not encrypted: \
-                     mine at it only over a network you trust."
+                    "This public P2Pool instance has no authority key, so its Stratum V2 port is not \
+                     encrypted: mine at it only over a network you trust."
                         .to_string(),
                 );
             }
@@ -286,7 +350,7 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
                 format!("\nKey:  {key}")
             };
             (
-                "SV2 miner → this node".to_string(),
+                "SV2 miner → this public P2Pool instance".to_string(),
                 vec![Block {
                     title: "Your SV2 miner".to_string(),
                     body: format!(
@@ -295,52 +359,32 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
                 }],
             )
         }
-        Route::PickaxeSv2 => {
-            notes.push(
-                "Pickaxe's own key is on its dashboard: press i for Connection info.".to_string(),
-            );
+        Route::PickaxeToInstance => {
+            notes.push(format!(
+                "{pickaxe_role}, and mines at this public P2Pool instance under --upstream-user."
+            ));
+            if choices.device == Device::Sv2 {
+                notes.push(PICKAXE_KEY_NOTE.to_string());
+            }
             (
-                "SV2 miner → Pickaxe → this node".to_string(),
+                format!("{miner} → Pickaxe → this public P2Pool instance"),
                 vec![
-                    pickaxe.block(&Listen::Sv2(pickaxe_host), None),
-                    sv2_device_block(
-                        &format!(
-                            "stratum2+tcp://{}:{PICKAXE_SV2_PORT}/<Pickaxe key>",
-                            pickaxe_host.unwrap_or(PICKAXE_HOST_PLACEHOLDER)
-                        ),
-                        &device_user,
-                    ),
-                ],
-            )
-        }
-        Route::PickaxeSv1 => {
-            notes.push(
-                "Pickaxe mines at this node under --upstream-user; the device's user only \
-                 names the worker."
-                    .to_string(),
-            );
-            (
-                "SV1 miner → Pickaxe → this node".to_string(),
-                vec![
-                    pickaxe.block(&Listen::Sv1(pickaxe_host), None),
-                    sv1_device_block(pickaxe_host, &device_user),
+                    pickaxe_block(&listen, &upstream, key, &identity, None),
+                    device_at_pickaxe(&device_user),
                 ],
             )
         }
         Route::Knuth => {
-            notes.push(
-                "Knuth prints its own authority key when it starts. sv2.mining.address is \
-                 where blocks pay while this node can't be reached."
-                    .to_string(),
-            );
+            notes.push(KNUTH_NOTE.to_string());
             notes.push(jd_mode_note(choices.jd_mode));
             (
-                "SV2 miner → your Knuth → this node (Job Declaration)".to_string(),
+                "SV2 miner → your Knuth → this public P2Pool instance (Job Declaration)"
+                    .to_string(),
                 vec![
                     Block {
                         title: "Knuth's config".to_string(),
                         body: knuth_jd_config(
-                            knuth_host,
+                            knuth_host.unwrap_or("0.0.0.0"),
                             payout.as_deref().unwrap_or(PAYOUT_PLACEHOLDER),
                             &upstream,
                             key,
@@ -353,77 +397,97 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
                             "stratum2+tcp://{}:{KNUTH_SV2_PORT}/<Knuth key>",
                             knuth_host.unwrap_or(KNUTH_HOST_PLACEHOLDER)
                         ),
-                        if worker.is_empty() { "rig" } else { worker },
+                        knuth_worker,
                     ),
                 ],
             )
         }
-        Route::PickaxeTemplates => {
-            let listen = match choices.device {
-                Device::Sv1 => Listen::Sv1(pickaxe_host),
-                Device::Sv2 => Listen::Sv2(pickaxe_host),
-            };
-            let device = match choices.device {
-                Device::Sv1 => sv1_device_block(pickaxe_host, &device_user),
-                Device::Sv2 => sv2_device_block(
-                    &format!(
-                        "stratum2+tcp://{}:{PICKAXE_SV2_PORT}/<Pickaxe key>",
-                        pickaxe_host.unwrap_or(PICKAXE_HOST_PLACEHOLDER)
-                    ),
-                    &device_user,
-                ),
-            };
-            let miner = match choices.device {
-                Device::Sv1 => "SV1 miner",
-                Device::Sv2 => "SV2 miner",
-            };
-            let mut blocks = Vec::new();
-            let (source, provider) = if choices.templates == Templates::Knuth {
-                let (config, provider) = knuth_provider(knuth_host);
-                blocks.push(Block {
-                    title: "Knuth's config".to_string(),
-                    body: config,
-                });
-                ("your Knuth", Some(provider))
-            } else {
-                notes.push(
-                    "Save your BCHN or BCHD in Pickaxe's setup first (run pickaxe), as for \
-                     solo mining. It finds a BCHN on the same computer by its cookie."
-                        .to_string(),
-                );
-                ("your node", None)
-            };
-            blocks.push(pickaxe.block(&listen, Some((choices.jd_mode, provider.as_deref()))));
-            blocks.push(device);
+        Route::PickaxeToKnuth => {
+            // With no address typed, Knuth runs on Pickaxe's computer.
+            let knuth = knuth_host.unwrap_or("127.0.0.1");
+            notes.push(format!(
+                "{pickaxe_role}, and mines at your Knuth. Knuth builds the template and \
+                 declares it to this public P2Pool instance."
+            ));
+            notes.push(KNUTH_NOTE.to_string());
+            if choices.device == Device::Sv2 {
+                notes.push(PICKAXE_KEY_NOTE.to_string());
+            }
             notes.push(jd_mode_note(choices.jd_mode));
             (
                 format!(
-                    "{miner} → Pickaxe, with templates from {source} → this node (Job Declaration)"
+                    "{miner} → Pickaxe → your Knuth → this public P2Pool instance (Job Declaration)"
                 ),
-                blocks,
+                vec![
+                    Block {
+                        title: "Knuth's config".to_string(),
+                        body: knuth_jd_config(
+                            knuth,
+                            payout.as_deref().unwrap_or(PAYOUT_PLACEHOLDER),
+                            &upstream,
+                            key,
+                            &identity,
+                            choices.jd_mode,
+                        ),
+                    },
+                    pickaxe_block(
+                        &listen,
+                        &format!("{knuth}:{KNUTH_SV2_PORT}"),
+                        "<Knuth key>",
+                        knuth_worker,
+                        None,
+                    ),
+                    device_at_pickaxe(knuth_worker),
+                ],
+            )
+        }
+        Route::PickaxeDeclares => {
+            notes.push(format!(
+                "{pickaxe_role}. Your BCHN or BCHD speaks no Stratum V2, so Pickaxe takes its \
+                 templates and declares them to this public P2Pool instance itself."
+            ));
+            notes.push(
+                "Save your BCHN or BCHD in Pickaxe's setup first (run pickaxe), as for solo \
+                 mining. It finds a BCHN on the same computer by its cookie."
+                    .to_string(),
+            );
+            if choices.device == Device::Sv2 {
+                notes.push(PICKAXE_KEY_NOTE.to_string());
+            }
+            notes.push(jd_mode_note(choices.jd_mode));
+            (
+                format!(
+                    "{miner} → Pickaxe, with templates from your own node → this public P2Pool instance \
+                     (Job Declaration)"
+                ),
+                vec![
+                    pickaxe_block(&listen, &upstream, key, &identity, Some(choices.jd_mode)),
+                    device_at_pickaxe(&device_user),
+                ],
             )
         }
     };
-    // Pickaxe needs the pool's key to start, and Knuth's Job Declaration
-    // always connects over Noise, so neither reaches a node without one.
+    // Pickaxe needs the instance's key to start, and Knuth's Job Declaration
+    // always connects over Noise, so neither reaches an instance without one.
     if keyless && route != Route::Direct {
-        let client = if route == Route::Knuth {
-            "Knuth's Job Declaration"
-        } else {
-            "Pickaxe"
+        let client = match route {
+            Route::Knuth | Route::PickaxeToKnuth => "Knuth's Job Declaration",
+            _ => "Pickaxe",
         };
         let other_way = if choices.device == Device::Sv2 {
-            " An SV2 device can still mine at it straight, with this node building the template."
+            " An SV2 device can still mine at it straight, with no node of your own."
         } else {
             ""
         };
         problems.push(format!(
-            "This node has no Stratum V2 authority key, and {client} connects only to a pool \
-             node that has one: ask the node's operator to set one.{other_way}"
+            "This public P2Pool instance has no Stratum V2 authority key, and {client} connects only \
+             to an instance that has one: ask its operator to set one.{other_way}"
         ));
     }
     if node.network.is_none() {
-        problems.push("This page doesn't know the node's network yet.".to_string());
+        problems.push(
+            "This page doesn't know the network of this public P2Pool instance yet.".to_string(),
+        );
     }
     Plan {
         route,
@@ -434,51 +498,43 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
     }
 }
 
-/// The Pickaxe command's parts that every Pickaxe way shares.
-struct Pickaxe<'a> {
-    upstream: &'a str,
-    key: &'a str,
-    identity: &'a str,
-}
-
 /// Where Pickaxe listens for the devices, and on which computer address.
 enum Listen<'a> {
     Sv1(Option<&'a str>),
     Sv2(Option<&'a str>),
 }
 
-impl Pickaxe<'_> {
-    /// The `pickaxe stratum-v2 serve` command on one line, so it pastes the
-    /// same in every shell. `jd` adds Job Declaration in its mode, with a
-    /// Template Provider when one serves the templates.
-    fn block(&self, listen: &Listen<'_>, jd: Option<(JdMode, Option<&str>)>) -> Block {
-        let listen = match listen {
-            Listen::Sv1(host) => format!(
-                "--sv1-listen {}:{PICKAXE_SV1_PORT}",
-                host.unwrap_or("0.0.0.0")
-            ),
-            Listen::Sv2(host) => {
-                format!("--listen {}:{PICKAXE_SV2_PORT}", host.unwrap_or("0.0.0.0"))
-            }
-        };
-        let mut command = format!(
-            "pickaxe stratum-v2 serve {listen} --upstream {} --upstream-key {} --upstream-user {}",
-            self.upstream, self.key, self.identity
-        );
-        if let Some((mode, provider)) = jd {
-            command.push_str(match mode {
-                JdMode::FullTemplate => " --job-declaration full",
-                JdMode::CoinbaseOnly => " --job-declaration coinbase",
-            });
-            if let Some(provider) = provider {
-                command.push_str(" --template-provider ");
-                command.push_str(provider);
-            }
+/// The `pickaxe stratum-v2 serve` command on one line, so it pastes the same
+/// in every shell. The upstream is this public P2Pool instance or the miner's
+/// Knuth; `jd` makes Pickaxe declare the jobs itself, in that mode.
+fn pickaxe_block(
+    listen: &Listen<'_>,
+    upstream: &str,
+    key: &str,
+    user: &str,
+    jd: Option<JdMode>,
+) -> Block {
+    let listen = match listen {
+        Listen::Sv1(host) => format!(
+            "--sv1-listen {}:{PICKAXE_SV1_PORT}",
+            host.unwrap_or("0.0.0.0")
+        ),
+        Listen::Sv2(host) => {
+            format!("--listen {}:{PICKAXE_SV2_PORT}", host.unwrap_or("0.0.0.0"))
         }
-        Block {
-            title: "Pickaxe".to_string(),
-            body: command,
-        }
+    };
+    let mut command = format!(
+        "pickaxe stratum-v2 serve {listen} --upstream {upstream} --upstream-key {key} \
+         --upstream-user {user}"
+    );
+    match jd {
+        Some(JdMode::FullTemplate) => command.push_str(" --job-declaration full"),
+        Some(JdMode::CoinbaseOnly) => command.push_str(" --job-declaration coinbase"),
+        None => {}
+    }
+    Block {
+        title: "Pickaxe".to_string(),
+        body: command,
     }
 }
 
@@ -499,11 +555,11 @@ fn sv1_device_block(pickaxe_host: Option<&str>, user: &str) -> Block {
     }
 }
 
-/// Knuth's settings for way 4: its Mining Protocol server for the devices,
-/// and its Job Declaration client, whose two connections both go to this
-/// node's one Stratum V2 port.
+/// Knuth's settings: its Mining Protocol server, listening on `bind` for
+/// the devices or Pickaxe, and its Job Declaration client, whose two
+/// connections both go to this public P2Pool instance's one Stratum V2 port.
 fn knuth_jd_config(
-    knuth_host: Option<&str>,
+    bind: &str,
     payout: &str,
     upstream: &str,
     key: &str,
@@ -516,7 +572,7 @@ fn knuth_jd_config(
     };
     format!(
         "sv2.enabled                        = true\n\
-         sv2.bind                           = {}\n\
+         sv2.bind                           = {bind}\n\
          sv2.port                           = {KNUTH_SV2_PORT}\n\
          sv2.noise                          = true\n\
          sv2.mining.enabled                 = true\n\
@@ -527,44 +583,30 @@ fn knuth_jd_config(
          sv2.jd.jds_address                 = {upstream}\n\
          sv2.jd.jds_authority_public_key    = {key}\n\
          sv2.jd.user_identity               = {identity}\n\
-         sv2.jd.mode                        = {mode}",
-        knuth_host.unwrap_or("0.0.0.0"),
+         sv2.jd.mode                        = {mode}"
     )
 }
 
-/// Knuth's settings as Pickaxe's Template Provider, and the
-/// `--template-provider` address. A Knuth on the same computer serves plain
-/// frames on localhost; one on another computer encrypts them, and Pickaxe
-/// pins its key.
-fn knuth_provider(knuth_host: Option<&str>) -> (String, String) {
-    match knuth_host.filter(|host| !is_loopback(host)) {
-        None => (
-            format!("sv2.enabled = true\nsv2.bind    = 127.0.0.1\nsv2.port    = {KNUTH_SV2_PORT}"),
-            format!("sv2tp://127.0.0.1:{KNUTH_SV2_PORT}"),
-        ),
-        Some(host) => (
-            format!(
-                "sv2.enabled = true\nsv2.bind    = {host}\nsv2.port    = {KNUTH_SV2_PORT}\nsv2.noise   = true"
-            ),
-            format!("sv2tp://{host}:{KNUTH_SV2_PORT}/<Knuth key>"),
-        ),
-    }
-}
+const KNUTH_NOTE: &str = "Knuth prints its own authority key when it starts. \
+                          sv2.mining.address is where blocks pay while this public P2Pool instance \
+                          can't be reached.";
+
+const PICKAXE_KEY_NOTE: &str =
+    "Pickaxe's own key is on its dashboard: press i for Connection info.";
 
 fn jd_mode_note(mode: JdMode) -> String {
     match mode {
-        JdMode::FullTemplate => "Full-Template: your node sends its transactions too, and this \
-                                 node checks the whole block. Every P2Pool node takes it."
-            .to_string(),
-        JdMode::CoinbaseOnly => "Coinbase-Only: this node never sees your transactions, so it \
-                                 takes Coinbase-Only only from the addresses its operator lists \
-                                 (sv2_coinbase_only_from). Ask the operator to add yours first."
+        JdMode::FullTemplate => {
+            "Full-Template: your own node sends its transactions too, and this public \
+             P2Pool instance checks the whole block. Every P2Pool instance takes it."
+                .to_string()
+        }
+        JdMode::CoinbaseOnly => "Coinbase-Only: this public P2Pool instance never sees your \
+                                 transactions, so it takes Coinbase-Only only from the addresses \
+                                 its operator lists (sv2_coinbase_only_from). Ask the operator \
+                                 to add yours first."
             .to_string(),
     }
-}
-
-fn is_loopback(host: &str) -> bool {
-    matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
 /// The trimmed text, or `None` when nothing was typed.
@@ -608,7 +650,7 @@ pub fn payout_address(input: &str, network: Option<Network>) -> Result<Option<St
     }
     if decoded.prefix != network.payout_prefix() {
         return Err(format!(
-            "The payout address is for another network: this node pays {}: addresses.",
+            "The payout address is for another network: this public P2Pool instance pays {}: addresses.",
             network.payout_prefix()
         ));
     }
@@ -637,7 +679,7 @@ pub fn share_address(input: &str, network: Option<Network>) -> Result<Option<Str
         .map_err(|problem| format!("The share owner doesn't read as a CashAddr: {problem}."))?;
     if decoded.prefix != network.payout_prefix() && decoded.prefix != network.share_prefix() {
         return Err(format!(
-            "The share owner is for another network: on this node it is a {}: or {}: address.",
+            "The share owner is for another network: on this public P2Pool instance it is a {}: or {}: address.",
             network.payout_prefix(),
             network.share_prefix()
         ));
@@ -930,23 +972,61 @@ mod tests {
     }
 
     #[test]
+    // The Help page's four cases: an SV2 device straight to this public
+    // P2Pool instance, or on its Knuth with Pickaxe optional; an SV1 device
+    // through Pickaxe, with no node of its own or with any node.
     fn test_every_device_and_template_source_has_its_way() {
         use Device::*;
         use Templates::*;
-        assert_eq!(Route::of(Sv2, ThisNode, false), Route::Direct);
-        assert_eq!(Route::of(Sv2, ThisNode, true), Route::PickaxeSv2);
-        assert_eq!(Route::of(Sv1, ThisNode, false), Route::PickaxeSv1);
-        assert_eq!(Route::of(Sv1, ThisNode, true), Route::PickaxeSv1);
+        assert_eq!(Route::of(Sv2, ThisInstance, false), Route::Direct);
+        assert_eq!(Route::of(Sv2, ThisInstance, true), Route::Direct);
+        assert_eq!(
+            Route::of(Sv1, ThisInstance, false),
+            Route::PickaxeToInstance
+        );
+        assert_eq!(Route::of(Sv1, ThisInstance, true), Route::PickaxeToInstance);
         assert_eq!(Route::of(Sv2, Knuth, false), Route::Knuth);
-        assert_eq!(Route::of(Sv2, Knuth, true), Route::Knuth);
-        assert_eq!(Route::of(Sv1, Knuth, false), Route::PickaxeTemplates);
-        assert_eq!(Route::of(Sv2, OtherNode, false), Route::PickaxeTemplates);
-        assert_eq!(Route::of(Sv1, OtherNode, true), Route::PickaxeTemplates);
+        assert_eq!(Route::of(Sv2, Knuth, true), Route::PickaxeToKnuth);
+        assert_eq!(Route::of(Sv1, Knuth, false), Route::PickaxeToKnuth);
+        assert_eq!(Route::of(Sv1, OtherNode, false), Route::PickaxeDeclares);
+        assert_eq!(Route::of(Sv1, OtherNode, true), Route::PickaxeDeclares);
+        assert!(Route::pickaxe_is_optional(Sv2, Knuth));
+        assert!(!Route::pickaxe_is_optional(Sv2, ThisInstance));
+        assert!(!Route::pickaxe_is_optional(Sv1, ThisInstance));
+        assert!(!Route::pickaxe_is_optional(Sv1, Knuth));
+        assert!(Route::offered(Sv1, OtherNode));
+        assert!(!Route::offered(Sv2, OtherNode));
+    }
+
+    // An SV2 device with Knuth may still go through Pickaxe, as its manager.
+    // Pickaxe then mines at Knuth, and Knuth still declares the jobs.
+    #[test]
+    fn test_an_sv2_miner_with_knuth_may_go_through_pickaxe_to_knuth() {
+        let mut choices = choices(Device::Sv2, Templates::Knuth);
+        choices.via_pickaxe = true;
+        let plan = plan(&choices, &chipnet_node());
+        assert_eq!(plan.route, Route::PickaxeToKnuth);
+        assert_eq!(
+            plan.path,
+            "SV2 miner → Pickaxe → your Knuth → this public P2Pool instance (Job Declaration)"
+        );
+        let text = text(&plan);
+        assert!(text.contains(
+            "pickaxe stratum-v2 serve --listen 0.0.0.0:3336 --upstream 127.0.0.1:8442 \
+             --upstream-key <Knuth key> --upstream-user rig1"
+        ));
+        assert!(text.contains("sv2.jd.jds_address                 = pool.example:3338"));
+        assert!(
+            text.contains(
+                "URL:  stratum2+tcp://<Pickaxe computer's LAN address>:3336/<Pickaxe key>"
+            )
+        );
+        assert!(!text.contains("--job-declaration"));
     }
 
     #[test]
     fn test_the_share_address_is_never_filled_in_from_the_payout() {
-        let mut choices = choices(Device::Sv2, Templates::ThisNode);
+        let mut choices = choices(Device::Sv2, Templates::ThisInstance);
         choices.payout = "bchtest:qr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hr".to_string();
         let plan = plan(&choices, &chipnet_node());
         assert!(
@@ -959,7 +1039,7 @@ mod tests {
 
     #[test]
     fn test_a_direct_miner_gets_the_url_with_the_pinned_key_and_its_identity() {
-        let mut choices = choices(Device::Sv2, Templates::ThisNode);
+        let mut choices = choices(Device::Sv2, Templates::ThisInstance);
         choices.payout = "bchtest:pr6m7j9njldwwzlg9v7v53unlr4jkmx6eyvwc0uz5t".to_string();
         choices.share_owner = "bchtest:qr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hr".to_string();
         let plan = plan(&choices, &chipnet_node());
@@ -977,7 +1057,7 @@ mod tests {
 
     #[test]
     fn test_an_sv1_miner_goes_through_pickaxe() {
-        let mut choices = choices(Device::Sv1, Templates::ThisNode);
+        let mut choices = choices(Device::Sv1, Templates::ThisInstance);
         choices.pickaxe_host = "192.168.1.20".to_string();
         let plan = plan(&choices, &chipnet_node());
         let text = text(&plan);
@@ -1007,21 +1087,23 @@ mod tests {
         );
     }
 
+    // Pickaxe translates for an SV1 device and mines at Knuth, on Pickaxe's
+    // computer unless another address is typed; Knuth declares the jobs.
     #[test]
-    fn test_an_sv1_miner_with_knuth_takes_its_templates_through_pickaxe() {
+    fn test_an_sv1_miner_with_knuth_goes_through_pickaxe_to_knuth() {
         let mut choices = choices(Device::Sv1, Templates::Knuth);
         let local = plan(&choices, &chipnet_node());
-        assert_eq!(local.route, Route::PickaxeTemplates);
-        assert!(
-            text(&local)
-                .contains("--job-declaration full --template-provider sv2tp://127.0.0.1:8442")
-        );
+        assert_eq!(local.route, Route::PickaxeToKnuth);
+        assert!(text(&local).contains("sv2.bind                           = 127.0.0.1"));
+        assert!(text(&local).contains(
+            "--sv1-listen 0.0.0.0:3333 --upstream 127.0.0.1:8442 --upstream-key <Knuth key>"
+        ));
+        assert!(text(&local).contains("User:     rig1"));
+        assert!(!text(&local).contains("--job-declaration"));
         choices.knuth_host = "192.168.1.30".to_string();
         let remote = plan(&choices, &chipnet_node());
-        assert!(
-            text(&remote).contains("--template-provider sv2tp://192.168.1.30:8442/<Knuth key>")
-        );
-        assert!(text(&remote).contains("sv2.noise   = true"));
+        assert!(text(&remote).contains("sv2.bind                           = 192.168.1.30"));
+        assert!(text(&remote).contains("--upstream 192.168.1.30:8442"));
     }
 
     #[test]
@@ -1040,7 +1122,7 @@ mod tests {
 
     #[test]
     fn test_the_same_key_for_payout_and_shares_is_pointed_out() {
-        let mut choices = choices(Device::Sv2, Templates::ThisNode);
+        let mut choices = choices(Device::Sv2, Templates::ThisInstance);
         choices.payout = "bchtest:qr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hr".to_string();
         choices.share_owner = choices.payout.clone();
         let plan = plan(&choices, &chipnet_node());
@@ -1053,11 +1135,11 @@ mod tests {
 
     #[test]
     fn test_a_node_whose_network_is_unknown_keeps_the_placeholders() {
-        let mut choices = choices(Device::Sv2, Templates::ThisNode);
+        let mut choices = choices(Device::Sv2, Templates::ThisInstance);
         choices.payout = "bchtest:qr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hr".to_string();
         let plan = plan(&choices, &Node::default());
         let text = text(&plan);
-        assert!(text.contains("stratum2+tcp://<this node>:<sv2 port>"));
+        assert!(text.contains("stratum2+tcp://<this public P2Pool instance>:<sv2 port>"));
         assert!(text.contains("User: <payout address>.rig1,p2p=<share address>"));
         assert!(!plan.problems.is_empty());
         assert!(
@@ -1077,7 +1159,7 @@ mod tests {
             authority_key: None,
             ..chipnet_node()
         };
-        let direct = plan(&choices(Device::Sv2, Templates::ThisNode), &node);
+        let direct = plan(&choices(Device::Sv2, Templates::ThisInstance), &node);
         assert!(direct.problems.is_empty());
         assert!(!text(&direct).contains("Key:"));
         assert!(
@@ -1087,11 +1169,11 @@ mod tests {
                 .any(|note| note.contains("not encrypted"))
         );
         for (device, templates, via_pickaxe, client) in [
-            (Device::Sv2, Templates::ThisNode, true, "Pickaxe"),
-            (Device::Sv1, Templates::ThisNode, false, "Pickaxe"),
+            (Device::Sv1, Templates::ThisInstance, false, "Pickaxe"),
             (Device::Sv2, Templates::Knuth, false, "Knuth"),
-            (Device::Sv1, Templates::Knuth, false, "Pickaxe"),
-            (Device::Sv2, Templates::OtherNode, false, "Pickaxe"),
+            (Device::Sv2, Templates::Knuth, true, "Knuth"),
+            (Device::Sv1, Templates::Knuth, false, "Knuth"),
+            (Device::Sv1, Templates::OtherNode, false, "Pickaxe"),
         ] {
             let mut choices = choices(device, templates);
             choices.via_pickaxe = via_pickaxe;

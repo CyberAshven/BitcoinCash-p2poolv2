@@ -1,28 +1,55 @@
 # Connecting a miner
 
-A miner joins a P2Pool node in one of five ways. Two questions pick the way:
-does the device speak Stratum V2 or only Stratum V1, and who builds the block
-template, the P2Pool node or a node of the miner's own.
+A miner mines at a public P2Pool instance, a P2Pool node that someone else
+runs, in one of two setups:
 
-| | The P2Pool node builds the template | Your own node builds the template |
+- **The public instance builds the block template**, from its operator's
+  node. The miner has no node of their own, and the devices only hash.
+- **The miner's own node builds it** and declares each job to the public
+  instance with Stratum V2 Job Declaration. That node either speaks Stratum V2
+  (Knuth) or doesn't (BCHN, BCHD).
+
+| Who builds the block template | Stratum V2 device | Stratum V1 device |
 |---|---|---|
-| **Stratum V2 device** | 1. Straight to the P2Pool node<br>2. Through Pickaxe | 4. Through your Knuth (recommended)<br>5. Through Pickaxe with your node's templates |
-| **Stratum V1 device** | 3. Through Pickaxe | 5. Through Pickaxe with your node's templates |
+| The public P2Pool instance (no node of my own) | Straight to the instance | Through Pickaxe to the instance |
+| Your SV2-compatible node (e.g. Knuth) | Straight to Knuth | Through Pickaxe to Knuth |
+| Your non-SV2-compatible node (e.g. BCHN, BCHD) | Through Pickaxe, which declares the jobs | Through Pickaxe, which declares the jobs |
 
-The Help page of the node's interactive dashboard (`p2poolv2_web`) has a
-settings builder. It asks the same two questions plus the miner's addresses,
-and prints the settings for the matching way with that node's host, port and
-authority key filled in. It runs in the browser: nothing typed there is sent to
-the node.
+[Pickaxe](#pickaxe) is a miner manager and an SV2-to-SV1 translator. It sits
+in front of whatever the devices mine at, the instance or Knuth. A Stratum V1
+device needs it, and a Stratum V2 device may use it too. Only with BCHN or
+BCHD, which speak no Stratum V2, does Pickaxe read the node and declare the
+jobs itself.
+
+Running a P2Pool node of your own beside your own node is not one of these:
+see [Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md). Its devices then
+connect to your P2Pool node as to a public instance that builds the template.
+
+The Help page of the instance's interactive dashboard (`p2poolv2_web`) has a
+settings builder for the four cases at that instance:
+
+- a Stratum V2 device straight to the instance, with no node of the miner's
+  own;
+- a Stratum V2 device on the miner's Knuth, with Pickaxe optional;
+- a Stratum V1 device through Pickaxe, with no node of the miner's own;
+- a Stratum V1 device through Pickaxe, with the miner's own node: Knuth,
+  BCHN or BCHD.
+
+It asks for the miner's addresses too, and prints the settings with the
+instance's host, port and authority key filled in, each block with a Copy
+button. It runs in the browser: nothing typed there is sent to the instance.
+The other cases on this page (a Stratum V2 device through Pickaxe to the
+instance, or with BCHN or BCHD) are set up by hand.
 
 ## The two addresses
 
-Every way needs both, in the Stratum V2 user identity
+Every setup needs both, in the Stratum V2 user identity
 `<payout address>.<worker>,p2p=<share address>`
-([Miner options](miner-options.md#stratum-v2)).
+([Miner options](miner-options.md#stratum-v2)). With your own node, that node
+or Pickaxe sends the identity to the instance.
 
 - The **payout address** is where the miner's part of each block goes. Any
-  CashAddr of the node's network: P2PKH, P2SH or P2SH32.
+  CashAddr of the instance's network: P2PKH, P2SH or P2SH32.
 - The **share address** owns the miner's shares on the share chain. It is a P2PKH
   key hash of the miner's own wallet under the share prefix (`p2pool:`,
   `tp2pool:`, `sp2pool:`, `rp2pool:`). The miner picks the key: a fresh
@@ -32,76 +59,65 @@ Every way needs both, in the Stratum V2 user identity
   and so does the settings builder. Neither ever fills it in from the payout
   address ([Share chain address format](architecture/address-format.md)).
 
-## Who builds the template
+## The public instance builds the template
 
-When the P2Pool node builds the template (ways 1 to 3), it picks the
-transactions and the miner only hashes. This needs no node on the miner's
-side.
+The instance picks the transactions, from its operator's node. The miner
+needs no node.
 
-When the miner's own node builds it (ways 4 and 5), the node picks the
-transactions and declares the job to the P2Pool node with Stratum V2 Job
-Declaration. The P2Pool node checks that the coinbase pays the share chain's
-PPLNS outputs and credits the shares
-([Job Declaration](bch-job-declaration.md)). The miner's node broadcasts any
-block it finds. Declarations come in two modes:
-
-- **Full-Template** sends the transactions too, so the P2Pool node checks the
-  whole block. Every P2Pool node takes it.
-- **Coinbase-Only** keeps the transactions on the miner's side. A declarator
-  whose block the node can't see could withhold it, so a P2Pool node takes
-  Coinbase-Only only from the addresses in its `sv2_coinbase_only_from`
-  (by default only its own computer). At someone else's node, the operator
-  adds the miner's address first.
-
-## 1. Stratum V2 device, straight to the P2Pool node
+### Stratum V2 device
 
 The device needs no other software:
 
 ```
-URL:  stratum2+tcp://<node>:<sv2_port>/<authority key>
+URL:  stratum2+tcp://<instance>:<sv2_port>/<authority key>
 User: <payout address>.<worker>,p2p=<share address>
 ```
 
 Firmware that asks for host, port and key separately takes the same three
-values. The authority key is the one the node's Help page shows. Pinning it
-stops anyone between the device and the node from taking the work.
+values. The authority key is the one the instance's Help page shows. Pinning it
+stops anyone between the device and the instance from taking the work.
 
-## 2. Stratum V2 device, through Pickaxe
+### Stratum V1 device
 
-Possible, but it adds nothing to way 1 unless Pickaxe is already running for
-other devices. Pickaxe's own key is on its dashboard (`i`, Connection info).
-
-```sh
-pickaxe stratum-v2 serve --listen <Pickaxe computer>:3336 \
-  --upstream <node>:<sv2_port> --upstream-key <authority key> \
-  --upstream-user <payout address>.<worker>,p2p=<share address>
-```
-
-The device connects to `stratum2+tcp://<Pickaxe computer>:3336/<Pickaxe key>`.
-
-## 3. Stratum V1 device, through Pickaxe
-
-A Stratum V1 device always goes through a translator on its own network.
-Pickaxe takes its Stratum V1 connection and mines at the node over Stratum V2
+Pickaxe, on the miner's own network, translates between the device's Stratum
+V1 and the instance's Stratum V2
 ([Stratum V1 devices through Stratum V2](miner-options.md#stratum-v1-devices-through-stratum-v2)):
 
 ```sh
 pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
-  --upstream <node>:<sv2_port> --upstream-key <authority key> \
+  --upstream <instance>:<sv2_port> --upstream-key <authority key> \
   --upstream-user <payout address>.<worker>,p2p=<share address>
 ```
 
 The device connects to `stratum+tcp://<Pickaxe computer>:3333` with user
 `<payout address>.<worker>`; Pickaxe mines under `--upstream-user`.
 
-## 4. Stratum V2 device, through your Knuth
+## Your node builds the template
 
-The best way for a miner with a node: the devices mine on the miner's own
-Knuth, which builds the template and declares it to the P2Pool node. One
-P2Pool port serves both of Knuth's connections, so both addresses and both
-keys are the P2Pool node's. The settings are those of Knuth's `docs/sv2.md`
-(its Mining Protocol server and Job Declaration client, k-nuth/kth#817, #832
-and #834):
+The miner's node picks the transactions, and each job is declared to the
+public instance with Stratum V2 Job Declaration. The instance checks that the
+coinbase pays the share chain's PPLNS outputs and credits the shares
+([Job Declaration](bch-job-declaration.md)). The miner's side broadcasts any
+block it finds. Declarations come in two modes:
+
+- **Full-Template** sends the transactions too, so the instance checks the
+  whole block. Every P2Pool instance takes it.
+- **Coinbase-Only** keeps the transactions on the miner's side. A declarator
+  whose block the instance can't see could withhold it, so an instance takes
+  Coinbase-Only only from the addresses in its `sv2_coinbase_only_from`
+  (by default only its own computer). The operator adds the miner's address
+  first.
+
+Job Declaration needs the instance's authority key: an instance without one
+is out of reach of this setup.
+
+### Knuth
+
+Knuth builds the template, declares it to the instance, and serves the
+devices. One instance port serves both of Knuth's Job Declaration
+connections, so both addresses and both keys are the instance's. The settings
+are those of Knuth's `docs/sv2.md` (its Mining Protocol server and Job
+Declaration client, k-nuth/kth#817, #832 and #834):
 
 ```ini
 sv2.enabled                        = true
@@ -111,45 +127,64 @@ sv2.noise                          = true
 sv2.mining.enabled                 = true
 sv2.mining.address                 = <payout address>
 sv2.jd.enabled                     = true
-sv2.jd.mining_address              = <node>:<sv2_port>
+sv2.jd.mining_address              = <instance>:<sv2_port>
 sv2.jd.mining_authority_public_key = <authority key>
-sv2.jd.jds_address                 = <node>:<sv2_port>
+sv2.jd.jds_address                 = <instance>:<sv2_port>
 sv2.jd.jds_authority_public_key    = <authority key>
 sv2.jd.user_identity               = <payout address>.<worker>,p2p=<share address>
 sv2.jd.mode                        = full-template
 ```
 
-`sv2.mining.address` is where blocks pay while the P2Pool node can't be
-reached. Knuth prints its own authority key when it starts, and the devices
-connect to `stratum2+tcp://<Knuth computer>:8442/<Knuth key>`. `coinbase-only`
-is Knuth's default mode, for a P2Pool node that lists the Knuth computer's
-address.
+`sv2.mining.address` is where blocks pay while the instance can't be reached.
+`coinbase-only` is Knuth's default mode, for an instance that lists the Knuth
+computer's address. Knuth prints its own authority key when it starts.
 
-## 5. Through Pickaxe with your node's templates
+A Stratum V2 device connects to `stratum2+tcp://<Knuth computer>:8442/<Knuth key>`
+with its worker name as the user.
 
-Pickaxe takes the templates from the miner's node and declares them itself
-(`--job-declaration`, Pickaxe's
-[job-declaration.md](https://github.com/CyberAshven/pickaxe-miner/blob/dev/docs/job-declaration.md)).
-It serves Stratum V1 devices on `--sv1-listen` and Stratum V2 devices on
-`--listen`, as in ways 2 and 3:
+A Stratum V1 device goes through Pickaxe, which translates and mines at Knuth.
+Knuth still declares the jobs:
 
 ```sh
 pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
-  --upstream <node>:<sv2_port> --upstream-key <authority key> \
+  --upstream <Knuth computer>:8442 --upstream-key <Knuth key> \
+  --upstream-user <worker>
+```
+
+With Knuth on Pickaxe's computer, `sv2.bind` and the upstream are
+`127.0.0.1`.
+
+### BCHN or BCHD
+
+These speak no Stratum V2, so Pickaxe reads the node and declares the jobs
+itself (`--job-declaration`, Pickaxe's
+[job-declaration.md](https://github.com/CyberAshven/pickaxe-miner/blob/dev/docs/job-declaration.md)).
+Save the node in Pickaxe's setup (`pickaxe`) first, as for solo mining.
+Pickaxe finds a local BCHN by its cookie. Stratum V1 devices connect on
+`--sv1-listen`, Stratum V2 devices on `--listen`:
+
+```sh
+pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
+  --upstream <instance>:<sv2_port> --upstream-key <authority key> \
   --upstream-user <payout address>.<worker>,p2p=<share address> \
   --job-declaration full
 ```
 
-- **BCHN or BCHD:** save the node in Pickaxe's setup (`pickaxe`) first, as for
-  solo mining. Pickaxe finds a local BCHN by its cookie.
-- **Knuth:** Knuth serves its templates to Pickaxe as a Template Provider.
-  Add `--template-provider sv2tp://127.0.0.1:8442` with Knuth on the same
-  computer (`sv2.enabled = true`), or
-  `sv2tp://<Knuth computer>:8442/<Knuth key>` with `sv2.noise = true` on
-  another one.
-
 `--job-declaration coinbase` is the Coinbase-Only mode. With no
-`--p2pool-prepare-api`, Pickaxe asks the P2Pool node for the payout outputs on
+`--p2pool-prepare-api`, Pickaxe asks the instance for the payout outputs on
 the Job Declaration connection itself (`0x5052`,
 [P2Pool payouts for standard SV2 Job Declaration clients](architecture/sv2-payout-extension.md)),
-so it needs no API login on the node.
+so it needs no API login on the instance.
+
+## Pickaxe
+
+Pickaxe manages the devices on the miner's network and translates for the
+Stratum V1 ones. It needs the authority key of whatever it mines at: the
+instance's, or Knuth's.
+
+- **Required** for Stratum V1 devices, and with BCHN or BCHD.
+- **Optional** for Stratum V2 devices, in front of the instance or Knuth. The
+  command is the Stratum V1 one with `--listen <Pickaxe computer>:3336` in
+  place of `--sv1-listen`. The device then connects to
+  `stratum2+tcp://<Pickaxe computer>:3336/<Pickaxe key>`. Pickaxe's own key is
+  on its dashboard (`i`, Connection info).

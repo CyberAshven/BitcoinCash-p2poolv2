@@ -256,8 +256,9 @@ computer reaches directly.
 
 ## 4. Point miners at the node
 
-The five ways a miner connects, with or without a node of its own, are in
-[connecting-a-miner.md](connecting-a-miner.md). Every option (`p2p=`, `d=`,
+How miners connect, with or without a node of their own, is in
+[connecting-a-miner.md](connecting-a-miner.md), with your P2Pool node as the
+instance they mine at. Every option (`p2p=`, `d=`,
 `th=` and the Stratum V2 identity) is in [miner-options.md](miner-options.md).
 
 Stratum V2: `<node>:<sv2_port>`, user identity `<payout CashAddr>.<worker>`

@@ -9,7 +9,15 @@ use crate::app::ctx;
 use crate::connect::{self, Choices, Device, JdMode, Network, Node, Route, Templates};
 use crate::layout::{Crumb, dashboard_crumb};
 use crate::route::Tab;
+use gloo_timers::future::TimeoutFuture;
 use leptos::prelude::*;
+use leptos::task::spawn_local;
+use wasm_bindgen::JsCast;
+use wasm_bindgen_futures::JsFuture;
+use web_sys::HtmlDocument;
+
+/// How long a Copy button says what it did.
+const COPIED_SHOWN_MS: u32 = 3_000;
 
 /// The share address prefix and the payout address prefix this badge's
 /// network uses, each with its trailing colon, or `None` when the badge
@@ -296,7 +304,7 @@ fn SettingsBuilder() -> impl IntoView {
         .ok()
         .filter(|hostname| !hostname.is_empty());
     let device = RwSignal::new(Device::Sv2);
-    let templates = RwSignal::new(Templates::ThisNode);
+    let templates = RwSignal::new(Templates::ThisInstance);
     let via_pickaxe = RwSignal::new(false);
     let jd_mode = RwSignal::new(JdMode::FullTemplate);
     let payout = RwSignal::new(String::new());
@@ -326,20 +334,22 @@ fn SettingsBuilder() -> impl IntoView {
         };
         connect::plan(&choices, &node)
     });
-    let route = move || plan.with(|plan| plan.route);
-    let uses_pickaxe = move || {
-        matches!(
-            route(),
-            Route::PickaxeSv1 | Route::PickaxeSv2 | Route::PickaxeTemplates
-        )
-    };
+    let uses_pickaxe = move || plan.with(|plan| plan.route.uses_pickaxe());
+    // An SV2 device with a node of its own mines on Knuth, so switching to
+    // SV2 moves a BCHN or BCHD choice there.
+    Effect::new(move |_| {
+        if !Route::offered(device.get(), templates.get_untracked()) {
+            templates.set(Templates::Knuth);
+        }
+    });
     view! {
         <div class="help-section">
             <h3>"Build your miner's settings"</h3>
             <p>
-                "Pick your device and who builds the block template, type your addresses, "
-                "and copy the settings. Nothing you type here leaves your browser. "
-                "The five ways to connect are in "
+                "Either way your miner mines at this public P2Pool instance. Pick what your "
+                "mining device speaks and who builds the block template, type your addresses "
+                "and copy the settings. Nothing you type here leaves your browser. More cases "
+                "are in "
                 <a href="https://github.com/CyberAshven/BitcoinCash-p2poolv2/blob/main/docs/connecting-a-miner.md">
                     "Connecting a miner"
                 </a> "."
@@ -349,8 +359,34 @@ fn SettingsBuilder() -> impl IntoView {
                     <legend>"Your mining device speaks"</legend>
                     {radio("builder-device", device, Device::Sv2, "Stratum V2")}
                     {radio("builder-device", device, Device::Sv1, "Stratum V1 only")}
+                </fieldset>
+                <fieldset>
+                    <legend>"Who builds the block template"</legend>
+                    {radio(
+                        "builder-templates",
+                        templates,
+                        Templates::ThisInstance,
+                        "This public P2Pool instance (no node of my own)",
+                    )}
+                    {radio(
+                        "builder-templates",
+                        templates,
+                        Templates::Knuth,
+                        "SV2-compatible node (e.g. Knuth)",
+                    )}
                     {move || {
-                        (device.get() == Device::Sv2 && templates.get() == Templates::ThisNode)
+                        Route::offered(device.get(), Templates::OtherNode)
+                            .then(|| {
+                                radio(
+                                    "builder-templates",
+                                    templates,
+                                    Templates::OtherNode,
+                                    "Non-SV2-compatible node (e.g. BCHN, BCHD)",
+                                )
+                            })
+                    }}
+                    {move || {
+                        Route::pickaxe_is_optional(device.get(), templates.get())
                             .then(|| {
                                 view! {
                                     <label>
@@ -361,26 +397,15 @@ fn SettingsBuilder() -> impl IntoView {
                                                 via_pickaxe.set(event_target_checked(&event))
                                             }
                                         />
-                                        "Through Pickaxe anyway"
+                                        "Through Pickaxe (optional)"
                                     </label>
                                 }
                             })
                     }}
                 </fieldset>
-                <fieldset>
-                    <legend>"Who builds the block template"</legend>
-                    {radio(
-                        "builder-templates",
-                        templates,
-                        Templates::ThisNode,
-                        "This node (no node of my own)",
-                    )}
-                    {radio("builder-templates", templates, Templates::Knuth, "My Knuth")}
-                    {radio("builder-templates", templates, Templates::OtherNode, "My BCHN or BCHD")}
-                </fieldset>
             </div>
             {move || {
-                (templates.get() != Templates::ThisNode)
+                (templates.get() != Templates::ThisInstance)
                     .then(|| {
                         view! {
                             <fieldset>
@@ -389,7 +414,7 @@ fn SettingsBuilder() -> impl IntoView {
                                     "builder-mode",
                                     jd_mode,
                                     JdMode::FullTemplate,
-                                    "Full-Template: every P2Pool node takes it",
+                                    "Full-Template: every P2Pool instance takes it",
                                 )}
                                 {radio(
                                     "builder-mode",
@@ -444,7 +469,7 @@ fn SettingsBuilder() -> impl IntoView {
                                     {text_field(
                                         "builder-knuth",
                                         "Knuth computer's LAN address",
-                                        "blank: the same computer as Pickaxe",
+                                        "192.168.1.30",
                                         knuth_host,
                                     )}
                                 </div>
@@ -466,19 +491,103 @@ fn SettingsBuilder() -> impl IntoView {
                     {plan
                         .blocks
                         .into_iter()
-                        .map(|block| {
-                            view! {
-                                <p>
-                                    {block.title} ":" <br/> <code>{block.body}</code>
-                                </p>
-                            }
-                        })
+                        .map(|block| view! { <CopyBlock block=block/> })
                         .collect_view()}
                     {plan.notes.into_iter().map(|note| view! { <p>{note}</p> }).collect_view()}
                 }
             }}
         </div>
     }
+}
+
+/// What the last press of a block's Copy button did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Copied {
+    Not,
+    Yes,
+    /// The browser refused both ways of copying, so the text is left
+    /// selected for Ctrl+C.
+    Selected,
+}
+
+/// One block of settings under its title, with a button that copies it.
+#[component]
+fn CopyBlock(block: connect::Block) -> impl IntoView {
+    let code = NodeRef::<leptos::html::Code>::new();
+    let copied = RwSignal::new(Copied::Not);
+    let text = block.body.clone();
+    view! {
+        <p>
+            {block.title} ":"
+            <button
+                type="button"
+                class="outline secondary copy-button"
+                on:click=move |_| copy(&text, code, copied)
+            >
+                {move || match copied.get() {
+                    Copied::Not => "Copy",
+                    Copied::Yes => "Copied",
+                    Copied::Selected => "Selected: press Ctrl+C",
+                }}
+            </button>
+            <br/>
+            <code node_ref=code>{block.body}</code>
+        </p>
+    }
+}
+
+/// Copy `text`, the contents of `code`. The Clipboard API exists only on
+/// pages served over HTTPS or from localhost; a node's page opened over
+/// plain HTTP from another computer of the LAN copies by selecting the code
+/// element instead. Both run inside the click, as browsers require.
+fn copy(text: &str, code: NodeRef<leptos::html::Code>, copied: RwSignal<Copied>) {
+    let window = window();
+    if window.is_secure_context() {
+        let written = JsFuture::from(window.navigator().clipboard().write_text(text));
+        spawn_local(async move {
+            let done = match written.await {
+                Ok(_) => Copied::Yes,
+                Err(_) => select_and_copy(code),
+            };
+            show_copied(copied, done).await;
+        });
+    } else {
+        let done = select_and_copy(code);
+        spawn_local(show_copied(copied, done));
+    }
+}
+
+/// Select the text of `code` and copy the selection.
+fn select_and_copy(code: NodeRef<leptos::html::Code>) -> Copied {
+    let Some(element) = code.get_untracked() else {
+        return Copied::Not;
+    };
+    let Ok(Some(selection)) = window().get_selection() else {
+        return Copied::Not;
+    };
+    if selection.select_all_children(&element).is_err() {
+        return Copied::Not;
+    }
+    let copied = document()
+        .dyn_into::<HtmlDocument>()
+        .ok()
+        .and_then(|document| document.exec_command("copy").ok())
+        .unwrap_or(false);
+    if copied {
+        Copied::Yes
+    } else {
+        Copied::Selected
+    }
+}
+
+/// Show `done` on the button for a few seconds. The block may be gone by
+/// then, when the miner changed a choice.
+async fn show_copied(copied: RwSignal<Copied>, done: Copied) {
+    if copied.try_set(done).is_some() {
+        return;
+    }
+    TimeoutFuture::new(COPIED_SHOWN_MS).await;
+    copied.try_set(Copied::Not);
 }
 
 /// One radio button of a group that sets `signal` to `value`.
