@@ -2,9 +2,11 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Help, as `/dashboard/help` shows it, with this app's settings added.
+//! Help, as `/dashboard/help` shows it, with this app's settings and the
+//! settings builder added.
 
 use crate::app::ctx;
+use crate::connect::{self, Choices, Device, JdMode, Network, Node, Route, Templates};
 use crate::layout::{Crumb, dashboard_crumb};
 use crate::route::Tab;
 use leptos::prelude::*;
@@ -112,6 +114,7 @@ pub fn HelpPage() -> impl IntoView {
             <div class="banner-warn" role="status">
                 "P2Poolv2 is alpha software, mine at your own risk!"
             </div>
+            <SettingsBuilder/>
             <div class="help-section">
                 <h3>"Derive your share chain address"</h3>
                 <p>
@@ -275,5 +278,245 @@ pub fn HelpPage() -> impl IntoView {
                 </p>
             </div>
         </div>
+    }
+}
+
+/// The settings builder: the miner picks its device and who builds the
+/// template, types its addresses, and gets the settings for its way of
+/// connecting, with this node's host, port and key filled in. Everything is
+/// worked out in the browser (`connect::plan`); nothing typed here is sent.
+#[component]
+fn SettingsBuilder() -> impl IntoView {
+    let site = ctx().site;
+    // The host this page was loaded from, as in the help text below; `None`
+    // keeps the placeholder.
+    let host = window()
+        .location()
+        .hostname()
+        .ok()
+        .filter(|hostname| !hostname.is_empty());
+    let device = RwSignal::new(Device::Sv2);
+    let templates = RwSignal::new(Templates::ThisNode);
+    let via_pickaxe = RwSignal::new(false);
+    let jd_mode = RwSignal::new(JdMode::FullTemplate);
+    let payout = RwSignal::new(String::new());
+    let share_owner = RwSignal::new(String::new());
+    let worker = RwSignal::new("rig1".to_string());
+    let pickaxe_host = RwSignal::new(String::new());
+    let knuth_host = RwSignal::new(String::new());
+    let plan = Memo::new(move |_| {
+        let node = site.with(|site| Node {
+            host: host.clone(),
+            sv2_port: site.as_ref().and_then(|site| site.sv2_port),
+            authority_key: site.as_ref().and_then(|site| site.sv2_pubkey.clone()),
+            network: site
+                .as_ref()
+                .and_then(|site| Network::from_badge(&site.badge)),
+        });
+        let choices = Choices {
+            device: device.get(),
+            templates: templates.get(),
+            via_pickaxe: via_pickaxe.get(),
+            jd_mode: jd_mode.get(),
+            payout: payout.get(),
+            share_owner: share_owner.get(),
+            worker: worker.get(),
+            pickaxe_host: pickaxe_host.get(),
+            knuth_host: knuth_host.get(),
+        };
+        connect::plan(&choices, &node)
+    });
+    let route = move || plan.with(|plan| plan.route);
+    let uses_pickaxe = move || {
+        matches!(
+            route(),
+            Route::PickaxeSv1 | Route::PickaxeSv2 | Route::PickaxeTemplates
+        )
+    };
+    view! {
+        <div class="help-section">
+            <h3>"Build your miner's settings"</h3>
+            <p>
+                "Pick your device and who builds the block template, type your addresses, "
+                "and copy the settings. Nothing you type here leaves your browser. "
+                "The five ways to connect are in "
+                <a href="https://github.com/CyberAshven/BitcoinCash-p2poolv2/blob/main/docs/connecting-a-miner.md">
+                    "Connecting a miner"
+                </a> "."
+            </p>
+            <div class="grid">
+                <fieldset>
+                    <legend>"Your mining device speaks"</legend>
+                    {radio("builder-device", device, Device::Sv2, "Stratum V2")}
+                    {radio("builder-device", device, Device::Sv1, "Stratum V1 only")}
+                    {move || {
+                        (device.get() == Device::Sv2 && templates.get() == Templates::ThisNode)
+                            .then(|| {
+                                view! {
+                                    <label>
+                                        <input
+                                            type="checkbox"
+                                            prop:checked=move || via_pickaxe.get()
+                                            on:change=move |event| {
+                                                via_pickaxe.set(event_target_checked(&event))
+                                            }
+                                        />
+                                        "Through Pickaxe anyway"
+                                    </label>
+                                }
+                            })
+                    }}
+                </fieldset>
+                <fieldset>
+                    <legend>"Who builds the block template"</legend>
+                    {radio(
+                        "builder-templates",
+                        templates,
+                        Templates::ThisNode,
+                        "This node (no node of my own)",
+                    )}
+                    {radio("builder-templates", templates, Templates::Knuth, "My Knuth")}
+                    {radio("builder-templates", templates, Templates::OtherNode, "My BCHN or BCHD")}
+                </fieldset>
+            </div>
+            {move || {
+                (templates.get() != Templates::ThisNode)
+                    .then(|| {
+                        view! {
+                            <fieldset>
+                                <legend>"Job Declaration mode"</legend>
+                                {radio(
+                                    "builder-mode",
+                                    jd_mode,
+                                    JdMode::FullTemplate,
+                                    "Full-Template: every P2Pool node takes it",
+                                )}
+                                {radio(
+                                    "builder-mode",
+                                    jd_mode,
+                                    JdMode::CoinbaseOnly,
+                                    "Coinbase-Only: keeps your transactions private, needs the operator to add your address",
+                                )}
+                            </fieldset>
+                        }
+                    })
+            }}
+            <div class="grid">
+                <div>
+                    {text_field(
+                        "builder-payout",
+                        "Payout address",
+                        "where your part of each block goes",
+                        payout,
+                    )}
+                </div>
+                <div>
+                    {text_field(
+                        "builder-share",
+                        "Share owner",
+                        "a P2PKH address of your own wallet",
+                        share_owner,
+                    )}
+                </div>
+                <div>{text_field("builder-worker", "Worker name", "rig1", worker)}</div>
+            </div>
+            <div class="grid">
+                {move || {
+                    uses_pickaxe()
+                        .then(|| {
+                            view! {
+                                <div>
+                                    {text_field(
+                                        "builder-pickaxe",
+                                        "Pickaxe computer's LAN address",
+                                        "192.168.1.20",
+                                        pickaxe_host,
+                                    )}
+                                </div>
+                            }
+                        })
+                }}
+                {move || {
+                    (templates.get() == Templates::Knuth)
+                        .then(|| {
+                            view! {
+                                <div>
+                                    {text_field(
+                                        "builder-knuth",
+                                        "Knuth computer's LAN address",
+                                        "blank: the same computer as Pickaxe",
+                                        knuth_host,
+                                    )}
+                                </div>
+                            }
+                        })
+                }}
+            </div>
+            {move || {
+                let plan = plan.get();
+                view! {
+                    <p>
+                        <strong>{plan.path}</strong>
+                    </p>
+                    {plan
+                        .problems
+                        .into_iter()
+                        .map(|problem| view! { <p class="banner-warn" role="alert">{problem}</p> })
+                        .collect_view()}
+                    {plan
+                        .blocks
+                        .into_iter()
+                        .map(|block| {
+                            view! {
+                                <p>
+                                    {block.title} ":" <br/> <code>{block.body}</code>
+                                </p>
+                            }
+                        })
+                        .collect_view()}
+                    {plan.notes.into_iter().map(|note| view! { <p>{note}</p> }).collect_view()}
+                }
+            }}
+        </div>
+    }
+}
+
+/// One radio button of a group that sets `signal` to `value`.
+fn radio<T>(name: &'static str, signal: RwSignal<T>, value: T, label: &'static str) -> impl IntoView
+where
+    T: Copy + PartialEq + Send + Sync + 'static,
+{
+    view! {
+        <label>
+            <input
+                type="radio"
+                name=name
+                prop:checked=move || signal.get() == value
+                on:change=move |_| signal.set(value)
+            />
+            {label}
+        </label>
+    }
+}
+
+/// A labelled text box bound to `value`, with browser help turned off since
+/// it holds addresses and host names.
+fn text_field(
+    id: &'static str,
+    label: &'static str,
+    placeholder: &'static str,
+    value: RwSignal<String>,
+) -> impl IntoView {
+    view! {
+        <label for=id>{label}</label>
+        <input
+            id=id
+            type="text"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder=placeholder
+            bind:value=value
+        />
     }
 }

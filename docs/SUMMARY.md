@@ -7,6 +7,7 @@
 - [Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md)
 - [Requirements](requirements.md)
 - [Docker, Ansible and Umbrel](deployment.md)
+- [Connecting a miner](connecting-a-miner.md)
 - [Miner options](miner-options.md)
 - [Small miners](small-miners.md)
 - [Trading shares for BCH](atomic-swap/bch-share-trading.md)
