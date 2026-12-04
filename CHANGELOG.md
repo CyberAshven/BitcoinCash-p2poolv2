@@ -328,6 +328,12 @@ format and genesis re-pin.
 
 ### Changed
 
+- A Bitcoin Cash node offers request-response 1.1.0 alone, the only
+  version its peers can pick, and sends each request together with its
+  stream's protocol proposal (multistream-select `V1Lazy`), so a relayed
+  share no longer waits one round trip for the peer to accept the protocol
+  first. Who can peer with whom is unchanged, and Bitcoin nodes keep
+  upstream's negotiation. No share-chain rule change (#243).
 - CI builds less twice. The dashboard pictures come from the workspace test
   build instead of a second build of `p2poolv2_api` on its own; coverage and
   the covenant job build with line tables only; and the pure-Rust crates the
