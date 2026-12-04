@@ -336,6 +336,78 @@ fn regtest_requires_the_parents_bits() {
     );
 }
 
+/// BCHN's regtest genesis block (`CRegTestParams`): nBits `0x207fffff`, a
+/// target far above the other networks' proof-of-work limit.
+fn regtest_genesis() -> Header {
+    let genesis = Header {
+        version: Version::ONE,
+        prev_blockhash: BlockHash::all_zeros(),
+        merkle_root: "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b"
+            .parse()
+            .unwrap(),
+        time: 1_296_688_602,
+        bits: CompactTarget::from_consensus(0x207f_ffff),
+        nonce: 2,
+    };
+    assert_eq!(
+        genesis.block_hash().to_string(),
+        "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206"
+    );
+    genesis
+}
+
+/// A regtest block on `parent` with real proof of work at regtest's nBits.
+fn mined_regtest_child(parent: &Header) -> Header {
+    let mut child = Header {
+        version: Version::from_consensus(0x2000_0000),
+        prev_blockhash: parent.block_hash(),
+        merkle_root: TxMerkleNode::from_byte_array([7; 32]),
+        time: parent.time + 600,
+        bits: parent.bits,
+        nonce: 0,
+    };
+    while !Target::from_compact(child.bits).is_met_by(child.block_hash()) {
+        child.nonce += 1;
+    }
+    child
+}
+
+/// A regtest block a peer relays passes the check at regtest's own
+/// proof-of-work limit, as BCHN accepts it.
+#[test]
+fn a_regtest_header_at_regtest_bits_passes() {
+    let rules = BchHeaderRules::for_network(BitcoinCashNetwork::Regtest);
+    let genesis = regtest_genesis();
+    let child = mined_regtest_child(&genesis);
+    let parent = ten_minute_header(0, genesis);
+    let known = rules
+        .check(&child, &parent, no_ancestors, now_for(&child))
+        .unwrap();
+    assert_eq!(known.height, 1);
+    assert_eq!(known.header, child);
+}
+
+/// Every other network keeps the mainnet limit: the same regtest block
+/// fails its proof-of-work check there, as `0x207fffff` is easier than
+/// `0x1d00ffff`.
+#[test]
+fn a_regtest_header_fails_every_other_networks_limit() {
+    let child = mined_regtest_child(&regtest_genesis());
+    assert!(meets_own_bits(&child, regtest_pow_limit()));
+    assert!(!meets_own_bits(&child, bch_pow_limit()));
+    for network in [
+        BitcoinCashNetwork::Mainnet,
+        BitcoinCashNetwork::Chipnet,
+        BitcoinCashNetwork::Scalenet,
+    ] {
+        assert_eq!(
+            BchHeaderRules::for_network(network).pow_limit,
+            bch_pow_limit(),
+            "{network:?}"
+        );
+    }
+}
+
 /// The window's nBits is the child's required nBits, except that a late
 /// test network child does not drop it to the limit.
 #[test]
