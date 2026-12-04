@@ -245,10 +245,11 @@ fn a_subversion_with_a_character_outside_the_name_rules_is_left_out() {
 }
 
 #[test]
-fn a_subversion_longer_than_the_node_line_is_left_out() {
-    let error =
-        node_software_line("/A Very Long Node Software:1.0.0/", MAX_NODE_LINE_LENGTH).unwrap_err();
-    assert!(error.contains("more than the 23 allowed"), "{error}");
+fn a_subversion_longer_than_the_node_line_cuts_its_name_and_keeps_its_version() {
+    assert_eq!(
+        node_software_line("/A Very Long Node Software:1.0.0/", MAX_NODE_LINE_LENGTH),
+        Ok("A Very Long Node 1.0.0".to_string())
+    );
 }
 
 #[test]
@@ -257,8 +258,33 @@ fn an_empty_subversion_is_left_out() {
 }
 
 #[test]
-fn node_software_that_does_not_fit_beside_the_longest_label_is_left_out() {
-    assert!(node_software_line("/Flowee:2025.10.1/", software_room("label-08")).is_err());
+fn node_software_beside_the_longest_label_cuts_its_name_and_keeps_its_version() {
+    assert_eq!(
+        node_software_line("/Flowee:2025.10.1/", software_room("label-08")),
+        Ok("Flow 2025.10.1".to_string())
+    );
+}
+
+#[test]
+fn a_version_that_leaves_the_name_no_room_is_cut_with_the_line() {
+    assert_eq!(
+        node_software_line(
+            "/Node:2025.10.1-very-long-build/",
+            software_room("label-08")
+        ),
+        Ok("Node 2025.10.1".to_string())
+    );
+}
+
+#[test]
+fn a_subversion_without_a_version_is_cut_to_the_room() {
+    assert_eq!(
+        node_software_line(
+            "/A Very Long Node Software Name/",
+            software_room("label-08")
+        ),
+        Ok("A Very Long No".to_string())
+    );
 }
 
 #[test]
@@ -288,8 +314,8 @@ fn the_node_line_is_the_software_alone_without_a_label() {
 }
 
 #[test]
-fn the_node_line_is_empty_without_software_or_a_label() {
-    assert_eq!(node_line("", ""), "");
+fn the_node_line_is_unknown_without_software_or_a_label() {
+    assert_eq!(node_line("", ""), "Unknown");
 }
 
 /// The longest tag at the worst case of every other push of the scriptSig:
@@ -525,7 +551,8 @@ async fn the_node_tag_names_the_node_software_and_the_label() {
 }
 
 /// A node without `getnetworkinfo` gets a node line of the label alone:
-/// the start goes on.
+/// the start goes on. The old default `pool_signature` names the operator
+/// `Unknown`.
 #[tokio::test]
 async fn a_node_without_getnetworkinfo_gets_the_label_alone() {
     let mock_server = MockServer::start().await;
@@ -553,5 +580,40 @@ async fn a_node_without_getnetworkinfo_gets_the_label_alone() {
     )
     .await;
 
-    assert_eq!(tag.as_bytes(), b"P2Poolv2\x0f\x0fnode1\x0fzg690z");
+    assert_eq!(tag.as_bytes(), b"P2Poolv2\x0fUnknown\x0fnode1\x0fzg690z");
+}
+
+/// Names that break the rules never stop the start: a long signature and
+/// label are cut to fit, and the tag is still written.
+#[tokio::test]
+async fn long_names_are_cut_and_the_tag_is_written() {
+    let mock_server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": {"subversion": "/Bitcoin Cash Node:29.2.1(EB32.0)/"},
+            "error": null,
+            "id": 0
+        })))
+        .mount(&mock_server)
+        .await;
+    let mut stratum = StratumConfig::new_for_test_default();
+    stratum.pool_signature = Some("This Pool Name Is Too Long".to_string());
+    stratum.node_label = Some("node-label".to_string());
+    let bitcoinrpc = BitcoinRpcConfig {
+        url: mock_server.uri(),
+        username: "p2pool".to_string(),
+        password: "p2pool".to_string(),
+    };
+
+    let tag = coinbase_tag_for_node(
+        &stratum.parse().unwrap(),
+        &bitcoinrpc,
+        test_share_chain_id(),
+    )
+    .await;
+
+    assert_eq!(
+        tag.as_bytes(),
+        b"P2Poolv2\x0fThis Pool Name Is Too Lo\x0fBCHN 29.2.1 node-lab\x0fzg690z"
+    );
 }

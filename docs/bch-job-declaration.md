@@ -94,10 +94,11 @@ the raw scriptSig prefix and the merge-mining v2 commitment (root, tree
 height `h` and salt; [Auxiliary work proofs](bch-auxpow.md)). The coinbase
 is fixed:
 
-- **scriptSig:** the prefix, beginning with the canonical height push and
-  holding a [coinbase tag](stratum.md#the-coinbase-tag) that names this
-  share chain, then the 12-byte extranonce of the channel, within the 100-byte
-  scriptSig limit;
+- **scriptSig:** the prefix, beginning with the canonical height push and,
+  so explorers attribute the block, holding a
+  [coinbase tag](stratum.md#the-coinbase-tag) that names this share chain,
+  then the 12-byte extranonce of the channel, within the 100-byte scriptSig
+  limit;
 - **version** 2, input sequence `0xfffffffe`, lock time `height - 1`;
 - **outputs:** the 53-byte merge-mining commitment as output 0 (the exact
   empty commitment when no token is merge-mined), the exact PPLNS outputs,
@@ -119,13 +120,16 @@ node's log, unless a code is given.
    Bitcoin Cash in P2Pool mode (`unsupported-pool-mode`).
 2. The token is in the registry and unused (`invalid-mining-job-token`).
 3. The channel chose the token's donation (`donation-mismatch`).
-4. The scriptSig prefix carries, after the height push, a data push that
-   starts with the `P2Poolv2` line of the
-   [coinbase tag](stratum.md#the-coinbase-tag); every such push has the
-   operator, node and chain lines under the name rules, within 64 bytes, and
-   the chain line of this node, which the tag of every job the node sends
-   shows. The declarator writes its own operator and node lines
-   (`invalid-coinbase-tag`, the reason logged as a warning).
+4. The scriptSig prefix should carry, after the height push, a data push
+   that starts with the `P2Poolv2` line of the
+   [coinbase tag](stratum.md#the-coinbase-tag), with the operator, node and
+   chain lines under the name rules, within 64 bytes, and the chain line of
+   this node, which the tag of every job the node sends shows. The
+   declarator writes its own operator and node lines. This check refuses
+   nothing: the tag is not a share-chain rule, so a job without it is
+   accepted, and the reason is logged as a warning the first time on a
+   channel, since explorers will not attribute its blocks to this share
+   chain.
 5. The header has the previous block hash and nBits of the token's
    template, changes version bits only inside the node's version mask, and
    has `min_ntime` at or after the template's `mintime` and at most 7,200

@@ -1165,7 +1165,59 @@ pub(crate) fn test_bch_custom_job_with_leaves(
     merge_mining: MergeMiningCommitment,
     disclosure: Disclosure,
 ) -> (Vec<u8>, DeclaredJob) {
+    let descriptor = BchCoinbase {
+        prefix: test_declared_script_prefix(prepared.template().height),
+        merge_mining,
+    };
+    test_bch_custom_job_with_descriptor(
+        prepared,
+        token,
+        transactions,
+        full,
+        value,
+        descriptor,
+        disclosure,
+    )
+}
+
+/// A Coinbase-only declared job paying the whole template, with the
+/// caller's scriptSig `prefix` in place of the tagged test prefix.
+#[cfg(test)]
+pub(crate) fn test_bch_custom_job_with_prefix(
+    prepared: Arc<PreparedNotifyParams>,
+    token: Vec<u8>,
+    prefix: Vec<u8>,
+) -> (Vec<u8>, DeclaredJob) {
+    let value = prepared.template().coinbasevalue;
+    let descriptor = BchCoinbase {
+        prefix,
+        merge_mining: MergeMiningCommitment::empty(),
+    };
+    test_bch_custom_job_with_descriptor(
+        prepared,
+        token,
+        vec![],
+        false,
+        value,
+        descriptor,
+        Disclosure::default(),
+    )
+}
+
+/// A declared job whose coinbase follows `descriptor`: its scriptSig
+/// prefix and auxiliary commitment.
+#[cfg(test)]
+fn test_bch_custom_job_with_descriptor(
+    prepared: Arc<PreparedNotifyParams>,
+    token: Vec<u8>,
+    transactions: Vec<Transaction>,
+    full: bool,
+    value: u64,
+    descriptor: BchCoinbase,
+    disclosure: Disclosure,
+) -> (Vec<u8>, DeclaredJob) {
     let template = prepared.template();
+    let merge_mining = descriptor.merge_mining;
     let payout = PayoutAddress::from(Address::p2pkh(
         bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
         bitcoin::Network::Regtest,
@@ -1173,10 +1225,6 @@ pub(crate) fn test_bch_custom_job_with_leaves(
     let mut commitment =
         ShareCommitment::from_mining_job_token(&token, payout, ShareOwner::CashP2pkh([0x22; 20]))
             .unwrap();
-    let descriptor = BchCoinbase {
-        prefix: test_declared_script_prefix(template.height),
-        merge_mining,
-    };
     commitment.bch_coinbase = Some(descriptor.clone());
     let coinbase = build_declared_coinbase(
         &prepared.declared_outputs(value, &merge_mining).unwrap(),
