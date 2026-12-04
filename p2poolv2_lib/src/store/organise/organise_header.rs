@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::config::Chain;
 use crate::store::block_tx_metadata::{ChainMembership, Status};
 use crate::{
     shares::share_block::ShareHeader,
@@ -11,6 +12,41 @@ use bitcoin::{BlockHash, Work};
 use tracing::{debug, info};
 
 use super::{Height, Store, TopResult};
+
+/// Protocol tag for the Bitcoin Cash chain work rule: a share adds only its
+/// own work to its chain's work, not the work of the uncles it names
+/// ([`ChainWorkRule::OwnWork`]). Uncles are still paid. A node without the
+/// rule picks another candidate tip whenever a branch names more uncles, so
+/// the two must not peer.
+pub const BCH_OWN_WORK_RULE_TAG: &str = "own-work";
+
+/// What a share adds to its parent's chain work, the work the candidate
+/// chain is chosen by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChainWorkRule {
+    /// Its own work and the own work of each uncle it names, each uncle
+    /// counted once: upstream P2Poolv2's rule since its commit 604fe3ce,
+    /// kept on Bitcoin.
+    WithUncles,
+    /// Its own work only, on Bitcoin Cash. Counting uncle work let a fork
+    /// mined in private name the public chain's shares as uncles and gain
+    /// their whole work at every height, while the share chain's ASERT made
+    /// the fork's own shares as light as its hashrate was small: a fraction
+    /// of a percent of all hashrate outgrew the public chain within the
+    /// reorg limit. With own work only a fork needs about half. Uncles are
+    /// still paid 9/10 (`UNCLE_WEIGHT_FACTOR`).
+    OwnWork,
+}
+
+impl ChainWorkRule {
+    /// The rule `chain`'s share chain uses.
+    pub const fn for_chain(chain: Chain) -> Self {
+        match chain {
+            Chain::Bitcoin => Self::WithUncles,
+            Chain::BitcoinCash => Self::OwnWork,
+        }
+    }
+}
 
 impl Store {
     /// Organise a share header into the candidate chain.
@@ -190,10 +226,10 @@ impl Store {
     /// parent, records uncle references in the block and uncles
     /// indexes, and writes initial metadata with HeaderValid status.
     ///
-    /// Chain work is the parent's chain work plus the header's own work plus
-    /// the own work of each uncle it lists, a share-chain rule from
-    /// 2026-10-30 (upstream P2Poolv2 commit 604fe3ce). Errors if the parent
-    /// or any uncle header is not in the store.
+    /// Chain work is the parent's chain work plus the header's own work, and
+    /// on Bitcoin the own work of each uncle it lists too
+    /// ([`ChainWorkRule`]). Errors if the parent is not in the store, or on
+    /// Bitcoin an uncle header.
     fn initialise_new_header(
         &self,
         header: &ShareHeader,
@@ -219,7 +255,7 @@ impl Store {
             ))
         })?;
         let new_height = prev_height + 1;
-        let uncles_work = self.sum_uncles_work(header, blockhash)?;
+        let uncles_work = self.uncle_chain_work(header, blockhash)?;
         let new_chain_work = prev_metadata.chain_work + share_work + uncles_work;
 
         for uncle_blockhash in &header.uncles {
@@ -237,6 +273,20 @@ impl Store {
         self.update_block_metadata(blockhash, &metadata, batch)?;
 
         Ok(metadata)
+    }
+
+    /// The uncle work `header` adds to its chain work under this store's
+    /// [`ChainWorkRule`]: the own work of each uncle it lists on Bitcoin
+    /// ([`Self::sum_uncles_work`]), none on Bitcoin Cash.
+    pub(crate) fn uncle_chain_work(
+        &self,
+        header: &ShareHeader,
+        blockhash: &BlockHash,
+    ) -> Result<Work, StoreError> {
+        match self.chain_work_rule {
+            ChainWorkRule::WithUncles => self.sum_uncles_work(header, blockhash),
+            ChainWorkRule::OwnWork => Ok(Work::from_be_bytes([0u8; 32])),
+        }
     }
 
     /// Sum the own work of the uncles listed by `header`, reading their

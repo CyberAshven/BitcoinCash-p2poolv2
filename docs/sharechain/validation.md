@@ -144,12 +144,21 @@ Uncles are paid, so they pass the same checks as every share, plus:
 
 How uncles are paid is on [PPLNS accounting](pplns-accounting.md#uncles).
 
-Uncles also count when a node picks the best chain: a chain's work is the
-work of its shares plus the work of every uncle they name, each uncle
-counted once (from upstream P2Poolv2, commit 604fe3ce). It makes no share
-valid or invalid. Because a header adds its uncles' work as soon as it is
-organised, a node checks a share's uncles against the rules above before it
-organises the header, in header sync and block receipt too. During header
+On Bitcoin uncles also count when a node picks the best chain: a chain's
+work is the work of its shares plus the work of every uncle they name, each
+uncle counted once (from upstream P2Poolv2, commit 604fe3ce). On Bitcoin
+Cash a chain's work is its own shares' work only (`own-work`). Counting
+uncle work let a fork mined in private name the public chain's shares as
+uncles and gain their whole work at every height, while the share chain's
+ASERT made the fork's own shares as light as its hashrate was small, so a
+fraction of a percent of all hashrate outgrew the public chain within the
+reorg limit. Uncles are paid all the same. Neither rule makes a share valid
+or invalid.
+
+A node checks a share's uncles against the rules above before it organises
+the header, in header sync and block receipt too: on Bitcoin the header
+adds its uncles' work as soon as it is organised, and on either chain a
+header that breaks the rules must not become a candidate. During header
 sync an uncle arrives before the share that names it, since nodes send
 headers height by height and an uncle is lower than its nephew.
 

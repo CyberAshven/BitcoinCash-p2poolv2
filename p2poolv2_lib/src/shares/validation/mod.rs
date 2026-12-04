@@ -638,8 +638,10 @@ pub trait ShareValidator {
     ///
     /// Needs only headers and metadata, never bodies, so it runs before a
     /// peer's header is organised (header sync and block receipt) as well as
-    /// during block validation. Organising credits uncle work to chain work,
-    /// so an unchecked header could otherwise inflate a branch's work.
+    /// during block validation. On Bitcoin organising credits uncle work to
+    /// chain work, so an unchecked header could otherwise inflate a branch's
+    /// work; on either chain a header that breaks the uncle rules never
+    /// becomes a candidate.
     fn validate_uncles(
         &self,
         share_header: &ShareHeader,

@@ -8,6 +8,7 @@ use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::store::column_families::ColumnFamily;
 use crate::store::dag_store::{MAX_BLOCKS_PER_HEIGHT, MAX_UNCLES_DEPTH};
 use crate::store::hashrate_samples::HashrateSample;
+use crate::store::organise::organise_header::ChainWorkRule;
 use crate::store::script_history::script_history_cf_options;
 use bitcoin::consensus::Encodable;
 use bitcoin::consensus::encode;
@@ -33,9 +34,9 @@ const STORE_FORMAT_KEY: &[u8] = b"store_format";
 ///
 /// The version rises whenever what the store holds, or the rules a stored
 /// chain was validated under, change: the share-chain rule flag days and
-/// chain work that counts uncle work. `docs/sharechain/rule-history.md`
+/// the chain work rule. `docs/sharechain/rule-history.md`
 /// lists each version.
-pub const STORE_FORMAT_VERSION: u32 = 12;
+pub const STORE_FORMAT_VERSION: u32 = 13;
 
 /// The format version a store records, as [`Store::read_store_format`]
 /// reads it without checking it against [`STORE_FORMAT_VERSION`].
@@ -88,6 +89,9 @@ pub struct Store {
     /// The chain's share-chain depths, which size pruning and the reorg
     /// depth limit.
     depths: ChainDepths,
+    /// What a share adds to its chain work: its uncles' work too on
+    /// Bitcoin, only its own on Bitcoin Cash.
+    chain_work_rule: ChainWorkRule,
     /// Blocks whose candidate reorg was refused for forking below the reorg
     /// floor, each with the height its branch forks from. In memory only.
     refused_reorgs: Mutex<HashMap<BlockHash, u32>>,
@@ -211,6 +215,7 @@ impl Store {
             // Initialise chain state fields
             genesis_blockhash: Arc::new(RwLock::new(None)),
             depths: ChainDepths::BITCOIN,
+            chain_work_rule: ChainWorkRule::WithUncles,
             refused_reorgs: Mutex::new(HashMap::new()),
             script_history_gc_threshold,
             script_history_from: AtomicU32::new(0),
@@ -480,10 +485,12 @@ impl Store {
     }
 
     /// Size the prune depth, prune target and reorg depth limit by `chain`'s
-    /// own depths ([`ChainDepths::for_chain`]). A new store uses Bitcoin's;
-    /// a Bitcoin Cash node sets its own before anything reads them.
+    /// own depths ([`ChainDepths::for_chain`]), and count chain work by its
+    /// rule ([`ChainWorkRule::for_chain`]). A new store uses Bitcoin's; a
+    /// Bitcoin Cash node sets its own before anything reads them.
     pub fn with_chain(mut self, chain: crate::config::Chain) -> Self {
         self.depths = ChainDepths::for_chain(chain);
+        self.chain_work_rule = ChainWorkRule::for_chain(chain);
         self
     }
 
@@ -769,7 +776,8 @@ impl Store {
         };
         Err(StoreError::OutdatedStore(format!(
             "the share-chain store at {} has {found}, and this node writes format \
-             {STORE_FORMAT_VERSION}, where chain work counts uncle work, Bitcoin Cash pays \
+             {STORE_FORMAT_VERSION}, where chain work counts uncle work on Bitcoin and only each \
+             share's own work on Bitcoin Cash, Bitcoin Cash pays \
              the genesis share only as the last resort, and Bitcoin Cash has one share chain \
              (the main and mini chains merged) whose headers carry a difficulty band, a \
              payout level and weak shares, with payees below their level paid by a draw and \
@@ -931,10 +939,10 @@ impl Store {
     ///
     /// Used in tests for shares that need to be discoverable by
     /// forward walks and uncle lookups. The metadata height and
-    /// chain_work are computed from the parent, with chain_work adding
-    /// uncle work as `initialise_new_header` does. Panics if the parent
-    /// or an uncle header is not in the store -- missing data in test
-    /// setup is a bug. Does NOT go through organise_header, so it avoids
+    /// chain_work are computed from the parent, with chain_work counting
+    /// uncles by the store's [`ChainWorkRule`] as `initialise_new_header`
+    /// does. Panics if the parent, or under `WithUncles` an uncle header,
+    /// is not in the store -- missing data in test setup is a bug. Does NOT go through organise_header, so it avoids
     /// candidate chain side effects.
     pub fn store_with_valid_metadata(&self, share: &ShareBlock) {
         let blockhash = share.block_hash();
@@ -949,7 +957,7 @@ impl Store {
             });
         let parent_height = parent_metadata.expected_height.unwrap_or_default();
         let height = parent_height + 1;
-        let uncles_work = self.sum_uncles_work(&share.header, &blockhash).unwrap();
+        let uncles_work = self.uncle_chain_work(&share.header, &blockhash).unwrap();
         let chain_work = parent_metadata.chain_work + share_work + uncles_work;
         let mut batch = Store::get_write_batch();
         self.add_share_block(share, &mut batch).unwrap();
@@ -981,8 +989,9 @@ impl Store {
     ///
     /// Also stores the header in the Header CF so that downstream
     /// children can look up parent timestamps and heights. chain_work
-    /// adds uncle work as `initialise_new_header` does. Panics if the
-    /// parent or an uncle header is not in the store -- missing data in
+    /// counts uncles by the store's [`ChainWorkRule`] as
+    /// `initialise_new_header` does. Panics if the parent, or under
+    /// `WithUncles` an uncle header, is not in the store -- missing data in
     /// test setup is a bug.
     pub fn create_valid_metadata_only(&self, share: &ShareBlock) {
         let blockhash = share.block_hash();
@@ -997,7 +1006,7 @@ impl Store {
             });
         let parent_height = parent_metadata.expected_height.unwrap_or_default();
         let height = parent_height + 1;
-        let uncles_work = self.sum_uncles_work(&share.header, &blockhash).unwrap();
+        let uncles_work = self.uncle_chain_work(&share.header, &blockhash).unwrap();
         let chain_work = parent_metadata.chain_work + share_work + uncles_work;
         let mut batch = Store::get_write_batch();
         self.add_share_header(&share.header, &mut batch).unwrap();

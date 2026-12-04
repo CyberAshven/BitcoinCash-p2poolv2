@@ -196,9 +196,11 @@ impl From<ValidationError> for HeaderSyncError {
 ///
 /// Phase 2 -- Organise:
 ///   - Before organising each header, validate its uncles (count, duplicates,
-///     positions, reuse by an ancestor). Organising credits uncle work to chain
-///     work, so this cannot wait for the body. Earlier headers in the batch are
-///     already organised, so the check sees them.
+///     positions, reuse by an ancestor). On Bitcoin organising credits uncle
+///     work to chain work, and on either chain a header that breaks the uncle
+///     rules must not become a candidate, so this cannot wait for the body.
+///     Earlier headers in the batch are already organised, so the check sees
+///     them.
 ///   - Store validated headers via organise_header (persists metadata for later
 ///     validate_with_pool_difficulty in validate_share_block)
 ///   - If any header changed the candidate chain, raise the candidate changed
