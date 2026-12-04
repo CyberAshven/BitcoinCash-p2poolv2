@@ -116,7 +116,7 @@ format and genesis re-pin.
   (the fork). Every line is always written, so the positions stay fixed;
   parsers ignore lines after the chain line. A node without
   `getnetworkinfo`, or node software outside the name rules, gets the label
-  alone and a warning, and the node starts. The tag fits the 100-byte
+  alone, or `Unknown` without one, and a warning, and the node starts. The tag fits the 100-byte
   scriptSig at the largest of every other push; it is not a share-chain
   rule (`docs/stratum.md`, "The coinbase tag").
 - `/found_blocks?num=N` returns the N most recent found blocks (1 to 100),

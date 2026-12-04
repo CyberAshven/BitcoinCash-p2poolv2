@@ -314,8 +314,8 @@ fn the_node_line_is_the_software_alone_without_a_label() {
 }
 
 #[test]
-fn the_node_line_is_empty_without_software_or_a_label() {
-    assert_eq!(node_line("", ""), "");
+fn the_node_line_is_unknown_without_software_or_a_label() {
+    assert_eq!(node_line("", ""), "Unknown");
 }
 
 /// The longest tag at the worst case of every other push of the scriptSig:

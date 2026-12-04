@@ -18,7 +18,7 @@
 
 use crate::config::coinbase_tag::{
     CASHADDR_CHARACTERS, COINBASE_TAG_MARKER, COINBASE_TAG_SEPARATOR, MAX_NODE_LABEL_LENGTH,
-    MAX_OPERATOR_LENGTH, check_coinbase_name,
+    MAX_OPERATOR_LENGTH, UNKNOWN_NODE, check_coinbase_name,
 };
 use crate::config::{Chain, Parsed, StratumConfig};
 use crate::node::behaviour::request_response::network_prologue;
@@ -231,12 +231,14 @@ impl fmt::Display for NodeCoinbaseTag {
 }
 
 /// The node line: the node software, then the label after a space. Either
-/// may be empty.
+/// may be empty; with neither, the line is [`UNKNOWN_NODE`], so it is never
+/// empty.
 pub fn node_line(software: &str, label: &str) -> String {
     match (software.is_empty(), label.is_empty()) {
         (false, false) => format!("{software} {label}"),
-        (true, _) => label.to_string(),
+        (true, false) => label.to_string(),
         (false, true) => software.to_string(),
+        (true, true) => UNKNOWN_NODE.to_string(),
     }
 }
 
@@ -349,7 +351,8 @@ async fn read_subversion(bitcoinrpc: &BitcoinRpcConfig) -> Result<String, String
 /// config gives is cut to fit or left out by the name rules, and a node
 /// without `getnetworkinfo`, or a software line that breaks the name rules
 /// in another way than length, leaves the software out of the node line;
-/// each with a warning.
+/// each with a warning. A node line left with neither software nor a label
+/// is [`UNKNOWN_NODE`].
 pub async fn coinbase_tag_for_node(
     stratum: &StratumConfig<Parsed>,
     bitcoinrpc: &BitcoinRpcConfig,

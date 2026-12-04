@@ -199,7 +199,7 @@ Software that does not fit beside the label keeps its version and has its
 name cut (`/Flowee:2025.10.1/` beside an 8-character label is
 `Flow 2025.10.1`). A node without `getnetworkinfo`, or a software line that
 breaks the name rules in another way, leaves the software out, with a
-warning, and the node line is the label alone.
+warning, and the node line is the label alone, or `Unknown` without one.
 
 **The chain line.** Six characters of the CashAddr alphabet
 `qpzry9x8gf2tvdw0s3jn54khce6mua7l`, five bits a character, most

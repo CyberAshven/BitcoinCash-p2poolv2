@@ -20,7 +20,8 @@
 //! too long for its line is cut to fit, and a name that breaks another
 //! rule is left out, each with a warning at start
 //! ([`fit_coinbase_name`]). An operator line left without a name is
-//! [`UNKNOWN_OPERATOR`].
+//! [`UNKNOWN_OPERATOR`], and a node line left without software or a label
+//! is [`UNKNOWN_NODE`], so no line but the chain line is ever empty.
 
 /// The first line of every coinbase tag, written by the software and never
 /// configured.
@@ -37,6 +38,10 @@ pub const MAX_OPERATOR_LENGTH: usize = 24;
 /// empty, `P2Poolv2` (the old default), or left out under the name rules.
 /// Explorers that show line 1 then show it, never the node line.
 pub const UNKNOWN_OPERATOR: &str = "Unknown";
+
+/// The node line when the node reports no software the name rules take and
+/// `node_label` is unset or left out.
+pub const UNKNOWN_NODE: &str = "Unknown";
 
 /// The most characters of `node_label`. The node line has room for the
 /// node software beside it; see `MAX_NODE_LINE_LENGTH` in
