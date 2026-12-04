@@ -428,6 +428,19 @@ store format does not change: a read-write open creates the family, and
 read-only tools refuse an older store without it until the node has opened
 that store once, as with 14b.
 
+### 14d. `LostFoundBlocks` - Candidates That Lost Their Height
+
+Same key and value as `FoundBlocks`. When `FoundBlockVerifier` reads
+another block at a candidate's height from the node's best chain, final
+there (6,000 ticks below the tip), the candidate can never be accepted:
+StoreWriter writes the same bytes here and leaves the `FoundBlocks` entry.
+`get_candidate_found_blocks` skips a key here, so the verifier does not ask
+the node about it again, after a restart either. An accepted or orphaned
+block is never written here. No API, metric, share validity or payout rule
+depends on it. Never pruned. The store format does not change: a read-write
+open creates the family, and read-only tools refuse an older store without
+it until the node has opened that store once, as with 14b.
+
 ---
 
 ### 15. `HashrateSamples` - Dashboard Hashrate History
