@@ -4721,9 +4721,11 @@ dependencies = [
  "gloo-net",
  "gloo-timers 0.3.0",
  "leptos",
+ "p2poolv2_wallet",
  "serde",
  "serde_json",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 
