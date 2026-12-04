@@ -335,13 +335,6 @@ fn SettingsBuilder() -> impl IntoView {
         connect::plan(&choices, &node)
     });
     let uses_pickaxe = move || plan.with(|plan| plan.route.uses_pickaxe());
-    // An SV2 device with a node of its own mines on Knuth, so switching to
-    // SV2 moves a BCHN or BCHD choice there.
-    Effect::new(move |_| {
-        if !Route::offered(device.get(), templates.get_untracked()) {
-            templates.set(Templates::Knuth);
-        }
-    });
     view! {
         <div class="help-section">
             <h3>"Build your miner's settings"</h3>
@@ -374,17 +367,12 @@ fn SettingsBuilder() -> impl IntoView {
                         Templates::Knuth,
                         "SV2-compatible node (e.g. Knuth)",
                     )}
-                    {move || {
-                        Route::offered(device.get(), Templates::OtherNode)
-                            .then(|| {
-                                radio(
-                                    "builder-templates",
-                                    templates,
-                                    Templates::OtherNode,
-                                    "Non-SV2-compatible node (e.g. BCHN, BCHD)",
-                                )
-                            })
-                    }}
+                    {radio(
+                        "builder-templates",
+                        templates,
+                        Templates::OtherNode,
+                        "Non-SV2-compatible node (e.g. BCHN, BCHD)",
+                    )}
                     {move || {
                         Route::pickaxe_is_optional(device.get(), templates.get())
                             .then(|| {
@@ -531,7 +519,7 @@ fn CopyBlock(block: connect::Block) -> impl IntoView {
                 }}
             </button>
             <br/>
-            <code node_ref=code>{block.body}</code>
+            <code class="copy-block" node_ref=code>{block.body}</code>
         </p>
     }
 }

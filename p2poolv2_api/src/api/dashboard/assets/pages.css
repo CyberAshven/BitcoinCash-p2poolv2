@@ -1256,3 +1256,9 @@ tr.uncle-row {
   font-size: 0.75rem;
   line-height: 1.4;
 }
+/* A builder block wraps at spaces, so a one-line Pickaxe command shows
+   whole; keys and addresses hold no space and still never break, and Copy
+   still copies one line. */
+.help-section .copy-block {
+  white-space: pre-wrap;
+}

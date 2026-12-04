@@ -170,14 +170,6 @@ impl Route {
         device == Device::Sv2 && templates == Templates::Knuth
     }
 
-    /// Whether the Help page offers this template source to this device. A
-    /// Stratum V2 device with a node of its own mines on Knuth; BCHN and
-    /// BCHD are offered to Stratum V1 devices, which go through Pickaxe
-    /// anyway.
-    pub fn offered(device: Device, templates: Templates) -> bool {
-        !(device == Device::Sv2 && templates == Templates::OtherNode)
-    }
-
     /// Whether the devices go through Pickaxe.
     pub fn uses_pickaxe(self) -> bool {
         matches!(
@@ -972,9 +964,9 @@ mod tests {
     }
 
     #[test]
-    // The Help page's four cases: an SV2 device straight to this public
-    // P2Pool instance, or on its Knuth with Pickaxe optional; an SV1 device
-    // through Pickaxe, with no node of its own or with any node.
+    // An SV2 device goes straight to this public P2Pool instance, or to its
+    // Knuth with Pickaxe optional, or through Pickaxe with BCHN or BCHD. An
+    // SV1 device goes through Pickaxe in every case.
     fn test_every_device_and_template_source_has_its_way() {
         use Device::*;
         use Templates::*;
@@ -988,14 +980,14 @@ mod tests {
         assert_eq!(Route::of(Sv2, Knuth, false), Route::Knuth);
         assert_eq!(Route::of(Sv2, Knuth, true), Route::PickaxeToKnuth);
         assert_eq!(Route::of(Sv1, Knuth, false), Route::PickaxeToKnuth);
+        assert_eq!(Route::of(Sv2, OtherNode, false), Route::PickaxeDeclares);
         assert_eq!(Route::of(Sv1, OtherNode, false), Route::PickaxeDeclares);
         assert_eq!(Route::of(Sv1, OtherNode, true), Route::PickaxeDeclares);
         assert!(Route::pickaxe_is_optional(Sv2, Knuth));
         assert!(!Route::pickaxe_is_optional(Sv2, ThisInstance));
         assert!(!Route::pickaxe_is_optional(Sv1, ThisInstance));
         assert!(!Route::pickaxe_is_optional(Sv1, Knuth));
-        assert!(Route::offered(Sv1, OtherNode));
-        assert!(!Route::offered(Sv2, OtherNode));
+        assert!(Route::pickaxe_is_required(Sv2, OtherNode));
     }
 
     // An SV2 device with Knuth may still go through Pickaxe, as its manager.

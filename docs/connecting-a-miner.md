@@ -26,20 +26,20 @@ see [Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md). Its devices then
 connect to your P2Pool node as to a public instance that builds the template.
 
 The Help page of the instance's interactive dashboard (`p2poolv2_web`) has a
-settings builder for the four cases at that instance:
+settings builder for every cell of the table:
 
 - a Stratum V2 device straight to the instance, with no node of the miner's
   own;
 - a Stratum V2 device on the miner's Knuth, with Pickaxe optional;
-- a Stratum V1 device through Pickaxe, with no node of the miner's own;
-- a Stratum V1 device through Pickaxe, with the miner's own node: Knuth,
-  BCHN or BCHD.
+- a Stratum V2 device through Pickaxe, with the miner's BCHN or BCHD;
+- a Stratum V1 device through Pickaxe, with no node of the miner's own or
+  with the miner's own node: Knuth, BCHN or BCHD.
 
 It asks for the miner's addresses too, and prints the settings with the
 instance's host, port and authority key filled in, each block with a Copy
 button. It runs in the browser: nothing typed there is sent to the instance.
-The other cases on this page (a Stratum V2 device through Pickaxe to the
-instance, or with BCHN or BCHD) are set up by hand.
+A Stratum V2 device through Pickaxe straight to the instance is set up by
+hand, as [Pickaxe](#pickaxe) describes.
 
 ## The two addresses
 
