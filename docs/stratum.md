@@ -245,14 +245,16 @@ line. Each is logged at start as a warning
 (`Coinbase tag: pool_signature ...`).
 
 **One set of rules.** The rules are the crate `p2poolv2_coinbase_tag`,
-which has no dependency, so the Job Declaration clients that mine on a node
-fill their tag with the same code. A client copies the chain line from the
-jobs of the node and never computes it.
+which has no dependency. A Job Declaration client of `0x5052` or
+`/jd_prepare` sends names, and the node writes its tag with this crate, so
+the client carries no copy of the rules. A client that writes its own tag
+fills it with the same code, and copies the chain line from the jobs of the
+node, never computing it.
 `p2poolv2_coinbase_tag/coinbase-tag-examples.tsv` lists inputs and the exact
 tag, chain line or check result each must give, with several share chains,
 `Unknown`, cut names and names left out. The crate tests against it, and
-programs in other languages keep a copy, byte for byte, and test against
-that.
+programs in other languages that read or write tags, such as explorers, keep
+a copy, byte for byte, and test against that.
 
 **The 100-byte scriptSig.** The tag gets what the largest of every other
 push leaves (`MAX_COINBASE_TAG_BYTES` in `stratum/work/coinbase_tag.rs`):
@@ -281,8 +283,9 @@ so the operator and node lines of the tag in its scriptSig prefix are its
 own. A client of `0x5052` or `/jd_prepare` sends its operator name and its
 node's subversion, and the node writes the tag into the prefix it answers
 with these same rules, so no client or node software carries them
-([Requested payout outputs](architecture/sv2-payout-extension.md#rules)). The share lands on this share chain, and explorers attribute its block
-to it when the prefix carries, after the height push, a data push that
+([Requested payout outputs](architecture/sv2-payout-extension.md#rules)).
+The share lands on this share chain, and explorers attribute its block to
+it when the prefix carries, after the height push, a data push that
 starts with the `P2Poolv2` line and has the chain line of this node, with
 every line under the name rules. The chain line is in the tag of every job
 the node sends. A job without such a tag is accepted all the same, as the
