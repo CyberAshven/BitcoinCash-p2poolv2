@@ -94,6 +94,22 @@ impl std::fmt::Debug for BitcoinRpcConfig {
     }
 }
 
+/// `error`'s text followed by each cause under it, joined by ": ".
+///
+/// A request error's own text names only the URL. The causes under it say
+/// what went wrong: the node refused the connection, closed it before
+/// answering, or sent nothing within the read timeout.
+fn with_causes(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        text.push_str(": ");
+        text.push_str(&error.to_string());
+        cause = error.source();
+    }
+    text
+}
+
 /// Build the error for a non-success HTTP reply.
 ///
 /// A body holding a JSON-RPC error object becomes `RpcError` with the node's
@@ -504,13 +520,12 @@ impl BitcoindRpcClient {
             Ok(resp) => resp,
             Err(e) => {
                 let status_code = e.status().map(|s| s.as_u16());
+                let message = with_causes(&e);
                 error!(
-                    "HTTP request failed to bitcoin node: status={:?}, error={}",
-                    status_code, e
+                    "HTTP request failed to bitcoin node: method={method}, status={:?}, error={message}",
+                    status_code
                 );
-                return Err(BitcoindRpcError::Transport {
-                    message: e.to_string(),
-                });
+                return Err(BitcoindRpcError::Transport { message });
             }
         };
 

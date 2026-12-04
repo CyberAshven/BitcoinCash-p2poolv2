@@ -418,6 +418,13 @@ pub fn bch_pow_limit() -> U256 {
 /// `GetCompact` of [`bch_pow_limit`]: the bits of a minimum-difficulty block.
 pub const BCH_POW_LIMIT_BITS: u32 = 0x1d00_ffff;
 
+/// The proof-of-work limit of regtest: `7fff...ff`, 2^255 - 1, as BCHN's
+/// `CRegTestParams` sets `powLimit`. Regtest blocks carry `0x207fffff`, far
+/// above [`bch_pow_limit`].
+pub fn regtest_pow_limit() -> U256 {
+    (U256::one() << 255) - U256::one()
+}
+
 /// Mainnet's band below the computed target: a header may be up to twice as
 /// hard as its own time implies.
 const MAINNET_HARD_DIVISOR: u32 = 2;
