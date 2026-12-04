@@ -64,9 +64,8 @@ all:
               dial_peers: []
               wait_for_chain_sync: true
               sv2_port: 3336
-              # Stratum V1 is off unless set. It is plain text: only on the
-              # miners' own network, for devices without SV2 firmware.
-              # stratum_port: 3333
+              # Mainnet serves Stratum V2 alone: the node refuses a Stratum V1
+              # port (stratum_port) here.
               start_difficulty: 10000
               minimum_difficulty: 100
               bootstrap_address: "bitcoincash:YOUR_MAINNET_ADDRESS"
@@ -98,6 +97,9 @@ all:
               dial_peers: []
               wait_for_chain_sync: true
               sv2_port: 3337
+              # Stratum V1 is off unless set, and only test networks take it.
+              # It is plain text: only on the miners' own network, for test
+              # devices without SV2 firmware.
               # stratum_port: 3334
               start_difficulty: 10000
               minimum_difficulty: 100

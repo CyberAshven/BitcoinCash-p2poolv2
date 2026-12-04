@@ -368,24 +368,27 @@ fn umbrel_app_settings_reach_the_node_config() {
 }
 
 /// The Stratum V1 port an app's `p2pool.toml` offers in its commented
-/// `# port = ` line: Stratum V1 is off until the operator uncomments it.
-fn offered_stratum_v1_port(app: &App) -> u16 {
+/// `# port = ` line, if any: Stratum V1 is off until the operator
+/// uncomments it.
+fn offered_stratum_v1_port(app: &App) -> Option<u16> {
     let path = format!("../packaging/umbrel/{}/p2pool.toml", app.id);
     let toml = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
     toml.lines()
         .find_map(|line| line.trim().strip_prefix("# port = "))
-        .unwrap_or_else(|| panic!("{}: no commented Stratum V1 port", app.id))
-        .parse()
-        .unwrap()
+        .map(|port| port.parse().unwrap())
 }
 
 /// The node listens on the ports the app publishes, and Umbrel's app proxy
-/// finds its API. Stratum V1 is off by default, and the port `p2pool.toml`
-/// offers for it is published, so uncommenting that line turns it on.
+/// finds its API. Stratum V1 is off by default. An app that can run a test
+/// network offers a port for it in `p2pool.toml` and publishes it, so
+/// uncommenting that line turns it on; the mainnet app offers none, since a
+/// mainnet node refuses Stratum V1.
 #[test]
 fn umbrel_apps_publish_the_ports_their_nodes_listen_on() {
     for app in &APPS {
         let config = load_defaults(app);
+        let mainnet_only = compose_environment(app.compose)
+            .contains(&("P2POOL_STRATUM__BITCOIN_CASH_NETWORK", "mainnet"));
         let listen_port: u16 = config
             .network
             .listen_address
@@ -401,14 +404,37 @@ fn umbrel_apps_publish_the_ports_their_nodes_listen_on() {
         let sv1_port = offered_stratum_v1_port(app);
         assert_eq!(config.stratum.port, None, "{}: Stratum V1 is off", app.id);
 
+        let expected: Vec<(u16, u16)> = match sv1_port {
+            Some(sv1_port) => {
+                assert!(!mainnet_only, "{}: mainnet refuses Stratum V1", app.id);
+                // Uncommenting the offered line gives a config the node
+                // takes on the app's default network.
+                let port = sv1_port.to_string();
+                let turned_on = load(
+                    app,
+                    exports(app),
+                    &[("P2POOL_STRATUM__PORT", port.as_str())],
+                );
+                let parsed = turned_on
+                    .stratum
+                    .parse()
+                    .unwrap_or_else(|error| panic!("{}: {error}", app.id));
+                assert_eq!(parsed.port, Some(sv1_port), "{}", app.id);
+                vec![
+                    (sv2_port, sv2_port),
+                    (sv1_port, sv1_port),
+                    (listen_port, listen_port),
+                ]
+            }
+            None => {
+                assert!(mainnet_only, "{}: no Stratum V1 port offered", app.id);
+                vec![(sv2_port, sv2_port), (listen_port, listen_port)]
+            }
+        };
         assert_eq!(
             published_ports(&service_block(app.compose, "p2pool")),
-            [
-                (sv2_port, sv2_port),
-                (sv1_port, sv1_port),
-                (listen_port, listen_port)
-            ],
-            "{}: Stratum V2, Stratum V1 then P2P, on the same port inside and out",
+            expected,
+            "{}: Stratum V2, Stratum V1 when offered, then P2P, on the same port inside and out",
             app.id
         );
         assert_eq!(

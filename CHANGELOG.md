@@ -334,6 +334,11 @@ format and genesis re-pin.
   in the samples). Bitcoin, as upstream, needs `port` or `sv2_port`. The
   Umbrel apps publish Stratum V2 on 3345 and 3346; their Stratum V1 ports
   stay published for an operator who turns it on (#223).
+- Bitcoin Cash mainnet serves Stratum V2 alone: a mainnet node refuses to
+  start with `[stratum] port` set. Chipnet, scalenet and regtest keep
+  Stratum V1 as an opt-in for test miners, with a warning that calls it
+  legacy. The mainnet Umbrel app no longer publishes 3340; the external node
+  app keeps 3341 for chipnet (#230).
 - A Bitcoin Cash node refuses `mode = "hydrapool"` at startup: it runs the
   share chain only. Hydrapool, upstream's standalone pool mode, stays for
   Bitcoin (#224).
@@ -527,7 +532,11 @@ format and genesis re-pin.
   answer within 5 seconds now ends the round, where every candidate in it
   waited out the time-out in turn, and an outage is logged once when it
   starts and once when BCHN answers again, where the chipnet pool logged a
-  warning every 5 seconds (130 in one day). No share-chain rule change.
+  warning every 5 seconds (130 in one day). No share-chain rule change (#229).
+- The dashboard Help page no longer tells miners to make their share chain
+  address from their payout address: `p2poolv2_cli bch-share-address` takes
+  a fresh P2PKH receiving address, not the payout address, as its own help
+  says (#228).
 - An SV2 extended channel whose coinbase grows past the 65,535 bytes an
   extended job carries (about 1,900 P2PKH payouts) is closed with
   `CloseChannel` and reason `coinbase-too-large`. The node used to skip its

@@ -394,7 +394,8 @@ pub struct StratumConfig<State = Raw> {
     /// The hostname for the Stratum server
     pub hostname: String,
     /// The Stratum V1 port. Absent means the node serves no Stratum V1; on
-    /// Bitcoin Cash it then serves Stratum V2 alone, on `sv2_port`.
+    /// Bitcoin Cash it then serves Stratum V2 alone, on `sv2_port`. Bitcoin
+    /// Cash mainnet refuses it: there Stratum V2 is the only protocol.
     #[serde(default)]
     pub port: Option<u16>,
     /// The start difficulty for all miners that connect to the server
@@ -807,7 +808,12 @@ impl StratumConfig<Raw> {
             self.template_provider_proxy.as_deref(),
         )?;
         let sv2_coinbase_only_networks = parse_client_networks(&self.sv2_coinbase_only_from)?;
-        validate_listeners(self.chain, self.port, self.sv2_port)?;
+        validate_listeners(
+            self.chain,
+            self.bitcoin_cash_network,
+            self.port,
+            self.sv2_port,
+        )?;
 
         Ok(StratumConfig {
             hostname: self.hostname,
@@ -1192,21 +1198,30 @@ impl std::fmt::Debug for Sv2Authority {
     }
 }
 
-/// A Bitcoin Cash node serves Stratum V2, so it needs `sv2_port`; Stratum V1
-/// on `port` is optional there. A Bitcoin node needs `port`, `sv2_port` or
-/// both, since a node without a stratum listener can take no work.
+/// A Bitcoin Cash node serves Stratum V2, so it needs `sv2_port`. Stratum V1
+/// on `port` is plain text: a mainnet node refuses it, and a node on a test
+/// network serves it only when set, for test miners that speak nothing else.
+/// A Bitcoin node needs `port`, `sv2_port` or both, since a node without a
+/// stratum listener can take no work.
 fn validate_listeners(
     chain: Chain,
+    bitcoin_cash_network: Option<BitcoinCashNetwork>,
     port: Option<u16>,
     sv2_port: Option<u16>,
 ) -> Result<(), ConfigError> {
-    match (chain, port, sv2_port) {
-        (Chain::BitcoinCash, _, None) => Err(ConfigError {
-            message:
-                "sv2_port is required when chain is bitcoin-cash; port (Stratum V1) is optional"
-                    .to_string(),
+    match (chain, bitcoin_cash_network, port, sv2_port) {
+        (Chain::BitcoinCash, Some(BitcoinCashNetwork::Mainnet), Some(_), _) => Err(ConfigError {
+            message: "port (Stratum V1) is not allowed on Bitcoin Cash mainnet: Stratum V1 is \
+                      plain text, so mainnet serves Stratum V2 alone. Remove port; a Stratum V1 \
+                      device mines through a Stratum V2 translator such as Pickaxe"
+                .to_string(),
         }),
-        (Chain::Bitcoin, None, None) => Err(ConfigError {
+        (Chain::BitcoinCash, _, _, None) => Err(ConfigError {
+            message: "sv2_port is required when chain is bitcoin-cash: miners connect over \
+                      Stratum V2"
+                .to_string(),
+        }),
+        (Chain::Bitcoin, _, None, None) => Err(ConfigError {
             message: "port or sv2_port is required: the node needs a stratum listener".to_string(),
         }),
         _ => Ok(()),
