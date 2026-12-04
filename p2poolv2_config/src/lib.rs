@@ -524,14 +524,16 @@ pub struct StratumConfig<State = Raw> {
     /// Test config to ignore difficulty
     pub ignore_difficulty: Option<bool>,
     /// The operator line of the coinbase tag (`docs/stratum.md`, "The
-    /// coinbase tag"), at most [`coinbase_tag::MAX_OPERATOR_LENGTH`]
-    /// characters under the coinbase name rules. Unset, empty or
-    /// `P2Poolv2`, the old default, leaves the operator line empty.
+    /// coinbase tag"), cut to [`coinbase_tag::MAX_OPERATOR_LENGTH`]
+    /// characters and left out when it breaks the coinbase name rules
+    /// ([`coinbase_tag::fit_coinbase_name`]). Unset, empty, `P2Poolv2` (the
+    /// old default) or left out, the operator line is
+    /// [`coinbase_tag::UNKNOWN_OPERATOR`].
     pub pool_signature: Option<String>,
     /// Written after a space at the end of the node line of the coinbase tag,
-    /// after the node software and version the node reports. At most
-    /// [`coinbase_tag::MAX_NODE_LABEL_LENGTH`] characters under the coinbase
-    /// name rules.
+    /// after the node software and version the node reports. Cut to
+    /// [`coinbase_tag::MAX_NODE_LABEL_LENGTH`] characters and left out when
+    /// it breaks the coinbase name rules.
     #[serde(default)]
     pub node_label: Option<String>,
     /// Maximum concurrent stratum connections. Default: 90% of OS fd limit.
@@ -616,18 +618,6 @@ impl StratumConfig<Raw> {
     /// On Bitcoin Cash the parsed `network` is [`Self::effective_network`].
     pub fn parse(mut self) -> Result<StratumConfig<Parsed>, ConfigError> {
         self.network = self.effective_network();
-        if let Some(pool_signature) = &self.pool_signature {
-            coinbase_tag::check_coinbase_name(pool_signature, coinbase_tag::MAX_OPERATOR_LENGTH)
-                .map_err(|reason| ConfigError {
-                    message: format!("pool_signature {reason}"),
-                })?;
-        }
-        if let Some(node_label) = &self.node_label {
-            coinbase_tag::check_coinbase_name(node_label, coinbase_tag::MAX_NODE_LABEL_LENGTH)
-                .map_err(|reason| ConfigError {
-                    message: format!("node_label {reason}"),
-                })?;
-        }
 
         // Bitcoin Cash has a built-in donation address, so `donation` alone is
         // enough there. Bitcoin has none.
@@ -899,16 +889,17 @@ impl StratumConfig<Parsed> {
         self.bch_miner_address
     }
 
-    /// The operator line of the coinbase tag, from `pool_signature`: empty
-    /// when it is unset, empty or the old default `P2Poolv2`.
-    pub fn coinbase_operator(&self) -> &str {
+    /// The operator line of the coinbase tag, from `pool_signature`
+    /// ([`coinbase_tag::operator_line`]), and what was done to fit it.
+    pub fn coinbase_operator(&self) -> coinbase_tag::CoinbaseName {
         coinbase_tag::operator_line(self.pool_signature.as_deref())
     }
 
     /// The label at the end of the node line of the coinbase tag, from
-    /// `node_label`: empty when it is unset.
-    pub fn coinbase_node_label(&self) -> &str {
-        self.node_label.as_deref().unwrap_or_default()
+    /// `node_label` ([`coinbase_tag::node_label_line`]): empty when it is
+    /// unset or left out.
+    pub fn coinbase_node_label(&self) -> coinbase_tag::CoinbaseName {
+        coinbase_tag::node_label_line(self.node_label.as_deref())
     }
 
     /// The payout level of a miner whose login chooses none
