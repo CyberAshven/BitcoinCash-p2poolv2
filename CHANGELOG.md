@@ -350,16 +350,24 @@ format and genesis re-pin.
   `dial_peers` naming that port; peers it reaches through seeds or Tor dial
   6886.
 - `pool_signature` is the operator line of the coinbase tag and, with the
-  new `node_label`, follows the coinbase name rules: an operator line of at
-  most 24 characters (the 16-byte limit is gone), a label of at most 8, only
+  new `node_label`, follows the coinbase name rules: an operator line of
+  what the node and chain lines leave of the 64-byte tag, never fewer than
+  24 characters (the 16-byte limit is gone), a label of at most 8, only
   letters, digits, spaces, `.`, `_` and `-`, and no word of 20 or more
   characters made only of base58, hex or CashAddr characters, so no address,
   email or URL goes on chain. A name never stops the node: one too long is
   cut to fit, one that still breaks a rule is left out, each with a warning
   at start, and the node software keeps its version when its name is cut.
-  A `pool_signature` with `/` or `:`, written before, is now left out.
-  Unset, empty, `P2Poolv2` (the old default) or left out, the operator line
-  is `Unknown`.
+  The node line is fitted first, so the operator line is the last line cut.
+  Spaces and slashes at the ends of a name are dropped (`/MyPool/` is
+  `MyPool`); a `pool_signature` with `/` inside or `:`, written before, is
+  now left out. Unset, empty, `P2Poolv2` (the old default) or left out, the
+  operator line is `Unknown`.
+- The coinbase tag rules are the crate `p2poolv2_coinbase_tag`, with no
+  dependency, for the Job Declaration clients that mine on a node to fill
+  their tag with the same code. `coinbase-tag-examples.tsv` in it gives the
+  exact tag, chain line or check result for a list of inputs, for programs
+  in other languages to test against.
 - A declared Stratum V2 job is checked for a coinbase tag in its scriptSig
   prefix, after the height push: a push with the `P2Poolv2` line, operator
   and node lines of its own under the name rules, and the chain line of the

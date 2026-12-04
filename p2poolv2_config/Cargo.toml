@@ -19,6 +19,7 @@ test-utils = []
 [dependencies]
 bitcoin = { workspace = true }
 p2poolv2_wallet = { workspace = true }
+p2poolv2_coinbase_tag = { workspace = true }
 bitcoindrpc = { workspace = true }
 config = { workspace = true }
 serde = { workspace = true }

@@ -219,22 +219,38 @@ it and `t9dw4c` an unrelated chain. Every node on one share chain writes the
 same line. A rule change that also re-pins the genesis share, as the flag
 days of this project usually do, changes the family too.
 
-**The name rules.** No address or email goes on chain. The operator line is
-at most 24 characters, `node_label` at most 8 and the node line at most 23;
-the node software takes what the label and the space before it leave. A
+**The name rules.** No address or email goes on chain. The node line is at
+most 23 characters and `node_label` at most 8; the node software takes what
+the label and the space before it leave. The operator line takes what the
+node line and the chain line leave of the 64 bytes of the tag, so it is the
+last line cut and never has fewer than 24 characters: 36 beside
+`BCHN 29.2.1`, 40 beside `Unknown`. A longer node software name or version,
+or a label, takes room from the operator line, never from the node line. A
 name holds only letters, digits, spaces, `.`, `_` and `-`, which keeps out
 `@`, `:` and `/`: no emails, no `bitcoincash:` or `bchtest:` addresses and
 no URLs. A word of 20 characters or more made only of base58, hex or
 CashAddr characters is kept out too, as it reads as an address pasted
 without its prefix.
 
-A name never stops the node, and the tag is always written. Spaces at the
-ends of `pool_signature` and `node_label` are dropped. A name longer than its
-line is cut to fit (`This Pool Name Is Too Long` becomes
-`This Pool Name Is Too Lo`), and a name that still breaks a rule after the
-cut is left out: an operator line left out is `Unknown`, a label left out
-leaves the software alone on the node line. Each is logged at start as a
-warning (`Coinbase tag: pool_signature ...`).
+A name never stops the node, and the tag is always written. Spaces and
+slashes at the ends of `pool_signature` and `node_label` are dropped, so
+`/MyPool/`, as many pools write their name in a coinbase, is `MyPool`. A
+name longer than its line is cut to fit (beside the longest node line,
+`This Pool Name Is Too Long` becomes `This Pool Name Is Too Lo`), and a name
+that still breaks a rule after the cut is left out: an operator line left
+out is `Unknown`, a label left out leaves the software alone on the node
+line. Each is logged at start as a warning
+(`Coinbase tag: pool_signature ...`).
+
+**One set of rules.** The rules are the crate `p2poolv2_coinbase_tag`,
+which has no dependency, so the Job Declaration clients that mine on a node
+fill their tag with the same code. A client copies the chain line from the
+jobs of the node and never computes it.
+`p2poolv2_coinbase_tag/coinbase-tag-examples.tsv` lists inputs and the exact
+tag, chain line or check result each must give, with several share chains,
+`Unknown`, cut names and names left out. The crate tests against it, and
+programs in other languages keep a copy, byte for byte, and test against
+that.
 
 **The 100-byte scriptSig.** The tag gets what the largest of every other
 push leaves (`MAX_COINBASE_TAG_BYTES` in `stratum/work/coinbase_tag.rs`):
@@ -246,7 +262,7 @@ push leaves (`MAX_COINBASE_TAG_BYTES` in `stratum/work/coinbase_tag.rs`):
 | Extranonce, enonce1 and enonce2 | 13 |
 | Nanosecond time | 9 |
 | Tag push opcode | 1 |
-| Tag: `P2Poolv2`, three separators, an operator line of 24, a node line of 23 and the chain line of 6 | 64 |
+| Tag: `P2Poolv2`, three separators, the operator and node lines in 47 (the node line at most 23) and the chain line of 6 | 64 |
 | Total | 100 |
 
 Merge mining adds nothing to the scriptSig: its commitment is output 0. A
