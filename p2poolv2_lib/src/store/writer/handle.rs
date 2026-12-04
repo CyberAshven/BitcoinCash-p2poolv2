@@ -303,6 +303,23 @@ impl StoreHandle {
         reply_rx.await.map_err(|_| StoreError::ChannelClosed)?
     }
 
+    /// Record a candidate whose height BCHN has finalized under another
+    /// block through the serialized writer, so it is no longer a candidate.
+    /// Return whether it was newly recorded.
+    pub async fn record_lost_found_block(
+        &self,
+        found_block: FoundBlock,
+    ) -> Result<bool, StoreError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.write_tx
+            .send(WriteCommand::RecordLostFoundBlock {
+                found_block,
+                reply: reply_tx,
+            })
+            .map_err(|_| StoreError::ChannelClosed)?;
+        reply_rx.await.map_err(|_| StoreError::ChannelClosed)?
+    }
+
     /// Keep the effort snapshot for an accepted block through the
     /// serialized writer, after the acceptance itself is recorded.
     pub async fn set_accepted_found_block_effort(
@@ -692,6 +709,7 @@ mockall::mock! {
         pub async fn record_accepted_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn record_orphaned_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn restore_orphaned_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
+        pub async fn record_lost_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn set_accepted_found_block_effort(&self, bitcoin_blockhash: BlockHash, snapshot: EffortSnapshot) -> Result<(), StoreError>;
         pub async fn organise_header(&self, header: ShareHeader) -> Result<Option<u32>, StoreError>;
         pub async fn organise_block(&self) -> Result<Option<u32>, StoreError>;

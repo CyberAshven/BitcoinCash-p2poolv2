@@ -479,6 +479,67 @@ fn test_orphaned_block_is_not_a_candidate() {
     assert!(store.get_candidate_found_blocks().unwrap().is_empty());
 }
 
+/// A candidate recorded as lost is no longer a candidate, is recorded only
+/// once, and stays lost when the store is opened again, so a restart does
+/// not ask the node about it. It is never a found block.
+#[test]
+fn test_lost_candidate_is_no_longer_a_candidate_after_reopen() {
+    let temp_dir = tempdir().unwrap();
+    let path = temp_dir.path().to_str().unwrap().to_string();
+    let store = Store::new(path.clone(), false).unwrap();
+    let mut share = TestShareBlockBuilder::new().nonce(0xe9695792).build();
+    share.header.bitcoin_header = genesis_block(bitcoin::Network::Regtest).header;
+    let mut batch = Store::get_write_batch();
+    store.put_found_block_if_bitcoin_block(&share.header, &mut batch);
+    store.commit_batch(batch).unwrap();
+    let candidate = store.get_candidate_found_blocks().unwrap().remove(0);
+
+    assert!(store.record_lost_found_block(&candidate).unwrap());
+    assert!(!store.record_lost_found_block(&candidate).unwrap());
+    assert!(store.get_candidate_found_blocks().unwrap().is_empty());
+    drop(store);
+
+    let store = Store::new(path, false).unwrap();
+    assert!(store.get_candidate_found_blocks().unwrap().is_empty());
+    assert!(!store.record_lost_found_block(&candidate).unwrap());
+    assert!(store.get_found_blocks().unwrap().is_empty());
+    assert!(store.get_orphaned_found_blocks().unwrap().is_empty());
+}
+
+/// An accepted or orphaned block is never recorded as lost, and stays where
+/// it is.
+#[test]
+fn test_accepted_or_orphaned_block_is_never_recorded_as_lost() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+    let accepted = accepted_block(100);
+    let orphaned = accepted_block(101);
+    assert!(store.record_accepted_found_block(&accepted).unwrap());
+    assert!(store.record_accepted_found_block(&orphaned).unwrap());
+    assert!(store.record_orphaned_found_block(&orphaned).unwrap());
+
+    assert!(!store.record_lost_found_block(&accepted).unwrap());
+    assert!(!store.record_lost_found_block(&orphaned).unwrap());
+
+    assert_eq!(store.get_found_blocks().unwrap(), vec![accepted]);
+    assert_eq!(store.get_orphaned_found_blocks().unwrap(), vec![orphaned]);
+}
+
+/// A lost candidate is recorded through the serialized writer.
+#[tokio::test]
+async fn test_lost_candidate_is_recorded_through_the_writer() {
+    let (chain_store, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let lost = accepted_block(100);
+
+    assert!(
+        chain_store
+            .record_lost_found_block(lost.clone())
+            .await
+            .unwrap()
+    );
+    assert!(!chain_store.record_lost_found_block(lost).await.unwrap());
+}
+
 /// The latest accepted and orphaned blocks come merged, highest height
 /// first, each with its status, cut to the limit.
 #[test]

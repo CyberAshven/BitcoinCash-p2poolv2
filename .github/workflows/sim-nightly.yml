@@ -318,6 +318,24 @@ jobs:
             --run-ignored only -E 'test(node_regtest)' -j 1 --no-fail-fast \
             2>&1 | tee "$RUNNER_TEMP/payout-tree-${{ matrix.node }}.log"
 
+      # Last, as it reorganises the node. BCHN only: Knuth e48d8496 keeps only
+      # the header of a block submitted at the same work as its tip, so when
+      # the next block makes that branch longer it waits for a peer to send
+      # the dropped body, which a regtest node without peers never gets
+      # (see found_block_verifier_regtest_test.rs).
+      - name: Run the found block verifier reorganisation test against BCHN
+        if: matrix.node == 'bchn'
+        env:
+          P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18443
+          P2POOL_TEST_NODE_RPC_USER: p2pool
+          P2POOL_TEST_NODE_RPC_PASSWORD: p2pool
+          RUST_BACKTRACE: '1'
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked -p p2poolv2_tests --no-default-features \
+            --run-ignored only -E 'test(reorg_regtest)' -j 1 --no-fail-fast \
+            2>&1 | tee "$RUNNER_TEMP/found-block-reorg-${{ matrix.node }}.log"
+
       - name: Stop Knuth regtest
         if: always() && matrix.node == 'knuth'
         run: |
