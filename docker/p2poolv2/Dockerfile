@@ -37,6 +37,7 @@ COPY --parents bitcoindrpc/ .
 COPY --parents p2poolv2_wallet/ .
 COPY --parents p2poolv2_api/ .
 COPY --parents p2poolv2_cli/ .
+COPY --parents p2poolv2_coinbase_tag/ .
 COPY --parents p2poolv2_config/ .
 COPY --parents p2poolv2_electrum/ .
 COPY --parents p2poolv2_lib/ .
