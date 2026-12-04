@@ -26,7 +26,7 @@ use crate::config::SimConfig;
 use crate::node::weak_share_worker::{WeakShareEvent, WeakShareEventSender};
 use crate::shares::band::{BAND_CAP_MAX, BAND_CAP_UNIT, JobBand, heavier_job_band};
 use crate::shares::weak_pool::WeakShareSource;
-use crate::sim::blockfind::submit_sim_block;
+use crate::sim::blockfind::{grind_to_block_decision, submit_sim_block};
 use crate::sim::share::{SimShareParams, build_sim_emission, weak_share_from_emission};
 use crate::sim::timing::{
     block_find_probability, difficulty_from_bits, is_block_find, mean_share_interval_secs,
@@ -320,9 +320,15 @@ impl SimEmitter {
                         weak_emitted += 1;
                     }
                 }
-                Ok(built) => {
-                    // Keep what a block-find needs before the emission is moved.
+                Ok(mut built) => {
+                    // The share's header agrees with the draw: a block's
+                    // header is the block submitted below, and any other
+                    // share's misses the target (`found-block-on-chain`).
                     let is_block = is_block_find(p_block, &mut rng);
+                    if !grind_to_block_decision(&mut built.emission.header, is_block) {
+                        warn!("Sim emitter: no nonce made the header agree with the block draw");
+                    }
+                    // Keep what a block-find needs before the emission is moved.
                     let header = built.emission.header;
                     let template = built.emission.blocktemplate.clone();
                     let block_find = is_block.then(|| {
