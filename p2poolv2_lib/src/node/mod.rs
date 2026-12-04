@@ -55,7 +55,7 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_block::ShareBlock;
 use crate::shares::transaction_pool::ShareTransactionPool;
 use crate::shares::validation::ShareValidator;
-use behaviour::request_response::network_prologue;
+use behaviour::request_response::{network_prologue, substream_negotiation};
 use behaviour::{P2PoolBehaviour, P2PoolBehaviourEvent};
 use libp2p::PeerId;
 use libp2p::SwarmBuilder;
@@ -411,7 +411,13 @@ impl Node {
             .with_other_transport(|_| transport)?
             .with_behaviour(|_| behavior)?
             .with_swarm_config(|cfg| {
-                cfg.with_idle_connection_timeout(Duration::from_secs(IDLE_CONNECTION_TIMEOUT_SECS))
+                let cfg = cfg.with_idle_connection_timeout(Duration::from_secs(
+                    IDLE_CONNECTION_TIMEOUT_SECS,
+                ));
+                match substream_negotiation(config.stratum.chain) {
+                    Some(version) => cfg.with_substream_upgrade_protocol_override(version),
+                    None => cfg,
+                }
             })
             .build();
 
