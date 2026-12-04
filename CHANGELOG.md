@@ -322,6 +322,9 @@ format and genesis re-pin.
 
 ### Changed
 
+- Coverage leaves out the `*_regtest_test.rs` tests, in CI, Codecov and the
+  justfile. They need a regtest node, run in the nightly and e2e jobs rather
+  than the coverage job, and so say nothing about coverage (#229).
 - The payout tree and per-share donation regtest tests run on Knuth first
   and on BCHN second, and mine their own blocks over `submitblock`; the
   nightly Knuth row builds k-nuth/kth master e48d8496, which carries
