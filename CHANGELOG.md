@@ -552,6 +552,10 @@ format and genesis re-pin.
 
 ### Fixed
 
+- Sim builds relay each share with the Bitcoin Cash headers it carries, as
+  production nodes do. They sent none, so in a sim swarm the first share on
+  a new Bitcoin Cash block was dropped by nodes that did not know that block
+  yet (#242).
 - On regtest, BCH headers carried with shares are checked against regtest's
   proof-of-work limit, 2^255 - 1 as in BCHN, not mainnet's. Every carried
   regtest header used to fail, so the node refused the message and the share
