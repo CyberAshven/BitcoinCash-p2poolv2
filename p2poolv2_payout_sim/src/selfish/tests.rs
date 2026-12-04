@@ -17,7 +17,7 @@ fn uncle_work_counts_only_under_the_share_chain_rules() {
     [
         (Rules::Bitcoin, 2),
         (Rules::UnclesPaid, 2),
-        (Rules::ShareChain, 3),
+        (Rules::UncleWork, 3),
         (Rules::SiblingUncles, 3),
     ]
     .into_iter()
@@ -31,7 +31,7 @@ fn uncle_work_counts_only_under_the_share_chain_rules() {
 
 #[test]
 fn honest_uncles_are_siblings_of_the_three_nearest_ancestors() {
-    let mut tree = ShareTree::new(Rules::ShareChain);
+    let mut tree = ShareTree::new(Rules::UncleWork);
     let first = honest_children(&mut tree, GENESIS, &[10]);
     let second = honest_children(&mut tree, first[0], &[20, 21]);
     // An orphaned branch: its first share is a sibling on the chain, its
@@ -49,7 +49,7 @@ fn honest_uncles_are_siblings_of_the_three_nearest_ancestors() {
 
 #[test]
 fn an_uncle_is_named_once_on_a_chain() {
-    let mut tree = ShareTree::new(Rules::ShareChain);
+    let mut tree = ShareTree::new(Rules::UncleWork);
     let first = honest_children(&mut tree, GENESIS, &[1, 2]);
     let nephew = tree.add(first[0], Owner::Honest, &[first[1]], 3, true);
     assert!(tree.honest_uncles(nephew).is_empty());
@@ -61,7 +61,7 @@ fn an_uncle_is_named_once_on_a_chain() {
 
 #[test]
 fn honest_uncles_take_the_most_chain_work_then_the_lowest_hash() {
-    let mut tree = ShareTree::new(Rules::ShareChain);
+    let mut tree = ShareTree::new(Rules::UncleWork);
     let first = honest_children(&mut tree, GENESIS, &[1, 2]);
     let second = honest_children(&mut tree, first[0], &[50, 40, 30, 20]);
     // A sibling naming an uncle has more chain work than the others.
@@ -72,7 +72,7 @@ fn honest_uncles_take_the_most_chain_work_then_the_lowest_hash() {
 
 #[test]
 fn unpublished_shares_are_never_uncles() {
-    let mut tree = ShareTree::new(Rules::ShareChain);
+    let mut tree = ShareTree::new(Rules::UncleWork);
     let first = honest_children(&mut tree, GENESIS, &[1]);
     let withheld = tree.add(GENESIS, Owner::Attacker, &[], 2, false);
     let base = tree.add(first[0], Owner::Honest, &[], 3, true);
@@ -86,7 +86,7 @@ fn unpublished_shares_are_never_uncles() {
 
 #[test]
 fn the_attacker_names_its_own_shares_before_honest_ones() {
-    let mut tree = ShareTree::new(Rules::ShareChain);
+    let mut tree = ShareTree::new(Rules::UncleWork);
     let first = honest_children(&mut tree, GENESIS, &[1, 2, 3]);
     let own = tree.add(GENESIS, Owner::Attacker, &[], 4, true);
     let base = tree.add(first[0], Owner::Honest, &[], 5, true);
@@ -99,7 +99,7 @@ fn the_attacker_names_its_own_shares_before_honest_ones() {
 
 #[test]
 fn racing_names_the_public_chain_but_not_its_strays() {
-    let mut tree = ShareTree::new(Rules::ShareChain);
+    let mut tree = ShareTree::new(Rules::UncleWork);
     let first = honest_children(&mut tree, GENESIS, &[1]);
     // The public chain runs through the first child of height 2; the other
     // is a stray, a sibling of nothing on the attacker's chain.
@@ -118,7 +118,7 @@ fn racing_names_the_public_chain_but_not_its_strays() {
 
 #[test]
 fn racing_also_names_honest_siblings_off_the_public_chain() {
-    let mut tree = ShareTree::new(Rules::ShareChain);
+    let mut tree = ShareTree::new(Rules::UncleWork);
     let first = honest_children(&mut tree, GENESIS, &[1, 2]);
     let attacker_first = tree.add(GENESIS, Owner::Attacker, &[], 3, false);
     let attacker_second = tree.add(attacker_first, Owner::Attacker, &[], 4, false);
@@ -158,7 +158,7 @@ fn sibling_uncles_leave_only_siblings_of_the_nearest_ancestors() {
 
 #[test]
 fn an_uncle_pays_nine_tenths_to_its_owner_and_a_tenth_to_the_nephew() {
-    let mut tree = ShareTree::new(Rules::ShareChain);
+    let mut tree = ShareTree::new(Rules::UncleWork);
     let honest = tree.add(GENESIS, Owner::Honest, &[], 1, true);
     let attacker = tree.add(GENESIS, Owner::Attacker, &[], 2, true);
     let nephew = tree.add(attacker, Owner::Attacker, &[honest], 3, true);
@@ -210,9 +210,9 @@ fn an_honest_attacker_earns_exactly_its_shares_without_latency() {
 #[test]
 fn plans_of_a_cell_see_the_same_finders() {
     let random = SimulationRandom::from_seed(5);
-    let honest = run(Rules::ShareChain, Plan::Honest, 0.2, 0.0, 5_000, &random);
+    let honest = run(Rules::UncleWork, Plan::Honest, 0.2, 0.0, 5_000, &random);
     let withheld = run(
-        Rules::ShareChain,
+        Rules::UncleWork,
         Plan::Withhold(Strategy::SM1),
         0.2,
         0.0,
@@ -226,9 +226,9 @@ fn plans_of_a_cell_see_the_same_finders() {
 fn every_rule_set_tries_honest_and_each_stubborn_variation() {
     assert_eq!(Plan::all(Rules::Bitcoin).len(), 21);
     assert_eq!(Plan::all(Rules::UnclesPaid).len(), 21);
-    assert_eq!(Plan::all(Rules::ShareChain).len(), 61);
+    assert_eq!(Plan::all(Rules::UncleWork).len(), 61);
     assert_eq!(
-        Plan::all(Rules::ShareChain)[1],
+        Plan::all(Rules::UncleWork)[1],
         Plan::Withhold(Strategy::SM1)
     );
 }

@@ -29,8 +29,8 @@
 //! prefix of equal chain work right after an honest share; or wait. Where
 //! uncle work counts, the attacker may also wait or override with its next
 //! share naming the honest shares in reach as uncles, for their work (after
-//! an override, the orphans of the race just won): under the share chain's
-//! rules those of the public chain it races and the orphans an honest share
+//! an override, the orphans of the race just won): under uncle work in fork
+//! choice those of the public chain it races and the orphans an honest share
 //! could name too, under the proposed sibling rule only the race's first
 //! honest share and those orphans, the siblings of its chain.
 //!
@@ -39,7 +39,7 @@
 //! that names honest uncles is published whole, never in part or to tie, and
 //! names none while a tie it published runs; a race ends when either side
 //! reaches a limit of shares, where the attacker must adopt or override.
-//! Under the share chain's rules the attacker also never names an honest
+//! Under uncle work in fork choice the attacker also never names an honest
 //! orphan that no honest share could name, though validation accepts it,
 //! nor its own orphans above the fork point; under the sibling rule those
 //! are not uncles at all.
@@ -1240,7 +1240,7 @@ fn tree_check_table(models: &[Model], seed: u64, shares: u64) -> String {
 /// What the best attack under `rules` leaves out, for its table.
 fn scope(rules: Rules) -> &'static str {
     match rules {
-        Rules::ShareChain => {
+        Rules::UncleWork => {
             " Its withheld shares name, besides its own orphans, only honest shares of the public chain they race and those an honest share could name, and a chain naming them is published whole. Validation accepts more, so these gains are lower bounds."
         }
         Rules::SiblingUncles => {

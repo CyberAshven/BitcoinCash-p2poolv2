@@ -25,25 +25,39 @@ forks Bitcoin Cash: its blocks are ordinary BCH blocks.
 **Selfish mining** (Eyal and Sirer 2013, [arXiv:1311.0243](https://arxiv.org/abs/1311.0243);
 Sapirshtein et al., [arXiv:1507.06183](https://arxiv.org/abs/1507.06183)):
 withholding shares to orphan honest ones. Ten-second shares give latency more
-weight. **Open:** an orphaned honest share is still paid 9/10 as an uncle,
-but since upstream commit 604fe3ce an uncle's work also counts in its
-nephew's chain work, and a withheld share may name the public honest shares
-it races as uncles. Their work then counts for the attacker's chain, while
-the honest chain cannot name shares it has not seen. The payout simulator's
-`selfish-mdp` table finds the best attack, a Markov decision process in the
-manner of Sapirshtein et al., checked against their table 2 and played on
-the share tree (`p2poolv2_payout_sim/README.md`, "Selfish mining, the best
-attack"). Under the share chain's rules withholding pays from 13% of the
-pool's hashrate, whatever part `gamma` of the honest hashrate takes the
-attacker's side of a tie, and an attacker at 30% gains 26% at `gamma` 0.5.
-With uncles paid but their work left out of fork choice it needs 21% (24%
-at `gamma` 0) and gains 9.5% at 30%; under Bitcoin's rules, 25% (33%) and
-9.0%. A proposed uncle rule, that an uncle be a sibling of one of the
-nephew's three nearest ancestors, cuts the gain at 30% to 17% but leaves
-the threshold at 13%. The model leaves out latency, so it shows what
-counting uncle work costs, not what it buys against honest forks; a rule
-change needs that measured too (upstream issue #162). The SM1 and stubborn
-strategies of the `selfish-mining` table are far from this optimum.
+weight. **Partial:** an orphaned honest share is still paid 9/10 as an
+uncle, but on Bitcoin Cash its work does not count in fork choice: a share's
+chain work is its own work only (#234). Upstream, since commit 604fe3ce, an
+uncle's work counts in its nephew's chain work, and a withheld share may name
+the public honest shares it races as uncles. Their work then counts for the
+attacker's chain, while the honest chain cannot name shares it has not seen.
+The payout simulator's `selfish-mdp` table finds the best attack, a Markov
+decision process in the manner of Sapirshtein et al., checked against their
+table 2 and played on the share tree (`p2poolv2_payout_sim/README.md`,
+"Selfish mining, the best attack"). Under Bitcoin Cash's rule withholding
+pays from 21% of the pool's hashrate when a part `gamma` 0.5 of the honest
+hashrate takes the attacker's side of a tie (24% at `gamma` 0), and an
+attacker at 30% gains 9.5% at `gamma` 0.5; under Bitcoin's rules, 25% (33%)
+and 9.0%. With uncle work in fork choice it pays from 13% whatever `gamma`,
+and an attacker at 30% gains 26%. A proposed uncle rule, that an uncle be a
+sibling of one of the nephew's three nearest ancestors, cuts that gain to
+17% but leaves the threshold at 13%. The model leaves out latency; on slow
+and Tor-like links counting uncle work gave honest nodes no fewer stale
+shares (#234). The SM1 and stubborn strategies of the `selfish-mining`
+table are far from this optimum.
+
+**Rewriting the share chain from a private fork:** a fork mined in private
+that outgrows the public chain replaces it above the fork point, down to the
+deepest reorg a node makes (121,063 shares, about 14 days). **Mitigated on
+Bitcoin Cash:** a share's chain work counts its own work only (#234), so the
+fork has to do the work itself and needs half the hashrate. Upstream, since
+commit 604fe3ce, a share's chain work also counts the work of the uncles it
+names, and a fork's share may name public shares one to three heights below
+it, whatever their difficulty. The share chain's ASERT gives a miner mining
+alone easier shares, one every 10 seconds, and each still adds a whole
+public share's work by naming one, so the fork gains at every height
+whatever its own hashrate: 0.39% of the hashrate is enough within the reorg
+limit at 10-second shares. Reported to upstream privately.
 
 **Share withholding and timestamp games** (Chang, SecureComm 2020): timing
 submissions, or skewing timestamps to lower the share difficulty.

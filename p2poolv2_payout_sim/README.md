@@ -483,13 +483,14 @@ add 1% of the hashrate asking whatever it finds.
 
 `--scenario selfish-mining`. Upstream issue #162 and `docs/known-attacks.md`:
 an attacker withholds shares to orphan honest ones. An orphaned honest share
-is still paid 9/10 as an uncle, and since upstream commit 604fe3ce an
-uncle's work counts in its nephew's chain work. Does withholding pay under
-these rules, and from what part of the pool's hashrate?
+is still paid 9/10 as an uncle. Since upstream commit 604fe3ce an uncle's
+work counts in its nephew's chain work upstream; on Bitcoin Cash it counted
+too until #234, which counts each share's own work only. Does withholding
+pay under these rules, and from what part of the pool's hashrate?
 
 This table plays known strategies on an explicit share tree. They are far
-from the best attack under the share chain's rules: the next section finds
-that attack, which pays from 13% of the pool's hashrate.
+from the best attack: the next section finds it, which pays from 13% of
+the pool's hashrate where uncle work counts in fork choice.
 
 Among these strategies, with `gamma` 0.5 none gains more than 1% below 30%
 of the pool's hashrate, and with `gamma` 0 none below 35%. An attacker at
@@ -521,10 +522,10 @@ than a Markov chain of leads:
 | Attacker's uncles | What `validate_uncle_positions` accepts: 1 to 3 heights below the nephew, not one of its three nearest ancestors, not named by them. The uncle's parent need not be on the nephew's chain, so a withheld share may name honest shares of the public chain it races ("absorbs"); its own abandoned shares it names first |
 | Pay | The final chain pays each of its shares 1, each uncle 9/10 to its owner and 1/10 to its nephew's |
 
-A fourth rule set, not in the node, is proposed here: the share chain's
-rules with one more uncle rule, that an uncle must be a sibling of one of
+A fourth rule set, not in the node, is proposed here: uncle work in fork
+choice with one more uncle rule, that an uncle must be a sibling of one of
 the nephew's three nearest ancestors, which is what `find_uncles` picks for
-honest shares anyway (`share chain, uncles only siblings (proposed)` in the
+honest shares anyway (`uncle work, uncles only siblings (proposed)` in the
 tables).
 
 The attacker's strategies are Eyal and Sirer's SM1 and the stubborn
@@ -551,12 +552,12 @@ Selfish Mining Strategies in Bitcoin*, 2016), extended with the share
 chain's uncles. It gives the policy that earns the attacker the largest part
 of what the chain pays, over every policy its state can tell apart.
 
-Under the share chain's rules withholding pays from 13% of the pool's
+With uncle work in fork choice withholding pays from 13% of the pool's
 hashrate, whatever `gamma`. An attacker at 20% gains 6.0% at `gamma` 0.5
 (5.2% at `gamma` 0), at 30% 26.2% (26.1%), at 45% 76.7% (70.7%). Under
 Bitcoin's rules the best attack needs 25.0% at `gamma` 0.5 and 33.0% at
-`gamma` 0; with uncles paid but their work left out of fork choice, 21.4%
-and 24.0%. Counting uncle work in fork choice (604fe3ce) thus lowers the
+`gamma` 0; with uncles paid but their work left out of fork choice, the
+Bitcoin Cash rule since #234, 21.4% and 24.0%. Counting uncle work in fork choice (604fe3ce) thus lowers the
 threshold to 13% from 21% (`gamma` 0.5) and 24% (`gamma` 0), and above it
 the attacker gains more than under any other rule set here: at 30% and
 `gamma` 0.5, 26.2% against 9.5% with uncles paid but not counted and 9.0%
@@ -606,10 +607,10 @@ The model leaves out some moves, all the attacker's, so its optimum bounds
 what withholding earns from below. A race ends at 30 shares a side, where
 the attacker must adopt or override. A private chain that names honest
 uncles is published whole, never in part or to tie, and names none while a
-tie it published runs. Under the share chain's rules the attacker also
+tie it published runs. Under uncle work in fork choice the attacker also
 never names an honest orphan that no honest share could name, though
 validation accepts it, nor its own orphans above the share both chains
-build on. Under the share chain's rules the best attack still grows with
+build on. Under uncle work in fork choice the best attack still grows with
 longer races (at 30% and `gamma` 0.5, 37.2% of the pay with races up to 20
 shares a side, 37.9% up to 30, 38.3% up to 40), so under them its gains are
 lower bounds; under the other rules, at 30% and `gamma` 0.5, races up to
@@ -2041,7 +2042,7 @@ The attacker's revenue over its part of the shares found, less one, for the best
 | 40% | +21.1% (FT8) | +30.9% (LFT8) | +30.1% (LFT8) |
 | 45% | +43.6% (FT8) | +55.7% (LFT8) | +54.5% (LFT8) |
 
-### Best strategy: share chain (uncle work in fork choice)
+### Best strategy: uncle work in fork choice (upstream)
 
 The attacker's revenue over its part of the shares found, less one, for the best of 60 withholding strategies.
 
@@ -2057,7 +2058,7 @@ The attacker's revenue over its part of the shares found, less one, for the best
 | 40% | +14.8% (FT8, absorbs behind) | +14.0% (LFT8, absorbs behind) | +15.9% (LFT8, absorbs behind) |
 | 45% | +31.8% (FT8, absorbs behind) | +20.5% (LFT8, absorbs behind) | +19.6% (LFT8, absorbs behind) |
 
-### Best strategy: share chain, uncles only siblings (proposed)
+### Best strategy: uncle work, uncles only siblings (proposed)
 
 The attacker's revenue over its part of the shares found, less one, for the best of 60 withholding strategies.
 
@@ -2075,7 +2076,7 @@ The attacker's revenue over its part of the shares found, less one, for the best
 
 ### Shares the final chain pays nothing for (best strategy, gamma 0.5)
 
-| attacker | Bitcoin (no uncles) | uncles paid, not in fork choice | share chain (uncle work in fork choice) | share chain, uncles only siblings (proposed) |
+| attacker | Bitcoin (no uncles) | uncles paid, not in fork choice | uncle work in fork choice (upstream) | uncle work, uncles only siblings (proposed) |
 |---|---|---|---|---|
 | 5% | 4.6% | 0.0% | 0.0% | 0.0% |
 | 10% | 8.4% | 0.1% | 0.1% | 0.1% |
@@ -2093,8 +2094,8 @@ The attacker's revenue over its part of the shares found, less one, for the best
 |---|---|---|---|
 | Bitcoin (no uncles) | 35% | 30% | 5% or less |
 | uncles paid, not in fork choice | 30% | 25% | 20% |
-| share chain (uncle work in fork choice) | 35% | 30% | 15% |
-| share chain, uncles only siblings (proposed) | 35% | 35% | 15% |
+| uncle work in fork choice (upstream) | 35% | 30% | 15% |
+| uncle work, uncles only siblings (proposed) | 35% | 35% | 15% |
 
 
 ## Selfish mining, the best attack: a Markov decision process under each rule set
@@ -2131,30 +2132,30 @@ The attacker's revenue at `gamma` 0.5, from 400000 shares on the tree and exactl
 | uncles paid, not in fork choice | 40% | L | 50.166% | 49.835% |
 | uncles paid, not in fork choice | 40% | F | 49.077% | 48.728% |
 | uncles paid, not in fork choice | 40% | LF | 52.832% | 52.337% |
-| share chain (uncle work in fork choice) | 20% | SM1 | 19.459% | 19.483% |
-| share chain (uncle work in fork choice) | 20% | L | 18.828% | 18.814% |
-| share chain (uncle work in fork choice) | 20% | F | 18.897% | 18.872% |
-| share chain (uncle work in fork choice) | 20% | LF | 18.230% | 18.142% |
-| share chain (uncle work in fork choice) | 30% | SM1 | 30.090% | 29.978% |
-| share chain (uncle work in fork choice) | 30% | L | 29.439% | 29.190% |
-| share chain (uncle work in fork choice) | 30% | F | 29.556% | 29.362% |
-| share chain (uncle work in fork choice) | 30% | LF | 28.780% | 28.366% |
-| share chain (uncle work in fork choice) | 40% | SM1 | 42.308% | 42.034% |
-| share chain (uncle work in fork choice) | 40% | L | 42.132% | 41.503% |
-| share chain (uncle work in fork choice) | 40% | F | 42.234% | 41.748% |
-| share chain (uncle work in fork choice) | 40% | LF | 41.739% | 40.857% |
-| share chain, uncles only siblings (proposed) | 20% | SM1 | 19.349% | 19.381% |
-| share chain, uncles only siblings (proposed) | 20% | L | 18.203% | 18.236% |
-| share chain, uncles only siblings (proposed) | 20% | F | 18.260% | 18.312% |
-| share chain, uncles only siblings (proposed) | 20% | LF | 16.997% | 17.024% |
-| share chain, uncles only siblings (proposed) | 30% | SM1 | 29.794% | 29.710% |
-| share chain, uncles only siblings (proposed) | 30% | L | 28.121% | 28.042% |
-| share chain, uncles only siblings (proposed) | 30% | F | 28.360% | 28.286% |
-| share chain, uncles only siblings (proposed) | 30% | LF | 26.324% | 26.231% |
-| share chain, uncles only siblings (proposed) | 40% | SM1 | 41.860% | 41.637% |
-| share chain, uncles only siblings (proposed) | 40% | L | 40.331% | 40.127% |
-| share chain, uncles only siblings (proposed) | 40% | F | 40.700% | 40.513% |
-| share chain, uncles only siblings (proposed) | 40% | LF | 38.731% | 38.498% |
+| uncle work in fork choice (upstream) | 20% | SM1 | 19.459% | 19.483% |
+| uncle work in fork choice (upstream) | 20% | L | 18.828% | 18.814% |
+| uncle work in fork choice (upstream) | 20% | F | 18.897% | 18.872% |
+| uncle work in fork choice (upstream) | 20% | LF | 18.230% | 18.142% |
+| uncle work in fork choice (upstream) | 30% | SM1 | 30.090% | 29.978% |
+| uncle work in fork choice (upstream) | 30% | L | 29.439% | 29.190% |
+| uncle work in fork choice (upstream) | 30% | F | 29.556% | 29.362% |
+| uncle work in fork choice (upstream) | 30% | LF | 28.780% | 28.366% |
+| uncle work in fork choice (upstream) | 40% | SM1 | 42.308% | 42.034% |
+| uncle work in fork choice (upstream) | 40% | L | 42.132% | 41.503% |
+| uncle work in fork choice (upstream) | 40% | F | 42.234% | 41.748% |
+| uncle work in fork choice (upstream) | 40% | LF | 41.739% | 40.857% |
+| uncle work, uncles only siblings (proposed) | 20% | SM1 | 19.349% | 19.381% |
+| uncle work, uncles only siblings (proposed) | 20% | L | 18.203% | 18.236% |
+| uncle work, uncles only siblings (proposed) | 20% | F | 18.260% | 18.312% |
+| uncle work, uncles only siblings (proposed) | 20% | LF | 16.997% | 17.024% |
+| uncle work, uncles only siblings (proposed) | 30% | SM1 | 29.794% | 29.710% |
+| uncle work, uncles only siblings (proposed) | 30% | L | 28.121% | 28.042% |
+| uncle work, uncles only siblings (proposed) | 30% | F | 28.360% | 28.286% |
+| uncle work, uncles only siblings (proposed) | 30% | LF | 26.324% | 26.231% |
+| uncle work, uncles only siblings (proposed) | 40% | SM1 | 41.860% | 41.637% |
+| uncle work, uncles only siblings (proposed) | 40% | L | 40.331% | 40.127% |
+| uncle work, uncles only siblings (proposed) | 40% | F | 40.700% | 40.513% |
+| uncle work, uncles only siblings (proposed) | 40% | LF | 38.731% | 38.498% |
 
 ### Check: the best attack played on the tree simulation
 
@@ -2168,12 +2169,12 @@ The MDP's best policy at `gamma` 0.5, played for 400000 shares on the tree, whic
 | uncles paid, not in fork choice | 20% | 19.973% | 20.000% | 0 |
 | uncles paid, not in fork choice | 30% | 32.988% | 32.838% | 0 |
 | uncles paid, not in fork choice | 40% | 54.258% | 53.829% | 0 |
-| share chain (uncle work in fork choice) | 20% | 21.175% | 21.206% | 0 |
-| share chain (uncle work in fork choice) | 30% | 37.985% | 37.862% | 0 |
-| share chain (uncle work in fork choice) | 40% | 63.171% | 62.775% | 0 |
-| share chain, uncles only siblings (proposed) | 20% | 20.943% | 20.992% | 0 |
-| share chain, uncles only siblings (proposed) | 30% | 35.136% | 35.001% | 0 |
-| share chain, uncles only siblings (proposed) | 40% | 56.400% | 55.983% | 0 |
+| uncle work in fork choice (upstream) | 20% | 21.175% | 21.206% | 0 |
+| uncle work in fork choice (upstream) | 30% | 37.985% | 37.862% | 0 |
+| uncle work in fork choice (upstream) | 40% | 63.171% | 62.775% | 0 |
+| uncle work, uncles only siblings (proposed) | 20% | 20.943% | 20.992% | 0 |
+| uncle work, uncles only siblings (proposed) | 30% | 35.136% | 35.001% | 0 |
+| uncle work, uncles only siblings (proposed) | 40% | 56.400% | 55.983% | 0 |
 
 ### Best attack: Bitcoin (no uncles)
 
@@ -2207,7 +2208,7 @@ The attacker's revenue over its part of the shares found, less one, for the best
 | 40% | +26.1% | +34.6% | +48.6% | 30.6% |
 | 45% | +49.3% | +60.7% | +70.9% | 40.9% |
 
-### Best attack: share chain (uncle work in fork choice)
+### Best attack: uncle work in fork choice (upstream)
 
 The attacker's revenue over its part of the shares found, less one, for the best policy (1397730 decisions, races up to 30 shares a side). Its withheld shares name, besides its own orphans, only honest shares of the public chain they race and those an honest share could name, and a chain naming them is published whole. Validation accepts more, so these gains are lower bounds.
 
@@ -2223,7 +2224,7 @@ The attacker's revenue over its part of the shares found, less one, for the best
 | 40% | +55.7% | +56.9% | +57.9% | 36.7% | 17% |
 | 45% | +70.7% | +76.7% | +77.9% | 43.4% | 6% |
 
-### Best attack: share chain, uncles only siblings (proposed)
+### Best attack: uncle work, uncles only siblings (proposed)
 
 The attacker's revenue over its part of the shares found, less one, for the best policy (69546 decisions, races up to 30 shares a side). A withheld chain naming honest uncles is published whole, never in part or to tie, so these gains are lower bounds.
 
@@ -2245,7 +2246,7 @@ The attacker's revenue over its part of the shares found, less one, for the best
 |---|---|---|---|
 | Bitcoin (no uncles) | 32.95%, 33.30% | 25.01%, 25.57% | 0.01%, 0.99% |
 | uncles paid, not in fork choice | 24.03%, 25.81% | 21.44%, 22.73% | 0.10%, 9.14% |
-| share chain (uncle work in fork choice) | 12.84%, 14.28% | 12.84%, 14.28% | 0.10%, 9.03% |
-| share chain, uncles only siblings (proposed) | 12.90%, 14.38% | 12.90%, 14.38% | 0.10%, 9.12% |
+| uncle work in fork choice (upstream) | 12.84%, 14.28% | 12.84%, 14.28% | 0.10%, 9.03% |
+| uncle work, uncles only siblings (proposed) | 12.90%, 14.38% | 12.90%, 14.38% | 0.10%, 9.12% |
 
 
