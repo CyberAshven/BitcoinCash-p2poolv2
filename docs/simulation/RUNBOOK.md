@@ -633,6 +633,7 @@ curl -s :7600/chain_info | jq            # tip/candidate heights (prefer logs fo
 | `MERGE_TOKENS`                       | unset           | a token file every node merge-mines (`[stratum] merge_mining_tokens`), which makes every share a token share      |
 | `LOG_LEVEL`                          | debug           | the nodes' log level; a long run with weak shares writes gigabytes at `debug`, so use `info`                        |
 | `PROFILE`                            | release         | `release` or `debug`                                                                                               |
+| `SIM_BIN`                            | unset           | a sim node already built with `--features sim`, started instead of building one in `PROFILE`                      |
 | `RUN_DIR`                            | /tmp/p2pool-sim | where configs/logs/stores go                                                                                       |
 | `BASE_P2P`/`BASE_STRATUM`/`BASE_API` | 7000/7300/7600  | first ports                                                                                                        |
 
