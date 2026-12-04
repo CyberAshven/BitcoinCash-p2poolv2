@@ -359,10 +359,10 @@ format and genesis re-pin.
   cut to fit, one that still breaks a rule is left out, each with a warning
   at start, and the node software keeps its version when its name is cut.
   The node line is fitted first, so the operator line is the last line cut.
-  Spaces and slashes at the ends of a name are dropped (`/MyPool/` is
-  `MyPool`); a `pool_signature` with `/` inside or `:`, written before, is
-  now left out. Unset, empty, `P2Poolv2` (the old default) or left out, the
-  operator line is `Unknown`.
+  Blanks (the ASCII space, tab and line breaks) and slashes at the ends of
+  a name are dropped (`/MyPool/` is `MyPool`); a `pool_signature` with `/`
+  inside or `:`, written before, is now left out. Unset, empty, `P2Poolv2`
+  (the old default) or left out, the operator line is `Unknown`.
 - The coinbase tag rules are the crate `p2poolv2_coinbase_tag`, with no
   dependency, for the Job Declaration clients that mine on a node to fill
   their tag with the same code. `coinbase-tag-examples.tsv` in it gives the

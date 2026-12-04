@@ -26,6 +26,10 @@
 # The operator line takes what the rest leaves of 64 bytes:
 # 64 - 8 (P2Poolv2) - 3 (separators) - node line - 6 (chain line),
 # never less than 24, as the node line is at most 23.
+#
+# Dropped at the ends of a name: slashes and the blanks of C isspace, the
+# ASCII space, tab, line feed, vertical tab, form feed and carriage return.
+# Other whitespace is a character the name rules refuse.
 
 tag	no names and no node software	<unset>	<unset>	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fUnknown\x0fwtxkgc
 tag	an operator, BCHN and a label	CyberAshven	/Bitcoin Cash Node:29.2.1(EB32.0)/	node1	wtxkgc	P2Poolv2\x0fCyberAshven\x0fBCHN 29.2.1 node1\x0fwtxkgc
@@ -35,6 +39,8 @@ tag	an empty operator is Unknown		/bchd:0.22.4/	<unset>	qqqqqq	P2Poolv2\x0fUnkno
 tag	spaces at the ends are dropped	  My Pool  	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	llllll	P2Poolv2\x0fMy Pool\x0fBCHN 29.2.1\x0fllllll
 tag	slashes at the ends are dropped	/ViaBTC/	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fViaBTC\x0fBCHN 29.2.1\x0fwtxkgc
 tag	slashes and spaces at the ends are dropped	 / Mined by MyPool / 	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fMined by MyPool\x0fBCHN 29.2.1\x0fwtxkgc
+tag	tabs and line breaks at the ends are dropped	\tMy Pool\x0d\x0a	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fMy Pool\x0fBCHN 29.2.1\x0fwtxkgc
+tag	a no-break space at an end leaves the operator out	\xc2\xa0MyPool	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
 tag	a slash inside leaves the operator out	MyPool/1.0	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
 tag	an email leaves the operator out	pool@example.com	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc
 tag	an address with its prefix leaves the operator out	bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a	/Bitcoin Cash Node:29.2.1(EB32.0)/	<unset>	wtxkgc	P2Poolv2\x0fUnknown\x0fBCHN 29.2.1\x0fwtxkgc

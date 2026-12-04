@@ -29,9 +29,10 @@
 //! into a block: only letters, digits, spaces, `.`, `_` and `-`, which keeps
 //! out `@`, `:` and `/`, and no long word that reads as an address pasted
 //! without its prefix. A name never stops a program and never keeps the tag
-//! off a block. Spaces and slashes at its ends are dropped, a name too long
-//! for its line is cut to fit, and a name that still breaks a rule is left
-//! out, each with a warning ([`fit_coinbase_tag`]). An operator line left
+//! off a block. Blanks (ASCII spaces, tabs and line breaks) and slashes at
+//! its ends are dropped, a name too long for its line is cut to fit, and a
+//! name that still breaks a rule is left out, each with a warning
+//! ([`fit_coinbase_tag`]). An operator line left
 //! without a name is [`UNKNOWN_OPERATOR`], and a node line left without
 //! software or a label is [`UNKNOWN_NODE`].
 //!
@@ -169,16 +170,16 @@ pub struct CoinbaseName {
 }
 
 /// Fit `name` into a line of the coinbase tag of at most `max_length`
-/// characters. Spaces and slashes at its ends are dropped, so `/MyPool/`,
+/// characters. Blanks and slashes at its ends are dropped, so `/MyPool/`,
 /// as pools often write their name in a coinbase, is `MyPool`. A longer
-/// name is cut to `max_length` characters and the spaces the cut leaves at
+/// name is cut to `max_length` characters and the blanks the cut leaves at
 /// its end are dropped. A name that then still breaks a rule, a character
 /// other than letters, digits, spaces, `.`, `_` and `-` or an address-like
 /// word, is left out: cutting cannot fix it. Nothing is refused.
 pub fn fit_coinbase_name(name: &str, max_length: usize) -> CoinbaseName {
     let trimmed = trim_name(name);
     let cut = match trimmed.char_indices().nth(max_length) {
-        Some((end, _)) => trimmed[..end].trim_end(),
+        Some((end, _)) => trimmed[..end].trim_end_matches(is_blank),
         None => trimmed,
     };
     if let Err(reason) = check_coinbase_name(cut, max_length) {
@@ -195,9 +196,17 @@ pub fn fit_coinbase_name(name: &str, max_length: usize) -> CoinbaseName {
     }
 }
 
-/// `name` without the spaces and slashes at its ends.
+/// `name` without the blanks and slashes at its ends.
 fn trim_name(name: &str) -> &str {
-    name.trim_matches(|character: char| character == '/' || character.is_whitespace())
+    name.trim_matches(|character: char| character == '/' || is_blank(character))
+}
+
+/// A blank dropped at the ends of a name and of the parts of a subversion:
+/// the ASCII space, tab, line feed, vertical tab, form feed or carriage
+/// return, the set of C `isspace`, so programs in every language drop the
+/// same bytes. Other whitespace is a character the name rules refuse.
+fn is_blank(character: char) -> bool {
+    matches!(character, ' ' | '\t' | '\n' | '\x0b' | '\x0c' | '\r')
 }
 
 /// The characters the operator line may take beside `node_line` and
@@ -267,15 +276,22 @@ pub fn software_room(label: &str) -> usize {
 pub fn node_software_line(subversion: &str, room: usize) -> Result<String, String> {
     //* Take the first user agent, without its slashes and its comments.
     let agent = subversion
-        .trim()
+        .trim_matches(is_blank)
         .trim_start_matches('/')
         .split('/')
         .next()
         .unwrap_or_default();
-    let agent = agent.split('(').next().unwrap_or_default().trim();
+    let agent = agent
+        .split('(')
+        .next()
+        .unwrap_or_default()
+        .trim_matches(is_blank);
     //* Name the software as operators know it, followed by its version.
     let (name, version) = match agent.split_once(':') {
-        Some((name, version)) => (software_name(name.trim()), version.trim()),
+        Some((name, version)) => (
+            software_name(name.trim_matches(is_blank)),
+            version.trim_matches(is_blank),
+        ),
         None => (software_name(agent), ""),
     };
     let line = fit_software(name, version, room);
@@ -289,7 +305,7 @@ pub fn node_software_line(subversion: &str, room: usize) -> Result<String, Strin
 /// `name` and `version`, a space between them, within `room` characters.
 /// When they do not fit, the name is cut so the version stays whole; when
 /// the version alone leaves the name no room, the whole line is cut at
-/// `room`. Spaces a cut leaves at an end are dropped.
+/// `room`. Blanks a cut leaves at an end are dropped.
 fn fit_software(name: &str, version: &str, room: usize) -> String {
     let line = match (name.is_empty(), version.is_empty()) {
         (false, false) => format!("{name} {version}"),
@@ -301,14 +317,14 @@ fn fit_software(name: &str, version: &str, room: usize) -> String {
     }
     let name_room = room.saturating_sub(version.chars().count() + 1);
     let cut_name: String = name.chars().take(name_room).collect();
-    let cut_name = cut_name.trim_end();
+    let cut_name = cut_name.trim_end_matches(is_blank);
     if !version.is_empty() && !cut_name.is_empty() {
         return format!("{cut_name} {version}");
     }
     line.chars()
         .take(room)
         .collect::<String>()
-        .trim_end()
+        .trim_end_matches(is_blank)
         .to_string()
 }
 

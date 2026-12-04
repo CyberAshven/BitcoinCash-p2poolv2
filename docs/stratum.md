@@ -232,9 +232,11 @@ no URLs. A word of 20 characters or more made only of base58, hex or
 CashAddr characters is kept out too, as it reads as an address pasted
 without its prefix.
 
-A name never stops the node, and the tag is always written. Spaces and
-slashes at the ends of `pool_signature` and `node_label` are dropped, so
-`/MyPool/`, as many pools write their name in a coinbase, is `MyPool`. A
+A name never stops the node, and the tag is always written. Blanks (the
+ASCII space, tab and line breaks) and slashes at the ends of
+`pool_signature` and `node_label` are dropped, so `/MyPool/`, as many pools
+write their name in a coinbase, is `MyPool`; other whitespace, such as a
+no-break space, is a character the rules refuse. A
 name longer than its line is cut to fit (beside the longest node line,
 `This Pool Name Is Too Long` becomes `This Pool Name Is Too Lo`), and a name
 that still breaks a rule after the cut is left out: an operator line left
