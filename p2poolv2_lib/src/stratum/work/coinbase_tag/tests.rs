@@ -380,6 +380,55 @@ fn an_empty_declared_prefix_is_refused() {
     assert!(check_declared_coinbase_tag(&[], test_share_chain_id()).is_err());
 }
 
+/// The prefix a node writes for a declared job is the head, then one push
+/// of the tag every example without a node label fits from the names the
+/// client sends: a name is cut or left out, never refused, and the tag
+/// passes the node's own check.
+#[test]
+fn a_declared_prefix_is_the_head_then_the_push_of_the_fitted_tag() {
+    let head = Builder::new().push_int(702).into_bytes();
+    let chains = [
+        test_share_chain_id(),
+        ShareChainId::from_parts(
+            BlockHash::from_byte_array([1; 32]),
+            "/p2pool/regtest/0101010/rules-a/1.0.0",
+        ),
+    ];
+    let examples = crate::config::coinbase_tag::examples::examples().unwrap();
+    let mut checked = 0;
+    for example in examples
+        .tags
+        .iter()
+        .filter(|example| example.node_label.is_none())
+    {
+        let Some(&chain) = chains
+            .iter()
+            .find(|chain| chain.as_bytes() == example.chain.as_slice())
+        else {
+            continue;
+        };
+        let prefix = declared_coinbase_prefix(
+            &head,
+            example.operator.as_deref().unwrap_or_default(),
+            example.subversion.as_deref().unwrap_or_default(),
+            chain,
+        )
+        .unwrap();
+
+        let tag = PushBytesBuf::try_from(example.tag.clone()).unwrap();
+        let push = Builder::new().push_slice(tag).into_bytes();
+        assert_eq!(prefix, [head.clone(), push].concat(), "{}", example.case);
+        assert_eq!(
+            check_declared_coinbase_tag(&prefix, chain),
+            Ok(()),
+            "{}",
+            example.case
+        );
+        checked += 1;
+    }
+    assert!(checked > 0);
+}
+
 #[tokio::test]
 async fn the_node_tag_names_the_node_software_and_the_label() {
     let mock_server = MockServer::start().await;

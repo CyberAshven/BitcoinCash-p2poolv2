@@ -375,6 +375,15 @@ format and genesis re-pin.
   is accepted all the same, as the tag is not a share-chain rule; the
   reason, that explorers will not attribute its blocks to the share chain,
   is logged as a warning the first time on a channel.
+- The node writes the coinbase tag of a job declared on `0x5052` or
+  `/jd_prepare`. `RequestPayoutOutputs` and `VerifyPayoutOutputs` carry
+  `coinbase_script_head` (at most 23 bytes), `operator_name` and
+  `node_subversion` in place of `coinbase_prefix`, and their success
+  replies end with `coinbase_prefix`: the head, then the push of the tag
+  fitted from those names with the node's chain line, a name cut or left
+  out but never refused. `/jd_prepare` takes schema version 2 only, with
+  `script_head`, `operator_name` and `node_subversion`, and answers
+  `script_prefix` (#238).
 - `/metrics` finds the coinbase outputs after the coinbase tag at whatever
   length the tag has, and `start_api_server` no longer takes the pool
   signature.

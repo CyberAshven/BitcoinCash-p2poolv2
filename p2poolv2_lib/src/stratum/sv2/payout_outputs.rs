@@ -10,36 +10,45 @@
 //! The client asks for the extension with `RequestExtensions` on a Job
 //! Declaration connection. `RequestPayoutOutputs` names a token, the revenue
 //! the client's template pays out, the template's height, previous block hash
-//! and bits, and the scriptSig prefix the job will declare. The node answers
-//! with the bytes `/jd_prepare` builds for them, through the same builder and
-//! from the token's PPLNS snapshot: the exact empty merge-mining commitment
-//! as output 0, the PPLNS outputs, padding, and the share commitment last.
-//! `EXACT_OUTPUTS` is always set: the coinbase carries these outputs and no
-//! others, with the version, input sequence and lock time the reply gives.
-//! The custom job is then validated as any other (`validate_custom_job`).
+//! and bits, the scriptSig head before the coinbase tag, and the operator
+//! name and node subversion of the tag. The node writes the coinbase tag
+//! after the head (`declared_coinbase_prefix`) and answers with that
+//! scriptSig prefix and the bytes `/jd_prepare` builds for it, through the
+//! same builder and from the token's PPLNS snapshot: the exact empty
+//! merge-mining commitment as output 0, the PPLNS outputs, padding, and the
+//! share commitment last. `EXACT_OUTPUTS` is always set: the coinbase carries
+//! these outputs and no others, with the version, input sequence and lock
+//! time the reply gives, and the prefix the reply gives. The custom job is
+//! then validated as any other (`validate_custom_job`).
 //!
 //! ```text
 //! RequestPayoutOutputs         (0x00): request_id u32 | mining_job_token B0_255
 //!                                      | available_payout_value u64 | height u32
 //!                                      | prev_hash U256 | nbits u32
-//!                                      | coinbase_prefix B0_255
+//!                                      | coinbase_script_head B0_255
+//!                                      | operator_name STR0_255
+//!                                      | node_subversion STR0_255
 //! RequestPayoutOutputs.Success (0x01): request_id u32 | flags u32
 //!                                      | coinbase_tx_version u32
 //!                                      | coinbase_tx_input_nSequence u32
 //!                                      | coinbase_tx_locktime u32
 //!                                      | coinbase_tx_outputs B0_64K
+//!                                      | coinbase_prefix B0_255
 //! RequestPayoutOutputs.Error   (0x02): request_id u32 | error_code STR0_255
 //! PayoutOutputsStale           (0x03): no fields
 //! VerifyPayoutOutputs          (0x04): request_id u32 | mining_job_token B0_255
 //!                                      | user_identifier STR0_255
 //!                                      | available_payout_value u64 | height u32
 //!                                      | prev_hash U256 | nbits u32
-//!                                      | coinbase_prefix B0_255
+//!                                      | coinbase_script_head B0_255
+//!                                      | operator_name STR0_255
+//!                                      | node_subversion STR0_255
 //! VerifyPayoutOutputs.Success  (0x05): request_id u32 | flags u32
 //!                                      | coinbase_tx_version u32
 //!                                      | coinbase_tx_input_nSequence u32
 //!                                      | coinbase_tx_locktime u32
 //!                                      | coinbase_tx_outputs B0_64K
+//!                                      | coinbase_prefix B0_255
 //! VerifyPayoutOutputs.Error    (0x06): request_id u32 | error_code STR0_255
 //! ```
 //!
@@ -49,7 +58,7 @@
 //! gets `PayoutOutputsStale` whenever the share new tokens are anchored on
 //! changes; sets for tokens allocated before it are stale.
 //! `VerifyPayoutOutputs` asks a second node, which did not issue the token,
-//! to recompute those same output bytes.
+//! to recompute those same prefix and output bytes.
 
 use super::custom_job::{DECLARED_COINBASE_SEQUENCE, DECLARED_COINBASE_VERSION};
 use super::preparation::{PreparationError, PreparedCoinbase, prepare_declared_coinbase};
@@ -61,6 +70,7 @@ use crate::shares::bch_coinbase::BchCoinbase;
 use crate::shares::merge_mining::MergeMiningCommitment;
 use crate::shares::share_commitment::ShareCommitment;
 use crate::stratum::work::block_template::BlockTemplate;
+use crate::stratum::work::coinbase_tag::{ShareChainId, declared_coinbase_prefix};
 use crate::stratum::work::prepared_notify::PreparedNotifyParams;
 use binary_sv2::{B064K, B0255, Deserialize, Serialize, Str0255, U256};
 use bitcoin::hashes::Hash;
@@ -97,12 +107,14 @@ pub const EXACT_OUTPUTS: u32 = 0b1;
 pub const INVALID_MINING_JOB_TOKEN: &str = "invalid-mining-job-token";
 /// The token's anchor, or the template, no longer matches what the node pays.
 pub const STALE_PAYOUT_OUTPUTS: &str = "stale-payout-outputs";
-/// The identity does not resolve, the height is zero, or the builders refuse
-/// the request: its revenue, scriptSig prefix or payouts.
+/// The identity does not resolve, the height is zero, the scriptSig head is
+/// longer than 23 bytes, or the builders refuse the request: its revenue, a
+/// head without the height push, or its payouts.
 pub const INVALID_REQUEST: &str = "invalid-request";
 /// The outputs do not fit the coinbase or the `B0_64K` field that carries them.
 pub const PAYOUT_OUTPUTS_TOO_LARGE: &str = "payout-outputs-too-large";
-/// There are no PPLNS weights to split at the anchor.
+/// There are no PPLNS weights to split at the anchor, or the node names no
+/// share chain for the chain line of the coinbase tag.
 pub const PAYOUT_OUTPUTS_UNAVAILABLE: &str = "payout-outputs-unavailable";
 /// This node does not hold the token's anchor share, or the anchor is deeper
 /// than its PPLNS window reaches. The client retries, or asks another node.
@@ -133,9 +145,15 @@ pub struct RequestPayoutOutputs<'decoder> {
     pub prev_hash: U256<'decoder>,
     /// The template's compact target.
     pub nbits: u32,
-    /// The coinbase scriptSig before the extranonce, exactly as the job will
-    /// declare it.
-    pub coinbase_prefix: B0255<'decoder>,
+    /// The coinbase scriptSig before the coinbase tag: the height push, then
+    /// any push the client's node adds; at most 23 bytes.
+    pub coinbase_script_head: B0255<'decoder>,
+    /// The operator or pool name the client is configured with, as it is;
+    /// empty when none.
+    pub operator_name: Str0255<'decoder>,
+    /// The BIP 14 subversion of the node that built the template, such as
+    /// `/Knuth:1.9.0/`; empty when unknown.
+    pub node_subversion: Str0255<'decoder>,
 }
 
 /// `RequestPayoutOutputs.Success`: the outputs and the coinbase fields a
@@ -155,6 +173,10 @@ pub struct RequestPayoutOutputsSuccess<'decoder> {
     /// A CompactSize count, then that many serialized outputs, as in
     /// `SetCustomMiningJob.coinbase_tx_outputs`.
     pub coinbase_tx_outputs: B064K<'decoder>,
+    /// The coinbase scriptSig before the extranonce: the request's
+    /// `coinbase_script_head`, then the push of the coinbase tag the node
+    /// wrote.
+    pub coinbase_prefix: B0255<'decoder>,
 }
 
 /// `RequestPayoutOutputs.Error`: why the request gets no outputs.
@@ -189,9 +211,15 @@ pub struct VerifyPayoutOutputs<'decoder> {
     pub prev_hash: U256<'decoder>,
     /// The template's compact target.
     pub nbits: u32,
-    /// The coinbase scriptSig before the extranonce, exactly as the job will
-    /// declare it.
-    pub coinbase_prefix: B0255<'decoder>,
+    /// The coinbase scriptSig before the coinbase tag: the height push, then
+    /// any push the client's node adds; at most 23 bytes.
+    pub coinbase_script_head: B0255<'decoder>,
+    /// The operator or pool name the client is configured with, as it is;
+    /// empty when none.
+    pub operator_name: Str0255<'decoder>,
+    /// The BIP 14 subversion of the node that built the template, such as
+    /// `/Knuth:1.9.0/`; empty when unknown.
+    pub node_subversion: Str0255<'decoder>,
 }
 
 /// Whom a token's requested payout outputs pay: the payout address and share
@@ -208,12 +236,14 @@ pub(crate) struct PayoutIdentity {
 ///
 /// These are the bytes `/jd_prepare` builds, from the same builder
 /// (`prepare_declared_coinbase`) and the token's PPLNS snapshot, with the
-/// exact empty merge-mining commitment. An error is the code
-/// `RequestPayoutOutputs.Error` carries: no identity is `invalid-request`; a
-/// token on an earlier anchor, or a request naming another template than the
-/// token's, is `stale-payout-outputs`; no weights is
-/// `payout-outputs-unavailable`; and a builder's refusal is `invalid-request`,
-/// or `payout-outputs-too-large` for a coinbase past its limits.
+/// exact empty merge-mining commitment and the scriptSig prefix
+/// [`answered_prefix`] writes with the chain line of `prepared`. An error is
+/// the code `RequestPayoutOutputs.Error` carries: no identity is
+/// `invalid-request`; a token on an earlier anchor, or a request naming
+/// another template than the token's, is `stale-payout-outputs`; no weights,
+/// or no share chain, is `payout-outputs-unavailable`; and a head the node
+/// does not take or a builder's refusal is `invalid-request`, or
+/// `payout-outputs-too-large` for a coinbase past its limits.
 pub(crate) fn prepare_payout_outputs(
     request: &RequestPayoutOutputs,
     prepared: &PreparedNotifyParams,
@@ -232,17 +262,50 @@ pub(crate) fn prepare_payout_outputs(
     else {
         return Err(PAYOUT_OUTPUTS_UNAVAILABLE);
     };
+    let coinbase_prefix = answered_prefix(
+        &request.coinbase_script_head,
+        &request.operator_name,
+        &request.node_subversion,
+        prepared.share_chain_id(),
+    )?;
     build_declared_payout_outputs(
         request.mining_job_token.as_bytes(),
         identity,
         weights,
         request.available_payout_value,
         request.height,
-        request.coinbase_prefix.as_bytes(),
+        &coinbase_prefix,
     )
 }
 
-/// The coinbase `token` declares for `identity` and `weights`.
+/// The scriptSig prefix the node answers for `coinbase_script_head`: the
+/// head, then the push of the coinbase tag fitted from `operator_name` and
+/// `node_subversion` with the chain line of `share_chain_id`
+/// (`declared_coinbase_prefix`). Bytes of a name that are not UTF-8 are read
+/// as U+FFFD, a character the name rules refuse. No share chain is
+/// `payout-outputs-unavailable`, and a head past its 23 bytes
+/// `invalid-request`.
+fn answered_prefix(
+    coinbase_script_head: &B0255,
+    operator_name: &Str0255,
+    node_subversion: &Str0255,
+    share_chain_id: Option<ShareChainId>,
+) -> Result<Vec<u8>, &'static str> {
+    let share_chain_id = share_chain_id.ok_or(PAYOUT_OUTPUTS_UNAVAILABLE)?;
+    declared_coinbase_prefix(
+        coinbase_script_head.as_bytes(),
+        &String::from_utf8_lossy(operator_name.as_bytes()),
+        &String::from_utf8_lossy(node_subversion.as_bytes()),
+        share_chain_id,
+    )
+    .map_err(|reason| {
+        debug!("Refused requested payout outputs: {reason}");
+        INVALID_REQUEST
+    })
+}
+
+/// The coinbase `token` declares for `identity` and `weights`, with the
+/// scriptSig prefix `coinbase_prefix`, which the share commitment binds.
 ///
 /// The same builder as [`prepare_payout_outputs`] (`prepare_declared_coinbase`)
 /// and the exact empty merge-mining commitment. `VerifyPayoutOutputs` passes
@@ -289,10 +352,12 @@ pub(crate) fn build_declared_payout_outputs(
 /// Outputs for `request` at the token's own anchor.
 ///
 /// Stateless: nothing is stored, and the job registry is not taken. The
-/// token is decoded, then `identity` resolved, then the weights computed,
-/// then [`build_declared_payout_outputs`] runs outside the window lock
-/// (`weights_at` holds that lock only for the distribution). No identity is
-/// `invalid-request`, as is a height of zero. No window is
+/// token is decoded, then `identity` resolved, then the scriptSig prefix
+/// written with the chain line of `share_chain_id` ([`answered_prefix`]),
+/// then the weights computed, then [`build_declared_payout_outputs`] runs
+/// outside the window lock (`weights_at` holds that lock only for the
+/// distribution). No identity is `invalid-request`, as is a height of zero
+/// and a head the node does not take. No share chain or no window is
 /// `payout-outputs-unavailable`. An anchor this node does not hold, one more
 /// than [`MAX_VERIFY_ANCHOR_DEPTH`] shares below its confirmed tip, or one
 /// whose window entries it no longer keeps, is `unknown-anchor`; the depth
@@ -301,6 +366,7 @@ pub(crate) fn verify_payout_outputs(
     request: &VerifyPayoutOutputs,
     identity: Option<&PayoutIdentity>,
     weights: Option<&dyn AnchorWeights>,
+    share_chain_id: Option<ShareChainId>,
 ) -> Result<PreparedCoinbase, &'static str> {
     let token = request.mining_job_token.as_bytes();
     let anchor =
@@ -309,6 +375,12 @@ pub(crate) fn verify_payout_outputs(
     if request.height == 0 {
         return Err(INVALID_REQUEST);
     }
+    let coinbase_prefix = answered_prefix(
+        &request.coinbase_script_head,
+        &request.operator_name,
+        &request.node_subversion,
+        share_chain_id,
+    )?;
     let weights = weights.ok_or(PAYOUT_OUTPUTS_UNAVAILABLE)?;
     if !weights
         .anchor_depth(anchor)
@@ -329,7 +401,7 @@ pub(crate) fn verify_payout_outputs(
         &distribution,
         request.available_payout_value,
         request.height,
-        request.coinbase_prefix.as_bytes(),
+        &coinbase_prefix,
     )
 }
 
@@ -370,8 +442,8 @@ fn names_template(request: &RequestPayoutOutputs, template: &BlockTemplate) -> b
 }
 
 /// The frame answering `request`: its outputs with [`EXACT_OUTPUTS`], the
-/// declared coinbase's version and sequence and a lock time of the height
-/// less one, or the error code.
+/// declared coinbase's version and sequence, a lock time of the height less
+/// one and its scriptSig prefix, or the error code.
 pub(crate) fn answer_frame(
     request: &RequestPayoutOutputs,
     answer: Result<PreparedCoinbase, &'static str>,
@@ -428,6 +500,8 @@ fn payout_answer_frame(
                 coinbase_tx_input_n_sequence: DECLARED_COINBASE_SEQUENCE,
                 coinbase_tx_locktime: locktime,
                 coinbase_tx_outputs: B064K::new(coinbase.outputs())
+                    .map_err(|error| error.to_string())?,
+                coinbase_prefix: B0255::new(coinbase.script_prefix())
                     .map_err(|error| error.to_string())?,
             }),
         ),

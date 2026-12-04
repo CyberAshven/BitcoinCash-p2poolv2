@@ -1300,15 +1300,16 @@ fn test_bch_custom_job_with_descriptor(
 
 /// The `RequestPayoutOutputs` payload a Job Declaration client sends for
 /// `token` before declaring a job on `template`: the template's height,
-/// previous block hash and bits, the `value` its coinbase pays out, and its
-/// own scriptSig `prefix`.
+/// previous block hash and bits, the `value` its coinbase pays out, its own
+/// scriptSig `head`, and the names of the test declarator's coinbase tag,
+/// [`TEST_DECLARED_OPERATOR`] and [`TEST_DECLARED_SUBVERSION`].
 #[cfg(test)]
 pub(crate) fn test_payout_outputs_request(
     request_id: u32,
     token: &[u8],
     template: &BlockTemplate,
     value: u64,
-    prefix: &[u8],
+    head: &[u8],
 ) -> Vec<u8> {
     let prev_hash = BlockHash::from_str(&template.previousblockhash)
         .unwrap()
@@ -1322,7 +1323,9 @@ pub(crate) fn test_payout_outputs_request(
         nbits: CompactTarget::from_unprefixed_hex(&template.bits)
             .unwrap()
             .to_consensus(),
-        coinbase_prefix: B0255::new(prefix).unwrap(),
+        coinbase_script_head: B0255::new(head).unwrap(),
+        operator_name: TEST_DECLARED_OPERATOR.try_into().unwrap(),
+        node_subversion: TEST_DECLARED_SUBVERSION.try_into().unwrap(),
     })
     .unwrap()
 }
@@ -1337,7 +1340,7 @@ pub(crate) fn test_verify_payout_outputs_request(
     user_identifier: &str,
     template: &BlockTemplate,
     value: u64,
-    prefix: &[u8],
+    head: &[u8],
 ) -> Vec<u8> {
     let prev_hash = BlockHash::from_str(&template.previousblockhash)
         .unwrap()
@@ -1353,22 +1356,23 @@ pub(crate) fn test_verify_payout_outputs_request(
         nbits: CompactTarget::from_unprefixed_hex(&template.bits)
             .unwrap()
             .to_consensus(),
-        coinbase_prefix: B0255::new(prefix).unwrap(),
+        coinbase_script_head: B0255::new(head).unwrap(),
+        operator_name: TEST_DECLARED_OPERATOR.try_into().unwrap(),
+        node_subversion: TEST_DECLARED_SUBVERSION.try_into().unwrap(),
     })
     .unwrap()
 }
 
 /// The `SetCustomMiningJob` a Job Declaration client that knows nothing of
 /// P2Pool's coinbase builds from `success`, a `RequestPayoutOutputs.Success`:
-/// the reply's coinbase version, input sequence, lock time and outputs, its
-/// own scriptSig `prefix`, and its template's header fields with the Merkle
-/// path over its own `transactions`.
+/// the reply's coinbase version, scriptSig prefix, input sequence, lock time
+/// and outputs, and its template's header fields with the Merkle path over
+/// its own `transactions`.
 #[cfg(test)]
 pub(crate) fn test_custom_job_from_payout_outputs(
     success: &RequestPayoutOutputsSuccess,
     token: &[u8],
     template: &BlockTemplate,
-    prefix: &[u8],
     transactions: &[Transaction],
 ) -> Vec<u8> {
     let mut selected = template.clone();
@@ -1408,7 +1412,7 @@ pub(crate) fn test_custom_job_from_payout_outputs(
             .unwrap()
             .to_consensus(),
         coinbase_tx_version: success.coinbase_tx_version,
-        coinbase_prefix: B0255::new(prefix).unwrap(),
+        coinbase_prefix: success.coinbase_prefix,
         coinbase_tx_input_n_sequence: success.coinbase_tx_input_n_sequence,
         coinbase_tx_outputs: success.coinbase_tx_outputs,
         coinbase_tx_locktime: success.coinbase_tx_locktime,
@@ -1885,13 +1889,31 @@ pub fn test_share_chain_id() -> ShareChainId {
     ShareChainId::from_digest_starts([0x12, 0x34, 0x56], [0x78, 0x9a])
 }
 
-/// The coinbase tag a test declarator writes: the operator `miner`, a Knuth
-/// node line and the chain line of [`test_share_chain_id`].
+/// The operator name a test declarator sends for its coinbase tag.
+#[cfg(test)]
+pub(crate) const TEST_DECLARED_OPERATOR: &str = "miner";
+
+/// The node subversion a test declarator sends for its coinbase tag.
+#[cfg(test)]
+pub(crate) const TEST_DECLARED_SUBVERSION: &str = "/Knuth:1.7.0/";
+
+/// The coinbase tag a node writes for a test declarator: the operator
+/// [`TEST_DECLARED_OPERATOR`], the node line of [`TEST_DECLARED_SUBVERSION`]
+/// and the chain line of [`test_share_chain_id`].
 #[cfg(test)]
 pub(crate) const TEST_DECLARED_COINBASE_TAG: &[u8] = b"P2Poolv2\x0fminer\x0fKnuth 1.7.0\x0fzg690z";
 
-/// The scriptSig prefix a test declarator writes before the extranonce at
-/// `height`: the height push, then [`TEST_DECLARED_COINBASE_TAG`].
+/// The scriptSig head a test declarator sends at `height`: the height push.
+#[cfg(test)]
+pub(crate) fn test_declared_script_head(height: u32) -> Vec<u8> {
+    Builder::new()
+        .push_int(i64::from(height))
+        .into_script()
+        .into_bytes()
+}
+
+/// The scriptSig prefix a node answers a test declarator at `height`: the
+/// height push, then [`TEST_DECLARED_COINBASE_TAG`].
 #[cfg(test)]
 pub(crate) fn test_declared_script_prefix(height: u32) -> Vec<u8> {
     Builder::new()
