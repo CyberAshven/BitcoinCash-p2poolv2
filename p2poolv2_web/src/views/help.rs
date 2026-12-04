@@ -306,7 +306,7 @@ fn SettingsBuilder() -> impl IntoView {
     let device = RwSignal::new(Device::Sv2);
     let templates = RwSignal::new(Templates::ThisInstance);
     let via_pickaxe = RwSignal::new(false);
-    let jd_mode = RwSignal::new(JdMode::FullTemplate);
+    let jd_mode = RwSignal::new(JdMode::CoinbaseOnly);
     let payout = RwSignal::new(String::new());
     let share_owner = RwSignal::new(String::new());
     let worker = RwSignal::new("rig1".to_string());
@@ -413,14 +413,14 @@ fn SettingsBuilder() -> impl IntoView {
                                 {radio(
                                     "builder-mode",
                                     jd_mode,
-                                    JdMode::FullTemplate,
-                                    "Full-Template: every P2Pool instance takes it",
+                                    JdMode::CoinbaseOnly,
+                                    "Coinbase-Only: your transactions stay on your node",
                                 )}
                                 {radio(
                                     "builder-mode",
                                     jd_mode,
-                                    JdMode::CoinbaseOnly,
-                                    "Coinbase-Only: keeps your transactions private, needs the operator to add your address",
+                                    JdMode::FullTemplate,
+                                    "Full-Template: this instance checks the whole block",
                                 )}
                             </fieldset>
                         }

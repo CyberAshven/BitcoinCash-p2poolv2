@@ -100,13 +100,14 @@ coinbase pays the share chain's PPLNS outputs and credits the shares
 ([Job Declaration](bch-job-declaration.md)). The miner's side broadcasts any
 block it finds. Declarations come in two modes:
 
+- **Coinbase-Only** keeps the transactions on the miner's side: the instance
+  sees only the coinbase. A share that found a block is paid only once that
+  block is on the chain, so a withheld or invalid block earns nothing
+  ([A share that found a block](sharechain/current-chain.md#a-share-that-found-a-block)),
+  and an instance takes Coinbase-Only from every miner. It is the builder's
+  default.
 - **Full-Template** sends the transactions too, so the instance checks the
-  whole block. Every P2Pool instance takes it.
-- **Coinbase-Only** keeps the transactions on the miner's side. A declarator
-  whose block the instance can't see could withhold it, so an instance takes
-  Coinbase-Only only from the addresses in its `sv2_coinbase_only_from`
-  (by default only its own computer). The operator adds the miner's address
-  first.
+  whole block.
 
 Job Declaration needs the instance's authority key: an instance without one
 is out of reach of this setup.
@@ -132,12 +133,12 @@ sv2.jd.mining_authority_public_key = <authority key>
 sv2.jd.jds_address                 = <instance>:<sv2_port>
 sv2.jd.jds_authority_public_key    = <authority key>
 sv2.jd.user_identity               = <payout address>.<worker>,p2p=<share address>
-sv2.jd.mode                        = full-template
+sv2.jd.mode                        = coinbase-only
 ```
 
 `sv2.mining.address` is where blocks pay while the instance can't be reached.
-`coinbase-only` is Knuth's default mode, for an instance that lists the Knuth
-computer's address. Knuth prints its own authority key when it starts.
+`coinbase-only` is Knuth's default mode, and `full-template` sends the
+transactions too. Knuth prints its own authority key when it starts.
 
 A Stratum V2 device connects to `stratum2+tcp://<Knuth computer>:8442/<Knuth key>`
 with its worker name as the user.
@@ -167,10 +168,10 @@ Pickaxe finds a local BCHN by its cookie. Stratum V1 devices connect on
 pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
   --upstream <instance>:<sv2_port> --upstream-key <authority key> \
   --upstream-user <payout address>.<worker>,p2p=<share address> \
-  --job-declaration full
+  --job-declaration coinbase
 ```
 
-`--job-declaration coinbase` is the Coinbase-Only mode. With no
+`--job-declaration full` is the Full-Template mode. With no
 `--p2pool-prepare-api`, Pickaxe asks the instance for the payout outputs on
 the Job Declaration connection itself (`0x5052`,
 [P2Pool payouts for standard SV2 Job Declaration clients](architecture/sv2-payout-extension.md)),

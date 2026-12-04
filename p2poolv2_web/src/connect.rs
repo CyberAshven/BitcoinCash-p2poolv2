@@ -588,15 +588,12 @@ const PICKAXE_KEY_NOTE: &str =
 
 fn jd_mode_note(mode: JdMode) -> String {
     match mode {
-        JdMode::FullTemplate => {
-            "Full-Template: your own node sends its transactions too, and this public \
-             P2Pool instance checks the whole block. Every P2Pool instance takes it."
-                .to_string()
-        }
-        JdMode::CoinbaseOnly => "Coinbase-Only: this public P2Pool instance never sees your \
-                                 transactions, so it takes Coinbase-Only only from the addresses \
-                                 its operator lists (sv2_coinbase_only_from). Ask the operator \
-                                 to add yours first."
+        JdMode::FullTemplate => "Full-Template: your own node sends its transactions too, and \
+                                 this public P2Pool instance checks the whole block."
+            .to_string(),
+        JdMode::CoinbaseOnly => "Coinbase-Only: your transactions stay on your own node, which \
+                                 broadcasts the blocks it finds. A share that found a block is \
+                                 paid once that block is on the chain."
             .to_string(),
     }
 }
@@ -821,7 +818,7 @@ mod tests {
             device,
             templates,
             via_pickaxe: false,
-            jd_mode: JdMode::FullTemplate,
+            jd_mode: JdMode::CoinbaseOnly,
             payout: String::new(),
             share_owner: String::new(),
             worker: "rig1".to_string(),
@@ -1075,7 +1072,13 @@ mod tests {
         assert!(
             plan.notes
                 .iter()
-                .any(|note| note.contains("sv2_coinbase_only_from"))
+                .any(|note| note.starts_with("Coinbase-Only: your transactions stay"))
+        );
+        assert!(
+            !plan
+                .notes
+                .iter()
+                .any(|note| note.contains("sv2_coinbase_only_from") || note.contains("operator"))
         );
     }
 
@@ -1100,16 +1103,22 @@ mod tests {
 
     #[test]
     fn test_pickaxe_reads_a_bchn_or_bchd_from_its_setup() {
-        let plan = plan(&choices(Device::Sv2, Templates::OtherNode), &chipnet_node());
-        let text = text(&plan);
-        assert!(text.contains("--listen 0.0.0.0:3336"));
-        assert!(text.contains("--job-declaration full"));
-        assert!(!text.contains("--template-provider"));
+        let mut choices = choices(Device::Sv2, Templates::OtherNode);
+        let coinbase_only = plan(&choices, &chipnet_node());
+        let text_coinbase_only = text(&coinbase_only);
+        assert!(text_coinbase_only.contains("--listen 0.0.0.0:3336"));
+        assert!(text_coinbase_only.contains("--job-declaration coinbase"));
+        assert!(!text_coinbase_only.contains("--template-provider"));
         assert!(
-            plan.notes
+            coinbase_only
+                .notes
                 .iter()
                 .any(|note| note.contains("Pickaxe's setup"))
         );
+
+        choices.jd_mode = JdMode::FullTemplate;
+        let full_template = text(&plan(&choices, &chipnet_node()));
+        assert!(full_template.contains("--job-declaration full"));
     }
 
     #[test]
