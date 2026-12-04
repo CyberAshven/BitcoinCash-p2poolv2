@@ -531,6 +531,10 @@ format and genesis re-pin.
 
 ### Fixed
 
+- On regtest, BCH headers carried with shares are checked against regtest's
+  proof-of-work limit, 2^255 - 1 as in BCHN, not mainnet's. Every carried
+  regtest header used to fail, so the node refused the message and the share
+  waited for header sync. No change on any other network (#240).
 - The dashboard Help page no longer tells miners to make their share chain
   address from their payout address: `p2poolv2_cli bch-share-address` takes
   a fresh P2PKH receiving address, not the payout address, as its own help
