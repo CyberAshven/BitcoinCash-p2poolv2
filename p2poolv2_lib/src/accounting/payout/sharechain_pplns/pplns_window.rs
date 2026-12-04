@@ -13,7 +13,7 @@ mod weak_credit;
 mod weak_walk_cost;
 
 use super::address_keys::AddressKeys;
-use super::bch_eligibility::{BchPlace, PayingChain};
+use super::bch_eligibility::{BchPlace, BchProof, PayingChain};
 use super::payout_rights::{ChainShare, PayoutRights, has_share_transactions, share_coinbase_txid};
 use crate::accounting::payout::payout_levels::{PayoutLevels, PplnsWeights};
 use crate::config::Chain;
@@ -443,6 +443,9 @@ struct ConfirmedEntry {
     /// The block the share's bitcoin header builds on, which places its work
     /// on a Bitcoin Cash chain (`bch_eligibility`).
     bch_prev: BlockHash,
+    /// What the share's bitcoin header shows of a block it may have found
+    /// (`BCH_FOUND_BLOCK_RULE_TAG`). `None` on Bitcoin.
+    bch_proof: Option<BchProof>,
     /// The share's payout level (`ShareHeader::payout_level`): 0 on Bitcoin.
     payout_level: u8,
 }
@@ -501,6 +504,14 @@ pub const BCH_PER_SHARE_CUTS_RULE_TAG: &str = "cuts-per-share";
 /// builds another coinbase whenever genesis is in the window, from a new
 /// chain's second share until genesis leaves it.
 pub const BCH_GENESIS_LAST_RESORT_RULE_TAG: &str = "genesis-last-resort";
+
+/// Protocol tag segment for paying a share whose bitcoin header found a
+/// Bitcoin Cash block only by a block whose chain holds that block
+/// (`bch_eligibility`). A withheld, invalid or orphaned block's share earns
+/// nothing. A node paying every share builds another coinbase whenever the
+/// window holds the share of a block not on the paying chain, and on a
+/// network that renders the paying block's own chain more blocks.
+pub const BCH_FOUND_BLOCK_RULE_TAG: &str = "found-block-on-chain";
 
 /// What a share's base weight, before `DIFFICULTY_SCALE` and the uncle
 /// split, counts.
@@ -680,6 +691,9 @@ struct UncleEntry {
     difficulty: u128,
     /// The block the uncle's bitcoin header builds on.
     bch_prev: BlockHash,
+    /// What the uncle's bitcoin header shows of a block it may have found.
+    /// `None` on Bitcoin.
+    bch_proof: Option<BchProof>,
     /// The uncle's own payout level (`ShareHeader::payout_level`).
     payout_level: u8,
 }
@@ -718,6 +732,12 @@ struct PaidBchPrevs {
     /// The paying block's own BCH prev.
     paying_prev: BlockHash,
     paid: HashSet<BlockHash>,
+    /// Window shares and uncles whose bitcoin header found a block that is
+    /// not on the paying chain (`BCH_FOUND_BLOCK_RULE_TAG`).
+    unpaid_finders: HashSet<BlockHash>,
+    /// Whether the genesis share is paid: whether nothing else in the window
+    /// is (`ResolvedWindow::pays`).
+    genesis_paid: bool,
 }
 
 impl ResolvedWindow {
@@ -754,11 +774,22 @@ impl ResolvedWindow {
     fn pays(&self, bch_prev: &BlockHash) -> bool {
         self.paid_bch_prevs.as_ref().is_none_or(|paid_bch_prevs| {
             if *bch_prev == BlockHash::all_zeros() {
-                paid_bch_prevs.paid.is_empty()
+                paid_bch_prevs.genesis_paid
             } else {
                 paid_bch_prevs.paid.contains(bch_prev)
             }
         })
+    }
+
+    /// Whether this window pays the share or uncle `blockhash`, which builds
+    /// on `bch_prev`: its work is paid (`pays`), and a block its bitcoin
+    /// header found is on the paying chain (`BCH_FOUND_BLOCK_RULE_TAG`).
+    fn pays_share(&self, blockhash: &BlockHash, bch_prev: &BlockHash) -> bool {
+        self.pays(bch_prev)
+            && self
+                .paid_bch_prevs
+                .as_ref()
+                .is_none_or(|paid_bch_prevs| !paid_bch_prevs.unpaid_finders.contains(blockhash))
     }
 
     /// Refuse a window that walked `walked` shares and paid them nothing:
@@ -1775,15 +1806,95 @@ impl PplnsWindow {
             self.paying_chain = Some(chain);
         }
         let chain = self.paying_chain.as_ref().expect("walked above");
-        let paid = placed
+        let paid: HashSet<BlockHash> = placed
             .into_iter()
             .filter(|(prev, place)| chain.pays(prev, place))
             .map(|(prev, _)| prev)
             .collect();
+        let unpaid_finders = self.finders_off_chain(resolved, chain, chain_store_handle)?;
+
+        let pays_share = |blockhash: &BlockHash, prev: &BlockHash| {
+            paid.contains(prev) && !unpaid_finders.contains(blockhash)
+        };
+        let mut other_paid = false;
+        self.walk_window_entries(resolved, |_, entry| {
+            other_paid |= pays_share(&entry.blockhash, &entry.bch_prev)
+                || entry
+                    .uncle_entries
+                    .iter()
+                    .any(|uncle| pays_share(&uncle.blockhash, &uncle.bch_prev))
+                || entry
+                    .weak_entries
+                    .iter()
+                    .any(|weak| paid.contains(&weak.bch_prev));
+        });
         Ok(PaidBchPrevs {
             paying_prev: top,
             paid,
+            unpaid_finders,
+            genesis_paid: !other_paid,
         })
+    }
+
+    /// The window shares and uncles in `resolved` whose bitcoin header found
+    /// a Bitcoin Cash block that is not on `chain` (`bch_eligibility`).
+    ///
+    /// A share found a block when its hash meets the nBits Bitcoin Cash
+    /// requires of a block on its BCH prev. That block is one height above
+    /// its prev, where `chain`, walked from the paying block's prev, either
+    /// holds it or not. Errors with `UnknownBchPrev` when a share's or
+    /// uncle's prev is not a known header, as `paid_bch_prevs` does.
+    fn finders_off_chain(
+        &self,
+        resolved: &ResolvedWindow,
+        chain: &PayingChain,
+        chain_store_handle: &ChainStoreHandle,
+    ) -> Result<HashSet<BlockHash>, WindowError> {
+        let Some(rules) = self.bch_rules else {
+            return Ok(HashSet::new());
+        };
+        let mut proofs = Vec::new();
+        self.walk_window_entries(resolved, |_, entry| {
+            proofs.extend(
+                entry
+                    .bch_proof
+                    .map(|proof| (entry.blockhash, entry.bch_prev, proof)),
+            );
+            proofs.extend(entry.uncle_entries.iter().filter_map(|uncle| {
+                uncle
+                    .bch_proof
+                    .map(|proof| (uncle.blockhash, uncle.bch_prev, proof))
+            }));
+        });
+
+        let mut parents: HashMap<BlockHash, KnownBchHeader> = HashMap::new();
+        let mut unpaid_finders = HashSet::new();
+        for (blockhash, prev, proof) in proofs {
+            if prev == BlockHash::all_zeros() {
+                continue;
+            }
+            let parent = match parents.get(&prev) {
+                Some(parent) => *parent,
+                None => {
+                    let parent = chain_store_handle
+                        .get_bch_header(&prev)
+                        .map_err(|error| {
+                            WindowError::ReadFailure(
+                                format!("Cannot read Bitcoin Cash header {prev}: {error}").into(),
+                            )
+                        })?
+                        .ok_or(WindowError::UnknownBchPrev { block: prev })?;
+                    parents.insert(prev, parent);
+                    parent
+                }
+            };
+            if proof.found_block(&rules, &parent)
+                && !chain.holds(&proof.block, parent.height.saturating_add(1))
+            {
+                unpaid_finders.insert(blockhash);
+            }
+        }
+        Ok(unpaid_finders)
     }
 
     /// Where the BCH block `hash` sits, from the cache or the store, or
@@ -2091,6 +2202,7 @@ impl PplnsWindow {
                 );
                 entry.cuts = self.share_cuts(header);
                 entry.bch_prev = header.bitcoin_header.prev_blockhash;
+                entry.bch_proof = self.bch_proof(header);
                 entry.payout_level = header.payout_level;
                 entry.weak_count = header.weak_count;
                 entry.weak_entries =
@@ -2221,8 +2333,9 @@ impl PplnsWindow {
     /// never be spent on the chain, so its right never moves.
     ///
     /// On Bitcoin Cash with header rules, a share or uncle off the paying
-    /// block's BCH chain is credited nothing (`ResolvedWindow::pays`), and a
-    /// share earns an uncle's nephew bonus only when both are paid.
+    /// block's BCH chain, or whose found block is not on it, is credited
+    /// nothing (`ResolvedWindow::pays_share`), and a share earns an uncle's
+    /// nephew bonus only when both are paid.
     ///
     /// The one place the PPLNS weighting is applied, so the distribution and
     /// a single miner's view of the window cannot disagree.
@@ -2231,10 +2344,10 @@ impl PplnsWindow {
         resolved: &ResolvedWindow,
         mut credit: impl FnMut(Credit),
     ) {
-        let share_paid = resolved.pays(&entry.bch_prev);
+        let share_paid = resolved.pays_share(&entry.blockhash, &entry.bch_prev);
         let mut nephew_bonus: u128 = 0;
         for (uncle_index, uncle_entry) in entry.uncle_entries.iter().enumerate() {
-            if !resolved.pays(&uncle_entry.bch_prev) {
+            if !resolved.pays_share(&uncle_entry.blockhash, &uncle_entry.bch_prev) {
                 continue;
             }
             credit(Credit {
@@ -2659,6 +2772,7 @@ impl PplnsWindow {
                 None => Txid::all_zeros(),
             };
             let cuts = self.share_cuts(&header);
+            let bch_proof = self.bch_proof(&header);
             let mut entry = self.build_confirmed_entry(
                 blockhash,
                 height,
@@ -2670,6 +2784,7 @@ impl PplnsWindow {
             entry.coinbase_txid = coinbase_txid;
             entry.cuts = cuts;
             entry.bch_prev = header.bitcoin_header.prev_blockhash;
+            entry.bch_proof = bch_proof;
             entry.payout_level = header.payout_level;
             entry.weak_count = header.weak_count;
             entry.weak_entries = weak_entries;
@@ -2741,6 +2856,7 @@ impl PplnsWindow {
             owner_key,
             coinbase_txid: Txid::all_zeros(),
             bch_prev: BlockHash::all_zeros(),
+            bch_proof: None,
             payout_level: 0,
             weak_entries: Vec::new(),
             weak_count: 0,
@@ -2765,8 +2881,17 @@ impl PplnsWindow {
             owner_key,
             difficulty,
             bch_prev: BlockHash::all_zeros(),
+            bch_proof: None,
             payout_level: 0,
         }
+    }
+
+    /// What `header`'s bitcoin header shows of a block it may have found,
+    /// where this window pays by the Bitcoin Cash chain.
+    fn bch_proof(&self, header: &ShareHeader) -> Option<BchProof> {
+        self.bch_rules
+            .is_some()
+            .then(|| BchProof::of(&header.bitcoin_header))
     }
 
     /// Build uncle entries and return a hashmap of uncle block hash
@@ -2797,6 +2922,7 @@ impl PplnsWindow {
         for (blockhash, header) in uncle_headers {
             let difficulty = self.credited_weight(&header, &parent_weak_works);
             let cuts = self.share_cuts(&header);
+            let bch_proof = self.bch_proof(&header);
             let mut uncle_entry = self.build_uncle_entry(
                 blockhash,
                 header.miner_bitcoin_address,
@@ -2805,6 +2931,7 @@ impl PplnsWindow {
             );
             uncle_entry.cuts = cuts;
             uncle_entry.bch_prev = header.bitcoin_header.prev_blockhash;
+            uncle_entry.bch_proof = bch_proof;
             uncle_entry.payout_level = header.payout_level;
             uncle_lookup.insert(blockhash, uncle_entry);
         }
@@ -2942,6 +3069,7 @@ fn resolve_uncle_entries(
                 internal_key: uncle_entry.internal_key,
                 owner_key: uncle_entry.owner_key,
                 bch_prev: uncle_entry.bch_prev,
+                bch_proof: uncle_entry.bch_proof,
                 payout_level: uncle_entry.payout_level,
             });
         } else {
@@ -3105,6 +3233,7 @@ mod tests {
         );
         entry.cuts = window.share_cuts(header);
         entry.bch_prev = header.bitcoin_header.prev_blockhash;
+        entry.bch_proof = window.bch_proof(header);
         entry.payout_level = header.payout_level;
         entry.weak_count = header.weak_count;
         entry
@@ -3127,6 +3256,7 @@ mod tests {
         );
         entry.cuts = window.share_cuts(header);
         entry.bch_prev = header.bitcoin_header.prev_blockhash;
+        entry.bch_proof = window.bch_proof(header);
         entry.payout_level = header.payout_level;
         entry.weak_count = header.weak_count;
         entry
@@ -3142,6 +3272,7 @@ mod tests {
         );
         entry.cuts = window.share_cuts(header);
         entry.bch_prev = header.bitcoin_header.prev_blockhash;
+        entry.bch_proof = window.bch_proof(header);
         entry.payout_level = header.payout_level;
         entry
     }
@@ -6652,6 +6783,11 @@ mod tests {
     //* block's BCH prev; s2, a sibling of c2; f2 <- f3, a fork off c1 that
     //* puts f3 two blocks off the chain; and n4, the block after c3.
 
+    /// nBits of every block in the made-up tree. On regtest a block needs
+    /// its parent's nBits, so a share on the tree found a block when its
+    /// hash meets them, which about half of all hashes do.
+    const TREE_BITS: u32 = 0x207f_ffff;
+
     /// A made-up regtest BCH block on `parent` at `height`, told apart by
     /// `tag`.
     fn bch_block(parent: BlockHash, height: u32, tag: u32) -> KnownBchHeader {
@@ -6662,7 +6798,7 @@ mod tests {
                 prev_blockhash: parent,
                 merkle_root: bitcoin::TxMerkleNode::all_zeros(),
                 time: 1_700_000_000 + height * 600,
-                bits: CompactTarget::from_consensus(0x207f_ffff),
+                bits: CompactTarget::from_consensus(TREE_BITS),
                 nonce: tag,
             },
             ticks: i64::from(height) * 600,
@@ -6704,12 +6840,48 @@ mod tests {
         store
     }
 
-    /// A share by `miner` whose bitcoin header builds on `bch_prev`.
+    /// A share by `miner` whose bitcoin header builds on `bch_prev` and
+    /// finds no block: its hash misses the tree's nBits.
     fn share_on(bch_prev: BlockHash, miner: &str, uncles: Vec<BlockHash>) -> ShareHeader {
+        share_with_hash(bch_prev, miner, uncles, false)
+    }
+
+    /// A share by `miner` whose bitcoin header found a block on `bch_prev`:
+    /// it carries the tree's nBits, as a valid block must, and its hash
+    /// meets them.
+    fn share_finding_a_block_on(bch_prev: BlockHash, miner: &str) -> ShareHeader {
+        share_with_hash(bch_prev, miner, vec![], true)
+    }
+
+    /// A share whose bitcoin header builds on `bch_prev`, its nonce ground
+    /// until its hash meets the tree's nBits exactly when `finds_block`.
+    fn share_with_hash(
+        bch_prev: BlockHash,
+        miner: &str,
+        uncles: Vec<BlockHash>,
+        finds_block: bool,
+    ) -> ShareHeader {
         let mut header =
             build_test_header_with_uncles(&BlockHash::all_zeros().to_string(), miner, 2, uncles);
         header.bitcoin_header.prev_blockhash = bch_prev;
+        if finds_block {
+            header.bitcoin_header.bits = CompactTarget::from_consensus(TREE_BITS);
+        }
+        let target = Target::from_compact(CompactTarget::from_consensus(TREE_BITS));
+        while target.is_met_by(header.bitcoin_header.block_hash()) != finds_block {
+            header.bitcoin_header.nonce = header.bitcoin_header.nonce.wrapping_add(1);
+        }
         header
+    }
+
+    /// The block `share` found, as a known header at `height`.
+    fn block_found_by(share: &ShareHeader, height: u32) -> KnownBchHeader {
+        KnownBchHeader {
+            height,
+            header: share.bitcoin_header,
+            ticks: i64::from(height) * 600,
+            next_interval: 600,
+        }
     }
 
     /// A Bitcoin Cash window paying by the regtest chain, with no maturity
@@ -6913,6 +7085,173 @@ mod tests {
         );
         assert!(!distribution.contains_key(&uncle_off.miner_bitcoin_address));
         assert!(!distribution.contains_key(&nephew_off.miner_bitcoin_address));
+    }
+
+    //* A share whose bitcoin header found a block is paid only by a block
+    //* whose chain holds that block (`BCH_FOUND_BLOCK_RULE_TAG`).
+
+    /// The finder's block on c1 joins the chain only when a later block
+    /// builds on it: a block on c3, whose chain has c2 at that height, does
+    /// not pay the finder, nor a block on c1, the finder's own prev; a block
+    /// on the found block or on its child d3 does. A share whose block was
+    /// never seen, withheld or invalid, is paid by none of them. The other
+    /// shares are paid throughout, and every share keeps its slot.
+    #[test]
+    fn test_bch_window_pays_a_found_block_only_on_the_paying_chain() {
+        let tree = bch_tree();
+        let finder = share_finding_a_block_on(tree["c1"].block_hash(), PUBKEY_2G);
+        let found = block_found_by(&finder, 2);
+        let d3 = bch_block(found.block_hash(), 3, 43);
+        let headers = vec![
+            share_on(tree["c1"].block_hash(), PUBKEY_G, vec![]),
+            finder,
+            share_finding_a_block_on(tree["c1"].block_hash(), PUBKEY_3G),
+            share_on(tree["c0"].block_hash(), PUBKEY_4G, vec![]),
+        ];
+        let store = store_knowing(tree.values().copied().chain([found, d3]));
+        let mut window = current_chain_window(5);
+        cache_shares(&mut window, &headers);
+
+        let paid_by = |window: &mut PplnsWindow, paying_prev: BlockHash| {
+            let paying_block = PayingBlock::new(1, paying_prev);
+            let distribution = window
+                .get_distribution_from_start_hash(headers[0].block_hash(), paying_block, &store)
+                .unwrap();
+            let credits = window
+                .get_window_credits_from_start_hash(
+                    headers[0].block_hash(),
+                    paying_block,
+                    &store,
+                    10,
+                )
+                .unwrap();
+            assert_eq!(credits.window_share_count, 4);
+            let paid: Vec<bool> = headers
+                .iter()
+                .map(|header| distribution.contains_key(&header.miner_bitcoin_address))
+                .collect();
+            let credited: Vec<bool> = headers
+                .iter()
+                .map(|header| {
+                    credits
+                        .by_payout_address
+                        .contains_key(&header.miner_bitcoin_address)
+                })
+                .collect();
+            assert_eq!(paid, credited, "the window credits agree");
+            paid
+        };
+
+        assert_eq!(
+            paid_by(&mut window, tree["c3"].block_hash()),
+            [true, false, false, true],
+            "c2, not the found block, is on the chain of c3"
+        );
+        assert_eq!(
+            paid_by(&mut window, tree["c1"].block_hash()),
+            [true, false, false, true],
+            "a block on c1 competes with the found block"
+        );
+        assert_eq!(
+            paid_by(&mut window, found.block_hash()),
+            [true, true, false, true],
+            "a block on the found block"
+        );
+        assert_eq!(
+            paid_by(&mut window, d3.block_hash()),
+            [true, true, false, true],
+            "a block two above it"
+        );
+    }
+
+    /// A share found a block when its hash meets the nBits Bitcoin Cash
+    /// requires, on regtest its prev's. A miner writing harder nBits, which
+    /// its hash misses, made the block invalid and is still not paid.
+    #[test]
+    fn test_bch_window_judges_a_found_block_by_the_nbits_required() {
+        let tree = bch_tree();
+        let mut harder = share_finding_a_block_on(tree["c1"].block_hash(), PUBKEY_2G);
+        harder.bitcoin_header.bits = CompactTarget::from_consensus(0x1d00_ffff);
+        let required = Target::from_compact(CompactTarget::from_consensus(TREE_BITS));
+        let written = Target::from_compact(harder.bitcoin_header.bits);
+        while !required.is_met_by(harder.bitcoin_header.block_hash())
+            || written.is_met_by(harder.bitcoin_header.block_hash())
+        {
+            harder.bitcoin_header.nonce = harder.bitcoin_header.nonce.wrapping_add(1);
+        }
+        let headers = vec![share_on(tree["c1"].block_hash(), PUBKEY_G, vec![]), harder];
+        let store = store_knowing(tree.values().copied());
+        let mut window = current_chain_window(5);
+        cache_shares(&mut window, &headers);
+
+        let distribution = window
+            .get_distribution_from_start_hash(
+                headers[0].block_hash(),
+                PayingBlock::new(1, tree["c3"].block_hash()),
+                &store,
+            )
+            .unwrap();
+
+        assert!(distribution.contains_key(&headers[0].miner_bitcoin_address));
+        assert!(!distribution.contains_key(&headers[1].miner_bitcoin_address));
+    }
+
+    /// Beside a share whose found block is not on the chain, and nothing
+    /// else paid, genesis is still the payee of last resort: the block pays
+    /// someone.
+    #[test]
+    fn test_bch_window_pays_genesis_beside_only_unpaid_finders() {
+        let tree = bch_tree();
+        let headers = vec![
+            share_finding_a_block_on(tree["c1"].block_hash(), PUBKEY_3G),
+            share_on(BlockHash::all_zeros(), PUBKEY_5G, vec![]),
+        ];
+        let store = store_knowing(tree.values().copied());
+        let mut window = current_chain_window(5);
+        cache_shares(&mut window, &headers);
+
+        let distribution = window
+            .get_distribution_from_start_hash(
+                headers[0].block_hash(),
+                PayingBlock::new(1, tree["c3"].block_hash()),
+                &store,
+            )
+            .unwrap();
+
+        assert_eq!(distribution.len(), 1);
+        assert!(distribution.contains_key(&headers[1].miner_bitcoin_address));
+    }
+
+    /// An uncle whose found block is not on the chain earns nothing, and its
+    /// nephew earns no bonus for it.
+    #[test]
+    fn test_bch_window_pays_no_uncle_whose_found_block_is_off_the_chain() {
+        let tree = bch_tree();
+        let finder_uncle = share_finding_a_block_on(tree["c1"].block_hash(), PUBKEY_3G);
+        let nephew = share_on(
+            tree["c2"].block_hash(),
+            PUBKEY_G,
+            vec![finder_uncle.block_hash()],
+        );
+        let store = store_knowing(tree.values().copied());
+        let mut window = current_chain_window(5);
+        let uncles = vec![uncle_entry_from_header(&mut window, &finder_uncle)];
+        let nephew_entry = entry_from_header_with_uncles(&mut window, &nephew, 0, uncles);
+        window.confirmed_entries.push_back(nephew_entry);
+
+        let distribution = window
+            .get_distribution_from_start_hash(
+                nephew.block_hash(),
+                PayingBlock::new(1, tree["c3"].block_hash()),
+                &store,
+            )
+            .unwrap();
+
+        assert_eq!(
+            distribution[&nephew.miner_bitcoin_address],
+            window.base_weight(&nephew) * DIFFICULTY_SCALE
+        );
+        assert!(!distribution.contains_key(&finder_uncle.miner_bitcoin_address));
     }
 
     /// A block on a chain none of the window's work is on would pay no one,
