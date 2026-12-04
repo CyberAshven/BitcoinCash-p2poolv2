@@ -55,7 +55,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bchn" "$RUNNER_TEMP/data"
           tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/bchn" --strip-components=1
           "$RUNNER_TEMP/bchn/bin/bitcoind" -regtest -daemon -datadir="$RUNNER_TEMP/data" \
-            -rpcport=19981 -port=18981 -bind=127.0.0.1 -listen=0 \
+            -rpcport=19981 -port=18981 -listen=0 \
             -rpcuser=p2pool -rpcpassword=p2pool
           "$RUNNER_TEMP/bchn/bin/bitcoind" --version | head -n 1
 
