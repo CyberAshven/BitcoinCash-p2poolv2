@@ -124,7 +124,9 @@ node's log, unless a code is given.
    that starts with the `P2Poolv2` line of the
    [coinbase tag](stratum.md#the-coinbase-tag), with the operator, node and
    chain lines under the name rules, within 64 bytes, and the chain line of
-   this node, which the tag of every job the node sends shows. The
+   this node, which the tag of every job the node sends shows. A client of
+   `0x5052` or `/jd_prepare` gets its prefix, tag included, from the node,
+   which writes the tag from the names the client sends; any other
    declarator writes its own operator and node lines. This check refuses
    nothing: the tag is not a share-chain rule, so a job without it is
    accepted, and the reason is logged as a warning the first time on a
@@ -259,21 +261,28 @@ when each job is assigned; zero maximum targets are refused.
 ## Read-only preparation for an external declarator
 
 `POST /jd_prepare` uses the normal REST API authentication. It accepts at
-most 8192 JSON bytes and refuses unknown request fields. Schema version 1
+most 8192 JSON bytes and refuses unknown request fields. Schema version 2
 contains `token` (hex), `payout` (CashAddr), `share_owner` (the
 independently specified BCH share address), `height`, `nbits` (integer
 compact bits), `previous_hash` (BCH RPC display order), `coinbase_value`
-(satoshis), `script_prefix` (hex), and `auxiliary` (`root` as 32 byte
-integers, `height` and `salt`, the merge-mining v2 commitment). It receives
-no RPC credentials, private keys or transaction bytes.
+(satoshis), `script_head` (hex: the scriptSig before the coinbase tag, the
+height push and any push of the client's node, at most 23 bytes),
+`operator_name` and `node_subversion` (the names of the tag, as for
+`0x5052`; empty when none), and `auxiliary` (`root` as 32 byte integers,
+`height` and `salt`, the merge-mining v2 commitment). The node writes the
+[coinbase tag](stratum.md#the-coinbase-tag) after `script_head`, as it does
+for [`0x5052`](architecture/sv2-payout-extension.md#rules). Version 1, which
+took the whole prefix, is refused. It receives no RPC credentials, private
+keys or transaction bytes.
 
 It requires the current mining-base anchor and BCH template tip, weights
 the PPLNS window by the paying block's difficulty (one cached snapshot,
 keyed by anchor and bits), and has no fallback recipient for empty or
 unavailable payout history. The node's own PPLNS and coinbase builders
 produce the bytes. The response contains `version`, `token_hash` (SHA256),
-`anchor`, `height`, `coinbase_value`, `coinbase_prefix`, `coinbase_suffix`
-and `extranonce_size` (12). A malformed request gets 400; an unavailable or
+`anchor`, `height`, `coinbase_value`, `script_prefix` (hex: `script_head`
+and the tag push, the scriptSig before the extranonce), `coinbase_prefix`,
+`coinbase_suffix` and `extranonce_size` (12). A malformed request gets 400; an unavailable or
 mismatched snapshot or tip gets 503, and the caller retries with a new
 token after synchronization. The endpoint neither authenticates nor
 consumes SV2 tokens: the SV2 protocols still check the token, the
