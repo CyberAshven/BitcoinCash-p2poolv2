@@ -82,7 +82,7 @@ The weak-share segment has its own table below.
 | 2026-11-09 | `weak-64-500-6` | Weak shares. | #84 |
 | 2026-11-12 | `levels-546x2-k1` | Payout level 0 is not valid: its 546 satoshis fell below dust in the payout tree. | #102 |
 | 2026-11-15 | `bch-prev-1off-ticks`, `mm2-roots-asert8-ticks` | Each known BCH header carries its CHIP-2025-03 ticks and next interval, worked out from its own branch; the required nBits, the window sizing and the token ASERT band follow them. Before, each node learned one-minute blocks while running, so two nodes could require different nBits of one header. | #136 |
-| 2026-12-04 | `own-work` | A share's chain work counts its own work only, not the work of the uncles it names, which upstream `604fe3ce` counts; uncles are still paid. Counting it let a private fork of light shares, naming the public chain's shares as uncles, outgrow the public chain with a fraction of a percent of the hashrate. | #PR |
+| 2026-12-04 | `own-work` | A share's chain work counts its own work only, not the work of the uncles it names, which upstream `604fe3ce` counts; uncles are still paid. Counting it let a private fork of light shares, naming the public chain's shares as uncles, outgrow the public chain with a fraction of a percent of the hashrate. | #234 |
 
 ## Weak-share segment
 
@@ -128,7 +128,7 @@ needed a new store all the same, and #32 added a byte to each stored output.
 | 10 | 2026-11-15 | Headers count the weak shares that ask, and the weak ratio follows them. | #118 |
 | 11 | 2026-11-16 | The weak root commits the summary; `WeakSummaries` keeps the leaf root beside it, and whole weak shares are pruned one payout depth below the confirmed tip. | #129 |
 | 12 | 2026-11-16 | Known BCH headers carry their CHIP-2025-03 ticks and next interval. | #136 |
-| 13 | 2026-12-04 | Bitcoin Cash chain work counts each share's own work only. | #PR |
+| 13 | 2026-12-04 | Bitcoin Cash chain work counts each share's own work only. | #234 |
 
 ## Constants
 
