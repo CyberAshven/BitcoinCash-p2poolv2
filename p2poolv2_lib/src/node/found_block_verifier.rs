@@ -9,6 +9,10 @@
 //! changes, until BCHN has finalized its height: a block a Bitcoin Cash
 //! reorganisation takes out of BCHN's best chain is recorded as orphaned,
 //! and restored if BCHN reorganises back to it.
+//!
+//! A check that times out ends the round, as every further check would
+//! wait the full time-out too. An outage is logged once, when the first
+//! check times out, and once more when the node answers again.
 
 use crate::accounting::stats::metrics::MetricsHandle;
 use crate::shares::bch_asert::TickSchedule;
@@ -43,6 +47,17 @@ const BCHN_FINALIZATION_TICKS: i64 = 6_000;
 /// it could still reorganise is among them.
 const RECHECK_SCAN_LIMIT: usize = 1_024;
 
+/// What a recheck of one accepted or orphaned pool block came to.
+enum Recheck {
+    /// Checked, and moved if BCHN's best chain had moved it.
+    Done,
+    /// Not checked: an RPC or store error. Checked again with the next
+    /// recheck.
+    Deferred,
+    /// Not checked: the node did not answer in time, which ends the round.
+    TimedOut,
+}
+
 pub(crate) struct FoundBlockVerifier {
     client: BitcoindRpcClient,
     store: ChainStoreHandle,
@@ -52,10 +67,17 @@ pub(crate) struct FoundBlockVerifier {
     /// Existing records and candidates seen while syncing must not reset the
     /// runtime effort counter when a historical block is finally verified.
     historical_candidates: HashSet<BlockHash>,
-    /// Candidates BCHN can no longer accept, skipped until a restart. A
-    /// share can claim a target its BCH header does not meet on BCH, so
-    /// without this such candidates would be queried forever.
+    /// Candidates BCHN can no longer accept, skipped from then on. A share
+    /// can claim a target its BCH header does not meet on BCH, so without
+    /// this such candidates would be queried forever. Each is also recorded
+    /// as lost in the store, so a restart skips it too; this set covers one
+    /// the store could not record.
     settled: HashSet<BlockHash>,
+    /// Whether the last check of the node timed out, so a time-out is
+    /// warned about once an outage and the node's next answer is logged.
+    node_silent: bool,
+    /// How long one check waits for the node: [`VERIFICATION_TIMEOUT`].
+    check_timeout: Duration,
     /// BCHN's tip height for this round, read at most once and only when a
     /// candidate's height holds another block.
     round_tip: Option<Option<u64>>,
@@ -90,6 +112,8 @@ impl FoundBlockVerifier {
             initialized: false,
             historical_candidates: HashSet::with_capacity(CANDIDATES_PER_ROUND),
             settled: HashSet::with_capacity(CANDIDATES_PER_ROUND),
+            node_silent: false,
+            check_timeout: VERIFICATION_TIMEOUT,
             round_tip: None,
             tick_schedule: TickSchedule::TEN_MINUTES,
             rechecked_tip: None,
@@ -104,6 +128,14 @@ impl FoundBlockVerifier {
     /// count takes every block as a ten-minute block.
     pub(crate) fn with_tick_schedule(mut self, tick_schedule: TickSchedule) -> Self {
         self.tick_schedule = tick_schedule;
+        self
+    }
+
+    /// The verifier with a shorter wait for each check, so a test sees a
+    /// time-out without waiting [`VERIFICATION_TIMEOUT`].
+    #[cfg(test)]
+    fn with_check_timeout(mut self, check_timeout: Duration) -> Self {
+        self.check_timeout = check_timeout;
         self
     }
 
@@ -122,6 +154,30 @@ impl FoundBlockVerifier {
         match (tip, known(&at_height)) {
             (Some(tip), Some(block)) => tip.ticks - block.ticks,
             _ => self.tick_schedule.ticks(tip_height) - self.tick_schedule.ticks(height),
+        }
+    }
+
+    /// Note that the node did not answer `check` within `check_timeout`: a
+    /// warning the first time, then only debug lines until it answers
+    /// again.
+    fn node_timed_out(&mut self, check: std::fmt::Arguments<'_>) {
+        if self.node_silent {
+            debug!("The node timed out {check}");
+        } else {
+            warn!(
+                "The node timed out {check}; pool block checks wait for it and are \
+                 tried again every {VERIFICATION_INTERVAL:?}"
+            );
+            self.node_silent = true;
+        }
+    }
+
+    /// Note that the node answered a check, logging it once after a
+    /// time-out.
+    fn node_answered(&mut self) {
+        if self.node_silent {
+            info!("The node answers pool block checks again");
+            self.node_silent = false;
         }
     }
 
@@ -168,11 +224,15 @@ impl FoundBlockVerifier {
         }
         let start = self.next_candidate % candidates.len();
         let count = candidates.len().min(CANDIDATES_PER_ROUND);
-        for offset in 0..count {
-            let candidate = &candidates[(start + offset) % candidates.len()];
-            self.verify_candidate(candidate).await;
+        let mut checked = 0;
+        while checked < count {
+            let candidate = &candidates[(start + checked) % candidates.len()];
+            checked += 1;
+            if !self.verify_candidate(candidate).await {
+                break;
+            }
         }
-        self.next_candidate = (start + count) % candidates.len();
+        self.next_candidate = (start + checked) % candidates.len();
     }
 
     /// Check accepted and orphaned pool blocks against BCHN's best chain
@@ -188,8 +248,13 @@ impl FoundBlockVerifier {
             let Some((found_block, status)) = self.recheck_queue.pop() else {
                 break;
             };
-            if !self.recheck(&found_block, status).await {
-                self.recheck_deferred = true;
+            match self.recheck(&found_block, status).await {
+                Recheck::Done => {}
+                Recheck::Deferred => self.recheck_deferred = true,
+                Recheck::TimedOut => {
+                    self.recheck_deferred = true;
+                    break;
+                }
             }
         }
         if self.recheck_queue.is_empty() {
@@ -219,20 +284,23 @@ impl FoundBlockVerifier {
         if latest.is_empty() {
             return false;
         }
-        let best = match timeout(VERIFICATION_TIMEOUT, self.client.get_best_block_hash()).await {
-            Ok(Ok(best)) => match best.parse::<BlockHash>() {
-                Ok(best) => best,
-                Err(error) => {
-                    debug!("The node reported an unreadable best block {best}: {error}");
-                    return false;
+        let best = match timeout(self.check_timeout, self.client.get_best_block_hash()).await {
+            Ok(Ok(best)) => {
+                self.node_answered();
+                match best.parse::<BlockHash>() {
+                    Ok(best) => best,
+                    Err(error) => {
+                        debug!("The node reported an unreadable best block {best}: {error}");
+                        return false;
+                    }
                 }
-            },
+            }
             Ok(Err(error)) => {
                 debug!("The node cannot report its best block yet: {error}");
                 return false;
             }
             Err(_) => {
-                warn!("The node timed out reporting its best block");
+                self.node_timed_out(format_args!("reporting its best block"));
                 return false;
             }
         };
@@ -275,27 +343,32 @@ impl FoundBlockVerifier {
 
     /// Check one accepted or orphaned pool block against the block BCHN's
     /// best chain holds at its height, and move it when that has changed.
-    /// Returns false when the check could not be made, so it is made again:
-    /// an RPC error, a time-out or a store error never marks a block.
-    async fn recheck(&self, found_block: &FoundBlock, status: FoundBlockStatus) -> bool {
+    /// A check that could not be made is made again: an RPC error, a
+    /// time-out or a store error never marks a block.
+    async fn recheck(&mut self, found_block: &FoundBlock, status: FoundBlockStatus) -> Recheck {
         let block_hash = found_block.bitcoin_blockhash;
         let height = found_block.bitcoin_height;
-        let reported = timeout(VERIFICATION_TIMEOUT, self.client.get_block_hash(height)).await;
+        let reported = timeout(self.check_timeout, self.client.get_block_hash(height)).await;
         let in_best_chain = match reported {
-            Ok(Ok(reported)) => match reported.parse::<BlockHash>() {
-                Ok(reported) => reported == block_hash,
-                Err(error) => {
-                    debug!("The node reported an unreadable block {reported} at {height}: {error}");
-                    return false;
+            Ok(Ok(reported)) => {
+                self.node_answered();
+                match reported.parse::<BlockHash>() {
+                    Ok(reported) => reported == block_hash,
+                    Err(error) => {
+                        debug!(
+                            "The node reported an unreadable block {reported} at {height}: {error}"
+                        );
+                        return Recheck::Deferred;
+                    }
                 }
-            },
+            }
             Ok(Err(error)) => {
                 debug!("The node cannot recheck pool block {block_hash} yet: {error}");
-                return false;
+                return Recheck::Deferred;
             }
             Err(_) => {
-                warn!("The node timed out rechecking pool block {block_hash}");
-                return false;
+                self.node_timed_out(format_args!("rechecking pool block {block_hash}"));
+                return Recheck::TimedOut;
             }
         };
         let moved = match (status, in_best_chain) {
@@ -309,24 +382,24 @@ impl FoundBlockVerifier {
                     .restore_orphaned_found_block(found_block.clone())
                     .await
             }
-            _ => return true,
+            _ => return Recheck::Done,
         };
         match moved {
             Ok(true) if in_best_chain => {
                 info!("Orphaned pool block {block_hash} at {height} is back in the node's chain");
-                true
+                Recheck::Done
             }
             Ok(true) => {
                 warn!(
                     "Pool block {block_hash} at {height} left the node's chain; \
                      recorded as orphaned"
                 );
-                true
+                Recheck::Done
             }
-            Ok(false) => true,
+            Ok(false) => Recheck::Done,
             Err(error) => {
                 warn!("Cannot record the node's chain on pool block {block_hash}: {error}");
-                false
+                Recheck::Deferred
             }
         }
     }
@@ -337,7 +410,7 @@ impl FoundBlockVerifier {
         if let Some(tip) = self.round_tip {
             return tip;
         }
-        let tip = match timeout(VERIFICATION_TIMEOUT, self.client.getblockchaininfo()).await {
+        let tip = match timeout(self.check_timeout, self.client.getblockchaininfo()).await {
             Ok(Ok(info)) => info.blocks,
             _ => None,
         };
@@ -347,67 +420,80 @@ impl FoundBlockVerifier {
 
     /// Trust the node's chain hash at the declared height, never the header's
     /// own nBits, and persist acceptance before changing any found metrics.
-    async fn verify_candidate(&mut self, candidate: &FoundBlock) {
+    /// Returns false when the node did not answer in time, which ends the
+    /// round.
+    async fn verify_candidate(&mut self, candidate: &FoundBlock) -> bool {
         let block_hash = candidate.bitcoin_blockhash;
-        let reported = timeout(
-            VERIFICATION_TIMEOUT,
+        let reported = match timeout(
+            self.check_timeout,
             self.client.get_block_hash(candidate.bitcoin_height),
         )
-        .await;
-        match reported {
-            Ok(Ok(reported))
-                if reported
-                    .parse::<BlockHash>()
-                    .is_ok_and(|reported| reported == block_hash) =>
-            {
-                match self
-                    .store
-                    .record_accepted_found_block(candidate.clone())
-                    .await
-                {
-                    Ok(true) => {
-                        info!("The node confirmed pool block {block_hash} in its chain");
-                        let historical = self.historical_candidates.remove(&block_hash);
-                        if !historical && self.store.is_current() {
-                            self.record_effort_snapshot(candidate).await;
-                        }
-                    }
-                    Ok(false) => {}
-                    Err(error) => {
-                        warn!(
-                            "Cannot record the node's acceptance of pool block {block_hash}: {error}"
-                        )
-                    }
-                }
-            }
+        .await
+        {
             Ok(Ok(reported)) => {
-                let height = u32::try_from(candidate.bitcoin_height).ok();
-                let at_height = reported.parse::<BlockHash>().ok();
-                let tip = self
-                    .tip_height()
-                    .await
-                    .and_then(|tip| u32::try_from(tip).ok());
-                let finalized = match (height, at_height, tip) {
-                    (Some(height), Some(at_height), Some(tip)) if tip >= height => {
-                        self.ticks_below_tip(at_height, height, tip) >= BCHN_FINALIZATION_TICKS
-                    }
-                    _ => false,
-                };
-                if finalized {
-                    info!(
-                        "Candidate pool block {block_hash} lost its height to a final BCHN block; \
-                         no longer checking it"
-                    );
-                    self.settled.insert(block_hash);
-                } else {
-                    debug!("Candidate pool block {block_hash} is not in the node's chain");
-                }
+                self.node_answered();
+                reported
             }
             Ok(Err(error)) => {
                 debug!("The node cannot confirm candidate pool block {block_hash} yet: {error}");
+                return true;
             }
-            Err(_) => warn!("The node timed out checking candidate pool block {block_hash}"),
+            Err(_) => {
+                self.node_timed_out(format_args!("checking candidate pool block {block_hash}"));
+                return false;
+            }
+        };
+        if reported
+            .parse::<BlockHash>()
+            .is_ok_and(|reported| reported == block_hash)
+        {
+            match self
+                .store
+                .record_accepted_found_block(candidate.clone())
+                .await
+            {
+                Ok(true) => {
+                    info!("The node confirmed pool block {block_hash} in its chain");
+                    let historical = self.historical_candidates.remove(&block_hash);
+                    if !historical && self.store.is_current() {
+                        self.record_effort_snapshot(candidate).await;
+                    }
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    warn!("Cannot record the node's acceptance of pool block {block_hash}: {error}")
+                }
+            }
+            return true;
         }
+        let height = u32::try_from(candidate.bitcoin_height).ok();
+        let at_height = reported.parse::<BlockHash>().ok();
+        let tip = self
+            .tip_height()
+            .await
+            .and_then(|tip| u32::try_from(tip).ok());
+        let finalized = match (height, at_height, tip) {
+            (Some(height), Some(at_height), Some(tip)) if tip >= height => {
+                self.ticks_below_tip(at_height, height, tip) >= BCHN_FINALIZATION_TICKS
+            }
+            _ => false,
+        };
+        if !finalized {
+            debug!("Candidate pool block {block_hash} is not in the node's chain");
+            return true;
+        }
+        match self.store.record_lost_found_block(candidate.clone()).await {
+            Ok(_) => info!(
+                "Candidate pool block {block_hash} lost its height to a final BCHN block; \
+                 recorded as lost, no longer checking it"
+            ),
+            Err(error) => warn!(
+                "Candidate pool block {block_hash} lost its height to a final BCHN block, \
+                 but cannot be recorded as lost: {error}; not checking it again until a restart"
+            ),
+        }
+        self.settled.insert(block_hash);
+        true
     }
 
     /// Take the pre-reset work from the metrics actor and keep it against
@@ -452,6 +538,27 @@ impl FoundBlockVerifier {
                 candidate.bitcoin_blockhash
             );
         }
+    }
+}
+
+/// The found block verifier for tests outside this crate, which run its
+/// rounds one at a time against a real node instead of every
+/// `VERIFICATION_INTERVAL`.
+#[cfg(feature = "test-utils")]
+pub struct TestFoundBlockVerifier(FoundBlockVerifier);
+
+#[cfg(feature = "test-utils")]
+impl TestFoundBlockVerifier {
+    /// The verifier the node starts on a Bitcoin Cash network whose blocks
+    /// come every ten minutes.
+    pub fn new(client: BitcoindRpcClient, store: ChainStoreHandle, metrics: MetricsHandle) -> Self {
+        Self(FoundBlockVerifier::new(client, store, metrics))
+    }
+
+    /// One round: the candidates, then the recheck of accepted and orphaned
+    /// pool blocks.
+    pub async fn verify_round(&mut self) {
+        self.0.verify_round().await;
     }
 }
 

@@ -17,3 +17,5 @@ ignore:
   - load_tests
   - docs
   - docker
+  # Tests that need a regtest node; they do not run in the coverage job.
+  - "**/*_regtest_test.rs"

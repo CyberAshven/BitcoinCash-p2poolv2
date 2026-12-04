@@ -433,6 +433,8 @@ impl Store {
             ColumnFamily::OrphanedFoundBlocks,
             RocksDbOptions::default(),
         );
+        let lost_found_blocks_cf =
+            ColumnFamilyDescriptor::new(ColumnFamily::LostFoundBlocks, RocksDbOptions::default());
         let payout_trees_cf =
             ColumnFamilyDescriptor::new(ColumnFamily::PayoutTrees, RocksDbOptions::default());
         let bch_headers_cf =
@@ -474,6 +476,7 @@ impl Store {
             accepted_found_blocks_cf,
             accepted_block_effort_cf,
             orphaned_found_blocks_cf,
+            lost_found_blocks_cf,
             payout_trees_cf,
             bch_headers_cf,
             bch_best_chain_cf,

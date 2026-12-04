@@ -5,6 +5,7 @@
 use super::*;
 use crate::accounting::stats::metrics::spawn_test_metrics_handle;
 use crate::shares::bch_headers::KnownBchHeader;
+use crate::store::writer::StoreError;
 use crate::test_utils::TestShareBlockBuilder;
 use bitcoin::hashes::Hash;
 use mockall::Sequence;
@@ -330,6 +331,11 @@ async fn a_candidate_below_bchn_finalization_is_no_longer_checked() {
         .returning(move || Ok(vec![candidate.clone()]));
     store.expect_is_current().return_const(true);
     store.expect_record_accepted_found_block().never();
+    store
+        .expect_record_lost_found_block()
+        .times(1)
+        .withf(|lost| lost.bitcoin_blockhash == BlockHash::from_byte_array([0x11; 32]))
+        .returning(|_| Ok(true));
     // No known headers: ten blocks by height are 6,000 ticks.
     store.expect_get_bch_best_hash().returning(|_| Ok(None));
     store.expect_get_bch_header().returning(|_| Ok(None));
@@ -339,6 +345,148 @@ async fn a_candidate_below_bchn_finalization_is_no_longer_checked() {
 
     verifier.verify_round().await;
     verifier.verify_round().await;
+}
+
+/// A lost candidate the store cannot record is still not asked about
+/// again while the node runs.
+#[tokio::test]
+async fn a_lost_candidate_the_store_cannot_record_is_not_checked_again() {
+    let server = MockServer::start().await;
+    answer(
+        &server,
+        serde_json::json!({ "method": "getblockchaininfo" }),
+        serde_json::json!({ "initialblockdownload": false, "chain": "main", "blocks": 900_010 }),
+        1,
+    )
+    .await;
+    answer(
+        &server,
+        serde_json::json!({ "method": "getblockhash", "params": [900000] }),
+        serde_json::json!(BlockHash::from_byte_array([0x33; 32]).to_string()),
+        1,
+    )
+    .await;
+    let candidate = pool_block(900_000, 0x11);
+    let mut store = store_without_pool_blocks();
+    store
+        .expect_get_candidate_found_blocks()
+        .times(2)
+        .returning(move || Ok(vec![candidate.clone()]));
+    store.expect_is_current().return_const(true);
+    store.expect_record_accepted_found_block().never();
+    store
+        .expect_record_lost_found_block()
+        .times(1)
+        .returning(|_| Err(StoreError::ChannelClosed));
+    store.expect_get_bch_best_hash().returning(|_| Ok(None));
+    store.expect_get_bch_header().returning(|_| Ok(None));
+    let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
+    let mut verifier = FoundBlockVerifier::new(client, store, spawn_test_metrics_handle());
+
+    verifier.verify_round().await;
+    verifier.verify_round().await;
+}
+
+/// A check the node does not answer in time ends the round: of two
+/// candidates only the first is asked about, and the warning is given
+/// once. The next round goes on from the second, and the node's answer
+/// ends the outage.
+#[tokio::test]
+async fn a_timed_out_check_ends_the_round_until_the_node_answers() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let candidates = vec![pool_block(900_000, 0x11), pool_block(900_001, 0x12)];
+    let mut store = store_without_pool_blocks();
+    store
+        .expect_get_candidate_found_blocks()
+        .times(3)
+        .returning(move || Ok(candidates.clone()));
+    store.expect_is_current().return_const(true);
+    store.expect_record_accepted_found_block().never();
+    store.expect_record_lost_found_block().never();
+    store.expect_get_bch_best_hash().returning(|_| Ok(None));
+    store.expect_get_bch_header().returning(|_| Ok(None));
+    let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
+    let mut verifier = FoundBlockVerifier::new(client, store, spawn_test_metrics_handle())
+        .with_check_timeout(Duration::from_millis(300));
+
+    verifier.verify_round().await;
+    assert!(verifier.node_silent);
+    assert_eq!(verifier.next_candidate, 1);
+    verifier.verify_round().await;
+    assert!(verifier.node_silent);
+    assert_eq!(verifier.next_candidate, 0);
+    server.verify().await;
+
+    server.reset().await;
+    // Both candidates' heights hold other blocks, not yet final.
+    answer(
+        &server,
+        serde_json::json!({ "method": "getblockhash" }),
+        serde_json::json!(BlockHash::from_byte_array([0x33; 32]).to_string()),
+        2,
+    )
+    .await;
+    answer(
+        &server,
+        serde_json::json!({ "method": "getblockchaininfo" }),
+        serde_json::json!({ "initialblockdownload": false, "chain": "main", "blocks": 900_001 }),
+        1,
+    )
+    .await;
+    verifier.verify_round().await;
+    assert!(!verifier.node_silent);
+}
+
+/// A recheck the node does not answer in time ends the recheck round too:
+/// of two accepted pool blocks only one is asked about.
+#[tokio::test]
+async fn a_timed_out_recheck_ends_the_round() {
+    let server = MockServer::start().await;
+    answer(
+        &server,
+        serde_json::json!({ "method": "getbestblockhash" }),
+        serde_json::json!(BlockHash::from_byte_array([0x55; 32]).to_string()),
+        1,
+    )
+    .await;
+    answer(
+        &server,
+        serde_json::json!({ "method": "getblockchaininfo" }),
+        serde_json::json!({ "initialblockdownload": false, "chain": "main", "blocks": 900_002 }),
+        1,
+    )
+    .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let mut store = store_with_pool_blocks(vec![
+        (pool_block(900_001, 0x12), FoundBlockStatus::Accepted),
+        (pool_block(900_000, 0x11), FoundBlockStatus::Accepted),
+    ]);
+    store.expect_record_orphaned_found_block().never();
+    store.expect_restore_orphaned_found_block().never();
+    let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
+    let mut verifier = FoundBlockVerifier::new(client, store, spawn_test_metrics_handle())
+        .with_check_timeout(Duration::from_millis(300));
+
+    verifier.verify_round().await;
+
+    assert!(verifier.node_silent);
+    assert_eq!(verifier.recheck_queue.len(), 1);
+    assert!(verifier.recheck_deferred);
 }
 
 /// BCHN's finalization depth counts ticks (CHIP-2025-03): on one-minute
@@ -394,6 +542,11 @@ async fn bchn_finalization_counts_ticks_on_one_minute_blocks() {
             .returning(move || Ok(vec![candidate.clone()]));
         store.expect_is_current().return_const(true);
         store.expect_record_accepted_found_block().never();
+        // Settled only at the final depth, and recorded as lost there.
+        store
+            .expect_record_lost_found_block()
+            .times(usize::from(asked == 1))
+            .returning(|_| Ok(true));
         store
             .expect_get_bch_best_hash()
             .returning(move |height| Ok((height == tip_height).then_some(tip_hash)));
