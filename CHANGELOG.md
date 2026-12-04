@@ -17,6 +17,14 @@ format and genesis re-pin.
 
 ### Breaking
 
+- A Bitcoin Cash share whose hash meets the nBits Bitcoin Cash requires
+  after its BCH prev found a block, and a coinbase pays it, as a share or an
+  uncle, only when the paying chain holds that block. A withheld, invalid or
+  orphaned block's share earns nothing (`found-block-on-chain`, #245).
+- Coinbase-Only Job Declaration is open to every client.
+  `[stratum] sv2_coinbase_only` (default `true`) replaces
+  `sv2_coinbase_only_from`, which is no longer read; `false` refuses the
+  mode. Bitcoin and Hydrapool nodes refuse it (#245).
 - A Bitcoin Cash share's chain work counts its own work only, not the work
   of the uncles it names; uncles are still paid 9/10. Counting uncle work
   let a private fork of light shares, naming the public chain's shares as
