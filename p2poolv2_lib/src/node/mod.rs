@@ -10,6 +10,8 @@ mod dial_filter;
 mod dns_seeds;
 pub mod emission_worker;
 mod found_block_verifier;
+#[cfg(feature = "test-utils")]
+pub use found_block_verifier::TestFoundBlockVerifier;
 mod node_key;
 pub(crate) mod nostr_seeds;
 mod onion;

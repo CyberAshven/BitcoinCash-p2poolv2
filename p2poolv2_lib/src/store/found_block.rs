@@ -18,6 +18,11 @@
 //! Bitcoin Cash reorganisation, moves to the OrphanedFoundBlocks column
 //! family under the same key, and back if BCHN reorganises to it again
 //! before finalizing its height. Its effort snapshot stays where it is.
+//!
+//! A candidate whose height BCHN has finalized under another block can
+//! never be accepted. It is written to the LostFoundBlocks column family
+//! under the same key and is no longer a candidate, so a restart does not
+//! check it again.
 
 use super::{ColumnFamily, Store, writer::StoreError};
 use crate::shares::share_block::ShareHeader;
@@ -296,6 +301,61 @@ impl Store {
         )
     }
 
+    /// Record that a candidate lost its height to a block BCHN has
+    /// finalized: BCHN can never accept it, so it is no longer a candidate,
+    /// and a restart does not ask BCHN about it again. Its FoundBlocks entry
+    /// stays. Returns whether it was newly recorded; an accepted or orphaned
+    /// block is never recorded as lost. The caller must have read another
+    /// block at its height from BCHN's best chain, finalized there.
+    pub(crate) fn record_lost_found_block(
+        &self,
+        found_block: &FoundBlock,
+    ) -> Result<bool, StoreError> {
+        let lost = self.db.cf_handle(&ColumnFamily::LostFoundBlocks).unwrap();
+        let accepted = self
+            .db
+            .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
+            .unwrap();
+        let orphaned = self
+            .db
+            .cf_handle(&ColumnFamily::OrphanedFoundBlocks)
+            .unwrap();
+        let key = found_block_key(found_block.bitcoin_height, &found_block.bitcoin_blockhash);
+        if self.db.get_pinned_cf(&lost, &key)?.is_some()
+            || self.db.get_pinned_cf(&accepted, &key)?.is_some()
+            || self.db.get_pinned_cf(&orphaned, &key)?.is_some()
+        {
+            return Ok(false);
+        }
+        let value = FoundBlockValue {
+            share_blockhash: found_block.share_blockhash,
+            bitcoin_time: found_block.bitcoin_time,
+            miner_bitcoin_address: found_block.miner_bitcoin_address.clone(),
+        };
+        let mut batch = Self::get_write_batch();
+        batch.put_cf(&lost, key, encode::serialize(&value));
+        self.commit_batch(batch)?;
+        Ok(true)
+    }
+
+    /// Add `found_block` as an unverified candidate, as confirming the share
+    /// that carries it does, for tests that drive the found block verifier
+    /// against a real node without building a share chain.
+    #[cfg(feature = "test-utils")]
+    pub fn add_candidate_found_block(&self, found_block: &FoundBlock) -> Result<(), StoreError> {
+        let candidates = self.db.cf_handle(&ColumnFamily::FoundBlocks).unwrap();
+        let key = found_block_key(found_block.bitcoin_height, &found_block.bitcoin_blockhash);
+        let value = FoundBlockValue {
+            share_blockhash: found_block.share_blockhash,
+            bitcoin_time: found_block.bitcoin_time,
+            miner_bitcoin_address: found_block.miner_bitcoin_address.clone(),
+        };
+        let mut batch = Self::get_write_batch();
+        batch.put_cf(&candidates, key, encode::serialize(&value));
+        self.commit_batch(batch)?;
+        Ok(())
+    }
+
     /// Move `found_block`'s entry from `from` to `to` in one batch, value
     /// unchanged, returning whether `from` held it.
     fn move_found_block(
@@ -499,9 +559,10 @@ impl Store {
     /// Return claimed block candidates still awaiting BCHN verification.
     ///
     /// A FoundBlocks entry never establishes BCHN acceptance. Accepted keys
-    /// are skipped so periodic verification does not query them again, and
+    /// are skipped so periodic verification does not query them again,
     /// orphaned keys so a block BCHN reorganises back to is restored, never
-    /// accepted a second time.
+    /// accepted a second time, and lost keys because BCHN can no longer
+    /// accept them.
     pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError> {
         let candidates = self.db.cf_handle(&ColumnFamily::FoundBlocks).unwrap();
         let accepted = self
@@ -509,6 +570,7 @@ impl Store {
             .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
             .unwrap();
         let orphaned = self.db.cf_handle(&ColumnFamily::OrphanedFoundBlocks);
+        let lost = self.db.cf_handle(&ColumnFamily::LostFoundBlocks);
         let mut found_blocks = Vec::new();
         for item in self
             .db
@@ -520,7 +582,11 @@ impl Store {
                 Some(orphaned) => self.db.get_pinned_cf(orphaned, &key)?.is_some(),
                 None => false,
             };
-            if !is_accepted && !is_orphaned {
+            let is_lost = match &lost {
+                Some(lost) => self.db.get_pinned_cf(lost, &key)?.is_some(),
+                None => false,
+            };
+            if !is_accepted && !is_orphaned && !is_lost {
                 found_blocks.push(decode_found_block(&key, &value)?);
             }
         }

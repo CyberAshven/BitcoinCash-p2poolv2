@@ -261,7 +261,7 @@ format and genesis re-pin.
   Declaration client gets a job's exact coinbase outputs on its Job
   Declaration connection, without `/jd_prepare` (#47).
 - Full-Template Job Declaration of any template the Bitcoin Cash block size
-  limit allows, through the experimental extension `0x4C54` (#63).
+  limit allows, through the Bitcoin Cash extension `0x4C54` (#63).
 - Electrum `blockchain.transaction.get` and `blockchain.block.header` for the
   share chain, ported from upstream, with Bitcoin Cash depths (#54, #56).
 - `node_p2p_address`: hear new blocks on the Bitcoin Cash node's P2P port,
@@ -328,6 +328,9 @@ format and genesis re-pin.
 
 ### Changed
 
+- Coverage leaves out the `*_regtest_test.rs` tests, in CI, Codecov and the
+  justfile. They need a regtest node, run in the nightly and e2e jobs rather
+  than the coverage job, and so say nothing about coverage (#229).
 - The payout tree and per-share donation regtest tests run on Knuth first
   and on BCHN second, and mine their own blocks over `submitblock`; the
   nightly Knuth row builds k-nuth/kth master e48d8496, which carries
@@ -535,6 +538,16 @@ format and genesis re-pin.
   production nodes do. They sent none, so in a sim swarm the first share on
   a new Bitcoin Cash block was dropped by nodes that did not know that block
   yet (#242).
+- A block candidate whose height BCHN has finalized under another block is
+  recorded as lost in the new `lost_found_blocks` column family, created on
+  start, and is no longer a candidate. It used to be skipped only until the
+  next restart, so each restart asked BCHN about every such candidate again:
+  564 on the chipnet pool, 85 seconds of RPC calls and an INFO line each,
+  with new candidates waiting behind them. A check BCHN does not
+  answer within 5 seconds now ends the round, where every candidate in it
+  waited out the time-out in turn, and an outage is logged once when it
+  starts and once when BCHN answers again, where the chipnet pool logged a
+  warning every 5 seconds (130 in one day). No share-chain rule change (#229).
 - The dashboard Help page no longer tells miners to make their share chain
   address from their payout address: `p2poolv2_cli bch-share-address` takes
   a fresh P2PKH receiving address, not the payout address, as its own help

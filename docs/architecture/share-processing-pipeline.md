@@ -466,9 +466,13 @@ witness root bound, it follows from the header. See
   targets as unverified candidates. The verifier asks the node for the block
   hash at each candidate's height and records a match in
   `AcceptedFoundBlocks` (via StoreWriter); otherwise it retries until the
-  node's block at that height is 10 deep (BCHN's `-maxreorgdepth`), then not
-  again until a restart. A local `submitblock` verdict of `accepted` or a
-  valid `duplicate` is recorded too; inconclusive ones are not.
+  node's block at that height is final, 6,000 ticks deep (BCHN's
+  `-maxreorgticks`), then records it in `LostFoundBlocks` and never asks
+  again, across restarts too. A local `submitblock` verdict of `accepted` or
+  a valid `duplicate` is recorded too; inconclusive ones are not.
+- A check the node does not answer within 5 seconds ends the round; the
+  next round goes on from the following candidate. An outage is logged once
+  as a warning, and once more when the node answers again.
 - A newly recorded acceptance resets runtime effort once, except for
   historical candidates and those seen while syncing. Neither acceptance nor
   its absence changes share validity or payouts.

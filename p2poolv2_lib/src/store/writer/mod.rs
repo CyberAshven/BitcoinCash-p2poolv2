@@ -187,6 +187,13 @@ pub enum WriteCommand {
         reply: oneshot::Sender<Result<bool, StoreError>>,
     },
 
+    /// Record a candidate whose height BCHN has finalized under another
+    /// block, so it is no longer a candidate.
+    RecordLostFoundBlock {
+        found_block: FoundBlock,
+        reply: oneshot::Sender<Result<bool, StoreError>>,
+    },
+
     /// Keep the effort snapshot a find took when it reset the block effort
     /// metric, written after the accepted block it annotates.
     SetAcceptedFoundBlockEffort {
@@ -407,6 +414,10 @@ impl StoreWriter {
             }
             WriteCommand::RestoreOrphanedFoundBlock { found_block, reply } => {
                 let result = self.store.restore_orphaned_found_block(&found_block);
+                let _ = reply.send(result);
+            }
+            WriteCommand::RecordLostFoundBlock { found_block, reply } => {
+                let result = self.store.record_lost_found_block(&found_block);
                 let _ = reply.send(result);
             }
 
