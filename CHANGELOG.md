@@ -537,6 +537,10 @@ format and genesis re-pin.
 
 ### Fixed
 
+- On regtest, BCH headers carried with shares are checked against regtest's
+  proof-of-work limit, 2^255 - 1 as in BCHN, not mainnet's. Every carried
+  regtest header used to fail, so the node refused the message and the share
+  waited for header sync. No change on any other network (#240).
 - A block candidate whose height BCHN has finalized under another block is
   recorded as lost in the new `lost_found_blocks` column family, created on
   start, and is no longer a candidate. It used to be skipped only until the
