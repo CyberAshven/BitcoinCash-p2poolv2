@@ -359,6 +359,31 @@ fn every_tag_example_is_written_byte_for_byte() {
     }
 }
 
+// What: the lines fitted before the chain line is known give the same tag
+// as the whole tag fitted with it, for every tag example.
+// Why: a client fits its lines at start and learns the chain line from the
+// first job of the pool.
+// Look here if: a client writes another tag than the node for the same names.
+#[test]
+fn lines_fitted_before_the_chain_line_give_the_same_tag() {
+    for example in &examples().unwrap().tags {
+        let lines = fit_coinbase_lines(example.names());
+        let tag = fit_coinbase_tag(example.names(), &example.chain);
+        assert_eq!(
+            (&lines.operator, &lines.node, &lines.changes),
+            (&tag.operator, &tag.node, &tag.changes),
+            "{}",
+            example.case
+        );
+        assert_eq!(
+            coinbase_tag(&lines.operator, &lines.node, &example.chain),
+            example.tag,
+            "{}",
+            example.case
+        );
+    }
+}
+
 // What: every job example of the shared file reads its chain line, or none.
 // Why: a client copies the chain line of the pool it mines on from its job,
 // and writes no share-chain tag at a pool without one.

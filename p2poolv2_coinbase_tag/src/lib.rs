@@ -206,9 +206,14 @@ fn trim_name(name: &str) -> &str {
 /// for a node line within [`MAX_NODE_LINE_LENGTH`] and a chain line of
 /// [`SHARE_CHAIN_ID_LENGTH`].
 pub fn operator_room(node_line: &str, chain_line: &[u8]) -> usize {
-    MAX_COINBASE_TAG_BYTES.saturating_sub(
-        COINBASE_TAG_MARKER.len() + TAG_SEPARATORS + node_line.len() + chain_line.len(),
-    )
+    room_beside(node_line, chain_line.len())
+}
+
+/// What `node_line` and a chain line of `chain_length` bytes leave the
+/// operator line.
+fn room_beside(node_line: &str, chain_length: usize) -> usize {
+    MAX_COINBASE_TAG_BYTES
+        .saturating_sub(COINBASE_TAG_MARKER.len() + TAG_SEPARATORS + node_line.len() + chain_length)
 }
 
 /// The operator line from the operator name `name`, fitted into `room`
@@ -383,6 +388,18 @@ pub struct TagChange {
     pub change: String,
 }
 
+/// The operator and node lines fitted from [`TagNames`] by
+/// [`fit_coinbase_lines`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FittedLines {
+    /// The operator line to write.
+    pub operator: String,
+    /// The node line to write.
+    pub node: String,
+    /// What was done to the names given and why, for warnings at start.
+    pub changes: Vec<TagChange>,
+}
+
 /// A coinbase tag fitted from [`TagNames`] by [`fit_coinbase_tag`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FittedCoinbaseTag {
@@ -410,6 +427,27 @@ pub struct FittedCoinbaseTag {
 ///
 /// Nothing is refused and the tag is always written.
 pub fn fit_coinbase_tag(names: TagNames<'_>, chain_line: &[u8]) -> FittedCoinbaseTag {
+    let lines = fit_lines(names, chain_line.len());
+    FittedCoinbaseTag {
+        bytes: coinbase_tag(&lines.operator, &lines.node, chain_line),
+        operator: lines.operator,
+        node: lines.node,
+        changes: lines.changes,
+    }
+}
+
+/// The operator and node lines from `names`, as [`fit_coinbase_tag`] fits
+/// them beside a chain line of [`SHARE_CHAIN_ID_LENGTH`] characters, the
+/// length of every chain line ([`tag_chain_line`]). A client that mines on
+/// a P2Pool node fits them at start, before the first job of the node gives
+/// the chain line, and then writes the tag with [`coinbase_tag`].
+pub fn fit_coinbase_lines(names: TagNames<'_>) -> FittedLines {
+    fit_lines(names, SHARE_CHAIN_ID_LENGTH)
+}
+
+/// The lines from `names` beside a chain line of `chain_length` bytes, in
+/// the order of [`fit_coinbase_tag`].
+fn fit_lines(names: TagNames<'_>, chain_length: usize) -> FittedLines {
     let mut changes = Vec::new();
     let mut note = |name: TagName, change: Option<String>| {
         if let Some(change) = change {
@@ -427,10 +465,9 @@ pub fn fit_coinbase_tag(names: TagNames<'_>, chain_line: &[u8]) -> FittedCoinbas
         None => String::new(),
     };
     let node = node_line(&software, &label.name);
-    let operator = operator_line(names.operator, operator_room(&node, chain_line));
+    let operator = operator_line(names.operator, room_beside(&node, chain_length));
     note(TagName::Operator, operator.change);
-    FittedCoinbaseTag {
-        bytes: coinbase_tag(&operator.name, &node, chain_line),
+    FittedLines {
         operator: operator.name,
         node,
         changes,
