@@ -531,6 +531,10 @@ format and genesis re-pin.
 
 ### Fixed
 
+- Sim builds relay each share with the Bitcoin Cash headers it carries, as
+  production nodes do. They sent none, so in a sim swarm the first share on
+  a new Bitcoin Cash block was dropped by nodes that did not know that block
+  yet (#242).
 - The dashboard Help page no longer tells miners to make their share chain
   address from their payout address: `p2poolv2_cli bch-share-address` takes
   a fresh P2PKH receiving address, not the payout address, as its own help
