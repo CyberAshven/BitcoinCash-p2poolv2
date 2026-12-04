@@ -9,6 +9,13 @@ on:
 env:
   CARGO_TERM_COLOR: always
 
+# A newer push to a pull request cancels the run of the older one, whose
+# result nobody reads any more. A push to alpha or main gets a group of its
+# own, so every merge still runs to the end and leaves its coverage report.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -25,7 +32,13 @@ jobs:
           toolchain: 1.99.0
           components: clippy, rustfmt
 
+      # Only alpha saves caches here; pull requests restore alpha's. A
+      # repository keeps 10 GB of caches, and the ones pull requests saved
+      # pushed alpha's out, so runs often built every crate again (12 of
+      # Linting's 13 minutes). The other jobs below do the same.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/alpha' }}
 
       - name: Check formatting
         run: cargo fmt --all -- --check
@@ -60,6 +73,8 @@ jobs:
           tool: nextest
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/alpha' }}
 
       - name: Run tests
         run: cargo nextest run --workspace
@@ -105,6 +120,8 @@ jobs:
           tool: nextest
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/alpha' }}
 
       - name: Run tests
         shell: pwsh
@@ -138,6 +155,8 @@ jobs:
           tool: trunk
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/alpha' }}
 
       - name: Clippy for wasm32
         run: cargo clippy --target wasm32-unknown-unknown -- -D warnings
@@ -189,6 +208,8 @@ jobs:
           tool: nextest
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/alpha' }}
 
       - name: Run the covenant tests
         run: cargo nextest run -p p2poolv2_safa
@@ -208,6 +229,8 @@ jobs:
           tool: cargo-llvm-cov,nextest
       # Without a cache every run rebuilds librocksdb-sys from C++ source
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/alpha' }}
       # Run coverage through nextest so it uses the same runner as the test
       # job. Plain `cargo test` runs the whole workspace in one process per
       # crate, which changes test semantics for anything touching process
