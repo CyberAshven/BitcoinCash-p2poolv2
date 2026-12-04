@@ -27,6 +27,9 @@
 //!   the nephew, not one of its three nearest ancestors, not named by them.
 //!   It needs no parent on the nephew's chain, so the attacker can name
 //!   honest shares that are on the public chain its private chain races.
+//! - [`Rules::SiblingUncles`], proposed here, adds one rule: an uncle must be
+//!   a sibling of one of the nephew's three nearest ancestors, which is what
+//!   `find_uncles` picks for honest shares anyway.
 //! - The final chain pays each of its shares 1, each uncle 9/10 to the
 //!   uncle's owner and 1/10 to the nephew's owner (`pplns_window.rs`).
 //!
@@ -94,11 +97,20 @@ pub enum Rules {
     /// Today's share chain: uncles paid, and their work in their nephew's
     /// chain work.
     ShareChain,
+    /// Today's share chain with one more uncle rule, proposed here: an uncle
+    /// must be a sibling of one of the nephew's three nearest ancestors, as
+    /// `find_uncles` picks them.
+    SiblingUncles,
 }
 
 impl Rules {
     /// Every rule set, in table order.
-    pub const ALL: [Rules; 3] = [Rules::Bitcoin, Rules::UnclesPaid, Rules::ShareChain];
+    pub const ALL: [Rules; 4] = [
+        Rules::Bitcoin,
+        Rules::UnclesPaid,
+        Rules::ShareChain,
+        Rules::SiblingUncles,
+    ];
 
     /// Name in tables.
     pub fn name(&self) -> &'static str {
@@ -106,6 +118,7 @@ impl Rules {
             Rules::Bitcoin => "Bitcoin (no uncles)",
             Rules::UnclesPaid => "uncles paid, not in fork choice",
             Rules::ShareChain => "share chain (uncle work in fork choice)",
+            Rules::SiblingUncles => "share chain, uncles only siblings (proposed)",
         }
     }
 
@@ -116,7 +129,13 @@ impl Rules {
 
     /// Whether an uncle's work counts in its nephew's chain work.
     pub fn counts_uncle_work(&self) -> bool {
-        matches!(self, Rules::ShareChain)
+        matches!(self, Rules::ShareChain | Rules::SiblingUncles)
+    }
+
+    /// Whether an uncle must be a sibling of one of the nephew's three
+    /// nearest ancestors.
+    pub fn siblings_only(&self) -> bool {
+        matches!(self, Rules::SiblingUncles)
     }
 
     /// The ways of naming honest uncles worth trying: naming them only
@@ -140,6 +159,19 @@ pub enum Absorb {
     WhenBehind,
     /// On every share.
     Always,
+}
+
+/// Which honest shares a withheld share names as uncles. It names its own
+/// published shares first whatever this says: they pay it in full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Naming {
+    /// None.
+    Own,
+    /// Those on the public chain it races, and those an honest share on its
+    /// parent could name: the ones the MDP's states follow.
+    Racing,
+    /// Every one validation accepts.
+    AnyHonest,
 }
 
 /// A withholding strategy: SM1 with Nayak et al.'s stubborn variations,
@@ -427,29 +459,63 @@ impl ShareTree {
     }
 
     /// The uncles the attacker names for a share on `parent`: any published
-    /// share validation accepts, its own first, then honest ones when
-    /// `absorb_honest`, deepest first.
-    pub fn attacker_uncles(&self, parent: u32, absorb_honest: bool) -> Vec<u32> {
+    /// share validation accepts, its own first, then the honest ones
+    /// `naming` allows, deepest first. `public_tip` is the honest tip its
+    /// private chain races.
+    pub fn attacker_uncles(&self, parent: u32, naming: Naming, public_tip: u32) -> Vec<u32> {
         let ancestry = self.recent_ancestry(parent);
         let nephew_height = self.height(parent) + 1;
         let lowest = nephew_height.saturating_sub(MAX_UNCLES_DEPTH as u32).max(1);
+        let public = if naming == Naming::Racing {
+            self.chain_down_to(public_tip, lowest)
+        } else {
+            Vec::new()
+        };
         let mut own: Vec<u32> = Vec::with_capacity(2 * MAX_UNCLES);
         let mut honest: Vec<u32> = Vec::new();
         (lowest..nephew_height).for_each(|height| {
             self.by_height[height as usize]
                 .iter()
                 .filter(|&&id| {
-                    self.is_published(id) && !ancestry.contains(id) && !ancestry.names(id)
+                    self.is_published(id)
+                        && !ancestry.contains(id)
+                        && !ancestry.names(id)
+                        && (!self.rules.siblings_only() || self.is_sibling(id, &ancestry))
                 })
-                .for_each(|&id| match self.owner(id) {
-                    Owner::Attacker => own.push(id),
-                    Owner::Honest if absorb_honest => honest.push(id),
-                    Owner::Honest => {}
+                .for_each(|&id| match (self.owner(id), naming) {
+                    (Owner::Attacker, _) => own.push(id),
+                    (Owner::Honest, Naming::AnyHonest) => honest.push(id),
+                    (Owner::Honest, Naming::Racing)
+                        if public.contains(&id) || self.is_sibling(id, &ancestry) =>
+                    {
+                        honest.push(id)
+                    }
+                    (Owner::Honest, _) => {}
                 });
         });
         own.extend(honest);
         own.truncate(MAX_UNCLES);
         own
+    }
+
+    /// Whether `id` is a sibling of one of the shares in `ancestry`.
+    fn is_sibling(&self, id: u32, ancestry: &RecentAncestry) -> bool {
+        let parent = self.parent(id);
+        ancestry.shares[..ancestry.share_count]
+            .iter()
+            .any(|&ancestor| ancestor != id && self.parent(ancestor) == parent)
+    }
+
+    /// The shares of the chain ending at `tip`, from the tip down to height
+    /// `lowest`.
+    fn chain_down_to(&self, tip: u32, lowest: u32) -> Vec<u32> {
+        let mut chain = Vec::with_capacity(MAX_UNCLES_DEPTH);
+        let mut current = tip;
+        while current != NO_SHARE && self.height(current) >= lowest {
+            chain.push(current);
+            current = self.parent(current);
+        }
+        chain
     }
 
     /// What the chain ending at `tip` pays the attacker and honest miners,
@@ -515,7 +581,7 @@ impl Outcome {
 }
 
 /// One race: the tree, the honest tip and the attacker's state.
-struct Race {
+pub(crate) struct Race {
     tree: ShareTree,
     plan: Plan,
     alpha: f64,
@@ -536,7 +602,13 @@ struct Race {
 }
 
 impl Race {
-    fn new(rules: Rules, plan: Plan, alpha: f64, gamma: f64, random: &SimulationRandom) -> Self {
+    pub(crate) fn new(
+        rules: Rules,
+        plan: Plan,
+        alpha: f64,
+        gamma: f64,
+        random: &SimulationRandom,
+    ) -> Self {
         let tree = ShareTree::new(rules);
         let genesis = tree.genesis();
         Self {
@@ -554,15 +626,21 @@ impl Race {
     }
 
     fn step(&mut self) {
-        if self.finders.next_bool(self.alpha) {
+        if self.attacker_is_next() {
             self.attacker_finds();
         } else {
             self.honest_finds();
         }
     }
 
+    /// Draw who finds the next share: the attacker with probability
+    /// `alpha`.
+    pub(crate) fn attacker_is_next(&mut self) -> bool {
+        self.finders.next_bool(self.alpha)
+    }
+
     /// The attacker's tip's chain work less the honest tip's.
-    fn lead(&self) -> i64 {
+    pub(crate) fn lead(&self) -> i64 {
         self.tree.chain_work(self.attacker_tip) as i64 - self.tree.chain_work(self.best) as i64
     }
 
@@ -583,14 +661,22 @@ impl Race {
     }
 
     fn honest_finds(&mut self) {
+        self.honest_share();
+        if let Plan::Withhold(strategy) = self.plan {
+            self.after_honest_share(strategy);
+        }
+    }
+
+    /// An honest miner finds a share and publishes it; true when it mined on
+    /// the attacker's side of a tie.
+    pub(crate) fn honest_share(&mut self) -> bool {
         let parent = self.honest_parent();
         let uncles = self.honest_uncles(parent);
         let hash = self.random.next_u64();
         let id = self.tree.add(parent, Owner::Honest, &uncles, hash, true);
+        let on_contender = self.contender == Some(parent);
         self.on_published(id);
-        if let Plan::Withhold(strategy) = self.plan {
-            self.after_honest_share(strategy);
-        }
+        on_contender
     }
 
     fn attacker_finds(&mut self) {
@@ -614,21 +700,15 @@ impl Race {
             Absorb::WhenBehind => lead < 0 || (lead == 0 && parent != self.best),
             Absorb::Always => true,
         };
-        let uncles = if self.tree.rules.names_uncles() {
-            self.tree.attacker_uncles(parent, absorb_honest)
-        } else {
-            Vec::new()
-        };
-        let hash = self.random.next_u64();
-        let id = self.tree.add(parent, Owner::Attacker, &uncles, hash, false);
         let on_own_tie = self.contender == Some(parent);
-        self.private.push_back(id);
-        self.attacker_tip = id;
-        let lead = self.lead();
-        if lead == 0 {
-            // Caught up from behind: tie the honest tip.
-            self.publish_all();
-        } else if lead > 0 && on_own_tie && self.private.len() == 1 && !strategy.equal_fork_stubborn
+        self.withhold(if absorb_honest {
+            Naming::AnyHonest
+        } else {
+            Naming::Own
+        });
+        // Caught up from behind, it keeps the share: honest miners saw their
+        // tip first, so a tie published now would win none of them.
+        if self.lead() > 0 && on_own_tie && self.private.len() == 1 && !strategy.equal_fork_stubborn
         {
             // The share after a tie it published wins the tie.
             self.publish_all();
@@ -653,9 +733,40 @@ impl Race {
         }
     }
 
+    /// The attacker finds a share on its tip and withholds it, naming the
+    /// honest shares `naming` allows as uncles.
+    pub(crate) fn withhold(&mut self, naming: Naming) {
+        let parent = self.attacker_tip;
+        let uncles = if self.tree.rules.names_uncles() {
+            self.tree.attacker_uncles(parent, naming, self.best)
+        } else {
+            Vec::new()
+        };
+        let hash = self.random.next_u64();
+        let id = self.tree.add(parent, Owner::Attacker, &uncles, hash, false);
+        self.private.push_back(id);
+        self.attacker_tip = id;
+    }
+
+    /// Shares the attacker withholds.
+    pub(crate) fn withheld(&self) -> usize {
+        self.private.len()
+    }
+
+    /// Publish the `count` oldest withheld shares.
+    pub(crate) fn publish_oldest(&mut self, count: usize) {
+        (0..count).for_each(|_| {
+            let id = self
+                .private
+                .pop_front()
+                .expect("publishes only shares it withholds");
+            self.publish(id);
+        });
+    }
+
     /// Give up the race: publish the withheld shares, which can still be
     /// uncles, and mine on the honest tip.
-    fn adopt(&mut self) {
+    pub(crate) fn adopt(&mut self) {
         self.publish_all();
         self.attacker_tip = self.best;
     }
@@ -706,7 +817,7 @@ impl Race {
         }
     }
 
-    fn outcome(&self) -> Outcome {
+    pub(crate) fn outcome(&self) -> Outcome {
         let credit = self.tree.credit(self.final_tip());
         let found = self.tree.found() as f64;
         let attacker_found = self
