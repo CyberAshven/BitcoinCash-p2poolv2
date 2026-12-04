@@ -55,7 +55,8 @@ Env:
                  syncs but mines nothing until `failures late-miner` restarts it
   FORK_GROUP_FROM  split the swarm into two groups that never connect (default
                  unset); nodes at this index and above dial only each other
-  PROFILE        cargo profile: release | debug     (default release)";
+  PROFILE        cargo profile: release | debug     (default release)
+  SIM_BIN        prebuilt sim node, --features sim  (default: build it in PROFILE)";
 
 const FAILURES_HELP: &str = "\
 Scenarios:

@@ -334,6 +334,13 @@ format and genesis re-pin.
   share no longer waits one round trip for the peer to accept the protocol
   first. Who can peer with whom is unchanged, and Bitcoin nodes keep
   upstream's negotiation. No share-chain rule change (#243).
+- CI builds less twice. The dashboard pictures come from the workspace test
+  build instead of a second build of `p2poolv2_api` on its own; coverage and
+  the covenant job build with line tables only; and the pure-Rust crates the
+  libauth VM checks signatures and hashes with are optimised in dev and test
+  builds, which the covenant tests spent most of their time in. `run-swarm`
+  starts a prebuilt sim node from `SIM_BIN`, as `failures` does, so a swarm
+  workflow can build it once for all its runs (#239).
 - A failed RPC request to the node logs the method and every cause under
   the request error (refused, closed before answering, timed out), and
   `BitcoindRpcError::Transport` carries the same text (#241).
@@ -368,16 +375,24 @@ format and genesis re-pin.
   `dial_peers` naming that port; peers it reaches through seeds or Tor dial
   6886.
 - `pool_signature` is the operator line of the coinbase tag and, with the
-  new `node_label`, follows the coinbase name rules: an operator line of at
-  most 24 characters (the 16-byte limit is gone), a label of at most 8, only
+  new `node_label`, follows the coinbase name rules: an operator line of
+  what the node and chain lines leave of the 64-byte tag, never fewer than
+  24 characters (the 16-byte limit is gone), a label of at most 8, only
   letters, digits, spaces, `.`, `_` and `-`, and no word of 20 or more
   characters made only of base58, hex or CashAddr characters, so no address,
   email or URL goes on chain. A name never stops the node: one too long is
   cut to fit, one that still breaks a rule is left out, each with a warning
   at start, and the node software keeps its version when its name is cut.
-  A `pool_signature` with `/` or `:`, written before, is now left out.
-  Unset, empty, `P2Poolv2` (the old default) or left out, the operator line
-  is `Unknown`.
+  The node line is fitted first, so the operator line is the last line cut.
+  Blanks (the ASCII space, tab and line breaks) and slashes at the ends of
+  a name are dropped (`/MyPool/` is `MyPool`); a `pool_signature` with `/`
+  inside or `:`, written before, is now left out. Unset, empty, `P2Poolv2`
+  (the old default) or left out, the operator line is `Unknown`.
+- The coinbase tag rules are the crate `p2poolv2_coinbase_tag`, with no
+  dependency, for the Job Declaration clients that mine on a node to fill
+  their tag with the same code. `coinbase-tag-examples.tsv` in it gives the
+  exact tag, chain line or check result for a list of inputs, for programs
+  in other languages to test against.
 - A declared Stratum V2 job is checked for a coinbase tag in its scriptSig
   prefix, after the height push: a push with the `P2Poolv2` line, operator
   and node lines of its own under the name rules, and the chain line of the
@@ -543,6 +558,10 @@ format and genesis re-pin.
 
 ### Fixed
 
+- Sim builds relay each share with the Bitcoin Cash headers it carries, as
+  production nodes do. They sent none, so in a sim swarm the first share on
+  a new Bitcoin Cash block was dropped by nodes that did not know that block
+  yet (#242).
 - On regtest, BCH headers carried with shares are checked against regtest's
   proof-of-work limit, 2^255 - 1 as in BCHN, not mainnet's. Every carried
   regtest header used to fail, so the node refused the message and the share

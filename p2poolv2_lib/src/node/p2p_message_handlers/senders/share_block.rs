@@ -122,18 +122,18 @@ pub fn weak_shares_to_prefill(
 /// Called by the validation worker for a share this node mined, once it is
 /// validated, and by the block receiver for a share a peer sent, once its
 /// header checks out and before its body is validated. In the sim the
-/// broadcast waits the simulated propagation delay first
-/// (`sim_overrides::spawn_delayed_broadcast`).
+/// broadcast, with the same headers, waits the simulated propagation delay
+/// first (`sim_overrides::spawn_delayed_broadcast`).
 pub async fn queue_share_block_broadcast(
     share_block: ShareBlock,
     chain_store_handle: &ChainStoreHandle,
     swarm_tx: &mpsc::Sender<SwarmSend<ResponseChannel<Message>>>,
 ) {
+    let bch_headers =
+        chain_store_handle.carried_bch_headers(std::slice::from_ref(&share_block.header));
     #[cfg(not(feature = "sim"))]
     {
         let block_hash = share_block.block_hash();
-        let bch_headers =
-            chain_store_handle.carried_bch_headers(std::slice::from_ref(&share_block.header));
         if let Err(send_error) = swarm_tx
             .send(SwarmSend::BroadcastBlock(share_block, bch_headers))
             .await
@@ -142,10 +142,7 @@ pub async fn queue_share_block_broadcast(
         }
     }
     #[cfg(feature = "sim")]
-    {
-        let _ = chain_store_handle;
-        crate::sim_overrides::spawn_delayed_broadcast(swarm_tx.clone(), share_block);
-    }
+    crate::sim_overrides::spawn_delayed_broadcast(swarm_tx.clone(), share_block, bch_headers);
 }
 
 /// Broadcast a new ShareBlock to all connected peers.

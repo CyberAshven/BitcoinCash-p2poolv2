@@ -81,11 +81,15 @@ jobs:
 
       # The run above loaded the dashboard in headless Chrome without
       # pictures. This one has the browser draw one page of each kind, for
-      # a person to look at.
+      # a person to look at. It picks the same tests as
+      # `cargo test -p p2poolv2_api --lib browser`, but from the workspace
+      # build above: selecting the one package resolves its dependencies'
+      # features apart from the workspace and built them all again (11 of
+      # this step's 12 minutes on a run without a cache).
       - name: Draw the dashboard in headless Chrome
         env:
           DASHBOARD_SCREENSHOTS: ${{ runner.temp }}/dashboard-screenshots
-        run: cargo test -p p2poolv2_api --lib browser
+        run: cargo nextest run --workspace -E 'package(p2poolv2_api) & kind(lib) & test(browser)'
 
       - name: Keep the dashboard pictures
         if: always()
@@ -192,6 +196,9 @@ jobs:
   covenants:
     name: BCH Covenant Tests
     runs-on: ubuntu-latest
+    # As in the test job: line tables only, a smaller build and cache.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -217,8 +224,11 @@ jobs:
   coverage:
     name: Code Coverage
     runs-on: ubuntu-latest
+    # Coverage comes from the instrumentation, not from debug info, so line
+    # tables are enough here too: less to compile, link and cache.
     env:
       CARGO_TERM_COLOR: always
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
