@@ -17,6 +17,11 @@ format and genesis re-pin.
 
 ### Breaking
 
+- A Bitcoin Cash share's chain work counts its own work only, not the work
+  of the uncles it names; uncles are still paid 9/10. Counting uncle work
+  let a private fork of light shares, naming the public chain's shares as
+  uncles, outgrow the public chain with a fraction of a percent of the
+  hashrate (`own-work`, store format 13, #234).
 - Shares follow Bitcoin Cash's one-minute blocks (CHIP-2025-03) as BCHN does:
   each known BCH header carries its ticks and next interval, and the nBits a
   header must carry, the payout window and the token ASERT band follow them

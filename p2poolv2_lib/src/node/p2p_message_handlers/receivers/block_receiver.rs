@@ -493,9 +493,10 @@ impl BlockReceiver {
 
     /// The header checks a block passes before it is stored and organised:
     /// ASERT difficulty, the timestamp rules, then the uncle rules. A failure
-    /// drops the block. Storing organises the header, which credits its
-    /// uncles' work to chain work, so uncles are checked here rather than
-    /// only during full validation.
+    /// drops the block. Storing organises the header, which on Bitcoin
+    /// credits its uncles' work to chain work and on either chain may make it
+    /// a candidate, so uncles are checked here rather than only during full
+    /// validation.
     ///
     /// On Bitcoin Cash the block's BCH prev must be known too (mining on the
     /// current chain): a body is stored only once every node storing it can

@@ -12,7 +12,7 @@
 //! the node applies them rather than as a Markov chain of leads:
 //!
 //! - A share's chain work is its parent's, plus its own, plus under
-//!   [`Rules::ShareChain`] the own work of each uncle it names
+//!   [`Rules::UncleWork`] the own work of each uncle it names
 //!   (`organise_header.rs`). Every share here has the same work, 1.
 //! - Honest miners mine on the published share with the most chain work and
 //!   keep the first seen on a tie (`should_extend_candidates`,
@@ -91,15 +91,15 @@ pub enum Rules {
     /// No uncles; a chain's work is its shares' work. For the check
     /// against Eyal and Sirer.
     Bitcoin,
-    /// Uncles paid, but their work not in fork choice: the share chain
-    /// before upstream commit 604fe3ce.
+    /// Uncles paid, but their work not in fork choice: the Bitcoin Cash
+    /// share chain (#234), and upstream's before commit 604fe3ce.
     UnclesPaid,
-    /// Today's share chain: uncles paid, and their work in their nephew's
-    /// chain work.
-    ShareChain,
-    /// Today's share chain with one more uncle rule, proposed here: an uncle
-    /// must be a sibling of one of the nephew's three nearest ancestors, as
-    /// `find_uncles` picks them.
+    /// Uncles paid, and their work in their nephew's chain work: upstream's
+    /// share chain since commit 604fe3ce, and Bitcoin Cash's before #234.
+    UncleWork,
+    /// Uncle work in fork choice with one more uncle rule, proposed here: an
+    /// uncle must be a sibling of one of the nephew's three nearest
+    /// ancestors, as `find_uncles` picks them.
     SiblingUncles,
 }
 
@@ -108,7 +108,7 @@ impl Rules {
     pub const ALL: [Rules; 4] = [
         Rules::Bitcoin,
         Rules::UnclesPaid,
-        Rules::ShareChain,
+        Rules::UncleWork,
         Rules::SiblingUncles,
     ];
 
@@ -117,8 +117,8 @@ impl Rules {
         match self {
             Rules::Bitcoin => "Bitcoin (no uncles)",
             Rules::UnclesPaid => "uncles paid, not in fork choice",
-            Rules::ShareChain => "share chain (uncle work in fork choice)",
-            Rules::SiblingUncles => "share chain, uncles only siblings (proposed)",
+            Rules::UncleWork => "uncle work in fork choice (upstream)",
+            Rules::SiblingUncles => "uncle work, uncles only siblings (proposed)",
         }
     }
 
@@ -129,7 +129,7 @@ impl Rules {
 
     /// Whether an uncle's work counts in its nephew's chain work.
     pub fn counts_uncle_work(&self) -> bool {
-        matches!(self, Rules::ShareChain | Rules::SiblingUncles)
+        matches!(self, Rules::UncleWork | Rules::SiblingUncles)
     }
 
     /// Whether an uncle must be a sibling of one of the nephew's three

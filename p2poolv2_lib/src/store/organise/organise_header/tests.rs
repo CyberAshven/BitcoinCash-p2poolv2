@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::Chain;
 use crate::store::organise::TopResult;
 use crate::test_utils::TestShareBlockBuilder;
 use tempfile::tempdir;
@@ -322,6 +323,204 @@ fn test_organise_header_reorgs_to_branch_with_more_uncle_work() {
     assert_eq!(
         store.get_top_candidate().unwrap().hash,
         light_share.block_hash()
+    );
+}
+
+/// On Bitcoin Cash a share's chain work is its own work only
+/// (`ChainWorkRule::OwnWork`): the uncles it lists are paid but add nothing
+/// to fork choice.
+///
+/// Scenario as `test_organise_header_chain_work_includes_uncle_work`.
+#[test]
+fn test_bch_organise_header_chain_work_leaves_out_uncle_work() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_chain(Chain::BitcoinCash);
+
+    let genesis = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+
+    let share1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe9695792)
+        .build();
+    store.push_to_candidate_chain(&share1).unwrap();
+
+    let uncle_block = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .work(2)
+        .nonce(0xe9695799)
+        .build();
+    store.store_with_valid_metadata(&uncle_block);
+
+    let share2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share1.block_hash().to_string())
+        .uncles(vec![uncle_block.block_hash()])
+        .nonce(0xe9695793)
+        .build();
+    store.push_to_candidate_chain(&share2).unwrap();
+
+    let expected_work =
+        genesis.header.get_work() + share1.header.get_work() + share2.header.get_work();
+    assert_eq!(
+        store
+            .get_block_metadata(&share2.block_hash())
+            .unwrap()
+            .chain_work,
+        expected_work
+    );
+}
+
+/// On Bitcoin Cash a branch that names more uncles does not outweigh a
+/// branch with more work of its own.
+///
+/// Scenario as `test_organise_header_reorgs_to_branch_with_more_uncle_work`:
+/// light_share's uncle no longer makes up for its lighter work, so
+/// heavy_share stays the candidate tip.
+#[test]
+fn test_bch_organise_header_keeps_branch_with_more_own_work() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_chain(Chain::BitcoinCash);
+
+    let genesis = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+
+    let share1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe9695792)
+        .build();
+    store.push_to_candidate_chain(&share1).unwrap();
+
+    let uncle_block = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .work(2)
+        .nonce(0xe9695799)
+        .build();
+    store.store_with_valid_metadata(&uncle_block);
+
+    let heavy_share = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share1.block_hash().to_string())
+        .work(2)
+        .nonce(0xe9695793)
+        .build();
+    store.push_to_candidate_chain(&heavy_share).unwrap();
+
+    let light_share = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share1.block_hash().to_string())
+        .uncles(vec![uncle_block.block_hash()])
+        .nonce(0xe9695794)
+        .build();
+    let result = store.push_to_candidate_chain(&light_share).unwrap();
+
+    assert!(result.is_none());
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        heavy_share.block_hash()
+    );
+}
+
+/// On Bitcoin Cash a private fork of light shares gains nothing by naming
+/// the public chain's shares as uncles. Each fork share passes the uncle
+/// rules, but only its own work counts, so the public tip stays. Counting
+/// uncle work, this fork took the tip at its 31st share with a tenth of the
+/// public chain's own work: 31 shares and 30 named public shares, each about
+/// ten times as heavy, outweighed 33 public shares.
+#[test]
+fn test_bch_light_fork_naming_public_shares_stays_behind() {
+    use crate::pool_difficulty::MockPoolDifficulty;
+    use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
+    use crate::shares::share_block::ShareBlock;
+    use crate::shares::validation::{DefaultShareValidator, ShareValidator};
+    use bitcoin::CompactTarget;
+    use std::sync::Arc;
+
+    let temp_dir = tempdir().unwrap();
+    let store = Arc::new(
+        Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+            .unwrap()
+            .with_chain(Chain::BitcoinCash),
+    );
+    let genesis = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+
+    // The real validator, reading the real store through the handle.
+    let mut handle = MockChainStoreHandle::default();
+    let metadata_store = Arc::clone(&store);
+    handle
+        .expect_get_block_metadata_batch()
+        .returning(move |hashes| metadata_store.get_block_metadata_batch(hashes));
+    let header_store = Arc::clone(&store);
+    handle.expect_get_share_header().returning(move |hash| {
+        header_store
+            .get_share_headers(&[*hash])?
+            .into_iter()
+            .next()
+            .map(|(_, header)| header)
+            .ok_or(StoreError::NotFound(hash.to_string()))
+    });
+    let validator = DefaultShareValidator::new(MockPoolDifficulty::default());
+
+    let add = |share: &ShareBlock| {
+        validator
+            .validate_uncles(&share.header, &handle)
+            .unwrap_or_else(|error| panic!("uncles refused: {error}"));
+        let mut batch = Store::get_write_batch();
+        store.add_share_block(share, &mut batch).unwrap();
+        store.commit_batch(batch).unwrap();
+        store.push_to_candidate_chain(share).unwrap();
+    };
+
+    // Public chain: 33 shares at a tenth of the default target.
+    let mut public = vec![genesis.block_hash()];
+    for index in 0..33u32 {
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(public.last().unwrap().to_string())
+            .bits(CompactTarget::from_consensus(0x1d58c499))
+            .nonce(0x1000_0000 + index)
+            .build();
+        add(&share);
+        public.push(share.block_hash());
+    }
+    let public_tip = store.get_top_candidate().unwrap();
+    assert_eq!(public_tip.hash, *public.last().unwrap());
+    assert_eq!(public_tip.height, 33);
+
+    // Private fork from genesis at the default target; from height 2 each
+    // share names the public share one height below it.
+    let mut private = genesis.block_hash();
+    let mut fork_work = genesis.header.get_work();
+    for height in 1..=33u32 {
+        let uncles = if height >= 2 {
+            vec![public[height as usize - 1]]
+        } else {
+            Vec::new()
+        };
+        let share = TestShareBlockBuilder::new()
+            .prev_share_blockhash(private.to_string())
+            .uncles(uncles)
+            .nonce(0x2000_0000 + height)
+            .build();
+        add(&share);
+        fork_work = fork_work + share.header.get_work();
+        private = share.block_hash();
+        assert_eq!(
+            store.get_top_candidate().unwrap().hash,
+            public_tip.hash,
+            "fork took the tip at {height}"
+        );
+    }
+    assert_eq!(
+        store.get_block_metadata(&private).unwrap().chain_work,
+        fork_work
     );
 }
 

@@ -351,7 +351,7 @@ Store-wide values.
 |----------------|------------------------|-------|
 | `store_format` | `u32` (4 bytes LE)     | `STORE_FORMAT_VERSION`, written with genesis. Startup refuses a store with another version or none, and tells the operator to delete it and resync |
 
-`STORE_FORMAT_VERSION` (`store/mod.rs`) is 12. Stores written before
+`STORE_FORMAT_VERSION` (`store/mod.rs`) is 13. Stores written before
 version 1 have no version.
 
 ---
@@ -521,7 +521,8 @@ see `pruning.md`.
 
 - Find common ancestor with current tip
 - If shares have common ancestor: compare cumulative `chain_work`, which
-  includes the work of the uncles each chain names
+  on Bitcoin includes the work of the uncles each chain names and on
+  Bitcoin Cash only each share's own work
 - If disjoint chains: compare work over PPLNS window
 - Update tips: remove prev_share_blockhash and uncles from tips
 

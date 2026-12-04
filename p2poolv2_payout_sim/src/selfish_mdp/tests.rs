@@ -75,7 +75,7 @@ fn the_optimum_matches_sapirshtein_et_al() {
 
 #[test]
 fn naming_the_race_s_honest_shares_adds_their_work() {
-    let rules = Rules::ShareChain;
+    let rules = Rules::UncleWork;
     let behind = race(2, 2, Fork::Relevant);
     // The attacker's third share reaches the first and second honest ones.
     assert_eq!(behind.absorbable(rules), 0b110);
@@ -107,14 +107,14 @@ fn naming_honest_uncles_changes_nothing_without_uncle_work() {
     assert!(!behind.actions(rules, 8).contains(&Action::WaitAbsorbing));
     assert!(
         behind
-            .actions(Rules::ShareChain, 8)
+            .actions(Rules::UncleWork, 8)
             .contains(&Action::WaitAbsorbing)
     );
 }
 
 #[test]
 fn a_lost_tie_pays_the_attacker_nine_tenths_of_its_first_share() {
-    let rules = Rules::ShareChain;
+    let rules = Rules::UncleWork;
     let lost = race(1, 1, Fork::Active).honest_finds(rules);
     assert!(lost.first_named);
     assert_eq!(lost.honest_work(rules), 3);
@@ -131,7 +131,7 @@ fn a_lost_tie_pays_the_attacker_nine_tenths_of_its_first_share() {
 
 #[test]
 fn orphans_of_a_lost_race_stay_in_reach_by_depth() {
-    let rules = Rules::ShareChain;
+    let rules = Rules::UncleWork;
     let (reward, next) = race(2, 3, Fork::Relevant).adopt(rules);
     assert_eq!(
         reward,
@@ -172,7 +172,7 @@ fn orphans_of_a_lost_race_stay_in_reach_by_depth() {
 
 #[test]
 fn an_override_leaves_the_first_honest_share_to_the_next_honest_one() {
-    let rules = Rules::ShareChain;
+    let rules = Rules::UncleWork;
     let ahead = race(2, 1, Fork::Relevant);
     assert_eq!(ahead.overriding_prefix(rules), Some(2));
     let (reward, next) = ahead.attacker_wins(rules, 2);
@@ -204,7 +204,7 @@ fn an_override_leaves_the_first_honest_share_to_the_next_honest_one() {
 
 #[test]
 fn the_attacker_can_name_the_honest_orphan_of_a_race_it_won() {
-    let rules = Rules::ShareChain;
+    let rules = Rules::UncleWork;
     let won = race(2, 1, Fork::Relevant);
     assert!(won.actions(rules, 8).contains(&Action::OverrideAbsorbing));
     let (_, next) = won.attacker_wins(rules, 2);
@@ -252,11 +252,11 @@ fn the_attacker_can_name_the_honest_orphan_of_a_race_it_won() {
 #[test]
 fn sibling_uncles_leave_the_attacker_only_the_race_s_first_honest_share() {
     let behind = race(2, 2, Fork::Relevant);
-    assert_eq!(behind.absorbable(Rules::ShareChain), 0b110);
+    assert_eq!(behind.absorbable(Rules::UncleWork), 0b110);
     assert_eq!(behind.absorbable(Rules::SiblingUncles), 0b010);
     // Of its lost shares only the first is a sibling of the honest chain.
     let lost = race(3, 3, Fork::Relevant);
-    let (_, share_chain) = lost.adopt(Rules::ShareChain);
+    let (_, share_chain) = lost.adopt(Rules::UncleWork);
     let (_, siblings) = lost.adopt(Rules::SiblingUncles);
     assert_eq!(
         share_chain.pending,
@@ -276,7 +276,7 @@ fn sibling_uncles_leave_the_attacker_only_the_race_s_first_honest_share() {
 
 #[test]
 fn the_best_policy_plays_on_the_tree_as_the_model_says() {
-    [Rules::ShareChain, Rules::SiblingUncles]
+    [Rules::UncleWork, Rules::SiblingUncles]
         .into_iter()
         .for_each(|rules| {
             let model = Model::build(rules, 6);
@@ -295,7 +295,7 @@ fn the_best_policy_plays_on_the_tree_as_the_model_says() {
 
 #[test]
 fn a_tie_won_by_honest_miners_on_the_attacker_s_side_pays_its_prefix() {
-    let rules = Rules::ShareChain;
+    let rules = Rules::UncleWork;
     let tie = race(3, 1, Fork::Active);
     assert_eq!(tie.tying_prefix(rules), Some(1));
     let events = tie.events(rules, false);
@@ -321,7 +321,7 @@ fn a_tie_won_by_honest_miners_on_the_attacker_s_side_pays_its_prefix() {
 
 #[test]
 fn the_model_s_sm1_matches_the_tree_under_the_share_chain_rules() {
-    let rules = Rules::ShareChain;
+    let rules = Rules::UncleWork;
     let model = Model::build(rules, 12);
     let policy = model.strategy_policy(Strategy::SM1);
     let mdp = model.evaluate(0.3, 0.5, &policy).revenue();
@@ -350,8 +350,8 @@ fn the_tables_cover_the_checks_every_rule_set_and_the_thresholds() {
         "### Check: the best attack played on the tree simulation",
         "### Best attack: Bitcoin (no uncles)",
         "### Best attack: uncles paid, not in fork choice",
-        "### Best attack: share chain (uncle work in fork choice)",
-        "### Best attack: share chain, uncles only siblings (proposed)",
+        "### Best attack: uncle work in fork choice (upstream)",
+        "### Best attack: uncle work, uncles only siblings (proposed)",
         "### Smallest attacker part where the best attack gains",
     ]
     .into_iter()
