@@ -333,7 +333,7 @@ format and genesis re-pin.
   stream's protocol proposal (multistream-select `V1Lazy`), so a relayed
   share no longer waits one round trip for the peer to accept the protocol
   first. Who can peer with whom is unchanged, and Bitcoin nodes keep
-  upstream's negotiation. No share-chain rule change.
+  upstream's negotiation. No share-chain rule change (#243).
 - A failed RPC request to the node logs the method and every cause under
   the request error (refused, closed before answering, timed out), and
   `BitcoindRpcError::Transport` carries the same text (#241).
