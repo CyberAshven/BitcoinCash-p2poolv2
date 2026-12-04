@@ -335,6 +335,32 @@ fn SettingsBuilder() -> impl IntoView {
         connect::plan(&choices, &node)
     });
     let uses_pickaxe = move || plan.with(|plan| plan.route.uses_pickaxe());
+    // Pickaxe's line under the chosen template source: a box to tick where
+    // it is optional (an SV2 device on Knuth), ticked and greyed where the
+    // device or the node needs it.
+    let pickaxe_line = move |source: Templates| {
+        move || {
+            let required = Route::pickaxe_is_required(device.get(), source);
+            let optional = Route::pickaxe_is_optional(device.get(), source);
+            (templates.get() == source && (required || optional)).then(|| {
+                view! {
+                    <label class="builder-pickaxe">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || required || via_pickaxe.get()
+                            prop:disabled=required
+                            on:change=move |event| via_pickaxe.set(event_target_checked(&event))
+                        />
+                        {if required {
+                            "Through Pickaxe (required)"
+                        } else {
+                            "Through Pickaxe (optional)"
+                        }}
+                    </label>
+                }
+            })
+        }
+    };
     view! {
         <div class="help-section">
             <h3>"Build your miner's settings"</h3>
@@ -361,35 +387,21 @@ fn SettingsBuilder() -> impl IntoView {
                         Templates::ThisInstance,
                         "This public P2Pool instance (no node of my own)",
                     )}
+                    {pickaxe_line(Templates::ThisInstance)}
                     {radio(
                         "builder-templates",
                         templates,
                         Templates::Knuth,
                         "SV2-compatible node (e.g. Knuth)",
                     )}
+                    {pickaxe_line(Templates::Knuth)}
                     {radio(
                         "builder-templates",
                         templates,
                         Templates::OtherNode,
                         "Non-SV2-compatible node (e.g. BCHN, BCHD)",
                     )}
-                    {move || {
-                        Route::pickaxe_is_optional(device.get(), templates.get())
-                            .then(|| {
-                                view! {
-                                    <label>
-                                        <input
-                                            type="checkbox"
-                                            prop:checked=move || via_pickaxe.get()
-                                            on:change=move |event| {
-                                                via_pickaxe.set(event_target_checked(&event))
-                                            }
-                                        />
-                                        "Through Pickaxe (optional)"
-                                    </label>
-                                }
-                            })
-                    }}
+                    {pickaxe_line(Templates::OtherNode)}
                 </fieldset>
             </div>
             {move || {

@@ -11,9 +11,9 @@ runs, in one of two setups:
 
 | Who builds the block template | Stratum V2 device | Stratum V1 device |
 |---|---|---|
-| The public P2Pool instance (no node of my own) | Straight to the instance | Through Pickaxe to the instance |
-| Your SV2-compatible node (e.g. Knuth) | Straight to Knuth | Through Pickaxe to Knuth |
-| Your non-SV2-compatible node (e.g. BCHN, BCHD) | Through Pickaxe, which declares the jobs | Through Pickaxe, which declares the jobs |
+| The public P2Pool instance (no node of my own) | Straight to the instance, or through Pickaxe (optional) | Through Pickaxe to the instance (required) |
+| Your SV2-compatible node (e.g. Knuth) | Straight to Knuth, or through Pickaxe to Knuth (optional) | Through Pickaxe to Knuth (required) |
+| Your non-SV2-compatible node (e.g. BCHN, BCHD) | Through Pickaxe, which declares the jobs (required) | Through Pickaxe, which declares the jobs (required) |
 
 [Pickaxe](#pickaxe) is a miner manager and an SV2-to-SV1 translator. It sits
 in front of whatever the devices mine at, the instance or Knuth. A Stratum V1

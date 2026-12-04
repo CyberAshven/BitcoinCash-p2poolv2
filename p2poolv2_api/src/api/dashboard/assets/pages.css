@@ -1262,3 +1262,8 @@ tr.uncle-row {
 .help-section .copy-block {
   white-space: pre-wrap;
 }
+/* The builder's Pickaxe line sits indented under the template source it
+   belongs to. */
+.help-section .builder-pickaxe {
+  margin-left: 1.75rem;
+}
