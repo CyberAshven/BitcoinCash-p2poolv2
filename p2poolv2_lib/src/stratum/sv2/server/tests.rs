@@ -21,9 +21,9 @@ use crate::test_utils::test_bch_prepared_with_payee_count;
 use crate::test_utils::{
     TestSv2Client, bch_template_transaction, test_bch_custom_job, test_bch_custom_job_with_leaves,
     test_bch_prepared, test_bch_prepared_on_anchor, test_bch_prepared_with_cuts,
-    test_bch_solve_custom_job, test_bch_stratum_context, test_coinbase_only_from,
-    test_custom_job_from_payout_outputs, test_declared_coinbase_parts, test_declared_script_head,
-    test_declared_script_prefix, test_payout_outputs_request, test_sv2_authority, test_sv2_setup,
+    test_bch_solve_custom_job, test_bch_stratum_context, test_custom_job_from_payout_outputs,
+    test_declared_coinbase_parts, test_declared_script_head, test_declared_script_prefix,
+    test_payout_outputs_request, test_sv2_authority, test_sv2_setup,
     test_verify_payout_outputs_request,
 };
 use crate::test_utils::{make_test_share_address, setup_test_chain_store_handle};
@@ -89,7 +89,6 @@ async fn withdrawing_work_closes_the_sv2_connection() {
     let (_shutdown_sender, shutdown) = watch::channel(());
     let connection = tokio::spawn(handle_connection(
         stream,
-        std::net::Ipv4Addr::LOCALHOST.into(),
         permit,
         registry,
         Some(Sv2Mining {
@@ -164,7 +163,7 @@ async fn encrypted_bch_job_declaration_modes_install_mine_and_emit() {
         }),
         Some(authority),
         None,
-        test_coinbase_only_from(),
+        true,
         shutdown_receiver,
     ));
     let mut mining = TestSv2Client::connect(address, authority.public_key).await;
@@ -588,7 +587,7 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
         }),
         Some(authority),
         None,
-        test_coinbase_only_from(),
+        true,
         shutdown_receiver,
     ));
     let payout = bitcoin::Address::p2pkh(
@@ -949,7 +948,7 @@ async fn a_moved_anchor_pushes_payout_outputs_stale_and_refuses_earlier_tokens()
         }),
         Some(authority),
         None,
-        test_coinbase_only_from(),
+        true,
         shutdown_receiver,
     ));
     let payout = bitcoin::Address::p2pkh(
@@ -1127,7 +1126,6 @@ async fn disconnect_releases_the_authorized_worker_and_connection_permit() {
     let (_shutdown_sender, shutdown_rx) = watch::channel(());
     let connection = tokio::spawn(handle_connection(
         stream,
-        std::net::Ipv4Addr::LOCALHOST.into(),
         permit,
         Arc::clone(&registry),
         Some(Sv2Mining {
@@ -1856,7 +1854,7 @@ async fn noise_listener_answers_setup_connection_to_a_client_pinning_its_key() {
         None,
         Some(authority),
         None,
-        test_coinbase_only_from(),
+        true,
         shutdown_receiver,
     ));
 
@@ -1887,7 +1885,7 @@ async fn a_client_pinning_another_authority_key_rejects_the_handshake() {
         None,
         Some(authority),
         None,
-        test_coinbase_only_from(),
+        true,
         shutdown_receiver,
     ));
 
@@ -1926,7 +1924,7 @@ async fn served_listener_answers_setup_connection() {
         None,
         None,
         None,
-        test_coinbase_only_from(),
+        true,
         shutdown_receiver,
     ));
 
@@ -1974,7 +1972,7 @@ async fn a_connection_over_the_shared_limit_is_closed() {
         None,
         None,
         None,
-        test_coinbase_only_from(),
+        true,
         shutdown_receiver,
     ));
 
@@ -2032,7 +2030,7 @@ async fn an_extended_client_hears_why_its_channel_closes_when_the_coinbase_outgr
         }),
         Some(authority),
         None,
-        test_coinbase_only_from(),
+        true,
         shutdown_receiver,
     ));
     let mut client = TestSv2Client::connect(address, authority.public_key).await;

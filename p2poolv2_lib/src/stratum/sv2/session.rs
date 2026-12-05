@@ -48,7 +48,6 @@ use framing_sv2::framing::MessageFrame;
 #[cfg(test)]
 use framing_sv2::framing::SerializedFrame;
 use framing_sv2::header::Header as FrameHeader;
-use ipnet::IpNet;
 use job_declaration_sv2::{
     AllocateMiningJobToken, AllocateMiningJobTokenSuccess, DeclareMiningJob, DeclareMiningJobError,
     DeclareMiningJobSuccess, ERROR_CODE_DECLARE_MINING_JOB_INVALID_JOB,
@@ -70,7 +69,6 @@ use mining_sv2::{
     SetCustomMiningJobError,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -397,9 +395,8 @@ pub struct JobRegistry {
     cache: PoolTransactionCache,
     merge_mining: Option<MergeMiningCommitment>,
     tokens: HashMap<Vec<u8>, JobToken>,
-    /// Client addresses Coinbase-Only declarations are taken from; `None`
-    /// takes them from every client.
-    coinbase_only_from: Option<Vec<IpNet>>,
+    /// Whether Coinbase-Only declarations are taken, from every client.
+    takes_coinbase_only: bool,
     /// Bytes of declarations the connections keep for `PushSolution`.
     solvable_bytes: Arc<AtomicUsize>,
     /// The id the next connection gets ([`Self::new_session_id`]).
@@ -415,32 +412,23 @@ impl JobRegistry {
             cache,
             merge_mining,
             tokens: HashMap::with_capacity(8),
-            coinbase_only_from: None,
+            takes_coinbase_only: true,
             solvable_bytes: Arc::new(AtomicUsize::new(0)),
             next_session_id: 0,
         }
     }
 
-    /// Take Coinbase-Only declarations only from clients in `networks`.
+    /// Take Coinbase-Only declarations from every client, or from none.
+    ///
     /// A Coinbase-Only declarator's shares are credited on transactions the
-    /// node never sees, so a node offers it only to clients it trusts.
-    pub(crate) fn with_coinbase_only_from(mut self, networks: Vec<IpNet>) -> Self {
-        self.coinbase_only_from = Some(networks);
+    /// node never sees. The Bitcoin Cash share chain pays nothing for a share
+    /// whose found block never reaches the chain (`BCH_FOUND_BLOCK_RULE_TAG`),
+    /// so a block withheld or made invalid earns its declarator nothing, and
+    /// the node takes the mode from anyone. A node without that rule, or
+    /// whose operator turned the mode off, takes it from no one.
+    pub(crate) fn with_coinbase_only(mut self, takes: bool) -> Self {
+        self.takes_coinbase_only = takes;
         self
-    }
-
-    /// Whether a client at `peer` may declare Coinbase-Only jobs. An
-    /// IPv4-mapped IPv6 address counts as its IPv4 address. Without a known
-    /// address only a node with no allowlist takes it.
-    fn takes_coinbase_only_from(&self, peer: Option<IpAddr>) -> bool {
-        match (&self.coinbase_only_from, peer) {
-            (None, _) => true,
-            (Some(networks), Some(peer)) => {
-                let peer = peer.to_canonical();
-                networks.iter().any(|network| network.contains(&peer))
-            }
-            (Some(_), None) => false,
-        }
     }
 
     /// Transactions a ready token will mine, in CTOR.
@@ -585,9 +573,6 @@ pub struct Sv2Connection {
     mode: Option<JobDeclarationMode>,
     mining: bool,
     work_selection: bool,
-    /// The client's address, which decides whether it may declare
-    /// Coinbase-Only jobs.
-    peer: Option<IpAddr>,
     /// Full-Template declarations made on this connection that still wait
     /// for `ProvideMissingTransactionsSuccess`, by the client's request id.
     /// Request ids are chosen by each client, so two connections can use the
@@ -635,7 +620,6 @@ impl Sv2Connection {
             mode: None,
             mining: false,
             work_selection: false,
-            peer: None,
             pending_declarations: HashMap::with_capacity(4),
             dropped_declarations: VecDeque::new(),
             payout_outputs: false,
@@ -648,12 +632,6 @@ impl Sv2Connection {
             large_templates: false,
             declared_pages: HashMap::new(),
         }
-    }
-
-    /// The connection of a client at `peer`.
-    pub(crate) fn with_peer(mut self, peer: IpAddr) -> Self {
-        self.peer = Some(peer);
-        self
     }
 
     /// Accept `incoming` and return the response frames it completed.
@@ -1014,14 +992,14 @@ impl Sv2Connection {
                 } else {
                     JobDeclarationMode::CoinbaseOnly
                 };
-                // Coinbase-Only only from clients the operator lists; the
-                // error names the flag the client must set (sv2-spec 3.x).
+                // Coinbase-Only unless this node refuses it; the error
+                // names the flag the client must set (sv2-spec 3.x).
                 if mode == JobDeclarationMode::CoinbaseOnly
                     && !self
                         .registry
                         .lock()
                         .expect("job registry lock")
-                        .takes_coinbase_only_from(self.peer)
+                        .takes_coinbase_only
                 {
                     self.mode = None;
                     self.mining = false;

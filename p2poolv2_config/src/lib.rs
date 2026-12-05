@@ -12,13 +12,11 @@ use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
 use bitcoin::{Address, Network, PubkeyHash};
 use bitcoindrpc::BitcoinRpcConfig;
-use ipnet::IpNet;
 use p2poolv2_wallet::Address as ShareAddress;
 use p2poolv2_wallet::bch_share::{self, BchShareAddress, BchShareNetwork};
 pub use p2poolv2_wallet::payout_address::PayoutAddress;
 use serde::Deserialize;
 use std::marker::PhantomData;
-use std::net::IpAddr;
 use std::str::FromStr;
 
 /// Default version mask for BIP 323 version rolling.
@@ -484,17 +482,19 @@ pub struct StratumConfig<State = Raw> {
     /// Defaults to [`DEFAULT_SV2_CERT_VALIDITY_SECS`].
     #[serde(default)]
     pub sv2_cert_validity_secs: Option<u64>,
-    /// Client addresses a Stratum V2 Job Declaration connection may use
-    /// Coinbase-Only mode from, as IP addresses or CIDR ranges. In that mode
-    /// the node credits shares on a template it never sees, so by default
-    /// only this computer may use it (`127.0.0.0/8` and `::1`). Full-Template
-    /// declarations, whose templates the node checks, are taken from
-    /// anywhere. `[]` refuses Coinbase-Only from every client;
-    /// `["0.0.0.0/0", "::/0"]` takes it from every client. A refused client
-    /// gets `SetupConnection.Error` `unsupported-feature-flags` naming the
-    /// `DECLARE_TX_DATA` flag it must set.
-    #[serde(default = "default_sv2_coinbase_only_from")]
-    pub sv2_coinbase_only_from: Vec<String>,
+    /// Whether a Stratum V2 Job Declaration connection may use Coinbase-Only
+    /// mode, in which the node never sees the job's transactions. The
+    /// Bitcoin Cash share chain pays nothing for a share whose found block
+    /// never reaches the chain later blocks build on (`found-block-on-chain`),
+    /// so a declarator gains nothing by withholding a block or making it
+    /// invalid, and every client may use the mode. `false` refuses it from
+    /// every client, which then gets `SetupConnection.Error`
+    /// `unsupported-feature-flags` naming the `DECLARE_TX_DATA` flag it must
+    /// set. Full-Template declarations, whose blocks the node checks, are
+    /// always taken. A node without that rule, on Bitcoin or in Hydrapool
+    /// mode, refuses Coinbase-Only whatever this says.
+    #[serde(default = "default_sv2_coinbase_only")]
+    pub sv2_coinbase_only: bool,
     /// Where block templates come from. `rpc`, the default and what every
     /// existing configuration uses, asks the node in `[bitcoinrpc]`.
     /// `rpc_light` asks the same node for light templates, which leave the
@@ -588,9 +588,6 @@ pub struct StratumConfig<State = Raw> {
     /// The checked Template Provider, set when `template_source` is `sv2`.
     #[serde(skip)]
     pub template_provider: Option<TemplateProvider>,
-    /// `sv2_coinbase_only_from`, parsed.
-    #[serde(skip)]
-    pub sv2_coinbase_only_networks: Vec<IpNet>,
 
     #[serde(skip)]
     #[serde(default)]
@@ -800,7 +797,6 @@ impl StratumConfig<Raw> {
             self.template_provider_authority_public_key.as_deref(),
             self.template_provider_proxy.as_deref(),
         )?;
-        let sv2_coinbase_only_networks = parse_client_networks(&self.sv2_coinbase_only_from)?;
         validate_listeners(
             self.chain,
             self.bitcoin_cash_network,
@@ -833,7 +829,7 @@ impl StratumConfig<Raw> {
             sv2_authority_public_key: self.sv2_authority_public_key,
             sv2_authority_secret_key: self.sv2_authority_secret_key,
             sv2_cert_validity_secs: self.sv2_cert_validity_secs,
-            sv2_coinbase_only_from: self.sv2_coinbase_only_from,
+            sv2_coinbase_only: self.sv2_coinbase_only,
             template_source: self.template_source,
             template_provider_address: self.template_provider_address,
             template_provider_authority_public_key: self.template_provider_authority_public_key,
@@ -855,7 +851,6 @@ impl StratumConfig<Raw> {
             bch_miner_address,
             sv2_authority,
             template_provider,
-            sv2_coinbase_only_networks,
             _state: PhantomData,
         })
     }
@@ -1384,7 +1379,7 @@ impl StratumConfig<Raw> {
             sv2_authority_public_key: None,
             sv2_authority_secret_key: None,
             sv2_cert_validity_secs: None,
-            sv2_coinbase_only_from: default_sv2_coinbase_only_from(),
+            sv2_coinbase_only: default_sv2_coinbase_only(),
             template_source: TemplateSource::Rpc,
             template_provider_address: None,
             template_provider_authority_public_key: None,
@@ -1406,7 +1401,6 @@ impl StratumConfig<Raw> {
             bch_miner_address: None,
             sv2_authority: None,
             template_provider: None,
-            sv2_coinbase_only_networks: Vec::new(),
             _state: PhantomData,
         }
     }
@@ -1799,26 +1793,9 @@ fn default_wait_for_chain_sync() -> bool {
     true
 }
 
-/// This computer: IPv4 and IPv6 loopback.
-fn default_sv2_coinbase_only_from() -> Vec<String> {
-    vec!["127.0.0.0/8".to_string(), "::1/128".to_string()]
-}
-
-/// Parse client address ranges: each an IP address or a CIDR range.
-fn parse_client_networks(entries: &[String]) -> Result<Vec<IpNet>, ConfigError> {
-    entries
-        .iter()
-        .map(|entry| {
-            entry
-                .parse::<IpNet>()
-                .or_else(|_| entry.parse::<IpAddr>().map(IpNet::from))
-                .map_err(|_| ConfigError {
-                    message: format!(
-                        "sv2_coinbase_only_from: {entry:?} is not an IP address or CIDR range"
-                    ),
-                })
-        })
-        .collect()
+/// Coinbase-Only is taken from every client unless the operator refuses it.
+fn default_sv2_coinbase_only() -> bool {
+    true
 }
 
 fn default_pplns_ttl_days() -> u64 {
