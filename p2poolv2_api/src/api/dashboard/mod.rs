@@ -259,10 +259,13 @@ fn share_page(
     (Some(tip), paging, rows)
 }
 
-/// Max shares the sharechain tab loads from the store: the range's samples
-/// plus the trailing hour the difficulty / uncle / weak windows need, with
-/// room for ~17 s intervals (the fixture chain) over a month.
-const SHARE_SERIES_MAX: u32 = 3000;
+/// Max shares the sharechain tab loads from the store: a safety ceiling,
+/// sized from the chain itself rather than a fixture. Full retention (30
+/// days) at the ideal 10 s share interval is ~260,000 shares, so 300,000
+/// covers every window the API allows with margin, while the time stop
+/// below ends the walk at window + trailing hour on any chain at or above
+/// the ideal interval.
+const SHARE_SERIES_MAX: u32 = 300_000;
 
 /// One share as the sharechain tab needs it: time, height, difficulty,
 /// the timestamps of its uncles (for counting uncle lines) and its weak
@@ -290,6 +293,13 @@ pub(crate) fn share_series(state: &AppState, window_secs: u64) -> Vec<ShareSerie
     // Page backwards: each loop steps down by up to PAGE_HEIGHT_STEP
     // heights, requesting shares through query_shares.
     const PAGE_HEIGHT_STEP: u32 = 100;
+    // The newest share the walk has seen so far: the tip's time, frozen at
+    // the first batch. The stop below measures every batch against this
+    // tip, not against its own newest share -- a single batch spans only
+    // PAGE_HEIGHT_STEP heights (~1,000 s at the ideal 10 s interval), so a
+    // batch-relative comparison would never reach window + 3600 s and the
+    // walk would run to the count ceiling instead.
+    let mut newest_seen: Option<u64> = None;
     let mut hi = tip;
     loop {
         let lo = hi.saturating_sub(PAGE_HEIGHT_STEP - 1);
@@ -300,7 +310,8 @@ pub(crate) fn share_series(state: &AppState, window_secs: u64) -> Vec<ShareSerie
         if shares.is_empty() {
             break;
         }
-        let newest_time = u64::from(shares.iter().map(|s| s.timestamp).max().unwrap_or(0));
+        let batch_newest = u64::from(shares.iter().map(|s| s.timestamp).max().unwrap_or(0));
+        let newest_time = newest_seen.get_or_insert(batch_newest);
         for share in &shares {
             collected.push(ShareSeriesItem {
                 time: share.timestamp,

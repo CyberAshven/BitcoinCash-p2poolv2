@@ -76,7 +76,7 @@ use crate::shares::transactions::coinbase::compute_witness_root;
 use crate::shares::witness_commitment::WitnessCommitment;
 #[cfg(test)]
 use crate::sim_overrides;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 #[cfg(test)]
 use crate::stratum;
@@ -1823,6 +1823,75 @@ pub async fn build_confirmed_chain_owned_from(
         confirm_test_block(chain_store_handle, &block).await;
         blocks.push(block);
     }
+    blocks
+}
+
+/// Seed `length` confirmed shares above a freshly initialised genesis in one
+/// batch: headers and the confirmed index only, no block bodies and no
+/// organisation. Returns the blocks indexed by height, genesis at 0.
+///
+/// The tip (height `length`) is stamped `newest_time` and each share one
+/// `interval_secs` older than its child, and the genesis is stamped one
+/// further interval back, so the whole chain reads like a live chain's
+/// timestamps to header and height readers -- the sharechain series walk,
+/// for one. A seeded share carries no coinbase and no transactions, so a
+/// test that spends or validates blocks must build them with
+/// `build_confirmed_test_chain` instead.
+#[cfg(any(test, feature = "test-utils"))]
+pub async fn seed_confirmed_test_chain(
+    chain_store_handle: &ChainStoreHandle,
+    length: u32,
+    newest_time: u32,
+    interval_secs: u32,
+) -> Vec<ShareBlock> {
+    //* Stamp a genesis on the same timeline the seeded shares follow.
+    let genesis_block = TestShareBlockBuilder::new()
+        .time(newest_time.saturating_sub(length * interval_secs))
+        .build();
+    chain_store_handle
+        .init_or_setup_genesis(genesis_block.clone())
+        .await
+        .unwrap();
+    let mut blocks = Vec::with_capacity(length as usize + 1);
+    blocks.push(genesis_block.clone());
+    let mut prev_hash = genesis_block.block_hash();
+    let store = chain_store_handle.store_handle().store();
+    let mut batch = Store::get_write_batch();
+    let mut chain_work = genesis_block.header.get_work();
+    //* Link, stamp and index each share in the same batch.
+    for height in 1..=length {
+        let header = TestShareBlockBuilder::new()
+            .prev_share_blockhash(prev_hash.to_string())
+            .time(newest_time.saturating_sub((length - height) * interval_secs))
+            .build()
+            .header;
+        prev_hash = header.block_hash();
+        chain_work = chain_work + header.get_work();
+        store.add_share_header(&header, &mut batch).unwrap();
+        let metadata = BlockMetadata {
+            expected_height: Some(height),
+            chain_work,
+            status: Status::BlockValid,
+            chain: ChainMembership::Confirmed,
+        };
+        store
+            .update_block_metadata(&prev_hash, &metadata, &mut batch)
+            .unwrap();
+        store
+            .put_confirmed_entry(height, &prev_hash, &mut batch)
+            .unwrap();
+        blocks.push(ShareBlock {
+            header,
+            transactions: Vec::new(),
+            template_merkle_branches: Vec::new(),
+            bitcoin_coinbase: empty_bitcoin_coinbase(),
+            weak_shares: Vec::new(),
+            pruned_weak_shares: None,
+        });
+    }
+    //* Name the seeded tip the confirmed top.
+    store.set_top_confirmed_height(length, &mut batch);
+    store.commit_batch(batch).unwrap();
     blocks
 }
 

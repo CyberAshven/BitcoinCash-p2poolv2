@@ -393,7 +393,7 @@ impl Store {
     /// index (SpendsIndex not needed because their outputs are unspendable
     /// via coinbase_root_height check, and these blocks are far below the
     /// history window).
-    pub(super) fn put_confirmed_entry(
+    pub(crate) fn put_confirmed_entry(
         &self,
         height: Height,
         blockhash: &BlockHash,
