@@ -334,6 +334,8 @@ fn SettingsBuilder() -> impl IntoView {
         };
         connect::plan(&choices, &node)
     });
+    // Its own memo, so its Copy button keeps its state while other fields change.
+    let share_shown = Memo::new(move |_| plan.with(|plan| plan.share_address.clone()));
     let uses_pickaxe = move || plan.with(|plan| plan.route.uses_pickaxe());
     // Pickaxe's line under the chosen template source: a box to tick where
     // it is optional (an SV2 device on Knuth), ticked and greyed where the
@@ -442,6 +444,18 @@ fn SettingsBuilder() -> impl IntoView {
                         "a P2PKH address of your own wallet",
                         share_owner,
                     )}
+                    {move || {
+                        share_shown
+                            .get()
+                            .map(|address| {
+                                view! {
+                                    <CopyBlock block=connect::Block {
+                                        title: "Your share address".to_string(),
+                                        body: address,
+                                    }/>
+                                }
+                            })
+                    }}
                 </div>
                 <div>{text_field("builder-worker", "Worker name", "rig1", worker)}</div>
             </div>

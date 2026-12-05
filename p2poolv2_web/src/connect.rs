@@ -220,6 +220,8 @@ pub struct Plan {
     pub notes: Vec<String>,
     /// Inputs the builder can't use, each with what to change.
     pub problems: Vec<String>,
+    /// The share owner under the share prefix, once a usable one is typed.
+    pub share_address: Option<String>,
 }
 
 /// Build the settings for `choices` at `node`. Missing or unusable inputs
@@ -487,6 +489,7 @@ pub fn plan(choices: &Choices, node: &Node) -> Plan {
         blocks,
         notes,
         problems,
+        share_address: share,
     }
 }
 
@@ -1024,6 +1027,25 @@ mod tests {
             text(&plan)
         );
         assert!(!text(&plan).contains("tp2pool:"));
+        assert_eq!(plan.share_address, None);
+    }
+
+    #[test]
+    fn test_the_typed_share_owner_is_shown_under_the_share_prefix() {
+        let mut choices = choices(Device::Sv2, Templates::ThisInstance);
+        choices.share_owner = "bchtest:qr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hr".to_string();
+        let shown = plan(&choices, &chipnet_node()).share_address;
+        let share = share_address(&choices.share_owner, Some(Network::Chipnet))
+            .unwrap()
+            .unwrap();
+        assert!(share.starts_with("tp2pool:q"), "{share}");
+        assert_eq!(shown, Some(share));
+
+        // One wrong character: nothing is shown, and the problem says why.
+        choices.share_owner = "bchtest:qr7fzmep8g7h7ymfxy74lgc0v950j3r295pdnvy3hq".to_string();
+        let plan = plan(&choices, &chipnet_node());
+        assert_eq!(plan.share_address, None);
+        assert!(!plan.problems.is_empty());
     }
 
     #[test]
