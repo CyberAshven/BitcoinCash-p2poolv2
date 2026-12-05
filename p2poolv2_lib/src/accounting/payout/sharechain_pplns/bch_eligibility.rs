@@ -19,8 +19,22 @@
 //! stored only once its BCH prev is known, and the headers a share needs
 //! travel with it (`shares::bch_carried_headers`), so every node that
 //! validated a window knows the same places and pays the same shares.
+//!
+//! A share whose bitcoin header found a block is paid only by a block whose
+//! chain holds that block (`BCH_FOUND_BLOCK_RULE_TAG`). The share found a
+//! block when its hash meets the nBits Bitcoin Cash requires of a block on
+//! its BCH prev ([`BchProof::found_block`]), whatever nBits its miner wrote.
+//! A block withheld, invalid on Bitcoin Cash or orphaned never joins the
+//! chain later blocks build on, so its share earns nothing in their payouts,
+//! while an honest block's share is paid by every block built after it. The
+//! share keeps its place and its work in the window, like a share off the
+//! chain. This is what lets a node credit a Coinbase-Only declaration, whose
+//! transactions it never sees: if they make the block invalid, the share
+//! that found it earns nothing.
 
-use bitcoin::BlockHash;
+use crate::shares::bch_headers::{BchHeaderRules, KnownBchHeader};
+use bitcoin::block::Header;
+use bitcoin::{BlockHash, CompactTarget, Target};
 
 /// Where a known BCH block sits: its height and its parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,9 +127,48 @@ impl PayingChain {
                 == Some(&place.parent)
     }
 
+    /// Whether `block` is on this chain at `height`.
+    pub(super) fn holds(&self, block: &BlockHash, height: u32) -> bool {
+        self.hash_at(height) == Some(block)
+    }
+
     /// The blocks on this chain, top first.
     pub(super) fn hashes(&self) -> &[BlockHash] {
         &self.hashes
+    }
+}
+
+/// What a share's bitcoin header shows of the block it may have found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct BchProof {
+    /// The header's hash: the block, if the share found one.
+    pub(super) block: BlockHash,
+    /// The header's time, which on a test network picks the nBits required.
+    time: u32,
+    /// The nBits the miner wrote, the target only where this node does not
+    /// check nBits.
+    bits: CompactTarget,
+}
+
+impl BchProof {
+    /// The proof `header` shows.
+    pub(super) fn of(header: &Header) -> Self {
+        Self {
+            block: header.block_hash(),
+            time: header.time,
+            bits: header.bits,
+        }
+    }
+
+    /// Whether the header found a block on `parent`: its hash meets the
+    /// nBits Bitcoin Cash requires of a block there at its time.
+    ///
+    /// The nBits the miner wrote counts only where `rules` do not check
+    /// nBits (scalenet). Anywhere else a miner writing harder nBits would
+    /// make the block invalid and still not count as having found it.
+    pub(super) fn found_block(&self, rules: &BchHeaderRules, parent: &KnownBchHeader) -> bool {
+        let bits = rules.required_bits(parent, self.time).unwrap_or(self.bits);
+        Target::from_compact(bits).is_met_by(self.block)
     }
 }
 

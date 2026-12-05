@@ -302,9 +302,11 @@ What does get checked against BCHN:
   ([Job Declaration](../bch-job-declaration.md)).
 
 A found block that turns out invalid is rejected by BCHN and every other
-Bitcoin Cash node, and its finder loses the block. The share itself still
-earns in the share chain; [Known attacks](../known-attacks.md) covers the
-withholding attacks this allows.
+Bitcoin Cash node, and its finder loses the block. Its share earns nothing
+either: a coinbase pays a share that found a block only when the paying
+chain holds that block
+([A share that found a block](current-chain.md#a-share-that-found-a-block)).
+[Known attacks](../known-attacks.md) covers the withholding that remains.
 
 ## How deep validation goes
 
