@@ -604,6 +604,15 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             Arc::new(ShareChainWeights::new(window, chain_store_handle.clone()))
                 as Arc<dyn AnchorWeights>
         });
+    // Coinbase-Only credits shares on transactions this node never sees. The
+    // Bitcoin Cash share chain pays a share whose found block never reaches
+    // the chain nothing (`found-block-on-chain`), so there the mode is open
+    // unless the operator turns it off. Without the rule, on Bitcoin or in
+    // Hydrapool, it is refused.
+    let takes_coinbase_only = stratum_config.sv2_coinbase_only
+        && stratum_config.mode == PoolMode::P2poolv2
+        && share_chain == Chain::BitcoinCash
+        && stratum_config.bitcoin_cash_network.is_some();
     let sv2_listener = stratum_config.sv2_port.map(|port| Sv2Listener {
         port,
         pool_transactions: pool_transactions.clone(),
@@ -613,7 +622,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         },
         authority: stratum_config.sv2_authority(),
         anchor_weights,
-        coinbase_only_from: stratum_config.sv2_coinbase_only_networks.clone(),
+        takes_coinbase_only,
     });
 
     tokio::spawn(async move {

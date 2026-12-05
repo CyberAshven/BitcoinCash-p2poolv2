@@ -4450,7 +4450,6 @@ dependencies = [
  "bitcoin",
  "bitcoindrpc",
  "config",
- "ipnet",
  "p2poolv2_coinbase_tag",
  "p2poolv2_wallet",
  "serde",
@@ -4506,7 +4505,6 @@ dependencies = [
  "futures",
  "hex",
  "hmac 0.13.0",
- "ipnet",
  "job_declaration_sv2",
  "k256 0.14.0",
  "libauth",
@@ -4721,9 +4719,11 @@ dependencies = [
  "gloo-net",
  "gloo-timers 0.3.0",
  "leptos",
+ "p2poolv2_wallet",
  "serde",
  "serde_json",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
 ]
 

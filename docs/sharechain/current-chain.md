@@ -30,7 +30,10 @@ carry their one-minute-block ticks, see
   prev is `Recoverable` until its header arrives. Share headers, and so fork
   choice, never wait on it;
 - the payout rule
-  (`p2poolv2_lib/src/accounting/payout/sharechain_pplns/bch_eligibility.rs`).
+  (`p2poolv2_lib/src/accounting/payout/sharechain_pplns/bch_eligibility.rs`),
+  which also pays a share that found a block only when the paying chain
+  holds that block (`found-block-on-chain`, see
+  [A share that found a block](#a-share-that-found-a-block)).
 
 This page explains the attack, the design, and what it needs on Bitcoin
 Cash. The full design, with its formal model and this fork's deviations, is
@@ -118,6 +121,43 @@ spend. A window pays it only when it pays no other share or uncle
 (`genesis-last-resort`): the payout of the share built right on it, and of a
 window with no other work on the paying chain. So no mined work's payout is
 ever burned to that key.
+
+## A share that found a block
+
+A share found a block when its hash meets the nBits Bitcoin Cash requires of
+a block on its BCH prev. That block sits one height above the share's BCH
+prev, and a coinbase pays the share only if the paying chain holds it there
+(`found-block-on-chain`):
+
+| The block the share found | Paid | When |
+|---|---|---|
+| On the paying chain | yes | it was broadcast, valid, and the paying block builds on it |
+| Beside a block on the paying chain, or beside the paying block | no | it lost an orphan race |
+| Never on any chain | no | it was withheld, or its transactions made it invalid |
+
+The nBits are the ones the header check requires after the share's known BCH
+prev, not the ones in the share's own header. Bitcoin Cash checks only a
+found block's nBits, so a miner who writes harder nBits, which its hash
+misses, makes the block invalid without escaping the rule.
+
+The share keeps its place and its work in the window and earns nothing, like
+a share off the chain. An uncle whose block is not on the chain earns nothing,
+and its nephew no bonus for it. A coinbase built on the found block's own BCH
+prev, before the found block reaches it, leaves the finder out; such a block
+would compete with the found one. Every block built after the found block
+pays its share. Weak shares never find a block on mainnet: a weak share
+misses its own share target, the minimum, which is far easier there than
+Bitcoin Cash's.
+
+Without the rule a share earned whether or not its block ever reached the
+chain. A miner on its own node could publish a winning share and never
+broadcast the block, and a Coinbase-Only Job Declaration client, the only
+one able to broadcast its block (SV2 specification 6.3.1), could withhold
+it or make it invalid with transactions the node never sees, and still be
+credited. With the rule each loses that share's credit on every node, which
+leaves them where a miner who never sends a winning share is: no pool can
+stop that, and it costs the withholder its own reward. So a node takes
+Coinbase-Only from every miner ([Job Declaration](../bch-job-declaration.md#coinbase-only-for-every-miner)).
 
 ## Why not reject stale work instead
 
@@ -208,6 +248,11 @@ cannot require different nBits of one header and split the share chain.
   full block of proof of work.
 - Shares on the second block of a losing two-block orphan race earn nothing;
   such races are rare.
+- A share whose own block loses an orphan race earns nothing in later
+  payouts. Two P2Pool blocks at one height are rare on mainnet. On a test
+  network's minimum-difficulty blocks, and on regtest, where nearly every
+  share meets the target, a share mined before the node's template moves on
+  to a block just found finds a competing block and earns nothing.
 - Payout variance rises during a fork war.
 
 Still run your own BCHN, or a Template Provider you trust, and keep it well

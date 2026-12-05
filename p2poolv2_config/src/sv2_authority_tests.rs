@@ -9,37 +9,20 @@ use super::*;
 const SECRET_KEY: &str = "zmBEmPhqo3A92FkiLVvyCz6htc3e53ph3ZbD4ASqGaLjwnFLi";
 const PUBLIC_KEY: &str = "9bDuixKmZqAJnrmP746n8zU1wyAQRrus7th9dxnkPg6RzQvCnan";
 
+/// The sample config leaves `sv2_coinbase_only` commented out: every
+/// client may use Coinbase-Only.
 #[test]
-fn coinbase_only_is_taken_from_loopback_by_default() {
-    let config = StratumConfig::<Raw>::new_for_test_default()
-        .parse()
-        .unwrap();
-    let expected: Vec<IpNet> = vec!["127.0.0.0/8".parse().unwrap(), "::1/128".parse().unwrap()];
-    assert_eq!(config.sv2_coinbase_only_networks, expected);
+fn coinbase_only_is_taken_by_default() {
+    let config = Config::load("../config.sample.toml").unwrap();
+    assert!(config.stratum.sv2_coinbase_only);
 }
 
 #[test]
-fn coinbase_only_clients_may_be_addresses_or_ranges() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.sv2_coinbase_only_from = vec!["100.64.0.9".to_string(), "10.0.0.0/8".to_string()];
-    let parsed = config.parse().unwrap();
-    let expected: Vec<IpNet> = vec![
-        "100.64.0.9/32".parse().unwrap(),
-        "10.0.0.0/8".parse().unwrap(),
-    ];
-    assert_eq!(parsed.sv2_coinbase_only_networks, expected);
-}
-
-#[test]
-fn a_coinbase_only_client_that_is_not_an_address_is_rejected() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.sv2_coinbase_only_from = vec!["my-kth.example".to_string()];
-    let error = config.parse().unwrap_err();
-    assert!(
-        error.message.contains("sv2_coinbase_only_from"),
-        "{}",
-        error.message
-    );
+fn the_operator_can_refuse_coinbase_only() {
+    temp_env::with_var("P2POOL_STRATUM__SV2_COINBASE_ONLY", Some("false"), || {
+        let config = Config::load("../config.sample.toml").unwrap();
+        assert!(!config.stratum.sv2_coinbase_only);
+    });
 }
 
 #[test]

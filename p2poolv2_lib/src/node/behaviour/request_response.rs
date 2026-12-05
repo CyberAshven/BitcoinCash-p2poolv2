@@ -12,8 +12,9 @@ use crate::accounting::payout::coinbase_budget::bch_payout_rule_tag;
 use crate::accounting::payout::payout_levels::BCH_PAYOUT_LEVELS_RULE_TAG;
 use crate::accounting::payout::sharechain_pplns::payout_rights::BCH_PAYOUT_HOLDER_RULE_TAG;
 use crate::accounting::payout::sharechain_pplns::pplns_window::{
-    BCH_COINBASE_MATURITY, BCH_GENESIS_LAST_RESORT_RULE_TAG, BCH_PER_SHARE_CUTS_RULE_TAG,
-    BCH_PPLNS_WINDOW_BLOCKS, BCH_WORK_WEIGHT_RULE_TAG, bch_depth_rule_tag,
+    BCH_COINBASE_MATURITY, BCH_FOUND_BLOCK_RULE_TAG, BCH_GENESIS_LAST_RESORT_RULE_TAG,
+    BCH_PER_SHARE_CUTS_RULE_TAG, BCH_PPLNS_WINDOW_BLOCKS, BCH_WORK_WEIGHT_RULE_TAG,
+    bch_depth_rule_tag,
 };
 use crate::config::Chain;
 use crate::node::messages::{MAX_P2P_MESSAGE_SIZE, Message, RawMessage};
@@ -68,7 +69,7 @@ fn share_chain_rule_tag(chain: Chain) -> Option<String> {
     match chain {
         Chain::Bitcoin => None,
         Chain::BitcoinCash => Some(format!(
-            "pplns-k{BCH_PPLNS_WINDOW_BLOCKS}-m{BCH_COINBASE_MATURITY}/{BCH_ASERT_ANCHOR_TAG}/{BCH_SHARE_TRADE_RULE_TAG}/{BCH_PAYOUT_HOLDER_RULE_TAG}/{}/{BCH_PER_SHARE_CUTS_RULE_TAG}/{BCH_UNCLE_ONCE_RULE_TAG}/{BCH_SHARE_BODY_RULE_TAG}/{BCH_PAYOUT_SCRIPT_RULE_TAG}/{}/{}/{}/{BCH_NO_SEGWIT_RULE_TAG}/{BCH_WORK_WEIGHT_RULE_TAG}/{BCH_MERGE_MINING_RULE_TAG}/{BCH_SHARE_VERSION_RULE_TAG}/{BCH_CURRENT_CHAIN_RULE_TAG}/{BCH_GENESIS_LAST_RESORT_RULE_TAG}/{BCH_BAND_RULE_TAG}/{BCH_PAYOUT_LEVELS_RULE_TAG}/{BCH_WEAK_SHARE_RULE_TAG}/{BCH_OWN_WORK_RULE_TAG}",
+            "pplns-k{BCH_PPLNS_WINDOW_BLOCKS}-m{BCH_COINBASE_MATURITY}/{BCH_ASERT_ANCHOR_TAG}/{BCH_SHARE_TRADE_RULE_TAG}/{BCH_PAYOUT_HOLDER_RULE_TAG}/{}/{BCH_PER_SHARE_CUTS_RULE_TAG}/{BCH_UNCLE_ONCE_RULE_TAG}/{BCH_SHARE_BODY_RULE_TAG}/{BCH_PAYOUT_SCRIPT_RULE_TAG}/{}/{}/{}/{BCH_NO_SEGWIT_RULE_TAG}/{BCH_WORK_WEIGHT_RULE_TAG}/{BCH_MERGE_MINING_RULE_TAG}/{BCH_SHARE_VERSION_RULE_TAG}/{BCH_CURRENT_CHAIN_RULE_TAG}/{BCH_GENESIS_LAST_RESORT_RULE_TAG}/{BCH_BAND_RULE_TAG}/{BCH_PAYOUT_LEVELS_RULE_TAG}/{BCH_WEAK_SHARE_RULE_TAG}/{BCH_OWN_WORK_RULE_TAG}/{BCH_FOUND_BLOCK_RULE_TAG}",
             bch_payout_rule_tag(),
             bch_merkle_rule_tag(),
             bch_depth_rule_tag(),
@@ -541,7 +542,7 @@ mod tests {
         assert_eq!(
             network_prologue(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash),
             format!(
-                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/weak-by-hash/without-payouts/headers-resume/1.0.0"
+                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/weak-by-hash/without-payouts/headers-resume/1.0.0"
             )
         );
     }
@@ -563,12 +564,12 @@ mod tests {
         assert_ne!(current, before, "weak shares by hash change the messages");
         assert!(
             current.ends_with(
-                "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/weak-by-hash/without-payouts/headers-resume/1.0.0"
+                "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/weak-by-hash/without-payouts/headers-resume/1.0.0"
             ),
             "{current}"
         );
         assert!(
-            before.ends_with("/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/1.0.0"),
+            before.ends_with("/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/1.0.0"),
             "{before}"
         );
         let kad = kad_protocol_string(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
@@ -760,6 +761,31 @@ mod tests {
         );
     }
 
+    /// A chipnet node from before the found-block rule derived the string
+    /// ending `.../own-work/1.0.0`. It pays the share of a block that is not
+    /// on the paying chain, a block withheld, invalid or orphaned, so it
+    /// builds other coinbases; the new string differs and the two cannot
+    /// negotiate.
+    #[test]
+    fn test_bitcoin_cash_protocol_string_differs_from_the_string_before_the_found_block_rule() {
+        let genesis_hash = bch_genesis::build(BchShareNetwork::Chipnet)
+            .unwrap()
+            .block_hash();
+        let current = rules_only(network_prologue(
+            bitcoin::Network::Testnet,
+            Chain::BitcoinCash,
+            genesis_hash,
+        ));
+        let before = current.replace("/own-work/found-block-on-chain/", "/own-work/");
+
+        assert_ne!(current, before, "found block flag day");
+        assert!(
+            current.ends_with("/own-work/found-block-on-chain/1.0.0"),
+            "{current}"
+        );
+        assert!(before.ends_with("/own-work/1.0.0"), "{before}");
+    }
+
     /// A chipnet node from before mining on the current chain derived the
     /// string ending `.../version-vote/1.0.0`. It cannot read share messages
     /// carrying Bitcoin Cash headers, so the new string differs and the two
@@ -775,7 +801,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/",
+            "/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/",
             "/",
         );
 
@@ -798,7 +824,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/",
+            "/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/",
             "/",
         );
 
@@ -821,7 +847,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/",
+            "/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/",
             "/",
         );
 
@@ -844,7 +870,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/",
+            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/",
             "/",
         );
 
@@ -867,7 +893,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/",
+            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/",
             "/levels-546x2/",
         );
 
@@ -892,7 +918,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/",
+            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/",
             "/levels-546x2/weak-64-500-6/",
         );
 
@@ -919,7 +945,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/",
+            "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/",
             "/levels-546x2/weak2-64-500-6/",
         );
 
@@ -965,14 +991,14 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/",
+            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/",
             "/weak2-64-100-48-256/",
         );
 
         assert_ne!(current, before, "carried weak time flag day");
         assert!(
             current.ends_with(
-                "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/1.0.0"
+                "/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/1.0.0"
             ),
             "{current}"
         );
@@ -995,7 +1021,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/",
+            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/",
             "/weak3-64-100-48-256/",
         );
 
@@ -1022,7 +1048,7 @@ mod tests {
             genesis_hash,
         ));
         let before = current.replace(
-            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/",
+            "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/",
             "/weak4-640-100-48-256-320-64-4096-64-32/",
         );
 
@@ -1048,7 +1074,7 @@ mod tests {
             Chain::BitcoinCash,
             genesis_hash,
         ));
-        let before = current.replace("/own-work/", "/");
+        let before = current.replace("/own-work/found-block-on-chain/", "/");
 
         assert_ne!(current, before, "own work flag day");
         assert!(
@@ -1079,7 +1105,7 @@ mod tests {
         );
         assert!(
             before.ends_with(
-                "/levels-546x2/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/1.0.0"
+                "/levels-546x2/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/1.0.0"
             ),
             "{before}"
         );
@@ -1173,7 +1199,7 @@ mod tests {
         assert_eq!(
             kad_protocol_string(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash),
             format!(
-                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/weak-by-hash/without-payouts/headers-resume/kad/1.0.0"
+                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/weak-by-hash/without-payouts/headers-resume/kad/1.0.0"
             )
         );
     }

@@ -57,6 +57,7 @@ The rule tag's segments today, in order:
 | `levels-546x2-k1` | payout levels | `BCH_PAYOUT_LEVELS_RULE_TAG` |
 | `weak4-640-100-48-256-320-64-4096-64-32-summary` | weak shares | `BCH_WEAK_SHARE_RULE_TAG` |
 | `own-work` | chain work counts each share's own work only | `BCH_OWN_WORK_RULE_TAG` |
+| `found-block-on-chain` | a share that found a block is paid only on a chain holding the block | `BCH_FOUND_BLOCK_RULE_TAG` |
 
 The message tag today is `weak-by-hash/without-payouts/headers-resume`.
 
@@ -83,6 +84,7 @@ The weak-share segment has its own table below.
 | 2026-11-12 | `levels-546x2-k1` | Payout level 0 is not valid: its 546 satoshis fell below dust in the payout tree. | #102 |
 | 2026-11-15 | `bch-prev-1off-ticks`, `mm2-roots-asert8-ticks` | Each known BCH header carries its CHIP-2025-03 ticks and next interval, worked out from its own branch; the required nBits, the window sizing and the token ASERT band follow them. Before, each node learned one-minute blocks while running, so two nodes could require different nBits of one header. | #136 |
 | 2026-12-04 | `own-work` | A share's chain work counts its own work only, not the work of the uncles it names, which upstream `604fe3ce` counts; uncles are still paid. Counting it let a private fork of light shares, naming the public chain's shares as uncles, outgrow the public chain with a fraction of a percent of the hashrate. | #234 |
+| 2026-12-05 | `found-block-on-chain` | A share whose hash meets the nBits Bitcoin Cash requires after its BCH prev found a block, and a coinbase pays it, as a share or an uncle, only when the paying chain holds that block. A withheld, invalid or orphaned block's share earns nothing, so Coinbase-Only Job Declaration is open to every miner. | #245 |
 
 ## Weak-share segment
 
