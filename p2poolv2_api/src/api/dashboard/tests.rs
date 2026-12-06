@@ -9,10 +9,12 @@ use p2poolv2_lib::accounting::stats::user::User;
 use p2poolv2_lib::accounting::stats::worker::Worker;
 use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
+use p2poolv2_lib::sim_overrides::ideal_block_time;
+use p2poolv2_lib::store::hashrate_samples::RETENTION_SECS;
 use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
 use p2poolv2_lib::test_utils::{
     PUBKEY_G, TestShareBlockBuilder, build_confirmed_test_chain, genesis_for_tests,
-    setup_test_chain_store_handle,
+    seed_confirmed_test_chain, setup_test_chain_store_handle,
 };
 use tower::ServiceExt;
 
@@ -1043,6 +1045,99 @@ async fn the_shares_page_paces_the_whole_chain() {
         "the second page carries the rest down to genesis"
     );
     assert!(second.contains("Page 2 of 2"));
+}
+
+/// The Sharechain tab's day-long series must reach the window's oldest end
+/// on a live chain: one share every ideal second means a day plus the
+/// trailing hour is 9_000 shares, well past any count the walk may cap at.
+#[tokio::test]
+async fn the_sharechain_tab_reads_a_full_day_at_the_ideal_share_interval() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let window_secs = 86_400u64;
+    let interval = ideal_block_time();
+    let length = ((window_secs + 3600) / u64::from(interval)) as u32;
+    seed_confirmed_test_chain(
+        &state.chain_store_handle,
+        length,
+        unix_now() as u32,
+        interval,
+    )
+    .await;
+    // A minute-spaced ring across the whole window, as the history holds.
+    let newest = unix_now();
+    let mut samples: Vec<Sample> = Vec::with_capacity((window_secs / 60) as usize + 1);
+    let mut stamp = newest - window_secs;
+    while stamp <= newest {
+        samples.push(local_sample(stamp, 1.0e9));
+        stamp += 60;
+    }
+    let history = Arc::new(HashrateHistory::default());
+    history.load(samples);
+    let (status, body, _) = get_with_history(
+        &state,
+        "/sharechain?window=86400",
+        WebOptions::default(),
+        history,
+        &[],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let series: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let height = series["height"].as_array().expect("height series");
+    assert!(
+        height.len() > 1400,
+        "the day-long series holds about a point per minute, got {}",
+        height.len()
+    );
+    let first_time = height[0]["time"].as_u64().expect("point time");
+    assert!(
+        newest - first_time >= window_secs - 120,
+        "the series starts at the window's oldest end: first point {first_time}, now {newest}"
+    );
+}
+
+/// The walk stops at the window plus the trailing hour rather than reading
+/// back through every share: an hour's tab collects about 720 ideal-interval
+/// shares plus one batch of slack, never the count ceiling.
+#[tokio::test]
+async fn the_sharechain_walk_stops_at_the_window_plus_the_trailing_hour() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let interval = ideal_block_time();
+    let length = ((86_400 + 3600) / u64::from(interval)) as u32;
+    seed_confirmed_test_chain(
+        &state.chain_store_handle,
+        length,
+        unix_now() as u32,
+        interval,
+    )
+    .await;
+    let series = share_series(&state, 3600);
+    assert!(
+        series.len() >= 700,
+        "an hour plus its trailing hour reaches about 720 ideal-interval shares, got {}",
+        series.len()
+    );
+    assert!(
+        series.len() <= 1000,
+        "the walk stops at the window plus the trailing hour plus one page of slack, got {}",
+        series.len()
+    );
+}
+
+/// The count ceiling is sized from the chain itself: full retention at the
+/// ideal share interval, so the time stop always decides on a real chain.
+#[test]
+fn the_share_series_ceiling_covers_full_retention_at_the_ideal_interval() {
+    let shares_over_retention = RETENTION_SECS / u64::from(ideal_block_time());
+    let ceiling = u64::from(SHARE_SERIES_MAX);
+    assert!(
+        ceiling > shares_over_retention,
+        "ceiling {ceiling} must cover the {shares_over_retention} shares of full retention"
+    );
+    assert!(
+        ceiling < shares_over_retention * 2,
+        "ceiling {ceiling} stays within a factor of two of the retention count"
+    );
 }
 
 #[tokio::test]
