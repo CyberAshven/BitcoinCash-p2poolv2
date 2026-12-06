@@ -310,8 +310,9 @@ pub(crate) fn share_series(state: &AppState, window_secs: u64) -> Vec<ShareSerie
         if shares.is_empty() {
             break;
         }
-        let batch_newest = u64::from(shares.iter().map(|s| s.timestamp).max().unwrap_or(0));
-        let newest_time = newest_seen.get_or_insert(batch_newest);
+        let newest_time = *newest_seen.get_or_insert_with(|| {
+            u64::from(shares.iter().map(|s| s.timestamp).max().unwrap_or(0))
+        });
         for share in &shares {
             collected.push(ShareSeriesItem {
                 time: share.timestamp,
