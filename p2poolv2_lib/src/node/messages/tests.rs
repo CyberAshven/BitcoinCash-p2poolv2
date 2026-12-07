@@ -66,7 +66,12 @@ fn test_raw_message_rejects_trailing_payload_bytes() {
     encoded[4..8].copy_from_slice(&checksum[..4]);
 
     let result = RawMessage::consensus_decode(&mut &encoded[..]);
-    assert!(result.is_err());
+    assert!(matches!(
+        result,
+        Err(encode::Error::ParseFailed(
+            "Trailing bytes after P2P message"
+        ))
+    ));
 }
 
 /// The largest legitimate message -- a full `ShareHeaders` response of
