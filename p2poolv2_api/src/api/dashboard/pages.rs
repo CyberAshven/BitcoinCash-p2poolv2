@@ -2384,6 +2384,7 @@ mod tests {
                 },
                 template_merkle_branches_count: 0,
                 transactions: None,
+                coinbase_tag: None,
                 pruned: false,
                 weak_count,
                 weak_asking: weak_count,

@@ -13,6 +13,7 @@ use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::address::share_owner::to_address_string;
 use p2poolv2_lib::address_display::payout_address_string;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
+use p2poolv2_lib::shares::share_block::ShareBlock;
 use p2poolv2_lib::store::dag_store::MAX_UNCLES_DEPTH;
 use p2poolv2_lib::store::writer::StoreError;
 use p2poolv2_lib::utils::time_provider::format_timestamp;
@@ -62,6 +63,13 @@ pub struct ShareLookupOutput {
     pub template_merkle_branches_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub transactions: Option<Vec<String>>,
+    /// The coinbase tag of the bitcoin block this share carries, its lines
+    /// joined by ` | ` (`docs/stratum.md`, "The coinbase tag"), read from
+    /// the stored coinbase: it names whichever node on this sharechain
+    /// built it. Absent when the body was pruned or the coinbase carries
+    /// no tag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coinbase_tag: Option<String>,
     /// The body was pruned, so a full lookup has no transactions. Only
     /// serialized when true.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -236,8 +244,12 @@ pub(crate) fn build_share_output(
         .collect();
 
     let below_prune_height = height.is_some_and(|height| height < prune_height);
+    // The share body carries the bitcoin coinbase, so one read serves both
+    // the full lookup's txids and the tag. A non-full lookup reads it only
+    // for the tag; a pruned body has neither.
+    let share_block = chain_store_handle.get_share(blockhash);
     let (transaction_ids, pruned) = if full {
-        match chain_store_handle.get_share(blockhash) {
+        match share_block.as_ref() {
             Some(share_block) => {
                 let txids: Vec<String> = share_block
                     .transactions
@@ -256,6 +268,7 @@ pub(crate) fn build_share_output(
     } else {
         (None, false)
     };
+    let coinbase_tag = share_block.as_ref().and_then(ShareBlock::coinbase_tag);
 
     Ok(ShareLookupOutput {
         blockhash: blockhash.to_string(),
@@ -279,6 +292,7 @@ pub(crate) fn build_share_output(
         bitcoin_header: bitcoin_header_output,
         template_merkle_branches_count,
         transactions: transaction_ids,
+        coinbase_tag,
         pruned,
         weak_count: share_header.weak_count,
         weak_asking: share_header.weak_asking,
@@ -773,5 +787,49 @@ mod tests {
             output.transactions.unwrap().len(),
             blocks[3].transactions.len()
         );
+    }
+
+    /// A lookup that asks for no transactions still reports the tag: it is
+    /// read from the share body's stored coinbase, whichever node on this
+    /// sharechain built it. The test chain's coinbases carry a plain
+    /// `P2Poolv2` signature.
+    #[tokio::test]
+    async fn share_lookup_reports_the_coinbase_tag_read_from_the_stored_body() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+
+        let output = build_share_output(
+            &chain_store_handle,
+            &blocks[3].block_hash(),
+            false,
+            Network::Signet,
+            None,
+            3,
+        )
+        .unwrap();
+
+        assert_eq!(output.coinbase_tag.as_deref(), Some("P2Poolv2"));
+    }
+
+    /// A pruned body takes the tag with it: the header alone does not carry
+    /// the coinbase the tag would be read from.
+    #[tokio::test]
+    async fn share_lookup_reports_no_coinbase_tag_for_a_pruned_body() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        chain_store_handle.prune_block_bodies(1, 3).await.unwrap();
+
+        let output = build_share_output(
+            &chain_store_handle,
+            &blocks[1].block_hash(),
+            true,
+            Network::Signet,
+            None,
+            3,
+        )
+        .unwrap();
+
+        assert!(output.pruned);
+        assert!(output.coinbase_tag.is_none());
     }
 }
