@@ -66,7 +66,7 @@ p2poolv2_config = { path = "../p2poolv2_config" }
 time = { workspace = true }
 dashmap = { workspace = true }
 uint = { workspace = true }
-rlimit = "0.11.0"
+rlimit = "0.12.0"
 binary_sv2 = "7.0.0"
 job_declaration_sv2 = "10.0.0"
 common_messages_sv2 = "9.0.0"
