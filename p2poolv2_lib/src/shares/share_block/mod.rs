@@ -21,6 +21,8 @@ use crate::shares::share_version::ShareVersion;
 use crate::shares::validation::MAX_UNCLES;
 use crate::shares::weak::{PrunedWeakShares, WEAK_CAP, WeakShare};
 use crate::sim_overrides;
+use crate::stratum::work::coinbase::parse_bitcoin_coinbase_fields;
+use crate::stratum::work::coinbase_tag::tag_text;
 use bitcoin::consensus::encode::Error::ParseFailed;
 use bitcoin::secp256k1::Secp256k1;
 use bitcoin::{
@@ -760,6 +762,20 @@ impl ShareBlock {
         .map(TxMerkleNode::from)
     }
 
+    /// The coinbase tag of the bitcoin block this share carries, its lines
+    /// joined by ` | `.
+    ///
+    /// Read from the stored coinbase itself, never from this node's config
+    /// (`stratum::work::coinbase`, `parse_bitcoin_coinbase_fields`): the
+    /// tag names the node that built the coinbase, which on this sharechain
+    /// may be another operator's node. A coinbase whose scriptSig does not
+    /// parse, or whose signature push is empty (a pre-tag block), has no
+    /// tag to show: `None`.
+    pub fn coinbase_tag(&self) -> Option<String> {
+        let fields = parse_bitcoin_coinbase_fields(&self.bitcoin_coinbase).ok()?;
+        (!fields.pool_signature.is_empty()).then(|| tag_text(&fields.pool_signature))
+    }
+
     /// Build a genesis share block for a given network
     /// The bitcoin blockhash is hardcoded, so are the coinbase, nonce2, nonce, ntime, diff
     /// The workinfoid and clientid are 0 for genesis block on all networks
@@ -1071,6 +1087,7 @@ impl Decodable for MerkleBranches {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounting::OutputPair;
     use crate::accounting::payout::payout_distribution::{
         append_proportional_distribution, include_address_and_cut,
     };
@@ -1085,9 +1102,11 @@ mod tests {
     };
     use crate::stratum::work::gbt::compute_merkle_root_from_branches;
     use crate::test_utils::TestShareBlockBuilder;
-    use crate::test_utils::make_test_share_program;
+    use crate::test_utils::{make_test_address, make_test_share_program};
+    use bitcoin::Amount;
     use bitcoin::ScriptBuf;
     use bitcoin::consensus::{deserialize, serialize};
+    use bitcoin::script::PushBytesBuf;
     use bitcoin::transaction::Version;
     use p2poolv2_wallet::share_owner::ShareOwner;
     use std::collections::HashMap;
@@ -1106,6 +1125,65 @@ mod tests {
         block_share.header.bitcoin_header =
             bitcoin::blockdata::constants::genesis_block(bitcoin::Network::Regtest).header;
         assert!(block_share.is_bitcoin_block());
+    }
+
+    /// A coinbase whose signature push holds the four tag lines reads back
+    /// with them joined by ` | `, the spelling the log prints for this
+    /// node's own tag.
+    #[test]
+    fn coinbase_tag_reads_the_lines_of_a_stored_tag() {
+        let mut share = TestShareBlockBuilder::new().build();
+        share.bitcoin_coinbase = build_bitcoin_coinbase_transaction(
+            Version::TWO,
+            &[OutputPair {
+                address: make_test_address(1),
+                amount: Amount::from_sat(5_000_000_000),
+            }],
+            1,
+            PushBytesBuf::from(&[0u8]),
+            None,
+            b"P2Poolv2\x0fCyberAshven\x0fKnuth 1.7.0\x0fa0w7dk",
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            share.coinbase_tag().as_deref(),
+            Some("P2Poolv2 | CyberAshven | Knuth 1.7.0 | a0w7dk")
+        );
+    }
+
+    /// An older coinbase with a plain pool signature, no separator lines,
+    /// still reads as its text: it names who wrote it.
+    #[test]
+    fn coinbase_tag_reads_a_plain_pool_signature() {
+        let share = TestShareBlockBuilder::new().build();
+
+        assert_eq!(share.coinbase_tag().as_deref(), Some("P2Poolv2"));
+    }
+
+    /// A coinbase written before this chain carried a signature push at all
+    /// has no tag to show.
+    #[test]
+    fn coinbase_tag_is_none_without_a_signature_push() {
+        let mut share = TestShareBlockBuilder::new().build();
+        // A scriptSig with the height push but nothing after it.
+        share.bitcoin_coinbase.input[0].script_sig =
+            ScriptBuf::from_bytes(vec![0x51 /* OP_1 = height 1 */]);
+
+        assert_eq!(share.coinbase_tag(), None);
+    }
+
+    /// A coinbase this node cannot parse (here: no input at all) has no
+    /// tag to show rather than a wrong one.
+    #[test]
+    fn coinbase_tag_is_none_for_an_unparseable_coinbase() {
+        let mut share = TestShareBlockBuilder::new().build();
+        share.bitcoin_coinbase = empty_bitcoin_coinbase();
+
+        assert_eq!(share.coinbase_tag(), None);
     }
 
     /// A Bitcoin Cash header carries its share version right after its

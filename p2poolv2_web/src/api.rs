@@ -314,6 +314,10 @@ pub struct ShareDetail {
     /// bodies were pruned one payout depth below the tip.
     #[serde(default)]
     pub weak_summary: Option<WeakSummaryDetail>,
+    /// The coinbase tag of the bitcoin coinbase this share carries, when
+    /// its body is stored and it has one.
+    #[serde(default)]
+    pub coinbase_tag: Option<String>,
 }
 
 /// The summary of a share's pruned weak shares, as `/share?hash=` reports
@@ -751,5 +755,41 @@ mod tests {
         assert_eq!(peers[1].connected_secs, 0);
         assert_eq!(peers[1].version, None);
         assert_eq!(peers[1].latency_ms, None);
+    }
+
+    #[test]
+    fn test_share_detail_parses_the_coinbase_tag() {
+        let body = r#"{"blockhash":"ab","height":7,"validation_status":"BlockValid",
+            "chain":"Confirmed","parent":"cd","uncles":[],
+            "miner_bitcoin_address":"bchtest:q","miner_address":"tp2pool:q",
+            "bits":"0x1c01773c","time":"2026-12-07 10:45:51 UTC",
+            "bitcoin_header":{"block_hash":"00","version":2,"prev_blockhash":"11",
+            "merkle_root":"22","time":"2026-12-07 10:45:51 UTC",
+            "bits":"0x1c01773c","nonce":0},
+            "weak_count":0,"weak_asking":0,"weak_ratio":1024,"weak_root":"",
+            "weak_shares":[],
+            "coinbase_tag":"P2Poolv2 | CyberAshven | Knuth 1.7.0 | a0w7dk"}"#;
+        let share: ShareDetail = serde_json::from_str(body).unwrap();
+        assert_eq!(
+            share.coinbase_tag.as_deref(),
+            Some("P2Poolv2 | CyberAshven | Knuth 1.7.0 | a0w7dk")
+        );
+    }
+
+    #[test]
+    fn test_share_detail_parses_without_a_coinbase_tag() {
+        // A share whose body carried no tag, or an older node's answer,
+        // still parses: the field is optional.
+        let body = r#"{"blockhash":"ab","height":7,"validation_status":"BlockValid",
+            "chain":"Confirmed","parent":"cd","uncles":[],
+            "miner_bitcoin_address":"bchtest:q","miner_address":"tp2pool:q",
+            "bits":"0x1c01773c","time":"2026-12-07 10:45:51 UTC",
+            "bitcoin_header":{"block_hash":"00","version":2,"prev_blockhash":"11",
+            "merkle_root":"22","time":"2026-12-07 10:45:51 UTC",
+            "bits":"0x1c01773c","nonce":0},
+            "weak_count":0,"weak_asking":0,"weak_ratio":1024,"weak_root":"",
+            "weak_shares":[]}"#;
+        let share: ShareDetail = serde_json::from_str(body).unwrap();
+        assert_eq!(share.coinbase_tag, None);
     }
 }
