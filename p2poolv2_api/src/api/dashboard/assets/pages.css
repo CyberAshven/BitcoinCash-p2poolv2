@@ -125,6 +125,18 @@ tr.uncle-row {
   font-weight: 400;
 }
 
+/* Block-page cards size their tiles to content: short values shrink, the
+   long coinbase tag and hashes expand; rows wrap instead of squeezing. */
+.stat-list.dynamic {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.7rem;
+}
+
+.stat-list.dynamic .stat-item {
+  flex: 0 1 auto;
+}
+
 /* Miners table: one <details> per miner, so its workers open without a
    script. */
 .miners-grid details > summary {

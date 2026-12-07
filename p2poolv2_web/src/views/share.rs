@@ -183,7 +183,7 @@ fn share_view(share: ShareDetail, is_block: bool) -> impl IntoView {
                     {format!("{} \u{b7} {}", share.validation_status, share.chain)}
                 </span>
             </h2>
-            <div class="stat-list">
+            <div class="stat-list dynamic">
                 {stat("Hash", view! { <span class="mono">{share.blockhash}</span> }.into_any())}
                 {stat("Height", view! { {height} }.into_any())}
                 {stat("Parent", share_link(&share.parent).into_any())}
@@ -204,7 +204,7 @@ fn share_view(share: ShareDetail, is_block: bool) -> impl IntoView {
         </div>
         <div class="panel">
             <h2>"Bitcoin Cash header"</h2>
-            <div class="stat-list">
+            <div class="stat-list dynamic">
                 {stat(
                     "Block hash",
                     view! { <span class="mono">{header.block_hash}</span> }.into_any(),

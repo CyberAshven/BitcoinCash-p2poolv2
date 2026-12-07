@@ -286,7 +286,7 @@ pub fn MinerPage(address: String, page: usize) -> impl IntoView {
                 <div class="panel">{lookup_form(&report.address)}</div>
                 <div class="panel">
                     <h2>"Miner" <span class="panel-note">{kind}</span></h2>
-                    <div class="stat-list">
+                    <div class="stat-list dynamic">
                         {stat(
                             "Address",
                             view! { <span class="mono">{report.address.clone()}</span> }.into_any(),
