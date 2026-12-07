@@ -533,6 +533,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "binary_sv2"
+version = "8.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "da5780623ef9b581d954185b52460da113c14604ad877c7cd10f688dd0843abc"
+dependencies = [
+ "derive_codec_sv2",
+]
+
+[[package]]
 name = "bindgen"
 version = "0.72.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1038,7 +1047,7 @@ version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27fa7e278b547a7793e352ec2d9346147758a45d7f6e0354762c632a5ef1022b"
 dependencies = [
- "binary_sv2",
+ "binary_sv2 7.0.0",
  "buffer_sv2",
  "framing_sv2",
  "noise_sv2",
@@ -1084,7 +1093,7 @@ version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20fc74eef0c73f31e57bbe5ecbda80629bc98b2dd5ca8ba7fc9a145ec22166c6"
 dependencies = [
- "binary_sv2",
+ "binary_sv2 7.0.0",
 ]
 
 [[package]]
@@ -1626,7 +1635,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c54e03a951783e8b327515db3f2a2fd0e3bed362a96b066f341ce66ed49b4ead"
 dependencies = [
  "data-encoding",
- "syn 1.0.109",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -2106,7 +2115,7 @@ version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8cedad16f0ac769b23506b19b0b1004a40d822d30b35106ffb51845e3b8da405"
 dependencies = [
- "binary_sv2",
+ "binary_sv2 7.0.0",
 ]
 
 [[package]]
@@ -3121,11 +3130,11 @@ dependencies = [
 
 [[package]]
 name = "job_declaration_sv2"
-version = "10.0.0"
+version = "11.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ae2fb1e157e72f6e42b7dbc864ef8d2a3d5d2a1e72e04a6f4f2b474812f7c9a"
+checksum = "a9682b1917e12ea6bd2a1c19b583664c93c309d341f6655c8b2fda1cd7ba0be0"
 dependencies = [
- "binary_sv2",
+ "binary_sv2 8.0.0",
 ]
 
 [[package]]
@@ -3982,7 +3991,7 @@ version = "12.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ab45eca584d0e0478ea87919f7c7f93d579bb453ecb1e772e46ffe9b20a89bdb"
 dependencies = [
- "binary_sv2",
+ "binary_sv2 7.0.0",
 ]
 
 [[package]]
@@ -4491,7 +4500,7 @@ version = "0.0.1-alpha"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
- "binary_sv2",
+ "binary_sv2 7.0.0",
  "bitcoin",
  "bitcoinconsensus",
  "bitcoindrpc",
@@ -6748,7 +6757,7 @@ version = "7.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "859d37310c5802cfafdc1423c1e8fb0fec287a95ee19ac648424f3c811e98152"
 dependencies = [
- "binary_sv2",
+ "binary_sv2 7.0.0",
 ]
 
 [[package]]
