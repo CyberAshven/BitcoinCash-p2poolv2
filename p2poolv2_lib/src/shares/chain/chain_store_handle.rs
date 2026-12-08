@@ -13,14 +13,16 @@ use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::config::{BitcoinCashNetwork, PoolMode};
 use crate::pool_difficulty::AsertParent;
 use crate::shares::bch_carried_headers;
-use crate::shares::bch_headers::KnownBchHeader;
+use crate::shares::bch_headers::{BchHeaderRules, KnownBchHeader};
 use crate::shares::share_block::{
     ShareBlock, ShareHeader, ShareTransaction, is_terminal_blockhash,
 };
 use crate::shares::weak::{WeakShare, WeakSummary};
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
 use crate::store::dag_store::{BlockValidSearch, MAX_UNCLES_DEPTH, ShareDag, UncleInfo};
-use crate::store::found_block::{EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks};
+use crate::store::found_block::{
+    EffortInputs, EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks,
+};
 use crate::store::payout_tree::StoredPayoutTree;
 use crate::store::prune_blocks::{PruneStats, get_range_to_prune};
 use crate::store::script_history::{ScriptHash, ScriptHistoryPage};
@@ -595,6 +597,43 @@ impl ChainStoreHandle {
         block_hash: &BlockHash,
     ) -> Result<Option<KnownBchHeader>, StoreError> {
         self.store_handle.get_bch_header(block_hash)
+    }
+
+    /// A found block's effort inputs, derived from this store at read
+    /// time rather than carried in the block record.
+    ///
+    /// `work` comes from the block's effort snapshot. `chain_difficulty`
+    /// is the difficulty the chain required of a block at that height:
+    /// the bitcoin prev's nBits under [`BchHeaderRules::sizing_bits`],
+    /// which leaves out the test networks' minimum-difficulty allowance,
+    /// so a minimum-difficulty find on chipnet does not read as a
+    /// difficulty of 1 for the effort denominator.
+    ///
+    /// Each field degrades to `None` on its own: no snapshot, no share
+    /// header, no bitcoin prev header, a node that does not check nBits
+    /// (scalenet), or a Bitcoin node, which has no Bitcoin Cash rules.
+    /// The read never fails.
+    pub fn effort_inputs(&self, block: &FoundBlock) -> EffortInputs {
+        let work = block.effort.map(|snapshot| snapshot.work);
+        let share_header = self.get_share_header(&block.share_blockhash).ok();
+        let chain_difficulty = self.chain_difficulty(share_header.as_ref());
+        EffortInputs {
+            work,
+            chain_difficulty,
+        }
+    }
+
+    /// The difficulty the chain required of `share_header`'s bitcoin
+    /// block, `None` when it cannot be determined: no share header to
+    /// name the bitcoin prev, no known prev header, no Bitcoin Cash
+    /// rules on this node (Bitcoin), or rules that do not check nBits
+    /// (scalenet).
+    fn chain_difficulty(&self, share_header: Option<&ShareHeader>) -> Option<f64> {
+        let network = self.bitcoin_cash_network()?;
+        let prev = share_header?.bitcoin_header.prev_blockhash;
+        let known_prev = self.get_bch_header(&prev).ok()??;
+        let required = BchHeaderRules::for_network(network).sizing_bits(&known_prev)?;
+        Some(bitcoin::Target::from_compact(required).difficulty_float())
     }
 
     /// Add Bitcoin Cash headers this node now knows.

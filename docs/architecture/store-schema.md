@@ -412,6 +412,13 @@ the family. Read-only tools (`verify_chain`, `db_query`) open it like every
 other column family and report effort; they refuse an older store without
 it until the node has opened that store once.
 
+The stored `network_difficulty` is the found block's own nBits, which can
+be the proof-of-work limit on a network that allows minimum-difficulty
+blocks. `/found_blocks` re-derives the effort denominator at read time
+(`ChainStoreHandle::effort_inputs`: the required nBits of the block's
+bitcoin prev) instead. Nothing in the store format changes for that; the
+annotation is per read.
+
 ### 14c. `OrphanedFoundBlocks` - Pool Blocks Taken Out of BCHN's Chain
 
 Same key and value as `AcceptedFoundBlocks`. When `FoundBlockVerifier`
