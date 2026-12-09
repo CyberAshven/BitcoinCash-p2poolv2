@@ -16,6 +16,13 @@ Settings page holds the API URL and login. Pages are addressed by the URL
 fragment (`#/miners`, `#/miner?address=...`), so every page is a link that
 works on any static server and never collides with the node's API paths.
 
+The shares page carries a **live** switch in its card heading, stored as
+`p2pool.live` (off on a first visit): on, page 1 leads with the shares the
+`/ws` feed confirmed above the fetched window and the page re-fetches on the
+30-second timer; off, the page loads once, as before the switch existed. The
+switch is a `role="switch"` button whose styles live in `pages.css`, beside
+`.head-switch`.
+
 ## One stylesheet source
 
 The app has no stylesheet of its own. `index.html` has trunk bundle the
