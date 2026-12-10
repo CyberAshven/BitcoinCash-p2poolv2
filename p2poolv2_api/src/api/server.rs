@@ -2,16 +2,17 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::api::auth::{auth_middleware, shows_peer_addresses};
 use crate::api::dashboard;
 use crate::api::dashboard::share_series_cache::ShareSeriesCache;
 use crate::api::endpoints;
 use crate::api::endpoints::miner::MinerWindowSource;
 use crate::api::error::ApiError;
-use crate::api::{auth::auth_middleware, websocket::websocket_handler};
+use crate::api::websocket::websocket_handler;
 use axum::{
     Extension, Json, Router,
     extract::{FromRef, Query, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Redirect, Response},
     routing::{delete, get, post},
@@ -97,7 +98,8 @@ pub(crate) struct WebOptions {
     /// Serve the dashboard, the `web_root` frontend, the read-only share
     /// chain routes (including `GET /peers`) and a tokenless `/ws`
     /// connection without a login. The node's own routes keep their
-    /// authentication.
+    /// authentication, and peers' IP addresses and ports show only to a
+    /// request carrying the login ([`shows_peer_addresses`]).
     pub(crate) public: bool,
     /// A folder holding a self-hosted frontend's build, served for every
     /// path no API route takes. Paths it lacks get its `index.html`, so a
@@ -716,16 +718,34 @@ use p2poolv2_lib::node::connection_tracker::PeerInfoResponse;
 
 /// Returns enriched info for all connected peers including IP, direction,
 /// connection duration, the p2pool version Identify reported and the latest
-/// ping round trip.
+/// ping round trip. A request [`shows_peer_addresses`] refuses gets each
+/// peer without its IP and multiaddr ([`hide_peer_addresses`]).
 async fn peers(
     State(state): State<Arc<AppState>>,
+    Extension(web): Extension<WebOptions>,
+    headers: HeaderMap,
 ) -> Result<Json<Vec<PeerInfoResponse>>, ApiError> {
-    let peer_infos = state
+    let mut peer_infos = state
         .node_handle
         .get_peer_infos()
         .await
         .map_err(|error| ApiError::ServerError(format!("Failed to get peer infos: {error}")))?;
+    if !shows_peer_addresses(&state, &web, &headers) {
+        hide_peer_addresses(&mut peer_infos);
+    }
     Ok(Json(peer_infos))
+}
+
+/// Blank each peer's IP address and multiaddr, which carries its port,
+/// keeping its peer ID, direction, connection age, version and latency.
+/// `ip` becomes `None` and `address` empty, the shape a client already reads
+/// for a peer whose address is unknown, so `/peers` keeps its schema and the
+/// dashboards print their dash.
+pub(crate) fn hide_peer_addresses(peers: &mut [PeerInfoResponse]) {
+    for peer in peers {
+        peer.ip = None;
+        peer.address.clear();
+    }
 }
 
 /// Request body for block/unblock IP endpoints.

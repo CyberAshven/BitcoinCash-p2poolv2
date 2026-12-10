@@ -416,10 +416,15 @@ rule in `error`; a Bitcoin node, which keeps no pool, answers 503.
 
 Returns the list of currently connected peers.
 
-**Response:** JSON array of objects with a `peer_id` string field.
+**Response:** JSON array of objects with `peer_id`, `ip`, `address` (the
+connection's multiaddr), `direction`, `connected_secs`, `version` and
+`latency_ms`.
 
 **Authentication:** When auth is configured, this needs the API login
-unless `public_dashboard` is set.
+unless `public_dashboard` is set. On a public node, a request without the
+login gets each peer with `ip` null and `address` empty, and so does every
+request when no login is configured; the dashboard's peer tables follow the
+same rule.
 
 ### GET /pplns_shares
 

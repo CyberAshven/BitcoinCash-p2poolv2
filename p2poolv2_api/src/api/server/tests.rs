@@ -284,7 +284,13 @@ async fn test_peers_endpoint_returns_empty_list() {
     let node_handle = NodeHandle::new_for_test();
     let (state, _temp_dir) = build_test_state(node_handle).await;
 
-    let response = peers(State(state)).await.unwrap();
+    let response = peers(
+        State(state),
+        Extension(WebOptions::default()),
+        HeaderMap::new(),
+    )
+    .await
+    .unwrap();
     assert!(response.0.is_empty());
 }
 
@@ -293,7 +299,13 @@ async fn test_peers_endpoint_returns_peer_list() {
     let (node_handle, expected_peer_ids) = NodeHandle::new_for_test_with_peer_count(3);
     let (state, _temp_dir) = build_test_state(node_handle).await;
 
-    let response = peers(State(state)).await.unwrap();
+    let response = peers(
+        State(state),
+        Extension(WebOptions::default()),
+        HeaderMap::new(),
+    )
+    .await
+    .unwrap();
     let peer_responses = &response.0;
 
     assert_eq!(peer_responses.len(), 3);

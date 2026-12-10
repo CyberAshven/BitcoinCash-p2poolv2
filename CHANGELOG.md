@@ -764,6 +764,11 @@ format and genesis re-pin.
 - A huge requested difficulty no longer overflows the difficulty adjuster
   (#32).
 - Updated `rustls-webpki` to 0.103.16 (from upstream, #19).
+- A public node (`public_dashboard`) no longer shows its peers' IP
+  addresses and ports to visitors: `/peers` and the dashboard's peer tables
+  leave them out unless the request carries the API login, and leave them
+  out for everyone when no login is set. A home node behind NAT that only
+  dials the seed was published by the seed's dashboard.
 
 ## [v0.0.1-alpha] - 2026-10-18, refreshed 2026-10-19 and 2026-10-22
 
