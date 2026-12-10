@@ -18,6 +18,7 @@ pub(crate) mod assets;
 pub(crate) mod chart;
 pub(crate) mod history;
 pub(crate) mod pages;
+pub(crate) mod share_series_cache;
 #[cfg(test)]
 mod style_guard;
 
@@ -44,6 +45,7 @@ use pages::{
     Paging, PeersView, ShareRow, ShareView, SharesView, Site, WorkerRow, range_window_secs,
 };
 use serde::Deserialize;
+use share_series_cache::ShareSeriesCache;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -63,18 +65,23 @@ const OVERVIEW_ROWS: usize = 5;
 /// Peers the overview's Peers panel lists; the peers page has them all.
 const OVERVIEW_PEERS: usize = 5;
 
-/// What the dashboard handlers share: the API's state and the history its
-/// sampler fills.
+/// What the dashboard handlers share: the API's state, the history its
+/// sampler fills and the sharechain tab's cached shares.
 pub(crate) struct DashboardState {
     pub(crate) app: Arc<AppState>,
     pub(crate) history: Arc<HashrateHistory>,
+    pub(crate) share_series: Arc<ShareSeriesCache>,
 }
 
 /// The dashboard's routes, ready to merge into the API's share chain
 /// routes. The Admin button's `/dashboard/signin` landing page is not among
 /// them: it opens with the node's login, so [`signin_route`] carries it to
 /// the authenticated side instead.
-pub(crate) fn router(app: Arc<AppState>, history: Arc<HashrateHistory>) -> Router<Arc<AppState>> {
+pub(crate) fn router(
+    app: Arc<AppState>,
+    history: Arc<HashrateHistory>,
+    share_series: Arc<ShareSeriesCache>,
+) -> Router<Arc<AppState>> {
     Router::new()
         .route("/dashboard", get(overview))
         .route("/dashboard/shares", get(shares))
@@ -87,7 +94,11 @@ pub(crate) fn router(app: Arc<AppState>, history: Arc<HashrateHistory>) -> Route
         .route("/dashboard/help", get(help))
         .route("/dashboard/search", get(search))
         .route("/dashboard/assets/{name}", get(assets::serve))
-        .with_state(Arc::new(DashboardState { app, history }))
+        .with_state(Arc::new(DashboardState {
+            app,
+            history,
+            share_series,
+        }))
 }
 
 /// The Admin button's `/dashboard/signin` landing page, a route the API
@@ -95,10 +106,15 @@ pub(crate) fn router(app: Arc<AppState>, history: Arc<HashrateHistory>) -> Route
 pub(crate) fn signin_route(
     app: Arc<AppState>,
     history: Arc<HashrateHistory>,
+    share_series: Arc<ShareSeriesCache>,
 ) -> Router<Arc<AppState>> {
     Router::new()
         .route("/dashboard/signin", get(signin))
-        .with_state(Arc::new(DashboardState { app, history }))
+        .with_state(Arc::new(DashboardState {
+            app,
+            history,
+            share_series,
+        }))
 }
 
 /// How the dashboard names the chain this node mines, in full and in the
@@ -267,6 +283,20 @@ fn share_page(
 /// the ideal interval.
 const SHARE_SERIES_MAX: u32 = 300_000;
 
+/// What ended a [`share_series`] walk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WalkEnd {
+    /// The oldest share read reaches back past the window and its trailing
+    /// hour.
+    Window,
+    /// The walk read the whole chain, down to genesis.
+    Genesis,
+    /// The walk filled [`SHARE_SERIES_MAX`].
+    Ceiling,
+    /// A store read failed; the shares stop where it did.
+    Failed,
+}
+
 /// One share as the sharechain tab needs it: time, height, difficulty,
 /// the timestamps of its uncles (for counting uncle lines) and its weak
 /// count. Sorted oldest first.
@@ -279,16 +309,19 @@ pub(crate) struct ShareSeriesItem {
     pub(crate) weak_count: u16,
 }
 
-/// Shares behind the Sharechain tab, oldest first: pages backwards from the
-/// tip through `query_shares` until the oldest share reaches back past the
-/// given window plus the trailing hour the difficulty / uncle / weak windows
-/// need (or the chain runs out / the max count fills).
-pub(crate) fn share_series(state: &AppState, window_secs: u64) -> Vec<ShareSeriesItem> {
-    let tip = match state.chain_store_handle.get_tip_height().ok().flatten() {
-        Some(tip) => tip,
-        None => return Vec::new(),
-    };
-    let store = state.chain_store_handle.store_handle().store();
+/// Shares behind the Sharechain tab, oldest first: pages backwards from
+/// `tip` through the source's pages until the oldest share reaches back past
+/// the given window plus the trailing hour the difficulty / uncle / weak
+/// windows need (or the chain runs out / the max count fills / a read
+/// fails). Also says which of those ended the walk. The dashboard reads
+/// shares through [`ShareSeriesCache`], which calls this only to build or
+/// widen its copy.
+pub(crate) fn share_series(
+    source: &dyn SeriesSource,
+    tip: u32,
+    window_secs: u64,
+) -> (Vec<ShareSeriesItem>, WalkEnd) {
+    let mut end = WalkEnd::Window;
     let mut collected: Vec<ShareSeriesItem> = Vec::with_capacity(200);
     // Page backwards: each loop steps down by up to PAGE_HEIGHT_STEP
     // heights, requesting shares through query_shares.
@@ -303,31 +336,27 @@ pub(crate) fn share_series(state: &AppState, window_secs: u64) -> Vec<ShareSerie
     let mut hi = tip;
     loop {
         let lo = hi.saturating_sub(PAGE_HEIGHT_STEP - 1);
-        let shares = match store.query_shares(lo, hi) {
-            Ok(shares) => shares,
-            Err(_) => break,
+        let shares = match source.page(lo, hi) {
+            Some(shares) => shares,
+            None => {
+                end = WalkEnd::Failed;
+                break;
+            }
         };
         if shares.is_empty() {
+            end = WalkEnd::Genesis;
             break;
         }
-        let newest_time = *newest_seen.get_or_insert_with(|| {
-            u64::from(shares.iter().map(|s| s.timestamp).max().unwrap_or(0))
-        });
-        for share in &shares {
-            collected.push(ShareSeriesItem {
-                time: share.timestamp,
-                height: share.height,
-                difficulty: Target::from_compact(share.bits).difficulty_float(),
-                uncle_times: share.uncles.iter().map(|u| u.timestamp).collect(),
-                weak_count: share.weak_count,
-            });
-        }
+        let newest_time = *newest_seen
+            .get_or_insert_with(|| u64::from(shares.iter().map(|s| s.time).max().unwrap_or(0)));
+        collected.extend(shares.iter().cloned());
         // Stop when the oldest collected share is at least window+3600s
         // before the newest one we have seen so far, or the count fills.
         if collected.len() as u32 >= SHARE_SERIES_MAX {
+            end = WalkEnd::Ceiling;
             break;
         }
-        let oldest_in_batch = shares.iter().map(|s| s.timestamp).min().unwrap_or(0);
+        let oldest_in_batch = shares.iter().map(|s| s.time).min().unwrap_or(0);
         if newest_time.saturating_sub(u64::from(oldest_in_batch)) > window_secs + 3600 {
             break;
         }
@@ -335,13 +364,58 @@ pub(crate) fn share_series(state: &AppState, window_secs: u64) -> Vec<ShareSerie
         // query_shares includes both ends and we want the next slice.
         let lowest_height = shares.iter().map(|s| s.height).min().unwrap_or(0);
         if lowest_height == 0 {
+            end = WalkEnd::Genesis;
             break;
         }
         hi = lowest_height.saturating_sub(1);
     }
     // Sort oldest first (by time, then height as tiebreaker).
     collected.sort_by_key(|s| (s.time, s.height));
-    collected
+    (collected, end)
+}
+
+/// Where the sharechain tab's shares come from: the confirmed chain. A
+/// trait so [`ShareSeriesCache`] can be tested against a chain that
+/// reorganises on demand and counts its page reads.
+pub(crate) trait SeriesSource {
+    /// The confirmed tip height, `None` before the chain has one.
+    fn tip_height(&self) -> Option<u32>;
+    /// The confirmed share at `height`, `None` when there is none or the
+    /// read fails.
+    fn confirmed_at(&self, height: u32) -> Option<BlockHash>;
+    /// The confirmed shares from `lowest` to `highest`, both included, in
+    /// any order; `None` when the read fails.
+    fn page(&self, lowest: u32, highest: u32) -> Option<Vec<ShareSeriesItem>>;
+}
+
+impl SeriesSource for AppState {
+    fn tip_height(&self) -> Option<u32> {
+        self.chain_store_handle.get_tip_height().ok().flatten()
+    }
+
+    fn confirmed_at(&self, height: u32) -> Option<BlockHash> {
+        self.chain_store_handle.get_confirmed_at_height(height).ok()
+    }
+
+    fn page(&self, lowest: u32, highest: u32) -> Option<Vec<ShareSeriesItem>> {
+        let shares = self
+            .chain_store_handle
+            .store_handle()
+            .store()
+            .query_shares(lowest, highest)
+            .ok()?;
+        let mut items = Vec::with_capacity(shares.len());
+        for share in &shares {
+            items.push(ShareSeriesItem {
+                time: share.timestamp,
+                height: share.height,
+                difficulty: Target::from_compact(share.bits).difficulty_float(),
+                uncle_times: share.uncles.iter().map(|uncle| uncle.timestamp).collect(),
+                weak_count: share.weak_count,
+            });
+        }
+        Some(items)
+    }
 }
 
 /// Blocks the pool found, as the store records them on confirmation, newest
@@ -580,8 +654,13 @@ async fn overview(
     // difficulty, uncle timestamps and weak count for the trailing-hour
     // envelope and counts. Only fetched when the sharechain tab is active.
     let share_series: Vec<ShareSeriesItem> = if chart_key == "sharechain" {
+        let cache = Arc::clone(&dashboard.share_series);
         read_store(state, move |state| {
-            share_series(state, range_window_secs(range_key))
+            cache.read(
+                state,
+                range_window_secs(range_key),
+                <[ShareSeriesItem]>::to_vec,
+            )
         })
         .await
         .unwrap_or_default()

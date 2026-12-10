@@ -1111,7 +1111,9 @@ async fn the_sharechain_walk_stops_at_the_window_plus_the_trailing_hour() {
         interval,
     )
     .await;
-    let series = share_series(&state, 3600);
+    let tip = state.tip_height().expect("the seeded chain has a tip");
+    let (series, end) = share_series(state.as_ref(), tip, 3600);
+    assert_eq!(end, WalkEnd::Window);
     assert!(
         series.len() >= 700,
         "an hour plus its trailing hour reaches about 720 ideal-interval shares, got {}",

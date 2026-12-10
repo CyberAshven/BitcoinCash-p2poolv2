@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::api::dashboard;
+use crate::api::dashboard::share_series_cache::ShareSeriesCache;
 use crate::api::endpoints;
 use crate::api::endpoints::miner::MinerWindowSource;
 use crate::api::error::ApiError;
@@ -181,6 +182,7 @@ pub(crate) fn build_router_with_history(
 
     // Share chain data, the peer list and the pages built on them: what a
     // public node opens.
+    let share_series = Arc::new(ShareSeriesCache::default());
     let share_chain_routes = Router::new()
         .route("/health", get(health_check))
         .route("/pplns_shares", get(pplns_shares))
@@ -212,8 +214,13 @@ pub(crate) fn build_router_with_history(
         .merge(endpoints::sharechain::router(
             app_state.clone(),
             history.clone(),
+            share_series.clone(),
         ))
-        .merge(dashboard::router(app_state.clone(), history.clone()));
+        .merge(dashboard::router(
+            app_state.clone(),
+            history.clone(),
+            share_series.clone(),
+        ));
     let share_chain_routes = match web.web_root.clone() {
         Some(web_root) => {
             let index = ServeFile::new(web_root.join("index.html"));
@@ -243,7 +250,11 @@ pub(crate) fn build_router_with_history(
         .route("/blocked_ips", get(get_blocked_ips))
         .route("/blocked_ips", post(block_ip))
         .route("/blocked_ips", delete(unblock_ip))
-        .merge(dashboard::signin_route(app_state.clone(), history.clone()));
+        .merge(dashboard::signin_route(
+            app_state.clone(),
+            history.clone(),
+            share_series,
+        ));
 
     // Routes that handle their own auth: the WebSocket takes its credentials
     // from the query param in its handler, and on a public node accepts a
