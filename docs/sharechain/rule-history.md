@@ -23,7 +23,7 @@ A Bitcoin Cash node's libp2p protocol string is
 ```
 
 for the Noise prologue and Identify; request-response offers it ending in
-`/1.1.0` and in `/1.0.0`, and Kademlia's ends in `/kad/1.0.0`. The genesis
+`/1.1.0` only on Bitcoin Cash (a Bitcoin node also offers `/1.0.0`), and Kademlia's ends in `/kad/1.0.0`. The genesis
 tag is the first eight hex characters of the genesis share's hash. The rule
 tag joins one segment per share-chain rule (`share_chain_rule_tag` in
 `p2poolv2_lib/src/node/behaviour/request_response.rs`), each built from the

@@ -11,7 +11,8 @@ Cash coinbase that pays the miners directly. Every node that receives the
 share rebuilds that coinbase and rejects the share if it differs
 ([Share validation](../sharechain/validation.md)). If the share also meets the
 Bitcoin Cash target, its coinbase becomes the block's coinbase and the
-payouts land on the Bitcoin Cash chain, spendable after 100 blocks.
+payouts land on the Bitcoin Cash chain, spendable after Bitcoin Cash's coinbase maturity of 60,000 ticks (100
+ten-minute or 1,000 one-minute blocks, CHIP-2025-03).
 
 ## An example
 

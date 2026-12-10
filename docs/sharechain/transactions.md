@@ -30,7 +30,9 @@ with these differences:
    transactions; the Bitcoin Cash coinbase it carries may take BCH's full
    1,000,000 bytes beside them.
 3. **The share coinbase** pays a fixed one share unit, with no subsidy and no
-   fees.
+   fees. It is transaction 0, and no later share transaction may be
+   coinbase-shaped; a share that breaks this is invalid at any depth.
+   Share transactions carry no witness data.
 4. **Outputs expire** by the height of the coinbase they descend from; see
    [Spending share outputs](spending-outputs.md).
 5. **Scripts.** Only P2PKH spends, signed with `SIGHASH_FORKID` by ECDSA or

@@ -12,7 +12,8 @@ makers, who then collect those shares' payouts from the coinbase.
 On Bitcoin Cash:
 
 - **Every block pays miners in its coinbase.** Nobody holds a balance, and the
-  outputs are spendable after 100 blocks. See
+  outputs are spendable after 60,000 ticks (100 ten-minute or 1,000
+  one-minute blocks). See
   [Coinbase payouts](coinbase.md).
 - **A coinbase pays every miner directly,** up to Bitcoin Cash's
   1,000,000-byte transaction limit. Only a share that merge-mines tokens
