@@ -675,7 +675,7 @@ impl ProviderSession {
         let tip = ProviderTip {
             template_id: message.template_id,
             prev_hash: BlockHash::from_byte_array(prev_hash),
-            header_timestamp: message.header_timestamp,
+            header_timestamp: message.ntime_start,
             bits: message.n_bits,
             target,
         };
@@ -1046,8 +1046,8 @@ fn submit_solution_frame(solution: &Solution) -> Option<Vec<u8>> {
         SubmitSolution {
             template_id: solution.template_id,
             version: solution.block.header.version.to_consensus() as u32,
-            header_timestamp: solution.block.header.time,
-            header_nonce: solution.block.header.nonce,
+            ntime: solution.block.header.time,
+            nonce: solution.block.header.nonce,
             coinbase_tx: B064K::new(&coinbase).ok()?,
         },
         MESSAGE_TYPE_SUBMIT_SOLUTION,

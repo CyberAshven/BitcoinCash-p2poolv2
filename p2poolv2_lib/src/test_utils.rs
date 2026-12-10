@@ -309,10 +309,10 @@ impl TestSv2Client {
     ) -> Vec<u8> {
         timeout(wait, async {
             loop {
-                self.stream
-                    .read_exact(self.decoder.writable())
-                    .await
-                    .unwrap();
+                let window = self.decoder.read_buf();
+                let filled = window.len();
+                self.stream.read_exact(window).await.unwrap();
+                self.decoder.advance(filled).unwrap();
                 let state = self.decrypt.take().unwrap();
                 match self.decoder.next_transport_frame(state).unwrap() {
                     Decrypted::Frame(mut frame, state) => {
@@ -338,7 +338,7 @@ impl TestSv2Client {
                             header.msg_type()
                         );
                     }
-                    Decrypted::Incomplete(_, state) => self.decrypt = Some(state),
+                    Decrypted::Incomplete(state) => self.decrypt = Some(state),
                 }
             }
         })
@@ -629,7 +629,7 @@ pub(crate) fn test_tdp_set_new_prev_hash(
     SetNewPrevHashOwned {
         template_id,
         prev_hash: prev_hash.to_byte_array().into(),
-        header_timestamp: template.curtime,
+        ntime_start: template.curtime,
         n_bits: bits.to_consensus(),
         target: bitcoin::Target::from_compact(bits).to_le_bytes().into(),
     }
@@ -1271,7 +1271,7 @@ fn test_bch_custom_job_with_descriptor(
         token: B0255::new(&token).unwrap(),
         version: template.version as u32,
         prev_hash: U256::new(&prev_hash).unwrap(),
-        min_ntime: template.curtime,
+        ntime_start: template.curtime,
         nbits: CompactTarget::from_unprefixed_hex(&template.bits)
             .unwrap()
             .to_consensus(),
@@ -1401,7 +1401,7 @@ pub(crate) fn test_custom_job_from_payout_outputs(
         token: B0255::new(token).unwrap(),
         version: template.version as u32,
         prev_hash: U256::new(&prev_hash).unwrap(),
-        min_ntime: template.curtime,
+        ntime_start: template.curtime,
         nbits: CompactTarget::from_unprefixed_hex(&template.bits)
             .unwrap()
             .to_consensus(),
@@ -1585,7 +1585,7 @@ pub fn test_bch_solve_custom_job(request: &SetCustomMiningJob, extranonce_prefix
         version: bitcoin::block::Version::from_consensus(request.version as i32),
         prev_blockhash: BlockHash::from_byte_array(*request.prev_hash.as_array()),
         merkle_root: compute_merkle_root_from_branches(coinbase.compute_txid(), &branches),
-        time: request.min_ntime,
+        time: request.ntime_start,
         bits: CompactTarget::from_consensus(request.nbits),
         nonce: 0,
     };

@@ -1010,8 +1010,8 @@ fn submit_solution_carries_the_header_fields_and_the_coinbase() {
     let solution = SubmitSolution::from_bytes(&mut payload).unwrap();
     assert_eq!(solution.template_id, 77);
     assert_eq!(solution.version, 0x2000_0004);
-    assert_eq!(solution.header_timestamp, 1_791_754_400);
-    assert_eq!(solution.header_nonce, 99);
+    assert_eq!(solution.ntime, 1_791_754_400);
+    assert_eq!(solution.nonce, 99);
     assert_eq!(
         solution.coinbase_tx.as_bytes(),
         serialize(&block.txdata[0]).as_slice()
@@ -1156,7 +1156,7 @@ async fn templates_flow_from_an_unencrypted_provider_and_solutions_flow_back() {
     let mut solution_payload = server.receive(MESSAGE_TYPE_SUBMIT_SOLUTION).await;
     let solution = SubmitSolution::from_bytes(&mut solution_payload).unwrap();
     assert_eq!(solution.template_id, 41);
-    assert_eq!(solution.header_nonce, 1234);
+    assert_eq!(solution.nonce, 1234);
     assert_eq!(
         solution.coinbase_tx.as_bytes(),
         serialize(&block.txdata[0]).as_slice()
@@ -2737,7 +2737,7 @@ async fn an_extended_channel_block_on_a_provided_template_returns_as_submit_solu
         version: Version::from_consensus(job.version as i32),
         prev_blockhash: BlockHash::from_byte_array(*prev_hash.prev_hash.as_array()),
         merkle_root: TxMerkleNode::from_byte_array(coinbase.compute_txid().to_byte_array()),
-        time: prev_hash.min_ntime,
+        time: prev_hash.ntime_start,
         bits: CompactTarget::from_consensus(prev_hash.nbits),
         nonce: 0,
     };
@@ -2756,7 +2756,7 @@ async fn an_extended_channel_block_on_a_provided_template_returns_as_submit_solu
         sequence_number: 1,
         job_id: job.job_id,
         nonce,
-        ntime: prev_hash.min_ntime,
+        ntime: prev_hash.ntime_start,
         version: job.version,
         extranonce: B032::new(&extranonce).unwrap(),
     })
@@ -2769,8 +2769,8 @@ async fn an_extended_channel_block_on_a_provided_template_returns_as_submit_solu
     let solution = SubmitSolution::from_bytes(&mut solution_payload).unwrap();
     assert_eq!(solution.template_id, 21);
     assert_eq!(solution.version, job.version);
-    assert_eq!(solution.header_timestamp, prev_hash.min_ntime);
-    assert_eq!(solution.header_nonce, nonce);
+    assert_eq!(solution.ntime, prev_hash.ntime_start);
+    assert_eq!(solution.nonce, nonce);
     assert_eq!(solution.coinbase_tx.as_bytes(), coinbase_bytes.as_slice());
     assert_eq!(emissions.try_recv().unwrap().header.nonce, nonce);
 }

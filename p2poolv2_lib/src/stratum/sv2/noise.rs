@@ -129,33 +129,35 @@ impl NoiseTransport {
     pub(crate) fn decode(&mut self, incoming: &[u8]) -> Result<Vec<Sv2Message>, String> {
         self.inbox.extend_from_slice(incoming);
         let mut messages = Vec::new();
-        let mut reading = true;
-        while reading {
-            let room = self.decoder.writable_len();
-            if room == 0 || self.inbox.len() < room {
-                reading = false;
-            } else {
-                self.decoder.writable().copy_from_slice(&self.inbox[..room]);
-                self.inbox.drain(..room);
-                let state = self
-                    .decrypt
-                    .take()
-                    .ok_or("decryption state lost after an earlier error")?;
-                match self
-                    .decoder
-                    .next_transport_frame(state)
-                    .map_err(|error| format!("{error:?}"))?
-                {
-                    Decrypted::Frame(mut frame, state) => {
-                        self.decrypt = Some(state);
-                        let header = frame.header();
-                        messages.push(Sv2Message::from_frame(&header, frame.payload()));
+        loop {
+            let state = self
+                .decrypt
+                .take()
+                .ok_or("decryption state lost after an earlier error")?;
+            match self
+                .decoder
+                .next_transport_frame(state)
+                .map_err(|error| format!("{error:?}"))?
+            {
+                Decrypted::Frame(mut frame, state) => {
+                    self.decrypt = Some(state);
+                    let header = frame.header();
+                    messages.push(Sv2Message::from_frame(&header, frame.payload()));
+                }
+                Decrypted::Incomplete(state) => {
+                    self.decrypt = Some(state);
+                    let room = self.decoder.read_len().min(self.inbox.len());
+                    if room == 0 {
+                        return Ok(messages);
                     }
-                    Decrypted::Incomplete(_, state) => self.decrypt = Some(state),
+                    self.decoder.read_buf()[..room].copy_from_slice(&self.inbox[..room]);
+                    self.decoder
+                        .advance(room)
+                        .map_err(|error| format!("{error:?}"))?;
+                    self.inbox.drain(..room);
                 }
             }
         }
-        Ok(messages)
     }
 
     /// Encrypt one plaintext frame for the wire.

@@ -1612,30 +1612,23 @@ pub(crate) fn decode_plain_frames(
 ) -> Result<Vec<Sv2Message>, String> {
     inbox.extend_from_slice(incoming);
     let mut messages = Vec::new();
-    let mut reading = true;
-    while reading && inbox.len() >= decoder.writable_len() {
-        let room = decoder.writable_len();
-        decoder.writable().copy_from_slice(&inbox[..room]);
-        inbox.drain(..room);
-        messages.extend(read_plain_frames(decoder)?);
-        reading = decoder.writable_len() > 0;
-    }
-    Ok(messages)
-}
-
-fn read_plain_frames(decoder: &mut Decoder) -> Result<Vec<Sv2Message>, String> {
-    let mut messages = Vec::new();
-    let mut reading = true;
-    while reading {
+    loop {
         match decoder.next_frame().map_err(|error| error.to_string())? {
-            Decoded::Incomplete(_) => reading = false,
             Decoded::Frame(mut frame) => {
                 let header = frame.header();
                 messages.push(Sv2Message::from_frame(&header, frame.payload()));
             }
+            Decoded::Incomplete => {
+                let room = decoder.read_len().min(inbox.len());
+                if room == 0 {
+                    return Ok(messages);
+                }
+                decoder.read_buf()[..room].copy_from_slice(&inbox[..room]);
+                decoder.advance(room).map_err(|error| error.to_string())?;
+                inbox.drain(..room);
+            }
         }
     }
-    Ok(messages)
 }
 
 /// Encode one unencrypted frame of extension `extension_type`'s message

@@ -753,7 +753,7 @@ async fn new_bits_on_the_same_parent_send_a_new_prev_hash() {
     assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB);
     let mut job_payload = payload(&frames[0]);
     let job = NewExtendedMiningJob::from_bytes(&mut job_payload).unwrap();
-    assert!(job.min_ntime.into_inner().is_none());
+    assert!(job.ntime_start.into_inner().is_none());
     assert_eq!(
         frame_type(&frames[1]),
         MESSAGE_TYPE_MINING_SET_NEW_PREV_HASH
@@ -814,7 +814,7 @@ async fn a_template_switched_past_its_mark_sends_a_new_prev_hash_with_the_limits
     let mut prev_hash_payload = payload(&frames[1]);
     let prev_hash = SetNewPrevHash::from_bytes(&mut prev_hash_payload).unwrap();
     assert_eq!(prev_hash.nbits, BCH_POW_LIMIT_BITS);
-    assert_eq!(prev_hash.min_ntime, mark + 1);
+    assert_eq!(prev_hash.ntime_start, mark + 1);
     assert_eq!(
         prev_hash.prev_hash.as_array(),
         opened_tip.prev_hash.as_array()
@@ -981,7 +981,7 @@ async fn a_channel_above_the_share_difficulty_gets_set_target_before_the_job() {
     let mut target_payload = payload(&frames[0]);
     let set_target = SetTarget::from_bytes(&mut target_payload).unwrap();
     assert_eq!(
-        set_target.maximum_target.as_bytes(),
+        set_target.target.as_bytes(),
         &Target::MAX_ATTAINABLE_MAINNET.to_le_bytes()
     );
     assert_eq!(frame_type(&frames[1]), MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB);
@@ -1093,7 +1093,7 @@ async fn extended_channel_mines_the_job_it_is_sent_and_its_share_is_emitted() {
     let extranonce_prefix = success.extranonce_prefix.as_bytes().to_vec();
     let mut job_payload = payload(&opened[1]);
     let job = NewExtendedMiningJob::from_bytes(&mut job_payload).unwrap();
-    assert!(job.min_ntime.clone().into_inner().is_none());
+    assert!(job.ntime_start.clone().into_inner().is_none());
     let mut prev_hash_payload = payload(&opened[2]);
     let prev_hash = SetNewPrevHash::from_bytes(&mut prev_hash_payload).unwrap();
     assert_eq!(prev_hash.job_id, job.job_id);
@@ -1118,7 +1118,7 @@ async fn extended_channel_mines_the_job_it_is_sent_and_its_share_is_emitted() {
         version: Version::from_consensus(job.version as i32),
         prev_blockhash: BlockHash::from_byte_array(*prev_hash.prev_hash.as_array()),
         merkle_root: TxMerkleNode::from_byte_array(root),
-        time: prev_hash.min_ntime,
+        time: prev_hash.ntime_start,
         bits: CompactTarget::from_consensus(prev_hash.nbits),
         nonce: 7,
     };
@@ -1130,7 +1130,7 @@ async fn extended_channel_mines_the_job_it_is_sent_and_its_share_is_emitted() {
                 sequence_number: 1,
                 job_id: job.job_id,
                 nonce: 7,
-                ntime: prev_hash.min_ntime,
+                ntime: prev_hash.ntime_start,
                 version: job.version,
                 extranonce: B032::new(&extranonce).unwrap(),
             },
@@ -1189,7 +1189,7 @@ async fn extended_channel_mines_the_job_it_is_sent_and_its_share_is_emitted() {
                 sequence_number: 2,
                 job_id: 99,
                 nonce: 1,
-                ntime: prev_hash.min_ntime,
+                ntime: prev_hash.ntime_start,
                 version: job.version,
                 extranonce: B032::new(&extranonce).unwrap(),
             },
@@ -1212,7 +1212,7 @@ async fn extended_channel_mines_the_job_it_is_sent_and_its_share_is_emitted() {
                 sequence_number: 3,
                 job_id: job.job_id,
                 nonce: 2,
-                ntime: prev_hash.min_ntime,
+                ntime: prev_hash.ntime_start,
                 version: job.version ^ 0x0000_0001,
                 extranonce: B032::new(&extranonce).unwrap(),
             },
@@ -1247,7 +1247,10 @@ async fn extended_channel_mines_the_job_it_is_sent_and_its_share_is_emitted() {
     );
     let mut refreshed_payload = payload(&refreshed[1]);
     let refreshed_job = NewExtendedMiningJob::from_bytes(&mut refreshed_payload).unwrap();
-    assert_eq!(refreshed_job.min_ntime.into_inner(), Some(template.curtime));
+    assert_eq!(
+        refreshed_job.ntime_start.into_inner(),
+        Some(template.curtime)
+    );
 }
 
 #[tokio::test]
@@ -1343,7 +1346,7 @@ async fn standard_channel_mines_the_merkle_root_it_is_sent() {
         version: Version::from_consensus(job.version as i32),
         prev_blockhash: BlockHash::from_byte_array(*prev_hash.prev_hash.as_array()),
         merkle_root: TxMerkleNode::from_byte_array(*job.merkle_root.as_array()),
-        time: prev_hash.min_ntime,
+        time: prev_hash.ntime_start,
         bits: CompactTarget::from_consensus(prev_hash.nbits),
         nonce: 3,
     };
@@ -1355,7 +1358,7 @@ async fn standard_channel_mines_the_merkle_root_it_is_sent() {
                 sequence_number: 1,
                 job_id: job.job_id,
                 nonce: 3,
-                ntime: prev_hash.min_ntime,
+                ntime: prev_hash.ntime_start,
                 version: job.version,
             },
             MESSAGE_TYPE_SUBMIT_SHARES_STANDARD,
@@ -1472,7 +1475,7 @@ async fn a_share_below_the_channel_target_keeps_the_block_submission_policy() {
                 sequence_number: 1,
                 job_id: job.job_id,
                 nonce: 0,
-                ntime: prev_hash.min_ntime,
+                ntime: prev_hash.ntime_start,
                 version: job.version,
             },
             MESSAGE_TYPE_SUBMIT_SHARES_STANDARD,
@@ -1606,7 +1609,7 @@ async fn a_hydrapool_share_meeting_the_channel_target_is_queued_at_the_job_diffi
                 sequence_number: 1,
                 job_id: job.job_id,
                 nonce: 0,
-                ntime: prev_hash.min_ntime,
+                ntime: prev_hash.ntime_start,
                 version: job.version,
             },
             MESSAGE_TYPE_SUBMIT_SHARES_STANDARD,
@@ -1727,7 +1730,7 @@ async fn a_hydrapool_share_below_the_channel_target_is_not_queued() {
                 sequence_number: 1,
                 job_id: job.job_id,
                 nonce: 0,
-                ntime: prev_hash.min_ntime,
+                ntime: prev_hash.ntime_start,
                 version: job.version,
             },
             MESSAGE_TYPE_SUBMIT_SHARES_STANDARD,
@@ -2359,7 +2362,7 @@ async fn update_channel_answers_with_a_target_capped_by_the_new_maximum() {
             UpdateChannel {
                 channel_id: 1,
                 nominal_hash_rate: 1.0,
-                maximum_target: U256::new(&lower_maximum).unwrap(),
+                max_target: U256::new(&lower_maximum).unwrap(),
             },
             MESSAGE_TYPE_UPDATE_CHANNEL,
         )
@@ -2376,7 +2379,7 @@ async fn update_channel_answers_with_a_target_capped_by_the_new_maximum() {
     let mut set_target_payload = payload(&answered[0]);
     let set_target = SetTarget::from_bytes(&mut set_target_payload).unwrap();
     assert_eq!(set_target.channel_id, 1);
-    assert_eq!(set_target.maximum_target.as_bytes(), &lower_maximum);
+    assert_eq!(set_target.target.as_bytes(), &lower_maximum);
     let rejected = channels.update(1, &[0; 32]).unwrap();
     let mut rejected_payload = payload(&rejected[0]);
     let error = UpdateChannelError::from_bytes(&mut rejected_payload).unwrap();
@@ -2428,7 +2431,7 @@ async fn update_channel_for_an_unknown_channel_gets_an_error_reply() {
             UpdateChannel {
                 channel_id: 7,
                 nominal_hash_rate: 1.0,
-                maximum_target: U256::new(&[0xff; 32]).unwrap(),
+                max_target: U256::new(&[0xff; 32]).unwrap(),
             },
             MESSAGE_TYPE_UPDATE_CHANNEL,
         )
@@ -3188,7 +3191,7 @@ async fn a_winning_share_on_an_extended_channel_gets_its_win_proof() {
             version: Version::from_consensus(job.version as i32),
             prev_blockhash: BlockHash::from_byte_array(*prev_hash.prev_hash.as_array()),
             merkle_root,
-            time: prev_hash.min_ntime,
+            time: prev_hash.ntime_start,
             bits: CompactTarget::from_consensus(prev_hash.nbits),
             nonce,
         })

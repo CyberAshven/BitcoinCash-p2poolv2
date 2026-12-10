@@ -268,7 +268,7 @@ Miner-facing rules are in [miner-options.md](miner-options.md#donation).
     a `NewMiningJob` merkle root computed from them.
   - A new block tip sends the job as a future job followed by
     `SetNewPrevHash`; a refreshed template on the same tip sends an active
-    job with `min_ntime`.
+    job with `ntime_start`.
   - `SubmitShares*` rebuilds the header, submits it to the node when it
     meets the network target, emits it to the share chain when it meets the
     pool target, and answers success or `difficulty-too-low` against the

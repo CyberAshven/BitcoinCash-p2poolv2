@@ -144,9 +144,9 @@ pub(crate) fn validate_custom_job(
     if request.prev_hash.as_bytes() != prev_hash.as_byte_array()
         || request.nbits != bits.to_consensus()
         || (request.version as i32 ^ original.version) & !version_mask != 0
-        || request.min_ntime < original.mintime
-        || u64::from(request.min_ntime) > now + 7200
-        || !original.allows_ntime(request.min_ntime)
+        || request.ntime_start < original.mintime
+        || u64::from(request.ntime_start) > now + 7200
+        || !original.allows_ntime(request.ntime_start)
     {
         return Err("invalid-header".into());
     }
@@ -227,7 +227,7 @@ pub(crate) fn validate_custom_job(
         .collect::<Vec<_>>();
     let mut template = original.as_ref().clone();
     template.version = request.version as i32;
-    template.curtime = request.min_ntime;
+    template.curtime = request.ntime_start;
     template.coinbasevalue = value;
     template.coinbaseaux.clear();
     template.default_witness_commitment = None;
@@ -262,7 +262,7 @@ pub(crate) fn validate_custom_job(
         version: Version::from_consensus(request.version as i32),
         prev_blockhash: prev_hash,
         merkle_root: compute_merkle_root_from_branches(coinbase.compute_txid(), &branches),
-        time: request.min_ntime,
+        time: request.ntime_start,
         bits,
         nonce: 0,
     };
