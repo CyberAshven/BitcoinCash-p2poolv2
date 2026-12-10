@@ -12,11 +12,12 @@ use crate::accounting::payout::sharechain_pplns::pplns_window::PRUNE_INTERVAL;
 use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::config::{BitcoinCashNetwork, PoolMode};
 use crate::pool_difficulty::AsertParent;
+use crate::shares::bch_carried_headers;
 use crate::shares::bch_headers::KnownBchHeader;
 use crate::shares::share_block::{
     ShareBlock, ShareHeader, ShareTransaction, is_terminal_blockhash,
 };
-use crate::shares::weak::WeakSummary;
+use crate::shares::weak::{WeakShare, WeakSummary};
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
 use crate::store::dag_store::{BlockValidSearch, MAX_UNCLES_DEPTH, ShareDag, UncleInfo};
 use crate::store::found_block::{EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks};
@@ -26,7 +27,7 @@ use crate::store::script_history::{ScriptHash, ScriptHistoryPage};
 use crate::store::transaction_store::{OutputOrigin, PrevoutCheck};
 use crate::store::writer::{StoreError, StoreHandle};
 use bitcoin::{BlockHash, TxMerkleNode, Txid, Work};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, info, warn};
 
@@ -606,26 +607,47 @@ impl ChainStoreHandle {
         self.store_handle.get_bch_best_hash(height)
     }
 
-    /// The Bitcoin Cash headers a message carrying `shares` attaches, so a
-    /// receiver can place each share's BCH prev
-    /// (`shares::bch_carried_headers`). Empty on a Bitcoin node, whose store
-    /// knows no BCH header.
-    pub fn carried_bch_headers(&self, shares: &[ShareHeader]) -> Vec<bitcoin::block::Header> {
+    /// The Bitcoin Cash headers a message carrying `shares` attaches, at
+    /// most `room` of them, so a receiver can place each share's BCH prev
+    /// and the BCH prev of each of `weak_shares`, the weak shares the
+    /// message's share bodies carry (`shares::bch_carried_headers`). A
+    /// weak share's path takes only the room the shares' own paths leave.
+    /// Weak shares on one parent and one BCH prev have one path, so each
+    /// such pair is walked once. Empty on a Bitcoin node, whose store knows
+    /// no BCH header.
+    pub fn carried_bch_headers(
+        &self,
+        shares: &[ShareHeader],
+        weak_shares: &[WeakShare],
+        room: usize,
+    ) -> Vec<bitcoin::block::Header> {
         let header = |hash: &BlockHash| self.get_bch_header(hash).ok().flatten();
         let best = |height: u32| self.get_bch_best_hash(height).ok().flatten();
-        let paths = shares.iter().map(|share| {
+        let path = |share: &ShareHeader| {
             let parent_prev = self
                 .get_share_header(&share.prev_share_blockhash)
                 .ok()
                 .map(|parent| parent.bitcoin_header.prev_blockhash);
-            crate::shares::bch_carried_headers::required_path(
+            bch_carried_headers::required_path(
                 share.bitcoin_header.prev_blockhash,
                 parent_prev,
                 header,
                 best,
             )
-        });
-        crate::shares::bch_carried_headers::merge_for_message(paths)
+        };
+        let mut walked = HashSet::with_capacity(weak_shares.len());
+        let weak_paths: Vec<Vec<KnownBchHeader>> = weak_shares
+            .iter()
+            .map(|weak_share| &weak_share.header)
+            .filter(|weak_header| {
+                walked.insert((
+                    weak_header.prev_share_blockhash,
+                    weak_header.bitcoin_header.prev_blockhash,
+                ))
+            })
+            .map(path)
+            .collect();
+        bch_carried_headers::merge_for_message(shares.iter().map(path), weak_paths, room)
     }
 
     /// Point heights of the BCH best-chain index at new blocks and set its tip.
@@ -1491,7 +1513,7 @@ mockall::mock! {
         pub fn get_bch_header(&self, block_hash: &BlockHash) -> Result<Option<KnownBchHeader>, StoreError>;
         pub async fn add_bch_headers(&self, headers: Vec<KnownBchHeader>) -> Result<(), StoreError>;
         pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError>;
-        pub fn carried_bch_headers(&self, shares: &[ShareHeader]) -> Vec<bitcoin::block::Header>;
+        pub fn carried_bch_headers(&self, shares: &[ShareHeader], weak_shares: &[WeakShare], room: usize) -> Vec<bitcoin::block::Header>;
         pub async fn set_bch_best_chain(&self, updates: Vec<(u32, BlockHash)>, tip_height: u32) -> Result<(), StoreError>;
         pub async fn record_accepted_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn record_orphaned_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;

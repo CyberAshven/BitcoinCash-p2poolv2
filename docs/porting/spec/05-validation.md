@@ -136,7 +136,7 @@ stores or relays the share.
 
 | # | Check | Exact comparison | Source | Outcome |
 |---|---|---|---|---|
-| A1 | Carried BCH headers | Each carried header not already known whose parent is known must link to it, have `time <= now + 7200`, nBits equal to the value `required_bits` gives (below), and a hash meeting its own nBits, which must decode under BCHN's `SetCompact` (not negative, not overflowing, not zero) and be no easier than the network's proof-of-work limit (`2^224 - 1`, or `2^255 - 1` on regtest). Headers whose parent is unknown are skipped. Headers before a failing one are kept. | `lib/node/p2p_message_handlers/receivers/bch_headers.rs:25`, `learn_carried_bch_headers`; `lib/shares/bch_carried_headers.rs:141`, `accept_carried`; `lib/shares/bch_headers.rs:361`, `BchHeaderRules::check` (`:375`, `:382`, `:391`) | Disconnect; the share is not looked at |
+| A1 | Carried BCH headers | Each carried header not already known whose parent is known must link to it, have `time <= now + 7200`, nBits equal to the value `required_bits` gives (below), and a hash meeting its own nBits, which must decode under BCHN's `SetCompact` (not negative, not overflowing, not zero) and be no easier than the network's proof-of-work limit (`2^224 - 1`, or `2^255 - 1` on regtest). Headers whose parent is unknown are skipped. Headers before a failing one are kept. | `lib/node/p2p_message_handlers/receivers/bch_headers.rs:25`, `learn_carried_bch_headers`; `lib/shares/bch_carried_headers.rs:168`, `accept_carried`; `lib/shares/bch_headers.rs:361`, `BchHeaderRules::check` (`:375`, `:382`, `:391`) | Disconnect; the share is not looked at |
 | A2 | Already stored | The share's hash has a stored body. | `share_blocks.rs:56` | No further check. If not confirmed, it is queued for full validation again (`:57`). This is one of three retries of a `Recoverable` verdict; the organise worker also re-validates on its own (section 7.2). |
 | A3 | Not too far in the future | Refused when `time > now + MAX_FUTURE_TIME_SECS` (120), `now` the local clock in seconds. | `lib/shares/validation/mod.rs:2163`, `:500` `check_not_too_far_in_future`, `:206` | Disconnect (kind `Recoverable`: never Invalid; accepted when offered again later) |
 | A4 | Share owner | A Bitcoin Cash share owner is a 20-byte P2PKH hash (`ShareOwner::CashP2pkh`). | `mod.rs:2164`, `:1617` `validate_miner_address` | Disconnect |
@@ -525,7 +525,7 @@ A node builds its next share on the `BlockValid` descendant of the confirmed
 tip with the greatest chain work, ties to the smallest hash compared as 32 bytes in
 internal order, byte 0 first (the derived `Ord` of `BlockHash`,
 `lib/store/dag_store.rs:665`; not the display order), or on the confirmed tip when none exists
-(`lib/shares/chain/chain_store_handle.rs:932`, `get_mining_base`;
+(`lib/shares/chain/chain_store_handle.rs:954`, `get_mining_base`;
 `lib/store/dag_store.rs:631`, `find_best_block_valid_descendant`, `:665`).
 This can differ from the candidate tip while a header-only branch leads.
 It is local policy for producers (M2); every node validates the result the

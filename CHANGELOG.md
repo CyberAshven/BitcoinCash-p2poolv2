@@ -588,6 +588,14 @@ format and genesis re-pin.
   production nodes do. They sent none, so in a sim swarm the first share on
   a new Bitcoin Cash block was dropped by nodes that did not know that block
   yet (#242).
+- A share message carries the Bitcoin Cash headers its weak shares' BCH
+  prevs need, not only the share's own. A weak share mined on a block that
+  lost an orphan race, when no share was mined on that block, used to leave
+  every node that never had the block unable to check the share carrying it
+  (`Recoverable` on every retry) until the payout window moved past it. A
+  weak share's headers take only the room the share's own leave, and a
+  share's message now keeps within the message size cap: the largest share
+  carries at most 88 headers. No share-chain rule or wire change.
 - On regtest, BCH headers carried with shares are checked against regtest's
   proof-of-work limit, 2^255 - 1 as in BCHN, not mainnet's. Every carried
   regtest header used to fail, so the node refused the message and the share
