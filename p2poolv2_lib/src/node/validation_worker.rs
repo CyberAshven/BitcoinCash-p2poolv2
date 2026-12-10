@@ -577,7 +577,7 @@ mod tests {
         let mut mock_chain_handle = MockChainStoreHandle::new();
         mock_chain_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
 
         let share_block = TestShareBlockBuilder::new().build();
         let block_hash = share_block.block_hash();
@@ -587,7 +587,7 @@ mod tests {
         let mut mock_clone = MockChainStoreHandle::new();
         mock_clone
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         mock_clone
             .expect_get_share()
             .returning(move |_| Some(share_block_clone.clone()));
@@ -644,7 +644,7 @@ mod tests {
         let mut mock_chain_handle = MockChainStoreHandle::new();
         mock_chain_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
 
         let share_block = TestShareBlockBuilder::new().build();
         let block_hash = share_block.block_hash();
@@ -653,7 +653,7 @@ mod tests {
         let mut mock_clone = MockChainStoreHandle::new();
         mock_clone
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         mock_clone
             .expect_get_share()
             .returning(move |_| Some(share_block_clone.clone()));
@@ -714,7 +714,7 @@ mod tests {
         let mut mock_chain_handle = MockChainStoreHandle::new();
         mock_chain_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
 
         let share_block = TestShareBlockBuilder::new().build();
         let block_hash = share_block.block_hash();
@@ -723,7 +723,7 @@ mod tests {
         let mut mock_clone = MockChainStoreHandle::new();
         mock_clone
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         mock_clone
             .expect_get_share()
             .returning(move |_| Some(share_block_clone.clone()));
@@ -785,7 +785,7 @@ mod tests {
         let mut mock_chain_handle = MockChainStoreHandle::new();
         mock_chain_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
 
         let share_block = TestShareBlockBuilder::new().build();
         let block_hash = share_block.block_hash();
@@ -793,7 +793,7 @@ mod tests {
         let mut mock_clone = MockChainStoreHandle::new();
         mock_clone
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         mock_clone.expect_get_share().never();
         mock_clone
             .expect_get_block_metadata()
@@ -843,14 +843,14 @@ mod tests {
         let mut mock_chain_handle = MockChainStoreHandle::new();
         mock_chain_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
 
         let block_hash = TestShareBlockBuilder::new().build().block_hash();
 
         let mut mock_clone = MockChainStoreHandle::new();
         mock_clone
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         mock_clone.expect_get_share().returning(|_| None);
         mock_chain_handle
             .expect_clone()
@@ -913,7 +913,7 @@ mod tests {
         let mut mock_chain_handle = MockChainStoreHandle::new();
         mock_chain_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         mock_chain_handle
             .expect_get_block_metadata()
             .returning(|_| Ok(pplns_zone_metadata()));
@@ -958,7 +958,7 @@ mod tests {
         let mut mock_chain_handle = MockChainStoreHandle::new();
         mock_chain_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         mock_chain_handle
             .expect_get_block_metadata()
             .returning(|_| Ok(pplns_zone_metadata()));
@@ -1109,7 +1109,7 @@ mod tests {
         let mut mock_chain_handle = MockChainStoreHandle::new();
         mock_chain_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         mock_chain_handle
             .expect_get_block_metadata()
             .returning(|_| Ok(decided_metadata(Status::BlockValid)));
@@ -1160,7 +1160,7 @@ mod tests {
         let mut mock_chain_handle = MockChainStoreHandle::new();
         mock_chain_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
 
         let share_block = TestShareBlockBuilder::new().build();
         let block_hash = share_block.block_hash();
@@ -1168,7 +1168,7 @@ mod tests {
         let mut mock_clone = MockChainStoreHandle::new();
         mock_clone
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         mock_clone.expect_get_share().never();
         mock_clone
             .expect_get_block_metadata()
@@ -1232,7 +1232,7 @@ mod tests {
         let mut mock_chain_handle = MockChainStoreHandle::new();
         mock_chain_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
 
         let share_block = TestShareBlockBuilder::new().build();
         let block_hash = share_block.block_hash();
@@ -1241,7 +1241,7 @@ mod tests {
         let mut mock_clone = MockChainStoreHandle::new();
         mock_clone
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         mock_clone
             .expect_get_share()
             .returning(move |_| Some(share_block_clone.clone()));

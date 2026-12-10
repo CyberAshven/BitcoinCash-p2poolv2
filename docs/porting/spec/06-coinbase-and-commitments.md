@@ -593,13 +593,13 @@ Payout-related header checks that run before the rebuild
 
 A Bitcoin Cash share whose coinbase outputs are large is relayed without
 them (`relay_message`,
-`lib/node/p2p_message_handlers/senders/share_block.rs:216`):
+`lib/node/p2p_message_handlers/senders/share_block.rs:223`):
 
 - Trigger: the share carries a band (every Bitcoin Cash share) and the sum
   of its coinbase outputs' serialized sizes, not counting the output-count
   CompactSize, is at least `RELAY_WITHOUT_PAYOUTS_MIN_BYTES` = 50,000
-  (`lib/node/p2p_message_handlers/senders/share_block.rs:65`;
-  `coinbase_output_bytes`, `:243`).
+  (`lib/node/p2p_message_handlers/senders/share_block.rs:67`;
+  `coinbase_output_bytes`, `:250`).
 - What is omitted: every coinbase output, including the CTMM record, the
   tree output, the padding and the commitment. The message is
   `ShareWithoutPayouts` (`lib/node/messages.rs:678`): a `ShareWithWeakHashes`
