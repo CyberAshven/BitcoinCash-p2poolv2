@@ -34,7 +34,7 @@ use p2poolv2_lib::{
 };
 use serde::Deserialize;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -304,6 +304,10 @@ pub(crate) fn build_router_with_history(
 /// `sv2_pubkey` is the authority public key the
 /// SV2 endpoint pins, or `None` without Noise keys; the help page prints
 /// `Not configured` then.
+///
+/// A listener that answers other computers with no login is logged as a
+/// warning off regtest (see `serves_other_hosts_without_login`); the
+/// server still starts.
 #[allow(clippy::too_many_arguments)] // wiring constructor: each parameter is a distinct collaborator, a params struct would only move the list
 pub async fn start_api_server(
     config: ApiConfig,
@@ -380,6 +384,8 @@ pub async fn start_api_server(
 
     let addresses = resolve_addresses(&config.hostname, config.port).await?;
     let (listeners, actual_port) = bind_addresses(&addresses).await?;
+    let has_login = config.auth_user.is_some() && config.auth_token.is_some();
+    warn_listeners_without_login(&listeners, has_login, network)?;
 
     //* Fan the single shutdown signal out to every listener.
     let (stop_sender, stop_receiver) = watch::channel(false);
@@ -464,6 +470,44 @@ async fn bind_addresses(addresses: &[SocketAddr]) -> Result<(Vec<TcpListener>, u
         ));
     }
     Ok((listeners, bound_port))
+}
+
+/// Whether the API on `address` answers other computers with no login,
+/// off regtest. `address` is not loopback (the unspecified `0.0.0.0` and
+/// `::` listen on every interface), `has_login` is false, and `network` is
+/// not regtest. With no login [`auth_middleware`] lets every request
+/// through, so whoever reaches the port can use every route,
+/// `/blocked_ips` (the node's P2P blocklist) included.
+fn serves_other_hosts_without_login(
+    address: IpAddr,
+    has_login: bool,
+    network: bitcoin::Network,
+) -> bool {
+    !address.is_loopback() && !has_login && network != bitcoin::Network::Regtest
+}
+
+/// Log a warning for each listener that answers other computers with no
+/// login (see [`serves_other_hosts_without_login`]). `has_login` is
+/// whether both `auth_user` and `auth_token` are set, which is what
+/// [`auth_middleware`] needs before it checks a request. The node still
+/// starts: a firewall or a proxy with its own login may stand in front.
+fn warn_listeners_without_login(
+    listeners: &[TcpListener],
+    has_login: bool,
+    network: bitcoin::Network,
+) -> Result<(), io::Error> {
+    for listener in listeners {
+        let local_address = listener.local_addr()?;
+        if serves_other_hosts_without_login(local_address.ip(), has_login, network) {
+            warn!(
+                "API server on {local_address} has no login: anyone who reaches it can use every \
+                 route, including /blocked_ips, which puts the node's peers on its blocklist. Set \
+                 auth_user and auth_token in [api] (p2poolv2_cli gen-auth), or set hostname = \
+                 \"127.0.0.1\""
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Serve the router on one listener until the stop signal is set.
