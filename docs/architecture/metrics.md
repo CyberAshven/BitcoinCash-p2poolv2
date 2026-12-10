@@ -429,6 +429,7 @@ at scrape time, except the two `carried` counters (the actor) and the two
 | `pool_full` | found the pool full of weak shares on parents no older than its own |
 | `too_deep` | had a parent too deep for a share on the tip to carry it |
 | `unknown_parent` | did not get its parent, or a pending check, within `WEAK_DEPTH` share periods, or was the oldest held when room was needed |
+| `invalid_parent` | was mined on a share this node holds as `Invalid`: refused unchecked, or dropped from the pool when the parent was found invalid after it was pooled |
 
 A weak share dropped on a full worker queue is not counted. All these
 counters are runtime-only and reset on restart. Bitcoin and Hydrapool nodes

@@ -712,3 +712,148 @@ async fn a_replayed_weak_share_too_deep_to_carry_is_dropped_before_its_checks() 
     assert_eq!(stats.pooled, 0);
     assert_eq!(stats.held, 0);
 }
+
+/// A peer relays two weak shares: one mined on a share this node holds as
+/// `Invalid`, one on a valid share. The first is refused without its checks
+/// and its peer stays connected; the second is checked and pooled.
+#[tokio::test]
+async fn a_weak_share_on_an_invalid_parent_is_refused_and_one_on_a_valid_parent_is_pooled() {
+    let (pool_store, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let (pool, _relay_rx) = WeakPool::new(pool_store);
+    let mut validator = MockDefaultShareValidator::new();
+    validator
+        .expect_validate_weak_share()
+        .times(1)
+        .returning(|_, _, _, _| Ok(()));
+    let invalid_parent = BlockHash::from_byte_array([2; 32]);
+    let valid_parent = BlockHash::from_byte_array([1; 32]);
+    let mut chain_store_handle = MockChainStoreHandle::new();
+    chain_store_handle
+        .expect_get_block_metadata()
+        .returning(move |hash| {
+            if *hash == invalid_parent {
+                Ok(BlockMetadata {
+                    expected_height: Some(5),
+                    chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+                    status: Status::Invalid,
+                    chain: ChainMembership::None,
+                })
+            } else {
+                Ok(BlockMetadata {
+                    expected_height: Some(5),
+                    chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+                    status: Status::BlockValid,
+                    chain: ChainMembership::Confirmed,
+                })
+            }
+        });
+    chain_store_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(Some(5)));
+    let (_events_tx, events_rx) = mpsc::channel(1);
+    let (swarm_tx, mut swarm_rx) = mpsc::channel::<SwarmSend<()>>(1);
+    let (_fetch_tx, fetch_rx) = mpsc::channel(1);
+    let mut worker = WeakShareWorker::new(
+        events_rx,
+        fetch_rx,
+        pool.clone(),
+        chain_store_handle,
+        Arc::new(validator),
+        Arc::new(RwLock::new(PplnsWindow::default())),
+        swarm_tx,
+    );
+    let peer = PeerId::random();
+    let on_the_invalid_parent = test_weak_share_on(invalid_parent, 1);
+    let on_the_valid_parent = test_weak_share_on(valid_parent, 2);
+
+    worker
+        .handle(WeakShareEvent {
+            weak_share: on_the_invalid_parent.clone(),
+            source: WeakShareSource::Peer(peer),
+        })
+        .await;
+    worker
+        .handle(WeakShareEvent {
+            weak_share: on_the_valid_parent.clone(),
+            source: WeakShareSource::Peer(peer),
+        })
+        .await;
+
+    let stats = pool.stats();
+    assert_eq!(stats.counts.refused.invalid_parent, 1);
+    assert_eq!(stats.counts.refused.invalid, 0);
+    assert_eq!(stats.pooled, 1);
+    assert_eq!(
+        pool.pooled_weak_share(&on_the_invalid_parent.pow_hash()),
+        None
+    );
+    assert_eq!(
+        pool.pooled_weak_share(&on_the_valid_parent.pow_hash()),
+        Some(on_the_valid_parent)
+    );
+    assert!(
+        !pool.has_seen(&on_the_invalid_parent.pow_hash()),
+        "a weak share refused for its parent is not remembered"
+    );
+    assert!(
+        swarm_rx.try_recv().is_err(),
+        "the peer of a weak share on an invalid parent stays connected"
+    );
+}
+
+/// A weak share held for its unknown parent is refused without its checks
+/// when the parent arrives and this node finds it `Invalid`.
+#[tokio::test]
+async fn a_held_weak_share_whose_parent_is_found_invalid_is_refused_unchecked() {
+    let (pool_store, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let (pool, _relay_rx) = WeakPool::new(pool_store);
+    let mut validator = MockDefaultShareValidator::new();
+    validator.expect_validate_weak_share().never();
+    let parent = BlockHash::from_byte_array([1; 32]);
+    let mut chain_store_handle = MockChainStoreHandle::new();
+    chain_store_handle
+        .expect_get_block_metadata()
+        .returning(|hash| Err(StoreError::NotFound(hash.to_string())));
+    chain_store_handle
+        .expect_get_block_metadata_batch()
+        .returning(move |_| {
+            Ok(vec![(
+                parent,
+                BlockMetadata {
+                    expected_height: Some(10),
+                    chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+                    status: Status::Invalid,
+                    chain: ChainMembership::None,
+                },
+            )])
+        });
+    chain_store_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(Some(10)));
+    let (_events_tx, events_rx) = mpsc::channel(1);
+    let (swarm_tx, _swarm_rx) = mpsc::channel::<SwarmSend<()>>(4);
+    let (_fetch_tx, fetch_rx) = mpsc::channel(1);
+    let mut worker = WeakShareWorker::new(
+        events_rx,
+        fetch_rx,
+        pool.clone(),
+        chain_store_handle,
+        Arc::new(validator),
+        Arc::new(RwLock::new(PplnsWindow::default())),
+        swarm_tx,
+    );
+    worker
+        .handle(WeakShareEvent {
+            weak_share: test_weak_share_on(parent, 1),
+            source: WeakShareSource::Local,
+        })
+        .await;
+    assert_eq!(pool.held_len(), 1);
+
+    worker.release_held();
+
+    let stats = pool.stats();
+    assert_eq!(stats.held, 0);
+    assert_eq!(stats.pooled, 0);
+    assert_eq!(stats.counts.refused.invalid_parent, 1);
+}

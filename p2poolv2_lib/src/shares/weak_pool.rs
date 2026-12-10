@@ -14,6 +14,13 @@
 //! is offered again. Node policy, not a share-chain rule: a share may carry
 //! any valid weak shares, and a node may carry none.
 //!
+//! A weak share mined on a share this node holds as `Invalid` is neither
+//! pooled nor carried, as a full share on one is not relayed: the weak share
+//! worker refuses it, and a pooled one whose parent is found `Invalid` later
+//! is dropped when the next share picks its weak shares. Honest nodes then do
+//! not spread a weak share that a node which never saw its parent cannot
+//! check.
+//!
 //! Each weak share is known by its proof-of-work hash. A hash that passed
 //! its checks is not taken again from anyone; a copy that failed them keeps
 //! no other copy out. Weak shares from peers are rate limited per peer.
@@ -35,6 +42,7 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_block::is_terminal_blockhash;
 use crate::shares::weak::{WEAK_BYTES, WEAK_CAP, WEAK_DEPTH, WEAK_FILL, WeakShare};
 use crate::sim_overrides::ideal_block_time;
+use crate::store::block_tx_metadata::Status;
 use bitcoin::BlockHash;
 use libp2p::PeerId;
 use std::cmp::Reverse;
@@ -170,11 +178,14 @@ pub enum WeakShareRefusal {
     /// Its parent did not arrive while it was held, or held weak shares
     /// newer than it filled the room for them.
     UnknownParent,
+    /// Its parent is a share this node holds as `Invalid`: refused on
+    /// arrival, or dropped from the pool once its parent was found invalid.
+    InvalidParent,
 }
 
 impl WeakShareRefusal {
     /// Every reason, in the order the exposition lists them.
-    pub const ALL: [WeakShareRefusal; 7] = [
+    pub const ALL: [WeakShareRefusal; 8] = [
         WeakShareRefusal::Duplicate,
         WeakShareRefusal::RateLimited,
         WeakShareRefusal::Invalid,
@@ -182,6 +193,7 @@ impl WeakShareRefusal {
         WeakShareRefusal::PoolFull,
         WeakShareRefusal::TooDeep,
         WeakShareRefusal::UnknownParent,
+        WeakShareRefusal::InvalidParent,
     ];
 
     /// The reason as its metric label.
@@ -194,6 +206,7 @@ impl WeakShareRefusal {
             WeakShareRefusal::PoolFull => "pool_full",
             WeakShareRefusal::TooDeep => "too_deep",
             WeakShareRefusal::UnknownParent => "unknown_parent",
+            WeakShareRefusal::InvalidParent => "invalid_parent",
         }
     }
 }
@@ -208,6 +221,7 @@ pub struct WeakShareRefusals {
     pub pool_full: u64,
     pub too_deep: u64,
     pub unknown_parent: u64,
+    pub invalid_parent: u64,
 }
 
 impl WeakShareRefusals {
@@ -221,6 +235,7 @@ impl WeakShareRefusals {
             WeakShareRefusal::PoolFull => self.pool_full += 1,
             WeakShareRefusal::TooDeep => self.too_deep += 1,
             WeakShareRefusal::UnknownParent => self.unknown_parent += 1,
+            WeakShareRefusal::InvalidParent => self.invalid_parent += 1,
         }
     }
 
@@ -234,6 +249,7 @@ impl WeakShareRefusals {
             WeakShareRefusal::PoolFull => self.pool_full,
             WeakShareRefusal::TooDeep => self.too_deep,
             WeakShareRefusal::UnknownParent => self.unknown_parent,
+            WeakShareRefusal::InvalidParent => self.invalid_parent,
         }
     }
 }
@@ -747,6 +763,29 @@ impl WeakPoolState {
         }
     }
 
+    /// The parents of the pooled weak shares, each once.
+    fn pooled_parents(&self) -> Vec<BlockHash> {
+        let parents: HashSet<BlockHash> = self
+            .pooled
+            .values()
+            .map(|pooled| pooled.weak_share.header.prev_share_blockhash)
+            .collect();
+        parents.into_iter().collect()
+    }
+
+    /// Drop the pooled weak shares mined on any of `invalid_parents`,
+    /// counted as refused for [`WeakShareRefusal::InvalidParent`].
+    fn drop_on_invalid_parents(&mut self, invalid_parents: &HashSet<BlockHash>) {
+        if invalid_parents.is_empty() {
+            return;
+        }
+        let pooled_before = self.pooled.len();
+        self.pooled.retain(|_, pooled| {
+            !invalid_parents.contains(&pooled.weak_share.header.prev_share_blockhash)
+        });
+        self.counts.refused.invalid_parent += (pooled_before - self.pooled.len()) as u64;
+    }
+
     /// Mark the pooled weak shares the best chain carries, and only those:
     /// one whose carrier left the best chain is offered again.
     fn mark_carried(&mut self, carried: &HashSet<BlockHash>) {
@@ -913,11 +952,14 @@ impl WeakPool {
     /// first, so none expire; the job builder keeps the first that fit
     /// `WEAK_CAP` and `WEAK_BYTES`.
     ///
-    /// Drops the weak shares that expired. Those the chain ending at the
-    /// mining base, the best chain, carries are left out but kept until they
-    /// expire, so they are offered again if their carrier becomes an uncle.
-    /// A store read that fails leaves the share carrying none, which is
-    /// always valid.
+    /// Drops the weak shares that expired, and those mined on a share this
+    /// node has since found `Invalid` (the worker refuses one whose parent
+    /// is already `Invalid`, but a parent is relayed before its body is
+    /// checked, so a weak share on it may pass first). Those the chain ending
+    /// at the mining base, the best chain, carries are left out but kept
+    /// until they expire, so they are offered again if their carrier becomes
+    /// an uncle. A store read that fails leaves the share carrying none,
+    /// which is always valid.
     pub fn select_for_share(
         &self,
         mining_base: BlockHash,
@@ -925,14 +967,21 @@ impl WeakPool {
     ) -> Vec<WeakShare> {
         let carrier_height = mining_base_height + 1;
         let min_parent_height = carrier_height.saturating_sub(WEAK_DEPTH);
-        let any_pooled = {
+        let parents = {
             let mut state = self.lock();
             state.expire_below(min_parent_height);
-            !state.pooled.is_empty()
+            state.pooled_parents()
         };
-        if !any_pooled {
+        if parents.is_empty() {
             return Vec::new();
         }
+        let invalid_parents = match invalid_among(&parents, &self.chain_store_handle) {
+            Ok(invalid_parents) => invalid_parents,
+            Err(error) => {
+                debug!("No weak shares for a share on {mining_base}: {error}");
+                return Vec::new();
+            }
+        };
         let carried = match carried_by_chain(mining_base, &self.chain_store_handle) {
             Ok(carried) => carried,
             Err(error) => {
@@ -941,6 +990,7 @@ impl WeakPool {
             }
         };
         let mut state = self.lock();
+        state.drop_on_invalid_parents(&invalid_parents);
         state.mark_carried(&carried);
         state
             .oldest_first(mining_base_height)
@@ -1149,6 +1199,20 @@ fn carried_by_chain(
         .get_weak_summaries(&carriers)?
         .into_values()
         .flat_map(|summary| summary.pow_hashes)
+        .collect())
+}
+
+/// Those of `parents` this node holds as `Invalid`. A parent not stored is
+/// not among them.
+fn invalid_among(
+    parents: &[BlockHash],
+    chain_store_handle: &ChainStoreHandle,
+) -> Result<HashSet<BlockHash>, crate::store::writer::StoreError> {
+    Ok(chain_store_handle
+        .get_block_metadata_batch(parents)?
+        .into_iter()
+        .filter(|(_, metadata)| metadata.status == Status::Invalid)
+        .map(|(parent, _)| parent)
         .collect())
 }
 

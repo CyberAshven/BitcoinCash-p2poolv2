@@ -187,6 +187,18 @@ fn named_ancestors(share_block: &ShareBlock) -> Vec<BlockHash> {
     ancestors
 }
 
+/// The parents of the weak shares a block carries whole, each once.
+fn carried_weak_parents(share_block: &ShareBlock) -> Vec<BlockHash> {
+    let mut parents: Vec<BlockHash> = share_block
+        .weak_shares
+        .iter()
+        .map(|weak_share| weak_share.header.prev_share_blockhash)
+        .collect();
+    parents.sort_unstable();
+    parents.dedup();
+    parents
+}
+
 impl BlockReceiver {
     /// Create a new BlockReceiver actor.
     pub fn new(
@@ -581,9 +593,43 @@ impl BlockReceiver {
             .is_ok_and(|metadata| metadata.status == Status::Invalid)
     }
 
+    /// Ask the block fetcher for those of `weak_parents`, the parents of the
+    /// weak shares a stored block carries, that this node has no header of.
+    /// The block's checks read each one, and header sync never serves a
+    /// share its peers found `Invalid`, though a weak share mined on it may
+    /// have passed before its body was checked. Peers still serve its body by
+    /// hash.
+    async fn request_missing_weak_parents(
+        &self,
+        block_hash: &BlockHash,
+        weak_parents: &[BlockHash],
+    ) {
+        if weak_parents.is_empty() {
+            return;
+        }
+        let missing = self
+            .chain_store_handle
+            .get_missing_blockhashes(weak_parents);
+        if missing.is_empty() {
+            return;
+        }
+        debug!(
+            "Fetching {} weak share parents that block {block_hash} needs",
+            missing.len()
+        );
+        if let Err(error) = self
+            .block_fetcher_handle
+            .send(BlockFetcherEvent::FetchFromAnyPeer(missing))
+            .await
+        {
+            warn!("Failed to ask for the weak share parents of block {block_hash}: {error}");
+        }
+    }
+
     /// Persist a committed block, organise its header, relay it to peers
-    /// when `should_relay` says so, and queue it for full validation by the
-    /// validation worker.
+    /// when `should_relay` says so, ask for the parents of its weak shares
+    /// this node lacks, and queue it for full validation by the validation
+    /// worker.
     ///
     /// The persist + organise step is performed in a single RocksDB
     /// write batch so a crash cannot leave the share stored but not
@@ -594,6 +640,7 @@ impl BlockReceiver {
         block_hash: &BlockHash,
         share_block: ShareBlock,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
+        let weak_parents = carried_weak_parents(&share_block);
         let relay_copy = self
             .should_relay(block_hash, &share_block)
             .then(|| share_block.clone());
@@ -619,6 +666,8 @@ impl BlockReceiver {
             );
             queue_share_block_broadcast(share_block, &self.chain_store_handle, relay_tx).await;
         }
+        self.request_missing_weak_parents(block_hash, &weak_parents)
+            .await;
 
         if let Err(error) = self
             .validation_tx
