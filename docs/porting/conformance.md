@@ -87,3 +87,92 @@ way to find an encoding or arithmetic bug.
       shares, unknown-parent shares, oversized messages and slow reads.
 - [ ] Runs on chipnet for a week next to a reference node without
       diverging.
+
+## BCH SV2 extensions
+
+All five Stratum V2 extensions (`0x0001`, `0x0002`, `0x4D4D`, `0x4C54`,
+`0x5052`) are mandatory for every role that
+[bch-sv2-extensions.md](bch-sv2-extensions.md#who-must-implement-what)
+names, whatever milestone the share chain work has reached. Run the
+`0x4D4D` checks against a reference node that merge-mines at least one
+token on chipnet or regtest (`[stratum] merge_mining_tokens`).
+
+Mining channel client (role A: pool, proxy or translator):
+
+- [ ] Sends `RequestExtensions` after `SetupConnection.Success` and before
+      the first channel message, listing `0x4D4D`, and `0x0002` when
+      machines share an extended channel; the reference node grants both.
+- [ ] Takes each `JobLeaves`, checks before hashing that every leaf pays
+      the miner's payout script (`HASH256`) with only the agreed donation
+      and fee as its split, and that the leaves rebuild output 0's root;
+      passes the leaves on to the miner (as `JobLeaves` again, or as
+      `pickaxe.merge_leaves` to a Stratum V1 miner that asked for
+      `pickaxe-merge`).
+- [ ] Takes each `WinProof` and delivers it to the miner whose share won.
+- [ ] With `0x0002`, ends each `SubmitSharesExtended` with the worker-name
+      TLV, and the reference node's `/miners` lists each name.
+
+Job Declaration client (role A):
+
+- [ ] Sends `RequestExtensions` right after `SetupConnection.Success`
+      listing `0x5052`, and `0x4C54` too in Full-Template mode, and gets
+      both granted by a reference node.
+- [ ] Builds each declared coinbase from `RequestPayoutOutputs.Success`
+      alone: outputs and order, version, sequence, lock time, and
+      `coinbase_prefix` directly before the extranonce. The reference node
+      installs the job, and the miner appears in its later coinbases.
+- [ ] On `PayoutOutputsStale` keeps hashing, allocates a new token and asks
+      again; does not fail over on `stale-payout-outputs`.
+- [ ] Checks the last output against the share commitment it computes
+      locally, and compares a `VerifyPayoutOutputs` answer from a second
+      reference node byte for byte.
+- [ ] Full-Template: declares a chipnet or regtest template of more than
+      65,535 transactions with `DeclareMiningJob.Transactions` pages,
+      answers `ProvideMissingTransactions.Positions` with partial replies,
+      and the reference node installs the job.
+
+- [ ] Full-Template with a token root at output 0: carries its leaves as
+      one canonical `CTMD` in `DeclareMiningJob.excess_data`, and the
+      reference node accepts the declaration.
+
+Native peer serving mining channels (role B):
+
+- [ ] Answers `RequestExtensions` as the reference node does: grants
+      `0x4D4D` on any connection with mining channels, `0x0002` only before
+      the first channel message, and `RequestExtensions.Error` only when it
+      grants nothing; closes a connection that asks before
+      `SetupConnection`.
+- [ ] On a node that merge-mines tokens, sends `JobLeaves` after each job
+      that commits a root and `WinProof` after each winning share, on the
+      channel bit, byte for byte as the reference node for the same job.
+- [ ] Serving Stratum V1 too: answers `pickaxe-merge` in
+      `mining.configure` (`true` only when it merge-mines tokens) and sends
+      `pickaxe.merge_leaves` and `pickaxe.merge_proof`.
+- [ ] Credits each worker-name TLV to its name, and a share without one to
+      the channel's own worker.
+
+Native peer serving Job Declaration (role B):
+
+- [ ] Grants `0x5052` to every Job Declaration connection that asks while
+      it serves mining, and `0x4C54` to every Full-Template one.
+- [ ] For the same token, identity and template, its
+      `RequestPayoutOutputs.Success` and `VerifyPayoutOutputs.Success`
+      payloads equal a reference node's byte for byte, and each answers the
+      other's `VerifyPayoutOutputs` with the same bytes.
+- [ ] Sends `PayoutOutputsStale` when its anchor share or Bitcoin Cash tip
+      changes, and answers every error code of the full specification in
+      the same cases as the reference node.
+- [ ] Takes a declaration of more than 65,535 transactions and asks for
+      missing positions with `0x02` once they pass a `U16`.
+- [ ] Refuses declared `CTMD` leaves that are missing, trailing, do not
+      rebuild output 0's root, or do not pay the channel's miner with the
+      job's split, with the reference node's error code.
+
+Template Distribution client (any role):
+
+- [ ] Asks a Template Provider for `0x4C54` before
+      `CoinbaseOutputConstraints`; after a bounded wait without an answer,
+      carries on with standard Template Distribution.
+- [ ] In push mode, rebuilds full and delta templates, checks each list
+      against `NewTemplate.merkle_path`, and on a mismatch drops the list
+      and reconnects.

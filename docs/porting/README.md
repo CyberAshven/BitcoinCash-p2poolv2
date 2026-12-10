@@ -10,19 +10,54 @@ The Rust code in this repository is the reference implementation. Where this
 folder and the code disagree, the code is right and this folder has a bug.
 Every rule cites the file and line it comes from.
 
-Start with [for-agents.md](for-agents.md): what to read first, what to copy
-verbatim, and when running a node beside the pool is the better port. It is
-written for a person or a coding tool doing the port.
+## Start here
+
+Answer one question first: does your pool need the share chain **inside**
+its own process?
+
+- **No (most pools).** Run a P2Poolv2 node beside the pool and connect to it
+  over Stratum V2. Read [Two ways to join](#two-ways-to-join),
+  [bch-sv2-extensions.md](bch-sv2-extensions.md), and "Before you start" in
+  your pool's adapter ([Sections](#sections)). Skip `spec/` and `vectors/`.
+- **Yes.** Implement the share chain in your pool. Read
+  [for-agents.md](for-agents.md), then `spec/` one [milestone](#milestones)
+  at a time, checking each against [vectors/](vectors/README.md) and
+  [conformance.md](conformance.md), then your pool's adapter. Read
+  [bch-sv2-extensions.md](bch-sv2-extensions.md) too if your peer serves
+  Stratum V2, discloses merge-mined CashTokens to Stratum V1 miners, or
+  takes templates from a Template Provider.
+
+Either way, the Stratum V2 extensions a P2Pool node speaks are mandatory
+wherever they apply: `0x0001` (negotiation), `0x0002` (worker names),
+`0x4D4D` (CashTokens merge-mining disclosure), `0x4C54` (large templates)
+and `0x5052` (payout outputs). [bch-sv2-extensions.md](bch-sv2-extensions.md)
+says which role needs which.
+
+What is in this folder:
+
+| Path | Purpose |
+|---|---|
+| `README.md` | This page: the two ways to join, milestones, the section list |
+| `for-agents.md` | Reading order, values to copy, what not to copy |
+| `bch-sv2-extensions.md` | The five mandatory Stratum V2 extensions, and which role implements which |
+| `adapters/` | Where the pieces go in Miningcore, CKPool, or another C or C++ pool |
+| `spec/` | The share chain rules, sections 01 to 09 (the native path only) |
+| `vectors/` | Test data a native port must reproduce |
+| `conformance.md` | Checklist per milestone, and for the extensions |
+
+[for-agents.md](for-agents.md) is written for a person or a coding tool
+doing the port: what to read first, what to copy verbatim, and when running
+a node beside the pool is the better port.
 
 ## Two ways to join
 
 | | Run a P2Poolv2 node beside your pool | Native peer (this specification) |
 |---|---|---|
-| What you build | A Stratum V2 client in your pool that opens one channel per payout address on a local node, or a Job Declaration client | The whole share chain: transport, messages, sync, difficulty, validation, PPLNS, coinbase construction |
+| What you build | A Stratum V2 client in your pool that opens one channel per payout address on a local node, or a Job Declaration client, with the mandatory Stratum V2 extensions of its role ([bch-sv2-extensions.md](bch-sv2-extensions.md)) | The whole share chain: transport, messages, sync, difficulty, validation, PPLNS, coinbase construction; and the mandatory Stratum V2 extensions if the peer serves Stratum V2 or takes templates from a Template Provider |
 | Consensus risk | None: the node applies every rule | Every rule must match byte for byte, or peers reject your shares |
 | Effort | Small to medium | Large |
 | Your stratum, vardiff, banning, website | Kept | Kept |
-| Reference | [miner-options.md](../miner-options.md#stratum-v2), [bch-job-declaration.md](../bch-job-declaration.md), [sv2-payout-extension.md](../architecture/sv2-payout-extension.md) | This folder |
+| Reference | [miner-options.md](../miner-options.md#stratum-v2), [bch-job-declaration.md](../bch-job-declaration.md), [bch-sv2-extensions.md](bch-sv2-extensions.md) | This folder |
 
 An operator who only wants their pool's miners to be paid by the share chain
 should start with the first column. The rest of this folder is for those who
@@ -40,6 +75,7 @@ checked against a reference node on chipnet before moving on.
 | M2 Producer | Builds share-paying coinbases, turns stratum submissions that meet the share target into shares, relays them. | [06](spec/06-coinbase-and-commitments.md), [09](spec/09-limits-and-anti-spam.md) |
 | M3 Weak shares | Produces, relays and credits weak shares for small miners. | [04](spec/04-difficulty.md), [07](spec/07-pplns-accounting.md), [08](spec/08-sync-and-relay.md) |
 | M4 Hardened | Enforces every size, rate and buffer limit. | [09](spec/09-limits-and-anti-spam.md) |
+| SV2 extensions | Speaks `0x0001`, `0x0002`, `0x4D4D`, `0x4C54` and `0x5052` in every role that needs them. Required wherever the pool or peer speaks Stratum V2, and for `pickaxe-merge` on Stratum V1; independent of M0 to M4. | [bch-sv2-extensions.md](bch-sv2-extensions.md) |
 
 [conformance.md](conformance.md) lists what to check at each milestone.
 
@@ -57,6 +93,7 @@ checked against a reference node on chipnet before moving on.
 | [spec/08-sync-and-relay.md](spec/08-sync-and-relay.md) | Header sync, block fetch, relay rules, weak share flows |
 | [spec/09-limits-and-anti-spam.md](spec/09-limits-and-anti-spam.md) | Stratum versus share chain shares, every limit, operator guidance |
 | [for-agents.md](for-agents.md) | Reading order, values to copy, what not to copy |
+| [bch-sv2-extensions.md](bch-sv2-extensions.md) | The mandatory Stratum V2 extensions `0x0001`, `0x0002`, `0x4D4D`, `0x4C54` and `0x5052`: which role implements which |
 | [adapters/miningcore.md](adapters/miningcore.md) | Where each part fits in Miningcore (C#) |
 | [adapters/ckpool.md](adapters/ckpool.md) | Where each part fits in CKPool (C) |
 | [adapters/c-cpp.md](adapters/c-cpp.md) | A pool written in C or C++ that is not CKPool |

@@ -7,6 +7,11 @@ share-chain rule and no standard SV2 message; a pool or client without it
 never sees it. The pool side is `stratum::sv2::large_templates` and the
 Template Distribution client is `stratum::sv2::template_distribution`.
 
+Other pool software MUST implement it on a Full-Template Job Declaration
+connection and as a Template Distribution client, and a native peer that
+serves Full-Template Job Declaration MUST grant it
+([The BCH P2Pool Stratum V2 extensions are mandatory](../porting/bch-sv2-extensions.md)).
+
 ## Why
 
 Standard Stratum V2 was sized for Bitcoin:

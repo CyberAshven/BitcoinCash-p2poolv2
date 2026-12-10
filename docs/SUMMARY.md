@@ -39,6 +39,7 @@
 
 - [Porting to other pool software](porting/README.md)
   - [How to read this, and what to copy](porting/for-agents.md)
+  - [The BCH P2Pool Stratum V2 extensions are mandatory](porting/bch-sv2-extensions.md)
   - [01 Transport and handshake](porting/spec/01-transport-and-handshake.md)
   - [02 Wire messages](porting/spec/02-wire-messages.md)
   - [03 Share format](porting/spec/03-share-format.md)

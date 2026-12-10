@@ -14,6 +14,10 @@ Job Declaration connection that asks for it, in either mode. No setting
 turns it on or off. A Mining connection and a Bitcoin node do not get it.
 The code is `stratum::sv2::payout_outputs`.
 
+Other pool software MUST implement it to declare jobs on P2Pool, and a
+native peer that serves Job Declaration MUST grant it
+([The BCH P2Pool Stratum V2 extensions are mandatory](../porting/bch-sv2-extensions.md)).
+
 ## Why a standard client cannot build the coinbase
 
 Every node rebuilds a share's coinbase and refuses the share if it differs

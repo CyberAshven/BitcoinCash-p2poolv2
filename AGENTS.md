@@ -146,6 +146,13 @@ per-peer limit. Then:
 4. Bump the "Source of truth" commit at the top of each spec section you
    checked.
 
+The Stratum V2 extensions a P2Pool node speaks (`0x0001`, `0x0002`,
+`0x4D4D`, `0x4C54`, `0x5052`) are mandatory for other pool software in the
+roles `docs/porting/bch-sv2-extensions.md` lists. A change to any one's
+messages, negotiation or grant rules updates its own page
+(`docs/architecture/`, `docs/bch-auxpow.md` or `docs/miner-options.md`) and
+that porting page in the same pull request.
+
 The `Share-chain docs` workflow fails a pull request that touches the
 share-chain code without touching `docs/sharechain/` or `docs/porting/`.
 A pure refactor, performance change or log change takes the label
