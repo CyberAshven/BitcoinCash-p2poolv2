@@ -51,6 +51,15 @@ pub(crate) fn range_window_secs(range_key: &str) -> u64 {
         .map_or_else(|| RANGES[1].3, |(_, _, _, window_secs, _)| *window_secs)
 }
 
+/// The `?range=` key's sample count: the chart draws this many of the
+/// newest samples.
+pub(crate) fn range_sample_count(range_key: &str) -> usize {
+    RANGES
+        .iter()
+        .find(|(key, ..)| *key == range_key)
+        .map_or_else(|| RANGES[1].2, |(_, _, max_samples, ..)| *max_samples)
+}
+
 /// The range shown when `?range=` is missing or names no known range.
 const DEFAULT_RANGE: &str = "24h";
 
@@ -1011,14 +1020,19 @@ pub(crate) fn sharechain_series(
         let start_win = shares.partition_point(|s| u64::from(s.time) <= lo_t);
         let end_win = shares.partition_point(|s| u64::from(s.time) <= t);
         let window = &shares[start_win..end_win];
-        let diffs: Vec<f64> = window
+        let (any_difficulty, window_min, window_max) = window
             .iter()
-            .map(|s| s.difficulty)
-            .filter(|&d| d > 0.0)
-            .collect();
-        if !diffs.is_empty() {
-            last_min = Some(diffs.iter().cloned().fold(f64::INFINITY, f64::min));
-            last_max = Some(diffs.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
+            .map(|share| share.difficulty)
+            .filter(|&difficulty| difficulty > 0.0)
+            .fold(
+                (false, f64::INFINITY, f64::NEG_INFINITY),
+                |(_, lowest, highest), difficulty| {
+                    (true, lowest.min(difficulty), highest.max(difficulty))
+                },
+            );
+        if any_difficulty {
+            last_min = Some(window_min);
+            last_max = Some(window_max);
             // Uncle count and weak sum over the same trailing-hour window.
             let uncle_sum: u64 = window
                 .iter()
