@@ -1,0 +1,590 @@
+# 05 Validation
+
+Scope: every check a share received from a peer goes through, in the order
+the reference node runs them, with the exact comparison and the outcome of
+each failure; then how a node picks its best chain, how it reorganises, when
+a share is confirmed and mature, and how an invalid share affects the shares
+built on it. Decoding is in [03-share-format.md](03-share-format.md), targets
+and work in [04-difficulty.md](04-difficulty.md), the coinbase rebuild in
+[06-coinbase-and-commitments.md](06-coinbase-and-commitments.md), the PPLNS
+window in [07-pplns-accounting.md](07-pplns-accounting.md), message flows in
+[08-sync-and-relay.md](08-sync-and-relay.md), and buffer and rate limits in
+[09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
+
+Source of truth: commit `5e6be0b6` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
+
+## 1. Outcomes and states
+
+### 1.1 Outcomes
+
+Every rule below ends in one of these outcomes. A compatible peer MUST
+produce the same outcome for the same share, because the outcome decides
+what it stores, relays, builds on and pays.
+
+| Outcome | Meaning |
+|---|---|
+| Disconnect | The share is not stored. If it arrived as a pushed message (a request: `ShareBlock`, `ShareWithWeakHashes`, `ShareWithoutPayouts`), the sending peer is disconnected. |
+| Drop | The share is not stored and no verdict is recorded. Nobody is disconnected. The hash stays fetchable. |
+| Refetch | The copy is discarded and the share is asked for whole through the block fetcher (section 08). |
+| Buffer | The share waits for a missing parent or uncle (section 5) or for its parent to be validated (section 7.3). |
+| Retry | No verdict now (`Recoverable`). The share keeps its status and is checked again later. |
+| No verdict | The check can never be decided on this node (`Unresolvable`): the data it needs is gone. The share keeps its status. |
+| Invalid | The share is marked `Invalid`, permanently (section 11). |
+| Fatal | A local store fault. The reference node stops. Never caused by peer data. |
+
+"Disconnect" applies only to pushed messages. A request that fails is
+answered by closing the connection (`lib/service/mod.rs:134`,
+`run_peer_service`). A share that arrives as the response to this node's own
+`GetData` request goes through the same checks, but a failure is only logged
+(`lib/node/response_worker.rs:106`, `ResponseWorker::run`), and a message
+that does not decode is logged as an inbound failure
+(`lib/node/request_response_handler/mod.rs:206`). A compatible peer MUST NOT
+disconnect for a failure this section marks Drop, Retry, No verdict or
+Invalid, since an honest peer relays a share before it validates it.
+
+### 1.2 Failure kinds
+
+Validation errors carry a kind (`lib/shares/validation/mod.rs:114`,
+`FailureKind`), which sets the outcome once a share is stored:
+
+| Kind | Meaning | Outcome in full validation |
+|---|---|---|
+| `Consensus` | A rule is broken with every input present. | Invalid |
+| `Recoverable` | An input can still arrive (a header, a parent, a BCH header) or the local clock is behind the share. | Retry |
+| `Unresolvable` | An input is gone for good on this node (a PPLNS anchor below its retained window). | No verdict |
+| `StoreAccess` | The local store failed. | Fatal (logged only in the validation worker) |
+
+A verdict MUST NOT depend on the local clock or on what this node happens
+to retain. Rules that do are `Recoverable` or `Unresolvable`, never
+`Consensus`.
+
+### 1.3 Share status and chain membership
+
+A stored share has a status and, separately, a chain membership
+(`lib/store/block_tx_metadata.rs:65`, `Status`):
+
+- `HeaderValid`: the header passed the header checks (section 5 or 6) and
+  is organised. Every header from a peer starts here.
+- `BlockValid`: full validation passed (section 7).
+- `Invalid`: a `Consensus` failure. Terminal.
+- `Pending`: not used for shares from peers.
+
+Membership is `None`, `Candidate` or `Confirmed` (section 8). Status records
+validation only; a reorganisation changes membership, never status.
+
+### 1.4 Comparisons used throughout
+
+- A target is decoded from compact bits as Bitcoin does. A hash meets a
+  target when the hash, read as a 256-bit little-endian integer, is less
+  than or equal to the target (`lib/sim_overrides.rs:208`, `pow_meets`,
+  production arm `Target::is_met_by`). A hash misses a target when it is
+  greater (`lib/sim_overrides.rs:227`, `pow_misses`).
+- "Easier" means a numerically larger target.
+- Work of a target `T` is `floor(2^256 / (T + 1))` (section 04).
+- The easiest share target on the Bitcoin Cash chain is
+  `MINI_ANCHOR_TARGET = 0x1c384bd7` (`lib/shares/bch_genesis.rs:34`; the
+  validator's ceiling, `target_ceiling`, `lib/shares/bch_genesis.rs:140`).
+- "Header hash" is the share's proof-of-work hash: the double SHA-256 of the
+  80-byte Bitcoin Cash header it carries.
+
+## 2. Stage order
+
+A share received from a peer passes these stages in order:
+
+1. Decode (section 3).
+2. On arrival, before buffering: carried BCH headers, then the admission
+   gate (section 4).
+3. Once its parent and uncles are known: the header check before storing
+   (section 5). Passing it stores the share, organises its header (fork
+   choice, section 8) and relays it (section 08).
+4. Full validation: content checks (section 7.1), the parent gate
+   (section 7.3), chain-context checks (section 7.4), then confirmation
+   checks (section 7.5).
+
+Headers that arrive in a header sync batch, without bodies, take the path in
+section 6 instead of sections 4 and 5. A share this node mined skips
+sections 4 and 5, but full validation runs the admission gate again
+(`lib/shares/validation/mod.rs:2230`), so it is held to the same rules.
+
+## 3. Decoding
+
+A message that does not decode is not a share. These limits are decoding
+rules (section 03); the reference node discards the message without a
+disconnect (section 1.1). A compatible peer MUST refuse to decode:
+
+| Rule | Source |
+|---|---|
+| More than `MAX_UNCLES` (3) uncles in a header | `lib/shares/share_block/mod.rs:468` |
+| A payout level outside 1 to 7 | `lib/shares/share_block/mod.rs:630`, `checked_payout_level` |
+| `weak_count > WEAK_CAP` (640), `weak_asking > weak_count`, or a count that `weak_count_allowed` refuses | `lib/shares/share_block/mod.rs:513`, `:517`, `:522` |
+| A body carrying more than 640 weak shares | `lib/shares/share_block/mod.rs:971` |
+| A coinbase merkle branch longer than its maximum | `lib/shares/share_block/mod.rs:961`, `:1074` |
+| A declared or token-root header without a cash share owner; a pool token root written as the empty commitment | `lib/shares/share_block/mod.rs:482`, `:579` |
+
+## 4. On arrival, before buffering
+
+Entry points: the request dispatcher for pushed shares
+(`lib/node/p2p_message_handlers/mod.rs:161`, `Message::ShareBlock`; `:199`
+and `:241` for the two compact forms) and `handle_response` for fetched ones
+(`lib/node/p2p_message_handlers/mod.rs:408`). Both reach
+`handle_share_block` (`lib/node/p2p_message_handlers/receivers/share_blocks.rs:32`).
+A pushed share is acknowledged with `Ack` before any check.
+
+These checks read only the message and, for rule A2, whether the hash is
+stored. A compatible peer MUST run them, in this order, before it buffers,
+stores or relays the share.
+
+| # | Check | Exact comparison | Source | Outcome |
+|---|---|---|---|---|
+| A1 | Carried BCH headers | Each carried header not already known whose parent is known must link to it, have `time <= now + 7200`, nBits equal to the aserti3-2d value required after its parent (where the network has an anchor), and a hash meeting its own nBits, which must be no easier than the network's proof-of-work limit. Headers whose parent is unknown are skipped. Headers before a failing one are kept. | `lib/node/p2p_message_handlers/receivers/bch_headers.rs:25`, `learn_carried_bch_headers`; `lib/shares/bch_carried_headers.rs:141`, `accept_carried`; `lib/shares/bch_headers.rs:361`, `BchHeaderRules::check` (`:375`, `:382`, `:391`) | Disconnect; the share is not looked at |
+| A2 | Already stored | The share's hash has a stored body. | `share_blocks.rs:56` | No further check. If not confirmed, it is queued for full validation again (`:57`); this is the only retry of a `Recoverable` verdict (section 7.2). |
+| A3 | Not too far in the future | Refused when `time > now + MAX_FUTURE_TIME_SECS` (120), `now` the local clock in seconds. | `lib/shares/validation/mod.rs:2163`, `:500` `check_not_too_far_in_future`, `:206` | Disconnect (kind `Recoverable`: never Invalid; accepted when offered again later) |
+| A4 | Share owner | A Bitcoin Cash share owner is a 20-byte P2PKH hash (`ShareOwner::CashP2pkh`). | `mod.rs:2164`, `:1617` `validate_miner_address` | Disconnect |
+| A5 | Donation and fee | `donation <= 10000` and `fee <= 10000` basis points; on Bitcoin Cash each `<= MAX_BITCOIN_CASH_CUT` (1000). A missing field counts as 0. When `donation > 0` and a donation address is present, its script MUST be the built-in donation P2PKH. | `mod.rs:2165`, `:1641` `validate_payout_cuts` (`:1644`, `:1652`, `:1658`) | Disconnect |
+| A6 | Payout scripts | The payout address, and the donation and fee addresses when present (whatever their cut), are P2PKH, P2SH20 or P2SH32. | `mod.rs:2166`, `:1675` `validate_payout_scripts` | Disconnect |
+| A7 | Uncle count | Refused when `uncles > MAX_UNCLES` (3). Already a decoding rule. | `mod.rs:2167`, `:197` | Disconnect |
+| A8 | Target ceiling | Refused when `Target(bits) > Target(0x1c384bd7)`. `bits` is the share's own target, not `asert_bits`. | `mod.rs:2175` to `:2181` | Disconnect |
+| A9 | Proof of work | The header hash meets `Target(bits)`. | `mod.rs:2183` to `:2188` | Disconnect |
+| A10 | Share version alone | `version <= MAX_SUPPORTED_SHARE_VERSION` (1) and `desired_version >= version`. | `mod.rs:2190`; `lib/shares/share_version.rs:207` `check_share_version_alone` | Disconnect |
+| A11 | Token share ASERT format | Only for a share whose merge-mining commitment is not the exact empty one, and not on regtest: the BCH header's nBits must lie in the band around aserti3-2d's value at the coinbase's height. With no store at hand, the BCH prev's ticks come from the network's pinned switch heights. | `mod.rs:2196`, `:1071` `validate_token_share_asert` | Disconnect |
+| A12 | Coinbase proof | The proof binds the header to its proof of work (section 06). | `share_blocks.rs:80`; `mod.rs:1923` `validate_coinbase_proof` | Disconnect |
+| A13 | Size | Carried weak shares: count `<= WEAK_CAP` (640) and encoded bytes `<= WEAK_BYTES` (983040). Bitcoin Cash: the sum of the share transactions' serialized sizes, share coinbase included, `<= BLOCK_TXS_SIZE_LIMIT` (204800); the BCH coinbase's serialized size `<= BCH_MAX_TX_SIZE` (1000000). | `share_blocks.rs:88`; `mod.rs:2027` `validate_block_size`; `lib/shares/validation/weak_shares.rs:356` `check_weak_shares_size` | Disconnect |
+| A14 | Body matches header | In order: at least one transaction; the non-coinbase share transactions have no repeated wtxid; their witness root equals the proof's `share_witness_root`; on Bitcoin Cash none carries witness data; the share coinbase equals the one rebuilt from `miner_address`, the header hash and that root; the BCH coinbase's txid equals the one the proof gives; the BCH coinbase carries no witness; the weak shares match the header (A14w). | `share_blocks.rs:99`; `mod.rs:1932` `validate_body_matches_header` (`:1937`, `:1943`, `:1954`, `:1964`, `:1990`, `:2006`, `:2014`, `:2024`) | Disconnect (a bad copy: the hash stays fetchable) |
+| A14w | Weak shares match header | Whole form: exactly `weak_count` weak shares, no proof-of-work hash twice, and `weak_root(weak shares) == header.weak_root`. Pruned form: no whole weak shares beside it, `weak_count > 0`, the summary holds `weak_count` hashes, its groups count `weak_count`, no hash twice, and the pruned root equals `weak_root`. | `weak_shares.rs:264` `check_weak_shares_match_header` (`:266`, `:274`, `:282`, `:293`); `:313` | Disconnect |
+| A15 | One coinbase | No transaction after index 0 is coinbase-shaped. | `share_blocks.rs:112`; `mod.rs:573` `validate_coinbase_only_at_index_zero` | Disconnect |
+
+After A15 the share goes to the block receiver (section 5). Afterwards, for
+a pushed share, the node asks the sender for the headers of any named parent
+or uncle it does not hold (`lib/node/p2p_message_handlers/mod.rs:191`,
+`request_headers_for_missing_blocks`).
+
+The two compact relay forms run A2, A3 to A11 and A12 first, and send a
+share failing any of them on to `handle_share_block` as it came, so it gets
+the outcome above. Their own preconditions (section 08 has the flows):
+
+| Check | Source | Outcome |
+|---|---|---|
+| `ShareWithWeakHashes` lists exactly `weak_count` hashes, none twice, and prefills only listed hashes, each once | `lib/node/p2p_message_handlers/receivers/share_with_weak_hashes.rs:256` `check_weak_hashes_listed` | Disconnect |
+| The listed weak shares cannot all be filled in time, or the filled set fails A14w | `share_with_weak_hashes.rs:363`, `:369` `complete_share` | Refetch |
+| A share completed after waiting fails `handle_share_block` | `share_with_weak_hashes.rs:191` to `:208` | Disconnect |
+| `ShareWithoutPayouts`: the coinbase rebuilt from the PPLNS window must have the txid the proof gives | `lib/node/p2p_message_handlers/receivers/share_without_payouts.rs:200`; `mod.rs:2071` `rebuild_coinbase_without_payouts` | Refetch on any failure |
+
+## 5. Once the parent and uncles are known
+
+The block receiver (`lib/node/p2p_message_handlers/receivers/block_receiver.rs:662`,
+`process_share_block_at`) holds a share until its named ancestors are
+available, checks its header against them, then stores it. None of these
+failures disconnects the sender or marks the share Invalid: a peer may
+forward a share before it can check it.
+
+| # | Check | Exact comparison | Source | Outcome |
+|---|---|---|---|---|
+| R1 | Already decided | Stored status is `BlockValid` or `Invalid`. | `block_receiver.rs:675` to `:688` | Drop |
+| R2 | Below the prune height | Known height `< candidate_tip - prune_depth`, with `prune_depth = 2 * 121063 + 48 = 242174`. | `block_receiver.rs:697`; `lib/store/prune_blocks.rs:52` `prune_height_for_tip`; `lib/accounting/payout/sharechain_pplns/pplns_window.rs:262` | Drop |
+| R3 | Pruned weak shares in the payout zone | A body in pruned form is stored only for a share at least one payout depth below the candidate tip (`!(height > tip - 121063)`); otherwise, or when height or tip is unknown, it is dropped. | `block_receiver.rs:703`, `:402` `below_payout_depth` | Drop |
+| R4 | Ancestry ready | For the parent (unless the share is genesis) and every uncle: if at or above the prune height, its body is stored, and so is the body of each uncle it names that is at or above the prune height. | `block_receiver.rs:710`, `:422` `ancestry_ready`; `lib/store/organise/confirmed.rs:46` `all_block_and_uncle_data_available` | Not ready, and every named ancestor has a stored header or is itself buffered: Buffer (bounds in section 09). Otherwise: Drop. |
+| R5 | ASERT minimum | `minimum_bits == calculate_target_clamped(parent)`: on Bitcoin Cash `asert_bits` must equal the share ASERT target computed from the stored parent (section 04), exactly, as compact bits. | `block_receiver.rs:463` `validate_asert` (`:470`) | Drop |
+| R6 | Difficulty band | Against the parent's header: `weak_ratio == next_weak_ratio(parent)`; `band_cap == next_band_cap(parent)`; `T <= T_asert`; `T * band_cap >= T_asert * 1024`, all as exact integers (`T = Target(bits)`, `T_asert = Target(asert_bits)`). | `block_receiver.rs:479`; `lib/shares/band.rs:231` `check_share_band` (`:237`, `:242`, `:247`, `:252`) | Drop |
+| R7 | Timestamp | `time > now + 120` fails (kind `Recoverable`). Median time past: take the times of up to `MTP_WINDOW` (11) ancestors, starting at the parent and following parent pointers, stopping at genesis; sort ascending; `median = sorted[n / 2]` (integer division, so the upper middle value when `n` is even); require `time > median`. | `block_receiver.rs:548` `validate_timestamp`; `mod.rs:2315` `validate_header_timestamp`, `:344` `check_median_time_past` (`:352`, `:353`), `:378` `stored_ancestor_times` | Drop |
+| R8 | Uncles | Section 5.1. | `block_receiver.rs:513`; `mod.rs:2267` `validate_uncles` | Drop |
+| R9 | Known BCH prev | The BCH header's previous block hash is not all zeros and is a known BCH header (section 08). | `block_receiver.rs:522` `validate_bch_prev_known` | Drop (a later copy carrying the header is accepted) |
+
+R5 to R9 run in that order (`block_receiver.rs:507`,
+`validate_header_before_storing`). A share that passes is stored and its
+header organised in one atomic write (section 8), relayed when section 08's
+relay rule allows, and queued for full validation
+(`block_receiver.rs:592`, `store_and_emit_validation`). Buffered
+descendants are then re-checked (`block_receiver.rs:741`,
+`drive_descendants`).
+
+### 5.1 Uncle rules
+
+Run before a header is organised (sections 5 and 6) and again in full
+validation (`lib/shares/validation/mod.rs:2267`, `validate_uncles`;
+`:1182`, `validate_uncle_positions`). A share MUST satisfy, in order:
+
+1. `uncles.len() <= 3` (`:2272`).
+2. No uncle hash twice (`:2280`).
+3. The parent and every uncle have a stored header with a height; otherwise
+   `Recoverable` (`:1205` to `:1235`). Nephew height is parent height + 1.
+4. For each uncle: `uncle_height < nephew_height` (`:1237`) and
+   `nephew_height - uncle_height <= MAX_UNCLES_DEPTH` (3) (`:1242`).
+5. No uncle is one of the nephew's 3 nearest ancestors (parent,
+   grandparent, great-grandparent) (`:1247`; `:1271`,
+   `collect_recent_ancestry`).
+6. No uncle is named as an uncle by one of those 3 ancestors (`:1252`;
+   protocol tag `uncle-once`, `:204`).
+
+Rules 4 to 6 are `Consensus`. The uncle's own status is not read: a share
+naming an uncle this node holds as `Invalid` is not refused for it.
+
+## 6. Header sync batches
+
+Headers in a `ShareHeaders` response
+(`lib/node/p2p_message_handlers/receivers/share_headers.rs:214`,
+`handle_share_headers`) are checked without their bodies, so the candidate
+chain can move before any body arrives. Carried BCH headers are learned
+first (rule A1). Then each header, in batch order
+(`share_headers.rs:460`, `validate_dag_connectivity_and_difficulty`):
+
+| # | Check | Source | Outcome |
+|---|---|---|---|
+| H1 | Rules A3 to A11 | `share_headers.rs:482` | Batch refused |
+| H2 | Coinbase proof against the batch's branch for the header | `:483` | Batch refused |
+| H3 | Parent earlier in the batch or stored | `:486` | Re-request headers from 100 heights below the lowest anchor (`:253`, `DEEP_LOCATOR_DEPTH`) |
+| H4 | Timestamp, as R7, ancestors from the batch and the store | `:498` | Batch refused |
+| H5 | ASERT minimum, as R5 | `:509` | Batch refused |
+| H6 | Band, as R6 | `:516` | Batch refused |
+| H7 | Every uncle earlier in the batch or stored | `:528`, `:602` `check_uncles_known` | Re-request, as H3 |
+| H8 | The best anchor's chain work plus the batch's work `>=` one share at the ceiling's work | `:394`, `:677` `validate_cumulative_work` | Batch refused |
+| H9 | Uncle rules (section 5.1), header by header just before it is organised | `:330` | Stop; earlier headers stay organised |
+
+Header sync does not require the BCH prev to be known (R9): share headers,
+and so fork choice, never wait on BCH headers. A refused batch is a response,
+so nobody is disconnected (section 1.1).
+
+## 7. Full validation
+
+### 7.1 Tier
+
+A share is in the full-validation zone when
+`height > candidate_tip_height - BCH_PAYOUT_DEPTH`, with
+`BCH_PAYOUT_DEPTH = 100 + 120960 + 3 = 121063` and saturating subtraction
+(`lib/accounting/payout/sharechain_pplns/pplns_window.rs:274`,
+`is_within_payout_depth`; `:204`). A share whose height or the tip is not
+known yet counts as in the zone (`lib/shares/validation/mod.rs:535`,
+`check_pplns_zone`). The tip is the candidate tip, not the confirmed one.
+
+### 7.2 Content checks
+
+Run in parallel per share by the validation worker
+(`lib/node/validation_worker.rs:424`, `validate_and_emit`). A share already
+`BlockValid` or `Invalid` read by hash is skipped (`:434`).
+
+In the zone (`lib/shares/validation/mod.rs:2200`, `validate_share_block`),
+in order:
+
+| # | Check | Exact comparison | Source | Kind on failure |
+|---|---|---|---|---|
+| V0 | Already `BlockValid` | Pass without checking. | `mod.rs:2213` | n/a |
+| V1 | Weak shares whole | A body in pruned form is never judged inside the zone. | `mod.rs:2219` | `Unresolvable` |
+| V2 | Rules A3 to A11 | As section 4. | `mod.rs:2230` | as there (A3 `Recoverable`, rest `Consensus`) |
+| V3 | Coinbase proof | As A12. | `mod.rs:2231` | `Consensus` |
+| V4 | Body matches header | As A14. | `mod.rs:2232` | `Consensus` |
+| V5 | One coinbase | As A15. | `mod.rs:2233` | `Consensus` |
+| V6 | Difficulty | A4 to A6 again; the stored parent (missing: `Recoverable`); R5; R6; the header hash meets `Target(bits)`. | `mod.rs:2234`, `:2108` `validate_with_pool_difficulty` (`:2118`, `:2131`, `:2138`, `:2150`) | `Consensus` |
+| V7 | Version vote | Rule A10, then `version == parent.version`, or `version == parent.version + 1` and `parent_height >= 25920` and the work desiring `version` or newer in the vote span is at least 60% of the span's work: `supporting * 100 >= total * 60`, with an empty span supporting nothing. The span is the 2592 shares from 23328 below the parent downward (stopping at genesis); each share counts the work of its own `bits` for its `desired_version`. | `mod.rs:2235`, `:1000` `validate_share_version`; `lib/shares/share_version.rs:225` `check_share_version`, `:139` `supports`; `mod.rs:421` | `Consensus` (missing ancestry: `Recoverable`) |
+| V8 | Known BCH prev | All-zero BCH prev: valid only when `prev_share_blockhash` is all zeros too (genesis), else `Consensus`. Unknown BCH prev: `Recoverable`. | `mod.rs:2238`, `:964` `validate_bch_prev_known` | see comparison |
+| V9 | Token share ASERT format | As A11, with the known BCH prev's ticks and interval instead of the pins. | `mod.rs:2239` | `Consensus` |
+| V10 | Uncles | Section 5.1. | `mod.rs:2240` | `Consensus` / `Recoverable` |
+| V11 | Uncle bodies | Every uncle's body is stored. | `mod.rs:2241`, `:1145` `validate_uncle_bodies_present` | `Recoverable` |
+| V12 | Size | As A13. | `mod.rs:2242` | `Consensus` |
+| V13 | Transaction count | Refused when `transactions.len() > TXS_COUNT_LIMIT` (100), share coinbase included. | `mod.rs:2243`, `:1299` | `Consensus` |
+| V14 | Carried weak shares | Section 7.2.1. | `mod.rs:2244`; `weak_shares.rs:815` `validate_carried_weak_headers` | `Consensus` / `Recoverable` |
+| V15 | Share transactions, structure | Per transaction, in block order: txid not seen before in the block; at least one output; a non-coinbase has at least one input and no outpoint twice; each output `<= MAX_MONEY`; output total does not overflow and is `<= MAX_MONEY`. | `mod.rs:2245`, `:1554` `validate_transactions` | `Consensus` |
+| V16 | Share transactions, spends | For each non-coinbase transaction: every prevout is stored (missing: `Consensus`); the Bitcoin Cash script and output rules hold ([transactions.md](../../sharechain/transactions.md)); inputs do not overflow, are `<= MAX_MONEY`, and `inputs >= outputs`. Then SigChecks: each transaction `<= 3000`, all together `<= 1452`; the coinbase counts none. | `mod.rs:1324` `validate_scripts_values_and_sigops`, `:1390`, `:1452`, `:1488` (`:1514`), `:279` `check_bch_sig_checks` (`:284`, `:292`) | `Consensus` |
+
+Below the zone (`mod.rs:2248`, `validate_below_pplns_depth`) only V0, V3,
+V4, V5, V6, V7, V10, V12 and V13 run. Bodies below the zone were accepted
+on proof of work and header rules alone; their transactions and payouts are
+never checked.
+
+Outcomes (`lib/node/validation_worker.rs:465` to `:503`): `Consensus`
+reports the share to the organise worker, which marks it Invalid (section
+11). `Recoverable` and `Unresolvable` leave it `HeaderValid`; it is checked
+again only when a peer delivers it again (rule A2), which this node does not
+ask for. On success the share goes to the organise worker (section 7.3).
+
+#### 7.2.1 Carried weak shares
+
+For each carried weak share, in carried order (the first failure is the
+verdict; `weak_shares.rs:815`):
+
+1. `weak.time <= carrier.time + 120` (`lib/shares/validation/mod.rs:313`,
+   `check_carried_weak_time`). Both are chain data, so this is `Consensus`.
+2. Rules that need no store (`weak_shares.rs:520`,
+   `validate_weak_share_alone`): the chain is Bitcoin Cash; A4, A5, A6;
+   `uncles <= 3`; `Target(bits) <= Target(0x1c384bd7)`; A10; A11; the weak
+   share's coinbase proof against its own merkle branch.
+3. Its parent is not all zeros (`weak_shares.rs:472`).
+4. `asert_bits == calculate_target_clamped(parent)` (`:481`) and
+   `bits == asert_bits` (`:488`): weak shares come only from jobs at the
+   minimum.
+5. Band against its parent, as R6 (`:498`).
+6. Its proof-of-work hash meets the parent's weak target and misses
+   `Target(bits)` (`:553`, `validate_weak_share_proof_of_work`; weak target
+   in section 04).
+7. V7, V8 and V9 for the weak share's header (`:505` to `:509`).
+8. Median time past against its parent's ancestors, as R7 (`:510`). The
+   future limit against the local clock is not applied here.
+
+Then for the carrier:
+
+9. `header.weak_asking` equals the number of carried weak shares that ask
+   for an easier weak target, and the count is allowed for that many asks
+   (`weak_shares.rs:382`, `:399`; section 04).
+10. Each weak share's parent is 1 to `WEAK_DEPTH` (48) shares below the
+    carrier: `depth = carrier_height - parent_height`, refused when
+    `depth == 0 || depth > 48` (`weak_shares.rs:741`).
+11. No carried proof-of-work hash is carried by any of the carrier's 47
+    nearest ancestors (`weak_shares.rs:750`, `:765`).
+
+A missing parent, ancestor or stored weak summary is `Recoverable`.
+
+### 7.3 Parent gate
+
+The organise worker validates a share in chain context only once its parent
+is validated (`lib/node/organise_worker.rs:505`, `process_share_block`;
+`:868`, `parent_state`):
+
+| Parent | Outcome |
+|---|---|
+| `Invalid` | Drop. The share stays `HeaderValid` (invalid by descent, section 11). |
+| No metadata or no height | Drop; the share comes back with a later delivery. |
+| `HeaderValid` with its body stored | The parent's validation is started again; the share is buffered. |
+| Otherwise not yet valid | Buffer under the parent's height. |
+| `BlockValid`, or on the confirmed chain | Chain-context checks (section 7.4). |
+
+### 7.4 Chain-context checks
+
+In the zone only. Below the zone the share is marked `BlockValid` without
+them (`lib/node/organise_worker.rs:721`). If the candidate tip shortened so
+that a share content-checked below the zone is now inside it, section 7.2
+runs first (`:729` to `:741`). Order
+(`lib/shares/validation/mod.rs:2330`, `validate_with_chain_context`):
+
+| # | Check | Exact comparison | Source | Kind on failure |
+|---|---|---|---|---|
+| C1 | Timestamp | `time > now + 120`: `Recoverable`. Median time past as R7: `Consensus`. | `mod.rs:2336`, `:2292` `validate_timestamp` | see comparison |
+| C2 | PPLNS window | The window anchored at `prev_share_blockhash`, sized from the share's own BCH header (section 07). Anchor below the retained window: `Unresolvable`. Unknown BCH header or unread ancestry: `Recoverable`. A window paying no one on the share's BCH chain: `Consensus`. | `mod.rs:1729` `validate_bitcoin_payout` (`:1739`, `:1743`), `:467` `window_error_verdict` | see comparison |
+| C3 | Coinbase value | The BCH coinbase's output total does not overflow and is `<= MAX_MONEY`. | `mod.rs:1755`, `:451` | `Consensus` |
+| C4 | Expected outputs | Payouts for that value from the window, donation, fee and split (section 06, 07). An empty window is an error. | `mod.rs:1758`, `:1901` | `Consensus` |
+| C5 | Coinbase rebuild | The rebuilt coinbase (section 06) equals the carried one byte for byte. The rebuild refuses a SegWit witness commitment, a malformed coinbase, a declared coinbase shorter than its prefix, and a malformed pool merge-mining commitment. | `mod.rs:1772`, `:1814` `rebuild_bitcoin_coinbase`, `:1044` | `Consensus` |
+| C6 | Coinbase size limit | The rebuilt coinbase fits its split's limit (1,000,000 bytes, or 3,072 and a one-byte output count for a token share). | `mod.rs:1781`, `check_bch_coinbase_limit` | `Consensus` |
+| C7 | Merkle root | The merkle root folded from the rebuilt coinbase's txid and the share's branch equals the BCH header's merkle root. | `mod.rs:1790` | `Consensus` |
+| C8 | Weak share coinbases | Each carried weak share's coinbase, rebuilt from its scriptSig, value and header on the window at its own parent, folds to its header's merkle root, within its coinbase limit. | `mod.rs:2338`; `weak_shares.rs:842`, `:585` (`:603`), `:626` | as C2 to C7 |
+| C9 | Prevouts | Section 7.4.1. | `mod.rs:2339`, `:2371` `validate_prevouts` | `Consensus` |
+
+Outcomes (`lib/node/organise_worker.rs:745` to `:811`): `Consensus` marks
+the share Invalid; `Recoverable` buffers it for another try when its
+parent's height drains; `Unresolvable` drops it with no verdict;
+`StoreAccess` is fatal. On success the share is marked `BlockValid`
+(`:815`) and promotion is attempted (`:831`, section 8.3).
+
+#### 7.4.1 Prevouts fixed by the share
+
+`spending_height` is the parent's height + 1. A compatible peer MUST check,
+in order (`lib/shares/validation/mod.rs:2371`;
+`lib/store/transaction_store.rs:395`, `check_prevouts`):
+
+1. No outpoint is spent twice in the share (`mod.rs:2376`).
+2. Every non-coinbase transaction is final at `spending_height`
+   (`mod.rs:1471`, `validate_bitcoin_cash_finality`).
+3. Each outpoint exists in a stored output (`transaction_store.rs:415`).
+4. The output's coinbase root height is known (`:423`).
+5. `coinbase_root_height >= spending_height - 121063` (saturating;
+   refused when `<`, `:428`): outputs expire one payout depth after the
+   coinbase they descend from.
+6. A coinbase output: `spending_height - coinbase_root_height >= 100`
+   (refused when `<`, `:438`).
+
+These answers depend only on the share and its ancestry, so they hold on any
+branch.
+
+### 7.5 At confirmation
+
+Two spend rules depend on which branch is confirmed and are checked only
+while a share is being confirmed, against the confirmed state that batch
+builds (`lib/store/transaction_store.rs:1340`,
+`recheck_block_prevouts_with_overlay`; `:1401`, `confirmable_prefix`):
+
+- every source transaction this node holds a block for is on the confirmed
+  chain, counting blocks the batch removes and confirms;
+- no outpoint is already spent on the confirmed chain or earlier in the
+  batch.
+
+Shares are checked in confirmation order. The leading run that passes is
+confirmed; the first that fails is marked Invalid and nothing above it is
+confirmed (`lib/store/organise/confirmed.rs:605`, `extend_confirmed`;
+`:197`, `reorg_confirmed`).
+
+## 8. Fork choice
+
+### 8.1 Chain work
+
+When a header is organised, its chain work is fixed as
+`parent.chain_work + work(Target(bits))`
+(`lib/store/organise/organise_header.rs:233`, `initialise_new_header`,
+`:259`; `lib/shares/share_block/mod.rs:264`, `get_work`). On Bitcoin Cash
+the uncles a share names add nothing (`organise_header.rs:281`,
+`uncle_chain_work`; `ChainWorkRule::OwnWork`, protocol tag `own-work`,
+`:21`). Weak shares add nothing. `bits` is the share's own target, so a
+share mined harder within its band adds more work than its minimum.
+Uncles and weak shares are still paid (section 07).
+
+### 8.2 Candidate chain
+
+The candidate chain is the best chain of headers, with or without bodies.
+Each organised header (`lib/store/organise/organise_header.rs:60`,
+`Store::organise_header`):
+
+1. Is ignored if it is `Confirmed` or `Invalid` (`:93`).
+2. Extends the candidate chain if its parent is the candidate tip, its
+   height is the tip's + 1, and `chain_work > tip.chain_work`
+   (`lib/store/organise/candidate.rs:495`, `should_extend_candidates`).
+3. Otherwise replaces the candidate chain if `chain_work > tip.chain_work`
+   and it is not the tip (`candidate.rs:521`, `should_reorg_candidate`),
+   unless:
+   - its branch, walked back to the first candidate or confirmed ancestor,
+     contains an `Invalid` share (`organise_header.rs:122`;
+     `candidate.rs:542`);
+   - that branch point is below the reorg floor,
+     `confirmed_tip_height - 121063`, when the floor is above 0
+     (`organise_header.rs:131`; `candidate.rs:578`;
+     `lib/store/prune_blocks.rs:117`);
+   - the reorg, or one to its parent, was refused before for the floor
+     (`organise_header.rs:117`; `candidate.rs:619`).
+4. Otherwise changes nothing.
+
+After an extension or reorganisation the tip walks forward through stored
+children: at each height it takes the child whose parent pointer is the tip,
+whose status is `HeaderValid` or `BlockValid`, and whose chain work is the
+greatest (`candidate.rs:908`, `extend_candidates_with_children`; `:959`,
+`pick_best_child`).
+
+All comparisons are strict. With equal work the header organised first stays
+the tip, and in the forward walk the first child in the stored child list
+wins (`candidate.rs:987`). See Open questions.
+
+### 8.3 Confirmed chain
+
+The confirmed chain follows the candidate chain and never leads it
+(`lib/store/organise/organise_block.rs:21`, `Store::organise_block`). From
+confirmed tip + 1 it takes the contiguous run of candidates where each share
+at or above the prune height is a candidate, `BlockValid` and has its body
+stored, and each share below it is a candidate (`organise_block.rs:93`,
+`contiguous_candidates_with_block_data`). Then:
+
+- Extend, when the first of them is a child of the confirmed tip at the next
+  height and every share in the run at or above the prune height, and its
+  uncles there, have bodies (`confirmed.rs:556`).
+- Reorganise, when the last of them has `chain_work > confirmed_tip.chain_work`
+  and they do not extend the tip (`confirmed.rs:141`, `:155`), subject to
+  section 9.2.
+
+### 8.4 Mining base
+
+A node builds its next share on the `BlockValid` descendant of the confirmed
+tip with the greatest chain work, ties to the lexicographically smallest
+hash, or on the confirmed tip when none exists
+(`lib/shares/chain/chain_store_handle.rs:932`, `get_mining_base`;
+`lib/store/dag_store.rs:631`, `find_best_block_valid_descendant`, `:665`).
+This can differ from the candidate tip while a header-only branch leads.
+It is local policy for producers (M2); every node validates the result the
+same way.
+
+## 9. Reorganisation
+
+### 9.1 Candidate reorganisation
+
+The old candidates from the branch point up lose their candidate membership;
+the new branch is written as candidates; the tip is set once at the end;
+statuses are not touched, so a reorganised-out `BlockValid` share stays
+`BlockValid` (`lib/store/organise/candidate.rs:664`, `reorg_candidate`;
+`:857`, `:877`). Any stored refused-reorg memory is cleared (`:670`).
+Header sync tells the organise worker when a batch moved the candidate
+chain, so a branch already validated can be confirmed without a new block
+event (`share_headers.rs:280` to `:292`).
+
+### 9.2 Confirmed reorganisation
+
+`lib/store/organise/confirmed.rs:197`, `reorg_confirmed`, walks from the
+candidate tip back to the first confirmed share (the fork point). It skips
+the reorganisation, leaving the confirmed chain unchanged, when:
+
+1. a share on the branch at or above the prune height, or one of its uncles
+   there, lacks a body (`:222`);
+2. a share the reorganisation would newly confirm, at or above the prune
+   height, is not `BlockValid` (`:228`, `:104`);
+3. after the confirmation re-check (section 7.5), the last share that passes
+   has `chain_work <= confirmed_tip.chain_work` (`:251`).
+
+Otherwise it removes the old confirmed shares above the fork point (their
+spends with them), confirms the passing run, and marks the first failing
+share Invalid.
+
+### 9.3 Depth limit
+
+No reorganisation forks more than `BCH_PAYOUT_DEPTH` (121,063) shares below
+the confirmed tip (section 8.2). A compatible peer MUST apply the same
+limit: a deeper fork could need outputs a pruned node no longer has, and
+nodes would split on it.
+
+## 10. Confirmation and maturity
+
+- `BCH_COINBASE_MATURITY` is 100 shares
+  (`lib/accounting/payout/sharechain_pplns/pplns_window.rs:174`). A share
+  coinbase output is spendable once
+  `spending_height - coinbase_root_height >= 100` (section 7.4.1). A found
+  block pays a share at height `h` from a paying share at height `p` only
+  when `p - h >= 100`, or when `h < 100` (the chain's first 100 shares;
+  section 07).
+- `BCH_PAYOUT_DEPTH = 121063` (`pplns_window.rs:204`) is maturity plus the
+  window cap plus `MAX_UNCLES_DEPTH`. It sets output expiry (section 7.4.1),
+  the full-validation zone (section 7.1) and the reorg floor (section 9.3).
+  Protocol tag `depths-m100` (`:211`).
+- A confirmed share is final: `mark_invalid` does nothing to a share on the
+  confirmed chain (`lib/store/share_store.rs:700`, `:708`). Confirmation can
+  still be reorganised under section 9.2.
+- Coinbase outputs on Bitcoin Cash itself mature after BCHN's 100 blocks;
+  the share chain adds no wait to them.
+
+## 11. How invalidity propagates
+
+Marking a share Invalid (`lib/store/share_store.rs:700`, `mark_invalid`)
+sets its status to `Invalid` and its membership to `None`. If it was a
+candidate, it and every candidate above it leave the candidate chain, which
+is rebuilt from its parent through the best remaining child, never the
+invalid share (`lib/store/organise/candidate.rs:701`,
+`reorg_candidate_after_invalidation`). The confirmed chain is then advanced
+onto the rebuilt chain (`lib/node/organise_worker.rs:441`).
+
+Effect on other shares:
+
+| Share | Effect | Source |
+|---|---|---|
+| The invalid share, delivered again | Dropped by R1 and by the validation worker's verdict check. | `block_receiver.rs:681`; `validation_worker.rs:434` |
+| Its descendants | Not marked Invalid. Never validated to `BlockValid` (parent gate drops them), never candidates (a reorg through an Invalid share is refused, and the forward walk cannot pass it), never relayed by this node. They stay `HeaderValid`. | `organise_worker.rs:512`; `organise_header.rs:122`; `block_receiver.rs:570` `should_relay` |
+| Shares naming it as an uncle | Unaffected. The uncle rules never read the uncle's status, and the window credits it. | `mod.rs:1182`; [share-processing-pipeline.md](../../architecture/share-processing-pipeline.md), "Uncle selection vs uncle acceptance" |
+| Confirmed shares | Never marked Invalid. | `share_store.rs:708` |
+
+A compatible peer MUST NOT build on, select as an uncle, or confirm a share
+that is `Invalid` or descends from one, and MUST NOT let a branch through an
+`Invalid` share become its candidate chain. The reference node only selects
+`BlockValid` shares as uncles (`lib/store/dag_store.rs:539`, `find_uncles`), which is local policy.
+
+## Open questions
+
+- Equal-work tie-break of the candidate chain. Extension and reorganisation
+  need strictly more work, and the forward walk keeps the first child in the
+  stored child list. Two nodes that store equal-work siblings in different
+  orders can hold different candidate tips until a later share breaks the
+  tie. Only the mining base (section 8.4) has a deterministic tie-break.
+  The code does not say which tip [conformance.md](../conformance.md)'s
+  "best tip" compares.
+- A share pushed with a time more than 120 seconds ahead gets the sending
+  peer disconnected, although the failure kind is `Recoverable` and an
+  honest peer with a slightly fast clock can send it. Whether that is
+  intended is not stated.
+- Fetched shares that fail section 4 are only logged, and messages that do
+  not decode do not disconnect. Whether a compatible peer may disconnect in
+  those cases without diverging is not stated.
+- A share left `HeaderValid` by a `Recoverable` or `Unresolvable` verdict is
+  checked again only if a peer delivers it again; nothing asks for it.
+- Descendants of an `Invalid` share stay `HeaderValid` and are still served
+  in header sync (section 08). The code does not say whether a peer may mark
+  them Invalid instead.
+- Nephews of an `Invalid` uncle keep their payouts; closing that would need
+  invalidation to cascade through the uncle index, which is not implemented.
+- On mainnet the arrival check of a token share (A11) uses pinned switch
+  heights, and the mainnet one-minute switch has no pin yet.
