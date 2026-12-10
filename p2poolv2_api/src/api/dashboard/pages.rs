@@ -2298,6 +2298,10 @@ pub(crate) fn signin(site: &Site) -> Markup {
                     li { code { "/jd_prepare" } " and " code { "/share_transaction" }
                         ": the node's own controls, by POST." }
                 }
+                p {
+                    "With the login, the " a href="/dashboard/peers" { "Peers" } " page also shows "
+                    "each peer's IP address and port, which visitors without it do not see."
+                }
             }
             div.help-section {
                 h3 { "Sign out" }

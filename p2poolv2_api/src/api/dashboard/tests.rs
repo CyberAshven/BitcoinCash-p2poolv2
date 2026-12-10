@@ -925,6 +925,125 @@ async fn the_peers_page_is_served() {
 }
 
 #[tokio::test]
+async fn a_public_node_leaves_peer_addresses_out_of_peers_for_a_stranger() {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    let (node_handle, peer_ids) = NodeHandle::new_for_test_with_peer_count(1);
+    let state = Arc::new(AppState {
+        node_handle,
+        ..AppState::clone(&state)
+    });
+    let (status, body, _) = get_with(&state, "/peers", public()).await;
+    assert_eq!(status, StatusCode::OK);
+    let peers: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(peers[0]["peer_id"], peer_ids[0].as_str());
+    assert_eq!(peers[0]["direction"], "Outbound");
+    assert_eq!(peers[0]["ip"], serde_json::Value::Null);
+    assert_eq!(peers[0]["address"], "");
+}
+
+#[tokio::test]
+async fn a_public_node_shows_peer_addresses_in_peers_with_the_login() {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    let (node_handle, _peer_ids) = NodeHandle::new_for_test_with_peer_count(1);
+    let state = Arc::new(AppState {
+        node_handle,
+        ..AppState::clone(&state)
+    });
+    // b3BlcmF0b3I6c2VjcmV0LXRva2Vu is base64 for operator:secret-token.
+    let (status, body, _) = get_with_headers(
+        &state,
+        "/peers",
+        public(),
+        &[("authorization", "Basic b3BlcmF0b3I6c2VjcmV0LXRva2Vu")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let peers: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(peers[0]["ip"], "127.0.0.1");
+    assert_eq!(peers[0]["address"], "/ip4/127.0.0.1/tcp/46884");
+}
+
+#[tokio::test]
+async fn a_public_node_without_a_login_leaves_peer_addresses_out_of_peers() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let (node_handle, _peer_ids) = NodeHandle::new_for_test_with_peer_count(1);
+    let state = Arc::new(AppState {
+        node_handle,
+        ..AppState::clone(&state)
+    });
+    let (status, body, _) = get_with(&state, "/peers", public()).await;
+    assert_eq!(status, StatusCode::OK);
+    let peers: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(peers[0]["ip"], serde_json::Value::Null);
+    assert_eq!(peers[0]["address"], "");
+}
+
+#[tokio::test]
+async fn a_node_that_is_not_public_shows_peer_addresses_in_peers_without_a_login() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let (node_handle, _peer_ids) = NodeHandle::new_for_test_with_peer_count(1);
+    let state = Arc::new(AppState {
+        node_handle,
+        ..AppState::clone(&state)
+    });
+    let (status, body, _) = get(&state, "/peers").await;
+    assert_eq!(status, StatusCode::OK);
+    let peers: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(peers[0]["direction"], "Outbound");
+    assert_eq!(peers[0]["ip"], "127.0.0.1");
+    assert_eq!(peers[0]["address"], "/ip4/127.0.0.1/tcp/46884");
+}
+
+#[tokio::test]
+async fn a_public_peers_page_leaves_peer_addresses_out_for_a_stranger() {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    let (node_handle, _peer_ids) = NodeHandle::new_for_test_with_peer_count(1);
+    let state = Arc::new(AppState {
+        node_handle,
+        ..AppState::clone(&state)
+    });
+    let (status, body, _) = get_with(&state, "/dashboard/peers", public()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("1 connected"));
+    assert!(body.contains("Outbound"));
+    assert!(!body.contains("127.0.0.1"));
+}
+
+#[tokio::test]
+async fn a_public_peers_page_shows_peer_addresses_with_the_login() {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    let (node_handle, _peer_ids) = NodeHandle::new_for_test_with_peer_count(1);
+    let state = Arc::new(AppState {
+        node_handle,
+        ..AppState::clone(&state)
+    });
+    // b3BlcmF0b3I6c2VjcmV0LXRva2Vu is base64 for operator:secret-token.
+    let (status, body, _) = get_with_headers(
+        &state,
+        "/dashboard/peers",
+        public(),
+        &[("authorization", "Basic b3BlcmF0b3I6c2VjcmV0LXRva2Vu")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("127.0.0.1:46884"));
+}
+
+#[tokio::test]
+async fn a_public_overview_leaves_peer_addresses_out_for_a_stranger() {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    let (node_handle, _peer_ids) = NodeHandle::new_for_test_with_peer_count(1);
+    let state = Arc::new(AppState {
+        node_handle,
+        ..AppState::clone(&state)
+    });
+    let (status, body, _) = get_with(&state, "/dashboard", public()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("1 connected"));
+    assert!(!body.contains("127.0.0.1"));
+}
+
+#[tokio::test]
 async fn the_overview_links_to_the_shares_page_instead_of_a_pager() {
     let (state, _store, _metrics) = build_state(None, None).await;
     build_confirmed_test_chain(&state.chain_store_handle, 8).await;
