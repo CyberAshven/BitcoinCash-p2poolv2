@@ -579,21 +579,21 @@ Checking one vector by hand: in the cuts test the share's weight is
 
 ## Open questions
 
-- A full Bitcoin Cash window is pinned end to end, headers in and weights
-  and amounts out: the `bch_window_end_to_end` vector of
-  [pplns.json](../vectors/pplns.json), checked by
-  `test_bch_window_end_to_end_matches_the_porting_vector` (section 13.1).
-  It runs without Bitcoin Cash header rules on an all-zero paying prev, so
-  it does not exercise the chain eligibility of section 6, payout right
-  transfers or carried weak shares; no vector pins those end to end yet.
-- `ShareCuts::credit` overflow is reported as a `ReadFailure`, so the
-  share is retried rather than rejected. Overflow needs a credit above
-  about 3.4 × 10^30, which no real window reaches; whether it should be a
-  consensus failure is not settled.
-- Saturating additions in credits and window work could in principle make
-  two implementations with different integer widths disagree. A port
-  SHOULD use u128 exactly as specified; no wider or narrower type is
-  defined.
-- The exact `sizing_bits` computation (ASERT on mainnet and chipnet, the
-  parent's bits on regtest, none on scalenet) belongs to
-  [04-difficulty.md](04-difficulty.md); this section depends on it.
+### Settled
+
+- `ShareCuts::credit` overflow is reported as a `ReadFailure`, so the share
+  is retried rather than rejected. A port MUST treat it the same way. It
+  needs a credit above about 3.4 x 10^30, which no real window reaches.
+- Integer width: a port MUST compute credits and window work in u128 with
+  the saturating additions specified here. Another width could disagree
+  with reference nodes where a sum saturates.
+- `sizing_bits` (ASERT on mainnet and chipnet, the parent's bits on
+  regtest, none on scalenet) is specified in [04](04-difficulty.md).
+
+### Still open
+
+- The `bch_window_end_to_end` vector of [pplns.json](../vectors/pplns.json),
+  checked by `test_bch_window_end_to_end_matches_the_porting_vector`
+  (section 13.1), runs without Bitcoin Cash header rules on an all-zero
+  paying prev. No vector pins the chain eligibility of section 6, payout
+  right transfers or carried weak shares end to end yet.

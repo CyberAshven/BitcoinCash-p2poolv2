@@ -850,29 +850,28 @@ What a compatible peer MUST do to interoperate:
 
 ## Open questions
 
-- A server serves headers only up to its own confirmed tip
-  (`lib/store/mod.rs:627`). A peer whose bodies lag its headers therefore
-  serves fewer headers than it holds. Whether a compatible server may, or
-  should, serve its candidate headers above that is not settled.
-- A `ShareHeaders` page that fails a non-retryable check, or a fetched
-  body that fails the arrival gate, does not disconnect the peer, because
-  responses bypass the per-peer service. Whether that is intended, or a
-  peer may disconnect for it, is not stated anywhere.
-- The block fetcher's peer list is filled only by `FetchBlocks` events;
-  `BlockFetcherEvent::PeersUpdated` has no sender outside tests
-  (`lib/node/request_response_handler/block_fetcher/mod.rs:72`). During
-  initial sync, round robin therefore covers only peers whose header sync
-  already ended. Whether all share-chain peers should be in that list is
-  open.
-- A hash answered with `NotFound`, or in flight to a peer that
-  disconnects, is not retried until the next missing-body scan, which runs
-  only when some header sync ends. A node that is already current and
-  hears no new headers has no other trigger.
-- `GetData::Txid` and a `NotFound` sent as a request get no response
-  (`lib/node/p2p_message_handlers/mod.rs:97`, `:113`), so the requester's
-  stream waits for the libp2p timeout. Whether a compatible peer should
-  answer them is not defined.
-- The within-height order of a 1.1.0 page is the server's own. A client
-  that switches servers between pages sends a `resume_after` the new
-  server orders differently; the reference client never does, but nothing
-  forbids it.
+### Settled
+
+- A server MUST serve headers up to its confirmed tip, as the reference
+  does (`lib/store/mod.rs:627`). Serving candidate headers above it is not
+  defined, and a server SHOULD NOT; a peer whose bodies lag its headers
+  therefore serves fewer headers than it holds.
+- A `ShareHeaders` page that fails a non-retryable check, or a fetched body
+  that fails the arrival gate: a port MAY disconnect the peer. The
+  reference does not, because responses bypass the per-peer service.
+  Validity is unaffected.
+- A client MUST NOT send a `resume_after` it received from one server to
+  another: the within-height order is each server's own. The reference
+  client never does.
+- A port MUST NOT send `GetData::Txid` or a `NotFound` as a request. It MAY
+  answer either with `NotFound`; the reference node does not answer them.
+
+### Still open
+
+- Block fetch retry and peer coverage in the reference node: a hash
+  answered with `NotFound`, or in flight to a peer that disconnects, waits
+  for the next missing-body scan, which runs only when some header sync
+  ends; and the fetcher's peer list is filled only by `FetchBlocks` events
+  (`lib/node/request_response_handler/block_fetcher/mod.rs:72`). Both are
+  local policy, not protocol; a port SHOULD retry from other peers
+  ([#263](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/263)).

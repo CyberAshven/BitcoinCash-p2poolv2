@@ -197,6 +197,8 @@ and worth doing better in a new implementation:
 
 ## Open questions
 
+### Still open
+
 - No measurement exists of stratum CPU load for a large public pool while
   the share chain sits at its floor ([requirements.md](../../requirements.md)
-  lists memory and CPU for large pools as unmeasured).
+  lists memory and CPU for large pools as unmeasured; [#267](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/267)).

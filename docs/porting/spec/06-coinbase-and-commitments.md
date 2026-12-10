@@ -764,26 +764,30 @@ From the other unit tests:
 
 ## Open questions
 
-- A complete Bitcoin Cash coinbase, a share commitment preimage and hash,
-  and a coinbase proof are now pinned as hex: the vectors in
-  [coinbase.json](../vectors/coinbase.json), checked by
+### Settled
+
+- A zero-value coinbase. If the coinbase value is 0, or every payee is
+  drawn to 0 and no cut recipient is left, there are no direct payout
+  outputs, `build_coinbase` fails (`lib/stratum/work/coinbase.rs:362`), and
+  the share is invalid. A port MUST do the same. It cannot happen on
+  mainnet, chipnet or scalenet before the block subsidy ends (about 2140);
+  on regtest, whose subsidy halves every 150 blocks, it can after about
+  4,950 blocks when the template has no fees.
+- The donation and fee addresses are committed as address text, the miner
+  payout address as a network class and a script. A port MUST commit them
+  exactly so; moving to the script form would change the commitment and is
+  a share-chain rule change.
+- The aux flags push of a pool-built job is not limited by a share-chain
+  rule; a scriptSig over 100 bytes makes a block Bitcoin Cash rejects. A
+  port MUST NOT build such a job and MUST NOT add a share-chain rule for it,
+  which would refuse shares reference nodes accept.
+
+### Still open
+
+- The vectors in [coinbase.json](../vectors/coinbase.json), checked by
   `test_bch_worked_layout_coinbase_matches_the_porting_vector`,
   `bch_share_commitment_preimage_and_hash_match_the_porting_vector` and
   `bch_coinbase_proof_of_the_worked_layout_matches_the_porting_vector`
-  (section 13). They cover one payee and no payout tree; no vector yet pins
-  a coinbase with a tree output, a declared (Job Declaration) coinbase or a
+  (section 13), cover one payee and no payout tree. No vector yet pins a
+  coinbase with a tree output, a declared (Job Declaration) coinbase or a
   non-empty CTMM record.
-- If the coinbase value is 0, or every payee is drawn to 0 and no cut
-  recipient is left, there are no direct payout outputs and
-  `build_coinbase` fails (`lib/stratum/work/coinbase.rs:362`). The
-  validator then rejects the share as a consensus failure. Whether a
-  zero-value coinbase can occur on any Bitcoin Cash network the share
-  chain runs on is not settled here.
-- The donation and fee addresses are committed as address text, while the
-  miner payout address is committed as a network class and a script. The
-  text depends on the legacy base58 version bytes chosen for the network
-  class. Whether that is intended to stay, or will move to the script
-  form, is not documented.
-- The scriptSig of a pool-built job can exceed 100 bytes only through the
-  template's aux flags. The code relies on Bitcoin Cash rejecting such a
-  block; no share-chain rule limits the aux flags push itself.

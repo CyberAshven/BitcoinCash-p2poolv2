@@ -734,26 +734,31 @@ These are asserted in `lib/shares/bch_asert/tests.rs`.
 
 ## Open questions
 
-- The share-chain compact decoder (1.2) accepts forms BCHN would refuse,
-  such as `0x01800000` and exponents above 34. `asert_bits` is always
-  canonical (2.5). `bits` and `wanted_bits` are not, and the code does not
-  say whether non-canonical forms are intended. One consequence: a share
-  whose `bits` equals its minimum by value but not by encoding passes the
-  band, yet is not "at the minimum" for weak shares and weak work (1.5).
-- `wanted_bits` with the sign bit set decodes to target 0. Its work is the
-  maximum, so it counts as wanting `C_MAX` and pushes the next cap up by
-  the largest step. Nothing refuses it. Whether that is intended is not
-  stated.
-- The share-target ASERT puts no bound on `td`. The median-time-past and
-  future-time limits bound it in practice ([05](05-validation.md)), but no
-  rule sets a smallest allowed interval. A run of negative intervals lowers
-  the target faster than the usual one step per share.
-- The vectors in 1.6, 2.6 and 4.8 are pinned by the `difficulty_vector_`
+### Settled
+
+- Compact forms BCHN would refuse (`0x01800000`, exponents above 34) in
+  `bits` and `wanted_bits`: a port MUST decode them as in 1.2 and accept
+  them. A share whose `bits` equals its minimum by value but not by
+  encoding passes the band but is not "at the minimum" (1.5). A port MUST
+  write canonical forms; `asert_bits` always is (2.5).
+- `wanted_bits` with the sign bit set decodes to target 0, counts as
+  wanting `C_MAX`, and moves the next cap up by the largest step. A port
+  MUST apply it so. Refusing it, or the forms above, is a share-chain rule
+  change tracked in [#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261).
+- No rule bounds the ASERT interval `td` beyond the median-time-past and
+  future-time limits of [05](05-validation.md). A port MUST NOT add one; a
+  share dated before its parent may lower the target by more than one
+  usual step (590 s before its parent halves it, 2.6).
+- The vectors of 1.6, 2.6 and 4.8 are pinned by the `difficulty_vector_`
   tests in `lib/pool_difficulty.rs` and `lib/shares/weak.rs` against
-  `docs/porting/vectors/difficulty.json`. The intermediate ASERT columns of
-  2.6 (exponent, shifts, rem, factor) are not: the code does not expose
-  them. If one ever disagrees with a Result, the Result is authoritative.
+  [difficulty.json](../vectors/difficulty.json). The intermediate ASERT
+  columns of 2.6 (exponent, shifts, rem, factor) are informative; the
+  Result column is authoritative.
+
+### Still open
+
 - The block nBits ASERT relies on pinned interval switches, and mainnet's
-  one-minute switch is not pinned yet (`validate_token_share_asert`,
-  comment at `lib/shares/validation/mod.rs:1068`). Token shares after that
-  switch would be refused until a release pins it.
+  one-minute switch (median time past 1810382400, 2027-05-15) cannot be
+  pinned before it activates (`validate_token_share_asert`, comment at
+  `lib/shares/validation/mod.rs:1068`). Token shares on mainnet after that
+  switch are refused until a release pins it ([#260](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/260)).

@@ -431,17 +431,22 @@ limit are refused, not queued.
 
 ## Open questions
 
-- The request timeout (10 s), the number of concurrent request-response
-  streams (100), the Ping timeout (20 s), the Identify interval (5 min) and
-  the Yamux settings are library defaults, not set by the code. A libp2p
-  upgrade could change them without a change to this repository.
-- Which libp2p identity key types other than ed25519 a reference node
-  accepts in the Noise payload is not stated in the code; it depends on the
-  libp2p features compiled in.
-- Whether a connection to a peer that supports neither Identify nor
-  Kademlia, and carries no share traffic, is closed by the 600 s idle
-  timeout is not pinned by a test.
-- The code does not say whether a later version will require a `Handshake`
-  before serving requests.
-- Mainnet has no DNS seeds at this commit; how mainnet nodes find their
-  first peers, beyond `dial_peers` and Nostr, is not decided.
+### Settled
+
+- A port SHOULD use the reference values for the request timeout (10 s),
+  concurrent request-response streams (100), the Ping timeout (20 s), the
+  Identify interval (5 min) and the Yamux settings. They come from libp2p
+  defaults, not from this repository; [#264](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/264) tracks setting them in
+  code so a libp2p upgrade cannot move them.
+- A port MUST use an ed25519 node identity key. Other key types depend on
+  the libp2p features a reference node was built with.
+- A port MUST send its `Handshake` before any request on a connection.
+  The reference node serves requests without one today, but relays shares
+  only to peers that sent it.
+- The 600 s idle timeout is local policy; a port MAY close idle connections
+  sooner or later.
+
+### Still open
+
+- Mainnet has no DNS seeds; a mainnet node finds its first peers through
+  `dial_peers` and Nostr only ([#266](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/266)).

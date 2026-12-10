@@ -112,7 +112,8 @@ each milestone. Do not translate a Rust file into a same-named C file.
 - Anything under a sim build, except the test vectors above.
 - The Bitcoin arm of a `match` on `Chain`. This folder is the Bitcoin Cash
   share chain.
-- A sentence under "Open questions". That is unknown. It is not a choice.
+- A sentence under "Still open". That is unknown. It is not a choice. The
+  "Settled" lists are rules: follow them.
 
 ## If a coding agent is doing the port
 

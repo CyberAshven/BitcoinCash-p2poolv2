@@ -613,27 +613,33 @@ that is `Invalid` or descends from one, and MUST NOT let a branch through an
 
 ## Open questions
 
-- Equal-work tie-break of the candidate chain. Extension and reorganisation
-  need strictly more work, and the forward walk keeps the first child in the
-  stored child list. Two nodes that store equal-work siblings in different
-  orders can hold different candidate tips until a later share breaks the
-  tie. Only the mining base (section 8.4) has a deterministic tie-break.
-  The code does not say which tip [conformance.md](../conformance.md)'s
-  "best tip" compares.
-- A share pushed with a time more than 120 seconds ahead gets the sending
-  peer disconnected, although the failure kind is `Recoverable` and an
-  honest peer with a slightly fast clock can send it. Whether that is
-  intended is not stated.
-- Fetched shares that fail section 4 are only logged, and messages that do
-  not decode do not disconnect. Whether a compatible peer may disconnect in
-  those cases without diverging is not stated.
-- A share left `HeaderValid` by a `Recoverable` or `Unresolvable` verdict is
-  re-validated only on the triggers in section 7.2; no rule bounds how long
-  it may wait, and a port with other triggers still agrees on validity.
-- Descendants of an `Invalid` share stay `HeaderValid` and are still served
-  in header sync (section 08). The code does not say whether a peer may mark
-  them Invalid instead.
-- Nephews of an `Invalid` uncle keep their payouts; closing that would need
-  invalidation to cascade through the uncle index, which is not implemented.
+### Settled
+
+- Equal-work candidate tips. Extension and reorganisation need strictly
+  more work, and the forward walk keeps the first child stored, so two
+  compatible nodes MAY hold different equal-work candidate tips until a
+  later share breaks the tie. [conformance.md](../conformance.md) compares
+  the candidate tip's chain work and the mining base (section 8.4), whose
+  tie-break is deterministic; it does not compare equal-work tip hashes.
+- A pushed share dated more than 120 s ahead: the verdict is
+  `Recoverable`, and the reference node disconnects the sender. A port MAY
+  do the same and MUST accept the share when it is offered again in time.
+  A port SHOULD keep its clock synchronised (NTP) so its own shares are
+  not refused. Whether the reference should keep the peer is
+  [#265](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/265).
+- Fetched shares that fail section 4, and messages that do not decode: a
+  port MAY disconnect the sender. Validity is unaffected.
+- Re-validating a `HeaderValid` share left by a `Recoverable` or
+  `Unresolvable` verdict: any trigger a port uses is compatible, since the
+  verdict depends only on the share and the chain, not on when it runs.
+- Descendants of an `Invalid` share: a port MAY mark them Invalid. The
+  reference leaves them `HeaderValid` and serves them in header sync, but
+  never confirms them, because confirmation needs a confirmed parent.
+- Nephews of an `Invalid` uncle keep the bonus they earn for it, because
+  invalidation does not cascade through the uncle index. A port MUST pay
+  it the same way. Changing it is a share-chain rule change ([#262](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/262)).
+
+### Still open
+
 - On mainnet the arrival check of a token share (A11) uses pinned switch
-  heights, and the mainnet one-minute switch has no pin yet.
+  heights, and the mainnet one-minute switch has no pin yet ([#260](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/260)).

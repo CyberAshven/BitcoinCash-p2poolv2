@@ -611,17 +611,19 @@ production nodes.
 
 ## Open questions
 
-- The reference reader accepts a non-canonical `bool` byte and a P2PKH or
-  P2SH payout address written with class `2`, and hashes their canonical
-  re-encoding. Whether a port should instead refuse such input outright is
-  not stated; refusing it would make the port reject bytes the reference
-  accepts.
-- `validate_payout_cuts` checks the donation script only when a donation
-  address is present. The header rules do not require an address when
-  `donation > 0`; what the coinbase then does with the cut is decided in
-  the payout code, not in the header format.
-- Nothing in the header format requires `bits` or `wanted_bits` to be in
-  canonical compact form; only their decoded targets are compared
-  (section [04](04-difficulty.md)). The commitment fixes the exact `u32`
-  written, so this does not let one proof of work name two shares, but the
-  code does not say whether non-canonical forms are intended.
+### Settled
+
+- A non-canonical `bool` byte, and a P2PKH or P2SH payout address written
+  with class `2`: a port MUST accept them and hash their canonical
+  re-encoding, as the reference reader does; refusing them would reject
+  shares reference nodes accept. A port MUST write canonical forms.
+- `donation > 0` with no donation address (or `fee > 0` with no fee
+  address): the header is valid, and the PPLNS window takes no cut for it;
+  the share's whole credit stays with its payee (`cuts_of`,
+  `lib/accounting/payout/sharechain_pplns/pplns_window.rs:1377`). A port
+  MUST do the same.
+- `bits` and `wanted_bits` in non-canonical compact form: a port MUST
+  accept them, compare them by decoded value where
+  [04](04-difficulty.md) compares targets, and by exact `u32` where it
+  compares encodings. A port MUST write canonical forms. Refusing them is a
+  share-chain rule change ([#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261)).

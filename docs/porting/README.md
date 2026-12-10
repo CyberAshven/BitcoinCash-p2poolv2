@@ -72,8 +72,11 @@ checked against a reference node on chipnet before moving on.
   Bitcoin's variable-length integer.
 - Hashes are written in internal byte order unless marked "display order"
   (reversed, as block explorers show them).
-- Each section ends with "Open questions": points not yet pinned down. Treat
-  them as unknown, not as permission to choose.
+- Each section ends with "Open questions", in two parts. "Settled" says how
+  a port MUST or MAY behave where the code leaves a choice, usually by
+  matching the reference node. "Still open" lists what is not decided yet,
+  each with its tracking issue; treat those as unknown, not as permission
+  to choose.
 
 ## Checking an implementation
 

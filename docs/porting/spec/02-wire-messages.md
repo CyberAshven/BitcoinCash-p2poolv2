@@ -622,18 +622,28 @@ those tests check the framing around them:
 
 ## Open questions
 
-- The reference decoder ignores bytes after a message inside its frame
-  (section 2). Whether a peer should refuse such a payload is not decided.
-- A decoding failure does not disconnect the sender at the reference node.
-  Whether it should, and how that interacts with the per-peer rules of
-  [09](09-limits-and-anti-spam.md), is not decided.
+### Settled
+
+- Bytes after a message inside its frame: a port MUST ignore them, as the
+  reference decoder does, and MUST NOT send them. Refusing them would drop
+  messages reference nodes accept.
+- A message that does not decode: a port MAY disconnect the sender. The
+  reference node does not; validity is unaffected either way, because a
+  message that does not decode carries no share.
 - `GetShareBlocks`, `Inventory` of kinds 0 and 1, and `GetData` kind 1 are
-  decoded and partly handled but never sent by the reference node. Whether
-  they stay in the protocol is not stated.
-- The reference node does not check the frame limit before sending
-  (section 2). Nothing defines what a node should do with a share whose
-  whole encoding would exceed it.
+  legacy: a port MUST NOT send them and MAY ignore them. The reference node
+  never sends them.
+- Frame size: a port MUST NOT send a frame above the limit of section 2.
+  Every share valid under [06](06-coinbase-and-commitments.md) and
+  [09](09-limits-and-anti-spam.md) fits, with margin
+  (`test_largest_bch_share_block_fits_max_message_size`); a share that
+  would not fit is invalid before it is sent.
+
+### Still open
+
 - Messages that carry a share header or share block (4, 5, 10 to 13, 15,
-  16) have no byte vectors in section 11 or `docs/porting/vectors/wire.json`.
-  The other vectors there are pinned by the `wire_vector_` tests in
-  `lib/node/messages/tests.rs`.
+  16) have no byte vectors in section 11 or
+  [wire.json](../vectors/wire.json); their share bytes are pinned by
+  [genesis.json](../vectors/genesis.json) and
+  [coinbase.json](../vectors/coinbase.json). The other vectors are pinned by
+  the `wire_vector_` tests in `lib/node/messages/tests.rs`.

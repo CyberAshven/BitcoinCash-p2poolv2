@@ -28,8 +28,10 @@ way to find an encoding or arithmetic bug.
 - [ ] Computes every share hash exactly as the reference node
       ([03](spec/03-share-format.md)).
 - [ ] Checks every share's proof of work against its declared target.
-- [ ] After sync, its best tip hash and height equal the reference node's,
-      and stay equal for at least 100 new shares.
+- [ ] After sync, its candidate tip's height and chain work, and its
+      mining base, equal the reference node's, and stay equal for at least
+      100 new shares. Equal-work tips may differ by hash until a later share
+      breaks the tie ([05](spec/05-validation.md), Open questions).
 
 ## M1 Validator
 
@@ -46,8 +48,8 @@ way to find an encoding or arithmetic bug.
 - [ ] Given the same crafted invalid shares as a reference node (target too
       easy, outside the band, wrong timestamp, too many uncles, wrong output
       order, wrong commitment, oversized coinbase), rejects each one.
-- [ ] Chooses the same best tip as the reference node through at least one
-      share chain reorganisation.
+- [ ] Chooses the same tip as the reference node, compared as above,
+      through at least one share chain reorganisation.
 
 ## M2 Producer
 
