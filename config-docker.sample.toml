@@ -10,11 +10,13 @@
 [network]
 listen_address = "/ip4/0.0.0.0/tcp/6884"
 # Share chain peers to dial at startup and keep reconnecting to, as
-# "/ip4/<address>/tcp/<port>". Bitcoin Cash has no DNS seeds yet, so on
-# chipnet or mainnet list at least one node of the share chain you join;
-# without one the node only waits for peers to dial it.
+# "/ip4/<address>/tcp/<port>". Chipnet has a DNS seed (dns_seed, on by
+# default); mainnet has none yet, so on mainnet list at least one node of
+# the share chain you join; without one the node only waits for peers to
+# dial it.
 dial_peers = []
-# Always off on Bitcoin Cash: the built-in seeds are Bitcoin nodes.
+# On Bitcoin Cash the node takes its network's seeds: one on chipnet,
+# none yet on mainnet.
 # dns_seed = true
 max_pending_incoming = 10
 max_pending_outgoing = 10

@@ -64,18 +64,19 @@ What happens:
 . The miner submits a few candidates a minute (`MUJINA_POOL_FORCED_RATE`).
   They are far below the pool's share difficulty, so the node rejects them as
   shares, but on regtest every hash meets the block target: the node submits
-  each one to BCHN as a block whose coinbase pays the 1% donation and the
-  PPLNS window.
+  each one to BCHN as a block whose coinbase pays the PPLNS window. While the
+  window holds only the genesis share, the whole block pays the genesis key,
+  with no donation: each share's donation comes off its own weight.
 
 Check it:
 
 [,shell]
 ----
 docker compose exec -T bchn bcli getblockcount     # grows past 101
-docker compose logs p2poolv2 | grep "Block submitted successfully"
-# The tip's coinbase pays the regtest donation address, so P2Poolv2 built it:
+docker compose logs p2poolv2 | grep -E 'Node [^ ]+ accepted block '
+# The tip's coinbase carries the pool's tag, "P2Poolv2", so P2Poolv2 built it:
 docker compose exec -T bchn sh -c 'bcli getblock "$(bcli getbestblockhash)" 2' \
-  | grep -c bchreg:qze95tc2dqrnltvxfa5yhunwx5952f34fvsm6us7sv
+  | grep -c '"coinbase": "[0-9a-f]*5032506f6f6c7632'
 curl -s http://127.0.0.1:46884/chain_info
 ----
 
@@ -98,12 +99,14 @@ start over.
 
 . Copy `config-docker.sample.toml` (repository root) to `config.toml` and set,
   under `[stratum]`, your own `bootstrap_address` (and `miner_address` if the
-  node owns every share), `wait_for_chain_sync = true`, and under `[network]`
-  the `dial_peers` of the share chain you join: Bitcoin Cash has no DNS seeds
-  yet. Set `[bitcoinrpc] url` to BCHN's port: `http://127.0.0.1:48332` on
-  chipnet, `http://127.0.0.1:8332` on mainnet.
+  node owns every share), `wait_for_chain_sync = true`, and on mainnet, under
+  `[network]`, the `dial_peers` of the share chain you join: mainnet has no
+  DNS seed yet, while chipnet's node finds peers through its seed. Set
+  `[bitcoinrpc] url` to BCHN's port: `http://127.0.0.1:48332` on chipnet,
+  `http://127.0.0.1:8332` on mainnet.
 . In `.env`, set `NETWORK=chipnet` (or `mainnet`), `COMPOSE_PROFILES=` (empty),
-  `BCHN_RPC_PORT=48332` (or `8332`) and `P2POOL_CONFIG=config.toml`. Delete
+  `BCHN_RPC_PORT=48332` (or `8332`), on chipnet `P2POOL_P2P_PORT=6886`, the
+  port chipnet's peers dial, and `P2POOL_CONFIG=config.toml`. Delete
   `P2POOL_STRATUM__PORT`: it turns on Stratum V1, which is plain text and
   only for the miners' own network, and which a mainnet node refuses. Miners
   connect over Stratum V2 on
