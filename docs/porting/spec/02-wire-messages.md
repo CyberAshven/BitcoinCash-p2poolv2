@@ -318,9 +318,12 @@ Decoder rules (`lib/node/messages.rs:510`-`530`):
 As a request this relays a new share; the reference node answers `Ack`
 before it handles the share (`handle_request`,
 `lib/node/p2p_message_handlers/mod.rs:161`-`198`). As the answer to
-`GetData` kind 0 it carries the share asked for, with its weak shares whole
+`GetData` kind 0 it carries the share asked for, with every coinbase output
+and its weak shares whole, except that a body below the payout depth whose
+weak shares the server has pruned carries their summary instead
 (`handle_getdata_block`,
-`lib/node/p2p_message_handlers/receivers/getdata.rs:24`).
+`lib/node/p2p_message_handlers/receivers/getdata.rs:24`;
+`lib/store/share_store.rs:408`). A receiver MUST accept both forms.
 
 ### 6.7 `GetData` (6)
 
@@ -485,7 +488,9 @@ A Bitcoin Cash node relaying a new share picks the message by
 2. Otherwise, if the share carries weak shares: `ShareWithWeakHashes`.
 3. Otherwise: `ShareBlock`, or `ShareBlockWithBch` with carried headers.
 
-Answers to `GetData` always use `ShareBlock`/`ShareBlockWithBch`, whole.
+Answers to `GetData` always use `ShareBlock`/`ShareBlockWithBch` with every
+coinbase output; their weak shares are whole or, below the payout depth,
+pruned to their summary (section 6.6).
 Which weak shares go in `prefilled` is in [08](08-sync-and-relay.md). A
 compatible peer MUST accept all four forms; it MAY relay any share as
 `ShareBlock`/`ShareBlockWithBch` if the message fits the frame limit.

@@ -78,11 +78,14 @@ values below are what the P2Poolv2 node uses, for comparison.
 Operator note: while the share chain is small and sits at its floor, a
 large miner's session difficulty is held near the share difficulty (about
 4.55) or lower, so it submits very often. That load stays on your stratum
-server and your vardiff; nothing about it reaches peers. A pool that does
-not want this MAY run its own vardiff higher and only forward to the share
-chain the submissions that meet the share or weak target, which is what
-tier sorting in section 1 already does. A miner then earns the same; only
-your hashrate display gets coarser.
+server and your vardiff; nothing about it reaches peers. A pool MUST NOT
+raise a miner's session difficulty above the share chain's target for that
+miner's jobs (the weak target's difficulty on a job at the floor, else the
+share difficulty), as the reference session ceiling does: a miner submits
+only hashes at or above its session difficulty, so the shares and weak
+shares between the two are never submitted and the miner loses their
+credit. Tier sorting (section 1) then forwards every submission that meets
+a chain target; the rest are stratum shares only.
 
 ## 4. Peer limits: what a compatible peer MUST enforce
 

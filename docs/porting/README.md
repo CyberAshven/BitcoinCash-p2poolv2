@@ -35,7 +35,7 @@ checked against a reference node on chipnet before moving on.
 
 | Milestone | Result | Sections |
 |---|---|---|
-| M0 Follower | Connects, syncs headers and shares, checks proof of work, follows the best chain. Mines nothing. | [01](spec/01-transport-and-handshake.md), [02](spec/02-wire-messages.md), [03](spec/03-share-format.md), [08](spec/08-sync-and-relay.md) |
+| M0 Follower | Connects, syncs headers and shares, checks proof of work, follows the best chain. Mines nothing. | [01](spec/01-transport-and-handshake.md), [02](spec/02-wire-messages.md), [03](spec/03-share-format.md), [08](spec/08-sync-and-relay.md), and the fork choice of [05](spec/05-validation.md#8-fork-choice) section 8 |
 | M1 Validator | Applies every consensus rule and agrees with reference nodes on validity and on the best tip. | [04](spec/04-difficulty.md), [05](spec/05-validation.md), [07](spec/07-pplns-accounting.md), [06](spec/06-coinbase-and-commitments.md) (rebuild and compare) |
 | M2 Producer | Builds share-paying coinbases, turns stratum submissions that meet the share target into shares, relays them. | [06](spec/06-coinbase-and-commitments.md), [09](spec/09-limits-and-anti-spam.md) |
 | M3 Weak shares | Produces, relays and credits weak shares for small miners. | [04](spec/04-difficulty.md), [07](spec/07-pplns-accounting.md), [08](spec/08-sync-and-relay.md) |

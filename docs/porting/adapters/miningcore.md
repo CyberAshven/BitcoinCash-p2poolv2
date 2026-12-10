@@ -49,6 +49,12 @@ validates and keeps the best tip and the PPLNS window.
     ([06](../spec/06-coinbase-and-commitments.md),
     [07](../spec/07-pplns-accounting.md));
   - an observable that fires when the tip changes;
+  - with each job, a snapshot of every share-chain input its coinbase
+    commits to (the parent, uncles, targets and band, weak fields, time
+    range), so that a submission for an older job builds its share from
+    that job's snapshot, never from the current tip. A share built on the
+    current tip would not match the commitment in the coinbase the miner
+    hashed;
   - a method that takes a solved share and stores and relays it
     ([08](../spec/08-sync-and-relay.md)).
 - The transport is libp2p with Noise and yamux
@@ -81,7 +87,11 @@ Files: `Blockchain/Bitcoin/BitcoinJob.cs`, `BitcoinJobManager.cs`,
   address and share owner ([06](../spec/06-coinbase-and-commitments.md)), so
   coinb2 differs between miners. Miningcore builds one coinb2 per job for
   every connection (`jobParams` in `BitcoinJob.Init`); it MUST build one per
-  payout address, and send each connection the job for its own address.
+  distinct set of per-miner commitment fields (the payout address, the
+  share owner and the payout level, fields 16, 17 and 12 of
+  [06](../spec/06-coinbase-and-commitments.md) section 6), and send each
+  connection the job for its own set. Two miners with one payout address
+  but different share owners need different coinb2.
 - `BitcoinJobManager.CreateJob()` is private and returns `new()`. Change it
   (or subclass `BitcoinJobManagerBase<TJob>` and update the
   `ctx.Resolve<BitcoinJobManager>` call in `BitcoinPool.SetupJobManager`) to
@@ -103,7 +113,14 @@ File: `Blockchain/Bitcoin/BitcoinJob.cs`.
   the session difficulty in `Share.Difficulty`. Override it to keep the
   header hash, the full 80-byte header, the coinbase and the job's merkle
   branch.
-- Sort each accepted submission by the tiers in
+- `ProcessShareInternal` rejects a non-block submission below the session
+  difficulty before it returns. A hash that meets the share or weak target
+  but sits below the session difficulty therefore never reaches the tier
+  sort. Keep each miner's session difficulty at or below the chain target
+  of its jobs ([09](../spec/09-limits-and-anti-spam.md), section 3), by
+  capping the vardiff ceiling at it, or sort the tiers before that
+  rejection.
+- Sort each submission that passes by the tiers in
   [09](../spec/09-limits-and-anti-spam.md#1-two-kinds-of-share):
   - header hash meets the Bitcoin Cash target: submit the block as now
     (`SubmitBlockAsync`), and also hand it to the share chain service;

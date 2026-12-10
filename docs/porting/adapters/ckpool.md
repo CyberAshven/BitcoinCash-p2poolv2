@@ -210,7 +210,11 @@ Files: `stratifier.c`, `libckpool.c`.
 
 Add the tiers of
 [09](../spec/09-limits-and-anti-spam.md#1-two-kinds-of-share) in
-`parse_submit`, after `new_share` accepts the submission:
+`parse_submit`, for every submission that is not invalid, before the
+`sdiff >= ckp->mindiff` gate that guards `new_share`
+(`stratifier.c:6327`): a hash that meets a share-chain target but sits below
+`mindiff` never reaches `new_share`, so sorting after it would drop it.
+Alternatively keep `mindiff` at or below the weak target's difficulty.
 
 - Keep the header, coinbase and merkle branch. `submission_diff` has all
   three (`data`/`swap`, `coinbase`, `wb->merklebin`) but returns only the
@@ -240,8 +244,11 @@ Add the tiers of
   what it becomes is decided by [05](../spec/05-validation.md) and
   [07](../spec/07-pplns-accounting.md).
 - This fork accepts submissions below the session difficulty down to
-  `mindiff` (`stratifier.c:6327`). That is local policy and does not affect
-  the tiers, which depend only on the hash.
+  `mindiff` (`stratifier.c:6327`). The tiers depend only on the hash, so
+  they MUST be sorted before that gate (above). Keep each miner's session
+  difficulty at or below the chain target of its jobs
+  ([09](../spec/09-limits-and-anti-spam.md), section 3), or hashes that meet
+  it are never submitted.
 
 ## 4. Share chain tip changes
 
