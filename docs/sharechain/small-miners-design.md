@@ -18,7 +18,7 @@ numbers, is on [Small miners](../small-miners.md); how the window credits
 each kind of work, on [PPLNS accounting](pplns-accounting.md).
 
 In force: the protocol tag segments `band-c64`, `levels-546x2-k1` and
-`weak4-640-100-48-256-320-64-4096-64-32-summary`, and store format 13.
+`weak4-640-100-48-256-320-64-4096-64-32-summary`, and store format 14.
 Earlier tags and formats: [Rule history](rule-history.md).
 
 ```text

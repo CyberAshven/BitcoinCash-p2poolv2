@@ -351,7 +351,7 @@ Store-wide values.
 |----------------|------------------------|-------|
 | `store_format` | `u32` (4 bytes LE)     | `STORE_FORMAT_VERSION`, written with genesis. Startup refuses a store with another version or none, and tells the operator to delete it and resync |
 
-`STORE_FORMAT_VERSION` (`store/mod.rs`) is 13. Stores written before
+`STORE_FORMAT_VERSION` (`store/mod.rs`) is 14. Stores written before
 version 1 have no version.
 
 ---
