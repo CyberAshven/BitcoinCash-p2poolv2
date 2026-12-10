@@ -438,7 +438,9 @@ async fn a_share_asked_for_in_sync_is_sent_with_its_weak_shares_and_payouts_whol
     store
         .expect_get_share()
         .returning(move |_| Some(stored.clone()));
-    store.expect_carried_bch_headers().returning(|_| Vec::new());
+    store
+        .expect_carried_bch_headers()
+        .returning(|_, _, _| Vec::new());
     let (swarm_tx, mut swarm_rx) = mpsc::channel::<SwarmSend<u32>>(1);
 
     handle_getdata_block(block_hash, store, 1, swarm_tx)

@@ -4,7 +4,7 @@
 
 use crate::node::Message;
 use crate::node::SwarmSend;
-use crate::node::messages::GetData;
+use crate::node::messages::{GetData, carried_header_room};
 #[cfg(test)]
 #[mockall_double::double]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -19,8 +19,11 @@ use tracing::debug;
 /// Handle a GetData::Block request from a peer.
 ///
 /// Looks up the requested block and responds with the full ShareBlock if
-/// found. The block may not yet be confirmed or even on the candidate
-/// chain, but the peer needs it to build its own chain view.
+/// found, with the Bitcoin Cash headers a peer may lack to place its BCH
+/// prev and those of the weak shares it carries, as many as fit the
+/// message (`carried_header_room`). The block may not yet be confirmed or
+/// even on the candidate chain, but the peer needs it to build its own
+/// chain view.
 pub async fn handle_getdata_block<C: Send + Sync>(
     block_hash: BlockHash,
     chain_store_handle: ChainStoreHandle,
@@ -32,8 +35,11 @@ pub async fn handle_getdata_block<C: Send + Sync>(
     let response_message = match chain_store_handle.get_share(&block_hash) {
         Some(share_block) => {
             debug!("Serving block {} to peer", block_hash);
-            let bch_headers =
-                chain_store_handle.carried_bch_headers(std::slice::from_ref(&share_block.header));
+            let bch_headers = chain_store_handle.carried_bch_headers(
+                std::slice::from_ref(&share_block.header),
+                &share_block.weak_shares,
+                carried_header_room(&share_block),
+            );
             Message::ShareBlock(share_block, bch_headers)
         }
         None => {
@@ -90,6 +96,7 @@ pub async fn handle_getdata_weak_share<C: Send + Sync>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shares::bch_carried_headers::MAX_CARRIED_BCH_HEADERS;
     #[mockall_double::double]
     use crate::shares::chain::chain_store_handle::ChainStoreHandle;
     use crate::shares::weak::WEAK_DEPTH;
@@ -108,7 +115,7 @@ mod tests {
         let mut chain_store_handle = ChainStoreHandle::default();
         chain_store_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
 
         let block = TestShareBlockBuilder::new().build();
         let block_hash = block.block_hash();
@@ -140,7 +147,7 @@ mod tests {
         let mut chain_store_handle = ChainStoreHandle::default();
         chain_store_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
 
         let block_hash = "0000000000000000000000000000000000000000000000000000000000000001"
             .parse::<BlockHash>()
@@ -170,7 +177,7 @@ mod tests {
         let mut chain_store_handle = ChainStoreHandle::default();
         chain_store_handle
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
 
         let block_hash = "0000000000000000000000000000000000000000000000000000000000000001"
             .parse::<BlockHash>()
@@ -286,5 +293,51 @@ mod tests {
             Message::NotFound(GetData::WeakShare(expired_hash)),
             "a hash removed by expire_below answers NotFound"
         );
+    }
+
+    /// A served share's message carries the Bitcoin Cash headers its weak
+    /// shares' BCH prevs need beside its own: the store is asked for the
+    /// paths of the share and of every weak share it carries, within the
+    /// room the message leaves, and the answer takes the headers it gives.
+    #[tokio::test]
+    async fn test_handle_getdata_block_carries_the_headers_its_weak_shares_need() {
+        let parent = BlockHash::from_byte_array([5; 32]);
+        let weak_shares = vec![test_weak_share_on(parent, 1), test_weak_share_on(parent, 2)];
+        let block = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .weak_shares(weak_shares.clone())
+            .build();
+        let block_hash = block.block_hash();
+        let expected_header = block.header.clone();
+        let carried = vec![weak_shares[0].header.bitcoin_header];
+        let returned = carried.clone();
+        let stored = block.clone();
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_get_share()
+            .returning(move |_| Some(stored.clone()));
+        chain_store_handle
+            .expect_carried_bch_headers()
+            .withf(move |shares, carried_weak_shares, room| {
+                shares.len() == 1
+                    && shares[0] == expected_header
+                    && carried_weak_shares == weak_shares.as_slice()
+                    && *room == MAX_CARRIED_BCH_HEADERS
+            })
+            .times(1)
+            .returning(move |_, _, _| returned.clone());
+        let (swarm_tx, mut swarm_rx) = mpsc::channel::<SwarmSend<u32>>(1);
+
+        handle_getdata_block(block_hash, chain_store_handle, 1, swarm_tx)
+            .await
+            .unwrap();
+
+        let Some(SwarmSend::Response(_, Message::ShareBlock(share_block, bch_headers))) =
+            swarm_rx.recv().await
+        else {
+            panic!("expected a ShareBlock answer");
+        };
+        assert_eq!(share_block, block);
+        assert_eq!(bch_headers, carried);
     }
 }

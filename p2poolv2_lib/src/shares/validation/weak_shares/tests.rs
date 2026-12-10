@@ -5,21 +5,26 @@
 use super::*;
 use crate::accounting::payout::payout_levels::PplnsWeights;
 use crate::accounting::payout::sharechain_pplns::pplns_window::MockPplnsWindow;
+use crate::config::BitcoinCashNetwork;
+use crate::node::messages::carried_header_room;
 use crate::pool_difficulty::{AsertParent, MockPoolDifficulty};
+use crate::shares::bch_carried_headers::accept_carried;
+use crate::shares::bch_headers::KnownBchHeader;
 use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
-use crate::shares::validation::FailureKind;
+use crate::shares::validation::{FailureKind, ShareValidator};
 use crate::shares::weak::{
     GENESIS_WEAK_RATIO, WEAK_DEPTH, WEAK_RATIO_MAX, WEAK_RATIO_UNIT, WeakSummary, next_weak_ratio,
 };
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::test_utils::{
     TestShareBlockBuilder, TestWeakShare, build_test_weak_share, build_test_weak_share_paying,
-    build_test_weak_share_wanting,
+    build_test_weak_share_wanting, confirm_test_block, setup_test_chain_store_handle,
 };
 use crate::utils::time_provider::TestTimeProvider;
+use bitcoin::block::{self, Header};
 use bitcoin::consensus::{deserialize, serialize};
 use bitcoin::hashes::{Hash, sha256d};
-use bitcoin::{Address, CompactTarget, Network, PubkeyHash, Work};
+use bitcoin::{Address, CompactTarget, Network, PubkeyHash, TxMerkleNode, Work};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
 use std::time::{Duration, UNIX_EPOCH};
@@ -1308,4 +1313,156 @@ fn carried_weak_headers_give_the_first_failure_in_carried_order() {
 
     assert_eq!(error.kind, FailureKind::Recoverable, "{error}");
     assert!(error.message.contains("parent"), "{error}");
+}
+
+/// Bitcoin Cash block X lost an orphan race. Node A learned X while it was
+/// its BCHN's tip, and carries a weak share mined on X, though no share was
+/// mined on X. Node B's BCHN never had X as its tip, so B cannot decide the
+/// carrier, and nothing but the carrier's message could tell it X. The
+/// message node A sends with the carrier (a `GetData` answer or a relay)
+/// now carries X, and once B learns the carried headers it validates the
+/// carrier. Block 1, X's parent, is on both nodes' best chain; X carries
+/// real regtest proof of work, since node B checks it. Node B's validator
+/// reads its real store through the mock.
+#[tokio::test]
+async fn a_carrier_of_a_weak_share_on_an_unseen_bch_block_validates_once_its_headers_arrive() {
+    let easy = CompactTarget::from_consensus(EASY);
+    let regtest_bits = CompactTarget::from_consensus(0x207f_ffff);
+    let genesis = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+        .bits(easy)
+        .time(1_700_000_000)
+        .nonce(0x0f20_0000)
+        .build();
+    let main = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .bits(easy)
+        .time(1_700_000_040)
+        .nonce(0x0f20_0001)
+        .build();
+    let best_block = KnownBchHeader {
+        height: 1,
+        header: Header {
+            version: block::Version::from_consensus(0x2000_0000),
+            prev_blockhash: BlockHash::from_byte_array([0x42; 32]),
+            merkle_root: TxMerkleNode::from_byte_array([0x43; 32]),
+            time: 1_700_000_000,
+            bits: regtest_bits,
+            nonce: 0,
+        },
+        ticks: 600,
+        next_interval: 600,
+    };
+    let stale_header = Header {
+        version: block::Version::from_consensus(0x2000_0000),
+        prev_blockhash: best_block.block_hash(),
+        merkle_root: TxMerkleNode::from_byte_array([0x44; 32]),
+        time: 1_700_000_600,
+        bits: regtest_bits,
+        nonce: 0,
+    };
+    assert!(Target::from_compact(regtest_bits).is_met_by(stale_header.block_hash()));
+    let stale_block = KnownBchHeader {
+        height: 2,
+        header: stale_header,
+        ticks: 1_200,
+        next_interval: 600,
+    };
+    let mut weak_share = build_test_weak_share(TestWeakShare {
+        parent_hash: main.block_hash(),
+        bits: CompactTarget::from_consensus(HARD),
+        minimum: CompactTarget::from_consensus(HARD),
+        weak_ratio: next_weak_ratio(WEAK_RATIO_MAX, 0, 0),
+        distribution: &HashMap::from([(
+            PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x55; 20]),
+                Network::Regtest,
+            )),
+            1u128,
+        )]),
+        time: WEAK_TIME,
+        nonce: 1,
+    });
+    weak_share.header.bitcoin_header.prev_blockhash = stale_block.block_hash();
+    let carrier = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .prev_share_blockhash(main.block_hash().to_string())
+        .time(WEAK_TIME)
+        .weak_shares(vec![weak_share])
+        .build();
+
+    let (node_a, _directory_a) = setup_test_chain_store_handle(true).await;
+    node_a.init_or_setup_genesis(genesis.clone()).await.unwrap();
+    confirm_test_block(&node_a, &main).await;
+    node_a
+        .add_bch_headers(vec![best_block, stale_block])
+        .await
+        .unwrap();
+    node_a
+        .set_bch_best_chain(vec![(best_block.height, best_block.block_hash())], 1)
+        .await
+        .unwrap();
+    let (node_b, _directory_b) = setup_test_chain_store_handle(true).await;
+    node_b.init_or_setup_genesis(genesis.clone()).await.unwrap();
+    confirm_test_block(&node_b, &main).await;
+    node_b.add_bch_headers(vec![best_block]).await.unwrap();
+
+    let mut pool_difficulty = MockPoolDifficulty::default();
+    pool_difficulty
+        .expect_calculate_target_clamped()
+        .returning(|_| CompactTarget::from_consensus(HARD));
+    let validator = DefaultShareValidator::new(pool_difficulty)
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(easy)
+        .with_bitcoin_cash_network(Some(BitcoinCashNetwork::Regtest));
+    let mut node_b_reads = MockChainStoreHandle::default();
+    let handle = node_b.clone();
+    node_b_reads
+        .expect_get_asert_parent()
+        .returning(move |hash| handle.get_asert_parent(hash));
+    let handle = node_b.clone();
+    node_b_reads
+        .expect_get_share_header()
+        .returning(move |hash| handle.get_share_header(hash));
+    let handle = node_b.clone();
+    node_b_reads
+        .expect_get_block_metadata()
+        .returning(move |hash| handle.get_block_metadata(hash));
+    let handle = node_b.clone();
+    node_b_reads
+        .expect_get_block_metadata_batch()
+        .returning(move |hashes| handle.get_block_metadata_batch(hashes));
+    let handle = node_b.clone();
+    node_b_reads
+        .expect_get_weak_summaries()
+        .returning(move |hashes| handle.get_weak_summaries(hashes));
+    let handle = node_b.clone();
+    node_b_reads
+        .expect_get_bch_header()
+        .returning(move |hash| handle.get_bch_header(hash));
+
+    let before = validator.validate_carried_weak_headers(&carrier, &node_b_reads);
+    let carried = node_a.carried_bch_headers(
+        std::slice::from_ref(&carrier.header),
+        &carrier.weak_shares,
+        carried_header_room(&carrier),
+    );
+    let learned = accept_carried(
+        &carried,
+        |hash| node_b.get_bch_header(hash).ok().flatten(),
+        &validator.bch_header_rules().unwrap(),
+        stale_header.time,
+    );
+    node_b
+        .add_bch_headers(learned.accepted.clone())
+        .await
+        .unwrap();
+    let after = validator.validate_carried_weak_headers(&carrier, &node_b_reads);
+
+    assert_eq!(before.unwrap_err().kind, FailureKind::Recoverable);
+    assert_eq!(carried, vec![stale_header]);
+    assert_eq!(learned.failure, None);
+    assert_eq!(learned.accepted.len(), 1);
+    assert!(after.is_ok(), "{}", after.unwrap_err());
 }

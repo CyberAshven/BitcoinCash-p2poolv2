@@ -2466,7 +2466,7 @@ async fn test_a_share_passing_the_header_check_is_relayed_before_its_body_is_val
     mock_store.expect_is_current().returning(|| true);
     mock_store
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     mock_store
         .expect_add_share_block_and_organise_header()
         .times(1)

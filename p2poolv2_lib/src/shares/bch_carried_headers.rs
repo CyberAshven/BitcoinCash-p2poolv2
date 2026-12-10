@@ -17,11 +17,16 @@
 //!   block; a share on a block that lost an orphan race carries the orphan;
 //!   after a reorg a share carries the path back to the fork point; a share
 //!   on a hostile fork's `k`-th block carries all `k`. Best-chain blocks the
-//!   receiver's own BCHN holds too, so they need not travel.
+//!   receiver's own BCHN holds too, so they need not travel. A message that
+//!   carries a share's body also carries, the same way, the path of each
+//!   weak share in it, from the weak share's BCH prev and its own parent's:
+//!   a receiver checks each weak share's BCH prev, and a block that lost an
+//!   orphan race with weak shares but no share on it reaches it no other way.
 //! - **Bounds.** A share whose path is longer than [`MAX_PATH_HEADERS`]
 //!   carries nothing: its prev is too far off any chain to be paid. One
 //!   message carries one table of distinct headers, oldest first, at most
-//!   [`MAX_CARRIED_BCH_HEADERS`].
+//!   [`MAX_CARRIED_BCH_HEADERS`] and at most what fits the message's size
+//!   cap. Weak shares' paths take only the room the shares' own leave.
 //! - **Receiving.** Headers already known are skipped. Each other header
 //!   needs its parent, known or earlier in the table, and must pass
 //!   `BchHeaderRules::check`, which also gives it its ticks and next
@@ -111,18 +116,40 @@ fn is_ancestor_or_equal(
     false
 }
 
-/// One message's table: the distinct headers of `paths`, oldest first (by
-/// height, then hash), at most [`MAX_CARRIED_BCH_HEADERS`]. Past the cap the
-/// newest are left out; a later message carries them.
-pub fn merge_for_message(paths: impl IntoIterator<Item = Vec<KnownBchHeader>>) -> Vec<Header> {
-    let mut seen = HashSet::new();
+/// One message's table, oldest first (by height, then hash), at most `room`
+/// headers and never more than [`MAX_CARRIED_BCH_HEADERS`].
+///
+/// The distinct headers of the shares' `paths` come first; past the room
+/// the newest are left out, and a later message carries them. Then each of
+/// `weak_paths`, the paths of the weak shares the shares' bodies carry, is
+/// added whole if the table still has room for its new headers, and left
+/// out whole otherwise: part of a path places no weak share, and weak
+/// shares never push out a share's own headers.
+pub fn merge_for_message(
+    paths: impl IntoIterator<Item = Vec<KnownBchHeader>>,
+    weak_paths: impl IntoIterator<Item = Vec<KnownBchHeader>>,
+    room: usize,
+) -> Vec<Header> {
+    let room = room.min(MAX_CARRIED_BCH_HEADERS);
+    let mut seen = HashSet::with_capacity(MAX_CARRIED_BCH_HEADERS);
     let mut headers: Vec<KnownBchHeader> = paths
         .into_iter()
         .flatten()
         .filter(|known| seen.insert(known.block_hash()))
         .collect();
     headers.sort_by_key(|known| (known.height, known.block_hash()));
-    headers.truncate(MAX_CARRIED_BCH_HEADERS);
+    headers.truncate(room);
+    for path in weak_paths {
+        let unseen: Vec<KnownBchHeader> = path
+            .into_iter()
+            .filter(|known| !seen.contains(&known.block_hash()))
+            .collect();
+        if headers.len() + unseen.len() <= room {
+            seen.extend(unseen.iter().map(KnownBchHeader::block_hash));
+            headers.extend(unseen);
+        }
+    }
+    headers.sort_by_key(|known| (known.height, known.block_hash()));
     headers.into_iter().map(|known| known.header).collect()
 }
 

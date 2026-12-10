@@ -4,7 +4,9 @@
 
 use crate::node::SwarmSend;
 use crate::node::actor::WEAK_ANNOUNCE_INTERVAL;
-use crate::node::messages::{Message, ShareWithWeakHashes, ShareWithoutPayouts};
+use crate::node::messages::{
+    Message, ShareWithWeakHashes, ShareWithoutPayouts, carried_header_room,
+};
 use crate::node::request_response_handler::peer_block_knowledge::PeerBlockKnowledge;
 use crate::node::request_sender::RequestSender;
 #[cfg(test)]
@@ -117,7 +119,9 @@ pub fn weak_shares_to_prefill(
 
 /// Hand `share_block` to the node actor to relay to its peers
 /// (`SwarmSend::BroadcastBlock`, sent by [`send_share_block_broadcast`]),
-/// with the Bitcoin Cash headers it builds on that a peer may lack.
+/// with the Bitcoin Cash headers a peer may lack to place its BCH prev and
+/// those of the weak shares it carries, as many as fit the message
+/// (`carried_header_room`).
 ///
 /// Called by the validation worker for a share this node mined, once it is
 /// validated, and by the block receiver for a share a peer sent, once its
@@ -129,8 +133,11 @@ pub async fn queue_share_block_broadcast(
     chain_store_handle: &ChainStoreHandle,
     swarm_tx: &mpsc::Sender<SwarmSend<ResponseChannel<Message>>>,
 ) {
-    let bch_headers =
-        chain_store_handle.carried_bch_headers(std::slice::from_ref(&share_block.header));
+    let bch_headers = chain_store_handle.carried_bch_headers(
+        std::slice::from_ref(&share_block.header),
+        &share_block.weak_shares,
+        carried_header_room(&share_block),
+    );
     #[cfg(not(feature = "sim"))]
     {
         let block_hash = share_block.block_hash();
@@ -248,6 +255,7 @@ fn coinbase_output_bytes(coinbase: &Transaction) -> usize {
 mod tests {
     use super::*;
     use crate::node::request_sender::MockRequestSender;
+    use crate::shares::bch_carried_headers::MAX_CARRIED_BCH_HEADERS;
     use crate::test_utils::TestShareBlockBuilder;
     use bitcoin::hashes::Hash;
     use p2poolv2_wallet::share_owner::ShareOwner;
@@ -612,5 +620,38 @@ mod tests {
         assert_eq!(sent.bytes, 2 * bytes);
         assert_eq!(sent.prefilled, 2);
         assert!(sent.bytes < sent.whole_bytes);
+    }
+
+    /// A relayed share carries the Bitcoin Cash headers its weak shares'
+    /// BCH prevs need beside its own: the store is asked for the paths of the
+    /// share and of every weak share it carries, within the room the message
+    /// leaves, and the broadcast takes the headers it gives.
+    #[tokio::test]
+    async fn test_queued_broadcast_carries_the_headers_its_weak_shares_need() {
+        let share_block = share_carrying_weak_shares();
+        let expected_header = share_block.header.clone();
+        let expected_weak_shares = share_block.weak_shares.clone();
+        let carried = vec![expected_weak_shares[0].header.bitcoin_header];
+        let returned = carried.clone();
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_carried_bch_headers()
+            .withf(move |shares, weak_shares, room| {
+                shares.len() == 1
+                    && shares[0] == expected_header
+                    && weak_shares == expected_weak_shares.as_slice()
+                    && *room == MAX_CARRIED_BCH_HEADERS
+            })
+            .times(1)
+            .returning(move |_, _, _| returned.clone());
+        let (swarm_tx, mut swarm_rx) = mpsc::channel::<SwarmSend<ResponseChannel<Message>>>(1);
+
+        queue_share_block_broadcast(share_block.clone(), &chain_store_handle, &swarm_tx).await;
+
+        let Some(SwarmSend::BroadcastBlock(broadcast, bch_headers)) = swarm_rx.recv().await else {
+            panic!("expected SwarmSend::BroadcastBlock");
+        };
+        assert_eq!(broadcast, share_block);
+        assert_eq!(bch_headers, carried);
     }
 }

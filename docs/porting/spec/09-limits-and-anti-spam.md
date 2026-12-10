@@ -6,7 +6,7 @@ reference implementation adds as local policy. This is the section a public
 pool operator asks about first: "what stops many miners sending many
 low-difficulty shares?"
 
-Source of truth: commit `5e6be0b6` (branch `alpha`). All paths are relative
+Source of truth: commit `eb694666` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Two kinds of share
@@ -139,7 +139,7 @@ marks the share invalid without relaying anything further.
 | Message size | 2,144 KiB, checked from the length header before allocating | `lib/node/messages.rs`, `MAX_P2P_MESSAGE_SIZE` |
 | Headers per batch | 600 plus one height | section 02 |
 | Uncles per share | 3 | section 03 |
-| Carried Bitcoin Cash headers | 1 to 128 per message that carries them; a sender carries nothing for a share whose path exceeds 100 headers (08) | `lib/shares/bch_carried_headers.rs`, `MAX_CARRIED_BCH_HEADERS`, `MAX_PATH_HEADERS`; section 02 |
+| Carried Bitcoin Cash headers | 1 to 128 per message that carries them; a sender carries nothing for a share whose path exceeds 100 headers, adds a weak share's path only in the room the shares' own leave, and keeps a share's message within the message size (08) | `lib/shares/bch_carried_headers.rs`, `MAX_CARRIED_BCH_HEADERS`, `MAX_PATH_HEADERS`; section 02 |
 | Pending shares waiting for a parent | 1,024 shares or 32 MiB, each for at most 600 s, oldest evicted first | `lib/node/p2p_message_handlers/receivers/block_receiver.rs` |
 | Weak share fetches | 16 per peer, 512 in flight in total, 10 s timeout | `lib/node/weak_share_fetch.rs` |
 | Weak share fills | 64 in progress, 8 per peer, 10 s timeout | `lib/node/weak_share_fill.rs` |

@@ -24,7 +24,8 @@ carry their one-minute-block ticks, see
   dials peers), and each new template's previous block is learned before
   jobs are built on it;
 - carried headers (`p2poolv2_lib/src/shares/bch_carried_headers.rs`): share
-  messages carry the BCH headers a receiver needs;
+  messages carry the BCH headers a receiver needs, for each share and each
+  weak share in a share's body;
 - the known BCH prev: a node stores a peer's share body only once it knows
   the share's BCH prev, and a share in the payout zone with an unknown BCH
   prev is `Recoverable` until its header arrives. Share headers, and so fork
@@ -82,7 +83,12 @@ three parts:
   needs to place its BCH prev: none when it builds on the same block as its
   parent, one after a new block, and the path back to the fork point after a
   reorg. They travel beside the share header, and the proof of work already
-  commits to them through the BCH prev.
+  commits to them through the BCH prev. A share's body also brings the
+  headers each weak share it carries needs, as far as the message has room
+  after the share's own: a weak share may be mined on a block that lost an
+  orphan race, with no share on it, and a node that never had that block
+  learns it from no other message. Which headers travel is node behaviour,
+  not a rule.
 - **Known BCH prev.** A node accepts a share only once it knows the header of
   the share's BCH prev; until then it waits for the headers. A share on a
   made-up block never gets a header, so no node accepts it.

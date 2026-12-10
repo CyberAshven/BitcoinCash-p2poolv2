@@ -187,7 +187,7 @@ parent is identified by `prev_share_blockhash`:
 | Input | Value | Source |
 |---|---|---|
 | `anchor` | the parent's `asert_bits` (its minimum, not its own `bits`) | `ShareHeader::minimum_bits`, `lib/shares/share_block/mod.rs:284`; `AsertParent::from_header`, `lib/pool_difficulty.rs:274` |
-| `td` (time delta) | `parent.time - grandparent.time`, as a signed 64-bit value. When the parent is the genesis share, which has no parent, `grandparent.time` is the genesis share's own time, so `td = 0` | `get_asert_parent`, `lib/shares/chain/chain_store_handle.rs:517` |
+| `td` (time delta) | `parent.time - grandparent.time`, as a signed 64-bit value. When the parent is the genesis share, which has no parent, `grandparent.time` is the genesis share's own time, so `td = 0` | `get_asert_parent`, `lib/shares/chain/chain_store_handle.rs:518` |
 | `hd` (height delta) | 0 | `lib/pool_difficulty.rs:394` |
 | `halflife`, `ideal` | 600, 10 | 2.1 |
 | `easy_clamp` | `target_ceiling(genesis.bits)` = `0x1c384bd7` | `PoolDifficulty::target_ceiling`, `lib/pool_difficulty.rs:433` |

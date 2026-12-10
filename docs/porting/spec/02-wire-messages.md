@@ -11,7 +11,7 @@ share and share transaction inside these messages are in
 [03](03-share-format.md); when each message is sent is in
 [08](08-sync-and-relay.md).
 
-Source of truth: commit `5e6be0b6` (branch `alpha`). All paths are relative
+Source of truth: commit `eb694666` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding
@@ -160,8 +160,9 @@ most the first 640 hashes (`WEAK_CAP`; `forward_weak_share_hashes`,
 ### 5.3 Carried Bitcoin Cash headers
 
 Some messages start with the Bitcoin Cash headers a receiver needs to place
-the shares' Bitcoin Cash previous blocks, oldest first
-(`shares::bch_carried_headers`; [08](08-sync-and-relay.md)).
+the Bitcoin Cash previous blocks of the shares and of the weak shares in
+their bodies, oldest first (`shares::bch_carried_headers`;
+[08](08-sync-and-relay.md)).
 
 | Form | Layout | Count allowed | Source |
 |---|---|---|---|
@@ -169,7 +170,10 @@ the shares' Bitcoin Cash previous blocks, oldest first
 | Optional list (discriminants 13, 16) | CompactSize n, then n BCH headers | 0 to 128 | `decode_optional_bch_headers`, `lib/node/messages.rs:829`-`841` |
 
 The count is checked before any header is read. 128 is
-`MAX_CARRIED_BCH_HEADERS` (`lib/shares/bch_carried_headers.rs:53`).
+`MAX_CARRIED_BCH_HEADERS` (`lib/shares/bch_carried_headers.rs:58`). A
+reference sender also keeps a share's message within the payload size
+(section 10): the largest Bitcoin Cash share carries at most 88 headers
+(`carried_header_room`, `lib/node/messages.rs:1217`).
 
 ### 5.4 Share block, share header, weak share
 
@@ -218,7 +222,7 @@ the weak share kind.
 
 The answer to a `GetData` for a share or weak share the responder does not
 hold (`handle_getdata_block`, `handle_getdata_weak_share`,
-`lib/node/p2p_message_handlers/receivers/getdata.rs:24`, `:63`).
+`lib/node/p2p_message_handlers/receivers/getdata.rs:27`, `:69`).
 
 ### 6.3 `GetShareHeaders` (2)
 
@@ -235,7 +239,7 @@ Source: `GetShareHeaders::consensus_encode_with_version` and its decoder
 are absent. The locator has no count limit at decoding beyond the frame
 size. The answer is `ShareHeaders` or `ShareHeadersWithBch`, with at most
 `MAX_HEADERS_IN_RESPONSE` (600) headers on 1.1.0 (`handle_getheaders`,
-`lib/node/p2p_message_handlers/receivers/getheaders.rs:28`;
+`lib/node/p2p_message_handlers/receivers/getheaders.rs:31`;
 `lib/node/p2p_message_handlers/mod.rs:55`). The answer can have no headers.
 How a server walks the locator and pages is in [08](08-sync-and-relay.md).
 
@@ -322,7 +326,7 @@ before it handles the share (`handle_request`,
 and its weak shares whole, except that a body below the payout depth whose
 weak shares the server has pruned carries their summary instead
 (`handle_getdata_block`,
-`lib/node/p2p_message_handlers/receivers/getdata.rs:24`;
+`lib/node/p2p_message_handlers/receivers/getdata.rs:27`;
 `lib/store/share_store.rs:408`). A receiver MUST accept both forms.
 
 ### 6.7 `GetData` (6)
@@ -479,11 +483,11 @@ types it does not expect.
 ## 8. Choosing the share message
 
 A Bitcoin Cash node relaying a new share picks the message by
-`relay_message` (`lib/node/p2p_message_handlers/senders/share_block.rs:216`-`239`):
+`relay_message` (`lib/node/p2p_message_handlers/senders/share_block.rs:223`-`246`):
 
 1. If the coinbase outputs take at least `RELAY_WITHOUT_PAYOUTS_MIN_BYTES`
-   (50,000 bytes, `:65`), measured as the sum of each output's serialized
-   size without the output count (`coinbase_output_bytes`, `:243`):
+   (50,000 bytes, `:67`), measured as the sum of each output's serialized
+   size without the output count (`coinbase_output_bytes`, `:250`):
    `ShareWithoutPayouts`.
 2. Otherwise, if the share carries weak shares: `ShareWithWeakHashes`.
 3. Otherwise: `ShareBlock`, or `ShareBlockWithBch` with carried headers.
@@ -520,11 +524,11 @@ cover the share's own encoding ([03](03-share-format.md)), not the message.
 | Shares per height in a 1.0.0 answer | 20 | By the server | `MAX_BLOCKS_PER_HEIGHT`, `lib/store/dag_store.rs:45` |
 | Headers, and branches, in a decoded batch | 620 | At decoding, before allocating | `MAX_SHARE_HEADER_BATCH_LENGTH`, `lib/node/messages.rs:40` |
 | Nodes in one batch branch | 32 | At decoding | `MAX_COINBASE_MERKLE_BRANCH_LENGTH`, `lib/shares/coinbase_proof.rs:46` |
-| Carried BCH headers | 1 to 128 (required list), 0 to 128 (optional list) | At decoding, before allocating | `MAX_CARRIED_BCH_HEADERS`, `lib/shares/bch_carried_headers.rs:53` |
+| Carried BCH headers | 1 to 128 (required list), 0 to 128 (optional list) | At decoding, before allocating | `MAX_CARRIED_BCH_HEADERS`, `lib/shares/bch_carried_headers.rs:58` |
 | Weak shares or weak hashes in one message part | 640 | At decoding, before allocating | `WEAK_CAP`, `lib/shares/weak.rs:92` |
 | Weak share inventory used | First 640 hashes | On receipt | `lib/node/p2p_message_handlers/receivers/inventory.rs:79` |
 | Share hashes per `GetShareBlocks` answer | 500 | By the server | `MAX_BLOCKS`, `lib/node/p2p_message_handlers/receivers/getblocks.rs:18` |
-| Coinbase outputs omitted on relay from | 50,000 bytes | By the sender | `RELAY_WITHOUT_PAYOUTS_MIN_BYTES`, `lib/node/p2p_message_handlers/senders/share_block.rs:65` |
+| Coinbase outputs omitted on relay from | 50,000 bytes | By the sender | `RELAY_WITHOUT_PAYOUTS_MIN_BYTES`, `lib/node/p2p_message_handlers/senders/share_block.rs:67` |
 
 The frame limit is sized for the two largest legitimate messages: a Bitcoin
 Cash `ShareBlock` with a 1,000,000-byte coinbase, 200 KiB of share
@@ -535,7 +539,10 @@ transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
 (`lib/node/messages.rs:21`-`34`). The tests
 `test_largest_bch_share_block_fits_max_message_size` and
 `test_full_share_headers_response_fits_max_message_size`
-(`lib/node/messages/tests.rs:108`, `:63`) guard the margin.
+(`lib/node/messages/tests.rs:108`, `:63`) guard the margin. Carried
+Bitcoin Cash headers take what the share leaves:
+`test_largest_bch_share_block_with_its_carried_header_room_fits_max_message_size`
+(`:1605`).
 
 Lists without a count limit of their own (locators, `Inventory` hashes,
 share transactions in a share block) are bounded only by the frame size.

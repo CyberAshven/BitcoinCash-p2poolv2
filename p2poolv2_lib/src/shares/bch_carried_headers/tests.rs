@@ -165,7 +165,11 @@ fn a_first_block_or_an_unknown_prev_carries_nothing() {
 fn a_message_carries_each_header_once_oldest_first_within_the_cap() {
     let (mut tree, chain) = Tree::with_best_chain(3);
     let orphan = tree.add(chain[1].block_hash(), 9);
-    let merged = merge_for_message([vec![chain[2]], vec![orphan, chain[2]], vec![chain[1]]]);
+    let merged = merge_for_message(
+        [vec![chain[2]], vec![orphan, chain[2]], vec![chain[1]]],
+        [],
+        MAX_CARRIED_BCH_HEADERS,
+    );
     assert_eq!(merged.len(), 3);
     assert_eq!(merged[0], chain[1].header);
     let heights: Vec<u32> = merged
@@ -181,9 +185,65 @@ fn a_message_carries_each_header_once_oldest_first_within_the_cap() {
         parent = block.block_hash();
         many.push(block);
     }
-    let merged = merge_for_message([many.clone()]);
+    let merged = merge_for_message([many.clone()], [], MAX_CARRIED_BCH_HEADERS);
     assert_eq!(merged.len(), MAX_CARRIED_BCH_HEADERS);
     assert_eq!(merged[0], many[0].header);
+}
+
+/// A weak share on a block that lost an orphan race has its own path: the
+/// message carries it beside the share's, each header once, oldest first.
+#[test]
+fn a_message_carries_a_weak_shares_path_beside_the_shares_own() {
+    let (mut tree, chain) = Tree::with_best_chain(4);
+    let orphan = tree.add(chain[1].block_hash(), 9);
+    let merged = merge_for_message(
+        [vec![chain[3]]],
+        [vec![orphan], vec![chain[3]]],
+        MAX_CARRIED_BCH_HEADERS,
+    );
+    assert_eq!(merged, vec![orphan.header, chain[3].header]);
+}
+
+/// The shares' own headers fill the room first: a weak share's path that
+/// does not fit beside them is left out whole, and none of the shares' own
+/// is pushed out.
+#[test]
+fn a_weak_shares_path_that_does_not_fit_is_left_out_whole() {
+    let (mut tree, chain) = Tree::with_best_chain(4);
+    let first_orphan = tree.add(chain[2].block_hash(), 9);
+    let second_orphan = tree.add(first_orphan.block_hash(), 9);
+    let merged = merge_for_message(
+        [vec![chain[2], chain[3]]],
+        [vec![first_orphan, second_orphan]],
+        3,
+    );
+    assert_eq!(merged, vec![chain[2].header, chain[3].header]);
+}
+
+/// A weak share's path whose headers the shares' own already hold takes no
+/// room, and one that fits the room left is carried.
+#[test]
+fn a_weak_shares_path_is_carried_in_the_room_the_shares_leave() {
+    let (mut tree, chain) = Tree::with_best_chain(4);
+    let orphan = tree.add(chain[0].block_hash(), 9);
+    let merged = merge_for_message(
+        [vec![chain[2], chain[3]]],
+        [vec![chain[2]], vec![orphan]],
+        3,
+    );
+    assert_eq!(
+        merged,
+        vec![orphan.header, chain[2].header, chain[3].header]
+    );
+}
+
+/// A room below the shares' own headers keeps the oldest of them, as the
+/// cap does.
+#[test]
+fn a_room_smaller_than_the_shares_paths_keeps_their_oldest_headers() {
+    let (_, chain) = Tree::with_best_chain(4);
+    let merged = merge_for_message([vec![chain[1], chain[2], chain[3]]], [], 2);
+    assert_eq!(merged, vec![chain[1].header, chain[2].header]);
 }
 
 /// Real mainnet blocks 661,647 to 661,649 for the receiving side, which
