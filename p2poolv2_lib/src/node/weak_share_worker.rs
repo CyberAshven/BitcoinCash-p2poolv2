@@ -22,6 +22,13 @@
 //! [`HELD_RELEASE_INTERVAL`] the worker looks up the parents the held weak
 //! shares wait for, and checks the ones whose parent arrived as new.
 //!
+//! A weak share whose parent this node holds as `Invalid` is refused
+//! unchecked, on arrival or when it is released, as a full share on an
+//! `Invalid` parent is not relayed (`BlockReceiver::should_relay`). Node
+//! policy, not a share-chain rule: a share carrying one is still judged by
+//! the rules alone. Its peer is not dropped, since it may have taken the
+//! weak share before it found the parent invalid.
+//!
 //! One task, fed by a bounded channel: a burst of weak shares waits here
 //! rather than in the actor loop or the request handlers.
 
@@ -47,6 +54,7 @@ use crate::shares::weak_pool::{
     HoldOutcome, WeakPool, WeakRelayReceiver, WeakShareRefusal, WeakShareSource, can_be_carried,
     now_millis,
 };
+use crate::store::block_tx_metadata::Status;
 use crate::store::writer::StoreError;
 use bitcoin::BlockHash;
 use libp2p::PeerId;
@@ -187,6 +195,8 @@ impl WeakShareNetwork {
 enum ParentHeight {
     /// The parent is stored at this height.
     Known(u32),
+    /// The parent is stored and this node found it `Invalid`.
+    Invalid,
     /// The parent, or its height, is not stored yet.
     Unknown,
     /// The store could not be read.
@@ -277,7 +287,8 @@ impl<C> WeakShareWorker<C> {
     }
 
     /// Check one weak share and pool it if it passes, or hold it while its
-    /// parent is unknown and ask its peer for the parent.
+    /// parent is unknown and ask its peer for the parent. One whose parent
+    /// this node holds as `Invalid` is refused unchecked.
     ///
     /// An in-flight fetch of this hash is cleared before the pool admits it,
     /// so the slot is free even when the body is a duplicate. Announcers stay
@@ -312,6 +323,10 @@ impl<C> WeakShareWorker<C> {
             }
             ParentHeight::Known(parent_height) => {
                 self.check_and_pool(weak_share, source, parent_height, now_millis())
+            }
+            ParentHeight::Invalid => {
+                self.refuse_on_invalid_parent(pow_hash, source);
+                Vec::new()
             }
             ParentHeight::Unknown => self.hold(weak_share, source).await,
             ParentHeight::Unreadable(error) => {
@@ -366,6 +381,7 @@ impl<C> WeakShareWorker<C> {
     /// What the store knows of `parent`.
     fn parent_height(&self, parent: &BlockHash) -> ParentHeight {
         match self.chain_store_handle.get_block_metadata(parent) {
+            Ok(metadata) if metadata.status == Status::Invalid => ParentHeight::Invalid,
             Ok(metadata) => match metadata.expected_height {
                 Some(parent_height) => ParentHeight::Known(parent_height),
                 None => ParentHeight::Unknown,
@@ -373,6 +389,15 @@ impl<C> WeakShareWorker<C> {
             Err(StoreError::NotFound(_)) => ParentHeight::Unknown,
             Err(error) => ParentHeight::Unreadable(error),
         }
+    }
+
+    /// Refuse, unchecked, a weak share mined on a share this node holds as
+    /// `Invalid`. The hash is not remembered and no other announcer is asked:
+    /// every copy is mined on the same parent. Its peer stays connected.
+    fn refuse_on_invalid_parent(&mut self, pow_hash: BlockHash, source: WeakShareSource) {
+        debug!("Weak share {pow_hash} from {source:?} is mined on an invalid share, refusing it");
+        self.pool.refuse(WeakShareRefusal::InvalidParent);
+        self.fetch.settled(pow_hash);
     }
 
     /// Hold a weak share whose parent is unknown, and ask the peer that sent
@@ -419,7 +444,8 @@ impl<C> WeakShareWorker<C> {
     }
 
     /// Check the held weak shares whose parent arrived as new, dropping
-    /// those too deep for a share on the confirmed tip to carry.
+    /// those too deep for a share on the confirmed tip to carry and refusing
+    /// those whose parent this node holds as `Invalid`.
     ///
     /// The `GetData`s a failed check asks for are returned. The caller sends
     /// them. This stays synchronous so the existing tests can call it without
@@ -429,17 +455,22 @@ impl<C> WeakShareWorker<C> {
         if parents.is_empty() {
             return Vec::new();
         }
-        let parent_heights: HashMap<BlockHash, u32> =
-            match self.chain_store_handle.get_block_metadata_batch(&parents) {
-                Ok(rows) => rows
-                    .into_iter()
-                    .filter_map(|(parent, metadata)| Some((parent, metadata.expected_height?)))
-                    .collect(),
-                Err(error) => {
-                    debug!("Cannot read the parents of held weak shares: {error}");
-                    return Vec::new();
-                }
-            };
+        let rows = match self.chain_store_handle.get_block_metadata_batch(&parents) {
+            Ok(rows) => rows,
+            Err(error) => {
+                debug!("Cannot read the parents of held weak shares: {error}");
+                return Vec::new();
+            }
+        };
+        let invalid_parents: HashSet<BlockHash> = rows
+            .iter()
+            .filter(|(_, metadata)| metadata.status == Status::Invalid)
+            .map(|(parent, _)| *parent)
+            .collect();
+        let parent_heights: HashMap<BlockHash, u32> = rows
+            .into_iter()
+            .filter_map(|(parent, metadata)| Some((parent, metadata.expected_height?)))
+            .collect();
         if parent_heights.is_empty() {
             return Vec::new();
         }
@@ -453,12 +484,16 @@ impl<C> WeakShareWorker<C> {
         };
         let mut sends = Vec::new();
         for released in self.pool.release_held(&parent_heights, tip_height) {
-            sends.extend(self.check_and_pool(
-                released.weak_share,
-                released.source,
-                released.parent_height,
-                released.held_at_millis,
-            ));
+            if invalid_parents.contains(&released.weak_share.header.prev_share_blockhash) {
+                self.refuse_on_invalid_parent(released.weak_share.pow_hash(), released.source);
+            } else {
+                sends.extend(self.check_and_pool(
+                    released.weak_share,
+                    released.source,
+                    released.parent_height,
+                    released.held_at_millis,
+                ));
+            }
         }
         sends
     }

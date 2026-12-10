@@ -742,6 +742,14 @@ format and genesis re-pin.
 ### Security
 
 - Updated `curve25519-dalek` to `5.1.0` (upstream `p2poolv2` #838).
+- A miner could leave nodes that missed one of its shares unable to check
+  the share chain for about the payout depth: a share whose body fails is
+  relayed before its body is checked, weak shares mined on it passed and
+  were carried, and a node that never saw it could not fetch it, so every
+  share carrying such a weak share, and every share whose window held one,
+  stayed `Recoverable`. A node now refuses and drops weak shares on a share
+  it holds as `Invalid`, and asks its peers for a carried weak share's
+  parent when it has no header of it. No share-chain rule change.
 - `p2poolv2_cli gen-auth` prints no credential: the `auth_user` and
   `auth_token` lines go to a new owner-only file, `api-credentials.toml` by
   default (`--credentials-file`), and an existing file stops the run before
