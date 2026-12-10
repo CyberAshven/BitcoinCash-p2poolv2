@@ -122,6 +122,13 @@ BCHN prunes to 2 GB on chipnet and 10 GB on mainnet (`bchn/bitcoin-*.conf`);
 P2Poolv2 needs templates, not an archive. See
 link:../docs/requirements.md[requirements] for ports and disk.
 
+The API and dashboard listen on `127.0.0.1` only. Before you serve them
+beyond the host (`[api] hostname = "0.0.0.0"`, or a reverse proxy), set
+`auth_user` and `auth_token` in `[api]` (`p2poolv2_cli gen-auth <user>`
+writes both). With no login, anyone who reaches port 46884 can use every
+route, including `/blocked_ips`, which puts the node's peers on its
+blocklist.
+
 === BCHN's RPC password
 
 The chipnet and mainnet configs ship no RPC password. On first start,
@@ -206,6 +213,12 @@ http://localhost:3000 (admin/admin), with the dashboards from
 ----
 docker compose -f docker-compose.metrics.yml up -d
 ----
+
+Prometheus runs on Docker's bridge network and scrapes the node at
+`host.docker.internal:46884`, which an API on `127.0.0.1` does not answer.
+To scrape the node, set a login in `[api]`, put the same user and password
+under `basic_auth` in `../prometheus/prometheus.yml`, and set
+`hostname = "0.0.0.0"`.
 
 == Host networking on macOS and Windows
 

@@ -741,6 +741,10 @@ format and genesis re-pin.
 
 ### Security
 
+- The Docker sample serves the API on `127.0.0.1` instead of every address
+  of the host, and the node warns at start when its API answers other
+  computers with no login, on every network but regtest. With no login every
+  route is open, `/blocked_ips` included.
 - Updated `curve25519-dalek` to `5.1.0` (upstream `p2poolv2` #838).
 - `p2poolv2_cli gen-auth` prints no credential: the `auth_user` and
   `auth_token` lines go to a new owner-only file, `api-credentials.toml` by

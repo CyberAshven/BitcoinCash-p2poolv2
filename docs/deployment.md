@@ -38,6 +38,13 @@ For chipnet or mainnet:
   volume, and the node reads it as `P2POOL_BITCOINRPC__PASSWORD`. Nothing
   logs it ("BCHN's RPC password" in docker/README.adoc says how to read, set
   or replace it). Only regtest uses the public `p2pool` / `p2pool` login.
+- The API and dashboard listen on `127.0.0.1` only. Before you serve them
+  beyond the host (`[api] hostname = "0.0.0.0"`, or a reverse proxy), set
+  `auth_user` and `auth_token` in `[api]` (`p2poolv2_cli gen-auth <user>`
+  writes both). With no login, anyone who reaches port 46884 can use every
+  route, including `/blocked_ips`, which puts the node's peers on its
+  blocklist. The node warns at start when the API answers other computers
+  with no login.
 
 `docker/docker-compose.node.yml` adds more nodes, and
 `docker/docker-compose.metrics.yml` runs Prometheus and Grafana. The

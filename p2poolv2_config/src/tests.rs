@@ -593,6 +593,15 @@ fn docker_sample_config_parses() {
     assert_eq!(parsed.version_mask, DEFAULT_VERSION_MASK);
 }
 
+/// The compose stack runs the node on the host's network and the sample
+/// sets no API login, so the sample serves the API on the host's loopback
+/// only.
+#[test]
+fn docker_sample_config_serves_the_api_on_loopback() {
+    let config = Config::load("../config-docker.sample.toml").unwrap();
+    assert_eq!(config.api.hostname, "127.0.0.1");
+}
+
 #[test]
 fn node_chain_names_match_bchn_then_bchd() {
     assert_eq!(
