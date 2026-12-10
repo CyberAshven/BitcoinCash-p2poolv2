@@ -1348,6 +1348,57 @@ fn bitcoin_cash_test_networks_keep_an_opt_in_stratum_v1_port() {
     }
 }
 
+/// Stratum V1 over TLS is still Stratum V1: Bitcoin Cash mainnet refuses a
+/// TLS listener as it refuses the plain one.
+#[test]
+fn bitcoin_cash_mainnet_refuses_a_stratum_v1_tls_port() {
+    let mut config = bitcoin_cash_config_with_stratum_v1(BitcoinCashNetwork::Mainnet);
+    config.port = None;
+    config.tls_port = Some(3334);
+    config.tls_cert_path = Some("/etc/ssl/cert.pem".to_string());
+    config.tls_key_path = Some("/etc/ssl/key.pem".to_string());
+
+    let error = config.parse().unwrap_err();
+
+    assert!(
+        error
+            .message
+            .contains("tls_port (Stratum V1 over TLS) is not allowed on Bitcoin Cash mainnet"),
+        "unexpected message: {}",
+        error.message
+    );
+}
+
+/// On a test network the TLS listener needs no plain Stratum V1 port beside
+/// it.
+#[test]
+fn bitcoin_cash_chipnet_takes_a_tls_port_without_a_plain_port() {
+    let mut config = bitcoin_cash_config_with_stratum_v1(BitcoinCashNetwork::Chipnet);
+    config.port = None;
+    config.tls_port = Some(3334);
+    config.tls_cert_path = Some("/etc/ssl/cert.pem".to_string());
+    config.tls_key_path = Some("/etc/ssl/key.pem".to_string());
+
+    let parsed = config.parse().unwrap();
+
+    assert_eq!(parsed.port, None);
+    assert_eq!(parsed.tls_port, Some(3334));
+    assert_eq!(parsed.sv2_port, Some(3336));
+}
+
+/// The TLS listener cannot share the Stratum V2 port.
+#[test]
+fn a_tls_port_equal_to_the_sv2_port_is_refused() {
+    let mut config = bitcoin_cash_config_with_stratum_v1(BitcoinCashNetwork::Chipnet);
+    config.tls_port = Some(3336);
+    config.tls_cert_path = Some("/etc/ssl/cert.pem".to_string());
+    config.tls_key_path = Some("/etc/ssl/key.pem".to_string());
+
+    let error = config.parse().unwrap_err();
+
+    assert_eq!(error.message, "tls_port 3336 must differ from sv2_port");
+}
+
 /// A Bitcoin node keeps Stratum V1 on `port`, but one with no stratum
 /// listener at all could take no work.
 #[test]

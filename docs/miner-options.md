@@ -308,6 +308,7 @@ Set by the operator under `[stratum]` (see `config.sample.toml`):
 | Setting | Effect on miners |
 |---|---|
 | `sv2_port`, `port` | Where miners connect: Stratum V2 on `sv2_port`, Stratum V1 on `port` only when it is set, on a test network; mainnet refuses `port`. |
+| `tls_port`, `tls_cert_path`, `tls_key_path` | Stratum V1 over TLS (`stratum+ssl://`) on `tls_port`, all three or none, on a test network only; mainnet refuses it. The certificate is checked at start and reloaded when its files change. |
 | `start_difficulty` | Difficulty before vardiff has data, when the miner asks for none. |
 | `minimum_difficulty`, `maximum_difficulty` | Bounds for `d=`, `th=`, `mining.suggest_difficulty` and vardiff. Public nodes should set `maximum_difficulty`. The share difficulty caps both: a `minimum_difficulty` above it is not applied, with a warning logged once. |
 | `miner_address` | Owns every share; `p2p=` becomes optional and must match. |

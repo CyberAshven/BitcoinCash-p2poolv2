@@ -851,6 +851,7 @@ impl StratumConfig<Raw> {
             self.chain,
             self.bitcoin_cash_network,
             self.port,
+            self.tls_port,
             self.sv2_port,
         )?;
 
@@ -1244,12 +1245,15 @@ impl std::fmt::Debug for Sv2Authority {
 /// A Bitcoin Cash node serves Stratum V2, so it needs `sv2_port`. Stratum V1
 /// on `port` is plain text: a mainnet node refuses it, and a node on a test
 /// network serves it only when set, for test miners that speak nothing else.
+/// Stratum V1 over TLS on `tls_port` is still Stratum V1, so a mainnet node
+/// refuses it too; it needs a port of its own, apart from `sv2_port`.
 /// A Bitcoin node needs `port`, `sv2_port` or both, since a node without a
 /// stratum listener can take no work.
 fn validate_listeners(
     chain: Chain,
     bitcoin_cash_network: Option<BitcoinCashNetwork>,
     port: Option<u16>,
+    tls_port: Option<u16>,
     sv2_port: Option<u16>,
 ) -> Result<(), ConfigError> {
     match (chain, bitcoin_cash_network, port, sv2_port) {
@@ -1259,6 +1263,15 @@ fn validate_listeners(
                       device mines through a Stratum V2 translator such as Pickaxe"
                 .to_string(),
         }),
+        (Chain::BitcoinCash, Some(BitcoinCashNetwork::Mainnet), _, _) if tls_port.is_some() => {
+            Err(ConfigError {
+                message: "tls_port (Stratum V1 over TLS) is not allowed on Bitcoin Cash mainnet: \
+                          mainnet serves Stratum V2 alone. Remove tls_port, tls_cert_path and \
+                          tls_key_path; a Stratum V1 device mines through a Stratum V2 translator \
+                          such as Pickaxe"
+                    .to_string(),
+            })
+        }
         (Chain::BitcoinCash, _, _, None) => Err(ConfigError {
             message: "sv2_port is required when chain is bitcoin-cash: miners connect over \
                       Stratum V2"
@@ -1266,6 +1279,9 @@ fn validate_listeners(
         }),
         (Chain::Bitcoin, _, None, None) => Err(ConfigError {
             message: "port or sv2_port is required: the node needs a stratum listener".to_string(),
+        }),
+        (_, _, _, Some(sv2_port)) if tls_port == Some(sv2_port) => Err(ConfigError {
+            message: format!("tls_port {sv2_port} must differ from sv2_port"),
         }),
         _ => Ok(()),
     }
