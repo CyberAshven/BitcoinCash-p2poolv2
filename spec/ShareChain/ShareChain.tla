@@ -7,7 +7,10 @@ CONSTANTS
     Work,                       \* Work/difficulty parameter for shares
     MaxUnclesDepth,             \* Maximum depth for uncles included in a share
     MaxUncles,                  \* Maximum number of uncles included in a share
-    MaxBitcoinHeight            \* Current Bitcoin network height for validating received shares
+    MaxBitcoinHeight,           \* Current Bitcoin network height for validating received shares
+    CountUncleWork              \* TRUE: a share's chain work adds its uncles' work (Bitcoin,
+                                \* upstream 604fe3ce). FALSE: only its own work (Bitcoin Cash,
+                                \* rule tag own-work, ChainWorkRule::OwnWork)
 
 VARIABLES
     stored_shares,              \* Set of all shares across all processes
@@ -186,6 +189,13 @@ WorkForUncles(p, s) ==
     IN WorkForShares(uncles_s)
 
 (****************************************************************************)
+(* The work a share's uncles add to its chain work: all of it on Bitcoin,   *)
+(* none on Bitcoin Cash, where uncles are paid but add no chain work        *)
+(****************************************************************************)
+UncleChainWork(share_uncles) ==
+    IF CountUncleWork THEN WorkForShares(share_uncles) ELSE 0
+
+(****************************************************************************)
 (* Host process generates a new share                                       *)
 (* -- Creates a share with some work                                        *)
 (* -- Track parent for the new share as the current chain tip               *)
@@ -212,10 +222,11 @@ GenerateShare(p, work) ==
            \* Immediately confirm the new share at local node
            /\ confirmed' = 
                 [confirmed EXCEPT ![p] = Append(@, newShare)]
-            \* Update confirmed work as parent's work + new share's work + uncles' work
+            \* Update confirmed work as parent's work + new share's work, plus
+            \* uncles' work where the chain counts it (UncleChainWork)
            /\ chain_work' = 
                 [chain_work EXCEPT ![p, newShare] = 
-                    chain_work[p, TopConfirmed(p)] + work + WorkForShares(UnclesFor(p, newShare))]
+                    chain_work[p, TopConfirmed(p)] + work + UncleChainWork(UnclesFor(p, newShare))]
             \* select uncles for the new share
            /\ uncles' = [uncles EXCEPT ![newShare] = UnclesFor(p, newShare)]
            \* Enqueue the new share for sending to other processes
@@ -328,9 +339,10 @@ MarkShareAsCandidate(p, s) ==
     /\ \/ Contains(candidates[p], parent[s])
        \/ Contains(confirmed[p], parent[s])
     /\ share_status' = [share_status EXCEPT ![p, s] = "Candidate"]
-    \* Set chain work for the share as parent's work + share's work + uncles' work
+    \* Set chain work for the share as parent's work + share's work, plus
+    \* uncles' work where the chain counts it (UncleChainWork)
     /\ chain_work' = [chain_work EXCEPT ![p, s] =
-                        chain_work[p, parent[s]] + s.work + WorkForShares(uncles[s])]
+                        chain_work[p, parent[s]] + s.work + UncleChainWork(uncles[s])]
     /\ UNCHANGED << stored_shares, parent, uncles, confirmed, candidates,
                     bitcoin_height, share_queue, validation_status,
                     spend_dependencies, expected_height, received_shares >>
