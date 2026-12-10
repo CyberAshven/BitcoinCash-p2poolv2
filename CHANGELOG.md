@@ -738,6 +738,10 @@ format and genesis re-pin.
 - A found block no longer depends on one RPC call: it is sent again for up
   to two minutes, and `[[submit_nodes]]` lists extra nodes it also goes to
   (#33).
+- P2P dials wait the configured `dial_timeout_secs` (default 30). libp2p's
+  own 10-second connection limit cut every dial at 10 seconds whatever the
+  setting said, which failed slow dials such as those through Tor. From
+  upstream `706bba45`.
 
 ### Security
 
