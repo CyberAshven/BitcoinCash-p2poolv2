@@ -11,7 +11,7 @@ window in [07-pplns-accounting.md](07-pplns-accounting.md), message flows in
 [08-sync-and-relay.md](08-sync-and-relay.md), and buffer and rate limits in
 [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
 
-Source of truth: commit `5e6be0b6` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
+Source of truth: commit `eb694666` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Outcomes and states
 
@@ -136,7 +136,7 @@ stores or relays the share.
 
 | # | Check | Exact comparison | Source | Outcome |
 |---|---|---|---|---|
-| A1 | Carried BCH headers | Each carried header not already known whose parent is known must link to it, have `time <= now + 7200`, nBits equal to the value `required_bits` gives (below), and a hash meeting its own nBits, which must decode under BCHN's `SetCompact` (not negative, not overflowing, not zero) and be no easier than the network's proof-of-work limit (`2^224 - 1`, or `2^255 - 1` on regtest). Headers whose parent is unknown are skipped. Headers before a failing one are kept. | `lib/node/p2p_message_handlers/receivers/bch_headers.rs:25`, `learn_carried_bch_headers`; `lib/shares/bch_carried_headers.rs:141`, `accept_carried`; `lib/shares/bch_headers.rs:361`, `BchHeaderRules::check` (`:375`, `:382`, `:391`) | Disconnect; the share is not looked at |
+| A1 | Carried BCH headers | Each carried header not already known whose parent is known must link to it, have `time <= now + 7200`, nBits equal to the value `required_bits` gives (below), and a hash meeting its own nBits, which must decode under BCHN's `SetCompact` (not negative, not overflowing, not zero) and be no easier than the network's proof-of-work limit (`2^224 - 1`, or `2^255 - 1` on regtest). Headers whose parent is unknown are skipped. Headers before a failing one are kept. | `lib/node/p2p_message_handlers/receivers/bch_headers.rs:25`, `learn_carried_bch_headers`; `lib/shares/bch_carried_headers.rs:168`, `accept_carried`; `lib/shares/bch_headers.rs:361`, `BchHeaderRules::check` (`:375`, `:382`, `:391`) | Disconnect; the share is not looked at |
 | A2 | Already stored | The share's hash has a stored body. | `share_blocks.rs:56` | No further check. If not confirmed, it is queued for full validation again (`:57`). This is one of three retries of a `Recoverable` verdict; the organise worker also re-validates on its own (section 7.2). |
 | A3 | Not too far in the future | Refused when `time > now + MAX_FUTURE_TIME_SECS` (120), `now` the local clock in seconds. | `lib/shares/validation/mod.rs:2163`, `:500` `check_not_too_far_in_future`, `:206` | Disconnect (kind `Recoverable`: never Invalid; accepted when offered again later) |
 | A4 | Share owner | A Bitcoin Cash share owner is a 20-byte P2PKH hash (`ShareOwner::CashP2pkh`). | `mod.rs:2164`, `:1617` `validate_miner_address` | Disconnect |
@@ -185,7 +185,7 @@ the outcome above. Their own preconditions (section 08 has the flows):
 
 ## 5. Once the parent and uncles are known
 
-The block receiver (`lib/node/p2p_message_handlers/receivers/block_receiver.rs:662`,
+The block receiver (`lib/node/p2p_message_handlers/receivers/block_receiver.rs:711`,
 `process_share_block_at`) holds a share until its named ancestors are
 available, checks its header against them, then stores it. None of these
 failures disconnects the sender or marks the share Invalid: a peer may
@@ -193,22 +193,24 @@ forward a share before it can check it.
 
 | # | Check | Exact comparison | Source | Outcome |
 |---|---|---|---|---|
-| R1 | Already decided | Stored status is `BlockValid` or `Invalid`. | `block_receiver.rs:675` to `:688` | Drop |
-| R2 | Below the prune height | Known height `< candidate_tip - prune_depth`, with `prune_depth = 2 * 121063 + 48 = 242174`. | `block_receiver.rs:697`; `lib/store/prune_blocks.rs:52` `prune_height_for_tip`; `lib/accounting/payout/sharechain_pplns/pplns_window.rs:262` | Drop |
-| R3 | Pruned weak shares in the payout zone | A body in pruned form is stored only for a share at least one payout depth below the candidate tip (`!(height > tip - 121063)`); otherwise, or when height or tip is unknown, it is dropped. | `block_receiver.rs:703`, `:402` `below_payout_depth` | Drop |
-| R4 | Ancestry ready | For the parent (unless the share is genesis) and every uncle: if at or above the prune height, its body is stored, and so is the body of each uncle it names that is at or above the prune height. | `block_receiver.rs:710`, `:422` `ancestry_ready`; `lib/store/organise/confirmed.rs:46` `all_block_and_uncle_data_available` | Not ready, and every named ancestor has a stored header or is itself buffered: Buffer (bounds in section 09). Otherwise: Drop. |
-| R5 | ASERT minimum | `minimum_bits == calculate_target_clamped(parent)`: on Bitcoin Cash `asert_bits` must equal the share ASERT target computed from the stored parent (section 04), exactly, as compact bits. | `block_receiver.rs:463` `validate_asert` (`:470`) | Drop |
-| R6 | Difficulty band | Against the parent's header: `weak_ratio == next_weak_ratio(parent)`; `band_cap == next_band_cap(parent)`; `T <= T_asert`; `T * band_cap >= T_asert * 1024`, all as exact integers (`T = Target(bits)`, `T_asert = Target(asert_bits)`). | `block_receiver.rs:479`; `lib/shares/band.rs:231` `check_share_band` (`:237`, `:242`, `:247`, `:252`) | Drop |
-| R7 | Timestamp | `time > now + 120` fails (kind `Recoverable`). Median time past: take the times of up to `MTP_WINDOW` (11) ancestors, starting at the parent and following parent pointers, stopping at genesis; sort ascending; `median = sorted[n / 2]` (integer division, so the upper middle value when `n` is even); require `time > median`. | `block_receiver.rs:548` `validate_timestamp`; `mod.rs:2315` `validate_header_timestamp`, `:344` `check_median_time_past` (`:352`, `:353`), `:378` `stored_ancestor_times` | Drop |
-| R8 | Uncles | Section 5.1. | `block_receiver.rs:513`; `mod.rs:2267` `validate_uncles` | Drop |
-| R9 | Known BCH prev | The BCH header's previous block hash is not all zeros and is a known BCH header (section 08). | `block_receiver.rs:522` `validate_bch_prev_known` | Drop (a later copy carrying the header is accepted) |
+| R1 | Already decided | Stored status is `BlockValid` or `Invalid`. | `block_receiver.rs:724` to `:737` | Drop |
+| R2 | Below the prune height | Known height `< candidate_tip - prune_depth`, with `prune_depth = 2 * 121063 + 48 = 242174`. | `block_receiver.rs:746`; `lib/store/prune_blocks.rs:52` `prune_height_for_tip`; `lib/accounting/payout/sharechain_pplns/pplns_window.rs:262` | Drop |
+| R3 | Pruned weak shares in the payout zone | A body in pruned form is stored only for a share at least one payout depth below the candidate tip (`!(height > tip - 121063)`); otherwise, or when height or tip is unknown, it is dropped. | `block_receiver.rs:752`, `:414` `below_payout_depth` | Drop |
+| R4 | Ancestry ready | For the parent (unless the share is genesis) and every uncle: if at or above the prune height, its body is stored, and so is the body of each uncle it names that is at or above the prune height. | `block_receiver.rs:759`, `:434` `ancestry_ready`; `lib/store/organise/confirmed.rs:46` `all_block_and_uncle_data_available` | Not ready, and every named ancestor has a stored header or is itself buffered: Buffer (bounds in section 09). Otherwise: Drop. |
+| R5 | ASERT minimum | `minimum_bits == calculate_target_clamped(parent)`: on Bitcoin Cash `asert_bits` must equal the share ASERT target computed from the stored parent (section 04), exactly, as compact bits. | `block_receiver.rs:475` `validate_asert` (`:482`) | Drop |
+| R6 | Difficulty band | Against the parent's header: `weak_ratio == next_weak_ratio(parent)`; `band_cap == next_band_cap(parent)`; `T <= T_asert`; `T * band_cap >= T_asert * 1024`, all as exact integers (`T = Target(bits)`, `T_asert = Target(asert_bits)`). | `block_receiver.rs:491`; `lib/shares/band.rs:231` `check_share_band` (`:237`, `:242`, `:247`, `:252`) | Drop |
+| R7 | Timestamp | `time > now + 120` fails (kind `Recoverable`). Median time past: take the times of up to `MTP_WINDOW` (11) ancestors, starting at the parent and following parent pointers, stopping at genesis; sort ascending; `median = sorted[n / 2]` (integer division, so the upper middle value when `n` is even); require `time > median`. | `block_receiver.rs:560` `validate_timestamp`; `mod.rs:2315` `validate_header_timestamp`, `:344` `check_median_time_past` (`:352`, `:353`), `:378` `stored_ancestor_times` | Drop |
+| R8 | Uncles | Section 5.1. | `block_receiver.rs:525`; `mod.rs:2267` `validate_uncles` | Drop |
+| R9 | Known BCH prev | The BCH header's previous block hash is not all zeros and is a known BCH header (section 08). | `block_receiver.rs:534` `validate_bch_prev_known` | Drop (a later copy carrying the header is accepted) |
 
-R5 to R9 run in that order (`block_receiver.rs:507`,
+R5 to R9 run in that order (`block_receiver.rs:519`,
 `validate_header_before_storing`). A share that passes is stored and its
 header organised in one atomic write (section 8), relayed when section 08's
 relay rule allows, and queued for full validation
-(`block_receiver.rs:592`, `store_and_emit_validation`). Buffered
-descendants are then re-checked (`block_receiver.rs:741`,
+(`block_receiver.rs:638`, `store_and_emit_validation`); the parents
+of its carried weak shares that the node has no header of are asked for by
+hash ([08](08-sync-and-relay.md) section 8). Buffered descendants are then
+re-checked (`block_receiver.rs:790`,
 `drive_descendants`).
 
 ### 5.1 Uncle rules
@@ -376,6 +378,12 @@ A weak share that arrives alone, not inside a carrier
 Items 9 to 11 belong to a carrier; the weak pool applies the depth and
 carried-once rules against its best chain when it picks weak shares to carry.
 
+None of these rules reads the parent's status, and an `Invalid` share keeps
+its header and height (section 11), so a weak share mined on one passes
+them. The reference node still neither pools nor carries it
+([08](08-sync-and-relay.md) section 11.4). That is node policy: a share
+carrying such a weak share is judged by section 7.2.1 alone.
+
 ### 7.3 Parent gate
 
 The organise worker validates a share in chain context only once its parent
@@ -525,7 +533,7 @@ A node builds its next share on the `BlockValid` descendant of the confirmed
 tip with the greatest chain work, ties to the smallest hash compared as 32 bytes in
 internal order, byte 0 first (the derived `Ord` of `BlockHash`,
 `lib/store/dag_store.rs:665`; not the display order), or on the confirmed tip when none exists
-(`lib/shares/chain/chain_store_handle.rs:932`, `get_mining_base`;
+(`lib/shares/chain/chain_store_handle.rs:954`, `get_mining_base`;
 `lib/store/dag_store.rs:631`, `find_best_block_valid_descendant`, `:665`).
 This can differ from the candidate tip while a header-only branch leads.
 It is local policy for producers (M2); every node validates the result the
@@ -601,9 +609,10 @@ Effect on other shares:
 
 | Share | Effect | Source |
 |---|---|---|
-| The invalid share, delivered again | Dropped by R1 and by the validation worker's verdict check. | `block_receiver.rs:681`; `validation_worker.rs:434` |
-| Its descendants | Not marked Invalid. Never validated to `BlockValid` (parent gate drops them), never candidates (a reorg through an Invalid share is refused, and the forward walk cannot pass it), never relayed by this node. They stay `HeaderValid`. | `organise_worker.rs:512`; `organise_header.rs:122`; `block_receiver.rs:570` `should_relay` |
+| The invalid share, delivered again | Dropped by R1 and by the validation worker's verdict check. | `block_receiver.rs:730`; `validation_worker.rs:434` |
+| Its descendants | Not marked Invalid. Never validated to `BlockValid` (parent gate drops them), never candidates (a reorg through an Invalid share is refused, and the forward walk cannot pass it), never relayed by this node. They stay `HeaderValid`. | `organise_worker.rs:512`; `organise_header.rs:122`; `block_receiver.rs:582` `should_relay` |
 | Shares naming it as an uncle | Unaffected. The uncle rules never read the uncle's status, and the window credits it. | `mod.rs:1182`; [share-processing-pipeline.md](../../architecture/share-processing-pipeline.md), "Uncle selection vs uncle acceptance" |
+| Weak shares mined on it, and shares carrying them | Unaffected: the weak share rules never read the parent's status (section 7.2.1). The reference node neither pools nor carries such a weak share (node policy), and fetches the share by hash when it holds a carrier of one and lacks its header. | `weak_share_worker.rs:382` `parent_height`; `weak_pool.rs:963` `select_for_share`; `block_receiver.rs:602` `request_missing_weak_parents` |
 | Confirmed shares | Never marked Invalid. | `share_store.rs:708` |
 
 A compatible peer MUST NOT build on, select as an uncle, or confirm a share
@@ -635,6 +644,13 @@ that is `Invalid` or descends from one, and MUST NOT let a branch through an
 - Descendants of an `Invalid` share: a port MAY mark them Invalid. The
   reference leaves them `HeaderValid` and serves them in header sync, but
   never confirms them, because confirmation needs a confirmed parent.
+- Weak shares mined on an `Invalid` share: carrying one is valid, and a
+  port MUST accept a share that does. Pooling and carrying one is node
+  policy. A port SHOULD refuse to, as the reference does: honest nodes
+  carrying it make every peer that never saw the parent fetch it by hash
+  ([08](08-sync-and-relay.md) section 8), since header sync never serves an
+  `Invalid` share; a peer that cannot get it finds the carrier, and every
+  share whose window holds it, `Recoverable` for about the payout depth.
 - Nephews of an `Invalid` uncle keep the bonus they earn for it, because
   invalidation does not cascade through the uncle index. A port MUST pay
   it the same way. Changing it is a share-chain rule change ([#262](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/262)).

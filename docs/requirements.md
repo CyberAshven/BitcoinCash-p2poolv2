@@ -11,7 +11,13 @@ for development.
 
 ### Bitcoin Cash Node
 
-- BCHN 29.2.0 or later, from [bitcoincashnode.org](https://bitcoincashnode.org).
+- Mainnet: BCHN 29.2.0 or later, from [bitcoincashnode.org](https://bitcoincashnode.org).
+- Chipnet: a node with the one-minute blocks chipnet runs since 2026-11-15
+  (CHIP-2025-03): the BCHN team's chipnet-only 29.2.1 preview
+  ([download](https://download.bitcoincashnode.org/misc/builds/upgrade2027_temp/),
+  checksums in the two signed lists there), or Knuth. BCHN 29.2.0 turns its
+  RPC off on chipnet, and started with `-expire=0` it refuses every chipnet
+  block from 332,451: do not use it there.
   The Docker stack pins the release tarball by SHA-256
   (`docker/bchn/Dockerfile`).
 - Synced to the network the pool mines: BCHN refuses `getblocktemplate`
@@ -71,9 +77,10 @@ most 120,960) and RocksDB's caches in memory.
 | 28332 | BCHN ZMQ `hashblock` | the P2Poolv2 node | localhost only |
 | 9090, 3000 | Prometheus, Grafana (optional) | you | localhost or a reverse proxy |
 
-Bitcoin Cash has no P2Poolv2 DNS seeds, so a joining node needs a peer in
-`[network] dial_peers` or one found through Nostr
-([P2P network](p2p-network.md#finding-peers-through-nostr)).
+Chipnet has a P2Poolv2 DNS seed, which a node uses by default
+([P2P network](p2p-network.md#dns-seeds)). Mainnet has none yet, so a
+joining mainnet node needs a peer in `[network] dial_peers` or one found
+through Nostr ([P2P network](p2p-network.md#finding-peers-through-nostr)).
 
 ## Design requirements
 
@@ -98,7 +105,7 @@ mainnet has not started.
 
 | Requirement | Bitcoin Cash fork |
 |---|---|
-| **Unilateral exits.** Nobody holds payouts or must sign before miners own them. | Met. Payouts are coinbase outputs to miners' own CashAddr scripts, spendable after 100 blocks. |
+| **Unilateral exits.** Nobody holds payouts or must sign before miners own them. | Met. Payouts are coinbase outputs to miners' own CashAddr scripts, spendable once Bitcoin Cash's coinbase maturity has passed, about 17 hours. |
 | **Payout commitment at template time.** The work commits to the payouts. | Met. The job's coinbase is the payout; the share commits to it. |
 | **Deterministic, verifiable payouts.** Payouts follow from the share chain and every node checks them. | Met. Validators rebuild each share's coinbase: window, donation, fee and payout rights to traded shares. |
 | **Scalability.** Thousands of miners without hitting coinbase size limits. | Met with limits, not yet run at scale. A coinbase pays every miner directly up to the 1,000,000-byte transaction limit, about 29,400 P2PKH payees (3,072 bytes on a share that merge-mines tokens), and the rest through a covenant payout tree (plan decision 14). An SV2 extended channel takes about 1,900 P2PKH payouts; stock ASIC firmware limits are not yet measured on BCH hardware. See [Pool size limits](sharechain/pool-size.md). |

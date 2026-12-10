@@ -322,5 +322,6 @@ Set by the operator under `[stratum]` (see `config.sample.toml`):
 | `spend_cost` | What spending one payment costs, in satoshis, for `fee-tolerance=` and the node's level policy: 148 by default. |
 
 Each block's coinbase pays the miners in the PPLNS window directly; the
-outputs can be spent after 100 Bitcoin Cash blocks. What a small miner can
+outputs can be spent about 17 hours later (1,000 one-minute or 100 ten-minute
+Bitcoin Cash blocks). What a small miner can
 expect: [small-miners.md](small-miners.md).

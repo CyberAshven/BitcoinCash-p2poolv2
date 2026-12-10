@@ -1923,7 +1923,9 @@ pub struct ApiConfig {
     /// chain routes (including `GET /peers` and a tokenless `/ws`
     /// connection) they read without the API's authentication, for a
     /// public node. The node's own routes (`/metrics`, `/blocked_ips`,
-    /// `/jd_prepare`) keep requiring `auth_user`.
+    /// `/jd_prepare`) keep requiring `auth_user`, and peers' IP addresses
+    /// and ports are left out of `/peers` and the dashboard for a request
+    /// without that login; with no login configured, every request.
     #[serde(default)]
     pub public_dashboard: bool,
     /// A folder holding a self-hosted frontend's build, served for every

@@ -101,8 +101,9 @@ hardware, disk and ports are in
     ```
 
     Point `[bitcoinrpc]` at BCHN (`http://127.0.0.1:48332` on chipnet,
-    `8332` on mainnet) and list share chain peers in
-    `[network] dial_peers`: Bitcoin Cash has no P2Poolv2 DNS seeds yet.
+    `8332` on mainnet). On chipnet the node finds share chain peers through
+    its DNS seed; mainnet has no seed yet, so list peers in
+    `[network] dial_peers`.
     `config-bitcoin.sample.toml` is upstream's Bitcoin sample.
 
 4.  Run `p2poolv2 --config config.toml` and point miners at its
@@ -167,8 +168,8 @@ plain text, so only on the miners' own network:
 Add `d=<difficulty>` or `th=<TH/s>` to the password to choose the
 starting difficulty, for example `p2p=tp2pool:qq...,d=65536`.
 
-How often a small miner finds shares and gets paid on the main and mini
-chains is in [docs/small-miners.md](docs/small-miners.md).
+How often a small miner finds shares and gets paid on the share chain
+is in [docs/small-miners.md](docs/small-miners.md).
 
 ## Dashboards
 
@@ -237,7 +238,10 @@ sudo systemctl enable --now p2poolv2@chipnet
 MSRV 1.88, Rust 2024 edition.
 
 1.  Install Rust from [rustup](https://rustup.rs/) and
-    [just](https://github.com/casey/just?tab=readme-ov-file#installation).
+    [just](https://github.com/casey/just?tab=readme-ov-file#installation),
+    and the C libraries RocksDB and ZeroMQ build against. On Debian or
+    Ubuntu, as in `docker/p2poolv2/Dockerfile`:
+    `sudo apt-get install build-essential clang cmake git libbz2-dev liblz4-dev libsnappy-dev libssl-dev libzmq3-dev libzstd-dev pkg-config zlib1g-dev`
 
 2.  `git clone https://github.com/CyberAshven/BitcoinCash-p2poolv2.git`
 

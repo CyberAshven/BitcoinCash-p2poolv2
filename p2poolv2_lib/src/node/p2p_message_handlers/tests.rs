@@ -45,7 +45,7 @@ async fn test_handle_request_getheaders() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     let time_provider = TestTimeProvider::new(SystemTime::now());
     let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
 
@@ -111,7 +111,7 @@ async fn test_handle_get_share_blocks() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     let time_provider = TestTimeProvider::new(SystemTime::now());
     let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
 
@@ -165,7 +165,7 @@ async fn test_handle_request_inventory_for_blocks() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     let time_provider = TestTimeProvider::new(SystemTime::now());
     let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
 
@@ -313,7 +313,7 @@ async fn test_handle_request_get_data_for_block_confirmed() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     let time_provider = TestTimeProvider::new(SystemTime::now());
     let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
 
@@ -367,7 +367,7 @@ async fn test_handle_request_get_data_for_block_not_found() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     let time_provider = TestTimeProvider::new(SystemTime::now());
     let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
 
@@ -485,7 +485,7 @@ async fn test_handle_request_share_headers() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     let time_provider = TestTimeProvider::new(SystemTime::now());
     let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
 
@@ -532,7 +532,7 @@ async fn test_handle_request_share_block_sends_ack_and_processes() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     let time_provider = TestTimeProvider::new(SystemTime::now());
     let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
 
@@ -589,7 +589,7 @@ async fn test_handle_request_share_block_missing_parent_sends_getheaders() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     let time_provider = TestTimeProvider::new(SystemTime::now());
     let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
 
@@ -786,7 +786,7 @@ async fn test_handle_response_share_headers() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
 
     let mut mock_validator = MockDefaultShareValidator::default();
 
