@@ -345,6 +345,12 @@ format and genesis re-pin.
 
 ### Changed
 
+- The Docker stack can build BCHN from the BCHN team's chipnet-only 29.2.1
+  preview (`BCHN_VERSION`, `BCHN_DOWNLOAD` and both checksums, commented in
+  `docker/.env.sample`). BCHN 29.2.0 cannot follow chipnet's one-minute
+  blocks: its RPC is off there since 2026-11-15, and with `-expire=0` it
+  refuses every block from 332,451. `docs/requirements.md` says which node to
+  run on chipnet.
 - A Bitcoin Cash node offers request-response 1.1.0 alone, the only
   version its peers can pick, and sends each request together with its
   stream's protocol proposal (multistream-select `V1Lazy`), so a relayed

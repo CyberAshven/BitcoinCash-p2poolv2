@@ -108,6 +108,10 @@ start over.
   only for the miners' own network, and which a mainnet node refuses. Miners
   connect over Stratum V2 on
   `P2POOL_STRATUM_SV2_PORT` (3336).
+. On chipnet, uncomment the four `BCHN_*` lines under "Chipnet node" in
+  `.env` and build the node image from BCHN's chipnet preview:
+  `docker compose build bchn`. The released BCHN 29.2.0 cannot follow
+  chipnet's one-minute blocks.
 . Start BCHN first and let it sync; P2Poolv2 waits for BCHN to leave initial
   block download:
 +

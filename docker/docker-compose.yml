@@ -14,9 +14,14 @@ name: p2poolv2
 
 services:
   bchn:
-    image: p2poolv2/bchn:29.2.0
+    image: p2poolv2/bchn:${BCHN_VERSION:-29.2.0}
     build:
       context: bchn
+      args:
+        BCHN_VERSION: ${BCHN_VERSION:-29.2.0}
+        BCHN_DOWNLOAD: ${BCHN_DOWNLOAD:-}
+        BCHN_SHA256_AMD64: ${BCHN_SHA256_AMD64:-23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc}
+        BCHN_SHA256_ARM64: ${BCHN_SHA256_ARM64:-27e177e5a07dc78c2c0d18798ea2e3925111955509ecdc476e828e7ce8f46383}
     environment:
       - NETWORK=${NETWORK:?NETWORK must be set in .env, see docker/.env.sample}
       - REGTEST_INITIAL_BLOCKS=${REGTEST_INITIAL_BLOCKS:-101}
@@ -42,7 +47,7 @@ services:
   # Regtest only: mines REGTEST_INITIAL_BLOCKS blocks to BCHN's wallet "miner".
   # On chipnet and mainnet it exits at once.
   bchn-bootstrap:
-    image: p2poolv2/bchn:29.2.0
+    image: p2poolv2/bchn:${BCHN_VERSION:-29.2.0}
     pull_policy: never
     depends_on:
       bchn:

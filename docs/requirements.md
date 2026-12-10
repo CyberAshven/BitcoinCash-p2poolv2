@@ -11,7 +11,13 @@ for development.
 
 ### Bitcoin Cash Node
 
-- BCHN 29.2.0 or later, from [bitcoincashnode.org](https://bitcoincashnode.org).
+- Mainnet: BCHN 29.2.0 or later, from [bitcoincashnode.org](https://bitcoincashnode.org).
+- Chipnet: a node with the one-minute blocks chipnet runs since 2026-11-15
+  (CHIP-2025-03): the BCHN team's chipnet-only 29.2.1 preview
+  ([download](https://download.bitcoincashnode.org/misc/builds/upgrade2027_temp/),
+  checksums in the two signed lists there), or Knuth. BCHN 29.2.0 turns its
+  RPC off on chipnet, and started with `-expire=0` it refuses every chipnet
+  block from 332,451: do not use it there.
   The Docker stack pins the release tarball by SHA-256
   (`docker/bchn/Dockerfile`).
 - Synced to the network the pool mines: BCHN refuses `getblocktemplate`
