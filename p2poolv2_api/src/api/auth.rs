@@ -2,10 +2,10 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::api::server::AppState;
+use crate::api::server::{AppState, WebOptions};
 use axum::{
     extract::{Request, State},
-    http::{HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     middleware::Next,
     response::Response,
 };
@@ -74,6 +74,36 @@ fn validate_password(password: &str, stored_token: &str) -> bool {
         .as_bytes()
         .ct_eq(expected_hmac.as_bytes())
         .into()
+}
+
+/// Whether a request may see the IP address and port of each connected
+/// peer, in `/peers` and on the dashboard.
+///
+/// A node that is not public serves those routes behind [`auth_middleware`],
+/// beside `/blocked_ips`: a request that reaches them carries the node's
+/// login, or the node has none and treats every caller as its operator. A
+/// public node serves them to anyone, so there only a request carrying the
+/// configured login as Basic credentials sees the addresses, and with no
+/// login configured no request does. The caller's own address is not
+/// consulted: behind a reverse proxy every visitor arrives from loopback.
+pub(crate) fn shows_peer_addresses(
+    state: &AppState,
+    web: &WebOptions,
+    headers: &HeaderMap,
+) -> bool {
+    if !web.public {
+        return true;
+    }
+    let (Some(expected_user), Some(expected_token)) = (&state.auth_user, &state.auth_token) else {
+        return false;
+    };
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Basic "))
+        .is_some_and(|credentials| {
+            validate_credentials(credentials, expected_user, expected_token).is_ok()
+        })
 }
 
 /// Authentication middleware that checks for valid Basic authentication

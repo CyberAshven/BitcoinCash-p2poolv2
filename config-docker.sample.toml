@@ -193,5 +193,7 @@ port = 46884
 # health check reads /health without a login, so set this too once a login
 # is set.
 # public_dashboard = false
+# With public_dashboard, peers' IP addresses and ports show only to a
+# request with the login, and to nobody when no login is set.
 # Serve a self-hosted frontend build from this folder.
 # web_root = "/srv/p2pool-frontend"

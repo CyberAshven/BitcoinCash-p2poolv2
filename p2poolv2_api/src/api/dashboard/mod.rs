@@ -22,16 +22,17 @@ pub(crate) mod share_series_cache;
 #[cfg(test)]
 mod style_guard;
 
+use crate::api::auth::shows_peer_addresses;
 use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
 use crate::api::endpoints::miner::miner_report;
 use crate::api::endpoints::share::build_share_output;
 use crate::api::error::ApiError;
-use crate::api::server::AppState;
-use axum::Router;
+use crate::api::server::{AppState, WebOptions, hide_peer_addresses};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
+use axum::{Extension, Router};
 use bitcoin::{BlockHash, Target};
 use chart::ChartBlock;
 use history::{HashrateHistory, is_block, pool_hashrate};
@@ -570,6 +571,8 @@ pub(crate) async fn miners_page(
 
 async fn overview(
     State(dashboard): State<Arc<DashboardState>>,
+    Extension(web): Extension<WebOptions>,
+    headers: HeaderMap,
     Query(query): Query<PageQuery>,
 ) -> Response {
     let state = &dashboard.app;
@@ -678,13 +681,16 @@ async fn overview(
     // The connected peers, longest uptime first (get_peer_infos sorts).
     // The panel falls back to its empty state when the node actor cannot
     // answer, rather than failing the whole page.
-    let peers = match state.node_handle.get_peer_infos().await {
+    let mut peers = match state.node_handle.get_peer_infos().await {
         Ok(peers) => peers,
         Err(error) => {
             tracing::warn!("Dashboard could not read connected peers: {error}");
             Vec::new()
         }
     };
+    if !shows_peer_addresses(state, &web, &headers) {
+        hide_peer_addresses(&mut peers);
+    }
     html(pages::overview(&Overview {
         site: site(state),
         now,
@@ -770,15 +776,22 @@ async fn shares(
     }))
 }
 
-async fn peers(State(dashboard): State<Arc<DashboardState>>) -> Response {
+async fn peers(
+    State(dashboard): State<Arc<DashboardState>>,
+    Extension(web): Extension<WebOptions>,
+    headers: HeaderMap,
+) -> Response {
     let state = &dashboard.app;
-    let peers = match state.node_handle.get_peer_infos().await {
+    let mut peers = match state.node_handle.get_peer_infos().await {
         Ok(peers) => peers,
         Err(error) => {
             tracing::warn!("Dashboard could not read connected peers: {error}");
             Vec::new()
         }
     };
+    if !shows_peer_addresses(state, &web, &headers) {
+        hide_peer_addresses(&mut peers);
+    }
     html(pages::peers(&PeersView {
         site: site(state),
         peers,
