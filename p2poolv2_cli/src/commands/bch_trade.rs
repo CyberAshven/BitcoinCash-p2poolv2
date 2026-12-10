@@ -314,11 +314,26 @@ fn describe(chain: ChainArgs, contract: &HtlcContract) -> Value {
         "claim_address": address_text(chain, &contract.claim_pubkey_hash),
         "refund_address": address_text(chain, &contract.refund_pubkey_hash),
         "refund_height": contract.refund_height,
+        "valid_from_height": refund_valid_from_height(chain, contract.refund_height),
         "redeem_script": contract.redeem_script().to_lower_hex_string(),
         "locking_script": locking_script.as_bytes().to_lower_hex_string(),
         "address": address,
         "minimum_amount": dust,
     })
+}
+
+/// The first height at which a refund of a contract with `refund_height` is
+/// valid: the next share on the share chain, and on Bitcoin Cash the first
+/// block whose ticks pass the lock height's ten-minute units, by the
+/// network's pinned switches. Shown with the contract, so both parties see
+/// when the refund really opens before anyone locks coins.
+fn refund_valid_from_height(chain: ChainArgs, refund_height: u32) -> u32 {
+    match chain.chain {
+        TradeChain::Share => refund_height.saturating_add(1),
+        TradeChain::Bch => {
+            TickSchedule::for_network(chain.network).first_block_after_lock_height(refund_height)
+        }
+    }
 }
 
 /// Sign a lock of `key`'s P2PKH coins into the contract.
@@ -402,11 +417,7 @@ fn refund(
     // no known headers, so the network's pinned switches place the block:
     // exact on chipnet, ten-minute blocks on mainnet until its switch is
     // pinned.
-    let valid_from_height = match chain.chain {
-        TradeChain::Share => contract.refund_height.saturating_add(1),
-        TradeChain::Bch => TickSchedule::for_network(chain.network)
-            .first_block_after_lock_height(contract.refund_height),
-    };
+    let valid_from_height = refund_valid_from_height(chain, contract.refund_height);
     summary["valid_from_height"] = json!(valid_from_height);
     Ok(summary)
 }
@@ -614,8 +625,34 @@ mod tests {
         assert_eq!(described["claim_address"], seller_address);
         assert_eq!(described["refund_address"], buyer_address);
         assert_eq!(described["minimum_amount"], 576);
+        assert_eq!(described["valid_from_height"], 300_001);
         let inspected = inspect(chain, described["redeem_script"].as_str().unwrap()).unwrap();
         assert_eq!(inspected, described);
+    }
+
+    /// Chipnet's one-minute blocks start after block 332,450, so lock height
+    /// 332,522, 72 ten-minute units past it, is final in block 333,171, 721
+    /// blocks after it, and not in block 332,523.
+    #[test]
+    fn a_bch_contract_shows_a_refund_past_the_switch_opening_ten_blocks_a_unit() {
+        let chain = ChainArgs {
+            chain: TradeChain::Bch,
+            network: BitcoinCashNetwork::Chipnet,
+        };
+        let seller =
+            TradeKey::new(PrivateKey::from_slice(&SELLER_SECRET_KEY, NetworkKind::Test).unwrap());
+        let buyer =
+            TradeKey::new(PrivateKey::from_slice(&BUYER_SECRET_KEY, NetworkKind::Test).unwrap());
+        let described = contract(
+            chain,
+            &secret_hash(&SECRET).to_lower_hex_string(),
+            &address_text(chain, &seller.pubkey_hash()),
+            &address_text(chain, &buyer.pubkey_hash()),
+            332_522,
+        )
+        .unwrap();
+        assert_eq!(described["refund_height"], 332_522);
+        assert_eq!(described["valid_from_height"], 333_171);
     }
 
     #[test]

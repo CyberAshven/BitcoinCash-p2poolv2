@@ -268,8 +268,9 @@ Choices, and why:
   blocks (CHIP-2025-03: chipnet since block 332,451, mainnet from
   2027-05-15) a lock height `L` is final in the first block whose ticks pass
   `600 * L`, not in block `L + 1`, so "the current height plus N" opens much
-  later than N blocks from now. `bch-trade refund` prints the first block a
-  refund is valid in (`valid_from_height`) on either chain.
+  later than N blocks from now. `bch-trade contract`, `inspect` and `refund`
+  print the first block a refund is valid in (`valid_from_height`) on
+  either chain.
 - **Key hashes:** the parties name each other by a share address
   (`p2pool:q...`) or a P2PKH CashAddr (`bitcoincash:q...`).
 - **Minimal pushes and `OP_1`/`OP_0` selectors,** so the same unlocking
@@ -313,7 +314,11 @@ needs no fee: sell a whole output or leave at least 546 units of change.
 ## The trade, step by step
 
 Example: the seller sells 0.4 share for 0.0005 BCH on chipnet, with the
-share chain at height 50,000 and Bitcoin Cash at 300,000.
+share chain at height 50,000 and Bitcoin Cash at lock height 336,000. The
+lock height is not the block height: it is the node's tick count divided by
+600, rounded down (`blocks_ticks` in BCHN 29.2.1's `getblockchaininfo`,
+`ticks` in Knuth's). On chipnet it is 332,450 plus a tenth of the blocks
+since block 332,450: one lock unit is ten one-minute blocks.
 
 1. **Secret.** The seller picks 32 random bytes with their own tool
    (`openssl rand -hex 32 > secret.hex`) and prints the hash:
@@ -330,11 +335,18 @@ share chain at height 50,000 and Bitcoin Cash at 300,000.
    p2poolv2_cli bch-trade contract --chain share --network chipnet \
      --secret-hash <hash> --claim-address tp2pool:q<buyer> \
      --refund-address tp2pool:q<seller> --refund-height 67280
-   # Bitcoin Cash: the seller claims, the buyer refunds from BCH height 300,072.
+   # Bitcoin Cash: the seller claims, the buyer refunds from lock height 336,072.
    p2poolv2_cli bch-trade contract --chain bch --network chipnet \
      --secret-hash <hash> --claim-address bchtest:q<seller> \
-     --refund-address bchtest:q<buyer> --refund-height 300072
+     --refund-address bchtest:q<buyer> --refund-height 336072
    ```
+
+   Each contract prints `valid_from_height`, the first block or share its
+   refund is valid in. Before locking anything, both check that the BCH
+   refund opens about 12 hours from now (on chipnet, about 720 blocks above
+   the current height) and well before the share refund (Timeouts): a BCH
+   refund height taken from the block height opens months later, and the
+   seller could then take the shares back and still claim the BCH.
 
 4. **Seller locks the shares** from a mature output (100 shares deep), the
    coin at input 0 and the contract at output 0, so the right moves into the
@@ -408,7 +420,7 @@ hex and JSON and never broadcasts it.
 |---|---|---|
 | Share refund height | share lock height + 17,280 | 48 hours at 10-second shares |
 | Share confirmations before the buyer locks BCH | 100 | 17 minutes; the coinbase maturity depth |
-| BCH refund height | BCH lock height + 72 | 12 hours of ten-minute lock units |
+| BCH refund height | current lock height + 72 | 12 hours of ten-minute lock units; the lock height is the node's ticks / 600, not the block height |
 | BCH confirmations before the seller claims | 1 to 6 | by amount |
 | Gap between the refunds | at least 24 hours | |
 
@@ -469,7 +481,7 @@ On Bitcoin Cash only; Bitcoin keeps upstream's rules.
 
 | Command | Does |
 |---|---|
-| `p2poolv2_cli bch-trade contract` | Prints a contract for agreed terms: redeem script, locking script, and on Bitcoin Cash its P2SH32 CashAddr |
+| `p2poolv2_cli bch-trade contract` | Prints a contract for agreed terms: redeem script, locking script, on Bitcoin Cash its P2SH32 CashAddr, and the first height its refund is valid in (`valid_from_height`) |
 | `p2poolv2_cli bch-trade inspect` | Decodes a redeem script into its terms |
 | `p2poolv2_cli bch-trade secret-hash` | Prints the SHA256 of a secret |
 | `p2poolv2_cli bch-trade lock` | Signs a lock of P2PKH coins into a contract |
