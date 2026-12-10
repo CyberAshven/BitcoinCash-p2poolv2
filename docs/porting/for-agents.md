@@ -50,7 +50,7 @@ Copy these values. Do not re-derive them from a paraphrase.
 | Share interval | `sim_overrides::IDEAL_BLOCK_TIME` | 10 seconds |
 | Share ASERT half-life | `sim_overrides::HALFLIFE` | 600 seconds |
 | ASERT fixed-point radix | `pool_difficulty::RADIX` | 65536 |
-| Cubic coefficients | `asert_target_with_easy_clamp` | `195766423245049`, `971821376`, `5127`, and the `1 << 47` bias, then `>> 48` |
+| Cubic coefficients | `asert_target_with_easy_clamp` | `195766423245049`, `971821376`, `5127`, and the `1 << 47` bias, then `>> 48`, then `+ 65536` |
 | Easiest share target | `bch_genesis::MINI_ANCHOR_TARGET` | `0x1c384bd7` |
 | PPLNS window | `BCH_PPLNS_WINDOW_BLOCKS` | 3 Bitcoin Cash blocks of work |
 | Window cap | `PPLNS_WINDOW_SHARES` | 120960 shares |
@@ -77,7 +77,7 @@ expected values are the `assert_eq!` lines.
 | Bitcoin Cash header nBits (not the share target) | `lib/shares/bch_asert.rs` and `bch_asert/tests.rs` |
 | Band step | `lib/shares/band.rs` |
 | Weak ratio step | `lib/shares/weak.rs` |
-| Message bytes | `lib/node/messages/tests.rs` checks round trips only and pins no bytes; use the hex vectors in [02](spec/02-wire-messages.md) section 11 |
+| Message bytes | `lib/node/messages/tests.rs`, the `wire_vector_*` tests: every frame of [02](spec/02-wire-messages.md) section 11, also in [vectors/wire.json](vectors/wire.json) |
 | Protocol string changes when a rule tag changes | `lib/node/behaviour/request_response.rs` |
 
 The share genesis is `shares/bch_genesis.rs`, `build`. Copy the header bytes

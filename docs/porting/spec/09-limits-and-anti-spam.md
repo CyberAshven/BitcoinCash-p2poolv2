@@ -45,8 +45,8 @@ them.
 
 PPLNS credits each share with its exact work, `2^256 / (T + 1)` for target
 `T` (section 07; `lib/accounting/payout/sharechain_pplns/pplns_window.rs`,
-`WeightUnit::ExactWork`). Two shares at difficulty 5 weigh exactly as much as
-one at difficulty 10. A miner earns in proportion to hashes, not to
+`WeightUnit::ExactWork`). Two shares at difficulty 5 weigh as much as one at
+difficulty 10, to within the rounding of that division. A miner earns in proportion to hashes, not to
 submissions, so splitting work into more, easier shares gains nothing.
 
 The share target also has a floor: it is never easier than
@@ -105,8 +105,13 @@ relayed (`lib/node/p2p_message_handlers/receivers/share_blocks.rs`,
    declared target.
 6. The coinbase proof binds the header to that proof of work (section 06).
 7. Size limits: share transactions (share coinbase included) at most
-   200 KiB, Bitcoin Cash coinbase at most 1,000,000 bytes (3,072 bytes for
-   a token share, section 06), at most 640 weak shares and 960 KiB of them.
+   200 KiB, Bitcoin Cash coinbase at most 1,000,000 bytes, at most 640 weak
+   shares and 960 KiB of them. The 3,072-byte limit of a token share's
+   coinbase (section 06) is NOT an arrival check: it is chain-context rule
+   C6 of [05](05-validation.md), which runs only inside the full-validation
+   zone, marks the share Invalid and disconnects nobody. A port that
+   enforces it on arrival disconnects honest peers and refuses bodies that
+   reference nodes store below that zone.
 8. The body matches the header; no coinbase after transaction index 0.
 
 This is a summary; [05](05-validation.md) has the complete ordered list,
@@ -131,6 +136,7 @@ marks the share invalid without relaying anything further.
 | Message size | 2,144 KiB, checked from the length header before allocating | `lib/node/messages.rs`, `MAX_P2P_MESSAGE_SIZE` |
 | Headers per batch | 600 plus one height | section 02 |
 | Uncles per share | 3 | section 03 |
+| Carried Bitcoin Cash headers | 1 to 128 per message that carries them; a sender carries nothing for a share whose path exceeds 100 headers (08) | `lib/shares/bch_carried_headers.rs`, `MAX_CARRIED_BCH_HEADERS`, `MAX_PATH_HEADERS`; section 02 |
 | Pending shares waiting for a parent | 1,024 shares or 32 MiB, each for at most 600 s, oldest evicted first | `lib/node/p2p_message_handlers/receivers/block_receiver.rs` |
 | Weak share fetches | 16 per peer, 512 in flight in total, 10 s timeout | `lib/node/weak_share_fetch.rs` |
 | Weak share fills | 64 in progress, 8 per peer, 10 s timeout | `lib/node/weak_share_fill.rs` |

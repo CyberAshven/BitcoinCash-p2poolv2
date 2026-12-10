@@ -1,0 +1,195 @@
+{
+  "description": "Share chain difficulty vectors (docs/porting/spec/04-difficulty.md sections 1.6, 2.6 and 4.8). compact entries are asserted by difficulty_vector_compact_<name> in p2poolv2_lib/src/pool_difficulty.rs, work entries by difficulty_vector_work_<name> in p2poolv2_lib/src/shares/weak.rs, share_asert entries by difficulty_vector_asert_<name> in p2poolv2_lib/src/pool_difficulty.rs, and weak_ratio by difficulty_vector_weak_ratio_* in p2poolv2_lib/src/shares/weak.rs.",
+  "source_commit": "5e6be0b64b69f713c2294d749d8a98f88eaa4976",
+  "fields": {
+    "compact.<name>.compact": "A 32-bit compact target (nBits form), written as a hex number.",
+    "compact.<name>.target": "decode_compact(compact) (section 1.2) as a 256-bit number, 64 hex digits, most significant first.",
+    "compact.<name>.reencoded": "encode_compact(target) (section 1.3), as a hex number. Absent when the target is 0.",
+    "work.<name>.work": "work(decode_compact(compact)) = floor(2^256 / (target + 1)) (section 1.4), in decimal.",
+    "share_asert.constants": "Arguments every share_asert vector shares: share_asert(anchor, time_delta, height_delta, halflife, ideal_block_time, easy_clamp) of section 2.3.",
+    "share_asert.vectors.<name>.anchor": "The anchor compact target: on Bitcoin Cash, the parent's asert_bits.",
+    "share_asert.vectors.<name>.time_delta": "td in seconds, signed: on Bitcoin Cash, parent.time - grandparent.time.",
+    "share_asert.vectors.<name>.result": "The compact target share_asert returns.",
+    "weak_ratio.genesis": "The genesis share's weak_ratio (GENESIS_WEAK_RATIO).",
+    "weak_ratio.first_share": "The weak_ratio of the share at height 1, next_weak_ratio of the genesis share, which carries no weak shares.",
+    "weak_ratio.second_share_after_first_carried_none": "The weak_ratio of the share at height 2 when the share at height 1 carried no weak shares."
+  },
+  "compact": {
+    "1c384bd7": {
+      "compact": "0x1c384bd7",
+      "target": "00000000384bd700000000000000000000000000000000000000000000000000",
+      "reencoded": "0x1c384bd7"
+    },
+    "1d00ffff": {
+      "compact": "0x1d00ffff",
+      "target": "00000000ffff0000000000000000000000000000000000000000000000000000",
+      "reencoded": "0x1d00ffff"
+    },
+    "1c400000": {
+      "compact": "0x1c400000",
+      "target": "0000000040000000000000000000000000000000000000000000000000000000",
+      "reencoded": "0x1c400000"
+    },
+    "1d004000": {
+      "compact": "0x1d004000",
+      "target": "0000000040000000000000000000000000000000000000000000000000000000",
+      "reencoded": "0x1c400000"
+    },
+    "04923456": {
+      "compact": "0x04923456",
+      "target": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "01003456": {
+      "compact": "0x01003456",
+      "target": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "01123456": {
+      "compact": "0x01123456",
+      "target": "0000000000000000000000000000000000000000000000000000000000000012",
+      "reencoded": "0x01120000"
+    },
+    "02123456": {
+      "compact": "0x02123456",
+      "target": "0000000000000000000000000000000000000000000000000000000000001234",
+      "reencoded": "0x02123400"
+    },
+    "03123456": {
+      "compact": "0x03123456",
+      "target": "0000000000000000000000000000000000000000000000000000000000123456",
+      "reencoded": "0x03123456"
+    },
+    "04123456": {
+      "compact": "0x04123456",
+      "target": "0000000000000000000000000000000000000000000000000000000012345600",
+      "reencoded": "0x04123456"
+    },
+    "01800000": {
+      "compact": "0x01800000",
+      "target": "0000000000000000000000000000000000000000000000000000000000000080",
+      "reencoded": "0x02008000"
+    },
+    "05009234": {
+      "compact": "0x05009234",
+      "target": "0000000000000000000000000000000000000000000000000000000092340000",
+      "reencoded": "0x05009234"
+    }
+  },
+  "work": {
+    "1c384bd7": {
+      "compact": "0x1c384bd7",
+      "work": "19530814924"
+    },
+    "1c400000": {
+      "compact": "0x1c400000",
+      "work": "17179869183"
+    },
+    "1d00ffff": {
+      "compact": "0x1d00ffff",
+      "work": "4295032833"
+    },
+    "1b4188f5": {
+      "compact": "0x1b4188f5",
+      "work": "4295033593023"
+    }
+  },
+  "share_asert": {
+    "constants": {
+      "height_delta": 0,
+      "halflife": 600,
+      "ideal_block_time": 10,
+      "easy_clamp": "0x1c384bd7"
+    },
+    "vectors": {
+      "anchor_1c384bd7_td_10": {
+        "anchor": "0x1c384bd7",
+        "time_delta": 10,
+        "result": "0x1c384bd7"
+      },
+      "anchor_1c384bd7_td_0": {
+        "anchor": "0x1c384bd7",
+        "time_delta": 0,
+        "result": "0x1c37a6cc"
+      },
+      "anchor_1c384bd7_td_1": {
+        "anchor": "0x1c384bd7",
+        "time_delta": 1,
+        "result": "0x1c37b72e"
+      },
+      "anchor_1c384bd7_td_9": {
+        "anchor": "0x1c384bd7",
+        "time_delta": 9,
+        "result": "0x1c383b58"
+      },
+      "anchor_1c384bd7_td_11": {
+        "anchor": "0x1c384bd7",
+        "time_delta": 11,
+        "result": "0x1c384bd7"
+      },
+      "anchor_1c384bd7_td_610": {
+        "anchor": "0x1c384bd7",
+        "time_delta": 610,
+        "result": "0x1c384bd7"
+      },
+      "anchor_1c384bd7_td_minus_120": {
+        "anchor": "0x1c384bd7",
+        "time_delta": -120,
+        "result": "0x1c307351"
+      },
+      "anchor_1c384bd7_td_minus_590": {
+        "anchor": "0x1c384bd7",
+        "time_delta": -590,
+        "result": "0x1c1c25eb"
+      },
+      "anchor_1c2a0000_td_1": {
+        "anchor": "0x1c2a0000",
+        "time_delta": 1,
+        "result": "0x1c299118"
+      },
+      "anchor_1c2a0000_td_minus_120": {
+        "anchor": "0x1c2a0000",
+        "time_delta": -120,
+        "result": "0x1c242589"
+      },
+      "anchor_1c2a0000_td_4000": {
+        "anchor": "0x1c2a0000",
+        "time_delta": 4000,
+        "result": "0x1c384bd7"
+      },
+      "anchor_1a4188f5_td_0": {
+        "anchor": "0x1a4188f5",
+        "time_delta": 0,
+        "result": "0x1a40c8d4"
+      },
+      "anchor_1a4188f5_td_310": {
+        "anchor": "0x1a4188f5",
+        "time_delta": 310,
+        "result": "0x1a5cac2d"
+      },
+      "anchor_1a4188f5_td_minus_290": {
+        "anchor": "0x1a4188f5",
+        "time_delta": -290,
+        "result": "0x1a2e5616"
+      },
+      "anchor_1a4188f5_td_610": {
+        "anchor": "0x1a4188f5",
+        "time_delta": 610,
+        "result": "0x1b008311"
+      },
+      "anchor_1a4188f5_td_3600": {
+        "anchor": "0x1a4188f5",
+        "time_delta": 3600,
+        "result": "0x1b103224"
+      },
+      "anchor_1b4188f5_td_1": {
+        "anchor": "0x1b4188f5",
+        "time_delta": 1,
+        "result": "0x1b40dbe7"
+      }
+    }
+  },
+  "weak_ratio": {
+    "genesis": 32768,
+    "first_share": 32896,
+    "second_share_after_first_carried_none": 33024
+  }
+}

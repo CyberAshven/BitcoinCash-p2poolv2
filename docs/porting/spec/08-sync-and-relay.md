@@ -74,7 +74,9 @@ On every new connection that is not a Kademlia lookup, each side sends
 `Handshake` with its confirmed tip height and hash
 (`lib/node/mod.rs:998`; `lib/node/p2p_message_handlers/senders/handshake.rs:20`,
 `build_handshake_message`; layout in [01-transport-and-handshake.md](01-transport-and-handshake.md)).
-A node with no confirmed tip height sends height 0.
+A node whose store has no confirmed tip sends no `Handshake` at all
+(`get_chain_tip` fails and the error is only logged); every reference node
+holds the genesis share, so in practice this does not arise.
 
 On receiving a `Handshake` (`lib/node/p2p_message_handlers/receivers/handshake.rs:40`,
 `handle_handshake`), a node:
@@ -180,8 +182,10 @@ A server MUST answer every `GetShareHeaders` with one `ShareHeaders`
    `min(start + 600, top confirmed height)`; at each height every servable
    share, in a fixed total order of their hashes (`lib/store/mod.rs:627`,
    `get_blockhashes_from_height`; `:680`, `servable_blockhashes_sorted`).
-   There is no per-height cap. The reference order is ascending by hash
-   value; the order only has to be one the server itself uses again when
+   There is no per-height cap. The reference order sorts the hashes as
+   32-byte strings in internal byte order, byte 0 first (the derived `Ord`
+   of `BlockHash`): neither numeric value order nor display order. The
+   order only has to be one the server itself uses again when
    it resolves `resume_after`.
 3. **Stop** after exactly 600 headers, even inside a height, or right
    after serving the `stop` hash. A server with no confirmed chain sends an
@@ -270,7 +274,9 @@ While the node is not current, every 60 seconds it sends a depth-0
 `GetShareHeaders` to one share-chain peer, chosen as
 `peers[unix_seconds mod peer_count]` (`lib/node/actor.rs:942`,
 `SYNC_RETRY_INTERVAL`; `:1341`, `on_sync_retry_tick`). The timer restarts
-whenever any `GetShareHeaders` is sent (`:996`), and a tick is skipped if
+whenever a `GetShareHeaders` is sent through the swarm channel
+(`SwarmSend::Request`, `:996`); the requests the handshake handler and the
+retry tick itself send directly do not restart it, and a tick is skipped if
 the confirmed tip changed since the previous tick (`:1374`,
 `confirmed_tip_progressed`). This rescues a dropped page, a peer that went
 away, a rejected page or a dropped body. Reference policy.
@@ -315,8 +321,9 @@ Reference policy (`lib/node/request_response_handler/block_fetcher/mod.rs`):
   preferred peer, so round robin picks the next peer
   (`block_fetcher/mod.rs:410`, `retry_timed_out_requests`; `:451`,
   `requeue_for_retry`).
-- `NotFound` and a peer disconnecting drop the hash without retrying it
-  (`:283`): the peer may have sent headers it has no bodies for, and asking
+- `NotFound` (`handle_block_request_completed`, `:268`) and a peer
+  disconnecting (`handle_peer_removed`, `:283`) drop the hash without
+  retrying it: the peer may have sent headers it has no bodies for, and asking
   others would waste their bandwidth. The hash is fetched again by the
   next scan, after the next header sync ends.
 
@@ -327,10 +334,11 @@ whole stored share and the Bitcoin Cash headers a receiver may need, or
 `NotFound(Block(hash))` if it has no body
 (`lib/node/p2p_message_handlers/receivers/getdata.rs:24`,
 `handle_getdata_block`). The share may be on any branch and need not be
-confirmed. A share served this way is always whole: coinbase with every
-output, weak shares whole. A body below the payout depth may carry only
-the summary of its weak shares (`pruned_weak_shares`) once the server has
-pruned them ([03-share-format.md](03-share-format.md)).
+confirmed. A share served this way always has its coinbase with every
+output. Its weak shares are whole, except that a body below the payout
+depth may carry only the summary of its weak shares
+(`pruned_weak_shares`, `lib/store/share_store.rs:408`) once the server has
+pruned them; a receiver MUST accept both forms ([03-share-format.md](03-share-format.md)).
 
 `GetShareBlocks` is answered with an `Inventory` of up to 500 block hashes
 (`lib/node/p2p_message_handlers/receivers/getblocks.rs:18`, `MAX_BLOCKS`)
@@ -423,7 +431,10 @@ on is that the sender of a share does not get it back from the next hop.
 ### 7.3 Which message
 
 The relaying node chooses the message for each share
-(`share_block.rs:216`, `relay_message`):
+(`share_block.rs:216`, `relay_message`). The compact forms are used only
+for a share whose owner is a Bitcoin Cash P2PKH (`carries_band`,
+`lib/shares/share_block/mod.rs:278`), which every Bitcoin Cash share is;
+any other share goes as `ShareBlock`:
 
 | Share | Message |
 |---|---|
@@ -441,10 +452,24 @@ ago, and those it does not hold (`share_block.rs:41`,
 headers the share's BCH prev may need (`share_block.rs:127`,
 `queue_share_block_broadcast`).
 
+The sender picks those headers per share (`required_path`,
+`lib/shares/bch_carried_headers.rs:59`): walk back from the share's BCH
+prev until a header that is on the sender's own BCHN best chain and is at
+or below the BCH prev of the share's parent (any header, when the parent's
+BCH prev is unknown). The headers walked over, oldest first, are the path;
+the one the walk stops at is not included. If the path would exceed
+`MAX_PATH_HEADERS` (100), or the walk leaves the headers the sender knows,
+the share carries none. A message's table is the union of its shares'
+paths, deduplicated, sorted by (height, hash), and cut to
+`MAX_CARRIED_BCH_HEADERS` (128) by dropping the newest
+(`merge_for_message`, `:115`); a later message carries the rest. This is
+reference policy; a receiver checks only rule A1 of
+[05](05-validation.md).
+
 The 50,000-byte threshold and the 400 ms prefill window are reference
 policy: a receiver MUST accept all three messages for any share, and the
 choice between them never changes the share. Sync and `GetData::Block`
-always send shares whole (section 5.4).
+always send `ShareBlock` with every coinbase output (section 5.4).
 
 ### 7.4 Receiving a pushed share
 

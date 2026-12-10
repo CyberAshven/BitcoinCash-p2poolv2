@@ -123,15 +123,21 @@ It is not "at the minimum", though, under the second and third rows.
 
 ### 1.6 Vectors
 
-The values in this table are computed from 1.2 to 1.4. They are not asserted
-by a reference unit test.
+Each row is asserted by a reference test and published for porters in
+`docs/porting/vectors/difficulty.json`. The compact rows are under
+`compact`, named by the compact value's 8 hex digits, and each is asserted by
+`difficulty_vector_compact_<name>` (`lib/pool_difficulty.rs:1347` to
+`:1486`): `Target::from_compact` gives the decoded target and
+`Target::to_compact_lossy` the re-encoded value. The work rows are under
+`work`, asserted by `difficulty_vector_work_<name>` through `target_work`
+(`lib/shares/weak.rs:1355` to `:1382`).
 
 | Compact | Decoded target | Re-encoded |
 |---|---|---|
 | `0x1c384bd7` | `0x384bd7 << 200` | `0x1c384bd7` |
 | `0x1d00ffff` | `0xffff << 208` | `0x1d00ffff` |
-| `0x1c400000` | `0x40 << 224` (`2^230`) | `0x1c400000` |
-| `0x1d004000` | `2^230` | `0x1c400000` |
+| `0x1c400000` | `0x400000 << 200` (`2^222`) | `0x1c400000` |
+| `0x1d004000` | `0x4000 << 208` (`2^222`) | `0x1c400000` |
 | `0x04923456` | 0 (sign bit) | - |
 | `0x01003456` | 0 | - |
 | `0x01123456` | `0x12` | `0x01120000` |
@@ -313,9 +319,20 @@ Other tests in the same file pin properties rather than values:
 - `public_asert_with_production_constants_is_the_parent_anchor_rule` (1129):
   the public function with production constants is the Bitcoin Cash rule.
 
-The following vectors are computed from 2.3. They are not asserted by a
-reference unit test. All use `hd = 0`, halflife 600, ideal 10 and clamp
-`0x1c384bd7`:
+The following vectors use `hd = 0`, halflife 600, ideal 10 and clamp
+`0x1c384bd7`, the Bitcoin Cash rule's arguments. They are published for
+porters in `docs/porting/vectors/difficulty.json` under
+`share_asert.vectors`, named `anchor_<anchor>_td_<td>` (`td_minus_<n>` for a
+negative `td`). Each Result is asserted by `difficulty_vector_asert_<name>`
+(`lib/pool_difficulty.rs:1521` to `:1922`), which runs the vector through the
+Bitcoin Cash parent-anchor rule, `PoolDifficulty::calculate_target_clamped`
+with `Chain::BitcoinCash`; `difficulty_vector_asert_constants_are_the_bitcoin_cash_rules`
+(`:1502`) checks the shared arguments against the production constants and
+the chain's ceiling, and the `td = 0` test (`:1544`) also checks that the
+first share after each network's genesis share gets `0x1c37a6cc`. The
+exponent, shifts, rem and factor columns are the intermediate values of 2.3
+for debugging a port; the code does not expose them and no test asserts
+them.
 
 | anchor | td | exponent | shifts | rem | factor | Result |
 |---|---|---|---|---|---|---|
@@ -632,9 +649,16 @@ is `0x1c400000` (line 761).
 | `at_a_ratio_of_one_the_weak_work_is_the_minimums_work` (1084) | ratio 1024 | `weak_work = work(decode(0x1c400000))` |
 | `the_includer_part_is_one_percent_rounded_down` (1099) | `includer_part(1000)`, `(99)`, `(100)` | 10, 0, 1 |
 
-Computed from this section and not asserted by a reference unit test: on
-the production chain the first share has `weak_ratio` 32768. The second
-share has 32896 if the first carried no weak shares.
+On the production chain the genesis share has `weak_ratio` 32768 and
+carries no weak shares, so the first share after it (height 1) MUST have
+`next_weak_ratio(32768, 0, 0)` = 32896. The share at height 2 has 33024 if
+the first share carried no weak shares. These are published under
+`weak_ratio` in `docs/porting/vectors/difficulty.json` and asserted by
+`difficulty_vector_weak_ratio_genesis`,
+`difficulty_vector_weak_ratio_first_share` and
+`difficulty_vector_weak_ratio_second_share_after_first_carried_none`
+(`lib/shares/weak.rs:1393`, `:1414`, `:1425`), from the genesis shares
+`lib/shares/bch_genesis.rs` builds.
 
 ## 5. Bitcoin Cash block nBits ASERT (separate rule)
 
@@ -724,9 +748,11 @@ These are asserted in `lib/shares/bch_asert/tests.rs`.
   future-time limits bound it in practice ([05](05-validation.md)), but no
   rule sets a smallest allowed interval. A run of negative intervals lowers
   the target faster than the usual one step per share.
-- The computed vectors in 1.6, 2.6 and 4.8 are not pinned by reference
-  tests. A port SHOULD treat the reference tests' vectors as authoritative
-  if the two ever disagree.
+- The vectors in 1.6, 2.6 and 4.8 are pinned by the `difficulty_vector_`
+  tests in `lib/pool_difficulty.rs` and `lib/shares/weak.rs` against
+  `docs/porting/vectors/difficulty.json`. The intermediate ASERT columns of
+  2.6 (exponent, shifts, rem, factor) are not: the code does not expose
+  them. If one ever disagrees with a Result, the Result is authoritative.
 - The block nBits ASERT relies on pinned interval switches, and mainnet's
   one-minute switch is not pinned yet (`validate_token_share_asert`,
   comment at `lib/shares/validation/mod.rs:1068`). Token shares after that

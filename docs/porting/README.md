@@ -61,6 +61,7 @@ checked against a reference node on chipnet before moving on.
 | [adapters/ckpool.md](adapters/ckpool.md) | Where each part fits in CKPool (C) |
 | [adapters/c-cpp.md](adapters/c-cpp.md) | A pool written in C or C++ that is not CKPool |
 | [conformance.md](conformance.md) | Checklist per milestone |
+| [vectors/](vectors/README.md) | Machine-readable test vectors, checked by the reference tests |
 
 ## Conventions
 
@@ -76,7 +77,13 @@ checked against a reference node on chipnet before moving on.
 
 ## Checking an implementation
 
-There is no conformance test suite yet. Until there is:
+Start with the test vectors in [vectors/](vectors/README.md): JSON files of
+inputs and expected bytes for message frames, genesis shares, compact
+targets and ASERT, a complete Bitcoin Cash coinbase with its share
+commitment and coinbase proof, and an end-to-end PPLNS window. The
+reference implementation's tests load the same files, so they always match
+the code. Reproduce them first; they find an encoding or arithmetic bug
+long before a live node does. Then:
 
 1. Run a reference node on chipnet (see [bch-quickstart.md](../bch-quickstart.md))
    next to yours.

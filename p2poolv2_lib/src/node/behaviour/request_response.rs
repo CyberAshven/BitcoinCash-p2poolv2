@@ -1328,4 +1328,58 @@ mod tests {
 
         assert_eq!(decoded, message);
     }
+
+    /// The genesis vectors of `docs/porting/spec/03-share-format.md`
+    /// section 9.2, as published for porters. The `genesis_vector_` tests
+    /// here check each network's genesis tag, the protocol string's share
+    /// chain segment.
+    const GENESIS_VECTORS: &str = include_str!("../../../../docs/porting/vectors/genesis.json");
+
+    #[test]
+    fn genesis_vector_mainnet_tag() {
+        let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+        let genesis_hash = bch_genesis::build(BchShareNetwork::Mainnet)
+            .unwrap()
+            .block_hash();
+        assert_eq!(
+            vectors["networks"]["mainnet"]["genesis_tag"],
+            super::genesis_tag(genesis_hash)
+        );
+    }
+
+    #[test]
+    fn genesis_vector_chipnet_tag() {
+        let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+        let genesis_hash = bch_genesis::build(BchShareNetwork::Chipnet)
+            .unwrap()
+            .block_hash();
+        assert_eq!(
+            vectors["networks"]["chipnet"]["genesis_tag"],
+            super::genesis_tag(genesis_hash)
+        );
+    }
+
+    #[test]
+    fn genesis_vector_regtest_tag() {
+        let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+        let genesis_hash = bch_genesis::build(BchShareNetwork::Regtest)
+            .unwrap()
+            .block_hash();
+        assert_eq!(
+            vectors["networks"]["regtest"]["genesis_tag"],
+            super::genesis_tag(genesis_hash)
+        );
+    }
+
+    #[test]
+    fn genesis_vector_scalenet_tag() {
+        let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+        let genesis_hash = bch_genesis::build(BchShareNetwork::Scalenet)
+            .unwrap()
+            .block_hash();
+        assert_eq!(
+            vectors["networks"]["scalenet"]["genesis_tag"],
+            super::genesis_tag(genesis_hash)
+        );
+    }
 }

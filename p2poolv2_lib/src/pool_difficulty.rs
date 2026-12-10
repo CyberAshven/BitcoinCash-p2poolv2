@@ -1334,4 +1334,610 @@ mod tests {
             "genesis anchor difficulty is {genesis_anchor_ratio} of steady"
         );
     }
+
+    /// The difficulty vectors of `docs/porting/spec/04-difficulty.md`
+    /// sections 1.6, 2.6 and 4.8, as published for porters. The
+    /// `difficulty_vector_compact_` tests decode and re-encode each compact
+    /// target as every share chain rule does; the `difficulty_vector_asert_`
+    /// tests run each share ASERT vector through the Bitcoin Cash parent
+    /// anchor rule.
+    const DIFFICULTY_VECTORS: &str = include_str!("../../docs/porting/vectors/difficulty.json");
+
+    #[test]
+    fn difficulty_vector_compact_1c384bd7() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["1c384bd7"];
+        assert_eq!(vector["compact"], "0x1c384bd7");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x1c38_4bd7));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_1d00ffff() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["1d00ffff"];
+        assert_eq!(vector["compact"], "0x1d00ffff");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x1d00_ffff));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_1c400000() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["1c400000"];
+        assert_eq!(vector["compact"], "0x1c400000");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x1c40_0000));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_1d004000() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["1d004000"];
+        assert_eq!(vector["compact"], "0x1d004000");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x1d00_4000));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_04923456() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["04923456"];
+        assert_eq!(vector["compact"], "0x04923456");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x0492_3456));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(target, Target::ZERO);
+        assert!(vector.get("reencoded").is_none());
+    }
+
+    #[test]
+    fn difficulty_vector_compact_01003456() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["01003456"];
+        assert_eq!(vector["compact"], "0x01003456");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x0100_3456));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(target, Target::ZERO);
+        assert!(vector.get("reencoded").is_none());
+    }
+
+    #[test]
+    fn difficulty_vector_compact_01123456() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["01123456"];
+        assert_eq!(vector["compact"], "0x01123456");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x0112_3456));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_02123456() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["02123456"];
+        assert_eq!(vector["compact"], "0x02123456");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x0212_3456));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_03123456() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["03123456"];
+        assert_eq!(vector["compact"], "0x03123456");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x0312_3456));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_04123456() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["04123456"];
+        assert_eq!(vector["compact"], "0x04123456");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x0412_3456));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_01800000() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["01800000"];
+        assert_eq!(vector["compact"], "0x01800000");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x0180_0000));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_05009234() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["05009234"];
+        assert_eq!(vector["compact"], "0x05009234");
+        let target = Target::from_compact(CompactTarget::from_consensus(0x0500_9234));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    /// The arguments every share ASERT vector shares are the Bitcoin Cash
+    /// rule's: height delta 0, the production half-life and interval, and
+    /// the chain's ceiling as the easy clamp.
+    #[test]
+    fn difficulty_vector_asert_constants_are_the_bitcoin_cash_rules() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let constants = &vectors["share_asert"]["constants"];
+        let genesis = bch_genesis::build(BchShareNetwork::Mainnet).unwrap().header;
+        let pool_difficulty =
+            PoolDifficulty::new(genesis.bits, genesis.time, 0).for_chain(Chain::BitcoinCash);
+        assert_eq!(constants["height_delta"], 0);
+        assert_eq!(constants["halflife"], sim_overrides::half_life());
+        assert_eq!(
+            constants["ideal_block_time"],
+            sim_overrides::ideal_block_time()
+        );
+        assert_eq!(
+            constants["easy_clamp"],
+            format!("{:#010x}", pool_difficulty.target_ceiling().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c384bd7_td_10() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c384bd7_td_10"];
+        assert_eq!(vector["anchor"], "0x1c384bd7");
+        assert_eq!(vector["time_delta"], 10);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 10,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c38_4bd7),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c384bd7_td_0() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c384bd7_td_0"];
+        assert_eq!(vector["anchor"], "0x1c384bd7");
+        assert_eq!(vector["time_delta"], 0);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c38_4bd7),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+
+        //* This is the first share on every network: its parent is the
+        //* genesis share, whose interval is zero.
+        let mainnet = bch_genesis::build(BchShareNetwork::Mainnet).unwrap().header;
+        let chipnet = bch_genesis::build(BchShareNetwork::Chipnet).unwrap().header;
+        let regtest = bch_genesis::build(BchShareNetwork::Regtest).unwrap().header;
+        let scalenet = bch_genesis::build(BchShareNetwork::Scalenet)
+            .unwrap()
+            .header;
+        assert_eq!(
+            PoolDifficulty::new(mainnet.bits, mainnet.time, 0)
+                .for_chain(Chain::BitcoinCash)
+                .calculate_target_clamped(AsertParent::from_header(&mainnet, 0, mainnet.time)),
+            next
+        );
+        assert_eq!(
+            PoolDifficulty::new(chipnet.bits, chipnet.time, 0)
+                .for_chain(Chain::BitcoinCash)
+                .calculate_target_clamped(AsertParent::from_header(&chipnet, 0, chipnet.time)),
+            next
+        );
+        assert_eq!(
+            PoolDifficulty::new(regtest.bits, regtest.time, 0)
+                .for_chain(Chain::BitcoinCash)
+                .calculate_target_clamped(AsertParent::from_header(&regtest, 0, regtest.time)),
+            next
+        );
+        assert_eq!(
+            PoolDifficulty::new(scalenet.bits, scalenet.time, 0)
+                .for_chain(Chain::BitcoinCash)
+                .calculate_target_clamped(AsertParent::from_header(&scalenet, 0, scalenet.time)),
+            next
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c384bd7_td_1() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c384bd7_td_1"];
+        assert_eq!(vector["anchor"], "0x1c384bd7");
+        assert_eq!(vector["time_delta"], 1);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 1,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c38_4bd7),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c384bd7_td_9() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c384bd7_td_9"];
+        assert_eq!(vector["anchor"], "0x1c384bd7");
+        assert_eq!(vector["time_delta"], 9);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 9,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c38_4bd7),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c384bd7_td_11() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c384bd7_td_11"];
+        assert_eq!(vector["anchor"], "0x1c384bd7");
+        assert_eq!(vector["time_delta"], 11);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 11,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c38_4bd7),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c384bd7_td_610() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c384bd7_td_610"];
+        assert_eq!(vector["anchor"], "0x1c384bd7");
+        assert_eq!(vector["time_delta"], 610);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 610,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c38_4bd7),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c384bd7_td_minus_120() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c384bd7_td_minus_120"];
+        assert_eq!(vector["anchor"], "0x1c384bd7");
+        assert_eq!(vector["time_delta"], -120);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 - 120,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c38_4bd7),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c384bd7_td_minus_590() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c384bd7_td_minus_590"];
+        assert_eq!(vector["anchor"], "0x1c384bd7");
+        assert_eq!(vector["time_delta"], -590);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 - 590,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c38_4bd7),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c2a0000_td_1() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c2a0000_td_1"];
+        assert_eq!(vector["anchor"], "0x1c2a0000");
+        assert_eq!(vector["time_delta"], 1);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 1,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c2a_0000),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c2a0000_td_minus_120() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c2a0000_td_minus_120"];
+        assert_eq!(vector["anchor"], "0x1c2a0000");
+        assert_eq!(vector["time_delta"], -120);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 - 120,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c2a_0000),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1c2a0000_td_4000() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1c2a0000_td_4000"];
+        assert_eq!(vector["anchor"], "0x1c2a0000");
+        assert_eq!(vector["time_delta"], 4000);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 4000,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1c2a_0000),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1a4188f5_td_0() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1a4188f5_td_0"];
+        assert_eq!(vector["anchor"], "0x1a4188f5");
+        assert_eq!(vector["time_delta"], 0);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1a41_88f5),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1a4188f5_td_310() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1a4188f5_td_310"];
+        assert_eq!(vector["anchor"], "0x1a4188f5");
+        assert_eq!(vector["time_delta"], 310);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 310,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1a41_88f5),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1a4188f5_td_minus_290() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1a4188f5_td_minus_290"];
+        assert_eq!(vector["anchor"], "0x1a4188f5");
+        assert_eq!(vector["time_delta"], -290);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 - 290,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1a41_88f5),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1a4188f5_td_610() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1a4188f5_td_610"];
+        assert_eq!(vector["anchor"], "0x1a4188f5");
+        assert_eq!(vector["time_delta"], 610);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 610,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1a41_88f5),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1a4188f5_td_3600() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1a4188f5_td_3600"];
+        assert_eq!(vector["anchor"], "0x1a4188f5");
+        assert_eq!(vector["time_delta"], 3600);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 3600,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1a41_88f5),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
+
+    #[test]
+    fn difficulty_vector_asert_anchor_1b4188f5_td_1() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["share_asert"]["vectors"]["anchor_1b4188f5_td_1"];
+        assert_eq!(vector["anchor"], "0x1b4188f5");
+        assert_eq!(vector["time_delta"], 1);
+        let pool_difficulty = PoolDifficulty::new(
+            CompactTarget::from_consensus(MINI_ANCHOR_TARGET),
+            1_700_000_000,
+            0,
+        )
+        .for_chain(Chain::BitcoinCash);
+
+        let next = pool_difficulty.calculate_target_clamped(AsertParent {
+            height: 500,
+            time: 1_700_005_000 + 1,
+            previous_time: 1_700_005_000,
+            bits: CompactTarget::from_consensus(0x1b41_88f5),
+        });
+
+        assert_eq!(vector["result"], format!("{:#010x}", next.to_consensus()));
+    }
 }

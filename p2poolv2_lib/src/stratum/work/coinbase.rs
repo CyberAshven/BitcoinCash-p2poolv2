@@ -655,12 +655,15 @@ mod tests {
     use super::*;
     use crate::accounting::payout::payout_distribution::build_pplns_outputs;
     use crate::accounting::payout::payout_levels::PplnsWeights;
+    use crate::stratum::work::block_template::parse_flags;
+    use crate::test_utils::PUBKEY_2G;
     use crate::{
         stratum::work::block_template::BlockTemplate,
         test_utils::{create_test_commitment, genesis_for_tests},
     };
     use bitcoin::Address;
     use bitcoin::PubkeyHash;
+    use bitcoin::PublicKey;
     use std::collections::HashMap;
 
     #[test]
@@ -1729,5 +1732,129 @@ mod tests {
         .unwrap();
 
         assert!(check_bch_coinbase_limit(&coinbase, PayoutSplit::EveryPayee).is_ok());
+    }
+
+    /// The worked layout of the porting specification
+    /// (`docs/porting/spec/06-coinbase-and-commitments.md`, section 12): a
+    /// pool-built Bitcoin Cash job at height 506 with no template flags, tag
+    /// `P2Poolv2`, the exact empty merge-mining record and one P2PKH payee,
+    /// ending with the commitment of the `bch_share_commitment` vector. It is
+    /// built by `build_coinbase` with the arguments the job producer passes,
+    /// and the validator's rebuild from the fields it reads back gives the
+    /// same bytes. Every input and output is the
+    /// `bch_worked_layout_coinbase` entry of
+    /// `docs/porting/vectors/coinbase.json`.
+    #[test]
+    fn test_bch_worked_layout_coinbase_matches_the_porting_vector() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../docs/porting/vectors/coinbase.json"
+        ))
+        .expect("the coinbase porting vectors are JSON");
+        let vector = &vectors["bch_worked_layout_coinbase"];
+        let payee_pubkey_hash: [u8; 20] =
+            hex::decode(vector["payees"][0]["pubkey_hash_hex"].as_str().unwrap())
+                .unwrap()
+                .try_into()
+                .unwrap();
+        let payee_key: PublicKey = PUBKEY_2G.parse().unwrap();
+        let payee = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array(payee_pubkey_hash),
+            Network::Bitcoin,
+        ));
+        let aux_flags =
+            PushBytesBuf::try_from(hex::decode(vector["aux_flags_hex"].as_str().unwrap()).unwrap())
+                .unwrap();
+        let extranonce1 = hex::decode(vector["extranonce1_hex"].as_str().unwrap()).unwrap();
+        let extranonce2 = hex::decode(vector["extranonce2_hex"].as_str().unwrap()).unwrap();
+        let mut extranonce = Vec::with_capacity(EXTRANONCE1_SIZE + EXTRANONCE2_SIZE);
+        extranonce.extend_from_slice(&extranonce1);
+        extranonce.extend_from_slice(&extranonce2);
+        let commitment_hash = sha256::Hash::from_byte_array(
+            hex::decode(
+                vectors["bch_share_commitment"]["commitment_hash_hex"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap()
+            .try_into()
+            .unwrap(),
+        );
+        let nanoseconds = vector["nanoseconds"].as_u64().unwrap();
+        let tag = vector["coinbase_tag_text"].as_str().unwrap().as_bytes();
+        let payouts = [OutputPair {
+            address: payee,
+            amount: Amount::from_sat(vector["payees"][0]["value"].as_u64().unwrap()),
+        }];
+
+        let coinbase = build_coinbase(
+            Version(vector["version"].as_i64().unwrap() as i32),
+            &payouts,
+            vector["height"].as_i64().unwrap(),
+            aux_flags.clone(),
+            None,
+            tag,
+            Some(commitment_hash),
+            nanoseconds,
+            Some(&extranonce),
+            Some(MergeMiningCommitment::empty()),
+            None,
+        )
+        .unwrap();
+        let fields = parse_bitcoin_coinbase_fields(&coinbase).unwrap();
+        let rebuilt = build_coinbase(
+            Version::TWO,
+            &payouts,
+            vector["height"].as_i64().unwrap(),
+            fields.aux_flags,
+            fields.witness_commitment.as_ref(),
+            &fields.pool_signature,
+            Some(commitment_hash),
+            fields.nsecs,
+            Some(&fields.extranonce),
+            Some(MergeMiningCommitment::empty()),
+            None,
+        )
+        .unwrap();
+        let serialized = serialize(&coinbase);
+
+        assert_eq!(payee_key.pubkey_hash().to_byte_array(), payee_pubkey_hash);
+        assert_eq!(aux_flags, parse_flags(None).unwrap());
+        assert_eq!(extranonce1.len(), EXTRANONCE1_SIZE);
+        assert_eq!(extranonce2.len(), EXTRANONCE2_SIZE);
+        assert_eq!(
+            vector["nanoseconds_le_hex"],
+            nanoseconds.to_le_bytes().to_lower_hex_string()
+        );
+        assert_eq!(rebuilt, coinbase);
+        assert_eq!(coinbase.output.len(), 4);
+        assert_eq!(
+            vector["script_sig_hex"],
+            coinbase.input[0]
+                .script_sig
+                .as_bytes()
+                .to_lower_hex_string()
+        );
+        assert_eq!(
+            vector["merge_mining_output_hex"],
+            serialize(&coinbase.output[0]).to_lower_hex_string()
+        );
+        assert_eq!(
+            vector["padding_length"],
+            coinbase.output[2].script_pubkey.len() - 2
+        );
+        assert_eq!(
+            vector["prefix_length"],
+            serialized.len() - COMMITMENT_TAIL_LENGTH
+        );
+        assert_eq!(vector["coinbase_size"], serialized.len());
+        assert_eq!(vector["coinbase_hex"], serialized.to_lower_hex_string());
+        assert_eq!(
+            vector["txid_hex"],
+            coinbase
+                .compute_txid()
+                .to_byte_array()
+                .to_lower_hex_string()
+        );
+        assert_eq!(vector["txid_display"], coinbase.compute_txid().to_string());
     }
 }

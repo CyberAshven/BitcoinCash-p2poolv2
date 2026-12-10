@@ -52,6 +52,7 @@
   - [Adapter: CKPool](porting/adapters/ckpool.md)
   - [Adapter: C or C++ pool](porting/adapters/c-cpp.md)
   - [Conformance checklist](porting/conformance.md)
+  - [Test vectors](porting/vectors/README.md)
 
 # Bitcoin Cash design
 

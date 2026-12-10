@@ -539,11 +539,22 @@ Per-peer rates, queues and buffers are in
 
 ## 11. Test vectors
 
-The reference tests in `lib/node/messages/tests.rs` and
-`lib/node/behaviour/request_response.rs` check round trips; they pin no
-bytes. The hex below applies the layout of this section to the inputs of
-those tests. Hashes in the inputs are in display order, as the tests write
-them; on the wire they are reversed.
+Every vector in this section is asserted by a reference test and published
+for porters in `docs/porting/vectors/wire.json` (field names are described
+in the file). The frame vectors are under `frames`, by the name in the first
+column; each is asserted by `wire_vector_<name>` in
+`lib/node/messages/tests.rs` (`:1099` to `:1365`), which builds the message
+from the file's `inputs`, frames it with `RawMessage`, checks the frame
+bytes against `frame_hex` and decodes them back to the same message. The
+must-fail vectors are under `must_fail`; each is asserted by
+`wire_vector_must_fail_<name>` (`:1384` to `:1582`), which checks the
+decoder refuses the bytes for the reason given. Hashes in the inputs are in
+display order, as the tests write them; on the wire they are reversed.
+
+A Bitcoin Cash node offers protocol version 1.1.0 alone (`protocol_versions`,
+`lib/node/behaviour/request_response.rs:178`-`182`), so on Bitcoin Cash the
+`GetShareHeaders` resume presence byte is always on the wire. The 1.0.0
+vector below is Bitcoin only.
 
 Inputs:
 
@@ -553,41 +564,50 @@ Inputs:
 - `R` = `a3fbd2a0e62c42446e4e6d18dab3a479ebc84c279757450e019eafc89dfc1a62`
 - `T` (txid) = `d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e`
 - `W7` = the hash whose first internal byte is 7 and the rest 0
-  (`weak_share_hash(7)`, `lib/node/messages/tests.rs:397`)
+  (`weak_share_hash(7)`, `lib/node/messages/tests.rs:397`); in display
+  order, as `wire.json` writes it, 31 zero bytes then `07`
 - `Z` = 32 zero bytes
 
-Each vector is a whole frame: `payload_len`, checksum, payload.
+Each vector is a whole frame: `payload_len`, checksum, payload. The
+parentheses give the older round-trip test that uses the same inputs.
 
-| Message (test) | Frame hex |
-|---|---|
-| `Inventory` share hashes `[H5]` (`test_raw_message_roundtrip`, `:17`) | `23000000` `ad90a5de` `000001b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
-| `NotFound` share `Z` (`test_raw_message_checksum_verification`, `:38`; `test_message_not_found_roundtrip`, `:181`) | `22000000` `0d1a5e67` `01000000000000000000000000000000000000000000000000000000000000000000` |
-| `GetShareHeaders` 1.1.0, locator `[H5, H6]`, stop `H7`, resume `R` (`:191`) | `83000000` `9749ca79` `0202b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000b65b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000b75b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001621afc9dc8af9e010e455797274cc8eb79a4b3da186d4e6e44422ce6a0d2fba3` |
-| `GetShareHeaders` 1.1.0, locator `[H5]`, stop `Z`, no resume (`:222`) | `43000000` `e195cb15` `0201b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` + 32 zero bytes + `00` |
-| `GetShareHeaders` 1.0.0, locator `[H5]`, stop `H7` (`:244`; Bitcoin only) | `42000000` `0a5d82ae` `0201b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000b75b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
-| `GetShareBlocks` `[H5]`, stop `Z` (`:327`) | `42000000` `da569d46` `0301b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` + 32 zero bytes |
-| `GetData` share `H5` (`:371`) | `22000000` `4c5f576e` `0600b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
-| `GetData` txid `T` (`:385`) | `22000000` `ff4f0da2` `06014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
-| `GetData` weak share `W7` (`:431`) | `22000000` `75f84083` `060207` + 31 zero bytes |
-| `Inventory` weak share hashes, none (`:404`, count 0) | `03000000` `5107749a` `000200` |
-| `Inventory` weak share hashes `[Z]` (`:404`, count 1) | `23000000` `4063e901` `000201` + 32 zero bytes |
-| `Handshake` height 42, tip `H5` (`:568`) | `25000000` `02fcf3af` `082a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
-| `Handshake` height 0, tip `Z` (`:592`) | `25000000` `58d4943c` `0800000000` + 32 zero bytes |
-| `Ack` (`:613`) | `01000000` `2ad16b18` `09` |
-
-Payloads that MUST fail to decode:
-
-| Payload or frame | Why | Test |
+| Name in `frames` | Message (older round-trip test) | Frame hex |
 |---|---|---|
-| Frame header `01802100` + any checksum | `payload_len` 2,195,457 is one above the limit | `test_raw_message_rejects_oversized_payload_len`, `:168` |
-| Any frame with one checksum bit flipped | Checksum mismatch | `:38` |
-| `Inventory` body `03`, or `GetData` body `03` | Unknown kind | `test_inventory_and_getdata_discriminant_3_fails_decode`, `:446` |
-| `0200` + 32 zero bytes + `02` | `GetShareHeaders` presence byte 2 | `test_get_share_headers_v1_1_rejects_invalid_resume_presence_byte`, `:308` |
-| `0b00`, or `0b81` + 129 x 80 bytes | Required BCH header list of 0 or of 129 headers | `test_carried_bch_header_count_outside_one_to_the_cap_is_rejected`, `:719` |
-| `0e` + hash + CompactSize 641 + 641 hashes; the same with `0f` | More than 640 weak hashes or weak shares | `test_carried_weak_shares_request_and_answer_round_trip`, `:951` |
-| Batch with 621 empty branches | Branch table above 620 | `test_share_header_batch_decode_rejects_branch_table_over_limit`, `:1003` (620 accepted, `:1017`) |
-| Batch with 0 branches and one header naming branch 0 | Branch index outside the table | `test_share_header_batch_decode_rejects_branch_index_outside_table`, `:985` |
-| `ShareWithoutPayouts` whose coinbase has outputs, whose share carries weak shares whole, or whose header is not a Bitcoin Cash one | Section 6.15 | `test_share_without_payouts_decode_refuses_malformed_shares`, `:849` |
+| `inventory_share_hashes_h5` | `Inventory` share hashes `[H5]` (`test_raw_message_roundtrip`, `:17`) | `23000000` `ad90a5de` `000001b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
+| `not_found_share_zero` | `NotFound` share `Z` (`test_raw_message_checksum_verification`, `:38`; `test_message_not_found_roundtrip`, `:181`) | `22000000` `0d1a5e67` `01000000000000000000000000000000000000000000000000000000000000000000` |
+| `get_share_headers_v1_1_with_resume` | `GetShareHeaders` 1.1.0, locator `[H5, H6]`, stop `H7`, resume `R` (`:191`) | `83000000` `9749ca79` `0202b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000b65b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000b75b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001621afc9dc8af9e010e455797274cc8eb79a4b3da186d4e6e44422ce6a0d2fba3` |
+| `get_share_headers_v1_1_without_resume` | `GetShareHeaders` 1.1.0, locator `[H5]`, stop `Z`, no resume (`:222`) | `43000000` `e195cb15` `0201b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` + 32 zero bytes + `00` |
+| `get_share_headers_v1_0_bitcoin_only` | `GetShareHeaders` 1.0.0, locator `[H5]`, stop `H7` (`:244`; Bitcoin only, never sent on Bitcoin Cash) | `42000000` `0a5d82ae` `0201b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000b75b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
+| `get_share_blocks_h5_stop_zero` | `GetShareBlocks` `[H5]`, stop `Z` (`:327`) | `42000000` `da569d46` `0301b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` + 32 zero bytes |
+| `get_data_share_h5` | `GetData` share `H5` (`:371`) | `22000000` `4c5f576e` `0600b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
+| `get_data_txid_t` | `GetData` txid `T` (`:385`) | `22000000` `ff4f0da2` `06014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
+| `get_data_weak_share_w7` | `GetData` weak share `W7` (`:431`) | `22000000` `75f84083` `060207` + 31 zero bytes |
+| `inventory_weak_share_hashes_none` | `Inventory` weak share hashes, none (`:404`, count 0) | `03000000` `5107749a` `000200` |
+| `inventory_weak_share_hashes_zero_hash` | `Inventory` weak share hashes `[Z]` (`:404`, count 1) | `23000000` `4063e901` `000201` + 32 zero bytes |
+| `handshake_height_42_tip_h5` | `Handshake` height 42, tip `H5` (`:568`) | `25000000` `02fcf3af` `082a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
+| `handshake_height_0_tip_zero` | `Handshake` height 0, tip `Z` (`:592`) | `25000000` `58d4943c` `0800000000` + 32 zero bytes |
+| `ack` | `Ack` (`:613`) | `01000000` `2ad16b18` `09` |
+
+Payloads that MUST fail to decode. The first column names the entry in
+`must_fail`; each named entry is asserted by `wire_vector_must_fail_<name>`.
+The last column gives the older test of the same rule. Payload entries are
+decoded as protocol version 1.1.0.
+
+| Name in `must_fail` | Payload or frame | Why | Older test |
+|---|---|---|---|
+| `frame_payload_len_one_above_limit` | Frame header `01802100` + any checksum (the vector uses `00000000`) | `payload_len` 2,195,457 is one above the limit | `test_raw_message_rejects_oversized_payload_len`, `:168` |
+| `frame_ack_checksum_bit_flipped` | Any frame with one checksum bit flipped; the vector is the `Ack` frame `01000000` `2bd16b18` `09` | Checksum mismatch | `:38` |
+| `inventory_unknown_kind`, `get_data_unknown_kind` | `Inventory` body `03` (payload `0003`), or `GetData` body `03` (payload `0603`) | Unknown kind | `test_inventory_and_getdata_discriminant_3_fails_decode`, `:446` |
+| `get_share_headers_resume_presence_byte_2` | `0200` + 32 zero bytes + `02` | `GetShareHeaders` presence byte 2 | `test_get_share_headers_v1_1_rejects_invalid_resume_presence_byte`, `:308` |
+| `share_block_with_bch_no_headers`, `share_block_with_bch_129_headers` | `0b00`, or `0b81` + 129 x 80 bytes | Required BCH header list of 0 or of 129 headers | `test_carried_bch_header_count_outside_one_to_the_cap_is_rejected`, `:719` |
+| `get_carried_weak_shares_641_hashes`, `carried_weak_shares_641_weak_shares` | `0e` + hash + CompactSize 641 (`fd8102`) + 641 hashes; the same with `0f` | More than 640 weak hashes or weak shares | `test_carried_weak_shares_request_and_answer_round_trip`, `:951` |
+| `share_headers_621_branches` | `04` + CompactSize 621 (`fd6d02`) + 621 empty branches (`00` each) + header count `00` | Branch table above 620 | `test_share_header_batch_decode_rejects_branch_table_over_limit`, `:1003` (620 accepted, `:1017`) |
+| `share_headers_branch_index_outside_table` | `04` `00` `01` `0000`: 0 branches and one header naming branch 0. The decoder reads the branch index before the header, so it refuses the batch before any header byte | Branch index outside the table | `test_share_header_batch_decode_rejects_branch_index_outside_table`, `:985` |
+| (none) | `ShareWithoutPayouts` whose coinbase has outputs, whose share carries weak shares whole, or whose header is not a Bitcoin Cash one | Section 6.15 | `test_share_without_payouts_decode_refuses_malformed_shares`, `:849` |
+
+The `ShareWithoutPayouts` row has no entry in `wire.json`: its bytes contain
+a whole share built by `TestShareBlockBuilder`, as the next paragraph
+explains.
 
 Messages that contain a share header or share block (4, 5, 10 to 13, 15,
 16) have no hex here: their test inputs come from `TestShareBlockBuilder`,
@@ -613,5 +633,7 @@ those tests check the framing around them:
 - The reference node does not check the frame limit before sending
   (section 2). Nothing defines what a node should do with a share whose
   whole encoding would exceed it.
-- No reference test pins the bytes of any message; the vectors in section 11
-  are derived from the layout, not asserted by the code.
+- Messages that carry a share header or share block (4, 5, 10 to 13, 15,
+  16) have no byte vectors in section 11 or `docs/porting/vectors/wire.json`.
+  The other vectors there are pinned by the `wire_vector_` tests in
+  `lib/node/messages/tests.rs`.

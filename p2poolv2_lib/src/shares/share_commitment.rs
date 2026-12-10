@@ -634,8 +634,12 @@ mod tests {
     use crate::test_utils::make_test_share_program;
     use crate::test_utils::test_coinbase_transaction;
     use bitcoin::Address;
+    use bitcoin::PubkeyHash;
     use bitcoin::hashes::Hash;
+    use bitcoin::hex::{DisplayHex, FromHex};
     use bitcoin::{CompressedPublicKey, Network, ScriptBuf, TxMerkleNode};
+    use p2poolv2_config::BITCOIN_CASH_DONATION_PUBKEY_HASH;
+    use p2poolv2_wallet::share_owner;
     use std::str::FromStr;
 
     /// A Bitcoin Cash commitment digests the share version; a Bitcoin one,
@@ -1270,5 +1274,122 @@ mod tests {
         let reconstructed = ShareCommitment::from_share_block(&share_block);
 
         assert_eq!(reconstructed.hash(), expected_hash);
+    }
+
+    /// The share commitment of the porting specification
+    /// (`docs/porting/spec/06-coinbase-and-commitments.md`, section 7) for a
+    /// Bitcoin Cash P2PKH owner with an uncle, a P2PKH donation, a P2SH32
+    /// fee, a band, a payout level and carried weak shares. The preimage is
+    /// laid out field by field in table order, and its SHA256 is what
+    /// `ShareCommitment::hash` gives. Every input and output is the
+    /// `bch_share_commitment` entry of `docs/porting/vectors/coinbase.json`.
+    #[test]
+    fn bch_share_commitment_preimage_and_hash_match_the_porting_vector() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../../docs/porting/vectors/coinbase.json"))
+                .expect("the coinbase porting vectors are JSON");
+        let vector = &vectors["bch_share_commitment"];
+        let miner_pubkey_hash =
+            <[u8; 20]>::from_hex(vector["miner_pubkey_hash_hex"].as_str().unwrap()).unwrap();
+        let donation_pubkey_hash =
+            <[u8; 20]>::from_hex(vector["donation_pubkey_hash_hex"].as_str().unwrap()).unwrap();
+        let fee_script_hash =
+            <[u8; 32]>::from_hex(vector["fee_p2sh32_hash_hex"].as_str().unwrap()).unwrap();
+        let donation_address = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array(donation_pubkey_hash),
+            Network::Bitcoin,
+        ));
+        let fee_address = PayoutAddress::p2sh32(fee_script_hash, Network::Bitcoin);
+        let commitment = ShareCommitment {
+            prev_share_blockhash: BlockHash::from_byte_array(
+                <[u8; 32]>::from_hex(vector["prev_share_blockhash_hex"].as_str().unwrap()).unwrap(),
+            ),
+            uncles: vec![BlockHash::from_byte_array(
+                <[u8; 32]>::from_hex(vector["uncles_hex"][0].as_str().unwrap()).unwrap(),
+            )],
+            miner_bitcoin_address: PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array(miner_pubkey_hash),
+                Network::Bitcoin,
+            )),
+            miner_address: share_owner::ShareOwner::CashP2pkh(miner_pubkey_hash),
+            share_witness_root: WitnessMerkleNode::from_byte_array(
+                <[u8; 32]>::from_hex(vector["share_witness_root_hex"].as_str().unwrap()).unwrap(),
+            ),
+            bits: CompactTarget::from_consensus(
+                u32::from_str_radix(vector["bits_compact_hex"].as_str().unwrap(), 16).unwrap(),
+            ),
+            time: vector["time"].as_u64().unwrap() as u32,
+            donation_address: Some(donation_address.clone()),
+            donation: Some(vector["donation_basis_points"].as_u64().unwrap() as u16),
+            fee_address: Some(fee_address.clone()),
+            fee: Some(vector["fee_basis_points"].as_u64().unwrap() as u16),
+            bch_coinbase: None,
+            pool_merge_mining: None,
+            share_version: ShareVersion {
+                version: vector["share_version"].as_u64().unwrap() as u32,
+                desired_version: vector["desired_share_version"].as_u64().unwrap() as u32,
+            },
+            asert_bits: CompactTarget::from_consensus(
+                u32::from_str_radix(vector["asert_bits_compact_hex"].as_str().unwrap(), 16)
+                    .unwrap(),
+            ),
+            wanted_bits: CompactTarget::from_consensus(
+                u32::from_str_radix(vector["wanted_bits_compact_hex"].as_str().unwrap(), 16)
+                    .unwrap(),
+            ),
+            band_cap: vector["band_cap"].as_u64().unwrap() as u32,
+            payout_level: vector["payout_level"].as_u64().unwrap() as u8,
+            weak_ratio: vector["weak_ratio"].as_u64().unwrap() as u32,
+            weak_count: vector["weak_count"].as_u64().unwrap() as u16,
+            weak_asking: vector["weak_asking"].as_u64().unwrap() as u16,
+            weak_root: sha256d::Hash::from_byte_array(
+                <[u8; 32]>::from_hex(vector["weak_root_hex"].as_str().unwrap()).unwrap(),
+            ),
+        };
+
+        //* Fields 1 to 17 of the commitment table, in order.
+        let mut preimage = build_commitment_prefix(
+            commitment.prev_share_blockhash,
+            &commitment.uncles,
+            commitment.bits,
+        );
+        commitment.time.consensus_encode(&mut preimage).unwrap();
+        preimage.extend_from_slice(&build_commitment_suffix(
+            &commitment.donation_address,
+            commitment.donation,
+            &commitment.fee_address,
+            commitment.fee,
+            commitment.share_witness_root,
+        ));
+        append_share_version(&mut preimage, commitment.share_version);
+        append_band(
+            &mut preimage,
+            commitment.wanted_bits,
+            commitment.band_cap,
+            commitment.asert_bits,
+        );
+        append_payout_level(&mut preimage, commitment.payout_level);
+        append_weak_shares(
+            &mut preimage,
+            commitment.weak_ratio,
+            commitment.weak_count,
+            commitment.weak_asking,
+            commitment.weak_root,
+        );
+        encode_address(&commitment.miner_bitcoin_address, &mut preimage).unwrap();
+        share_owner::consensus_encode(&commitment.miner_address, &mut preimage).unwrap();
+
+        assert_eq!(donation_pubkey_hash, BITCOIN_CASH_DONATION_PUBKEY_HASH);
+        assert_eq!(
+            vector["donation_address_text"],
+            donation_address.to_string()
+        );
+        assert_eq!(vector["fee_address_text"], fee_address.to_string());
+        assert_eq!(vector["preimage_hex"], preimage.to_lower_hex_string());
+        assert_eq!(hashes::sha256::Hash::hash(&preimage), commitment.hash());
+        assert_eq!(
+            vector["commitment_hash_hex"],
+            commitment.hash().as_byte_array().to_lower_hex_string()
+        );
     }
 }

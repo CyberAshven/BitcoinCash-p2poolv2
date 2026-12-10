@@ -1,0 +1,24 @@
+# Test vectors
+
+Machine-readable vectors for the [porting specification](../README.md). Each
+file names the commit it was produced at (`source_commit`) and describes its
+fields. The reference implementation's tests read these files and compare
+every value with what the code computes, so a vector here cannot disagree
+with the code: a change to an encoding or a formula fails those tests until
+the vectors and the specification are updated together.
+
+| File | Contents | Section | Checked by |
+|---|---|---|---|
+| [wire.json](wire.json) | Whole message frames (length, checksum, payload) and payloads that MUST fail to decode | [02 section 11](../spec/02-wire-messages.md#11-test-vectors) | `wire_vector_*` in `p2poolv2_lib/src/node/messages/tests.rs` |
+| [genesis.json](genesis.json) | Genesis share hash and protocol genesis tag for every network; the full chipnet genesis header bytes | [03 section 9](../spec/03-share-format.md), [01](../spec/01-transport-and-handshake.md) | `genesis_vector_*` in `p2poolv2_lib/src/shares/bch_genesis.rs` and `p2poolv2_lib/src/node/behaviour/request_response.rs` |
+| [difficulty.json](difficulty.json) | Compact target decode and re-encode, work, share-target ASERT, weak ratio steps | [04](../spec/04-difficulty.md) sections 1.6, 2.6, 4.8 | `difficulty_vector_*` in `p2poolv2_lib/src/pool_difficulty.rs` and `p2poolv2_lib/src/shares/weak.rs` |
+| [coinbase.json](coinbase.json) | A complete Bitcoin Cash coinbase, its share commitment preimage and hash, its coinbase proof and merkle root | [06](../spec/06-coinbase-and-commitments.md) sections 12, 13 | `*_porting_vector` tests in `p2poolv2_lib/src/stratum/work/coinbase.rs`, `shares/share_commitment.rs`, `shares/coinbase_proof.rs` |
+| [pplns.json](pplns.json) | Five share headers in, PPLNS weights, a payout-level draw and coinbase outputs out | [07 section 13](../spec/07-pplns-accounting.md) | `test_bch_window_end_to_end_matches_the_porting_vector` in `p2poolv2_lib/src/accounting/payout/sharechain_pplns/pplns_window.rs` |
+
+Hashes are in display order where a field says so, and internal order
+otherwise; each file's field notes say which.
+
+What the vectors do not cover is listed in each section's "Open questions":
+for example, the PPLNS vector uses an all-zero paying prev, so Bitcoin Cash
+chain eligibility and payout-right trades are checked only against a
+running reference node.

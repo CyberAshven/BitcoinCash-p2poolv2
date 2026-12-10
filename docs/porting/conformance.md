@@ -4,9 +4,10 @@ What an implementation of this specification checks at each milestone of
 [README.md](README.md#milestones). Run every check against a reference
 P2Poolv2 node on chipnet, built from the commit the specification names.
 
-There is no automated conformance suite yet. Where a section lists test
-vectors from the reference implementation's unit tests, reproduce them
-first: they are the quickest way to find an encoding or arithmetic bug.
+There is no automated conformance suite that drives a foreign node yet.
+Reproduce the vectors in [vectors/](vectors/README.md) first: the reference
+implementation's tests check every value in them, and they are the quickest
+way to find an encoding or arithmetic bug.
 
 ## M0 Follower
 

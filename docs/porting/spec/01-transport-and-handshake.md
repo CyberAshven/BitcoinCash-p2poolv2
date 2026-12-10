@@ -108,10 +108,11 @@ genesis block.
 | mainnet | `e51d6c0a6a7a83abcfcdbf08617c2f5c395fafde2e0fa24dd4a87accf72bd093` | `e51d6c0a` | `lib/shares/bch_genesis.rs:270`, `mainnet_mini_genesis_hash_is_pinned` |
 | chipnet | `ebfe6801d28d5b0222d99a38f1c133bbcc3019318ee02f60c289d05f8877f26e` | `ebfe6801` | `lib/shares/bch_genesis.rs:279`, `chipnet_mini_genesis_hash_is_pinned` |
 | regtest | `08a272275a0de2efd36299bcd94cfe60c7f0c34777483624cdfbdac575024c02` | `08a27227` | `lib/shares/bch_genesis.rs:288`, `regtest_mini_genesis_hash_is_pinned` |
-| scalenet | not pinned by a test | | |
+| scalenet | `a957263308346e9e0bba8ed01eda37f2efa1f1c8aab1be8a4e856dcce5ac94a4` | `a9572633` | `lib/shares/bch_genesis.rs:307`, `scalenet_mini_genesis_hash_is_pinned` |
 
 A peer MUST compute the genesis share itself ([03](03-share-format.md)) or
-copy the pinned hash; it MUST NOT use the Bitcoin Cash genesis block hash.
+copy the pinned hash ([vectors/genesis.json](../vectors/genesis.json) has
+all four hashes and tags); it MUST NOT use the Bitcoin Cash genesis block hash.
 
 ### 2.4 Rule tag and message tag
 
@@ -276,10 +277,12 @@ and MAY support Kademlia.
 3. Both sides negotiate `/yamux/1.0.0` and run Yamux over the Noise channel.
    Steps 2 and 3 MUST finish within the remote's upgrade timeout (30 s on a
    reference node with the sample configuration).
-4. The connection is established. The reference node checks its connection
-   limits (section 8) and its `blocked_ips` list
-   (`ConnectionTracker::handle_established`, `lib/node/connection_tracker.rs:175`);
-   a refused or blocked connection is closed.
+4. The connection is established. The libp2p `connection_limits`
+   behaviour enforces the connection limits (section 8;
+   `lib/node/behaviour/mod.rs:40`), and the reference node checks its
+   `blocked_ips` list (`ConnectionTracker::handle_established`,
+   `lib/node/connection_tracker.rs:175`); a refused or blocked connection is
+   closed.
 5. Each side opens Identify and Ping streams, and Kademlia streams as its
    queries need them.
 6. Each side sends the application `Handshake` (section 6) on a
@@ -325,7 +328,10 @@ The receiver answers `Ack` (`handle_handshake`,
 `lib/node/p2p_message_handlers/receivers/handshake.rs:47`-`53`).
 
 The reference node sends no further `Handshake` on a second connection to a
-peer it is already connected to (`lib/node/mod.rs:970`-`988`). It also sends
+peer it is already connected to (`lib/node/mod.rs:970`-`988`), except when
+that peer was so far reached only through a Kademlia lookup and the new
+connection is not a lookup: it then clears the lookup-only mark and sends
+its `Handshake` (`:976`-`985`). It also sends
 none on an outbound connection opened by its own Kademlia lookup while its
 outgoing peer target is on, and answers a `Handshake` on such a connection
 with `Ack` without starting a sync (`lib/node/mod.rs:990`-`996`;
@@ -343,8 +349,9 @@ A compatible peer:
   `lib/node/mod.rs:722`).
 - MUST answer a received `Handshake` with `Ack` within the request timeout.
 - MUST put in `tip_hash` the hash of the share it considers its confirmed
-  tip, and in `tip_height` that share's height; a node with no share chain
-  yet sends height 0 (`build_handshake_message`,
+  tip, and in `tip_height` that share's height. A reference node whose
+  store has no confirmed tip sends no `Handshake` (it always holds genesis,
+  so this does not arise) (`build_handshake_message`,
   `lib/node/p2p_message_handlers/senders/handshake.rs:23`-`29`).
 
 ### 6.2 What the receiver does
@@ -424,8 +431,6 @@ limit are refused, not queued.
 
 ## Open questions
 
-- No test pins the scalenet genesis share hash, so its genesis tag is not
-  pinned (`lib/shares/bch_genesis.rs` pins mainnet, chipnet and regtest).
 - The request timeout (10 s), the number of concurrent request-response
   streams (100), the Ping timeout (20 s), the Identify interval (5 min) and
   the Yamux settings are library defaults, not set by the code. A libp2p

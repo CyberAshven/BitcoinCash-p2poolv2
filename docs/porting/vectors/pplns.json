@@ -1,0 +1,231 @@
+{
+  "source_commit": "5e6be0b6",
+  "description": "End-to-end Bitcoin Cash PPLNS window vector for docs/porting/spec/07-pplns-accounting.md: five share headers in, the window, the credited weights, the payee weights and levels, the payout level draw and the coinbase amounts out. Computed by the reference implementation (PplnsWindow::update, get_weights_from_start_hash and build_pplns_outputs, the calls a validator makes) and checked by name in accounting::payout::sharechain_pplns::pplns_window::tests::test_bch_window_end_to_end_matches_the_porting_vector (p2poolv2_lib/src/accounting/payout/sharechain_pplns/pplns_window.rs), so this file cannot drift from the code.",
+  "field_notes": {
+    "_hex fields": "Lowercase hex of the bytes as serialized. Block hashes are in internal byte order (as written in a header's prev_share_blockhash), not the reversed RPC display order.",
+    "_compact_hex fields": "A compact target (nBits) as the 32-bit number in big-endian hex, as in 0x1c1c25eb.",
+    "network": "Bitcoin Cash mainnet: difficulty class main (ONE_WORK 0x1_0001_0001), every address network class 0, weak ceiling 0x1c384bd7.",
+    "payees": "Every payout script in the vector by name. pubkey_hash_hex is a P2PKH key hash (script 76a914 <hash> 88ac); miner_a..miner_e are the HASH160 of the well-known keys G, 2G, 3G, 4G and 5G. The donation key is BITCOIN_CASH_DONATION_PUBKEY_HASH. The fee address is P2SH32 (script aa20 <hash> 87).",
+    "shares": "Each share header: header_hex is its full encoding (03-share-format.md), blockhash_hex its share hash. The other fields restate what the window reads from the header. prev and uncles name other shares of this vector; null prev means the all-zero hash. Each share's owner (miner_address) is the CashP2pkh owner of the same key hash as its payee, and no share trades its payout right, so every share pays its miner_bitcoin_address. donation and fee are null when the header carries none.",
+    "work": "Exact work of the header's own bits, floor(2^256 / (T + 1)), as a decimal string.",
+    "credited_weight": "cw(h) of section 4.3: the parent's weak work for a share mined at its minimum (bits == asert_bits) with a parent, else its own work. Decimal string.",
+    "child_weak_work": "weak_work of this share as a parent: target_work(weak_target(asert_bits, weak_ratio, ceiling)). Given for the parents of shares at their minimum.",
+    "paying_block": "The paying share's Bitcoin Cash header: its bits and prev_blockhash. The prev is all zeros, so sizing uses the claimed difficulty and section 6 eligibility does not apply (every share is paid).",
+    "window": "The anchor is share_three (height 3), so the paying height is 4 and the maturity skip is 0. window_shares lists the walk in order; share_zero is left out because share_one's entry work reaches work_target.",
+    "weights": "Payee weights after cuts and aggregation by script, in units of 1/10^8 (some credit carries a cut). Decimal strings, as they pass 2^64.",
+    "levels": "The level each payee is drawn at; null for a cut recipient, which is never drawn.",
+    "pro_rata_amounts": "floor(coinbase_value * weight / total_weight) per payee, before the remainder and the draw.",
+    "draw": "The level 7 group: members ordered by script bytes, their pro-rata amounts, level_amount 546 << 7, the seed u64_le(SHA256(\"p2pool-payout-level\" || anchor || 07)[0..8]) and the winnings.",
+    "outputs": "The direct payout outputs in coinbase order (canonical order after the draw); miner_d won nothing and has no output. No payout tree."
+  },
+  "bch_window_end_to_end": {
+    "network": "mainnet",
+    "weak_ceiling_compact_hex": "1c384bd7",
+    "coinbase_value": 200000,
+    "payees": {
+      "miner_a": {
+        "pubkey_hash_hex": "751e76e8199196d454941c45d1b3a323f1433bd6",
+        "script_hex": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac"
+      },
+      "miner_b": {
+        "pubkey_hash_hex": "06afd46bcdfd22ef94ac122aa11f241244a37ecc",
+        "script_hex": "76a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac"
+      },
+      "miner_c": {
+        "pubkey_hash_hex": "7dd65592d0ab2fe0d0257d571abf032cd9db93dc",
+        "script_hex": "76a9147dd65592d0ab2fe0d0257d571abf032cd9db93dc88ac"
+      },
+      "miner_d": {
+        "pubkey_hash_hex": "c42e7ef92fdb603af844d064faad95db9bcdfd3d",
+        "script_hex": "76a914c42e7ef92fdb603af844d064faad95db9bcdfd3d88ac"
+      },
+      "miner_e": {
+        "pubkey_hash_hex": "4747e8746cddb33b0f7f95a90f89f89fb387cbb6",
+        "script_hex": "76a9144747e8746cddb33b0f7f95a90f89f89fb387cbb688ac"
+      },
+      "donation": {
+        "pubkey_hash_hex": "b25a2f0a68073fad864f684bf26e350b4526354b",
+        "script_hex": "76a914b25a2f0a68073fad864f684bf26e350b4526354b88ac"
+      },
+      "fee": {
+        "p2sh32_hash_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+        "script_hex": "aa20333333333333333333333333333333333333333333333333333333333333333387"
+      }
+    },
+    "shares": {
+      "share_zero": {
+        "height": 0,
+        "prev": null,
+        "uncles": [],
+        "payee": "miner_e",
+        "bits_compact_hex": "1c1c25eb",
+        "asert_bits_compact_hex": "1c1c25eb",
+        "wanted_bits_compact_hex": "1c1c25eb",
+        "band_cap": 1024,
+        "weak_ratio": 32768,
+        "payout_level": 1,
+        "donation": null,
+        "fee": null,
+        "header_hex": "000000000000000000000000000000000000000000000000000000000000000000001976a9144747e8746cddb33b0f7f95a90f89f89fb387cbb688ac20144747e8746cddb33b0f7f95a90f89f89fb387cbb60100000001000000eb251c1c00040000eb251c1c0100800000000000000000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000b759ff670a17017cef9bc21c4dcd906e7d927bf910489afd7bcc5d5c226f6e4fae77031eeb251c1c915769e9eb251c1c00f153650000000000000100000000000000acff7f49d4c8bc1fbef8cbc8ca5485192d8c221042e45b7ce3f5f70ee534501e800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "b8dcc0493f298d8524b44290f92a44f2ebbcc4e77dcda7d170ef2f2d4311851c",
+        "work": "39061640436",
+        "child_weak_work": "19530814924",
+        "credited_weight": "39061640436"
+      },
+      "share_one": {
+        "height": 1,
+        "prev": "share_zero",
+        "uncles": [],
+        "payee": "miner_b",
+        "bits_compact_hex": "1c0e12f5",
+        "asert_bits_compact_hex": "1c1c25eb",
+        "wanted_bits_compact_hex": "1c0e12f5",
+        "band_cap": 2048,
+        "weak_ratio": 2048,
+        "payout_level": 1,
+        "donation": {
+          "payee": "donation",
+          "basis_points": 100
+        },
+        "fee": {
+          "payee": "fee",
+          "basis_points": 200
+        },
+        "header_hex": "b8dcc0493f298d8524b44290f92a44f2ebbcc4e77dcda7d170ef2f2d4311851c00001976a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac201406afd46bcdfd22ef94ac122aa11f241244a37ecc0100000001000000f5120e1c00080000eb251c1c0100080000000000000000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000fec18bb30090b6ba96ffc308760f538544e9898bf4933a3f4f6ffdff2502c506ae77031ef5120e1c915769e9f5120e1c00f1536501001976a914b25a2f0a68073fad864f684bf26e350b4526354b88ac6400010023aa20333333333333333333333333333333333333333333333333333333333333333387c8000100000000000000de01faca2269d87833d0c370eabab5853765af53d116ed5f8ad061b5aceea401800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "10c7a55e04c4194768eafb467f98ba1b26ec02053fcdaef4a8fae416418d41a2",
+        "work": "78123323222",
+        "child_weak_work": "19530820218",
+        "credited_weight": "78123323222"
+      },
+      "uncle": {
+        "height": 1,
+        "prev": "share_zero",
+        "uncles": [],
+        "payee": "miner_c",
+        "bits_compact_hex": "1c1c25eb",
+        "asert_bits_compact_hex": "1c1c25eb",
+        "wanted_bits_compact_hex": "1c1c25eb",
+        "band_cap": 1024,
+        "weak_ratio": 32768,
+        "payout_level": 7,
+        "donation": null,
+        "fee": null,
+        "header_hex": "b8dcc0493f298d8524b44290f92a44f2ebbcc4e77dcda7d170ef2f2d4311851c00001976a9147dd65592d0ab2fe0d0257d571abf032cd9db93dc88ac20147dd65592d0ab2fe0d0257d571abf032cd9db93dc0100000001000000eb251c1c00040000eb251c1c070080000000000000000000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000000061db0f26c8c564c8f9eb8a2f37527447fa989d90ba95b4a11248375ec8358187ae77031eeb251c1c915769e9eb251c1c00f153650000000000000100000000000000fd9a5d8a8acfcb9fc0cba337d0d7dea89cf2373e5b2d3d288fe996956c91257f800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "06f64c5d9d9718c8f73007ba5ff5d8b4223001221f83735627883c1e04860127",
+        "work": "39061640436",
+        "credited_weight": "19530814924"
+      },
+      "share_two": {
+        "height": 2,
+        "prev": "share_one",
+        "uncles": ["uncle"],
+        "payee": "miner_a",
+        "bits_compact_hex": "1c1c25eb",
+        "asert_bits_compact_hex": "1c1c25eb",
+        "wanted_bits_compact_hex": "1c1c25eb",
+        "band_cap": 1024,
+        "weak_ratio": 32768,
+        "payout_level": 1,
+        "donation": null,
+        "fee": null,
+        "header_hex": "10c7a55e04c4194768eafb467f98ba1b26ec02053fcdaef4a8fae416418d41a20106f64c5d9d9718c8f73007ba5ff5d8b4223001221f83735627883c1e04860127001976a914751e76e8199196d454941c45d1b3a323f1433bd688ac2014751e76e8199196d454941c45d1b3a323f1433bd60100000001000000eb251c1c00040000eb251c1c0100800000000000000000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000e4f8264c4ec66daaa77d52ea038eddd7bbd43d82f809ef5432655418b96d86e2ae77031eeb251c1c915769e9eb251c1c00f1536500000000000001000000000000008cecf218a46f30c464aea4e7cc2a683733af38b3fbc7bb8348d1c90b589f12bb800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "11d3837707d616a64980c56e1483bc23a8687af54341ec232e6a8116e3c9d8fb",
+        "work": "39061640436",
+        "credited_weight": "19530820218"
+      },
+      "share_three": {
+        "height": 3,
+        "prev": "share_two",
+        "uncles": [],
+        "payee": "miner_d",
+        "bits_compact_hex": "1c1c25eb",
+        "asert_bits_compact_hex": "1c384bd7",
+        "wanted_bits_compact_hex": "1c1c25eb",
+        "band_cap": 2048,
+        "weak_ratio": 32768,
+        "payout_level": 7,
+        "donation": null,
+        "fee": null,
+        "header_hex": "11d3837707d616a64980c56e1483bc23a8687af54341ec232e6a8116e3c9d8fb00001976a914c42e7ef92fdb603af844d064faad95db9bcdfd3d88ac2014c42e7ef92fdb603af844d064faad95db9bcdfd3d0100000001000000eb251c1c00080000d74b381c0700800000000000000000000000000000000000000000000000000000000000000000000000000000020000000000000000000000000000000000000000000000000000000000000000000000b1fb100cc82be4f275ccdf50c43dc8606404bc039e1990af736c8f66f415264aae77031eeb251c1c915769e9eb251c1c00f1536500000000000001000000000000004d466a1ffa2b8bec2c26e597698ed2885fe8365cdbdeb1a888b20ab2765866d6800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "5fd5febadb68e9f43d3a352e2574aeca62938492ebffaf333f073682ad78b706",
+        "work": "39061640436",
+        "credited_weight": "39061640436"
+      }
+    },
+    "paying_block": {
+      "bits_compact_hex": "1c199980",
+      "bch_prev_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "difficulty": 10,
+      "work_target": "128850984990"
+    },
+    "window": {
+      "anchor": "share_three",
+      "paying_height": 4,
+      "maturity_skip": 0,
+      "window_shares": ["share_three", "share_two", "share_one"],
+      "newest_height": 3,
+      "oldest_height": 1
+    },
+    "weights": {
+      "miner_a": "21483901710400000000",
+      "miner_b": "75795248189984400000",
+      "miner_c": "17577733431600000000",
+      "miner_d": "39061640436000000000",
+      "donation": "781233232220000000",
+      "fee": "1546841799795600000",
+      "total": "156246598800000000000"
+    },
+    "levels": {
+      "miner_a": 1,
+      "miner_b": 1,
+      "miner_c": 7,
+      "miner_d": 7,
+      "donation": null,
+      "fee": null
+    },
+    "pro_rata_amounts": {
+      "donation": 1000,
+      "fee": 1980,
+      "miner_c": 22499,
+      "miner_a": 27499,
+      "miner_d": 49999,
+      "miner_b": 97020,
+      "remainder_to_miner_b": 3
+    },
+    "draw": {
+      "level": 7,
+      "level_amount": 69888,
+      "members": ["miner_c", "miner_d"],
+      "amounts": [22499, 49999],
+      "seed": 17339891015339432707,
+      "winnings": [72498, 0]
+    },
+    "outputs": [
+      {
+        "payee": "donation",
+        "script_hex": "76a914b25a2f0a68073fad864f684bf26e350b4526354b88ac",
+        "value": 1000
+      },
+      {
+        "payee": "fee",
+        "script_hex": "aa20333333333333333333333333333333333333333333333333333333333333333387",
+        "value": 1980
+      },
+      {
+        "payee": "miner_c",
+        "script_hex": "76a9147dd65592d0ab2fe0d0257d571abf032cd9db93dc88ac",
+        "value": 72498
+      },
+      {
+        "payee": "miner_a",
+        "script_hex": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+        "value": 27499
+      },
+      {
+        "payee": "miner_b",
+        "script_hex": "76a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac",
+        "value": 97023
+      }
+    ]
+  }
+}

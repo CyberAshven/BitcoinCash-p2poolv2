@@ -237,6 +237,14 @@ uncle's coinbase output is never on the chain, so its payout right never
 moves. An uncle named by two nephews would be credited twice; validation
 forbids that shape ([05-validation.md](05-validation.md)).
 
+An uncle whose header the store does not hold is skipped: it earns no
+credit and gives no nephew bonus (`resolve_uncle_entries`,
+`lib/accounting/payout/sharechain_pplns/pplns_window.rs:3075-3077`). On a
+validated chain this does not happen, because validation requires every
+uncle's metadata to be stored before it accepts the nephew
+(`validate_uncle_positions`, `lib/shares/validation/mod.rs:1222-1229`,
+a recoverable error otherwise).
+
 ### 5.2 Weak shares
 
 The weak shares a share carries are grouped (`WeakSummary::of`,
@@ -287,9 +295,13 @@ when header rules apply and the paying prev is not all zeros; otherwise
    weak group, except the all-zero hash. Each MUST be a known Bitcoin
    Cash header; otherwise the window fails with `UnknownBchPrev`.
 2. Walk the paying chain from the paying prev down through parents to
-   height `min(height(prev) − 1)` over the collected prevs. A missing
-   header on the way fails with `UnknownBchPrev` (`PayingChain::walk`,
-   `bch_eligibility.rs:69`).
+   the lowest height `min(height(prev) − 1)` over the collected prevs, or
+   to height 0 (`PayingChain::walk`, `bch_eligibility.rs:69-94`). A block
+   not known exactly at that lowest height ends the walk normally: its
+   known child names it, so the chain still holds its hash. A block not
+   known above that height leaves the chain short and fails the window
+   with `UnknownBchPrev` (`PayingChain::missing`, `bch_eligibility.rs:103`;
+   `pplns_window.rs:1803-1805`).
 3. A prev at height h with parent q is paid when the chain's block at h is
    the prev, or the chain's block at h − 1 is q (`PayingChain::pays`,
    `bch_eligibility.rs:121`).
@@ -469,20 +481,82 @@ is an error (`build_pplns_outputs`,
 
 ## 13. Test vectors
 
+### 13.1 End-to-end window
+
+The `bch_window_end_to_end` vector of [pplns.json](../vectors/pplns.json)
+runs one Bitcoin Cash mainnet window through the calls a validator makes:
+`PplnsWindow::update` loads the headers, `get_weights_from_start_hash`
+walks the window, and `build_pplns_outputs` splits the coinbase. It is
+checked by name by `test_bch_window_end_to_end_matches_the_porting_vector`
+(`lib/accounting/payout/sharechain_pplns/pplns_window.rs:7574`). The JSON
+holds every header's full encoding and hash, so a port can feed the
+headers through its own decoder ([03-share-format.md](03-share-format.md))
+and compare each step.
+
+Five headers, with W1 = work(`0x1c1c25eb`) = 39,061,640,436 and the
+mainnet weak ceiling `0x1c384bd7`:
+
+| Share | Height | Parent | Payee | bits / asert_bits | weak_ratio | Level | Credited weight |
+|---|---|---|---|---|---|---|---|
+| share_zero | 0 | none | miner_e | `0x1c1c25eb` / `0x1c1c25eb` | 32,768 | 1 | 39,061,640,436: at its minimum but with no parent, so its own work |
+| share_one | 1 | share_zero | miner_b, donation 100 bp, fee 200 bp (P2SH32) | `0x1c0e12f5` / `0x1c1c25eb` | 2,048 | 1 | 78,123,323,222: heavier than its minimum, its own work |
+| uncle | (1) | share_zero | miner_c | `0x1c1c25eb` / `0x1c1c25eb` | 32,768 | 7 | 19,530,814,924: share_zero's weak work, capped at the ceiling |
+| share_two | 2 | share_one, names uncle | miner_a | `0x1c1c25eb` / `0x1c1c25eb` | 32,768 | 1 | 19,530,820,218: share_one's weak work, 2 × its minimum target |
+| share_three | 3 | share_two (anchor) | miner_d | `0x1c1c25eb` / `0x1c384bd7` | 32,768 | 7 | 39,061,640,436: heavier than its minimum, its own work |
+
+The paying block has bits `0x1c199980` (difficulty 10) and an all-zero
+prev, so the window is sized by the claimed difficulty and section 6 does
+not apply. `work_target` = 3 × 10 × `0x1_0001_0001` = 128,850,984,990. The
+paying height is 4, so the skip is 0. Entry work: share_three
+39,061,640,436; share_two 19,530,820,218 + 19,530,814,924 (its uncle);
+share_one 78,123,323,222, which brings the sum to 156,246,598,800 and
+reaches the target. The window is share_three, share_two and share_one;
+share_zero is left out.
+
+Weights, in units of 10^-8 since share_one carries cuts (section 7):
+
+| Payee | Credit | Weight | Level |
+|---|---|---|---|
+| miner_d | 10 × 39,061,640,436 | 39,061,640,436,000,000,000 | 7 |
+| miner_a | 10 × 19,530,820,218 + 1 × 19,530,814,924 | 21,483,901,710,400,000,000 | 1 |
+| miner_c | 9 × 19,530,814,924 | 17,577,733,431,600,000,000 | 7 |
+| miner_b | w = 10 × 78,123,323,222; w × 9,900 × 9,800 | 75,795,248,189,984,400,000 | 1 |
+| donation | w × 100 × 10,000 | 781,233,232,220,000,000 | never drawn |
+| fee | w × 200 × 9,900 | 1,546,841,799,795,600,000 | never drawn |
+
+With a coinbase value of 200,000 satoshis the pro-rata amounts in
+canonical order are donation 1,000, fee 1,980, miner_c 22,499, miner_a
+27,499, miner_d 49,999 and miner_b 97,020, plus the remainder 3 to
+miner_b. miner_c and miner_d are below `L(7)` = 69,888, so they are drawn:
+in script order [miner_c, miner_d], pot 72,498, n = 1, D = 72,498, seed
+17,339,891,015,339,432,707, first = seed mod D = 991, which falls in
+miner_c's range. miner_c wins 72,498 and miner_d, at 0, is removed. The
+coinbase pays, in order:
+
+| Output | Script | Value |
+|---|---|---|
+| donation | `76a914b25a2f0a68073fad864f684bf26e350b4526354b88ac` | 1,000 |
+| fee | `aa20` + 32 bytes of `33` + `87` | 1,980 |
+| miner_c | `76a9147dd65592d0ab2fe0d0257d571abf032cd9db93dc88ac` | 72,498 |
+| miner_a | `76a914751e76e8199196d454941c45d1b3a323f1433bd688ac` | 27,499 |
+| miner_b | `76a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac` | 97,023 |
+
+### 13.2 Unit tests
+
 From the unit tests (`pplns_window.rs` is
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs`):
 
 | Test | Input | Expected | Citation |
 |---|---|---|---|
-| maturity skip | paying height 1,000 | skip 99 | `test_bch_window_matures_shares_after_one_hundred_shares`, `pplns_window.rs:6337` |
-| maturity skip | paying height 150 | skip 50 | `test_bch_window_keeps_the_first_hundred_shares_mature`, `pplns_window.rs:6350` |
-| skip across candidates | maturity 3, cap 2, anchor at height 5 | pays heights 3 and 2 | `test_distribution_skip_spans_candidate_and_confirmed_entries`, `pplns_window.rs:5171` |
-| one-difficulty work | main, test; regtest | `0x1_0001_0001`; 2 | `test_difficulty_one_work_per_network`, `pplns_window.rs:6194` |
-| work target | D = 1,000; D = 1 | `3000 × 0x1_0001_0001`; NONE | `test_bch_work_target_is_in_units_of_work`, `pplns_window.rs:6203` |
-| exact work | bits `0x1c384bd7` and `0x1c333300` | integer difficulty 4 and 5; work ratio in 0.90..0.92 | `test_bch_window_weighs_shares_by_exact_work`, `pplns_window.rs:6162` |
-| uncle weighting | nephew d_n, uncle d_u | uncle `9·d_u`; nephew `10·d_n + d_u` | `test_uncle_weighting`, `pplns_window.rs:3781` |
-| cuts | share cw 2 (donation 1,000, fee 1,000, right sold to a buyer), uncle cw 3 (fee 500) | donation 230,000,000; share fee 207,000,000; buyer 1,863,000,000; uncle fee 135,000,000; uncle payee 2,565,000,000; total 50 × 10^8 | `test_bch_transferred_share_and_uncle_keep_their_own_cuts`, `pplns_window.rs:6364` |
-| aggregation | keys [81, 19] with one script | one payee of weight 100 | `test_bch_cut_payees_aggregate_by_script`, `pplns_window.rs:6435` |
+| maturity skip | paying height 1,000 | skip 99 | `test_bch_window_matures_shares_after_one_hundred_shares`, `pplns_window.rs:6345` |
+| maturity skip | paying height 150 | skip 50 | `test_bch_window_keeps_the_first_hundred_shares_mature`, `pplns_window.rs:6358` |
+| skip across candidates | maturity 3, cap 2, anchor at height 5 | pays heights 3 and 2 | `test_distribution_skip_spans_candidate_and_confirmed_entries`, `pplns_window.rs:5179` |
+| one-difficulty work | main, test; regtest | `0x1_0001_0001`; 2 | `test_difficulty_one_work_per_network`, `pplns_window.rs:6202` |
+| work target | D = 1,000; D = 1 | `3000 × 0x1_0001_0001`; NONE | `test_bch_work_target_is_in_units_of_work`, `pplns_window.rs:6211` |
+| exact work | bits `0x1c384bd7` and `0x1c333300` | integer difficulty 4 and 5; work ratio in 0.90..0.92 | `test_bch_window_weighs_shares_by_exact_work`, `pplns_window.rs:6170` |
+| uncle weighting | nephew d_n, uncle d_u | uncle `9·d_u`; nephew `10·d_n + d_u` | `test_uncle_weighting`, `pplns_window.rs:3789` |
+| cuts | share cw 2 (donation 1,000, fee 1,000, right sold to a buyer), uncle cw 3 (fee 500) | donation 230,000,000; share fee 207,000,000; buyer 1,863,000,000; uncle fee 135,000,000; uncle payee 2,565,000,000; total 50 × 10^8 | `test_bch_transferred_share_and_uncle_keep_their_own_cuts`, `pplns_window.rs:6372` |
+| aggregation | keys [81, 19] with one script | one payee of weight 100 | `test_bch_cut_payees_aggregate_by_script`, `pplns_window.rs:6443` |
 | weak work | minimum `0x1c400000`, ratio 4 × 1,024, ceiling `0x1e00ffff` | `weak_work = (minimum_work + 1) / 4 − 1`; a share at the minimum is credited `weak_work × 10` | `lib/accounting/payout/sharechain_pplns/pplns_window/weak_credit/tests.rs:33-103` |
 | includer cut | one carried weak share, scaled credit s | weak payee `s − s/100`; carrier `s + s/100` | `weak_credit/tests.rs:173-256` |
 | levels | k = 0, 1, 5, 7, 8 | 546; 1,092; 17,472; 69,888; 69,888 | `lib/accounting/payout/payout_levels.rs:237-248` |
@@ -505,9 +579,13 @@ Checking one vector by hand: in the cuts test the share's weight is
 
 ## Open questions
 
-- No test pins a full window end to end (headers in, weights and amounts
-  out) for Bitcoin Cash. A port can only be checked against the reference
-  implementation running on the same chain.
+- A full Bitcoin Cash window is pinned end to end, headers in and weights
+  and amounts out: the `bch_window_end_to_end` vector of
+  [pplns.json](../vectors/pplns.json), checked by
+  `test_bch_window_end_to_end_matches_the_porting_vector` (section 13.1).
+  It runs without Bitcoin Cash header rules on an all-zero paying prev, so
+  it does not exercise the chain eligibility of section 6, payout right
+  transfers or carried weak shares; no vector pins those end to end yet.
 - `ShareCuts::credit` overflow is reported as a `ReadFailure`, so the
   share is retried rather than rejected. Overflow needs a credit above
   about 3.4 × 10^30, which no real window reaches; whether it should be a

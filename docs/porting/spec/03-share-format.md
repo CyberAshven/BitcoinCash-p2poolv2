@@ -151,7 +151,7 @@ line 83).
 | 1 | 32 | `hash32` | `prev_share_blockhash` | Parent share hash. All zeros only in the genesis share (`is_terminal_blockhash`, line 65) |
 | 2 | var | `CompactSize` + `hash32` each | `uncles` | Count at most 3 (`MAX_UNCLES`); a larger count is a decode error before any hash is read (line 467) |
 | 3 | var | payout address | `miner_bitcoin_address` | Section 2.1. Where the miner's coinbase share is paid |
-| 4 | 0 or 1 | `u8` | header form tag | Absent on a plain header. `0x21` (`DECLARED_BCH_HEADER_TAG`, line 54): a declared coinbase follows field 30. `0x23` (`POOL_TOKEN_ROOT_BCH_HEADER_TAG`, line 60): a token root follows field 30. A writer emits `0x21` when it has a declared coinbase, else `0x23` when it has a token root (line 417) |
+| 4 | 0 or 1 | `u8` | header form tag | Absent on a plain header. `0x21` (`DECLARED_BCH_HEADER_TAG`, line 54): a declared coinbase follows field 31. `0x23` (`POOL_TOKEN_ROOT_BCH_HEADER_TAG`, line 60): a token root follows field 31. A writer emits `0x21` when it has a declared coinbase, else `0x23` when it has a token root (line 417) |
 | 5 | 22 | share owner | `miner_address` | Section 2.2, starting with `0x20`. After a `0x21` or `0x23` tag the owner MUST be a cash owner (line 482) |
 | 6 | 4 | `u32` | `share_version.version` | Rule version the share follows. 1 today (`BCH_SHARE_VERSION`, `lib/shares/share_version.rs:43`) |
 | 7 | 4 | `u32` | `share_version.desired_version` | Newest version the share's node implements. 1 today (`MAX_SUPPORTED_SHARE_VERSION`, line 48) |
@@ -336,8 +336,9 @@ line 946; struct line 671.)
 | 5 | var | `CompactSize` + weak share each | `weak_shares` | Present on Bitcoin Cash shares. Count at most 640 (`WEAK_CAP`, line 971) |
 | 6 | 0, 1 or more | `u8` + pruned weak shares | left-out weak shares | Present only when field 5's count is 0 and the header's `weak_count > 0`: `0x00` the body leaves them out (a share relayed with weak hashes), `0x01` followed by pruned weak shares (section 7.5). Any other byte is a decode error (`WEAK_SHARES_LEFT_OUT`, `WEAK_SHARES_PRUNED`, lines 936 and 941) |
 
-A share whose header commits no weak shares ends after field 5 with the byte
-`0x00`.
+A Bitcoin Cash share whose header commits no weak shares (`weak_count` 0)
+ends with field 5, which is then the single byte `0x00` (a CompactSize count
+of 0); field 6 is absent.
 
 ### 6.2 Share coinbase
 
@@ -536,7 +537,15 @@ pinned by the tests at `lib/shares/bch_genesis.rs:198` to `:222`.
 | Mainnet | `e51d6c0a6a7a83abcfcdbf08617c2f5c395fafde2e0fa24dd4a87accf72bd093` | `e51d6c0a` | `mainnet_mini_genesis_hash_is_pinned`, `lib/shares/bch_genesis.rs:270` |
 | Chipnet | `ebfe6801d28d5b0222d99a38f1c133bbcc3019318ee02f60c289d05f8877f26e` | `ebfe6801` | `chipnet_mini_genesis_hash_is_pinned`, line 279 |
 | Regtest | `08a272275a0de2efd36299bcd94cfe60c7f0c34777483624cdfbdac575024c02` | `08a27227` | `regtest_mini_genesis_hash_is_pinned`, line 288 |
-| Scalenet | `a957263308346e9e0bba8ed01eda37f2efa1f1c8aab1be8a4e856dcce5ac94a4` | `a9572633` | Not pinned by a test; computed from the layout of section 3.3 |
+| Scalenet | `a957263308346e9e0bba8ed01eda37f2efa1f1c8aab1be8a4e856dcce5ac94a4` | `a9572633` | `scalenet_mini_genesis_hash_is_pinned`, line 307 |
+
+The same four hashes and tags, and the chipnet header bytes below, are
+published for porters in `docs/porting/vectors/genesis.json`. Each hash is
+asserted against it by `genesis_vector_<network>_share_hash`
+(`lib/shares/bch_genesis.rs:327` to `:357`), each tag by
+`genesis_vector_<network>_tag` (`lib/node/behaviour/request_response.rs:1339`
+to `:1375`), and the header bytes by `genesis_vector_chipnet_header_bytes`
+(`lib/shares/bch_genesis.rs:369`).
 
 The genesis tag in the protocol string is the first 8 hex characters of the
 genesis share hash in display order (`genesis_tag`,
@@ -552,12 +561,12 @@ boundaries):
 00011976a91436b2f44bc0f1b83fbcf874c3bcb33a76849aadda88ac201436b2
 f44bc0f1b83fbcf874c3bcb33a76849aadda0100000001000000d74b381c0004
 0000d74b381c0100800000000000000000000000000000000000000000000000
-0000000000000000000000000000000000000001000000000000000000000000
-00000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e
-67768f617fc81bc3888a51323a9fb8aa4b1e5e4af1a93c5fffff001d01d3cd06
-d74b381c30aae869000000000000000000000000000000000000000000000000
+0000000000000000000000000000000100000000000000000000000000000000
+000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67
+768f617fc81bc3888a51323a9fb8aa4b1e5e4af1a93c5fffff001d01d3cd06d7
+4b381c30aae86900000000000000000000000000000000000000000000000000
 0000000000000000000000000000000000000000000000000000000000000000
-000000000000000000000000000000000000000000
+00000000000000000000000000000000000000000000000000
 ```
 
 The mainnet header differs only in the payout class byte at offset 33
@@ -602,8 +611,6 @@ production nodes.
 
 ## Open questions
 
-- The scalenet genesis hash in section 9.2 is not pinned by a unit test; it
-  is computed from the same layout that reproduces the three pinned hashes.
 - The reference reader accepts a non-canonical `bool` byte and a P2PKH or
   P2SH payout address written with class `2`, and hashes their canonical
   re-encoding. Whether a port should instead refuse such input outright is
