@@ -584,6 +584,12 @@ format and genesis re-pin.
 
 ### Fixed
 
+- The share-trade guide's chipnet example set the buyer's BCH refund at the
+  block height plus 72. Since one-minute blocks a lock height counts
+  ten-minute units, so that refund opened months later, and the seller could
+  take the shares back and still claim the BCH. The example now uses the lock
+  height, and `bch-trade contract` and `inspect` print `valid_from_height`,
+  the first block the refund is valid in.
 - Sim builds relay each share with the Bitcoin Cash headers it carries, as
   production nodes do. They sent none, so in a sim swarm the first share on
   a new Bitcoin Cash block was dropped by nodes that did not know that block
