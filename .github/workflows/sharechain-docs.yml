@@ -1,0 +1,67 @@
+name: Share-chain docs
+
+# A pull request that changes the code behind the share-chain rules, the
+# wire format, difficulty, validation, the coinbase or PPLNS must also update
+# the docs that describe them: docs/sharechain/ (the rules, in plain words)
+# or docs/porting/ (the specification other pool software implements). See
+# "Share-chain docs stay current" in AGENTS.md.
+#
+# The check is per pull request, not per commit, so code and docs may land
+# in separate commits of the same pull request. A change that alters none of
+# the documented behaviour (a refactor, performance work, a log line) is
+# marked with the label `share-chain-docs-unaffected`, which a reviewer
+# checks against the diff.
+
+on:
+  pull_request:
+    branches: ["main", "alpha"]
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+    paths:
+      - "p2poolv2_lib/src/shares/**"
+      - "p2poolv2_lib/src/accounting/payout/**"
+      - "p2poolv2_lib/src/pool_difficulty.rs"
+      - "p2poolv2_lib/src/node/messages.rs"
+      - "p2poolv2_lib/src/node/behaviour/request_response.rs"
+      - "p2poolv2_lib/src/node/p2p_message_handlers/**"
+      - "p2poolv2_lib/src/node/request_response_handler/**"
+      - "p2poolv2_lib/src/store/mod.rs"
+      - "p2poolv2_lib/src/store/organise/**"
+      - "p2poolv2_lib/src/stratum/work/coinbase.rs"
+      - "p2poolv2_coinbase_tag/src/**"
+      - "!**/tests.rs"
+      - "!**/tests/**"
+
+permissions:
+  contents: read
+
+jobs:
+  docs-follow-code:
+    name: Share-chain docs follow the code
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check the docs changed with the code
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          UNAFFECTED: ${{ contains(github.event.pull_request.labels.*.name, 'share-chain-docs-unaffected') }}
+        run: |
+          set -euo pipefail
+          changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+          if printf '%s\n' "$changed" | grep -Eq '^docs/(sharechain|porting)/'; then
+            echo "Share-chain docs updated with the code."
+            exit 0
+          fi
+          if [ "$UNAFFECTED" = "true" ]; then
+            echo "Labelled share-chain-docs-unaffected; a reviewer confirms the diff changes no documented behaviour."
+            exit 0
+          fi
+          echo "::error::This pull request changes share-chain code but neither docs/sharechain/ nor docs/porting/."
+          echo "Update the rule's page and the porting spec section (and its vectors in docs/porting/vectors/),"
+          echo "or add the label share-chain-docs-unaffected if no documented behaviour changes."
+          printf '%s\n' "$changed" | grep -Ev '(^|/)tests(\.rs|/)' | grep -E '^p2poolv2_(lib|coinbase_tag)/src/' || true
+          exit 1
