@@ -284,10 +284,13 @@ one seed, so no seed operator can fill a node's connections.
   so one person's mistake or outage leaves the others. A seed whose nodes
   listen on another port is written `host:port`, in the built-in lists and
   in `dns_seed_hosts`.
-- **Names outside DNS:** the node resolves seeds through the system resolver.
-  A `.fn` name from [Freedom Names](https://github.com/FreedomNames/FreedomNames)
-  works when the system resolver asks a Freedom Names node, as its README
-  describes; the node itself needs no change for that.
+- **Names outside DNS:** the node looks seeds up with the same resolver as
+  `/dns` `dial_peers`, configured from `/etc/resolv.conf`, all seeds at once,
+  dialing each seed's addresses as it answers. A `.fn` name from
+  [Freedom Names](https://github.com/FreedomNames/FreedomNames) works when
+  the nameserver in `/etc/resolv.conf` asks a Freedom Names node, as its
+  README describes; the node itself needs no change for that. Names that
+  only `nsswitch` knows, such as mDNS names, are not resolved.
 - **Yggdrasil:** a node's Yggdrasil address (`200::/7`) counts as routable,
   so it can be the node's `external_address`, a seed's AAAA record or a
   `dial_peers` entry. Only nodes on Yggdrasil can reach it.

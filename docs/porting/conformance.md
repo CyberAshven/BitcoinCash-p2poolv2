@@ -23,6 +23,8 @@ way to find an encoding or arithmetic bug.
       non-canonical input, which does not round-trip.
 - [ ] Rejects a message whose length header exceeds the maximum without
       allocating it.
+- [ ] Rejects a frame whose payload has bytes left over after the message
+      (02 section 2, step 6).
 - [ ] Syncs share headers from genesis with `GetShareHeaders`, then the
       share blocks ([08](spec/08-sync-and-relay.md)).
 - [ ] Computes every share hash exactly as the reference node

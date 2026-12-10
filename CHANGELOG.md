@@ -345,6 +345,27 @@ format and genesis re-pin.
 
 ### Changed
 
+- A P2P frame whose payload has bytes left over after its message is
+  refused, by the request-response codec and by `RawMessage`, so each
+  message has one accepted encoding. Nodes never sent such bytes, and the
+  porting spec already told senders not to, so the protocol string is
+  unchanged. No share-chain rule change (upstream `p2poolv2` #864).
+- DNS seeds are looked up in parallel, with the resolver `/dns`
+  `dial_peers` use (hickory, configured from `/etc/resolv.conf`) instead of
+  getaddrinfo, and each seed's addresses are dialed as it answers, so a slow
+  or unreachable seed no longer delays finding peers. A `host:port` seed
+  entry keeps its port (upstream `p2poolv2` #855).
+- `dial_timeout_secs` is the only connection setup timeout, for dials and
+  inbound upgrades alike. libp2p's own 10-second timeout used to cut every
+  dial at 10 seconds whatever the setting; the default and
+  `config.sample.toml` are now 10, so a node on the defaults behaves as
+  before, and a node behind Tor can raise it (upstream `p2poolv2` #850).
+- The stale-tip retry asks the share-chain peers in turn, in peer-id order
+  starting after the node's own id, instead of a peer picked from the clock
+  that could repeat (upstream `p2poolv2` #847).
+- The log lines for a closed peer connection say why it closed: an active
+  close, a keep-alive timeout or the kind of I/O error (upstream `p2poolv2`
+  #858).
 - A Bitcoin Cash node offers request-response 1.1.0 alone, the only
   version its peers can pick, and sends each request together with its
   stream's protocol proposal (multistream-select `V1Lazy`), so a relayed

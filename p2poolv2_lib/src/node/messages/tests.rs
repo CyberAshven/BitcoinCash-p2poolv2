@@ -1448,6 +1448,35 @@ fn wire_vector_must_fail_frame_ack_checksum_bit_flipped() {
 }
 
 #[test]
+fn wire_vector_must_fail_frame_ack_trailing_byte() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["frame_ack_trailing_byte"];
+    assert_eq!(vector["input"], "frame");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+    let mut ack_frame = Vec::new();
+    RawMessage::new(Message::Ack)
+        .consensus_encode(&mut ack_frame)
+        .unwrap();
+    ack_frame.push(0xff);
+    let payload_len = (ack_frame.len() - 8) as u32;
+    ack_frame[..4].copy_from_slice(&payload_len.to_le_bytes());
+    let checksum = sha256d::Hash::hash(&ack_frame[8..]);
+    ack_frame[4..8].copy_from_slice(&checksum[..4]);
+    assert_eq!(bytes, ack_frame);
+
+    assert!(matches!(
+        RawMessage::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "Trailing bytes after P2P message"
+        ))
+    ));
+}
+
+#[test]
 fn wire_vector_must_fail_inventory_unknown_kind() {
     let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
     let vector = &vectors["must_fail"]["inventory_unknown_kind"];

@@ -90,6 +90,12 @@
       "zero_bytes_after": 0,
       "reason": "the Ack frame with the lowest bit of its first checksum byte flipped: checksum mismatch"
     },
+    "frame_ack_trailing_byte": {
+      "input": "frame",
+      "hex": "020000000134fc0b09ff",
+      "zero_bytes_after": 0,
+      "reason": "the Ack payload followed by one byte, 0xff, with payload_len and checksum covering both: bytes left over after the message"
+    },
     "inventory_unknown_kind": {
       "input": "payload",
       "hex": "0003",
