@@ -96,7 +96,11 @@ three parts:
 
 Eligibility is measured from the paying share's BCH prev, never from a node's
 own BCHN tip, so every node that knows the same headers rebuilds the same
-coinbase. An ineligible share keeps its place in the window and earns
+coinbase. A node that lacks a header inside the paying chain
+(above the lowest BCH prev the window needs) does not pay from the shorter
+chain it can see: it waits for the header and checks the share again later
+(`UnknownBchPrev`, recoverable), since a short chain would pay fewer shares
+than a node with every header pays. An ineligible share keeps its place in the window and earns
 nothing. An ineligible uncle earns nothing and its nephew no bonus for it.
 
 On Bitcoin Cash the paying share's BCH prev also sizes the window. The window

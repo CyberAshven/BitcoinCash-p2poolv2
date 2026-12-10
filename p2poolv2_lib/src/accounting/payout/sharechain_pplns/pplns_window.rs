@@ -3200,15 +3200,23 @@ mockall::mock! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounting::payout::coinbase_budget::PayoutSplit;
+    use crate::accounting::payout::payout_distribution::build_pplns_outputs;
+    use crate::accounting::payout::payout_levels::{draw_group, draw_seed, level_amount};
     use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
     use crate::shares::share_block::ShareHeader;
+    use crate::shares::weak::weak_work;
     use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
     use crate::test_utils::{
         PUBKEY_2G, PUBKEY_3G, PUBKEY_4G, PUBKEY_5G, PUBKEY_G, TestShareBlockBuilder,
         build_test_header, build_test_header_with_uncles,
     };
+    use bitcoin::consensus::serialize;
     use bitcoin::hashes::Hash;
-    use bitcoin::{Network, Work};
+    use bitcoin::hex::DisplayHex;
+    use bitcoin::{Network, PublicKey, Work};
+    use p2poolv2_config::BITCOIN_CASH_DONATION_PUBKEY_HASH;
+    use std::str::FromStr;
 
     /// Network used for test difficulty calculations.
     const TEST_NETWORK: bitcoin::Network = bitcoin::Network::Signet;
@@ -7546,5 +7554,615 @@ mod tests {
                 );
             }
         }
+    }
+
+    //* The end-to-end Bitcoin Cash window of the porting specification
+    //* (`docs/porting/spec/07-pplns-accounting.md`, section 13), every input
+    //* and output of which is the `bch_window_end_to_end` entry of
+    //* `docs/porting/vectors/pplns.json`. Five share headers on mainnet: share
+    //* zero at height 0, share one on it with a donation and a fee, an uncle
+    //* beside share one, share two naming the uncle, and share three, the
+    //* anchor. Share zero, the uncle and share two are mined at their minimum,
+    //* so the uncle and share two are credited at their parent's weak work;
+    //* share zero has no parent and keeps its own. The paying block's
+    //* difficulty 10 sizes the window at 30 difficulty-one works, which share
+    //* one reaches, so share zero is left out. The loaded window, its
+    //* weights, levels and draw seed, and the coinbase outputs
+    //* `build_pplns_outputs` splits 200,000 satoshis into, are checked against
+    //* the vector by name.
+    #[test]
+    fn test_bch_window_end_to_end_matches_the_porting_vector() {
+        let vectors: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../docs/porting/vectors/pplns.json"
+        ))
+        .expect("the PPLNS porting vectors are JSON");
+        let vector = &vectors["bch_window_end_to_end"];
+        let shares = &vector["shares"];
+        let payees = &vector["payees"];
+        let miner_a_hash = PublicKey::from_str(PUBKEY_G).unwrap().pubkey_hash();
+        let miner_b_hash = PublicKey::from_str(PUBKEY_2G).unwrap().pubkey_hash();
+        let miner_c_hash = PublicKey::from_str(PUBKEY_3G).unwrap().pubkey_hash();
+        let miner_d_hash = PublicKey::from_str(PUBKEY_4G).unwrap().pubkey_hash();
+        let miner_e_hash = PublicKey::from_str(PUBKEY_5G).unwrap().pubkey_hash();
+        let miner_a = PayoutAddress::from(Address::p2pkh(miner_a_hash, Network::Bitcoin));
+        let miner_b = PayoutAddress::from(Address::p2pkh(miner_b_hash, Network::Bitcoin));
+        let miner_c = PayoutAddress::from(Address::p2pkh(miner_c_hash, Network::Bitcoin));
+        let miner_d = PayoutAddress::from(Address::p2pkh(miner_d_hash, Network::Bitcoin));
+        let miner_e = PayoutAddress::from(Address::p2pkh(miner_e_hash, Network::Bitcoin));
+        let donation = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array(BITCOIN_CASH_DONATION_PUBKEY_HASH),
+            Network::Bitcoin,
+        ));
+        let fee = PayoutAddress::p2sh32([0x33; 32], Network::Bitcoin);
+        let minimum_bits = CompactTarget::from_consensus(0x1c1c_25eb);
+        let heavier_bits = CompactTarget::from_consensus(0x1c0e_12f5);
+        let ceiling_bits = CompactTarget::from_consensus(0x1c38_4bd7);
+        let paying_bits = CompactTarget::from_consensus(0x1c19_9980);
+        let coinbase_value = 200_000;
+
+        let share_zero = TestShareBlockBuilder::new()
+            .prev_share_blockhash(BlockHash::all_zeros().to_string())
+            .share_owner(ShareOwner::CashP2pkh(miner_e_hash.to_byte_array()))
+            .payout_address(miner_e.clone())
+            .bits(minimum_bits)
+            .band(minimum_bits, minimum_bits, 1024)
+            .weak_ratio(32_768)
+            .payout_level(1)
+            .build()
+            .header;
+        let share_one = TestShareBlockBuilder::new()
+            .prev_share_blockhash(share_zero.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh(miner_b_hash.to_byte_array()))
+            .payout_address(miner_b.clone())
+            .bits(heavier_bits)
+            .band(minimum_bits, heavier_bits, 2048)
+            .weak_ratio(2_048)
+            .payout_level(1)
+            .donation(donation.clone(), 100)
+            .fee(fee.clone(), 200)
+            .build()
+            .header;
+        let uncle = TestShareBlockBuilder::new()
+            .prev_share_blockhash(share_zero.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh(miner_c_hash.to_byte_array()))
+            .payout_address(miner_c.clone())
+            .bits(minimum_bits)
+            .band(minimum_bits, minimum_bits, 1024)
+            .weak_ratio(32_768)
+            .payout_level(7)
+            .build()
+            .header;
+        let share_two = TestShareBlockBuilder::new()
+            .prev_share_blockhash(share_one.block_hash().to_string())
+            .uncles(vec![uncle.block_hash()])
+            .share_owner(ShareOwner::CashP2pkh(miner_a_hash.to_byte_array()))
+            .payout_address(miner_a.clone())
+            .bits(minimum_bits)
+            .band(minimum_bits, minimum_bits, 1024)
+            .weak_ratio(32_768)
+            .payout_level(1)
+            .build()
+            .header;
+        let share_three = TestShareBlockBuilder::new()
+            .prev_share_blockhash(share_two.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh(miner_d_hash.to_byte_array()))
+            .payout_address(miner_d.clone())
+            .bits(minimum_bits)
+            .band(ceiling_bits, minimum_bits, 2048)
+            .weak_ratio(32_768)
+            .payout_level(7)
+            .build()
+            .header;
+        let anchor = share_three.block_hash();
+        let confirmed_headers = vec![
+            ConfirmedHeaderResult {
+                height: 3,
+                blockhash: share_three.block_hash(),
+                header: share_three.clone(),
+            },
+            ConfirmedHeaderResult {
+                height: 2,
+                blockhash: share_two.block_hash(),
+                header: share_two.clone(),
+            },
+            ConfirmedHeaderResult {
+                height: 1,
+                blockhash: share_one.block_hash(),
+                header: share_one.clone(),
+            },
+            ConfirmedHeaderResult {
+                height: 0,
+                blockhash: share_zero.block_hash(),
+                header: share_zero.clone(),
+            },
+        ];
+        let uncle_hash = uncle.block_hash();
+        let uncle_header = uncle.clone();
+        let mut store = MockChainStoreHandle::default();
+        store.expect_get_chain_tip().returning(move || Ok(anchor));
+        store
+            .expect_get_block_metadata()
+            .returning(|_| Ok(metadata_at_height(3)));
+        store
+            .expect_get_confirmed_headers_in_range()
+            .returning(move |_, _| Ok(confirmed_headers.clone()));
+        store
+            .expect_get_share_headers()
+            .returning(move |_| Ok(vec![(uncle_hash, uncle_header.clone())]));
+        let mut window = PplnsWindow::new(Network::Bitcoin).for_chain(Chain::BitcoinCash);
+        window.update(&store).unwrap();
+        let paying_block = PayingBlock::new(
+            bitcoin_block_difficulty(paying_bits, Network::Bitcoin),
+            BlockHash::all_zeros(),
+        );
+
+        let credits = window
+            .get_window_credits_from_start_hash(
+                anchor,
+                paying_block,
+                &MockChainStoreHandle::default(),
+                10,
+            )
+            .unwrap();
+        let weights = window
+            .get_weights_from_start_hash(anchor, paying_block, &MockChainStoreHandle::default())
+            .unwrap();
+        let levels = weights
+            .levels
+            .clone()
+            .expect("a Bitcoin Cash window has levels");
+        let payouts = build_pplns_outputs(
+            coinbase_value,
+            &weights,
+            &None,
+            None,
+            &None,
+            None,
+            PayoutSplit::for_chain(Chain::BitcoinCash, false),
+        )
+        .unwrap();
+
+        let total_weight = weights.weights.values().sum::<u128>();
+
+        assert_eq!(
+            payees["miner_a"]["pubkey_hash_hex"],
+            miner_a_hash.to_string()
+        );
+        assert_eq!(
+            payees["miner_b"]["pubkey_hash_hex"],
+            miner_b_hash.to_string()
+        );
+        assert_eq!(
+            payees["miner_c"]["pubkey_hash_hex"],
+            miner_c_hash.to_string()
+        );
+        assert_eq!(
+            payees["miner_d"]["pubkey_hash_hex"],
+            miner_d_hash.to_string()
+        );
+        assert_eq!(
+            payees["miner_e"]["pubkey_hash_hex"],
+            miner_e_hash.to_string()
+        );
+        assert_eq!(
+            payees["donation"]["pubkey_hash_hex"],
+            BITCOIN_CASH_DONATION_PUBKEY_HASH.to_lower_hex_string()
+        );
+        assert_eq!(
+            payees["fee"]["p2sh32_hash_hex"],
+            [0x33u8; 32].to_lower_hex_string()
+        );
+        assert_eq!(
+            payees["miner_a"]["script_hex"],
+            miner_a.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            payees["miner_b"]["script_hex"],
+            miner_b.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            payees["miner_c"]["script_hex"],
+            miner_c.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            payees["miner_d"]["script_hex"],
+            miner_d.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            payees["miner_e"]["script_hex"],
+            miner_e.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            payees["donation"]["script_hex"],
+            donation.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            payees["fee"]["script_hex"],
+            fee.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            vector["weak_ceiling_compact_hex"],
+            format!("{:08x}", ceiling_bits.to_consensus())
+        );
+        assert_eq!(window.weak_ceiling, Some(ceiling_bits));
+        assert_eq!(vector["coinbase_value"], coinbase_value);
+
+        //* Share zero: at its minimum, but the chain's first share, so
+        //* credited at its own work. Outside the window.
+        let share_zero_vector = &shares["share_zero"];
+        assert_eq!(share_zero_vector["height"], 0);
+        assert_eq!(
+            share_zero_vector["bits_compact_hex"],
+            format!("{:08x}", share_zero.bits.to_consensus())
+        );
+        assert_eq!(
+            share_zero_vector["asert_bits_compact_hex"],
+            format!("{:08x}", share_zero.asert_bits.to_consensus())
+        );
+        assert_eq!(
+            share_zero_vector["wanted_bits_compact_hex"],
+            format!("{:08x}", share_zero.wanted_bits.to_consensus())
+        );
+        assert_eq!(share_zero_vector["band_cap"], share_zero.band_cap);
+        assert_eq!(share_zero_vector["weak_ratio"], share_zero.weak_ratio);
+        assert_eq!(share_zero_vector["payout_level"], share_zero.payout_level);
+        assert_eq!(
+            share_zero_vector["header_hex"],
+            serialize(&share_zero).to_lower_hex_string()
+        );
+        assert_eq!(
+            share_zero_vector["blockhash_hex"],
+            share_zero
+                .block_hash()
+                .to_byte_array()
+                .to_lower_hex_string()
+        );
+        assert_eq!(
+            share_zero_vector["work"],
+            window.base_weight(&share_zero).to_string()
+        );
+        assert_eq!(
+            share_zero_vector["child_weak_work"],
+            weak_work(&share_zero, ceiling_bits).to_string()
+        );
+        assert_eq!(
+            share_zero_vector["credited_weight"],
+            window.confirmed_entries[3].difficulty.to_string()
+        );
+
+        //* Share one: heavier than its minimum, so credited at its own work,
+        //* with a donation and a fee.
+        let share_one_vector = &shares["share_one"];
+        assert_eq!(share_one_vector["height"], 1);
+        assert_eq!(
+            share_one_vector["bits_compact_hex"],
+            format!("{:08x}", share_one.bits.to_consensus())
+        );
+        assert_eq!(
+            share_one_vector["asert_bits_compact_hex"],
+            format!("{:08x}", share_one.asert_bits.to_consensus())
+        );
+        assert_eq!(
+            share_one_vector["wanted_bits_compact_hex"],
+            format!("{:08x}", share_one.wanted_bits.to_consensus())
+        );
+        assert_eq!(share_one_vector["band_cap"], share_one.band_cap);
+        assert_eq!(share_one_vector["weak_ratio"], share_one.weak_ratio);
+        assert_eq!(share_one_vector["payout_level"], share_one.payout_level);
+        assert_eq!(
+            share_one_vector["donation"]["basis_points"],
+            share_one.donation.unwrap()
+        );
+        assert_eq!(
+            share_one_vector["fee"]["basis_points"],
+            share_one.fee.unwrap()
+        );
+        assert_eq!(
+            share_one_vector["header_hex"],
+            serialize(&share_one).to_lower_hex_string()
+        );
+        assert_eq!(
+            share_one_vector["blockhash_hex"],
+            share_one.block_hash().to_byte_array().to_lower_hex_string()
+        );
+        assert_eq!(
+            share_one_vector["work"],
+            window.base_weight(&share_one).to_string()
+        );
+        assert_eq!(
+            share_one_vector["child_weak_work"],
+            weak_work(&share_one, ceiling_bits).to_string()
+        );
+        assert_eq!(
+            share_one_vector["credited_weight"],
+            window.confirmed_entries[2].difficulty.to_string()
+        );
+
+        //* The uncle: at its minimum on share zero, credited at share zero's
+        //* weak work, which the ceiling caps.
+        let uncle_vector = &shares["uncle"];
+        assert_eq!(
+            uncle_vector["bits_compact_hex"],
+            format!("{:08x}", uncle.bits.to_consensus())
+        );
+        assert_eq!(
+            uncle_vector["asert_bits_compact_hex"],
+            format!("{:08x}", uncle.asert_bits.to_consensus())
+        );
+        assert_eq!(
+            uncle_vector["wanted_bits_compact_hex"],
+            format!("{:08x}", uncle.wanted_bits.to_consensus())
+        );
+        assert_eq!(uncle_vector["band_cap"], uncle.band_cap);
+        assert_eq!(uncle_vector["weak_ratio"], uncle.weak_ratio);
+        assert_eq!(uncle_vector["payout_level"], uncle.payout_level);
+        assert_eq!(
+            uncle_vector["header_hex"],
+            serialize(&uncle).to_lower_hex_string()
+        );
+        assert_eq!(
+            uncle_vector["blockhash_hex"],
+            uncle.block_hash().to_byte_array().to_lower_hex_string()
+        );
+        assert_eq!(uncle_vector["work"], window.base_weight(&uncle).to_string());
+        assert_eq!(
+            uncle_vector["credited_weight"],
+            window.confirmed_entries[1].uncle_entries[0]
+                .difficulty
+                .to_string()
+        );
+
+        //* Share two: at its minimum on share one, credited at share one's
+        //* weak work; names the uncle.
+        let share_two_vector = &shares["share_two"];
+        assert_eq!(share_two_vector["height"], 2);
+        assert_eq!(
+            share_two_vector["bits_compact_hex"],
+            format!("{:08x}", share_two.bits.to_consensus())
+        );
+        assert_eq!(
+            share_two_vector["asert_bits_compact_hex"],
+            format!("{:08x}", share_two.asert_bits.to_consensus())
+        );
+        assert_eq!(
+            share_two_vector["wanted_bits_compact_hex"],
+            format!("{:08x}", share_two.wanted_bits.to_consensus())
+        );
+        assert_eq!(share_two_vector["band_cap"], share_two.band_cap);
+        assert_eq!(share_two_vector["weak_ratio"], share_two.weak_ratio);
+        assert_eq!(share_two_vector["payout_level"], share_two.payout_level);
+        assert_eq!(
+            share_two_vector["header_hex"],
+            serialize(&share_two).to_lower_hex_string()
+        );
+        assert_eq!(
+            share_two_vector["blockhash_hex"],
+            share_two.block_hash().to_byte_array().to_lower_hex_string()
+        );
+        assert_eq!(
+            share_two_vector["work"],
+            window.base_weight(&share_two).to_string()
+        );
+        assert_eq!(
+            share_two_vector["credited_weight"],
+            window.confirmed_entries[1].difficulty.to_string()
+        );
+
+        //* Share three, the anchor: heavier than its minimum.
+        let share_three_vector = &shares["share_three"];
+        assert_eq!(share_three_vector["height"], 3);
+        assert_eq!(
+            share_three_vector["bits_compact_hex"],
+            format!("{:08x}", share_three.bits.to_consensus())
+        );
+        assert_eq!(
+            share_three_vector["asert_bits_compact_hex"],
+            format!("{:08x}", share_three.asert_bits.to_consensus())
+        );
+        assert_eq!(
+            share_three_vector["wanted_bits_compact_hex"],
+            format!("{:08x}", share_three.wanted_bits.to_consensus())
+        );
+        assert_eq!(share_three_vector["band_cap"], share_three.band_cap);
+        assert_eq!(share_three_vector["weak_ratio"], share_three.weak_ratio);
+        assert_eq!(share_three_vector["payout_level"], share_three.payout_level);
+        assert_eq!(
+            share_three_vector["header_hex"],
+            serialize(&share_three).to_lower_hex_string()
+        );
+        assert_eq!(
+            share_three_vector["blockhash_hex"],
+            share_three
+                .block_hash()
+                .to_byte_array()
+                .to_lower_hex_string()
+        );
+        assert_eq!(
+            share_three_vector["work"],
+            window.base_weight(&share_three).to_string()
+        );
+        assert_eq!(
+            share_three_vector["credited_weight"],
+            window.confirmed_entries[0].difficulty.to_string()
+        );
+
+        //* The paying block and the window it sizes.
+        assert_eq!(
+            vector["paying_block"]["bits_compact_hex"],
+            format!("{:08x}", paying_bits.to_consensus())
+        );
+        assert_eq!(
+            vector["paying_block"]["bch_prev_hex"],
+            BlockHash::all_zeros().to_byte_array().to_lower_hex_string()
+        );
+        assert_eq!(
+            vector["paying_block"]["difficulty"],
+            paying_block.claimed_difficulty as u64
+        );
+        assert_eq!(
+            vector["paying_block"]["work_target"],
+            window
+                .work_target(paying_block.claimed_difficulty)
+                .unwrap()
+                .to_string()
+        );
+        assert_eq!(vector["window"]["paying_height"], credits.anchor_height + 1);
+        assert_eq!(
+            vector["window"]["maturity_skip"],
+            window.immature_share_count(4)
+        );
+        assert_eq!(
+            vector["window"]["window_shares"].as_array().unwrap().len(),
+            credits.window_share_count
+        );
+        assert_eq!(
+            vector["window"]["newest_height"],
+            credits.newest_height.unwrap()
+        );
+        assert_eq!(
+            vector["window"]["oldest_height"],
+            credits.oldest_height.unwrap()
+        );
+
+        //* Weights, levels and the draw.
+        assert_eq!(weights.weights.len(), 6);
+        assert!(!weights.weights.contains_key(&miner_e));
+        assert_eq!(
+            vector["weights"]["miner_a"],
+            weights.weights[&miner_a].to_string()
+        );
+        assert_eq!(
+            vector["weights"]["miner_b"],
+            weights.weights[&miner_b].to_string()
+        );
+        assert_eq!(
+            vector["weights"]["miner_c"],
+            weights.weights[&miner_c].to_string()
+        );
+        assert_eq!(
+            vector["weights"]["miner_d"],
+            weights.weights[&miner_d].to_string()
+        );
+        assert_eq!(
+            vector["weights"]["donation"],
+            weights.weights[&donation].to_string()
+        );
+        assert_eq!(vector["weights"]["fee"], weights.weights[&fee].to_string());
+        assert_eq!(vector["weights"]["total"], total_weight.to_string());
+        assert_eq!(
+            vector["levels"]["miner_a"],
+            levels.level_of(&miner_a).unwrap()
+        );
+        assert_eq!(
+            vector["levels"]["miner_b"],
+            levels.level_of(&miner_b).unwrap()
+        );
+        assert_eq!(
+            vector["levels"]["miner_c"],
+            levels.level_of(&miner_c).unwrap()
+        );
+        assert_eq!(
+            vector["levels"]["miner_d"],
+            levels.level_of(&miner_d).unwrap()
+        );
+        assert!(vector["levels"]["donation"].is_null());
+        assert_eq!(levels.level_of(&donation), None);
+        assert!(vector["levels"]["fee"].is_null());
+        assert_eq!(levels.level_of(&fee), None);
+        assert_eq!(levels.parent_share(), anchor);
+        assert_eq!(
+            vector["pro_rata_amounts"]["donation"],
+            (coinbase_value as u128 * weights.weights[&donation] / total_weight) as u64
+        );
+        assert_eq!(
+            vector["pro_rata_amounts"]["fee"],
+            (coinbase_value as u128 * weights.weights[&fee] / total_weight) as u64
+        );
+        assert_eq!(
+            vector["pro_rata_amounts"]["miner_c"],
+            (coinbase_value as u128 * weights.weights[&miner_c] / total_weight) as u64
+        );
+        assert_eq!(
+            vector["pro_rata_amounts"]["miner_a"],
+            (coinbase_value as u128 * weights.weights[&miner_a] / total_weight) as u64
+        );
+        assert_eq!(
+            vector["pro_rata_amounts"]["miner_d"],
+            (coinbase_value as u128 * weights.weights[&miner_d] / total_weight) as u64
+        );
+        assert_eq!(
+            vector["pro_rata_amounts"]["miner_b"],
+            (coinbase_value as u128 * weights.weights[&miner_b] / total_weight) as u64
+        );
+        assert_eq!(
+            vector["pro_rata_amounts"]["remainder_to_miner_b"],
+            payouts.outputs[4].amount.to_sat()
+                - (coinbase_value as u128 * weights.weights[&miner_b] / total_weight) as u64
+        );
+        assert_eq!(vector["draw"]["level"], 7);
+        assert!(miner_c.script_pubkey() < miner_d.script_pubkey());
+        assert_eq!(vector["draw"]["level_amount"], level_amount(7));
+        assert_eq!(vector["draw"]["seed"], draw_seed(anchor, 7));
+        assert_eq!(
+            vector["draw"]["winnings"],
+            serde_json::json!(draw_group(
+                &[22_499, 49_999],
+                level_amount(7),
+                draw_seed(anchor, 7)
+            ))
+        );
+        assert_eq!(
+            vector["draw"]["amounts"],
+            serde_json::json!([22_499, 49_999])
+        );
+
+        //* The coinbase outputs, in order.
+        assert!(payouts.tree.is_none());
+        assert_eq!(payouts.outputs.len(), 5);
+        assert_eq!(
+            vector["outputs"][0]["script_hex"],
+            payouts.outputs[0].address.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            vector["outputs"][0]["value"],
+            payouts.outputs[0].amount.to_sat()
+        );
+        assert_eq!(
+            vector["outputs"][1]["script_hex"],
+            payouts.outputs[1].address.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            vector["outputs"][1]["value"],
+            payouts.outputs[1].amount.to_sat()
+        );
+        assert_eq!(
+            vector["outputs"][2]["script_hex"],
+            payouts.outputs[2].address.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            vector["outputs"][2]["value"],
+            payouts.outputs[2].amount.to_sat()
+        );
+        assert_eq!(
+            vector["outputs"][3]["script_hex"],
+            payouts.outputs[3].address.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            vector["outputs"][3]["value"],
+            payouts.outputs[3].amount.to_sat()
+        );
+        assert_eq!(
+            vector["outputs"][4]["script_hex"],
+            payouts.outputs[4].address.script_pubkey().to_hex_string()
+        );
+        assert_eq!(
+            vector["outputs"][4]["value"],
+            payouts.outputs[4].amount.to_sat()
+        );
+        assert_eq!(payouts.outputs[0].address, donation);
+        assert_eq!(payouts.outputs[1].address, fee);
+        assert_eq!(payouts.outputs[2].address, miner_c);
+        assert_eq!(payouts.outputs[3].address, miner_a);
+        assert_eq!(payouts.outputs[4].address, miner_b);
     }
 }

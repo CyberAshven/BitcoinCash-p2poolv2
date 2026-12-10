@@ -1,0 +1,86 @@
+{
+  "source_commit": "5e6be0b6",
+  "description": "Bitcoin Cash coinbase, share commitment and coinbase proof vectors for docs/porting/spec/06-coinbase-and-commitments.md (sections 7, 8 and 12). Computed by the reference implementation and checked by name, so this file cannot drift from the code: bch_share_commitment by shares::share_commitment::tests::bch_share_commitment_preimage_and_hash_match_the_porting_vector (p2poolv2_lib/src/shares/share_commitment.rs), bch_worked_layout_coinbase by stratum::work::coinbase::tests::test_bch_worked_layout_coinbase_matches_the_porting_vector (p2poolv2_lib/src/stratum/work/coinbase.rs), bch_worked_layout_coinbase_proof by shares::coinbase_proof::tests::bch_coinbase_proof_of_the_worked_layout_matches_the_porting_vector (p2poolv2_lib/src/shares/coinbase_proof.rs). The three entries chain: the coinbase ends with the commitment hash of bch_share_commitment, and the proof is taken from that coinbase.",
+  "field_notes": {
+    "_hex fields": "Lowercase hex of the bytes exactly as serialized or hashed. Hashes (block hashes, txids, merkle nodes, commitment hash, roots) are in internal byte order, the order they are written on the wire, not the reversed order RPC displays. A field ending in _display is the reversed, RPC display form.",
+    "_compact_hex fields": "A compact target (nBits) as the 32-bit number written in big-endian hex, as in 0x1c1c25eb; it serializes little-endian (eb251c1c).",
+    "pubkey_hash_hex": "The 20-byte HASH160 of a public key. Every address in these vectors is on Bitcoin Cash mainnet (network class 0). P2PKH script: 76a914 <hash> 88ac.",
+    "fee_p2sh32_hash_hex": "The 32-byte script hash of a P2SH32 address. Script: aa20 <hash> 87.",
+    "donation_address_text, fee_address_text": "The address text the commitment hashes for an optional address (section 7): legacy base58check for P2PKH, CashAddr for P2SH32.",
+    "preimage_hex": "The bytes whose single SHA256 is the commitment hash, fields 1 to 17 of the table in section 7, in order. No declared coinbase and no pool-built token root, so fields 14 and 15 are absent.",
+    "nanoseconds": "The scriptSig's nanosecond timestamp as an unsigned 64-bit integer (above 2^53: parse it as an integer, not a double). nanoseconds_le_hex is the same value as written.",
+    "aux_flags_hex": "The template's coinbaseaux flags. The template had none; an absent or empty value becomes this one 00 byte (parse_flags).",
+    "extranonce1_hex, extranonce2_hex": "The 4-byte and 8-byte extranonce parts; the scriptSig pushes them as one 12-byte item, extranonce1 first.",
+    "payees": "Direct payees in canonical order, each a P2PKH payee and its value in satoshis.",
+    "merge_mining_output_hex": "Output 0, the exact empty CTMM merge-mining record (root all zeros, tree height 0, salt 0).",
+    "padding_length": "n, the zero bytes pushed by the padding output (section 4.4).",
+    "prefix_length": "Serialized coinbase bytes before the commitment output: coinbase_size - 47, a multiple of 64.",
+    "midstate_hex": "SHA256 state after prefix_length bytes: the eight 32-bit words H0..H7, each big-endian.",
+    "proof_hex": "The CoinbaseProof encoding: midstate (32), prefix_length (u32 little-endian), share_witness_root (32).",
+    "merkle_branch_hex": "A made-up template merkle branch, right-hand siblings from the coinbase up.",
+    "merkle_root_hex": "SHA256d fold of the coinbase txid with merkle_branch_hex: cur = SHA256d(cur || entry) per entry."
+  },
+  "bch_share_commitment": {
+    "prev_share_blockhash_hex": "b45b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000",
+    "uncles_hex": [
+      "5c4b3a291807f6e5d4c3b2a1908f7e6d5c4b3a291807f6e5d4c3b2a100000000"
+    ],
+    "bits_compact_hex": "1c1c25eb",
+    "time": 1700000000,
+    "donation_pubkey_hash_hex": "b25a2f0a68073fad864f684bf26e350b4526354b",
+    "donation_basis_points": 100,
+    "fee_p2sh32_hash_hex": "3333333333333333333333333333333333333333333333333333333333333333",
+    "fee_basis_points": 50,
+    "share_witness_root_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+    "share_version": 1,
+    "desired_share_version": 1,
+    "wanted_bits_compact_hex": "1c1c25eb",
+    "band_cap": 2048,
+    "asert_bits_compact_hex": "1c384bd7",
+    "payout_level": 3,
+    "weak_ratio": 32768,
+    "weak_count": 2,
+    "weak_asking": 1,
+    "weak_root_hex": "5555555555555555555555555555555555555555555555555555555555555555",
+    "miner_pubkey_hash_hex": "751e76e8199196d454941c45d1b3a323f1433bd6",
+    "donation_address_text": "1HG3KDvUYZRGDFJTjUJPBToxiNjGm3BvyX",
+    "fee_address_text": "bitcoincash:pvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxqjtayq6y",
+    "preimage_hex": "b45b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000015c4b3a291807f6e5d4c3b2a1908f7e6d5c4b3a291807f6e5d4c3b2a100000000eb251c1c00f153650122314847334b447655595a524744464a546a554a5042546f78694e6a476d334276795864000149626974636f696e636173683a7076656e7876656e7876656e7876656e7876656e7876656e7876656e7876656e7876656e7876656e7876656e7876656e7876656e78716a7461797136793200000000000000000000000000000000000000000000000000000000000000000022010000000100000024eb251c1c00080000d74b381c25032600800000020001005555555555555555555555555555555555555555555555555555555555555555001976a914751e76e8199196d454941c45d1b3a323f1433bd688ac2014751e76e8199196d454941c45d1b3a323f1433bd6",
+    "commitment_hash_hex": "93e397a28aa185f73685805446272506be1a3cc399071f6c7579ce8081e802b5"
+  },
+  "bch_worked_layout_coinbase": {
+    "version": 2,
+    "height": 506,
+    "aux_flags_hex": "00",
+    "extranonce1_hex": "f0e1d2c3",
+    "extranonce2_hex": "0011223344556677",
+    "nanoseconds": 1700000000123456789,
+    "nanoseconds_le_hex": "15cd853dfe9c9717",
+    "coinbase_tag_text": "P2Poolv2",
+    "payees": [
+      {
+        "pubkey_hash_hex": "06afd46bcdfd22ef94ac122aa11f241244a37ecc",
+        "value": 312500000
+      }
+    ],
+    "script_sig_hex": "02fa0101000cf0e1d2c300112233445566770815cd853dfe9c9717085032506f6f6c7632",
+    "merge_mining_output_hex": "00000000000000002c6a2a43544d4d0200000000000000000000000000000000000000000000000000000000000000000000000000",
+    "padding_length": 11,
+    "prefix_length": 192,
+    "coinbase_size": 239,
+    "coinbase_hex": "02000000010000000000000000000000000000000000000000000000000000000000000000ffffffff2402fa0101000cf0e1d2c300112233445566770815cd853dfe9c9717085032506f6f6c7632feffffff0400000000000000002c6a2a43544d4d0200000000000000000000000000000000000000000000000000000000000000000000000000205fa012000000001976a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac00000000000000000d6a0b00000000000000000000000000000000000000226a2093e397a28aa185f73685805446272506be1a3cc399071f6c7579ce8081e802b5f9010000",
+    "txid_hex": "3a0af9d3d723bf9f779d19052966072c3471391197c91f12c22ddaf1f4755ac9",
+    "txid_display": "c95a75f4f1da2dc2121fc997113971342c07662905199d779fbf23d7d3f90a3a"
+  },
+  "bch_worked_layout_coinbase_proof": {
+    "share_witness_root_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+    "midstate_hex": "1c814dc2ab33f1171c5640b7cdfce7cd4e2ed2e41e5d11b5c1b7fb0dd068d9d2",
+    "prefix_length": 192,
+    "proof_hex": "1c814dc2ab33f1171c5640b7cdfce7cd4e2ed2e41e5d11b5c1b7fb0dd068d9d2c00000000000000000000000000000000000000000000000000000000000000000000000",
+    "merkle_branch_hex": [
+      "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "f0e0d0c0b0a090807060504030201000f1e1d1c1b1a191817161514131211101"
+    ],
+    "merkle_root_hex": "3841ac7001df1c3289a70f144bbfbac66bf987dd3377a0daa758cdcdc8f881e6"
+  }
+}

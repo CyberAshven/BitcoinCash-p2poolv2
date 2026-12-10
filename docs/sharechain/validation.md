@@ -112,7 +112,9 @@ the body against the header using the share alone:
    the share transaction root the header's coinbase proof carries. Repeats
    are refused because a merkle tree pairs the last node of an odd level
    with itself, so a repeated last transaction leaves the root unchanged
-   (CVE-2012-2459).
+   (CVE-2012-2459). On Bitcoin Cash none of them carries witness data
+   (`validate_body_matches_header`): txid must equal wtxid, so a
+   witness-stuffed copy cannot replace a stored transaction.
 2. The share coinbase is exactly the one the header implies.
 3. The Bitcoin Cash coinbase has the transaction id the coinbase proof gives,
    and carries no witness.
@@ -122,6 +124,12 @@ the body against the header using the share alone:
    weak root. A body served after the weak shares were pruned carries that
    merkle root and the summary instead, and passes when the two hash to the
    weak root ([Pruning](../architecture/pruning.md), "Weak Shares").
+
+A separate rule needs no context and is not a bad-copy check: no share
+transaction after index 0 may be coinbase-shaped
+(`validate_coinbase_only_at_index_zero`). It runs on arrival and in both
+validation tiers, so a share that breaks it is Invalid at any depth,
+including below the payout depth.
 
 A body that fails is a bad copy, not a bad share: the node discards it and can
 fetch the share again from another peer. Once a body passes, the proof of
@@ -223,8 +231,10 @@ carries. The rebuild covers:
 A share whose coinbase pays anyone a different amount is invalid.
 
 Payouts from the share chain are Bitcoin Cash coinbase outputs. Bitcoin Cash
-itself makes them spendable after 100 blocks (`COINBASE_MATURITY` in BCHN's
-`src/consensus/consensus.h`); the share chain adds no wait of its own to them.
+itself makes them spendable after 60,000 ticks (CHIP-2025-03): 100
+ten-minute blocks, or 1,000 one-minute blocks once a network switches
+(`BCH_COINBASE_MATURITY_TICKS`, `p2poolv2_lib/src/shares/bch_asert.rs`); the
+share chain adds no wait of its own to them.
 
 ## Share transactions are valid
 
@@ -314,6 +324,8 @@ Shares within `BCH_PAYOUT_DEPTH` (121,063 shares) of the tip are fully validated
 every share a coinbase near the tip can pay. Deeper shares, met while a new
 node syncs, get every check above except the payout, uncle-body and share
 transaction checks (`is_within_payout_depth`, `validate_below_pplns_depth`).
+The coinbase-at-index-0 rule is the exception among transaction rules: it
+runs at every depth.
 
 A check that cannot be decided is never a verdict. A share whose parent or
 uncle has not arrived waits for it. A share whose PPLNS window reaches below
