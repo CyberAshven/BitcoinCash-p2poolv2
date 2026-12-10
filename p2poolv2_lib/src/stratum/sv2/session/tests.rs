@@ -107,24 +107,18 @@ where
 fn decode_success_flags(frame: &[u8]) -> u32 {
     let mut connection = Sv2Connection::new(registry());
     connection.inbox.extend_from_slice(frame);
-    let room = connection.decoder.writable_len();
-    connection
-        .decoder
-        .writable()
-        .copy_from_slice(&connection.inbox[..room]);
-    connection.inbox.drain(..room);
-    let mut payload_frame = match connection.decoder.next_frame().unwrap() {
-        Decoded::Frame(frame) => frame,
-        Decoded::Incomplete(_) => {
-            let room = connection.decoder.writable_len();
-            connection
-                .decoder
-                .writable()
-                .copy_from_slice(&connection.inbox[..room]);
-            connection.inbox.drain(..room);
-            match connection.decoder.next_frame().unwrap() {
-                Decoded::Frame(frame) => frame,
-                Decoded::Incomplete(_) => panic!("response frame did not complete"),
+    let mut payload_frame = loop {
+        match connection.decoder.next_frame().unwrap() {
+            Decoded::Frame(frame) => break frame,
+            Decoded::Incomplete => {
+                let room = connection.decoder.read_len();
+                assert!(
+                    connection.inbox.len() >= room,
+                    "response frame did not complete"
+                );
+                connection.decoder.read_buf()[..room].copy_from_slice(&connection.inbox[..room]);
+                connection.decoder.advance(room).unwrap();
+                connection.inbox.drain(..room);
             }
         }
     };
@@ -671,7 +665,7 @@ fn custom_job(token: &[u8]) -> SetCustomMiningJob<'_> {
         token: B0255::new(token).unwrap(),
         version: 1,
         prev_hash: U256::new(&[0u8; 32]).unwrap(),
-        min_ntime: 0,
+        ntime_start: 0,
         nbits: 0x1d00ffff,
         coinbase_tx_version: 2,
         coinbase_prefix: B0255::new(&[]).unwrap(),

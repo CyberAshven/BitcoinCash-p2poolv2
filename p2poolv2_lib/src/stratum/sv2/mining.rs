@@ -485,7 +485,7 @@ impl MiningChannels {
             && let Some(asert) = self.ctx.token_asert()
             && let Err(reason) = asert.check_header_bits_for_peers(
                 CompactTarget::from_consensus(request.nbits),
-                request.min_ntime,
+                request.ntime_start,
                 u64::from(job.blocktemplate.height),
                 job.blocktemplate
                     .previousblockhash
@@ -785,7 +785,7 @@ impl MiningChannels {
             MESSAGE_TYPE_UPDATE_CHANNEL => {
                 let request =
                     UpdateChannel::from_bytes(payload).map_err(|error| error.to_string())?;
-                self.update(request.channel_id, request.maximum_target.as_bytes())
+                self.update(request.channel_id, request.max_target.as_bytes())
             }
             MESSAGE_TYPE_CLOSE_CHANNEL => {
                 let request =
@@ -829,7 +829,7 @@ impl MiningChannels {
         }
     }
 
-    /// Apply a device's new `maximum_target` and answer with the channel's
+    /// Apply a device's new `max_target` and answer with the channel's
     /// target, capped by it. Proxies such as the reference translator send
     /// `UpdateChannel` as their hashrate changes. The nominal hashrate is not
     /// used: vardiff sets the target from submitted shares, as on SV1.
@@ -861,7 +861,7 @@ impl MiningChannels {
         Ok(vec![encode_frame(
             SetTarget {
                 channel_id,
-                maximum_target: u256(&target)?,
+                target: u256(&target)?,
             },
             MESSAGE_TYPE_SET_TARGET,
         )?])
@@ -1261,7 +1261,7 @@ impl MiningChannels {
             frames.push(encode_frame(
                 SetTarget {
                     channel_id,
-                    maximum_target: u256(&target)?,
+                    target: u256(&target)?,
                 },
                 MESSAGE_TYPE_SET_TARGET,
             )?);
@@ -1309,7 +1309,7 @@ impl MiningChannels {
                     NewMiningJob {
                         channel_id,
                         job_id: channel_job_id,
-                        min_ntime,
+                        ntime_start: min_ntime,
                         version,
                         merkle_root: u256(merkle_root.as_byte_array())?,
                     },
@@ -1330,7 +1330,7 @@ impl MiningChannels {
                     NewExtendedMiningJob {
                         channel_id,
                         job_id: channel_job_id,
-                        min_ntime,
+                        ntime_start: min_ntime,
                         version,
                         version_rolling_allowed: self.version_mask != 0,
                         merkle_path: Seq0255::new(path).map_err(|error| error.to_string())?,
@@ -1349,7 +1349,7 @@ impl MiningChannels {
                     channel_id,
                     job_id: channel_job_id,
                     prev_hash: u256(prev_hash.as_byte_array())?,
-                    min_ntime: template.curtime,
+                    ntime_start: template.curtime,
                     nbits,
                 },
                 MESSAGE_TYPE_MINING_SET_NEW_PREV_HASH,
@@ -1516,7 +1516,7 @@ impl MiningChannels {
             frames.push(encode_frame(
                 SetTarget {
                     channel_id: submission.channel_id,
-                    maximum_target: u256(&target)?,
+                    target: u256(&target)?,
                 },
                 MESSAGE_TYPE_SET_TARGET,
             )?);

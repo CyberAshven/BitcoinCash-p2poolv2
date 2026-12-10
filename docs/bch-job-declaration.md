@@ -134,7 +134,7 @@ node's log, unless a code is given.
    chain.
 5. The header has the previous block hash and nBits of the token's
    template, changes version bits only inside the node's version mask, and
-   has `min_ntime` at or after the template's `mintime` and at most 7,200
+   has `ntime_start` at or after the template's `mintime` and at most 7,200
    seconds ahead.
 6. The coinbase is as above: version, sequence, lock time, a Bitcoin Cash
    P2PKH share owner, a valid output 0, a value within BCH's money range,
