@@ -113,7 +113,7 @@ Already correct for Bitcoin Cash:
 - CTOR, the BIP34 height push, the 100-byte scriptSig, coinbase version 2,
   sequence `0xfffffffe` and lock time height - 1, BIP320 version rolling,
   SIGHASH_FORKID, BCH Schnorr, CashAddr, dust thresholds (546, 540, 576),
-  the 100-block maturity of payout outputs, ASERT, and the window of three
+  the 60,000-tick maturity of payout outputs, ASERT, and the window of three
   blocks of work.
 - The midstate-and-tail share proof is constant in size whatever the
   coinbase size.

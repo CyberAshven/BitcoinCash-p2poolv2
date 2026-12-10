@@ -278,7 +278,9 @@ password: x                                (or p2p=<share address> if miner_addr
 ```
 
 Payouts arrive in the coinbase of each block the pool finds and are spendable
-after 100 blocks, as for any Bitcoin Cash coinbase.
+about 17 hours later, as for any Bitcoin Cash coinbase: 1,000 one-minute
+blocks on chipnet, and 100 ten-minute blocks on mainnet until its switch to
+one-minute blocks on 2027-05-15.
 
 With no template for 60 seconds, the node withdraws work and closes the
 miners' connections, so a miner with a backup pool fails over. The log says

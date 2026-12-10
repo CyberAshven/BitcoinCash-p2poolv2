@@ -129,7 +129,7 @@ and [the Bitcoin assumptions audit](bch-btc-assumptions-audit.md), A1 and M1.
 
 **A made-up or hostile BCH chain** fed to a node through its templates.
 **Mitigated, not yet run on chipnet:** shares carry the BCH headers they
-build on, every node checks them (aserti3-2d and chipnet's 20-minute rule),
+build on, every node checks them (aserti3-2d and chipnet's difficulty-1 rule),
 and a coinbase pays only work on its block's BCH chain, give or take one
 block ([Mining on the current chain](sharechain/current-chain.md)). A hostile
 fork is paid for at most its first two block intervals, and BCHN finalizes

@@ -575,6 +575,13 @@ format and genesis re-pin.
 - README rewritten for the Bitcoin Cash fork (#31).
 - The Rust/WASM dashboard looks and behaves like the node's own and takes
   its stylesheets from the node's assets (#25).
+- Docs: a payout is spendable 60,000 ticks after its block, about 17 hours:
+  1,000 one-minute blocks on chipnet, and 100 ten-minute blocks on mainnet
+  until its switch on 2027-05-15. The quickstart, the miner options and
+  requirements pages, the website and the design pages said 100 blocks, a
+  tenth of the wait on chipnet. Chipnet's difficulty-1 rule is no longer
+  called a 20-minute rule: the gap is twice the block interval, 2 minutes
+  after a one-minute block.
 
 ### Removed
 

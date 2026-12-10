@@ -201,7 +201,8 @@ ten times as long, and the cap binds under 0.15%.
   10-second shares. The idea is reimplemented here; no v1 code is copied
   (plan decision 10).
 - **Minimum-difficulty headers.** Chipnet and testnet accept a difficulty-1
-  block 20 minutes after its parent, and every regtest block is at the
+  block more than twice the block interval after its parent (20 minutes for a
+  ten-minute block, 2 for a one-minute one), and every regtest block is at the
   proof-of-work limit. Such a header says nothing about the pool's block
   rate, so a `D` of 1 or less pays `W` shares, as on Bitcoin, instead of
   shrinking the window to one share. Falling back to an older header was
