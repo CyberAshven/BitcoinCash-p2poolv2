@@ -24,6 +24,9 @@ drift; search the symbol named next to them.
    - [adapters/ckpool.md](adapters/ckpool.md) for CKPool (C)
    - [adapters/c-cpp.md](adapters/c-cpp.md) for a pool written in C or C++
      that is not CKPool
+6. [bch-sv2-extensions.md](bch-sv2-extensions.md) whenever the work touches
+   Stratum V2 Job Declaration or a Template Provider. Its extensions are
+   mandatory in those roles.
 
 Do not start by opening the Rust tree and translating files. The Rust is
 the reference for a check, not a file-by-file map.
@@ -36,6 +39,12 @@ Stratum V2 or Job Declaration. That is the first column of
 [README.md](README.md#two-ways-to-join). CKPool, Miningcore, and a C or C++
 pool all keep their own stratum server, vardiff, and banning. The share
 chain cannot fork, because the reference node applies every rule.
+
+A Job Declaration client on that route MUST implement the BCH extension
+`0x5052`, and in Full-Template mode `0x4C54` as well
+([bch-sv2-extensions.md](bch-sv2-extensions.md)). Without `0x5052` no
+declared job is paid; without `0x4C54` a large Bitcoin Cash template cannot
+be declared. Mining channels alone need neither.
 
 Port sections 01 to 08 only when the share chain has to live inside the
 pool process. That is the large option. A wrong byte gets the peer's shares
@@ -66,6 +75,9 @@ Copy these values. Do not re-derive them from a paraphrase.
 | Median time | `MTP_WINDOW` | 11 |
 | Cash share owner | `CASH_P2PKH_TAG`, hash length | `0x20`, 20 bytes |
 | Payout level | `MIN_PAYOUT_LEVEL` to `MAX_PAYOUT_LEVEL` | 1 to 7 |
+| SV2 payout outputs extension | `PAYOUT_OUTPUTS_EXTENSION` | `0x5052` |
+| SV2 large templates extension | `LARGE_TEMPLATES_EXTENSION` | `0x4C54` |
+| Verify anchor depth | `MAX_VERIFY_ANCHOR_DEPTH` | 100 shares |
 
 Also copy the outputs of these tests, and require the same outputs before
 writing the next section. The inputs are the arguments in each test; the
@@ -114,6 +126,10 @@ each milestone. Do not translate a Rust file into a same-named C file.
   share chain.
 - A sentence under "Still open". That is unknown. It is not a choice. The
   "Settled" lists are rules: follow them.
+- An sv2-spec draft of a payout or large-template extension. `0x0003`,
+  `0x0004` and the drafts before them are not what P2Pool speaks; the BCH
+  extensions are specified only in this repository
+  ([bch-sv2-extensions.md](bch-sv2-extensions.md#why-they-are-ours-to-keep)).
 
 ## If a coding agent is doing the port
 

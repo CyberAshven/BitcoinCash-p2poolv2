@@ -146,6 +146,12 @@ per-peer limit. Then:
 4. Bump the "Source of truth" commit at the top of each spec section you
    checked.
 
+The BCH Stratum V2 extensions `0x5052` and `0x4C54` are mandatory for
+other pool software in the roles `docs/porting/bch-sv2-extensions.md`
+lists. A change to either one's messages, negotiation or grant rules
+updates its page under `docs/architecture/` and that porting page in the
+same pull request.
+
 The `Share-chain docs` workflow fails a pull request that touches the
 share-chain code without touching `docs/sharechain/` or `docs/porting/`.
 A pure refactor, performance change or log change takes the label

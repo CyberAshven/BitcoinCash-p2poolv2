@@ -87,3 +87,52 @@ way to find an encoding or arithmetic bug.
       shares, unknown-parent shares, oversized messages and slow reads.
 - [ ] Runs on chipnet for a week next to a reference node without
       diverging.
+
+## BCH SV2 extensions
+
+Mandatory for every role that
+[bch-sv2-extensions.md](bch-sv2-extensions.md#who-must-implement-what)
+names, whatever milestone the share chain work has reached. A pool that only
+opens mining channels on a node skips this section.
+
+Job Declaration client (role A):
+
+- [ ] Sends `RequestExtensions` right after `SetupConnection.Success`
+      listing `0x5052`, and `0x4C54` too in Full-Template mode, and gets
+      both granted by a reference node.
+- [ ] Builds each declared coinbase from `RequestPayoutOutputs.Success`
+      alone: outputs and order, version, sequence, lock time, and
+      `coinbase_prefix` directly before the extranonce. The reference node
+      installs the job, and the miner appears in its later coinbases.
+- [ ] On `PayoutOutputsStale` keeps hashing, allocates a new token and asks
+      again; does not fail over on `stale-payout-outputs`.
+- [ ] Checks the last output against the share commitment it computes
+      locally, and compares a `VerifyPayoutOutputs` answer from a second
+      reference node byte for byte.
+- [ ] Full-Template: declares a chipnet or regtest template of more than
+      65,535 transactions with `DeclareMiningJob.Transactions` pages,
+      answers `ProvideMissingTransactions.Positions` with partial replies,
+      and the reference node installs the job.
+
+Native peer serving Job Declaration (role B):
+
+- [ ] Grants `0x5052` to every Job Declaration connection that asks while
+      it serves mining, and `0x4C54` to every Full-Template one.
+- [ ] For the same token, identity and template, its
+      `RequestPayoutOutputs.Success` and `VerifyPayoutOutputs.Success`
+      payloads equal a reference node's byte for byte, and each answers the
+      other's `VerifyPayoutOutputs` with the same bytes.
+- [ ] Sends `PayoutOutputsStale` when its anchor share or Bitcoin Cash tip
+      changes, and answers every error code of the full specification in
+      the same cases as the reference node.
+- [ ] Takes a declaration of more than 65,535 transactions and asks for
+      missing positions with `0x02` once they pass a `U16`.
+
+Template Distribution client (any role):
+
+- [ ] Asks a Template Provider for `0x4C54` before
+      `CoinbaseOutputConstraints`; after a bounded wait without an answer,
+      carries on with standard Template Distribution.
+- [ ] In push mode, rebuilds full and delta templates, checks each list
+      against `NewTemplate.merkle_path`, and on a mismatch drops the list
+      and reconnects.

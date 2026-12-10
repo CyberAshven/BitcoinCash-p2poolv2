@@ -328,13 +328,16 @@ toward it:
 
 - **Stratum V2 channels or Job Declaration.** The usual route: the pool
   opens one Stratum V2 channel per payout address on the node, or declares
-  jobs with the `0x5052` extension
+  jobs through Job Declaration
   ([../../miner-options.md](../../miner-options.md#stratum-v2),
-  [../../bch-job-declaration.md](../../bch-job-declaration.md),
-  [../../architecture/sv2-payout-extension.md](../../architecture/sv2-payout-extension.md)).
-  This fork has no Stratum V2 code, so this means writing an SV2 client
-  (Noise, binary framing, extended channels) in CKPool or beside it. That
-  is still smaller than the native port, and carries no consensus risk.
+  [../../bch-job-declaration.md](../../bch-job-declaration.md)).
+  Declaring jobs MUST use the BCH extension `0x5052`, and `0x4C54` as well
+  in Full-Template mode
+  ([../bch-sv2-extensions.md](../bch-sv2-extensions.md)); channels alone
+  need neither. This fork has no Stratum V2 code, so this means writing an
+  SV2 client (Noise, binary framing, extended channels) in CKPool or beside
+  it. That is still smaller than the native port, and carries no consensus
+  risk.
 - **Point miners at the node.** CKPool leaves the payout path. Miners use
   the node's Stratum V2 port, or a Stratum V1 translator on their own
   network ([../../miner-options.md](../../miner-options.md#stratum-v1-devices-through-stratum-v2)).
@@ -370,4 +373,6 @@ toward it:
 - [ ] M4: limits in
       [09](../spec/09-limits-and-anti-spam.md#4-peer-limits-what-a-compatible-peer-must-enforce)
       enforced by the peer; the queue from CKPool to the peer is bounded.
+- [ ] With Stratum V2 Job Declaration or a Template Provider: the
+      [BCH SV2 extensions](../conformance.md#bch-sv2-extensions) checks.
 - [ ] [../conformance.md](../conformance.md) complete.
