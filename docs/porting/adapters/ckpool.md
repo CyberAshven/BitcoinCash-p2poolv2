@@ -331,10 +331,11 @@ toward it:
   jobs through Job Declaration
   ([../../miner-options.md](../../miner-options.md#stratum-v2),
   [../../bch-job-declaration.md](../../bch-job-declaration.md)).
-  Declaring jobs MUST use the BCH extension `0x5052`, and `0x4C54` as well
+  Either way the client MUST implement the Stratum V2 extensions of its
+  role: `0x0001` and `0x4D4D` on every Mining connection, `0x0002` when
+  machines share a channel, and for Job Declaration `0x5052`, plus `0x4C54`
   in Full-Template mode
-  ([../bch-sv2-extensions.md](../bch-sv2-extensions.md)); channels alone
-  need neither. This fork has no Stratum V2 code, so this means writing an
+  ([../bch-sv2-extensions.md](../bch-sv2-extensions.md)). This fork has no Stratum V2 code, so this means writing an
   SV2 client (Noise, binary framing, extended channels) in CKPool or beside
   it. That is still smaller than the native port, and carries no consensus
   risk.
@@ -373,6 +374,6 @@ toward it:
 - [ ] M4: limits in
       [09](../spec/09-limits-and-anti-spam.md#4-peer-limits-what-a-compatible-peer-must-enforce)
       enforced by the peer; the queue from CKPool to the peer is bounded.
-- [ ] With Stratum V2 Job Declaration or a Template Provider: the
-      [BCH SV2 extensions](../conformance.md#bch-sv2-extensions) checks.
+- [ ] With Stratum V2, merge-mined CashTokens or a Template Provider: the
+      [SV2 extensions](../conformance.md#bch-sv2-extensions) checks.
 - [ ] [../conformance.md](../conformance.md) complete.

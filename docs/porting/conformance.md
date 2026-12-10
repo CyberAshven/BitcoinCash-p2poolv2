@@ -90,10 +90,27 @@ way to find an encoding or arithmetic bug.
 
 ## BCH SV2 extensions
 
-Mandatory for every role that
+All five Stratum V2 extensions (`0x0001`, `0x0002`, `0x4D4D`, `0x4C54`,
+`0x5052`) are mandatory for every role that
 [bch-sv2-extensions.md](bch-sv2-extensions.md#who-must-implement-what)
-names, whatever milestone the share chain work has reached. A pool that only
-opens mining channels on a node skips this section.
+names, whatever milestone the share chain work has reached. Run the
+`0x4D4D` checks against a reference node that merge-mines at least one
+token on chipnet or regtest (`[stratum] merge_mining_tokens`).
+
+Mining channel client (role A: pool, proxy or translator):
+
+- [ ] Sends `RequestExtensions` after `SetupConnection.Success` and before
+      the first channel message, listing `0x4D4D`, and `0x0002` when
+      machines share an extended channel; the reference node grants both.
+- [ ] Takes each `JobLeaves`, checks before hashing that every leaf pays
+      the miner's payout script (`HASH256`) with only the agreed donation
+      and fee as its split, and that the leaves rebuild output 0's root;
+      passes the leaves on to the miner (as `JobLeaves` again, or as
+      `pickaxe.merge_leaves` to a Stratum V1 miner that asked for
+      `pickaxe-merge`).
+- [ ] Takes each `WinProof` and delivers it to the miner whose share won.
+- [ ] With `0x0002`, ends each `SubmitSharesExtended` with the worker-name
+      TLV, and the reference node's `/miners` lists each name.
 
 Job Declaration client (role A):
 
@@ -114,6 +131,26 @@ Job Declaration client (role A):
       answers `ProvideMissingTransactions.Positions` with partial replies,
       and the reference node installs the job.
 
+- [ ] Full-Template with a token root at output 0: carries its leaves as
+      one canonical `CTMD` in `DeclareMiningJob.excess_data`, and the
+      reference node accepts the declaration.
+
+Native peer serving mining channels (role B):
+
+- [ ] Answers `RequestExtensions` as the reference node does: grants
+      `0x4D4D` on any connection with mining channels, `0x0002` only before
+      the first channel message, and `RequestExtensions.Error` only when it
+      grants nothing; closes a connection that asks before
+      `SetupConnection`.
+- [ ] On a node that merge-mines tokens, sends `JobLeaves` after each job
+      that commits a root and `WinProof` after each winning share, on the
+      channel bit, byte for byte as the reference node for the same job.
+- [ ] Serving Stratum V1 too: answers `pickaxe-merge` in
+      `mining.configure` (`true` only when it merge-mines tokens) and sends
+      `pickaxe.merge_leaves` and `pickaxe.merge_proof`.
+- [ ] Credits each worker-name TLV to its name, and a share without one to
+      the channel's own worker.
+
 Native peer serving Job Declaration (role B):
 
 - [ ] Grants `0x5052` to every Job Declaration connection that asks while
@@ -127,6 +164,9 @@ Native peer serving Job Declaration (role B):
       the same cases as the reference node.
 - [ ] Takes a declaration of more than 65,535 transactions and asks for
       missing positions with `0x02` once they pass a `U16`.
+- [ ] Refuses declared `CTMD` leaves that are missing, trailing, do not
+      rebuild output 0's root, or do not pay the channel's miner with the
+      job's split, with the reference node's error code.
 
 Template Distribution client (any role):
 

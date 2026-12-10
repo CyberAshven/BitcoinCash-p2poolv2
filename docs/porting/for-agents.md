@@ -25,8 +25,9 @@ drift; search the symbol named next to them.
    - [adapters/c-cpp.md](adapters/c-cpp.md) for a pool written in C or C++
      that is not CKPool
 6. [bch-sv2-extensions.md](bch-sv2-extensions.md) whenever the work touches
-   Stratum V2 Job Declaration or a Template Provider. Its extensions are
-   mandatory in those roles.
+   Stratum V2 (mining channels, Job Declaration or a Template Provider) or
+   merge-mined CashTokens. Its five extensions are mandatory in the roles
+   it lists.
 
 Do not start by opening the Rust tree and translating files. The Rust is
 the reference for a check, not a file-by-file map.
@@ -40,11 +41,13 @@ Stratum V2 or Job Declaration. That is the first column of
 pool all keep their own stratum server, vardiff, and banning. The share
 chain cannot fork, because the reference node applies every rule.
 
-A Job Declaration client on that route MUST implement the BCH extension
-`0x5052`, and in Full-Template mode `0x4C54` as well
-([bch-sv2-extensions.md](bch-sv2-extensions.md)). Without `0x5052` no
-declared job is paid; without `0x4C54` a large Bitcoin Cash template cannot
-be declared. Mining channels alone need neither.
+That route still speaks the mandatory Stratum V2 extensions
+([bch-sv2-extensions.md](bch-sv2-extensions.md)): `0x0001` to negotiate,
+`0x4D4D` on every Mining connection so miners see their CashToken leaves
+and wins, `0x0002` when machines share a channel, and for Job Declaration
+`0x5052`, plus `0x4C54` in Full-Template mode. Without `0x5052` no declared
+job is paid; without `0x4C54` a large Bitcoin Cash template cannot be
+declared.
 
 Port sections 01 to 08 only when the share chain has to live inside the
 pool process. That is the large option. A wrong byte gets the peer's shares
@@ -75,8 +78,11 @@ Copy these values. Do not re-derive them from a paraphrase.
 | Median time | `MTP_WINDOW` | 11 |
 | Cash share owner | `CASH_P2PKH_TAG`, hash length | `0x20`, 20 bytes |
 | Payout level | `MIN_PAYOUT_LEVEL` to `MAX_PAYOUT_LEVEL` | 1 to 7 |
-| SV2 payout outputs extension | `PAYOUT_OUTPUTS_EXTENSION` | `0x5052` |
+| SV2 extensions negotiation | `EXTENSIONS_NEGOTIATION` | `0x0001` |
+| SV2 worker names | `WORKER_TRACKING_EXTENSION` | `0x0002` |
+| SV2 merge-mining disclosure | `MERGE_DISCLOSURE_EXTENSION` | `0x4D4D` |
 | SV2 large templates extension | `LARGE_TEMPLATES_EXTENSION` | `0x4C54` |
+| SV2 payout outputs extension | `PAYOUT_OUTPUTS_EXTENSION` | `0x5052` |
 | Verify anchor depth | `MAX_VERIFY_ANCHOR_DEPTH` | 100 shares |
 
 Also copy the outputs of these tests, and require the same outputs before
@@ -127,9 +133,9 @@ each milestone. Do not translate a Rust file into a same-named C file.
 - A sentence under "Still open". That is unknown. It is not a choice. The
   "Settled" lists are rules: follow them.
 - An sv2-spec draft of a payout or large-template extension. `0x0003`,
-  `0x0004` and the drafts before them are not what P2Pool speaks; the BCH
-  extensions are specified only in this repository
-  ([bch-sv2-extensions.md](bch-sv2-extensions.md#why-they-are-ours-to-keep)).
+  `0x0004` and the drafts before them are not what P2Pool speaks; `0x4D4D`,
+  `0x4C54` and `0x5052` are specified only in this repository
+  ([bch-sv2-extensions.md](bch-sv2-extensions.md#why-the-bch-three-are-ours-to-keep)).
 
 ## If a coding agent is doing the port
 

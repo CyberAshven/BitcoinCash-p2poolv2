@@ -16,7 +16,7 @@ The code is `stratum::sv2::payout_outputs`.
 
 Other pool software MUST implement it to declare jobs on P2Pool, and a
 native peer that serves Job Declaration MUST grant it
-([The BCH Stratum V2 extensions are mandatory](../porting/bch-sv2-extensions.md)).
+([The BCH P2Pool Stratum V2 extensions are mandatory](../porting/bch-sv2-extensions.md)).
 
 ## Why a standard client cannot build the coinbase
 

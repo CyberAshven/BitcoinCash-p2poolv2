@@ -10,7 +10,7 @@ Template Distribution client is `stratum::sv2::template_distribution`.
 Other pool software MUST implement it on a Full-Template Job Declaration
 connection and as a Template Distribution client, and a native peer that
 serves Full-Template Job Declaration MUST grant it
-([The BCH Stratum V2 extensions are mandatory](../porting/bch-sv2-extensions.md)).
+([The BCH P2Pool Stratum V2 extensions are mandatory](../porting/bch-sv2-extensions.md)).
 
 ## Why
 

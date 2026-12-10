@@ -249,7 +249,9 @@ password: x
 ### Worker names on one channel (`0x0002`)
 
 A proxy with many machines on one extended channel can name the machine
-behind each share with Worker-Specific Hashrate Tracking (`0x0002`):
+behind each share with Worker-Specific Hashrate Tracking (`0x0002`). Other
+pool software MUST use it in that case
+([The BCH P2Pool Stratum V2 extensions are mandatory](porting/bch-sv2-extensions.md)):
 
 - Ask with `RequestExtensions` right after `SetupConnection.Success`, before
   opening a channel, as the extensions negotiation (`0x0001`) orders; a later

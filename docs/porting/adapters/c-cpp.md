@@ -17,11 +17,14 @@ Reference symbols are at commit `5e6be0b6`; `lib/` stands for
   Stratum V2 client with one channel per payout address, or a Job
   Declaration client ([../../miner-options.md](../../miner-options.md#stratum-v2),
   [../../bch-job-declaration.md](../../bch-job-declaration.md)), not the
-  protocol. A Job Declaration client MUST implement the BCH extensions
-  `0x5052`, and `0x4C54` in Full-Template mode
+  protocol. That client MUST implement the Stratum V2 extensions of its
+  role: `0x0001` and `0x4D4D` on every Mining connection, `0x0002` when
+  machines share a channel, and for Job Declaration `0x5052`, plus `0x4C54`
+  in Full-Template mode
   ([../bch-sv2-extensions.md](../bch-sv2-extensions.md)).
-- A native peer that serves Stratum V2 Job Declaration, or takes templates
-  from a Template Provider, MUST implement them too.
+- A native peer that serves Stratum V2, discloses merge-mined CashTokens to
+  Stratum V1 miners, or takes templates from a Template Provider MUST
+  implement the extensions of those roles too.
 - Build the share chain peer first, to M0 and M1 of
   [../README.md](../README.md#milestones), before touching the pool.
 - Check the license of everything you link. A GPL pool can link MIT and

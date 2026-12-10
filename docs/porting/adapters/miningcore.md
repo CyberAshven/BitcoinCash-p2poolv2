@@ -20,10 +20,11 @@ Miningcore references are to `oliverw/miningcore` at `master`
   section of the repository README).
 - Joining natively is the large option. Running a P2Poolv2 node beside
   Miningcore and connecting to it over Stratum V2 is much smaller; see
-  [../README.md](../README.md#two-ways-to-join). If Miningcore declares its
-  own jobs on that route, its Job Declaration client MUST implement the BCH
-  extensions `0x5052`, and `0x4C54` in Full-Template mode
-  ([../bch-sv2-extensions.md](../bch-sv2-extensions.md)).
+  [../README.md](../README.md#two-ways-to-join). On that route Miningcore's
+  Stratum V2 client MUST implement the extensions of its role: `0x0001` and
+  `0x4D4D` on every Mining connection, `0x0002` when machines share a
+  channel, and, if it declares its own jobs, `0x5052`, plus `0x4C54` in
+  Full-Template mode ([../bch-sv2-extensions.md](../bch-sv2-extensions.md)).
 
 ## What changes and what stays
 
@@ -210,6 +211,6 @@ node's. Miningcore has no Bitcoin Cash example configuration; the
 - [ ] Jobs refresh on a new share chain tip.
 - [ ] Limits in [09](../spec/09-limits-and-anti-spam.md#4-peer-limits-what-a-compatible-peer-must-enforce)
       enforced (M4).
-- [ ] With Stratum V2 Job Declaration or a Template Provider: the
-      [BCH SV2 extensions](../conformance.md#bch-sv2-extensions) checks.
+- [ ] With Stratum V2, merge-mined CashTokens or a Template Provider: the
+      [SV2 extensions](../conformance.md#bch-sv2-extensions) checks.
 - [ ] [../conformance.md](../conformance.md) complete.
