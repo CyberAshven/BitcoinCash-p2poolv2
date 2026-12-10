@@ -38,9 +38,11 @@ messages the other side cannot use.
 
 ## Gossip
 
-Nodes relay the shares that meet the pool difficulty, and every node
-validates a share before relaying it further (see
-[Share validation](sharechain/validation.md)). The network runs on libp2p:
+Nodes relay the shares that meet the pool difficulty. A node relays a share
+once it passes the checks that need only the share itself and its parent
+and uncles (proof of work, target, header rules), before full validation
+([Share validation](sharechain/validation.md),
+[porting spec 08](porting/spec/08-sync-and-relay.md)). The network runs on libp2p:
 Kademlia for peer discovery, Identify, Ping, and a request-response protocol
 for share announcements, headers, blocks and share transactions.
 

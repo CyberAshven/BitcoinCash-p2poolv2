@@ -106,8 +106,13 @@ ancestry walk or a new store index.
   down by at most about 2^-15) and truncates the exponent, where the genesis
   anchor rounds once. ASERT's time term absorbs the bias: the steady share
   interval moves by about bias x half-life / ln 2, under 0.03 seconds.
-- **Speed.** A share can make the target at most 2^(-10/600) harder, about
-  1.2%, so climbing `n` doublings takes at least `60 n` shares. From the
+- **Speed.** A share dated at or after its parent can make the target at
+  most 2^(-10/600) harder, about 1.2%, so climbing `n` doublings that way
+  takes at least `60 n` shares. A share dated before its parent, which the
+  median-time-past rule allows, can make it harder in one step: 590 seconds
+  before its parent halves the target. Nothing bounds that step but the
+  timestamp rules ([porting spec 04](../porting/spec/04-difficulty.md),
+  section 2.6). From the
   mini ceiling to a 4 TH/s miner's steady difficulty is eleven doublings.
 
 Unit tests in `pool_difficulty.rs` mine a constant-hashrate miner against
