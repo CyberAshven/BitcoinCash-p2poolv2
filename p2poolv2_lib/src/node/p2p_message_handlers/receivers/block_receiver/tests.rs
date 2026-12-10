@@ -2928,3 +2928,119 @@ async fn test_a_share_is_not_relayed_while_the_chain_is_not_current() {
     );
     assert!(validation_rx.try_recv().is_ok());
 }
+
+/// A stored share carries a weak share whose parent this node has no header
+/// of, as when the parent was found `Invalid` and header sync never served
+/// it: the parent is asked of any peer by hash, and the carrier still goes to
+/// validation.
+#[tokio::test]
+async fn test_a_stored_share_asks_for_the_missing_parent_of_a_weak_share_it_carries() {
+    let parent_hash = BlockHash::from_byte_array([0x88; 32]);
+    let weak_parent_hash = BlockHash::from_byte_array([0x99; 32]);
+    let parent_header = TestShareBlockBuilder::new()
+        .nonce(0xe9695790)
+        .build()
+        .header;
+    let parent_header_clone = parent_header.clone();
+
+    let mut mock_store = ChainStoreHandle::default();
+    mock_store
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(0)));
+    mock_store
+        .expect_all_block_and_uncle_data_available()
+        .returning(|_, _| Ok(true));
+    mock_store
+        .expect_get_block_metadata()
+        .returning(move |hash| {
+            if hash == &parent_hash {
+                Ok(BlockMetadata {
+                    expected_height: Some(0),
+                    chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+                    status: Status::BlockValid,
+                    chain: ChainMembership::Confirmed,
+                })
+            } else {
+                Err(StoreError::NotFound("not found".to_string()))
+            }
+        });
+    mock_store
+        .expect_get_asert_parent()
+        .with(mockall::predicate::eq(parent_hash))
+        .returning(move |_| {
+            Ok(AsertParent::from_header(
+                &parent_header_clone,
+                0,
+                parent_header_clone.time,
+            ))
+        });
+    mock_store
+        .expect_add_share_block_and_organise_header()
+        .returning(|_| Ok(None));
+    mock_store
+        .expect_get_share_header()
+        .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
+    mock_store
+        .expect_get_missing_blockhashes()
+        .with(mockall::predicate::eq(vec![weak_parent_hash]))
+        .times(1)
+        .returning(|hashes| hashes.to_vec());
+
+    let mut mock_validator = MockDefaultShareValidator::default();
+    mock_validator.expect_bch_header_rules().return_const(None);
+    mock_validator
+        .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_header_timestamp()
+        .returning(|_, _| Ok(()));
+    let mut pool_difficulty = PoolDifficulty::default();
+    pool_difficulty
+        .expect_calculate_target_clamped()
+        .returning(|_| CompactTarget::from_consensus(crate::shares::share_block::MAX_POOL_TARGET));
+    mock_validator
+        .expect_pool_difficulty()
+        .return_const(pool_difficulty);
+
+    let (_, event_rx) = create_block_receiver_channel();
+    let (block_fetcher_handle, mut block_fetcher_rx) =
+        block_fetcher::create_block_fetcher_channel();
+    let (validation_tx, mut validation_rx) = validation_worker::create_validation_channel();
+    let mut receiver = BlockReceiver::new(
+        event_rx,
+        Arc::new(mock_validator),
+        mock_store,
+        block_fetcher_handle,
+        validation_tx,
+    );
+
+    let mut carrier = TestShareBlockBuilder::new()
+        .prev_share_blockhash(parent_hash.to_string())
+        .nonce(0xe9695791)
+        .weak_shares(vec![
+            test_weak_share_on(weak_parent_hash, 1),
+            test_weak_share_on(weak_parent_hash, 2),
+        ])
+        .build();
+    carrier.header.bits =
+        CompactTarget::from_consensus(crate::shares::share_block::MAX_POOL_TARGET);
+    let carrier_hash = carrier.block_hash();
+
+    let result = receiver.process_share_block(carrier).await;
+    assert!(result.is_ok(), "Expected Ok, got: {}", result.unwrap_err());
+
+    match block_fetcher_rx.try_recv().unwrap() {
+        BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, carrier_hash),
+        other => panic!("Expected BlockRequestCompleted, got: {other}"),
+    }
+    match block_fetcher_rx.try_recv().unwrap() {
+        BlockFetcherEvent::FetchFromAnyPeer(hashes) => assert_eq!(hashes, vec![weak_parent_hash]),
+        other => panic!("Expected FetchFromAnyPeer, got: {other}"),
+    }
+    match validation_rx.try_recv().unwrap() {
+        ValidationEvent::ValidateBlockHash(hash) => assert_eq!(hash, carrier_hash),
+        ValidationEvent::ValidateShareBlock(_) => {
+            panic!("Expected ValidateBlockHash, got ValidateShareBlock")
+        }
+    }
+}
