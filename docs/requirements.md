@@ -76,9 +76,10 @@ most 120,960) and RocksDB's caches in memory.
 | 28332 | BCHN ZMQ `hashblock` | the P2Poolv2 node | localhost only |
 | 9090, 3000 | Prometheus, Grafana (optional) | you | localhost or a reverse proxy |
 
-Bitcoin Cash has no P2Poolv2 DNS seeds, so a joining node needs a peer in
-`[network] dial_peers` or one found through Nostr
-([P2P network](p2p-network.md#finding-peers-through-nostr)).
+Chipnet has a P2Poolv2 DNS seed, which a node uses by default
+([P2P network](p2p-network.md#dns-seeds)). Mainnet has none yet, so a
+joining mainnet node needs a peer in `[network] dial_peers` or one found
+through Nostr ([P2P network](p2p-network.md#finding-peers-through-nostr)).
 
 ## Design requirements
 

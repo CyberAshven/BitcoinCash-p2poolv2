@@ -360,8 +360,8 @@ dial_peers = ["/ip4/203.0.113.1/tcp/6884"]
         and check it against its <code>.sha256</code> file.</li>
         <li>Point <code>[bitcoinrpc]</code> at BCHN's RPC port, and
         <code>zmqpubhashblock</code> at its ZMQ endpoint.</li>
-        <li>List peers in <code>dial_peers</code>. Bitcoin Cash has no share
-        chain DNS seeds yet.</li>
+        <li>On chipnet the node finds peers through its DNS seed. Mainnet has
+        none yet: list peers in <code>dial_peers</code>.</li>
         <li>Try regtest or chipnet before mainnet.</li>
         <li>The <a href="https://github.com/CyberAshven/BitcoinCash-p2poolv2/blob/alpha/docs/bch-quickstart.md">quickstart</a>
         has every step.</li>
