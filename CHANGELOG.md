@@ -21,6 +21,10 @@ format and genesis re-pin.
   after its BCH prev found a block, and a coinbase pays it, as a share or an
   uncle, only when the paying chain holds that block. A withheld, invalid or
   orphaned block's share earns nothing (`found-block-on-chain`, #245).
+- Store format 14: a share-chain store validated before
+  `found-block-on-chain` is refused at start-up. The flag day kept format
+  13, so such a store was not refused; delete the store directory and
+  restart to resync.
 - Coinbase-Only Job Declaration is open to every client.
   `[stratum] sv2_coinbase_only` (default `true`) replaces
   `sv2_coinbase_only_from`, which is no longer read; `false` refuses the

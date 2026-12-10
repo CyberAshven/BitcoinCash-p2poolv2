@@ -131,6 +131,7 @@ needed a new store all the same, and #32 added a byte to each stored output.
 | 11 | 2026-11-16 | The weak root commits the summary; `WeakSummaries` keeps the leaf root beside it, and whole weak shares are pruned one payout depth below the confirmed tip. | #129 |
 | 12 | 2026-11-16 | Known BCH headers carry their CHIP-2025-03 ticks and next interval. | #136 |
 | 13 | 2026-12-04 | Bitcoin Cash chain work counts each share's own work only. | #234 |
+| 14 | 2026-12-10 | A share that found a block is paid only on a chain holding the block (`found-block-on-chain`). The flag day itself, on 2026-12-05, kept format 13, so a store validated under the old payout rule was not refused; format 14 refuses it. | #245 |
 
 ## Constants
 
