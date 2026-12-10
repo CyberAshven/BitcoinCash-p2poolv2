@@ -89,7 +89,7 @@ Files: `Blockchain/Bitcoin/BitcoinJob.cs`, `BitcoinJobManager.cs`,
   every connection (`jobParams` in `BitcoinJob.Init`); it MUST build one per
   distinct set of per-miner commitment fields (the payout address, the
   share owner and the payout level, fields 16, 17 and 12 of
-  [06](../spec/06-coinbase-and-commitments.md) section 6), and send each
+  [06](../spec/06-coinbase-and-commitments.md) section 7), and send each
   connection the job for its own set. Two miners with one payout address
   but different share owners need different coinb2.
 - `BitcoinJobManager.CreateJob()` is private and returns `new()`. Change it
@@ -116,10 +116,15 @@ File: `Blockchain/Bitcoin/BitcoinJob.cs`.
 - `ProcessShareInternal` rejects a non-block submission below the session
   difficulty before it returns. A hash that meets the share or weak target
   but sits below the session difficulty therefore never reaches the tier
-  sort. Keep each miner's session difficulty at or below the chain target
-  of its jobs ([09](../spec/09-limits-and-anti-spam.md), section 3), by
-  capping the vardiff ceiling at it, or sort the tiers before that
-  rejection.
+  sort. Two changes are both required:
+  - cap the vardiff ceiling so each miner's session difficulty stays at or
+    below the chain target of its jobs
+    ([09](../spec/09-limits-and-anti-spam.md), section 3); a miner never
+    submits hashes below its session difficulty, so nothing else recovers
+    them;
+  - sort the tiers before that rejection, so a submitted hash that meets a
+    chain target is kept even when it falls below the session difficulty
+    (for example just after a difficulty change).
 - Sort each submission that passes by the tiers in
   [09](../spec/09-limits-and-anti-spam.md#1-two-kinds-of-share):
   - header hash meets the Bitcoin Cash target: submit the block as now

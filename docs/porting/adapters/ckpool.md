@@ -214,7 +214,8 @@ Add the tiers of
 `sdiff >= ckp->mindiff` gate that guards `new_share`
 (`stratifier.c:6327`): a hash that meets a share-chain target but sits below
 `mindiff` never reaches `new_share`, so sorting after it would drop it.
-Alternatively keep `mindiff` at or below the weak target's difficulty.
+Sorting first does not make a miner submit hashes below its session
+difficulty, so the session ceiling below is required as well.
 
 - Keep the header, coinbase and merkle branch. `submission_diff` has all
   three (`data`/`swap`, `coinbase`, `wb->merklebin`) but returns only the
