@@ -51,6 +51,15 @@ pub(crate) fn range_window_secs(range_key: &str) -> u64 {
         .map_or_else(|| RANGES[1].3, |(_, _, _, window_secs, _)| *window_secs)
 }
 
+/// The `?range=` key's sample count: the chart draws this many of the
+/// newest samples.
+pub(crate) fn range_sample_count(range_key: &str) -> usize {
+    RANGES
+        .iter()
+        .find(|(key, ..)| *key == range_key)
+        .map_or_else(|| RANGES[1].2, |(_, _, max_samples, ..)| *max_samples)
+}
+
 /// The range shown when `?range=` is missing or names no known range.
 const DEFAULT_RANGE: &str = "24h";
 

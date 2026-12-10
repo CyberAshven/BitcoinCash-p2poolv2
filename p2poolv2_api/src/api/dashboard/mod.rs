@@ -42,7 +42,8 @@ use p2poolv2_lib::address_display::ShareInfoDisplay;
 use p2poolv2_lib::address_display::payout_address_string;
 use pages::{
     BlockView, BlocksView, FoundBlockRow, MinerRow, MinerView, MinersView, Overview, PAGE_SIZE,
-    Paging, PeersView, ShareRow, ShareView, SharesView, Site, WorkerRow, range_window_secs,
+    Paging, PeersView, ShareRow, ShareView, SharesView, Site, WorkerRow, range_sample_count,
+    range_window_secs,
 };
 use serde::Deserialize;
 use share_series_cache::ShareSeriesCache;
@@ -293,7 +294,8 @@ pub(crate) enum WalkEnd {
     Genesis,
     /// The walk filled [`SHARE_SERIES_MAX`].
     Ceiling,
-    /// A store read failed; the shares stop where it did.
+    /// A store read failed or missed a height; the shares stop where it
+    /// did.
     Failed,
 }
 
@@ -336,17 +338,16 @@ pub(crate) fn share_series(
     let mut hi = tip;
     loop {
         let lo = hi.saturating_sub(PAGE_HEIGHT_STEP - 1);
+        // The confirmed chain has a share at every height up to the tip,
+        // so a page short of one is a failed read: the store's range scan
+        // stops quietly at an iterator error.
         let shares = match source.page(lo, hi) {
-            Some(shares) => shares,
-            None => {
+            Some(shares) if shares.len() == (hi - lo + 1) as usize => shares,
+            _ => {
                 end = WalkEnd::Failed;
                 break;
             }
         };
-        if shares.is_empty() {
-            end = WalkEnd::Genesis;
-            break;
-        }
         let newest_time = *newest_seen
             .get_or_insert_with(|| u64::from(shares.iter().map(|s| s.time).max().unwrap_or(0)));
         collected.extend(shares.iter().cloned());
@@ -384,7 +385,8 @@ pub(crate) trait SeriesSource {
     /// read fails.
     fn confirmed_at(&self, height: u32) -> Option<BlockHash>;
     /// The confirmed shares from `lowest` to `highest`, both included, in
-    /// any order; `None` when the read fails.
+    /// any order; `None` when the read fails. Callers count a page that
+    /// misses a height as a failed read.
     fn page(&self, lowest: u32, highest: u32) -> Option<Vec<ShareSeriesItem>>;
 }
 
@@ -655,10 +657,16 @@ async fn overview(
     // envelope and counts. Only fetched when the sharechain tab is active.
     let share_series: Vec<ShareSeriesItem> = if chart_key == "sharechain" {
         let cache = Arc::clone(&dashboard.share_series);
+        // The chart draws the newest samples by count, so after a gap its
+        // first sample can be older than the window.
+        let oldest_sample = samples
+            .get(samples.len().saturating_sub(range_sample_count(range_key)))
+            .map(|sample| sample.time);
         read_store(state, move |state| {
             cache.read(
                 state,
                 range_window_secs(range_key),
+                oldest_sample,
                 <[ShareSeriesItem]>::to_vec,
             )
         })
