@@ -142,8 +142,10 @@ Two routes:
   next block the pool finds.
 - **Envelope:** anyone, always pays its fee, one block later.
 
-- A miner uses Fast, which [relay swap](#relay-swap) makes private by
-  default. The envelope is for non-miners.
+- A miner has two buttons. **Fast** (the default): his node signs with his
+  own key and sends the note, so nobody sees the transaction before the pool
+  does. **Private**: [relay swap](#relay-swap), another miner signs instead.
+  Both are free. The envelope is for non-miners.
 - A sender with no miner pays a miner to relay the note (Fast), or uses the
   envelope.
 - On either route, a sender who wants it sooner raises the transaction's own
@@ -158,13 +160,13 @@ sender who cares only about his own transactions would pick the envelope. Six
 node policies change that. None is a share-chain rule, and the transaction's
 own fee stays the only payment to the pool.
 
-1. **Relay swap: Fast is private too, and free.** A miner's node does not sign
-   its own note. It hands the transaction to another miner's node, picked at
-   random among those that relay, which checks it, signs the note and
-   announces it; in return it signs one for someone else. The signature then
-   says "this miner relayed it", not "this miner sent it", and with relaying
-   on by default it points at a random miner. No new addresses, nothing for
-   the user to manage. See [Relay swap](#relay-swap).
+1. **Relay swap: the Private button, free.** Fast signs with the miner's own
+   key, which carries no name. When he wants more, he presses Private: his
+   node hands the transaction to another miner's node, picked at random
+   among those that relay, which checks it, signs the note and announces it;
+   in return his node signs one for someone else. The signature then says
+   "this miner relayed it", not "this miner sent it". No new addresses,
+   nothing to manage. See [Relay swap](#relay-swap).
 2. **Relay income.** A miner announces other people's transactions with his
    spare slots, for a price. The sender pays him through an output of the
    transaction itself, so he is paid only if it is mined: no trust, no
@@ -213,16 +215,13 @@ transactions grow, so does the gap, and the reason to mine grows with it.
 - Every note still uses one slot of the key that signs it, so the number of
   notes in the pool is still bounded by the work in the window.
 - No answer, or no note seen in the pool within a timeout: the node asks
-  another relayer. After a few tries it asks the sender: sign it yourself, or
-  send an envelope. A relayer that takes requests and never announces is
-  dropped from the node's list.
-- What the relayer learns: which node handed it the transaction, and the
-  transaction a few seconds before the rest of the pool. Tor hides the node's
-  address. One hop for now; passing through two relayers is a later option.
-- Time-sensitive trades (a DEX order, a liquidation, an oracle update on a
-  shared coin): the relayer sees the transaction first and could race it with
-  its own spend of the same coin. A sender for whom that matters presses
-  "Sign it myself" and gives up privacy for that transaction.
+  another relayer, and after a few tries offers Fast instead. A relayer that
+  takes requests and never announces is dropped from the node's list.
+- The one cost: the relayer sees the transaction a few seconds before the
+  rest of the pool, and could race a trade on a shared coin (a DEX order, a
+  liquidation) with its own spend. That is why Fast is the default: with the
+  miner's own key, nobody sees it first. The page says so next to Private.
+  Tor hides which node handed the transaction over.
 - It needs the split penalty in [Ticket rules](#ticket-rules): a relayer that
   passes on an honest race loses only that note's slot, or nobody would
   relay.
@@ -259,9 +258,10 @@ should see first.
 
 | Who | What happens |
 |---|---|
-| A Bitaxe owner with his own node sends one | Relay swap: another miner signs, the next pool block mines it, it is free, and nothing ties it to his key |
-| No relayer answers | His node tries another, then asks him: sign it yourself, or send an envelope |
-| He sends a time-sensitive trade | He presses "Sign it myself": fast and free, tied to his key |
+| A Bitaxe owner with his own node sends one | Fast: his node signs with his key, the next pool block mines it, free, and nobody sees it first |
+| He wants it private | Private: another miner signs, free, not tied to his key; that miner sees it a few seconds first |
+| No relayer answers his Private request | His node tries another, then offers Fast |
+| He sends a time-sensitive trade | Fast, the default: nobody sees it before the pool does |
 | His Bitaxe stops | Notes already sent live to their expiry; he gets no new slots once its work leaves the window |
 | A Bitaxe on someone else's node | Signs notes with its owner's key, or its owner runs a node for relay swap |
 | A non-miner now and then | The envelope: its fee and twice the bar |
@@ -308,8 +308,8 @@ pay the pool.
 - The miner's node is online anyway and serves the bytes, so the miner path
   does not need the sender to stay reachable.
 - Privacy: a share-key signature links the transaction to that mining
-  identity and the payout address in its shares. Relay swap, on by default,
-  has another miner sign instead. Otherwise a sender who cares uses the
+  identity and the payout address in its shares. The Private button (relay
+  swap) has another miner sign instead. Otherwise a sender who cares uses the
   envelope, which carries no mining key, or a paid relayer.
 - Slot limits are per listener. A sender can spread announcements across
   listeners, but each queue stays bounded.
@@ -483,16 +483,18 @@ speak in money.
 - **For senders, a "Get a tx mined" page:** paste the raw transaction, get a
   quote ("needs at least X BCH; about Y% of the pool's hashrate takes it at
   this fee"), and the page picks the way in: share key if you mine, otherwise
-  an envelope, or a miner who relays it for a price. A miner gets Fast by
-  relay swap (next block, free, not tied to his key), or "Sign it myself"
-  for a time-sensitive trade, or the envelope (its fee paid from coins that
-  are not mining payouts). A non-miner sees what his envelopes have cost him
+  an envelope, or a miner who relays it for a price. A miner gets two
+  buttons: Fast (his own key, next block, free, the default) and Private
+  (relay swap: free, not tied to his key, one other miner sees it first). The
+  envelope is there too (its fee paid from coins that are not mining
+  payouts). A non-miner sees what his envelopes have cost him
   and when a Bitaxe would pay off. A miner also sees his free slots. The Y%
   can be estimated from the chain: confirmed envelope commits are the same list for
   everyone, so a watcher can count which blocks included the valid ones
   ([Lab results](lab.md#who-includes)).
-- **Relay swap:** on by default for a node with a share key; it relays one
-  note for another miner for each one relayed for it.
+- **Relay swap:** on by default for a node with a share key, so the Private
+  button always finds relayers; a node relays one note for another miner for
+  each one relayed for it.
 - **Relay for others:** a switch and a price. The dashboard shows relay
   income next to the extra fees earned.
 - **Where it lives:** the P2Pool dashboard and TUI, the StartOS package as one
@@ -542,7 +544,7 @@ what the pool earns together.
   numbers from the simulator.
 - **Canonical bytes** for the signed announcement and the swap request.
 - **Relay swap details:** how much credit a new key starts with, the timeout
-  before asking another relayer, and whether a second hop is worth it later.
+  before asking another relayer.
 - **Fast and private together,** later and only if senders ask. The node
   could mine each share under a new share key and payout address from the
   same wallet, and sign each note with a key used once. No spam cost: slots
@@ -576,6 +578,7 @@ what the pool earns together.
 | 10 Dec 2026 | toorik2's lab, `f878935` | Clean jobs needed; packages and the proof path work; one-minute blocks keep the bar |
 | 11 Dec 2026 | Maintainer | Privacy: a Private button; rotating share keys left for later |
 | 11 Dec 2026 | Maintainer | The envelope stores the payload twice, so the envelope is only its commit, with the bytes handed to a node; a miner uses the envelope only for Private |
+| 11 Dec 2026 | Maintainer | Simplified: two buttons for a miner, Fast (own key, the default, nobody sees it first) and Private (relay swap, free); no separate "Sign it myself", no second hop |
 | 11 Dec 2026 | Maintainer | One final design: no interim routes and no phases in the design; the chunked envelope is lab evidence only |
 | 11 Dec 2026 | Maintainer | Push senders to a Bitaxe: relay swap makes Fast private and free; split penalty; envelope transactions clear twice the bar by default; the page shows the sender the math |
 | 11 Dec 2026 | Maintainer | Two routes, Fast and envelope, and two fees. Mining made the better deal: relay income through an output, a higher bar for envelope transactions, notes held first, slots so one Bitaxe holds at least two |

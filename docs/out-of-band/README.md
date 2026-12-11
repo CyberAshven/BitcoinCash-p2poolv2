@@ -23,7 +23,7 @@ blocks they work on and share its fee.
 
 | Who you are | What you do | What it costs you | When it is mined |
 |---|---|---|---|
-| You mine in the pool, even with one Bitaxe | Your node asks another miner to sign a note about your transaction and send it to the pool, and signs one for them in return (relay swap) | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
+| You mine in the pool, even with one Bitaxe | Press **Fast**: your node signs a note about your transaction and sends it to the pool. For privacy press **Private** instead (below) | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
 | An app that sends these often (an oracle, a DEX, a liquidity service) | Buy one Bitaxe (about $100) and you are in the row above, for years | About $100 once, then electricity | In the next block the pool finds |
 | You do not mine, but you are in a hurry | Pay a miner who relays for others to send the note for you | Their relay fee, paid through an output of your transaction, so only if it is mined; up to about what the envelope would cost you extra | In the next block the pool finds |
 | You do not mine, or you mine and want privacy | Send it as an envelope: a small commit naming your transaction, with the transaction handed to any pool node; then go offline | The envelope's fee, a price each node sets, and twice the usual minimum fee on the transaction itself | One block later (about a minute once blocks are one minute) |
@@ -101,15 +101,18 @@ higher minimum, twice the usual by default, and that extra goes to the pool.
 Slots are set so that one Bitaxe always holds at least two notes at a time,
 so $100 buys access that does not come and go.
 
-**Relay swap, in plain words.** Your node does not sign your note with your
-key. It hands your transaction to another miner's node, picked at random,
-which checks it, signs and sends it; your node does the same for someone else
-in return. So the note says "this miner passed it on", not "this miner sent
-it". It is free, it is fast, and there are no extra addresses to look after.
-Only miners can ask for it. If nobody answers, your node asks you: sign it
-yourself, or send an envelope. For a trade where seconds matter, such as a
-DEX order, press **Sign it myself**, because the miner who passes it on sees
-it a few seconds before everyone else.
+**Fast and Private, in plain words.** A miner gets two buttons, both free.
+
+- **Fast** (the default): your node signs the note with your mining key and
+  sends it. Nobody sees your transaction before the pool does, so it is the
+  right choice for a trade where seconds matter, such as a DEX order.
+- **Private**: your node hands your transaction to another miner's node,
+  picked at random, which checks it, signs and sends it; your node does the
+  same for someone else in return. The note then says "this miner passed it
+  on", not "this miner sent it". The one cost: that miner sees your
+  transaction a few seconds before everyone else.
+
+Only miners get either button.
 
 **The math: when a Bitaxe pays for itself.** Assuming a Bitaxe costs about
 $100 and about $1.60 a month in power (partly or wholly paid back by its pool
@@ -134,9 +137,9 @@ mines the envelope, usually another pool. To get mined sooner, raise the
 transaction's own fee; raising the envelope's fee buys almost nothing. No
 fee ever buys replacing a payment that is already public.
 
-**Privacy.** Mining keys carry no names, and with relay swap your note is not
-even signed with yours: another miner signs it. If you sign it yourself, it
-ties the transaction to your mining key and payout address. The envelope
+**Privacy.** Mining keys carry no names. Fast signs with yours, which ties the
+transaction to your mining key and payout address; Private has another miner
+sign instead. The envelope
 carries no mining key at all; its fee is paid from coins that did not come
 from your mining payouts. Whatever the route, the transaction's own inputs
 still show whose coins it spends, as with any transaction.

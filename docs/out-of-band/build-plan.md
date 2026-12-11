@@ -184,7 +184,8 @@ Peers already negotiate request-response versions
       window; the relayer checks, signs and announces; a local ledger per key
       (outstanding swaps up to the key's slots, relayers that relay back
       served first); timeout, then another relayer, then ask the sender;
-      drop relayers that never announce. On by default.
+      drop relayers that never announce. Relaying for swaps on by default;
+      a sender uses it with the Private button.
 - [ ] At the same fee, hold note transactions before envelope transactions
       when caps are reached.
 - [ ] Slots per unit of work set so one Bitaxe holds at least two; no fixed
@@ -200,8 +201,10 @@ Peers already negotiate request-response versions
       (see the proposed change in [Design](design.md#operator-experience)).
 - [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
       picked for the sender, free slots for a miner.
-- [ ] On that page a miner gets Fast by relay swap, "Sign it myself", or the
-      envelope (its fee paid from coins that are not mining payouts).
+- [ ] On that page a miner gets two buttons: Fast (own key, the default) and
+      Private (relay swap, with a line saying one other miner sees it a few
+      seconds first); the envelope is there too, its fee paid from coins that
+      are not mining payouts.
 - [ ] The page shows a sender what his envelopes cost more than Fast and after
       how many more a Bitaxe pays for itself, with the steps to set one up.
 - [ ] "Relay for others" switch and price; relayers' prices listed next to the
