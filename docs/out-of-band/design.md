@@ -67,10 +67,15 @@ keeps finding shares.
 - The listener checks that the key found shares in the last week of the share
   chain (60,480 shares at 10 seconds). Every node keeps about 14 days of
   shares, weak shares included, so they agree without an extra lookup.
-- Live announcements are limited in proportion to that week's work: about two
-  for each weak share's worth. A Bitaxe finds about 9 weak shares a week at
-  today's hashrate with the pool at 10%, so about 18 notes a week. More
-  hashrate gives more slots, but only by mining real shares for the pool.
+- Slots are a weekly total, not a count of live notes: about two notes for
+  each weak share's worth in that week. Each note carries its number, from 1
+  up to that total, so a key never sends more than its total in any seven
+  days. A Bitaxe finds about 9 weak shares a week at today's hashrate with
+  the pool at 10%, so about 18 notes a week; a day of mining buys 2 or 3.
+  More hashrate gives more slots, but only by mining real shares for the
+  pool.
+- A Bitaxe that loses its connection loses nothing: its shares stay in the
+  week, and it starts from zero only after a whole week without a share.
 - Why a week and not the payout window: with one-minute blocks the window is
   about 30 minutes at 10% of hashrate, and a Bitaxe has work in it only about
   3% of the time.
@@ -336,6 +341,9 @@ txid.
 | He lied about the fee in his request | The relayer shows his signed request; his key loses its slots, not the relayer's |
 | His bytes never arrive after the note | The note is void after a short deadline; the relayer stops serving him |
 | His Bitaxe stops | Notes already sent live to their expiry; he gets no new slots once its last share is a week old |
+| His Bitaxe loses its connection for a night | Nothing lost: his shares stay in the week and his notes go on |
+| His Bitaxe mined one day, then stopped | About 1.3 weak shares give 2 or 3 notes for that week, each number used once; then none until he mines again |
+| He sends the same note number to two listeners | The two signed notes meet in the pool; his key loses its slots for a week |
 | He just bought his Bitaxe | No slots until its first weak share, about a day on average today; meanwhile his own node mines it in any block he finds, and the envelope or a paid relayer reaches the rest |
 | A Bitaxe on someone else's node | Signs notes with its owner's key, or its owner runs a node for relay swap |
 | A non-miner now and then | The envelope: its fee and twice the bar |
@@ -375,6 +383,12 @@ pay the pool.
   week is always there.
 - An announcement made while the key had work in the last week stays valid
   until its own expiry, even if that work later ages out.
+- Each note carries its number and a share height from the last 100 shares,
+  so it cannot be dated back. A listener refuses a number above the key's
+  weekly total at that height. A number is used up for a week whether its
+  transaction is mined, dropped or expires. Two notes from one key with the
+  same number less than a week apart are a cheat: the two signed notes are
+  the proof, and the key loses all its slots for a week.
 - Penalties are split. A note whose txid or fee claim is false costs the
   signing key all its slots for a week. A transaction that fails only because
   an input was already spent (`bad-txns-inputs-missingorspent`) costs only
@@ -400,8 +414,9 @@ pay the pool.
   identity and its payout address. Private, the default (relay
   swap), has another miner sign blind instead. Otherwise a sender who cares uses the
   envelope, which carries no mining key, or a paid relayer.
-- Slot limits are per listener. A sender can spread announcements across
-  listeners, but each queue stays bounded.
+- Each listener checks the numbers itself, and pool peers pass notes on, so
+  a key that sends one number to two listeners is caught when the notes meet.
+  Each listener's queue stays bounded.
 - When a transaction carried in an envelope conflicts with the mempool, the
   sidecar sends the double-spend proof as soon as it reads the envelope.
 - Announcements between pool peers are a new message. They need a message tag
@@ -644,9 +659,19 @@ what the pool earns together.
 - **Slots per weak share.** About two is the starting point, counted over a
   week (see [Making mining the better deal](#making-mining-the-better-deal)).
   The simulator should confirm it.
+- **The week at higher hashrate.** With the pool at 10% and one-minute
+  blocks, a Bitaxe has a week with no weak share 0.01% of the time today and
+  2.6% at ten times today's hashrate, but 52% at 100 times and 77% at
+  Bitcoin's (worked out from the monthly Bitaxe column of
+  [small-miners-design.md](../sharechain/small-miners-design.md)). So the
+  week holds to about ten times today's hashrate. Past that, a Bitaxe's pay
+  fails too (46% of months without a payment at Bitcoin's hashrate), and
+  notes follow whatever fixes small-miner pay, because they are counted in
+  weak shares.
 - **Deadlines:** how short "a short deadline" is for the bytes of a blind
   note.
-- **Canonical bytes** for the signed announcement and the swap request.
+- **Canonical bytes** for the signed announcement (with its number and share
+  height) and the swap request.
 - **Relay swap details:** how much credit a new key starts with, the timeout
   before asking another relayer.
 - **Fast and private together,** later and only if senders ask. The node
@@ -691,3 +716,4 @@ what the pool earns together.
 | 11 Dec 2026 | Maintainer | No fee auction inside a block; clean jobs; live mempool feed; refuse `SIGHASH_UTXOS` P2PKH inputs; Knuth refuses under 65 bytes until #1128; keep it simple, no second network |
 | 11 Dec 2026 | toorik2's review, lab `dddc9e9` | The commit's price is burned (no extra bytes); bytes before the next block or the commit is void; same-block conflicts settled by a draw; one commit per transaction; a package named by one hash; slots over a one-week lookback, about two per weak share; a blind relayer's failures other than a lost race go to the asker; a transaction keeps its first route; relayers picked by work; jobs holding a dropped transaction removed; held again after a reorg; no watcher inside the node |
 | 11 Dec 2026 | Maintainer | No check-time cap per transaction: a valid transaction that pays is never refused, only made to wait for room in a block |
+| 11 Dec 2026 | Maintainer | Slots are a weekly total: each note numbered, a number used once a week, a number used twice costs the key its slots; a lost connection loses nothing; the week holds to about ten times today's hashrate |

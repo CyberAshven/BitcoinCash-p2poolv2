@@ -63,7 +63,8 @@ four weeks for one focused developer; everything is about two to three months.
 - [ ] Settle the [open questions](design.md#open-questions): P2PKH by
       default, slots per weak share, the deadline for a blind note's bytes.
 - [ ] Simulator: slots per weak share over a one-week lookback (starting
-      point: about two), and how long a new Bitaxe waits for its first.
+      point: about two), and how long a new Bitaxe waits for its first; the
+      share of weeks with none at 10 and 100 times today's hashrate.
 
 ## A chipnet trial with no new code
 
@@ -178,8 +179,11 @@ Peers already negotiate request-response versions
 - [ ] Ticket check: signature by a `miner_address` key with work in the last
       week of shares (60,480) below the fixed depth (the 100-share maturity
       point), weak shares included, bought payout rights excluded.
-- [ ] Slots per weak share (from research), per listener, with a bounded queue
-      ordered by claimed fee.
+- [ ] Slots per weak share (from research), a weekly total: each note
+      carries its number and a share height from the last 100 shares; refuse
+      a number above the key's total at that height; the same number twice
+      within a week costs the key its slots for a week. Per listener, with a
+      bounded queue ordered by claimed fee.
 - [ ] An announcement lives to its own expiry once accepted.
 - [ ] Fetch on the same connection, with a size cap and a timeout; no fetch URL.
 - [ ] Split penalty: a false txid or fee claim costs the signing key its slots
