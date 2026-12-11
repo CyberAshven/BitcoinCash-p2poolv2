@@ -151,11 +151,11 @@ from your mining payouts. Whatever the route, the transaction's own inputs
 still show whose coins it spends, as with any transaction.
 
 **Why the envelope is only a commit.** toorik2's lab put a whole second copy
-of the transaction on chain only to prove the sender paid. Paying is a
-calculation, not storage, so the envelope is just a small commit, about 100
-bytes, and the transaction itself goes to a pool node. This matters more over
-time: fees can rise, and transactions will grow (post-quantum signatures are
-often kilobytes each).
+of the transaction on chain, so that nothing had to be handed over and every
+watcher read the same payloads from the chain. That stores it twice, so the
+envelope here is just a small commit, about 240 bytes, and the transaction
+itself goes to a pool node. This matters more over time: fees can rise, and
+transactions will grow (post-quantum signatures are often kilobytes each).
 
 ### Miners in the pool
 

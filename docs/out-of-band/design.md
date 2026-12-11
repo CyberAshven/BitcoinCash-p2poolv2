@@ -51,7 +51,7 @@ Words used here:
 Every way in ends in the same checks and the same fee-ordered template. A
 plain-words table of who does what is in the [overview](README.md#who-does-what-in-plain-words).
 
-### 1. P2Pool miner: share-key ticket (Fast; the default, and the original idea)
+### 1. P2Pool miner: share-key ticket (Fast; the original idea)
 
 Anyone who sends non-standard transactions joins P2Pool as a miner, of any
 size. A Bitaxe or an Avalon is the cheap way in for someone who sends them
@@ -109,7 +109,9 @@ pool node.
   hash to the committed txid, so no node can swap them. The sender can go
   offline once they are out, about a minute after the commit with one-minute
   blocks.
-- About 100 bytes on chain.
+- About 240 bytes on chain: some 44 bytes of data in an ordinary commit
+  transaction, measured on BCHN v29.2.0 and v29.2.1
+  ([Lab results](lab.md#the-commit-and-sighash_utxos-11-december)).
 - The fee is paid whether the transaction is valid or not, so miners are
   never made to check for free. A miner pays no commit fee in blocks it finds
   itself, so it can make other watchers check for free, up to the space of
@@ -123,13 +125,16 @@ pool node.
 
 **Why only a commit.** toorik2's lab carried the whole transaction inside the
 envelope, in chunk transactions after the commit. That stores it twice: once
-in the chunks, once when it is mined. The chunks only prove the sender paid,
-and paying is a calculation, not storage. Today the waste looks small, at
-about 1 sat per byte, but fees in fiat terms can rise and these transactions
-will grow (post-quantum signatures are often kilobytes each, and covenants
-that carry proofs can be larger). So the design keeps the commit and drops
-the chunks. The lab's chunked envelope remains the evidence that the watcher,
-packages and double-spend proofs work.
+in the chunks, once when it is mined. The chunks were not there to prove that
+the sender paid (the commit's outputs did that). They put the bytes where
+every node already relays them, so nothing had to be handed over, the sender
+could go offline at once, and every watcher, even one started later, read the
+same payloads from the chain. Storing it twice is the price of that. Today it
+looks small, at about 1 sat per byte, but fees in fiat terms can rise and
+these transactions will grow (post-quantum signatures are often kilobytes
+each, and covenants that carry proofs can be larger). So the design keeps the
+commit and drops the chunks. The lab's chunked envelope remains the evidence
+that the watcher, packages and double-spend proofs work.
 
 ### 3. Your own block
 
