@@ -1648,3 +1648,56 @@ fn wire_vector_must_fail_share_headers_branch_index_outside_table() {
         ))
     ));
 }
+
+/// The largest Bitcoin Cash share has room for 88 carried headers, fewer
+/// than the 128 a message may carry, and with that many it still fits one
+/// message, with no room for one more: the headers a share message carries
+/// never take it over the cap.
+#[test]
+fn test_largest_bch_share_block_with_its_carried_header_room_fits_max_message_size() {
+    let mut share = TestShareBlockBuilder::new()
+        .uncles(vec![BlockHash::all_zeros(); MAX_UNCLES])
+        .build();
+    share.header.miner_address = ShareOwner::CashP2pkh([0x11; 20]);
+    share.header.bch_coinbase = Some(BchCoinbase {
+        prefix: vec![0xff; 88],
+        merge_mining: MergeMiningCommitment::empty(),
+    });
+    let coinbase_padding = BCH_MAX_TX_SIZE - share.bitcoin_coinbase.total_size();
+    share.bitcoin_coinbase.output[0].script_pubkey =
+        bitcoin::ScriptBuf::from_bytes(vec![0; coinbase_padding]);
+    let mut share_transaction = share.transactions[0].0.clone();
+    share_transaction.output[0].script_pubkey =
+        bitcoin::ScriptBuf::from_bytes(vec![0; BLOCK_TXS_SIZE_LIMIT as usize]);
+    share.transactions = vec![ShareTransaction(share_transaction)];
+    share.template_merkle_branches = vec![TxMerkleNode::all_zeros(); 32];
+    let weak_share = WeakShare {
+        header: share.header.clone(),
+        coinbase_script_sig: bitcoin::ScriptBuf::from_bytes(vec![0x51; 100]),
+        coinbase_value: 0,
+        merkle_branch: vec![TxMerkleNode::all_zeros(); 32],
+    };
+    let weak_count = (WEAK_BYTES / weak_share.encoded_size()).min(WEAK_CAP);
+    share.header.weak_count = weak_count as u16;
+    share.weak_shares = vec![weak_share; weak_count];
+
+    let room = carried_header_room(&share);
+    let headers = vec![share.header.bitcoin_header; room];
+    let encoded = encode::serialize(&Message::ShareBlock(share, headers));
+
+    assert_eq!(room, 88);
+    assert!(
+        encoded.len() <= MAX_P2P_MESSAGE_SIZE,
+        "the largest share with {room} headers is {} bytes, over the {} byte cap",
+        encoded.len(),
+        MAX_P2P_MESSAGE_SIZE
+    );
+    assert!(encoded.len() + Header::SIZE > MAX_P2P_MESSAGE_SIZE);
+}
+
+/// An ordinary share leaves room for every carried header the cap allows.
+#[test]
+fn test_an_ordinary_share_block_has_room_for_every_carried_header() {
+    let share = TestShareBlockBuilder::new().build();
+    assert_eq!(carried_header_room(&share), MAX_CARRIED_BCH_HEADERS);
+}

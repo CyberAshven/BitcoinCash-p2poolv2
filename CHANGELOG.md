@@ -366,6 +366,12 @@ format and genesis re-pin.
 - The log lines for a closed peer connection say why it closed: an active
   close, a keep-alive timeout or the kind of I/O error (upstream `p2poolv2`
   #858).
+- The Docker stack can build BCHN from the BCHN team's chipnet-only 29.2.1
+  preview (`BCHN_VERSION`, `BCHN_DOWNLOAD` and both checksums, commented in
+  `docker/.env.sample`). BCHN 29.2.0 cannot follow chipnet's one-minute
+  blocks: its RPC is off there since 2026-11-15, and with `-expire=0` it
+  refuses every block from 332,451. `docs/requirements.md` says which node to
+  run on chipnet.
 - A Bitcoin Cash node offers request-response 1.1.0 alone, the only
   version its peers can pick, and sends each request together with its
   stream's protocol proposal (multistream-select `V1Lazy`), so a relayed
@@ -590,6 +596,13 @@ format and genesis re-pin.
 - README rewritten for the Bitcoin Cash fork (#31).
 - The Rust/WASM dashboard looks and behaves like the node's own and takes
   its stylesheets from the node's assets (#25).
+- Docs: a payout is spendable 60,000 ticks after its block, about 17 hours:
+  1,000 one-minute blocks on chipnet, and 100 ten-minute blocks on mainnet
+  until its switch on 2027-05-15. The quickstart, the miner options and
+  requirements pages, the website and the design pages said 100 blocks, a
+  tenth of the wait on chipnet. Chipnet's difficulty-1 rule is no longer
+  called a 20-minute rule: the gap is twice the block interval, 2 minutes
+  after a one-minute block.
 
 ### Removed
 
@@ -605,10 +618,24 @@ format and genesis re-pin.
 
 ### Fixed
 
+- The share-trade guide's chipnet example set the buyer's BCH refund at the
+  block height plus 72. Since one-minute blocks a lock height counts
+  ten-minute units, so that refund opened months later, and the seller could
+  take the shares back and still claim the BCH. The example now uses the lock
+  height, and `bch-trade contract` and `inspect` print `valid_from_height`,
+  the first block the refund is valid in.
 - Sim builds relay each share with the Bitcoin Cash headers it carries, as
   production nodes do. They sent none, so in a sim swarm the first share on
   a new Bitcoin Cash block was dropped by nodes that did not know that block
   yet (#242).
+- A share message carries the Bitcoin Cash headers its weak shares' BCH
+  prevs need, not only the share's own. A weak share mined on a block that
+  lost an orphan race, when no share was mined on that block, used to leave
+  every node that never had the block unable to check the share carrying it
+  (`Recoverable` on every retry) until the payout window moved past it. A
+  weak share's headers take only the room the share's own leave, and a
+  share's message now keeps within the message size cap: the largest share
+  carries at most 88 headers. No share-chain rule or wire change.
 - On regtest, BCH headers carried with shares are checked against regtest's
   proof-of-work limit, 2^255 - 1 as in BCHN, not mainnet's. Every carried
   regtest header used to fail, so the node refused the message and the share
@@ -762,7 +789,19 @@ format and genesis re-pin.
 
 ### Security
 
+- The Docker sample serves the API on `127.0.0.1` instead of every address
+  of the host, and the node warns at start when its API answers other
+  computers with no login, on every network but regtest. With no login every
+  route is open, `/blocked_ips` included.
 - Updated `curve25519-dalek` to `5.1.0` (upstream `p2poolv2` #838).
+- A miner could leave nodes that missed one of its shares unable to check
+  the share chain for about the payout depth: a share whose body fails is
+  relayed before its body is checked, weak shares mined on it passed and
+  were carried, and a node that never saw it could not fetch it, so every
+  share carrying such a weak share, and every share whose window held one,
+  stayed `Recoverable`. A node now refuses and drops weak shares on a share
+  it holds as `Invalid`, and asks its peers for a carried weak share's
+  parent when it has no header of it. No share-chain rule change.
 - `p2poolv2_cli gen-auth` prints no credential: the `auth_user` and
   `auth_token` lines go to a new owner-only file, `api-credentials.toml` by
   default (`--credentials-file`), and an existing file stops the run before
@@ -785,6 +824,11 @@ format and genesis re-pin.
 - A huge requested difficulty no longer overflows the difficulty adjuster
   (#32).
 - Updated `rustls-webpki` to 0.103.16 (from upstream, #19).
+- A public node (`public_dashboard`) no longer shows its peers' IP
+  addresses and ports to visitors: `/peers` and the dashboard's peer tables
+  leave them out unless the request carries the API login, and leave them
+  out for everyone when no login is set. A home node behind NAT that only
+  dials the seed was published by the seed's dashboard.
 
 ## [v0.0.1-alpha] - 2026-10-18, refreshed 2026-10-19 and 2026-10-22
 

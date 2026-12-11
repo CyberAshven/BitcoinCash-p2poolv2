@@ -1214,5 +1214,19 @@ impl Decodable for GetData {
     }
 }
 
+/// How many Bitcoin Cash headers a `ShareBlock` message of `share_block`
+/// carries without going over `MAX_P2P_MESSAGE_SIZE`: all
+/// `MAX_CARRIED_BCH_HEADERS`, or fewer beside a body near the cap (the
+/// largest Bitcoin Cash share leaves room for about 88). A share relayed in
+/// a compact form is smaller: it goes as `ShareWithoutPayouts` once its
+/// coinbase outputs reach `RELAY_WITHOUT_PAYOUTS_MIN_BYTES`, and as
+/// `ShareWithWeakHashes` only below that, far under the cap.
+pub fn carried_header_room(share_block: &ShareBlock) -> usize {
+    let framing = 1 + VarInt::from(MAX_CARRIED_BCH_HEADERS).size();
+    let free =
+        MAX_P2P_MESSAGE_SIZE.saturating_sub(share_block.encoded_size().saturating_add(framing));
+    (free / Header::SIZE).min(MAX_CARRIED_BCH_HEADERS)
+}
+
 #[cfg(test)]
 mod tests;

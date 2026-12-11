@@ -66,6 +66,10 @@ pub enum BlockFetcherEvent {
         peer_id: PeerId,
         use_peer: bool,
     },
+    /// Blocks a stored share needs that no header names, such as the parent
+    /// of a weak share it carries, which header sync never serves when it is
+    /// `Invalid`. Fetched round robin from the peers already in the selector.
+    FetchFromAnyPeer(Vec<BlockHash>),
     /// A block request completed (received or not found) and can be removed from in-flight.
     BlockRequestCompleted(BlockHash),
     /// Peers list updated -- used for round-robin distribution.
@@ -88,6 +92,9 @@ impl fmt::Display for BlockFetcherEvent {
                 peer_id,
                 use_peer
             ),
+            BlockFetcherEvent::FetchFromAnyPeer(blockhashes) => {
+                write!(formatter, "FetchFromAnyPeer({} hashes)", blockhashes.len())
+            }
             BlockFetcherEvent::BlockRequestCompleted(hash) => {
                 write!(formatter, "BlockRequestCompleted({hash})")
             }
@@ -191,6 +198,9 @@ impl BlockFetcher {
                         Some(BlockFetcherEvent::FetchBlocks { blockhashes, peer_id, use_peer }) => {
                             self.handle_fetch_blocks(blockhashes, peer_id, use_peer).await;
                         }
+                        Some(BlockFetcherEvent::FetchFromAnyPeer(blockhashes)) => {
+                            self.queue_blocks(blockhashes, None).await;
+                        }
                         Some(BlockFetcherEvent::BlockRequestCompleted(blockhash)) => {
                             self.handle_block_request_completed(blockhash);
                             self.dispatch_pending_requests().await;
@@ -244,7 +254,13 @@ impl BlockFetcher {
         self.peer_selector.add_peer(peer_id);
 
         let preferred_peer = if use_peer { Some(peer_id) } else { None };
+        self.queue_blocks(blockhashes, preferred_peer).await;
+    }
 
+    /// Add the blockhashes not already tracked to the backlog, each to be
+    /// asked of `preferred_peer` or, with none, round robin, and refill
+    /// pending if the current batch is done.
+    async fn queue_blocks(&mut self, blockhashes: Vec<BlockHash>, preferred_peer: Option<PeerId>) {
         for blockhash in blockhashes {
             if !self.is_known(&blockhash) {
                 self.backlog.push_back(PendingBlock {
@@ -1021,5 +1037,36 @@ mod tests {
             fetcher.pending.is_empty(),
             "the stale entry should be drained"
         );
+    }
+
+    /// A block no peer named, such as a weak share's parent, is asked of a
+    /// peer the fetcher already knows.
+    #[tokio::test]
+    async fn test_block_fetcher_fetches_a_block_from_any_known_peer() {
+        let (block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(32);
+        let fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_id = PeerId::random();
+        let blockhash = random_blockhash();
+        block_fetcher_tx
+            .send(BlockFetcherEvent::PeersUpdated(vec![peer_id]))
+            .await
+            .unwrap();
+
+        block_fetcher_tx
+            .send(BlockFetcherEvent::FetchFromAnyPeer(vec![blockhash]))
+            .await
+            .unwrap();
+        drop(block_fetcher_tx);
+        let fetcher_handle = tokio::spawn(fetcher.run());
+
+        match swarm_rx.recv().await.unwrap() {
+            SwarmSend::Request(sent_peer, Message::GetData(GetData::Block(requested))) => {
+                assert_eq!(sent_peer, peer_id);
+                assert_eq!(requested, blockhash);
+            }
+            other => panic!("Expected SwarmSend::Request with GetData::Block, got: {other:?}"),
+        }
+        assert!(fetcher_handle.await.unwrap().is_ok());
     }
 }

@@ -94,13 +94,13 @@ async fn test_dispatch_response_share_headers() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
 
     chain_store_handle.expect_clone().returning(|| {
         let mut cloned = ChainStoreHandle::default();
         cloned
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         cloned.expect_organise_header().returning(|_| Ok(None));
         cloned
             .expect_find_fork_point_height()
@@ -158,7 +158,7 @@ async fn test_dispatch_response_not_found() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle
         .expect_clone()
         .returning(ChainStoreHandle::default);
@@ -182,7 +182,7 @@ async fn test_dispatch_response_inventory() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle
         .expect_clone()
         .returning(ChainStoreHandle::default);
@@ -212,7 +212,7 @@ async fn test_dispatch_response_unexpected_message() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle
         .expect_clone()
         .returning(ChainStoreHandle::default);
@@ -235,7 +235,7 @@ async fn test_dispatch_response_enqueues_to_worker() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle
         .expect_clone()
         .returning(ChainStoreHandle::default);
@@ -306,7 +306,7 @@ async fn test_dispatch_response_drops_when_worker_full() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle
         .expect_clone()
         .returning(ChainStoreHandle::default);
@@ -356,7 +356,7 @@ fn test_dispatch_response_is_synchronous() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle
         .expect_clone()
         .returning(ChainStoreHandle::default);
@@ -380,7 +380,7 @@ async fn test_dispatch_request_disconnects_on_full_peer_channel() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle
         .expect_clone()
         .returning(ChainStoreHandle::default);
@@ -430,7 +430,7 @@ async fn test_dispatch_request_calls_service() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
 
     let block1 = TestShareBlockBuilder::new().build();
     let block2 = TestShareBlockBuilder::new().build();
@@ -440,7 +440,8 @@ async fn test_dispatch_request_calls_service() {
 
     chain_store_handle.expect_clone().returning(|| {
         let mut mock = ChainStoreHandle::default();
-        mock.expect_carried_bch_headers().returning(|_| Vec::new());
+        mock.expect_carried_bch_headers()
+            .returning(|_, _, _| Vec::new());
         let headers = vec![
             TestShareBlockBuilder::new().build().header,
             TestShareBlockBuilder::new().build().header,
@@ -482,12 +483,12 @@ async fn test_dispatch_request_creates_handle_on_the_fly() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle.expect_clone().returning(|| {
         let mut cloned = ChainStoreHandle::default();
         cloned
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         cloned.expect_is_current().returning(|| true);
         cloned
             .expect_get_missing_blockhashes()
@@ -520,7 +521,7 @@ async fn test_dispatch_request_removes_stale_handle_on_closed() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle
         .expect_clone()
         .returning(ChainStoreHandle::default);
@@ -560,12 +561,12 @@ async fn test_dispatch_request_records_inventory_knowledge() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle.expect_clone().returning(|| {
         let mut cloned = ChainStoreHandle::default();
         cloned
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         cloned.expect_is_current().returning(|| true);
         cloned
             .expect_get_missing_blockhashes()
@@ -602,7 +603,7 @@ async fn test_dispatch_response_records_share_block_knowledge() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
 
     // The cloned handle is used by handle_response -> handle_share_block,
     // which checks for duplicates, validates header, and stores the block.
@@ -610,7 +611,7 @@ async fn test_dispatch_response_records_share_block_knowledge() {
         let mut cloned = ChainStoreHandle::default();
         cloned
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         cloned.expect_share_block_exists().returning(|_| false);
         cloned.expect_is_candidate().returning(|_| false);
         cloned.expect_add_share_block().returning(|_| Ok(()));
@@ -659,7 +660,7 @@ async fn test_dispatch_response_records_inventory_knowledge() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle
         .expect_clone()
         .returning(ChainStoreHandle::default);
@@ -768,12 +769,12 @@ async fn test_remove_peer() {
     let mut chain_store_handle = ChainStoreHandle::default();
     chain_store_handle
         .expect_carried_bch_headers()
-        .returning(|_| Vec::new());
+        .returning(|_, _, _| Vec::new());
     chain_store_handle.expect_clone().returning(|| {
         let mut cloned = ChainStoreHandle::default();
         cloned
             .expect_carried_bch_headers()
-            .returning(|_| Vec::new());
+            .returning(|_, _, _| Vec::new());
         cloned.expect_is_current().returning(|| true);
         cloned
             .expect_get_missing_blockhashes()

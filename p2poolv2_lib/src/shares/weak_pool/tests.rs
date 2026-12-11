@@ -336,6 +336,51 @@ async fn a_weak_share_whose_carrier_becomes_an_uncle_is_carried_again() {
     assert_eq!(on_the_sibling, vec![pool_weak_share(1), pool_weak_share(2)]);
 }
 
+/// A weak share pooled while its parent was only header-checked is not
+/// carried once this node finds that parent `Invalid`, and leaves the pool;
+/// one on another parent is still carried.
+#[tokio::test]
+async fn a_pooled_weak_share_whose_parent_is_found_invalid_is_not_carried() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let mining_base = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .build();
+    let invalid_parent = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x44; 20]))
+        .prev_share_blockhash(mining_base.block_hash().to_string())
+        .build();
+    chain_store_handle
+        .add_share_block(mining_base.clone())
+        .await
+        .unwrap();
+    chain_store_handle
+        .add_share_block(invalid_parent.clone())
+        .await
+        .unwrap();
+    chain_store_handle
+        .organise_header(invalid_parent.header.clone())
+        .await
+        .unwrap();
+    let (pool, _relay_rx) = WeakPool::new(chain_store_handle.clone());
+    let on_the_invalid_parent = pool_weak_share_on(invalid_parent.block_hash(), 1);
+    pool.insert(on_the_invalid_parent.clone(), 3, WeakShareSource::Local);
+    pool.insert(pool_weak_share(2), 3, WeakShareSource::Local);
+    chain_store_handle
+        .mark_invalid(invalid_parent.block_hash())
+        .await
+        .unwrap();
+
+    let selected = pool.select_for_share(mining_base.block_hash(), 4);
+
+    assert_eq!(selected, vec![pool_weak_share(2)]);
+    assert_eq!(pool.len(), 1);
+    assert_eq!(pool.counts().refused.invalid_parent, 1);
+    assert_eq!(
+        pool.pooled_weak_share(&on_the_invalid_parent.pow_hash()),
+        None
+    );
+}
+
 /// Once too deep, a weak share the best chain carried leaves the pool
 /// counted as carried, and one it never carried as expired.
 #[tokio::test]
@@ -535,6 +580,7 @@ fn the_weak_pool_exposition_lists_each_series_and_every_refusal_reason() {
                 pool_full: 11,
                 too_deep: 13,
                 unknown_parent: 14,
+                invalid_parent: 21,
             },
             filled_from_pool: 16,
             fetched_for_shares: 17,
@@ -573,6 +619,7 @@ fn the_weak_pool_exposition_lists_each_series_and_every_refusal_reason() {
     assert!(exposition.contains("weak_shares_refused_total{reason=\"pool_full\"} 11\n"));
     assert!(exposition.contains("weak_shares_refused_total{reason=\"too_deep\"} 13\n"));
     assert!(exposition.contains("weak_shares_refused_total{reason=\"unknown_parent\"} 14\n"));
+    assert!(exposition.contains("weak_shares_refused_total{reason=\"invalid_parent\"} 21\n"));
 }
 
 #[tokio::test]

@@ -26,7 +26,7 @@ Bitcoin Cash limit ([Rule history](../sharechain/rule-history.md)).
   **`T` = 3,072 bytes**, about 79 P2PKH payees.
 - **Past the limit**, payees go smallest first. The first that does not fit
   and everyone after it are paid through one **payout tree** output: a
-  keyless covenant anyone can spend after the 100-block maturity, but only
+  keyless covenant anyone can spend once the coinbase matures, but only
   into exactly the outputs the share chain decided, less each payee's share
   of a 1 to 3 sat/byte fee. Every node broadcasts the trees of found blocks.
 - **Donation and fee** are per share and paid like any payee.
@@ -71,7 +71,7 @@ From BCHN master and the BCH upgrade specifications (Sources, at the end).
 | Largest transaction, coinbase included | 1,000,000 bytes (`MAX_TX_SIZE`, `bad-txns-oversize`) | BCH consensus |
 | Coinbase outputs | no count limit; never tokens | BCH consensus |
 | Coinbase scriptSig | 2 to 100 bytes | BCH consensus |
-| Coinbase maturity | 100 blocks (`COINBASE_MATURITY`) | BCH consensus |
+| Coinbase maturity | 60,000 ticks: 100 ten-minute or 1,000 one-minute blocks (`BCH_COINBASE_MATURITY_TICKS`) | BCH consensus (CHIP-2025-03) |
 | Block size | ABLA, at least 32,000,000 bytes on mainnet | BCH consensus |
 | Largest standard transaction | 100,000 bytes (`MAX_STANDARD_TX_SIZE`) in BCHN; Knuth has no limit below 1,000,000 (Knuth PR #728) | node policy |
 | Unlocking bytecode per input; largest stack item | 10,000 bytes each (P2S since May 2026; VM Limits) | both |
@@ -339,14 +339,14 @@ of their leaves. Coinbase outputs have no dust rule (section 2).
 
 ### 5.5 Who executes it, and when
 
-- The root is a coinbase output, spendable 100 blocks after its block
+- The root is a coinbase output, spendable 60,000 ticks after its block
   (`bad-txns-premature-spend-of-coinbase`), like direct payouts. Then anyone
   may broadcast the node transactions; with no limit on unconfirmed chains,
   a two-level tree goes out at once.
 - **Every P2Pool node runs an executor** (`node/payout_tree_executor.rs`),
   with no keys and no money. It asks BCHN for its tip every 30 seconds
   (`EXECUTOR_POLL_INTERVAL`). On each new tip it broadcasts the 1 sat/byte
-  transactions of every tree whose coinbase has 100 confirmations, root
+  transactions of every tree whose coinbase has matured, root
   first, finishes the children of a 2 or 3 sat/byte root someone else
   broadcast, and rebroadcasts until every transaction of one root variant
   has been confirmed for 6 tips in a row (`SETTLED_TIPS`). A spent root
@@ -496,8 +496,8 @@ about 1,900 payees, and BCHN's `-percentblockmaxsize`) are on
   ```
 
 - **Chipnet** (a follow-up): coinbases of about 1 to 16 KB mined by an
-  Avalon over Stratum V1, a declared token share whose tree executes after
-  100 blocks, and a token claimed from a coinbase at `T`.
+  Avalon over Stratum V1, a declared token share whose tree executes once
+  its coinbase matures, and a token claimed from a coinbase at `T`.
 
 ## 10. Approved choices and follow-ups
 

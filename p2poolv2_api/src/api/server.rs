@@ -2,16 +2,17 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::api::auth::{auth_middleware, shows_peer_addresses};
 use crate::api::dashboard;
 use crate::api::dashboard::share_series_cache::ShareSeriesCache;
 use crate::api::endpoints;
 use crate::api::endpoints::miner::MinerWindowSource;
 use crate::api::error::ApiError;
-use crate::api::{auth::auth_middleware, websocket::websocket_handler};
+use crate::api::websocket::websocket_handler;
 use axum::{
     Extension, Json, Router,
     extract::{FromRef, Query, Request, State},
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
     response::{Redirect, Response},
     routing::{delete, get, post},
@@ -33,7 +34,7 @@ use p2poolv2_lib::{
 };
 use serde::Deserialize;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -97,7 +98,8 @@ pub(crate) struct WebOptions {
     /// Serve the dashboard, the `web_root` frontend, the read-only share
     /// chain routes (including `GET /peers`) and a tokenless `/ws`
     /// connection without a login. The node's own routes keep their
-    /// authentication.
+    /// authentication, and peers' IP addresses and ports show only to a
+    /// request carrying the login ([`shows_peer_addresses`]).
     pub(crate) public: bool,
     /// A folder holding a self-hosted frontend's build, served for every
     /// path no API route takes. Paths it lacks get its `index.html`, so a
@@ -302,6 +304,10 @@ pub(crate) fn build_router_with_history(
 /// `sv2_pubkey` is the authority public key the
 /// SV2 endpoint pins, or `None` without Noise keys; the help page prints
 /// `Not configured` then.
+///
+/// A listener that answers other computers with no login is logged as a
+/// warning off regtest (see `serves_other_hosts_without_login`); the
+/// server still starts.
 #[allow(clippy::too_many_arguments)] // wiring constructor: each parameter is a distinct collaborator, a params struct would only move the list
 pub async fn start_api_server(
     config: ApiConfig,
@@ -378,6 +384,8 @@ pub async fn start_api_server(
 
     let addresses = resolve_addresses(&config.hostname, config.port).await?;
     let (listeners, actual_port) = bind_addresses(&addresses).await?;
+    let has_login = config.auth_user.is_some() && config.auth_token.is_some();
+    warn_listeners_without_login(&listeners, has_login, network)?;
 
     //* Fan the single shutdown signal out to every listener.
     let (stop_sender, stop_receiver) = watch::channel(false);
@@ -462,6 +470,44 @@ async fn bind_addresses(addresses: &[SocketAddr]) -> Result<(Vec<TcpListener>, u
         ));
     }
     Ok((listeners, bound_port))
+}
+
+/// Whether the API on `address` answers other computers with no login,
+/// off regtest. `address` is not loopback (the unspecified `0.0.0.0` and
+/// `::` listen on every interface), `has_login` is false, and `network` is
+/// not regtest. With no login [`auth_middleware`] lets every request
+/// through, so whoever reaches the port can use every route,
+/// `/blocked_ips` (the node's P2P blocklist) included.
+fn serves_other_hosts_without_login(
+    address: IpAddr,
+    has_login: bool,
+    network: bitcoin::Network,
+) -> bool {
+    !address.is_loopback() && !has_login && network != bitcoin::Network::Regtest
+}
+
+/// Log a warning for each listener that answers other computers with no
+/// login (see [`serves_other_hosts_without_login`]). `has_login` is
+/// whether both `auth_user` and `auth_token` are set, which is what
+/// [`auth_middleware`] needs before it checks a request. The node still
+/// starts: a firewall or a proxy with its own login may stand in front.
+fn warn_listeners_without_login(
+    listeners: &[TcpListener],
+    has_login: bool,
+    network: bitcoin::Network,
+) -> Result<(), io::Error> {
+    for listener in listeners {
+        let local_address = listener.local_addr()?;
+        if serves_other_hosts_without_login(local_address.ip(), has_login, network) {
+            warn!(
+                "API server on {local_address} has no login: anyone who reaches it can use every \
+                 route, including /blocked_ips, which puts the node's peers on its blocklist. Set \
+                 auth_user and auth_token in [api] (p2poolv2_cli gen-auth), or set hostname = \
+                 \"127.0.0.1\""
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Serve the router on one listener until the stop signal is set.
@@ -716,16 +762,34 @@ use p2poolv2_lib::node::connection_tracker::PeerInfoResponse;
 
 /// Returns enriched info for all connected peers including IP, direction,
 /// connection duration, the p2pool version Identify reported and the latest
-/// ping round trip.
+/// ping round trip. A request [`shows_peer_addresses`] refuses gets each
+/// peer without its IP and multiaddr ([`hide_peer_addresses`]).
 async fn peers(
     State(state): State<Arc<AppState>>,
+    Extension(web): Extension<WebOptions>,
+    headers: HeaderMap,
 ) -> Result<Json<Vec<PeerInfoResponse>>, ApiError> {
-    let peer_infos = state
+    let mut peer_infos = state
         .node_handle
         .get_peer_infos()
         .await
         .map_err(|error| ApiError::ServerError(format!("Failed to get peer infos: {error}")))?;
+    if !shows_peer_addresses(&state, &web, &headers) {
+        hide_peer_addresses(&mut peer_infos);
+    }
     Ok(Json(peer_infos))
+}
+
+/// Blank each peer's IP address and multiaddr, which carries its port,
+/// keeping its peer ID, direction, connection age, version and latency.
+/// `ip` becomes `None` and `address` empty, the shape a client already reads
+/// for a peer whose address is unknown, so `/peers` keeps its schema and the
+/// dashboards print their dash.
+pub(crate) fn hide_peer_addresses(peers: &mut [PeerInfoResponse]) {
+    for peer in peers {
+        peer.ip = None;
+        peer.address.clear();
+    }
 }
 
 /// Request body for block/unblock IP endpoints.

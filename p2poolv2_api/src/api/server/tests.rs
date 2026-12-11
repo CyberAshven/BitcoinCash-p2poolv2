@@ -33,6 +33,7 @@ use p2poolv2_lib::test_utils::{
     TestShareBlockBuilder, setup_test_chain_store_handle, test_weak_share_on,
 };
 use std::collections::HashMap;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -284,7 +285,13 @@ async fn test_peers_endpoint_returns_empty_list() {
     let node_handle = NodeHandle::new_for_test();
     let (state, _temp_dir) = build_test_state(node_handle).await;
 
-    let response = peers(State(state)).await.unwrap();
+    let response = peers(
+        State(state),
+        Extension(WebOptions::default()),
+        HeaderMap::new(),
+    )
+    .await
+    .unwrap();
     assert!(response.0.is_empty());
 }
 
@@ -293,7 +300,13 @@ async fn test_peers_endpoint_returns_peer_list() {
     let (node_handle, expected_peer_ids) = NodeHandle::new_for_test_with_peer_count(3);
     let (state, _temp_dir) = build_test_state(node_handle).await;
 
-    let response = peers(State(state)).await.unwrap();
+    let response = peers(
+        State(state),
+        Extension(WebOptions::default()),
+        HeaderMap::new(),
+    )
+    .await
+    .unwrap();
     let peer_responses = &response.0;
 
     assert_eq!(peer_responses.len(), 3);
@@ -1309,4 +1322,78 @@ async fn test_bind_addresses_fails_with_no_addresses() {
     let error = bind_addresses(&[]).await.unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
+}
+
+#[test]
+fn test_api_on_ipv4_loopback_without_login_serves_no_other_host() {
+    assert!(!serves_other_hosts_without_login(
+        IpAddr::V4(Ipv4Addr::LOCALHOST),
+        false,
+        Network::Bitcoin
+    ));
+}
+
+#[test]
+fn test_api_on_ipv6_loopback_without_login_serves_no_other_host() {
+    assert!(!serves_other_hosts_without_login(
+        IpAddr::V6(Ipv6Addr::LOCALHOST),
+        false,
+        Network::Bitcoin
+    ));
+}
+
+#[test]
+fn test_api_on_every_ipv4_interface_without_login_serves_other_hosts() {
+    assert!(serves_other_hosts_without_login(
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        false,
+        Network::Bitcoin
+    ));
+}
+
+#[test]
+fn test_api_on_every_ipv6_interface_without_login_serves_other_hosts() {
+    assert!(serves_other_hosts_without_login(
+        IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+        false,
+        Network::Bitcoin
+    ));
+}
+
+#[test]
+fn test_api_on_a_public_address_without_login_serves_other_hosts() {
+    //* 203.0.113.7 is TEST-NET-3, standing in for a server's public address.
+    assert!(serves_other_hosts_without_login(
+        IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7)),
+        false,
+        Network::Bitcoin
+    ));
+}
+
+#[test]
+fn test_api_on_every_interface_on_chipnet_without_login_serves_other_hosts() {
+    //* Chipnet's legacy network is testnet.
+    assert!(serves_other_hosts_without_login(
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        false,
+        Network::Testnet
+    ));
+}
+
+#[test]
+fn test_api_on_every_interface_with_login_is_not_flagged() {
+    assert!(!serves_other_hosts_without_login(
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        true,
+        Network::Bitcoin
+    ));
+}
+
+#[test]
+fn test_api_on_every_interface_on_regtest_without_login_is_not_flagged() {
+    assert!(!serves_other_hosts_without_login(
+        IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+        false,
+        Network::Regtest
+    ));
 }

@@ -9,7 +9,7 @@ outputs it does not have yet. Message layouts are in
 are in [05-validation.md](05-validation.md); the limits are summarised in
 [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
 
-Source of truth: commit `5e6be0b6` (branch `alpha`). All paths are relative
+Source of truth: commit `eb694666` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Terms and what is protocol
@@ -41,8 +41,8 @@ tuned against each other.
 ## 2. When a node is current
 
 A node is **current** when the `time` field of its confirmed tip header is
-at most 300 seconds behind its local wall clock (`lib/shares/chain/chain_store_handle.rs:47`,
-`MAX_TIP_AGE_SECS`; `:53`, `is_tip_current`; `:495`, `is_current`). A tip
+at most 300 seconds behind its local wall clock (`lib/shares/chain/chain_store_handle.rs:48`,
+`MAX_TIP_AGE_SECS`; `:54`, `is_tip_current`; `:496`, `is_current`). A tip
 time in the future counts as current. A node with no confirmed chain, or a
 store read failure, is not current. The confirmed tip is used, not the
 candidate tip, so a node whose headers are synced but whose bodies are not
@@ -53,7 +53,7 @@ peer sees:
 
 | Behaviour | Current | Not current | Source |
 |---|---|---|---|
-| Relay a share received from a peer | Yes, once (section 7) | No | `lib/node/p2p_message_handlers/receivers/block_receiver.rs:570`, `should_relay` |
+| Relay a share received from a peer | Yes, once (section 7) | No | `lib/node/p2p_message_handlers/receivers/block_receiver.rs:582`, `should_relay` |
 | Relay a share this node mined | Yes | Yes | `lib/node/validation_worker.rs:526`, `validate_and_emit` |
 | Ask a peer for headers of an unknown parent, uncle or announced hash | Yes | No | `lib/node/p2p_message_handlers/receivers/request_missing_blocks.rs:30`, `request_headers_for_missing_blocks` |
 | Fetch bodies from the peer that sent the headers | Preferred | Round robin | `lib/node/p2p_message_handlers/receivers/share_headers.rs:744`, `trigger_block_fetch` |
@@ -130,7 +130,7 @@ New node N                                              Peer P
 ### 4.1 Locator
 
 A locator is a list of share hashes, newest first, that tells the server
-what the requester already has (`lib/shares/chain/chain_store_handle.rs:861`,
+what the requester already has (`lib/shares/chain/chain_store_handle.rs:883`,
 `build_locator`). The reference node builds it as follows (reference
 policy; any list of known hashes, newest first, works with a reference
 server):
@@ -166,7 +166,7 @@ and a 1.1.0 server never overshoots.
 ### 4.3 Serving `GetShareHeaders` (protocol 1.1.0)
 
 A server MUST answer every `GetShareHeaders` with one `ShareHeaders`
-(`lib/node/p2p_message_handlers/receivers/getheaders.rs:28`,
+(`lib/node/p2p_message_handlers/receivers/getheaders.rs:31`,
 `handle_getheaders`; `lib/store/dag_store.rs:273`, `get_headers_after`):
 
 1. **Start.** If `resume_after` is present and servable here, start at its
@@ -193,7 +193,8 @@ A server MUST answer every `GetShareHeaders` with one `ShareHeaders`
 4. **Content.** Each header with the coinbase merkle branch its coinbase
    proof is checked against, branches deduplicated in a table, plus the
    Bitcoin Cash headers the requester may need to place the shares' BCH
-   prevs ([02-wire-messages.md](02-wire-messages.md),
+   prevs (a header carries no weak shares, so their paths come with the
+   bodies, section 5.4) ([02-wire-messages.md](02-wire-messages.md),
    [06-coinbase-and-commitments.md](06-coinbase-and-commitments.md)).
 
 A server MUST NOT send a page shorter than 600 while it has more headers
@@ -261,7 +262,7 @@ The requester processes each page in order
   the missing bodies (section 5), scanning from the height of the last
   confirmed ancestor of the page's first header, so fork shares at or
   below the confirmed tip are included (`share_headers.rs:695`,
-  `trigger_or_request`; `lib/shares/chain/chain_store_handle.rs:1034`,
+  `trigger_or_request`; `lib/shares/chain/chain_store_handle.rs:1056`,
   `find_fork_point_height`).
 
 Protocol: a requester MUST keep asking while pages are full and MUST
@@ -296,20 +297,24 @@ candidate tip, plus any uncle those headers name that lacks a body
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:380`): bodies
 below it are never fetched, and a peer MUST NOT require them.
 
+Separately, when a body is stored, the parents of its carried weak shares
+that the node has no header of are queued at once, with no preferred peer
+(section 8).
+
 ### 5.2 Who to ask and how many
 
 Reference policy (`lib/node/request_response_handler/block_fetcher/mod.rs`):
 
 | Rule | Value | Source |
 |---|---|---|
-| Request | `GetData::Block(hash)`, one hash per request | `dispatch_pending_requests`, `:350` |
-| Preferred peer | While current: the peer whose headers or share named the hash. While not current: none | `share_headers.rs:744`; `handle_fetch_blocks`, `:231` |
-| Without a preferred peer, or when it is full | Round robin over the peers in the fetcher, skipping full ones | `select_peer_for_block`, `:431`; `peer_selector.rs:71`, `select_peer` |
-| Peers in the fetcher | Every peer that sent a header page or share that led to a fetch; removed on disconnect | `handle_fetch_blocks`, `:231`; `handle_peer_removed`, `:283` |
+| Request | `GetData::Block(hash)`, one hash per request | `dispatch_pending_requests`, `:366` |
+| Preferred peer | While current: the peer whose headers or share named the hash. While not current, or for a carried weak share's parent (section 8): none | `share_headers.rs:744`; `handle_fetch_blocks`, `:241`; `queue_blocks`, `:263` |
+| Without a preferred peer, or when it is full | Round robin over the peers in the fetcher, skipping full ones | `select_peer_for_block`, `:447`; `peer_selector.rs:71`, `select_peer` |
+| Peers in the fetcher | Every peer that sent a header page or share that led to a fetch; removed on disconnect | `handle_fetch_blocks`, `:241`; `handle_peer_removed`, `:299` |
 | In flight per peer | 16 | `MAX_IN_FLIGHT_PER_PEER`, `:27` |
 | Timeout | 10 s, checked every 5 s | `REQUEST_TIMEOUT`, `:34`; `TICK_INTERVAL`, `:37` |
-| Batch | Hashes are queued in batches of 1,000; the next batch starts when the current one has no request pending or in flight | `FETCH_BATCH_SIZE`, `:46`; `refill_pending_from_backlog`, `:324` |
-| Duplicates | A hash already queued or in flight is not queued again | `handle_fetch_blocks`, `:231` |
+| Batch | Hashes are queued in batches of 1,000; the next batch starts when the current one has no request pending or in flight | `FETCH_BATCH_SIZE`, `:46`; `refill_pending_from_backlog`, `:340` |
+| Duplicates | A hash already queued or in flight is not queued again | `queue_blocks`, `:263` |
 
 ### 5.3 Completion and retry
 
@@ -319,20 +324,22 @@ Reference policy (`lib/node/request_response_handler/block_fetcher/mod.rs`):
   `lib/node/p2p_message_handlers/mod.rs:425`).
 - A request that times out goes to the front of the queue with no
   preferred peer, so round robin picks the next peer
-  (`block_fetcher/mod.rs:410`, `retry_timed_out_requests`; `:451`,
+  (`block_fetcher/mod.rs:426`, `retry_timed_out_requests`; `:467`,
   `requeue_for_retry`).
-- `NotFound` (`handle_block_request_completed`, `:268`) and a peer
-  disconnecting (`handle_peer_removed`, `:283`) drop the hash without
+- `NotFound` (`handle_block_request_completed`, `:284`) and a peer
+  disconnecting (`handle_peer_removed`, `:299`) drop the hash without
   retrying it: the peer may have sent headers it has no bodies for, and asking
   others would waste their bandwidth. The hash is fetched again by the
-  next scan, after the next header sync ends.
+  next scan, after the next header sync ends, or, for a carried weak
+  share's parent, when the next body carrying a weak share on it is stored.
 
 ### 5.4 Serving `GetData::Block`
 
 A server MUST answer `GetData::Block(hash)` with `ShareBlock` carrying the
-whole stored share and the Bitcoin Cash headers a receiver may need, or
-`NotFound(Block(hash))` if it has no body
-(`lib/node/p2p_message_handlers/receivers/getdata.rs:24`,
+whole stored share and the Bitcoin Cash headers a receiver may need to
+place the BCH prevs of the share and of each weak share it carries
+(section 7.3), or `NotFound(Block(hash))` if it has no body
+(`lib/node/p2p_message_handlers/receivers/getdata.rs:27`,
 `handle_getdata_block`). The share may be on any branch and need not be
 confirmed. A share served this way always has its coinbase with every
 output. Its weak shares are whole, except that a body below the payout
@@ -362,24 +369,25 @@ relay (sections 9 and 10), goes through the same path
    - Pushed as a request: the request fails and the reference node
      disconnects the sender (`lib/service/mod.rs:120`, `run_peer_service`).
    - Received as a `GetData` response: dropped, no disconnect.
-3. **Block receiver** (`lib/node/p2p_message_handlers/receivers/block_receiver.rs:662`,
+3. **Block receiver** (`lib/node/p2p_message_handlers/receivers/block_receiver.rs:711`,
    `process_share_block_at`):
    - already `BlockValid` or `Invalid` here: ignore;
-   - its height known and below the prune floor: drop (`:698`);
+   - its height known and below the prune floor: drop (`:747`);
    - it carries only a weak share summary but is within the payout depth
-     of the candidate tip: drop, the hash stays fetchable (`:703`;
-     `:402`, `below_payout_depth`);
+     of the candidate tip: drop, the hash stays fetchable (`:752`;
+     `:414`, `below_payout_depth`);
    - parent or an uncle has no stored body (and is above the prune floor):
      buffer it if every one of them is at least known as a header or is
      itself buffered, otherwise drop it (section 8);
    - otherwise run the header checks that need the parent: ASERT minimum,
      difficulty band, timestamps, uncle rules, and the Bitcoin Cash prev is
-     a known header (`:507`, `validate_header_before_storing`; `:522`,
+     a known header (`:519`, `validate_header_before_storing`; `:534`,
      `validate_bch_prev_known`). Failure drops the body without a verdict;
    - store the body and organise its header in one write, relay it if
-     section 7 allows, queue it for full validation, then retry every
-     buffered descendant it unblocks (`:592`, `store_and_emit_validation`;
-     `:741`, `drive_descendants`).
+     section 7 allows, ask for the unknown parents of its carried weak
+     shares (section 8), queue it for full validation, then retry every
+     buffered descendant it unblocks (`:638`, `store_and_emit_validation`;
+     `:790`, `drive_descendants`).
 
 Full validation follows and either marks the share `BlockValid` or
 `Invalid` ([05-validation.md](05-validation.md)); a full-validation
@@ -398,7 +406,7 @@ send the announcer `GetShareHeaders` (`lib/node/p2p_message_handlers/receivers/i
 
 A share received from a peer is relayed exactly once, at the moment its
 body is first stored, when all of these hold
-(`block_receiver.rs:570`, `should_relay`):
+(`block_receiver.rs:582`, `should_relay`):
 
 - its body was not stored before (a second copy is never relayed);
 - its parent is not `Invalid` here;
@@ -418,7 +426,7 @@ stale rate. A peer MUST NOT relay a share that failed the arrival gate.
 ### 7.2 To whom
 
 The relay goes to every share-chain peer not already known to have the
-share (`lib/node/p2p_message_handlers/senders/share_block.rs:171`,
+share (`lib/node/p2p_message_handlers/senders/share_block.rs:178`,
 `send_share_block_broadcast`; `lib/node/actor.rs:1188`). A peer is known
 to have a share once it sent it to this node (as a push, a response or a
 block `Inventory`) or this node sent it to that peer; the reference node
@@ -431,39 +439,59 @@ on is that the sender of a share does not get it back from the next hop.
 ### 7.3 Which message
 
 The relaying node chooses the message for each share
-(`share_block.rs:216`, `relay_message`). The compact forms are used only
+(`share_block.rs:223`, `relay_message`). The compact forms are used only
 for a share whose owner is a Bitcoin Cash P2PKH (`carries_band`,
 `lib/shares/share_block/mod.rs:278`), which every Bitcoin Cash share is;
 any other share goes as `ShareBlock`:
 
 | Share | Message |
 |---|---|
-| Coinbase outputs take at least 50,000 bytes (`RELAY_WITHOUT_PAYOUTS_MIN_BYTES`, `share_block.rs:65`) | `ShareWithoutPayouts` (section 10) |
+| Coinbase outputs take at least 50,000 bytes (`RELAY_WITHOUT_PAYOUTS_MIN_BYTES`, `share_block.rs:67`) | `ShareWithoutPayouts` (section 10) |
 | Smaller outputs, carries weak shares | `ShareWithWeakHashes` (section 9) |
 | Smaller outputs, no weak shares | `ShareBlock` |
 
 The output size is the sum of the serialized sizes of the coinbase's
-outputs (`share_block.rs:243`, `coinbase_output_bytes`). Both compact forms
+outputs (`share_block.rs:250`, `coinbase_output_bytes`). Both compact forms
 list every carried weak share by proof-of-work hash and also send whole
 the ones peers may lack: those this node's weak pool took less than 400 ms
-ago, and those it does not hold (`share_block.rs:41`,
-`PREFILL_WEAK_SHARE_MILLIS` = 2 x `WEAK_ANNOUNCE_INTERVAL`; `:93`,
+ago, and those it does not hold (`share_block.rs:43`,
+`PREFILL_WEAK_SHARE_MILLIS` = 2 x `WEAK_ANNOUNCE_INTERVAL`; `:95`,
 `weak_shares_to_prefill`). Each relay also carries the Bitcoin Cash
-headers the share's BCH prev may need (`share_block.rs:127`,
-`queue_share_block_broadcast`).
+headers the BCH prevs of the share and of its weak shares may need
+(`share_block.rs:131`, `queue_share_block_broadcast`).
 
 The sender picks those headers per share (`required_path`,
-`lib/shares/bch_carried_headers.rs:59`): walk back from the share's BCH
+`lib/shares/bch_carried_headers.rs:65`): walk back from the share's BCH
 prev until a header that is on the sender's own BCHN best chain and is at
 or below the BCH prev of the share's parent (any header, when the parent's
 BCH prev is unknown). The headers walked over, oldest first, are the path;
 the one the walk stops at is not included. If the path would exceed
 `MAX_PATH_HEADERS` (100), or the walk leaves the headers the sender knows,
-the share carries none. A message's table is the union of its shares'
-paths, deduplicated, sorted by (height, hash), and cut to
-`MAX_CARRIED_BCH_HEADERS` (128) by dropping the newest
-(`merge_for_message`, `:115`); a later message carries the rest. This is
-reference policy; a receiver checks only rule A1 of
+the share carries none. A message that carries a share's body
+(`ShareBlock`, `ShareWithWeakHashes`, `ShareWithoutPayouts`) also walks
+the same way for each weak share in that body, from the weak share's BCH
+prev and the BCH prev of its own parent, once for each distinct pair of
+parent and BCH prev (`ChainStoreHandle::carried_bch_headers`,
+`lib/shares/chain/chain_store_handle.rs:618`). A receiver checks each
+carried weak share's BCH prev (V14 and section 7.2.1 of
+[05](05-validation.md)), and a block that lost an orphan race with weak
+shares but no share mined on it reaches a node that never had it in no
+other message. A `ShareHeaders` page carries only its shares' own paths.
+
+A message's table starts with the union of its shares' paths,
+deduplicated, sorted by (height, hash) and cut to the message's room by
+dropping the newest; a later message carries the rest. Each weak share's
+path is then added whole if its new headers fit the room left, and left
+out whole otherwise, so weak shares never push out a share's own headers.
+The table goes oldest first, by (height, hash) (`merge_for_message`,
+`lib/shares/bch_carried_headers.rs:128`). A `ShareHeaders` page has room
+for `MAX_CARRIED_BCH_HEADERS` (128). A share's body has room for 128 too,
+or fewer when more would take its `ShareBlock` message over
+`MAX_P2P_MESSAGE_SIZE` (`carried_header_room`,
+`lib/node/messages.rs:1217`): the largest Bitcoin Cash share has room for
+88. A relay takes the room of the whole share for every form; a compact
+form of a share that large leaves its coinbase outputs out and is smaller.
+This is reference policy; a receiver checks only rule A1 of
 [05](05-validation.md).
 
 The 50,000-byte threshold and the 400 ms prefill window are reference
@@ -506,21 +534,21 @@ A share's parent and uncles are its named ancestors. A peer MUST bound
 what it keeps for shares whose ancestors it lacks; the reference node:
 
 - **Drops** a body that names any ancestor it does not know even as a
-  header, and has not buffered either (`block_receiver.rs:448`,
-  `ancestors_known`; `:711`). Buffering it would let cheap fake parents
+  header, and has not buffered either (`block_receiver.rs:460`,
+  `ancestors_known`; `:760`). Buffering it would let cheap fake parents
   crowd out honest shares. While current, the push handler then asks the
   sender for headers (section 7.4, step 4); the share comes back through
   header sync and block fetch.
 - **Buffers** a body whose ancestors are all known as headers or buffered,
-  but not all stored as bodies (`:718`, `add_to_pending`), and releases it
-  when they arrive (`:741`, `drive_descendants`).
+  but not all stored as bodies (`:767`, `add_to_pending`), and releases it
+  when they arrive (`:790`, `drive_descendants`).
 
 | Pending buffer | Value | Source |
 |---|---|---|
 | Blocks | 1,024 | `block_receiver.rs:38`, `MAX_PENDING_BLOCKS` |
-| Bytes (consensus encoding) | 32 MiB; a single body larger than that is not buffered | `:49`, `MAX_PENDING_BYTES`; `:265` |
-| Age | 600 s, checked when the next body arrives | `:54`, `PENDING_BLOCK_TTL`; `:324`, `expire_pending` |
-| Over a bound | Oldest evicted first | `:305`, `evict_overflow` |
+| Bytes (consensus encoding) | 32 MiB; a single body larger than that is not buffered | `:49`, `MAX_PENDING_BYTES`; `:277` |
+| Age | 600 s, checked when the next body arrives | `:54`, `PENDING_BLOCK_TTL`; `:336`, `expire_pending` |
+| Over a bound | Oldest evicted first | `:317`, `evict_overflow` |
 
 The buffer is shared by all peers, since peer identities are free. An
 honest body evicted or expired while its header is on the candidate chain
@@ -529,6 +557,18 @@ is fetched again by the next missing-body scan (section 5.1).
 During header sync, a missing parent or uncle is answered with a deeper
 locator (section 4.4, step 4). A weak share whose parent is unknown is held
 (section 11.4).
+
+A stored body's carried weak shares name parents too, which the body's
+checks read ([05-validation.md](05-validation.md) section 7.2.1). Once a
+body is stored, the reference node asks for each such parent it does not
+know even as a header, by hash, round robin over the peers in the block
+fetcher (`block_receiver.rs:602`, `request_missing_weak_parents`;
+`lib/node/request_response_handler/block_fetcher/mod.rs:72`,
+`FetchFromAnyPeer`). Header sync never serves an `Invalid` share (section
+4.3), yet a weak share mined on one may pass before the share's body is
+checked and be carried by honest nodes; `GetData::Block` serves it whatever
+its status (section 5.4). A peer SHOULD fetch such parents, or it cannot
+check the carrier.
 
 ## 9. Shares relayed with weak shares by hash
 
@@ -689,7 +729,7 @@ with `GetData::WeakShare(hash)` from one announcer at a time
 |---|---|---|
 | Fetches in flight per peer | 16 | `weak_share_fetch.rs:28`, `MAX_WEAK_FETCHES_PER_PEER` |
 | Fetches in flight, all peers | 512 | `:34`, `MAX_WEAK_FETCHES_IN_FLIGHT` |
-| Timeout before the next announcer is asked | 10 s, checked every 1 s | `:47`, `WEAK_FETCH_TIMEOUT`; `lib/node/weak_share_worker.rs:74`, `HELD_RELEASE_INTERVAL` |
+| Timeout before the next announcer is asked | 10 s, checked every 1 s | `:47`, `WEAK_FETCH_TIMEOUT`; `lib/node/weak_share_worker.rs:82`, `HELD_RELEASE_INTERVAL` |
 | Further announcers remembered per hash | 8 | `:22`, `MAX_ANNOUNCERS_PER_HASH` |
 | Hashes waiting to be asked | 122,880 (`MAX_POOL_WEAK_SHARES`); further new hashes ignored | `:41`, `MAX_WANTED_WEAK_SHARES` |
 | Held hashes not fetched again | 30,720, oldest forgotten first | `:54`, `MAX_HELD_FETCHES` |
@@ -701,7 +741,7 @@ rate (`:208`, `not_found`; `:219`, `invalid`; `:233`, `rate_limited`;
 a later announcer that has one (`:325`, `ask_a_free_announcer`).
 
 A server answers `GetData::WeakShare(hash)` with `WeakShare` if the hash is
-in its weak pool, else `NotFound(WeakShare(hash))` (`lib/node/p2p_message_handlers/receivers/getdata.rs:63`,
+in its weak pool, else `NotFound(WeakShare(hash))` (`lib/node/p2p_message_handlers/receivers/getdata.rs:69`,
 `handle_getdata_weak_share`). A weak share held for its parent, or expired,
 is `NotFound`. It MUST always answer.
 
@@ -709,47 +749,62 @@ is `NotFound`. It MUST always answer.
 
 A weak share that arrives pushed or fetched is handled once
 (`lib/node/p2p_message_handlers/mod.rs:339`, `handle_weak_share`;
-`lib/node/weak_share_worker.rs:285`, `handle`):
+`lib/node/weak_share_worker.rs:296`, `handle`):
 
-1. **Admit** (`lib/shares/weak_pool.rs:805`, `admit`). Drop it if its
+1. **Admit** (`lib/shares/weak_pool.rs:844`, `admit`). Drop it if its
    proof-of-work hash already passed its checks here. Drop it if its peer
    is over the per-peer rate: a token bucket of 192 weak shares a second
-   with bursts of 1,280 (`weak_pool.rs:64`, `PEER_WEAK_SHARES_PER_SECOND`;
-   `:66`, `PEER_WEAK_SHARE_BURST`; `:672`, `take_peer_token`; up to 1,024
-   peers remembered, `:69`, `MAX_PEER_ALLOWANCES`). This node's own weak
+   with bursts of 1,280 (`weak_pool.rs:72`, `PEER_WEAK_SHARES_PER_SECOND`;
+   `:74`, `PEER_WEAK_SHARE_BURST`; `:688`, `take_peer_token`; up to 1,024
+   peers remembered, `:77`, `MAX_PEER_ALLOWANCES`). This node's own weak
    shares are not rate limited.
-2. **Too deep.** Parent height `p` and confirmed tip height `t` with
-   `p + 48 <= t`: drop, before any other check (`weak_share_worker.rs:358`,
-   `too_deep`; `weak_pool.rs:96`, `can_be_carried`; `WEAK_DEPTH`,
+2. **Invalid parent.** A parent this node holds as `Invalid`: refuse it
+   unchecked. The hash is not remembered, no other announcer is asked and
+   the peer stays connected: it may have taken the weak share before it
+   found the parent invalid (`weak_share_worker.rs:382`,
+   `parent_height`; `:397`, `refuse_on_invalid_parent`). Node
+   policy, as for a share on an `Invalid` parent (section 7.1): a share
+   carrying such a weak share is valid
+   ([05-validation.md](05-validation.md) section 7.2.2).
+3. **Too deep.** Parent height `p` and confirmed tip height `t` with
+   `p + 48 <= t`: drop, before any other check (`weak_share_worker.rs:373`,
+   `too_deep`; `weak_pool.rs:104`, `can_be_carried`; `WEAK_DEPTH`,
    `lib/shares/weak.rs:118`).
-3. **Unknown parent.** Hold it unchecked (`weak_share_worker.rs:385`,
+4. **Unknown parent.** Hold it unchecked (`weak_share_worker.rs:410`,
    `hold`). For the first weak share waiting on that parent, ask the sender
    for headers as in section 7.4, step 4, at most once per peer per
    second. Held weak shares are bounded to 30,720 and 45 MiB, the source
    holding the most bytes losing its oldest first, and each is dropped
-   after 480 s (`WEAK_DEPTH` share periods) (`weak_pool.rs:79`,
-   `MAX_HELD_WEAK_SHARES`; `:83`, `MAX_HELD_WEAK_SHARE_BYTES`; `:89`,
+   after 480 s (`WEAK_DEPTH` share periods) (`weak_pool.rs:87`,
+   `MAX_HELD_WEAK_SHARES`; `:91`, `MAX_HELD_WEAK_SHARE_BYTES`; `:97`,
    `max_held_millis`). Every second, held weak shares whose parent arrived
-   are checked as new (`weak_share_worker.rs:427`, `release_held`).
-4. **Check** every weak share rule ([05-validation.md](05-validation.md))
-   (`weak_share_worker.rs:476`, `check_and_pool`):
+   are checked as new, or refused as in step 2 when the parent is `Invalid`
+   (`weak_share_worker.rs:453`, `release_held`).
+5. **Check** every weak share rule ([05-validation.md](05-validation.md))
+   (`weak_share_worker.rs:511`, `check_and_pool`):
    - consensus failure: refuse, do not remember the hash (so an altered
      copy relayed first cannot keep the real one out), ask the next
-     announcer, and disconnect the peer that sent it (`:530`,
+     announcer, and disconnect the peer that sent it (`:565`,
      `drop_peer_of_invalid_weak_share`). This is protocol: an honest peer
      never relays a weak share that fails these checks;
    - cannot finish yet: hold it and check again later;
    - pass: pool it, remember the hash as seen, and queue it for relay:
-     push if this node found it, announce otherwise (`weak_pool.rs:843`,
+     push if this node found it, announce otherwise (`weak_pool.rs:882`,
      `insert`).
+
+A parent is relayed before its body is checked (section 7.1), so a weak
+share on it may pass step 2 and be pooled before the parent is found
+`Invalid`. When the node next picks weak shares for a share of its own, it
+drops from the pool those whose parent it now holds as `Invalid`
+(`weak_pool.rs:963`, `select_for_share`).
 
 | Weak pool | Value | Source |
 |---|---|---|
-| Pooled weak shares | 122,880; a full pool takes a new one only in place of one on an older parent | `weak_pool.rs:50`, `MAX_POOL_WEAK_SHARES` |
-| Hashes remembered as seen | 983,040 | `:53`, `MAX_SEEN_WEAK_SHARES` |
-| Queue into the checker | 10,240; a full queue drops the weak share | `weak_share_worker.rs:62`, `WEAK_SHARE_EVENT_CHANNEL_CAPACITY` |
-| Queue of fetch events | 256 | `:68`, `WEAK_FETCH_EVENT_CHANNEL_CAPACITY` |
-| Queue of weak shares to relay | 5,120; a full queue skips the relay, the weak share stays pooled | `weak_pool.rs:73`, `WEAK_RELAY_CHANNEL_CAPACITY` |
+| Pooled weak shares | 122,880; a full pool takes a new one only in place of one on an older parent | `weak_pool.rs:58`, `MAX_POOL_WEAK_SHARES` |
+| Hashes remembered as seen | 983,040 | `:61`, `MAX_SEEN_WEAK_SHARES` |
+| Queue into the checker | 10,240; a full queue drops the weak share | `weak_share_worker.rs:70`, `WEAK_SHARE_EVENT_CHANNEL_CAPACITY` |
+| Queue of fetch events | 256 | `:76`, `WEAK_FETCH_EVENT_CHANNEL_CAPACITY` |
+| Queue of weak shares to relay | 5,120; a full queue skips the relay, the weak share stays pooled | `weak_pool.rs:81`, `WEAK_RELAY_CHANNEL_CAPACITY` |
 
 ```text
 Node A (miner found w)        Node B                         Node C
@@ -818,15 +873,15 @@ timers of this section:
 
 | Timer | Value | Source | Kind |
 |---|---|---|---|
-| Current if confirmed tip is at most | 300 s old | `chain_store_handle.rs:47` | Policy |
+| Current if confirmed tip is at most | 300 s old | `chain_store_handle.rs:48` | Policy |
 | Sync retry while not current | 60 s | `actor.rs:942` | Policy |
 | Block request timeout | 10 s (equal to the libp2p request timeout, `lib/node/behaviour/mod.rs:130`) | `block_fetcher/mod.rs:34` | Policy |
 | Weak share fetch timeout | 10 s | `weak_share_fetch.rs:47` | Policy |
 | Weak share fill wait | 10 s | `weak_share_fill.rs:30` | Policy |
 | Weak share announce interval | 200 ms | `actor.rs:462` | Policy |
-| Prefill window | 400 ms | `share_block.rs:41` | Policy |
+| Prefill window | 400 ms | `share_block.rs:43` | Policy |
 | Pending body age | 600 s | `block_receiver.rs:54` | Policy |
-| Held weak share age | 480 s | `weak_pool.rs:89` | Policy |
+| Held weak share age | 480 s | `weak_pool.rs:97` | Policy |
 | Stratum sync check | 1 s | `server.rs:389` | Policy |
 
 What a compatible peer MUST do to interoperate:
@@ -871,7 +926,14 @@ What a compatible peer MUST do to interoperate:
 - Block fetch retry and peer coverage in the reference node: a hash
   answered with `NotFound`, or in flight to a peer that disconnects, waits
   for the next missing-body scan, which runs only when some header sync
-  ends; and the fetcher's peer list is filled only by `FetchBlocks` events
-  (`lib/node/request_response_handler/block_fetcher/mod.rs:72`). Both are
+  ends (a carried weak share's parent, for the next body stored that
+  carries a weak share on it); and the fetcher's peer list is filled only
+  by `FetchBlocks` events
+  (`lib/node/request_response_handler/block_fetcher/mod.rs:76`). Both are
   local policy, not protocol; a port SHOULD retry from other peers
   ([#263](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/263)).
+- A `WeakShare` push carries no Bitcoin Cash headers, and no message asks a
+  peer, or a node its BCHN, for a header by hash. A node that never had the
+  block a relayed weak share builds on cannot pool that weak share; it
+  learns the block only from a share message that carries the weak share
+  (section 7.3). Carrying headers on `WeakShare` would be a wire change.
