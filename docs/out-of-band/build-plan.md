@@ -171,21 +171,28 @@ Peers already negotiate request-response versions
 - [ ] Message tag or protocol-version bump, so old nodes ignore it.
 - [ ] Tor and I2P: fetch and ban on the overlay the announcement used; no
       clearnet retry; I2P timeouts never apply to share relay.
-- [ ] Envelope: accept a transaction's bytes once its commit confirms and the
-      commit's fee meets the node's price; the bytes must hash to the
-      committed txid; pass them to pool peers.
+- [ ] Envelope: the wallet sends a transaction's bytes only once its commit
+      confirms, to a few pool nodes at once, over Tor where it can; accept
+      them if the commit's fee meets the node's price and the bytes hash to
+      the committed txid; pass them to pool peers.
 - [ ] Relay for others: announce other people's transactions with spare
       slots; check the transaction pays the relay price through an output
       before announcing.
 - [ ] A higher bar for transactions that came in an envelope: twice the bar by
       default, set per node. A transaction any accepted note names counts as
       a note transaction.
-- [ ] Relay swap: a swap request signed with a share key that has work in the
-      window; the relayer checks, signs and announces; a local ledger per key
-      (outstanding swaps up to the key's slots, relayers that relay back
-      served first); timeout, then another relayer, then ask the sender;
-      drop relayers that never announce. Relaying for swaps on by default;
-      a sender uses it with the Private button.
+- [ ] Relay swap: a swap request (txid, claimed fee, claimed size) signed
+      with a share key that has work in the window; the relayer signs the
+      note blind, marked "bytes follow"; the sender's node sends the bytes
+      over Tor to a few pool nodes once it sees the note; a local ledger per
+      key (outstanding swaps up to the key's slots, relayers that relay back
+      served first); timeout, then another relayer, then offer Fast; drop
+      relayers that never announce. On by default; Private is the default
+      button.
+- [ ] Accept the bytes of a "bytes follow" note from any peer, only for a
+      live note and only if they hash to its txid.
+- [ ] A relayer shifts a false-claim penalty to the asker by showing the
+      asker's signed swap request.
 - [ ] At the same fee, hold note transactions before envelope transactions
       when caps are reached.
 - [ ] Slots per unit of work set so one Bitaxe holds at least two; no fixed
@@ -201,10 +208,10 @@ Peers already negotiate request-response versions
       (see the proposed change in [Design](design.md#operator-experience)).
 - [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
       picked for the sender, free slots for a miner.
-- [ ] On that page a miner gets two buttons: Fast (own key, the default) and
-      Private (relay swap, with a line saying one other miner sees it a few
-      seconds first); the envelope is there too, its fee paid from coins that
-      are not mining payouts.
+- [ ] On that page a miner gets two buttons: Private (relay swap, the
+      default) and Fast (own key, when no relayer answers or there is no
+      Tor); the envelope is there too, its fee paid from coins that are not
+      mining payouts.
 - [ ] The page shows a sender what his envelopes cost more than Fast and after
       how many more a Bitaxe pays for itself, with the steps to set one up.
 - [ ] "Relay for others" switch and price; relayers' prices listed next to the

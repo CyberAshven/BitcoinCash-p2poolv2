@@ -23,7 +23,7 @@ blocks they work on and share its fee.
 
 | Who you are | What you do | What it costs you | When it is mined |
 |---|---|---|---|
-| You mine in the pool, even with one Bitaxe | Press **Fast**: your node signs a note about your transaction and sends it to the pool. For privacy press **Private** instead (below) | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
+| You mine in the pool, even with one Bitaxe | Press **Private** (the default): another miner signs a note about your transaction without seeing it, and your node sends the transaction over Tor (below) | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
 | An app that sends these often (an oracle, a DEX, a liquidity service) | Buy one Bitaxe (about $100) and you are in the row above, for years | About $100 once, then electricity | In the next block the pool finds |
 | You do not mine, but you are in a hurry | Pay a miner who relays for others to send the note for you | Their relay fee, paid through an output of your transaction, so only if it is mined; up to about what the envelope would cost you extra | In the next block the pool finds |
 | You do not mine, or you mine and want privacy | Send it as an envelope: a small commit naming your transaction, with the transaction handed to any pool node; then go offline | The envelope's fee, a price each node sets, and twice the usual minimum fee on the transaction itself | One block later (about a minute once blocks are one minute) |
@@ -101,16 +101,17 @@ higher minimum, twice the usual by default, and that extra goes to the pool.
 Slots are set so that one Bitaxe always holds at least two notes at a time,
 so $100 buys access that does not come and go.
 
-**Fast and Private, in plain words.** A miner gets two buttons, both free.
+**Private and Fast, in plain words.** A miner gets two buttons, both free.
 
-- **Fast** (the default): your node signs the note with your mining key and
-  sends it. Nobody sees your transaction before the pool does, so it is the
-  right choice for a trade where seconds matter, such as a DEX order.
-- **Private**: your node hands your transaction to another miner's node,
-  picked at random, which checks it, signs and sends it; your node does the
-  same for someone else in return. The note then says "this miner passed it
-  on", not "this miner sent it". The one cost: that miner sees your
-  transaction a few seconds before everyone else.
+- **Private** (the default): your node tells another miner, picked at random,
+  only your transaction's id and the fee you claim. That miner signs the note
+  without seeing the transaction, and your node then sends the transaction
+  over Tor to a few pool nodes at once. Nobody sees it early, and nothing ties
+  it to you. Your node does the same for someone else in return. If you lie
+  about the fee, the other miner shows your signed request and you lose your
+  notes, not him.
+- **Fast**: your node signs the note with your own mining key. It is there
+  for when no other miner answers or your node has no Tor.
 
 Only miners get either button.
 
@@ -137,9 +138,10 @@ mines the envelope, usually another pool. To get mined sooner, raise the
 transaction's own fee; raising the envelope's fee buys almost nothing. No
 fee ever buys replacing a payment that is already public.
 
-**Privacy.** Mining keys carry no names. Fast signs with yours, which ties the
-transaction to your mining key and payout address; Private has another miner
-sign instead. The envelope
+**Privacy.** Mining keys carry no names. Private, the default, has another
+miner sign without seeing your transaction, and the transaction arrives over
+Tor. Fast signs with yours, which ties the transaction to your mining key and
+payout address. The envelope
 carries no mining key at all; its fee is paid from coins that did not come
 from your mining payouts. Whatever the route, the transaction's own inputs
 still show whose coins it spends, as with any transaction.
@@ -170,6 +172,7 @@ often kilobytes each).
 | Someone sends a transaction the network would reject | The check catches it and it never reaches a block; a miner who claimed a false fee loses its notes for a while, and one that lost an honest race loses only that note |
 | Someone asks other miners to pass on junk | Each one checks before signing, so it costs a check, not a note, and the asker is dropped |
 | A miner takes relay swaps and never sends them | The asker sees nothing in the pool, asks another miner and drops that one |
+| Someone asks another miner to sign for a fee he will not pay | The other miner shows the signed request, and the asker loses his notes |
 | Someone with no miner asks for a relay swap | Refused: only a mining key with recent work can ask |
 | A big miner splits his work across many keys | Notes follow work, not keys, so he gains nothing |
 | Someone tries to swap a payment for a different one | The first one seen wins, and for payments to ordinary addresses a warning goes out to shops |
