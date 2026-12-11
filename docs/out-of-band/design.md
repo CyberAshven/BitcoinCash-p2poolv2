@@ -53,7 +53,11 @@ Every way in ends in the same checks and the same fee-ordered template.
 
 Anyone who sends non-standard transactions joins P2Pool as a miner, of any
 size. A Bitaxe or an Avalon is the cheap way in for someone who sends them
-often; it is an example, not a limit.
+often; it is an example, not a limit. An app that needs the next block, such
+as an oracle, a DEX or a liquidity service, buys one Bitaxe (about $100) and
+has the fast way in for years, paid for in electricity, as long as the Bitaxe
+keeps work in the window (see slots per share under
+[Open questions](#open-questions)).
 
 - The announcement is signed with the sender's share key (the `p2pool:`
   share-owner address).
@@ -111,8 +115,8 @@ live announcement per coin ("add a coin to the stamp", `PROPOSAL.md`). It was
 dropped on 11 Dec 2026. It is a rate limit, not a price: a coin behind a
 transaction that fails the consensus check pays miners nothing, so it is the
 one way in where miners can be made to check for free. The only sender it
-served, one with no miner who wants the next block, can pay a miner to
-announce, or wait one block for an envelope. It also ties the announcement to
+served, one with no miner who wants the next block, can buy a Bitaxe, pay a
+miner to announce, or wait one block for an envelope. It also ties the announcement to
 the sender's coin.
 
 **Hash stamp.** A separate hash stamp (Hashcash, Nostr NIP-13) is not used. A stamp a phone can
