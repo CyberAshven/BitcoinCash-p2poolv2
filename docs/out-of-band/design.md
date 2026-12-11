@@ -139,9 +139,9 @@ pay the pool.
 - The miner's node is online anyway and serves the bytes, so the miner path
   does not need the sender to stay reachable.
 - Privacy: a share-key signature links the transaction to that mining
-  identity and the payout address in its shares. A sender who cares mines
-  under a share key and payout address kept only for this, uses a miner who
-  announces for him, or uses an envelope.
+  identity and the payout address in its shares. A sender who cares sends an
+  envelope (the Private button), which carries no mining key, or uses a miner
+  who announces for him.
 - Slot limits are per listener. A sender can spread announcements across
   listeners, but each queue stays bounded.
 - When a transaction carried in an envelope conflicts with the mempool, the
@@ -298,7 +298,10 @@ speak in money.
 - **For senders, a "Get a tx mined" page:** paste the raw transaction, get a
   quote ("needs at least X BCH; about Y% of the pool's hashrate takes it at
   this fee"), and the page picks the way in: share key if you mine, otherwise
-  an envelope, or a miner who announces it for a price. A miner also sees his free slots. The Y%
+  an envelope, or a miner who announces it for a price. A miner chooses Fast
+  (share key, next block) or Private (envelope, one block later, no link to
+  his mining key; the carrying fee is paid from coins that are not mining
+  payouts). A miner also sees his free slots. The Y%
   can be estimated from the chain: confirmed envelopes are the same list for
   everyone, so a watcher can count which blocks included the valid ones
   ([Lab results](lab.md#who-includes)).
@@ -346,6 +349,15 @@ what the pool earns together.
 - **Slots per share,** and whether a Bitaxe on weak shares gets enough of them.
   Needs numbers from the simulator.
 - **Canonical bytes** for the signed announcement.
+- **Fast and private together,** later and only if senders ask. The node
+  could mine each share under a new share key and payout address from the
+  same wallet, and sign each note with a key used once. No spam cost: slots
+  still come from real shares, split across keys. The costs: a new key counts
+  only after its share is 100 shares deep (about 17 minutes); payouts split
+  across many addresses, more of them below the payout levels and paid by the
+  draw; merging those coins later links them again; about 34 coinbase bytes
+  per extra payee; and at most one private note per share in the window. Peers
+  can still see that the keys' shares come from one node.
 - **How long** a held transaction may sit in templates, and how many odd
   transactions one node checks per template.
 - **A cost that does not move with load.** The lab times each check on the
@@ -368,5 +380,6 @@ what the pool earns together.
 | 10 Dec 2026 | #194 body and reply | Operator experience: one switch, presets, always-on protections, "Get a tx mined" |
 | 10 Dec 2026 | Code check | No share-chain rule needed: `ShareBlock` carries no template transactions |
 | 10 Dec 2026 | toorik2's lab, `f878935` | Clean jobs needed; packages and the proof path work; one-minute blocks keep the bar |
+| 11 Dec 2026 | Maintainer | Privacy: a Private button that sends an envelope; rotating share keys left for later |
 | 11 Dec 2026 | Maintainer | Coin bond dropped: a sender with no miner pays a miner to announce, or uses an envelope; two ways in |
 | 11 Dec 2026 | Maintainer | No fee auction inside a block; clean jobs; live mempool feed; refuse `SIGHASH_UTXOS` P2PKH inputs; Knuth refuses under 65 bytes until #1128; keep it simple, no second network |

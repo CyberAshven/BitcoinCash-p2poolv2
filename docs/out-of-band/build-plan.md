@@ -176,6 +176,8 @@ Peers already negotiate request-response versions
       (see the proposed change in [Design](design.md#operator-experience)).
 - [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
       picked for the sender, free slots for a miner.
+- [ ] Fast or Private on that page: Private sends an envelope and pays the
+      carrying fee from coins that are not mining payouts.
 - [ ] TUI, StartOS preset field and action, later AxeOS and pickaxe.
 
 ## Phase 4: in the node
