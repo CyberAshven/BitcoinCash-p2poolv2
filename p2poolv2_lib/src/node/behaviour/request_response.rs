@@ -311,7 +311,9 @@ pub struct ConsensusCodec;
 
 impl ConsensusCodec {
     /// Read one framed message, decoding the payload in the layout of the
-    /// stream's protocol `version`.
+    /// stream's protocol `version`. A payload with bytes left over after the
+    /// message is rejected as `InvalidData`, so each message has exactly one
+    /// accepted wire encoding.
     async fn read_message<T>(&self, version: ProtocolVersion, io: &mut T) -> io::Result<Message>
     where
         T: AsyncRead + Unpin + Send,
@@ -358,8 +360,15 @@ impl ConsensusCodec {
             ));
         }
 
-        let message = Message::consensus_decode_with_version(version, &mut &payload_bytes[..])
+        let mut payload = &payload_bytes[..];
+        let message = Message::consensus_decode_with_version(version, &mut payload)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        if !payload.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Trailing bytes after P2P message",
+            ));
+        }
 
         Ok(message)
     }
@@ -458,14 +467,17 @@ mod tests {
         protocol_versions, request_response_protocol_string, substream_negotiation,
     };
     use crate::config::Chain;
-    use crate::node::messages::{GetShareHeaders, Message};
+    use crate::node::messages::{GetShareHeaders, Message, RawMessage, ShareHeaderBatch};
     use crate::shares::bch_genesis;
     use crate::shares::share_block::ShareBlock;
-    use bitcoin::BlockHash;
-    use bitcoin::hashes::Hash;
+    use crate::test_utils::TestShareBlockBuilder;
+    use bitcoin::consensus::{Decodable, Encodable};
+    use bitcoin::hashes::{Hash, sha256d};
+    use bitcoin::{BlockHash, TxMerkleNode};
     use libp2p::futures::io::Cursor;
     use libp2p::request_response::Codec;
     use p2poolv2_wallet::bch_share::BchShareNetwork;
+    use std::io::ErrorKind;
     use std::str::FromStr;
 
     /// A Bitcoin Cash protocol string without its message tag: the rule
@@ -1327,5 +1339,188 @@ mod tests {
         let decoded = codec.read_request(&protocol, &mut stream).await.unwrap();
 
         assert_eq!(decoded, message);
+    }
+
+    #[tokio::test]
+    async fn test_valid_message_decodes_on_both_framed_paths() {
+        let genesis_hash = ShareBlock::build_genesis_for_network(bitcoin::Network::Signet)
+            .unwrap()
+            .block_hash();
+        let protocol = P2PoolRequestResponseProtocol::new(
+            bitcoin::Network::Signet,
+            Chain::Bitcoin,
+            genesis_hash,
+            ProtocolVersion::V1_1,
+        );
+        let message = Message::Ack;
+        let mut codec = ConsensusCodec;
+        let mut stream = Cursor::new(Vec::new());
+
+        codec
+            .write_request(&protocol, &mut stream, message.clone())
+            .await
+            .unwrap();
+        stream.set_position(0);
+        let decoded = codec.read_request(&protocol, &mut stream).await.unwrap();
+        assert_eq!(decoded, message);
+
+        let raw = RawMessage::new(message.clone());
+        let mut encoded = Vec::new();
+        raw.consensus_encode(&mut encoded).unwrap();
+        let decoded = RawMessage::consensus_decode(&mut &encoded[..]).unwrap();
+        assert_eq!(decoded.into_payload(), message);
+    }
+
+    /// A frame whose checksum covers a valid message plus an extra byte is
+    /// rejected instead of decoding the message and ignoring the byte.
+    #[tokio::test]
+    async fn test_codec_rejects_trailing_payload_bytes() {
+        let genesis_hash = ShareBlock::build_genesis_for_network(bitcoin::Network::Signet)
+            .unwrap()
+            .block_hash();
+        let protocol = P2PoolRequestResponseProtocol::new(
+            bitcoin::Network::Signet,
+            Chain::Bitcoin,
+            genesis_hash,
+            ProtocolVersion::V1_1,
+        );
+        let mut codec = ConsensusCodec;
+        let mut stream = Cursor::new(Vec::new());
+
+        codec
+            .write_request(&protocol, &mut stream, Message::Ack)
+            .await
+            .unwrap();
+
+        let mut frame = stream.into_inner();
+        frame.push(0xff);
+        let payload_len = (frame.len() - 8) as u32;
+        frame[..4].copy_from_slice(&payload_len.to_le_bytes());
+        let checksum = sha256d::Hash::hash(&frame[8..]);
+        frame[4..8].copy_from_slice(&checksum[..4]);
+
+        let error = codec
+            .read_request(&protocol, &mut Cursor::new(frame))
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidData);
+        assert_eq!(error.to_string(), "Trailing bytes after P2P message");
+    }
+
+    /// A `ShareHeaders` response, decoded through a size-limited reader,
+    /// consumes its whole payload, so the trailing-byte check accepts it.
+    #[tokio::test]
+    async fn test_codec_share_headers_response_round_trips() {
+        let genesis_hash = ShareBlock::build_genesis_for_network(bitcoin::Network::Signet)
+            .unwrap()
+            .block_hash();
+        let protocol = P2PoolRequestResponseProtocol::new(
+            bitcoin::Network::Signet,
+            Chain::Bitcoin,
+            genesis_hash,
+            ProtocolVersion::V1_1,
+        );
+        let first = TestShareBlockBuilder::new().nonce(1).build().header;
+        let second = TestShareBlockBuilder::new().nonce(2).build().header;
+        let branch = vec![
+            TxMerkleNode::from_byte_array([0x42; 32]),
+            TxMerkleNode::from_byte_array([0x43; 32]),
+        ];
+        let message = Message::ShareHeaders(ShareHeaderBatch::from_headers_with_branches(vec![
+            (first, branch),
+            (second, Vec::new()),
+        ]));
+        let mut codec = ConsensusCodec;
+        let mut stream = Cursor::new(Vec::new());
+
+        codec
+            .write_response(&protocol, &mut stream, message.clone())
+            .await
+            .unwrap();
+        stream.set_position(0);
+        let decoded = codec.read_response(&protocol, &mut stream).await.unwrap();
+
+        assert_eq!(decoded, message);
+    }
+
+    /// A `ShareBlock` response consumes its whole payload, so the
+    /// trailing-byte check accepts it.
+    #[tokio::test]
+    async fn test_codec_share_block_response_round_trips() {
+        let genesis_hash = ShareBlock::build_genesis_for_network(bitcoin::Network::Signet)
+            .unwrap()
+            .block_hash();
+        let protocol = P2PoolRequestResponseProtocol::new(
+            bitcoin::Network::Signet,
+            Chain::Bitcoin,
+            genesis_hash,
+            ProtocolVersion::V1_1,
+        );
+        let message = Message::ShareBlock(TestShareBlockBuilder::new().build(), Vec::new());
+        let mut codec = ConsensusCodec;
+        let mut stream = Cursor::new(Vec::new());
+
+        codec
+            .write_response(&protocol, &mut stream, message.clone())
+            .await
+            .unwrap();
+        stream.set_position(0);
+        let decoded = codec.read_response(&protocol, &mut stream).await.unwrap();
+
+        assert_eq!(decoded, message);
+    }
+
+    /// The genesis vectors of `docs/porting/spec/03-share-format.md`
+    /// section 9.2, as published for porters. The `genesis_vector_` tests
+    /// here check each network's genesis tag, the protocol string's share
+    /// chain segment.
+    const GENESIS_VECTORS: &str = include_str!("../../../../docs/porting/vectors/genesis.json");
+
+    #[test]
+    fn genesis_vector_mainnet_tag() {
+        let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+        let genesis_hash = bch_genesis::build(BchShareNetwork::Mainnet)
+            .unwrap()
+            .block_hash();
+        assert_eq!(
+            vectors["networks"]["mainnet"]["genesis_tag"],
+            super::genesis_tag(genesis_hash)
+        );
+    }
+
+    #[test]
+    fn genesis_vector_chipnet_tag() {
+        let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+        let genesis_hash = bch_genesis::build(BchShareNetwork::Chipnet)
+            .unwrap()
+            .block_hash();
+        assert_eq!(
+            vectors["networks"]["chipnet"]["genesis_tag"],
+            super::genesis_tag(genesis_hash)
+        );
+    }
+
+    #[test]
+    fn genesis_vector_regtest_tag() {
+        let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+        let genesis_hash = bch_genesis::build(BchShareNetwork::Regtest)
+            .unwrap()
+            .block_hash();
+        assert_eq!(
+            vectors["networks"]["regtest"]["genesis_tag"],
+            super::genesis_tag(genesis_hash)
+        );
+    }
+
+    #[test]
+    fn genesis_vector_scalenet_tag() {
+        let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+        let genesis_hash = bch_genesis::build(BchShareNetwork::Scalenet)
+            .unwrap()
+            .block_hash();
+        assert_eq!(
+            vectors["networks"]["scalenet"]["genesis_tag"],
+            super::genesis_tag(genesis_hash)
+        );
     }
 }

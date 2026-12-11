@@ -76,7 +76,7 @@ use crate::shares::transactions::coinbase::compute_witness_root;
 use crate::shares::witness_commitment::WitnessCommitment;
 #[cfg(test)]
 use crate::sim_overrides;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-utils"))]
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 #[cfg(test)]
 use crate::stratum;
@@ -309,10 +309,10 @@ impl TestSv2Client {
     ) -> Vec<u8> {
         timeout(wait, async {
             loop {
-                self.stream
-                    .read_exact(self.decoder.writable())
-                    .await
-                    .unwrap();
+                let window = self.decoder.read_buf();
+                let filled = window.len();
+                self.stream.read_exact(window).await.unwrap();
+                self.decoder.advance(filled).unwrap();
                 let state = self.decrypt.take().unwrap();
                 match self.decoder.next_transport_frame(state).unwrap() {
                     Decrypted::Frame(mut frame, state) => {
@@ -338,7 +338,7 @@ impl TestSv2Client {
                             header.msg_type()
                         );
                     }
-                    Decrypted::Incomplete(_, state) => self.decrypt = Some(state),
+                    Decrypted::Incomplete(state) => self.decrypt = Some(state),
                 }
             }
         })
@@ -629,7 +629,7 @@ pub(crate) fn test_tdp_set_new_prev_hash(
     SetNewPrevHashOwned {
         template_id,
         prev_hash: prev_hash.to_byte_array().into(),
-        header_timestamp: template.curtime,
+        ntime_start: template.curtime,
         n_bits: bits.to_consensus(),
         target: bitcoin::Target::from_compact(bits).to_le_bytes().into(),
     }
@@ -1271,7 +1271,7 @@ fn test_bch_custom_job_with_descriptor(
         token: B0255::new(&token).unwrap(),
         version: template.version as u32,
         prev_hash: U256::new(&prev_hash).unwrap(),
-        min_ntime: template.curtime,
+        ntime_start: template.curtime,
         nbits: CompactTarget::from_unprefixed_hex(&template.bits)
             .unwrap()
             .to_consensus(),
@@ -1401,7 +1401,7 @@ pub(crate) fn test_custom_job_from_payout_outputs(
         token: B0255::new(token).unwrap(),
         version: template.version as u32,
         prev_hash: U256::new(&prev_hash).unwrap(),
-        min_ntime: template.curtime,
+        ntime_start: template.curtime,
         nbits: CompactTarget::from_unprefixed_hex(&template.bits)
             .unwrap()
             .to_consensus(),
@@ -1585,7 +1585,7 @@ pub fn test_bch_solve_custom_job(request: &SetCustomMiningJob, extranonce_prefix
         version: bitcoin::block::Version::from_consensus(request.version as i32),
         prev_blockhash: BlockHash::from_byte_array(*request.prev_hash.as_array()),
         merkle_root: compute_merkle_root_from_branches(coinbase.compute_txid(), &branches),
-        time: request.min_ntime,
+        time: request.ntime_start,
         bits: CompactTarget::from_consensus(request.nbits),
         nonce: 0,
     };
@@ -1823,6 +1823,75 @@ pub async fn build_confirmed_chain_owned_from(
         confirm_test_block(chain_store_handle, &block).await;
         blocks.push(block);
     }
+    blocks
+}
+
+/// Seed `length` confirmed shares above a freshly initialised genesis in one
+/// batch: headers and the confirmed index only, no block bodies and no
+/// organisation. Returns the blocks indexed by height, genesis at 0.
+///
+/// The tip (height `length`) is stamped `newest_time` and each share one
+/// `interval_secs` older than its child, and the genesis is stamped one
+/// further interval back, so the whole chain reads like a live chain's
+/// timestamps to header and height readers -- the sharechain series walk,
+/// for one. A seeded share carries no coinbase and no transactions, so a
+/// test that spends or validates blocks must build them with
+/// `build_confirmed_test_chain` instead.
+#[cfg(any(test, feature = "test-utils"))]
+pub async fn seed_confirmed_test_chain(
+    chain_store_handle: &ChainStoreHandle,
+    length: u32,
+    newest_time: u32,
+    interval_secs: u32,
+) -> Vec<ShareBlock> {
+    //* Stamp a genesis on the same timeline the seeded shares follow.
+    let genesis_block = TestShareBlockBuilder::new()
+        .time(newest_time.saturating_sub(length * interval_secs))
+        .build();
+    chain_store_handle
+        .init_or_setup_genesis(genesis_block.clone())
+        .await
+        .unwrap();
+    let mut blocks = Vec::with_capacity(length as usize + 1);
+    blocks.push(genesis_block.clone());
+    let mut prev_hash = genesis_block.block_hash();
+    let store = chain_store_handle.store_handle().store();
+    let mut batch = Store::get_write_batch();
+    let mut chain_work = genesis_block.header.get_work();
+    //* Link, stamp and index each share in the same batch.
+    for height in 1..=length {
+        let header = TestShareBlockBuilder::new()
+            .prev_share_blockhash(prev_hash.to_string())
+            .time(newest_time.saturating_sub((length - height) * interval_secs))
+            .build()
+            .header;
+        prev_hash = header.block_hash();
+        chain_work = chain_work + header.get_work();
+        store.add_share_header(&header, &mut batch).unwrap();
+        let metadata = BlockMetadata {
+            expected_height: Some(height),
+            chain_work,
+            status: Status::BlockValid,
+            chain: ChainMembership::Confirmed,
+        };
+        store
+            .update_block_metadata(&prev_hash, &metadata, &mut batch)
+            .unwrap();
+        store
+            .put_confirmed_entry(height, &prev_hash, &mut batch)
+            .unwrap();
+        blocks.push(ShareBlock {
+            header,
+            transactions: Vec::new(),
+            template_merkle_branches: Vec::new(),
+            bitcoin_coinbase: empty_bitcoin_coinbase(),
+            weak_shares: Vec::new(),
+            pruned_weak_shares: None,
+        });
+    }
+    //* Name the seeded tip the confirmed top.
+    store.set_top_confirmed_height(length, &mut batch);
+    store.commit_batch(batch).unwrap();
     blocks
 }
 

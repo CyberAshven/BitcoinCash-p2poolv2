@@ -556,6 +556,7 @@ fn share_output(uncles: Vec<String>) -> ShareLookupOutput {
         },
         template_merkle_branches_count: 0,
         transactions: None,
+        coinbase_tag: None,
         pruned: false,
         weak_count: 0,
         weak_asking: 0,

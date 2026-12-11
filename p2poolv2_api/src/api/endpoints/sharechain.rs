@@ -6,12 +6,12 @@
 //!
 //! Reads shares from the store and builds the same seven series the
 //! server-rendered Sharechain tab draws, so both charts show the same lines.
-//! No sampling happens here; the endpoint reuses the SSR's
-//! [`share_series`] and [`sharechain_series`] from the dashboard module.
+//! No sampling happens here; the endpoint reads the SSR's
+//! [`ShareSeriesCache`] and builds the lines with its [`sharechain_series`].
 
 use crate::api::dashboard::history::{self, HashrateHistory, Sample};
 use crate::api::dashboard::pages::sharechain_series;
-use crate::api::dashboard::share_series;
+use crate::api::dashboard::share_series_cache::ShareSeriesCache;
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
 use axum::{
@@ -57,12 +57,21 @@ pub struct SharechainResponse {
 struct SharechainState {
     app: Arc<AppState>,
     history: Arc<HashrateHistory>,
+    share_series: Arc<ShareSeriesCache>,
 }
 
-pub(crate) fn router(app: Arc<AppState>, history: Arc<HashrateHistory>) -> Router<Arc<AppState>> {
+pub(crate) fn router(
+    app: Arc<AppState>,
+    history: Arc<HashrateHistory>,
+    share_series: Arc<ShareSeriesCache>,
+) -> Router<Arc<AppState>> {
     Router::new()
         .route("/sharechain", get(sharechain))
-        .with_state(Arc::new(SharechainState { app, history }))
+        .with_state(Arc::new(SharechainState {
+            app,
+            history,
+            share_series,
+        }))
 }
 
 fn to_points(series: &[(u64, f64)]) -> Vec<SharechainPoint> {
@@ -109,15 +118,18 @@ async fn sharechain(
     };
     // Share reads go through the store on a blocking thread.
     let blocking_app = Arc::clone(&state.app);
-    let (shares, window_secs) = tokio::task::spawn_blocking(move || {
-        let shares = share_series(&blocking_app, window);
-        (shares, window)
+    let cache = Arc::clone(&state.share_series);
+    let line_samples = window_samples.clone();
+    let oldest_sample = window_samples.first().map(|sample| sample.time);
+    let (height, diff_min, diff_max, uncles, weak) = tokio::task::spawn_blocking(move || {
+        cache.read(blocking_app.as_ref(), window, oldest_sample, |shares| {
+            sharechain_series(shares, &line_samples)
+        })
     })
     .await
     .unwrap_or_default();
-    let (height, diff_min, diff_max, uncles, weak) = sharechain_series(&shares, &window_samples);
     Ok(Json(SharechainResponse {
-        window_secs,
+        window_secs: window,
         sample_interval_secs: history::SAMPLE_INTERVAL.as_secs(),
         height: to_points(&height),
         diff_min: to_points(&diff_min),

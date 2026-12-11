@@ -37,7 +37,8 @@ move most BCH hashrate to the share chain.
 4. **Payouts: direct in the coinbase, no ledger, no custody.**
    - PPLNS: while a share is in the sliding window it earns a slice of
      every block found; then it slides out. Nothing is held or expired.
-   - Payouts are spendable after 100 BCH blocks (BCH consensus).
+   - Payouts are spendable after BCH's coinbase maturity (BCH consensus):
+     60,000 ticks, 100 ten-minute or 1,000 one-minute blocks.
    - Small miners' variance: first a main and a mini share chain; since
      issue #79 one chain with a difficulty band, weak shares and payout
      levels ([sharechain/small-miners-design.md](sharechain/small-miners-design.md)).
@@ -87,8 +88,8 @@ move most BCH hashrate to the share chain.
       reimplemented. A share is paid by a Poisson number of blocks with mean
       `K`: with 3 it misses every block 5% of the time, against 13.5% with 2.
     - **Minimum difficulty.** A paying header at the network's proof-of-work
-      limit (chipnet's 20-minute blocks, every regtest block) pays the capped
-      120,960 shares.
+      limit (chipnet's difficulty-1 blocks, every regtest block) pays the
+      capped 120,960 shares.
     - **Maturity: 100 shares** (`BCH_COINBASE_MATURITY`), like BCH's
       100-block coinbase maturity: a block's payout can differ between forks
       only if they split more than 100 shares below the paying share, while
@@ -147,7 +148,7 @@ move most BCH hashrate to the share chain.
     - The tree: keyless covenant nodes of 500 outputs, paid from the tree's
       own value at 1 to 3 sat/byte; tree payees below dust merge into the
       largest. Every node keeps the tree of each found block, broadcasts it
-      after the coinbase's 100 confirmations and serves it at
+      once the coinbase matures and serves it at
       `/payout_tree`.
     - The share body carries a coinbase of up to 1,000,000 bytes beside
       200 KiB of share transactions; payout scripts must be P2PKH, P2SH20 or

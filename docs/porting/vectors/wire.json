@@ -1,0 +1,154 @@
+{
+  "description": "Wire test vectors for the Bitcoin Cash share chain request-response protocol (docs/porting/spec/02-wire-messages.md section 11). Every entry is asserted by a test in p2poolv2_lib/src/node/messages/tests.rs named after the entry: wire_vector_<name> for frames, wire_vector_must_fail_<name> for must_fail.",
+  "source_commit": "5e6be0b64b69f713c2294d749d8a98f88eaa4976",
+  "fields": {
+    "inputs": "Hashes used to build the frames, in display order (the order explorers and the Rust tests write them). On the wire each hash is reversed (internal order).",
+    "frames.<name>.message": "The message the frame carries, in the notation of the spec table.",
+    "frames.<name>.frame_hex": "The whole frame as lowercase hex: payload_len (u32 little-endian), checksum (first 4 bytes of SHA-256d of the payload), payload. Protocol version 1.1.0 unless the name says v1_0.",
+    "must_fail.<name>.input": "\"frame\": the bytes are a whole frame (8-byte header then payload). \"payload\": the bytes are one message payload, decoded as protocol version 1.1.0.",
+    "must_fail.<name>.hex": "The leading bytes as lowercase hex.",
+    "must_fail.<name>.zero_bytes_after": "How many 0x00 bytes follow the hex bytes. The input is hex followed by this many zero bytes.",
+    "must_fail.<name>.reason": "Why a decoder MUST refuse the input."
+  },
+  "inputs": {
+    "H5": "0000000086704a35f17580d06f76d4c02d2b1f68774800675fb45f0411205bb5",
+    "H6": "0000000086704a35f17580d06f76d4c02d2b1f68774800675fb45f0411205bb6",
+    "H7": "0000000086704a35f17580d06f76d4c02d2b1f68774800675fb45f0411205bb7",
+    "R": "a3fbd2a0e62c42446e4e6d18dab3a479ebc84c279757450e019eafc89dfc1a62",
+    "T": "d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e",
+    "W7": "0000000000000000000000000000000000000000000000000000000000000007",
+    "Z": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "frames": {
+    "inventory_share_hashes_h5": {
+      "message": "Inventory, share hashes [H5]",
+      "frame_hex": "23000000ad90a5de000001b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000"
+    },
+    "not_found_share_zero": {
+      "message": "NotFound, share Z",
+      "frame_hex": "220000000d1a5e6701000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "get_share_headers_v1_1_with_resume": {
+      "message": "GetShareHeaders 1.1.0, locator [H5, H6], stop H7, resume R",
+      "frame_hex": "830000009749ca790202b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000b65b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000b75b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001621afc9dc8af9e010e455797274cc8eb79a4b3da186d4e6e44422ce6a0d2fba3"
+    },
+    "get_share_headers_v1_1_without_resume": {
+      "message": "GetShareHeaders 1.1.0, locator [H5], stop Z, no resume",
+      "frame_hex": "43000000e195cb150201b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "get_share_headers_v1_0_bitcoin_only": {
+      "message": "GetShareHeaders 1.0.0 (Bitcoin only), locator [H5], stop H7",
+      "frame_hex": "420000000a5d82ae0201b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000b75b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000"
+    },
+    "get_share_blocks_h5_stop_zero": {
+      "message": "GetShareBlocks [H5], stop Z",
+      "frame_hex": "42000000da569d460301b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a7086000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "get_data_share_h5": {
+      "message": "GetData, share H5",
+      "frame_hex": "220000004c5f576e0600b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000"
+    },
+    "get_data_txid_t": {
+      "message": "GetData, txid T",
+      "frame_hex": "22000000ff4f0da206014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2"
+    },
+    "get_data_weak_share_w7": {
+      "message": "GetData, weak share W7",
+      "frame_hex": "2200000075f8408306020700000000000000000000000000000000000000000000000000000000000000"
+    },
+    "inventory_weak_share_hashes_none": {
+      "message": "Inventory, weak share hashes, none",
+      "frame_hex": "030000005107749a000200"
+    },
+    "inventory_weak_share_hashes_zero_hash": {
+      "message": "Inventory, weak share hashes [Z]",
+      "frame_hex": "230000004063e9010002010000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "handshake_height_42_tip_h5": {
+      "message": "Handshake, height 42, tip H5",
+      "frame_hex": "2500000002fcf3af082a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000"
+    },
+    "handshake_height_0_tip_zero": {
+      "message": "Handshake, height 0, tip Z",
+      "frame_hex": "2500000058d4943c08000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "ack": {
+      "message": "Ack",
+      "frame_hex": "010000002ad16b1809"
+    }
+  },
+  "must_fail": {
+    "frame_payload_len_one_above_limit": {
+      "input": "frame",
+      "hex": "0180210000000000",
+      "zero_bytes_after": 0,
+      "reason": "payload_len 2,195,457 is one above MAX_P2P_MESSAGE_SIZE (2,195,456); refused before the payload is read"
+    },
+    "frame_ack_checksum_bit_flipped": {
+      "input": "frame",
+      "hex": "010000002bd16b1809",
+      "zero_bytes_after": 0,
+      "reason": "the Ack frame with the lowest bit of its first checksum byte flipped: checksum mismatch"
+    },
+    "frame_ack_trailing_byte": {
+      "input": "frame",
+      "hex": "020000000134fc0b09ff",
+      "zero_bytes_after": 0,
+      "reason": "the Ack payload followed by one byte, 0xff, with payload_len and checksum covering both: bytes left over after the message"
+    },
+    "inventory_unknown_kind": {
+      "input": "payload",
+      "hex": "0003",
+      "zero_bytes_after": 0,
+      "reason": "Inventory kind 3 does not exist"
+    },
+    "get_data_unknown_kind": {
+      "input": "payload",
+      "hex": "0603",
+      "zero_bytes_after": 0,
+      "reason": "GetData kind 3 does not exist"
+    },
+    "get_share_headers_resume_presence_byte_2": {
+      "input": "payload",
+      "hex": "0200000000000000000000000000000000000000000000000000000000000000000002",
+      "zero_bytes_after": 0,
+      "reason": "GetShareHeaders 1.1.0 resume presence byte is neither 0 nor 1"
+    },
+    "share_block_with_bch_no_headers": {
+      "input": "payload",
+      "hex": "0b00",
+      "zero_bytes_after": 0,
+      "reason": "ShareBlockWithBch must carry 1 to 128 Bitcoin Cash headers; 0 is refused"
+    },
+    "share_block_with_bch_129_headers": {
+      "input": "payload",
+      "hex": "0b81",
+      "zero_bytes_after": 10320,
+      "reason": "ShareBlockWithBch must carry 1 to 128 Bitcoin Cash headers; 129 is refused before any header is read"
+    },
+    "get_carried_weak_shares_641_hashes": {
+      "input": "payload",
+      "hex": "0e0000000000000000000000000000000000000000000000000000000000000000fd8102",
+      "zero_bytes_after": 20512,
+      "reason": "more than WEAK_CAP (640) weak share hashes"
+    },
+    "carried_weak_shares_641_weak_shares": {
+      "input": "payload",
+      "hex": "0f0000000000000000000000000000000000000000000000000000000000000000fd8102",
+      "zero_bytes_after": 20512,
+      "reason": "more than WEAK_CAP (640) weak shares, refused before any is read"
+    },
+    "share_headers_621_branches": {
+      "input": "payload",
+      "hex": "04fd6d02",
+      "zero_bytes_after": 622,
+      "reason": "ShareHeaders branch table of 621 empty branches, above MAX_SHARE_HEADER_BATCH_LENGTH (620); the last zero byte is a header count of 0"
+    },
+    "share_headers_branch_index_outside_table": {
+      "input": "payload",
+      "hex": "0400010000",
+      "zero_bytes_after": 0,
+      "reason": "ShareHeaders batch with 0 branches and one header whose branch index is 0; the index is read before the header"
+    }
+  }
+}

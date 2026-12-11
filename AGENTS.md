@@ -113,6 +113,52 @@ Also: `docs/simulation/` (sim feature), `docs/difficulty_adjustment/`
 
 Never infer architecture from filenames alone. Read the relevant architecture document first.
 
+## Share-chain docs stay current (Bitcoin Cash fork)
+
+Two sets of docs describe the share chain, and both MUST change in the same
+pull request as the code they describe:
+
+- `docs/sharechain/` -- the rules in plain words, and `rule-history.md`
+  for every rule tag and flag day.
+- `docs/porting/` -- the specification other pool software (C, C++, C#,
+  JavaScript) implements to be a compatible peer, with machine-readable
+  test vectors in `docs/porting/vectors/`.
+
+A change needs a docs update when it changes anything a compatible peer
+must match or a miner is paid by: share or header validation and its
+outcomes (drop, disconnect, Invalid, Recoverable), the wire format or a
+message limit, difficulty (share ASERT, band, weak target, block nBits
+checks), fork choice, the coinbase layout or commitment, PPLNS and cuts,
+the protocol string, sync and relay behaviour a peer relies on, or a
+per-peer limit. Then:
+
+1. Update the rule's page under `docs/sharechain/` and, for a rule tag or
+   flag day, `rule-history.md` and the CHANGELOG
+   (`.agents/skills/bch-share-chain-rules/SKILL.md`).
+2. Update the matching section of `docs/porting/spec/` (each rule cites
+   `path:line`; fix the citations the change moves) and the section's
+   "Open questions".
+3. If bytes or arithmetic change, update `docs/porting/vectors/*.json`.
+   The `porting_vectors` / `*_vector_*` tests load those files, so a
+   changed encoding fails the tests until the vectors and the spec tables
+   agree with the code. Never change a vector to make a test pass without
+   updating the spec text that explains it.
+4. Bump the "Source of truth" commit at the top of each spec section you
+   checked.
+
+The Stratum V2 extensions a P2Pool node speaks (`0x0001`, `0x0002`,
+`0x4D4D`, `0x4C54`, `0x5052`) are mandatory for other pool software in the
+roles `docs/porting/bch-sv2-extensions.md` lists. A change to any one's
+messages, negotiation or grant rules updates its own page
+(`docs/architecture/`, `docs/bch-auxpow.md` or `docs/miner-options.md`) and
+that porting page in the same pull request.
+
+The `Share-chain docs` workflow fails a pull request that touches the
+share-chain code without touching `docs/sharechain/` or `docs/porting/`.
+A pure refactor, performance change or log change takes the label
+`share-chain-docs-unaffected` instead; the reviewer confirms it from the
+diff.
+
 ## Workspace crates
 
 | Crate | Purpose |

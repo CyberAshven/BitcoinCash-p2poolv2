@@ -270,6 +270,7 @@ mod tests {
     use crate::test_utils::{
         TestShareBlockBuilder, create_test_commitment, make_test_address, make_test_share_program,
     };
+    use bitcoin::hex::{DisplayHex, FromHex};
     use bitcoin::script::PushBytesBuf;
     use bitcoin::transaction::Version;
     use bitcoin::{Address, Amount, BlockHash, CompactTarget, Network};
@@ -564,5 +565,64 @@ mod tests {
         let proof = non_genesis_share_header().coinbase_proof;
         let decoded: CoinbaseProof = bitcoin::consensus::deserialize(&serialize(&proof)).unwrap();
         assert_eq!(decoded, proof);
+    }
+
+    /// The coinbase proof of the porting specification's worked layout
+    /// (`docs/porting/spec/06-coinbase-and-commitments.md`, sections 8 and
+    /// 12): the midstate of the 192-byte prefix, the proof's encoding, the
+    /// txid it resumes to from the commitment hash and the height, and the
+    /// merkle root a two-entry branch folds it to. Every input and output is
+    /// the `bch_worked_layout_coinbase_proof` entry of
+    /// `docs/porting/vectors/coinbase.json`, on the coinbase of its
+    /// `bch_worked_layout_coinbase` entry.
+    #[test]
+    fn bch_coinbase_proof_of_the_worked_layout_matches_the_porting_vector() {
+        let vectors: serde_json::Value =
+            serde_json::from_str(include_str!("../../../docs/porting/vectors/coinbase.json"))
+                .expect("the coinbase porting vectors are JSON");
+        let coinbase_vector = &vectors["bch_worked_layout_coinbase"];
+        let vector = &vectors["bch_worked_layout_coinbase_proof"];
+        let coinbase: Transaction = bitcoin::consensus::deserialize(
+            &Vec::<u8>::from_hex(coinbase_vector["coinbase_hex"].as_str().unwrap()).unwrap(),
+        )
+        .unwrap();
+        let commitment_hash = sha256::Hash::from_byte_array(
+            <[u8; 32]>::from_hex(
+                vectors["bch_share_commitment"]["commitment_hash_hex"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap(),
+        );
+        let share_witness_root = WitnessMerkleNode::from_byte_array(
+            <[u8; 32]>::from_hex(vector["share_witness_root_hex"].as_str().unwrap()).unwrap(),
+        );
+        let branch = [
+            TxMerkleNode::from_byte_array(
+                <[u8; 32]>::from_hex(vector["merkle_branch_hex"][0].as_str().unwrap()).unwrap(),
+            ),
+            TxMerkleNode::from_byte_array(
+                <[u8; 32]>::from_hex(vector["merkle_branch_hex"][1].as_str().unwrap()).unwrap(),
+            ),
+        ];
+
+        let proof = CoinbaseProof::from_coinbase(&coinbase, share_witness_root).unwrap();
+        let coinbase_txid = proof
+            .coinbase_txid(
+                &commitment_hash,
+                coinbase_vector["height"].as_u64().unwrap(),
+            )
+            .unwrap();
+        let merkle_root = compute_merkle_root_from_branches(coinbase_txid, &branch);
+
+        assert_eq!(vector["midstate_hex"], proof.midstate.to_lower_hex_string());
+        assert_eq!(vector["prefix_length"], proof.prefix_length);
+        assert_eq!(vector["prefix_length"], coinbase_vector["prefix_length"]);
+        assert_eq!(vector["proof_hex"], serialize(&proof).to_lower_hex_string());
+        assert_eq!(coinbase_txid, coinbase.compute_txid());
+        assert_eq!(
+            vector["merkle_root_hex"],
+            merkle_root.to_byte_array().to_lower_hex_string()
+        );
     }
 }

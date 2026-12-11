@@ -302,4 +302,82 @@ mod tests {
             ShareOwner::Taproot(_)
         ));
     }
+
+    #[test]
+    fn scalenet_mini_genesis_hash_is_pinned() {
+        let genesis = build(BchShareNetwork::Scalenet).unwrap();
+        assert_eq!(
+            genesis.block_hash().to_string(),
+            "a957263308346e9e0bba8ed01eda37f2efa1f1c8aab1be8a4e856dcce5ac94a4"
+        );
+    }
+
+    /// The genesis vectors of `docs/porting/spec/03-share-format.md`
+    /// section 9.2, as published for porters in
+    /// `docs/porting/vectors/genesis.json`, each checked against the genesis
+    /// share this module builds.
+    mod porting_vectors {
+        use super::*;
+        use bitcoin::consensus::serialize;
+        use bitcoin::hashes::sha256d;
+
+        const GENESIS_VECTORS: &str = include_str!("../../../docs/porting/vectors/genesis.json");
+
+        #[test]
+        fn genesis_vector_mainnet_share_hash() {
+            let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+            let genesis = build(BchShareNetwork::Mainnet).unwrap();
+            assert_eq!(
+                vectors["networks"]["mainnet"]["share_hash"],
+                genesis.block_hash().to_string()
+            );
+        }
+
+        #[test]
+        fn genesis_vector_chipnet_share_hash() {
+            let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+            let genesis = build(BchShareNetwork::Chipnet).unwrap();
+            assert_eq!(
+                vectors["networks"]["chipnet"]["share_hash"],
+                genesis.block_hash().to_string()
+            );
+        }
+
+        #[test]
+        fn genesis_vector_regtest_share_hash() {
+            let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+            let genesis = build(BchShareNetwork::Regtest).unwrap();
+            assert_eq!(
+                vectors["networks"]["regtest"]["share_hash"],
+                genesis.block_hash().to_string()
+            );
+        }
+
+        #[test]
+        fn genesis_vector_scalenet_share_hash() {
+            let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+            let genesis = build(BchShareNetwork::Scalenet).unwrap();
+            assert_eq!(
+                vectors["networks"]["scalenet"]["share_hash"],
+                genesis.block_hash().to_string()
+            );
+        }
+
+        /// The chipnet genesis header's bytes, whose SHA-256d reversed is the
+        /// chipnet genesis share hash: a port's header encoder checked end to end.
+        #[test]
+        fn genesis_vector_chipnet_header_bytes() {
+            let vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+            let genesis = build(BchShareNetwork::Chipnet).unwrap();
+            let header_bytes = serialize(&genesis.header);
+            assert_eq!(
+                vectors["networks"]["chipnet"]["header_hex"],
+                hex::encode(&header_bytes)
+            );
+            assert_eq!(
+                sha256d::Hash::hash(&header_bytes).to_byte_array(),
+                genesis.block_hash().to_byte_array()
+            );
+        }
+    }
 }

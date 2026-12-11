@@ -249,7 +249,9 @@ password: x
 ### Worker names on one channel (`0x0002`)
 
 A proxy with many machines on one extended channel can name the machine
-behind each share with Worker-Specific Hashrate Tracking (`0x0002`):
+behind each share with Worker-Specific Hashrate Tracking (`0x0002`). Other
+pool software MUST use it in that case
+([The BCH P2Pool Stratum V2 extensions are mandatory](porting/bch-sv2-extensions.md)):
 
 - Ask with `RequestExtensions` right after `SetupConnection.Success`, before
   opening a channel, as the extensions negotiation (`0x0001`) orders; a later
@@ -306,6 +308,7 @@ Set by the operator under `[stratum]` (see `config.sample.toml`):
 | Setting | Effect on miners |
 |---|---|
 | `sv2_port`, `port` | Where miners connect: Stratum V2 on `sv2_port`, Stratum V1 on `port` only when it is set, on a test network; mainnet refuses `port`. |
+| `tls_port`, `tls_cert_path`, `tls_key_path` | Stratum V1 over TLS (`stratum+ssl://`) on `tls_port`, all three or none, on a test network only; mainnet refuses it. The certificate is checked at start and reloaded when its files change. |
 | `start_difficulty` | Difficulty before vardiff has data, when the miner asks for none. |
 | `minimum_difficulty`, `maximum_difficulty` | Bounds for `d=`, `th=`, `mining.suggest_difficulty` and vardiff. Public nodes should set `maximum_difficulty`. The share difficulty caps both: a `minimum_difficulty` above it is not applied, with a warning logged once. |
 | `miner_address` | Owns every share; `p2p=` becomes optional and must match. |
@@ -319,5 +322,6 @@ Set by the operator under `[stratum]` (see `config.sample.toml`):
 | `spend_cost` | What spending one payment costs, in satoshis, for `fee-tolerance=` and the node's level policy: 148 by default. |
 
 Each block's coinbase pays the miners in the PPLNS window directly; the
-outputs can be spent after 100 Bitcoin Cash blocks. What a small miner can
+outputs can be spent about 17 hours later (1,000 one-minute or 100 ten-minute
+Bitcoin Cash blocks). What a small miner can
 expect: [small-miners.md](small-miners.md).

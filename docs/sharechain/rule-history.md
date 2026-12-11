@@ -23,7 +23,7 @@ A Bitcoin Cash node's libp2p protocol string is
 ```
 
 for the Noise prologue and Identify; request-response offers it ending in
-`/1.1.0` and in `/1.0.0`, and Kademlia's ends in `/kad/1.0.0`. The genesis
+`/1.1.0` only on Bitcoin Cash (a Bitcoin node also offers `/1.0.0`), and Kademlia's ends in `/kad/1.0.0`. The genesis
 tag is the first eight hex characters of the genesis share's hash. The rule
 tag joins one segment per share-chain rule (`share_chain_rule_tag` in
 `p2poolv2_lib/src/node/behaviour/request_response.rs`), each built from the
@@ -131,6 +131,7 @@ needed a new store all the same, and #32 added a byte to each stored output.
 | 11 | 2026-11-16 | The weak root commits the summary; `WeakSummaries` keeps the leaf root beside it, and whole weak shares are pruned one payout depth below the confirmed tip. | #129 |
 | 12 | 2026-11-16 | Known BCH headers carry their CHIP-2025-03 ticks and next interval. | #136 |
 | 13 | 2026-12-04 | Bitcoin Cash chain work counts each share's own work only. | #234 |
+| 14 | 2026-12-10 | A share that found a block is paid only on a chain holding the block (`found-block-on-chain`). The flag day itself, on 2026-12-05, kept format 13, so a store validated under the old payout rule was not refused; format 14 refuses it. | #245 |
 
 ## Constants
 

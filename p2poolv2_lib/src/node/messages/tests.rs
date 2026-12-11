@@ -51,6 +51,29 @@ fn test_raw_message_checksum_verification() {
     assert!(result.is_err());
 }
 
+/// A raw message with a correct checksum over a valid message plus an
+/// extra byte fails to decode.
+#[test]
+fn test_raw_message_rejects_trailing_payload_bytes() {
+    let raw = RawMessage::new(Message::Ack);
+    let mut encoded = Vec::new();
+    raw.consensus_encode(&mut encoded).unwrap();
+
+    encoded.push(0xff);
+    let payload_len = (encoded.len() - 8) as u32;
+    encoded[..4].copy_from_slice(&payload_len.to_le_bytes());
+    let checksum = sha256d::Hash::hash(&encoded[8..]);
+    encoded[4..8].copy_from_slice(&checksum[..4]);
+
+    let result = RawMessage::consensus_decode(&mut &encoded[..]);
+    assert!(matches!(
+        result,
+        Err(encode::Error::ParseFailed(
+            "Trailing bytes after P2P message"
+        ))
+    ));
+}
+
 /// The largest legitimate message -- a full `ShareHeaders` response of
 /// worst-case headers -- must fit under `MAX_P2P_MESSAGE_SIZE`, or header
 /// sync would be rejected by our own codec. Worst case per header: the
@@ -1085,4 +1108,596 @@ fn test_share_header_batch_forged_proof_derives_a_different_root() {
         decoded_header.bitcoin_header.block_hash(),
         original.bitcoin_header.block_hash()
     );
+}
+
+/// The wire test vectors of `docs/porting/spec/02-wire-messages.md`
+/// section 11, as published for porters. Each `wire_vector_` test builds its
+/// message from the file's inputs, frames it through `RawMessage`, checks the
+/// frame against the file's `frame_hex` and decodes the frame back. Each
+/// `wire_vector_must_fail_` test decodes the file's bytes and checks the
+/// refusal and its reason.
+const WIRE_VECTORS: &str = include_str!("../../../../docs/porting/vectors/wire.json");
+
+#[test]
+fn wire_vector_inventory_share_hashes_h5() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["inventory_share_hashes_h5"];
+    let share_hash = BlockHash::from_str(vectors["inputs"]["H5"].as_str().unwrap()).unwrap();
+    let message = Message::Inventory(InventoryMessage::BlockHashes(vec![share_hash]));
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+#[test]
+fn wire_vector_not_found_share_zero() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["not_found_share_zero"];
+    let share_hash = BlockHash::from_str(vectors["inputs"]["Z"].as_str().unwrap()).unwrap();
+    let message = Message::NotFound(GetData::Block(share_hash));
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+#[test]
+fn wire_vector_get_share_headers_v1_1_with_resume() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["get_share_headers_v1_1_with_resume"];
+    let inputs = &vectors["inputs"];
+    let locator = vec![
+        BlockHash::from_str(inputs["H5"].as_str().unwrap()).unwrap(),
+        BlockHash::from_str(inputs["H6"].as_str().unwrap()).unwrap(),
+    ];
+    let stop = BlockHash::from_str(inputs["H7"].as_str().unwrap()).unwrap();
+    let resume = BlockHash::from_str(inputs["R"].as_str().unwrap()).unwrap();
+    let message = Message::GetShareHeaders(GetShareHeaders::new(locator, stop, Some(resume)));
+
+    let mut frame = Vec::new();
+    RawMessage::new_with_version(ProtocolVersion::V1_1, message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+#[test]
+fn wire_vector_get_share_headers_v1_1_without_resume() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["get_share_headers_v1_1_without_resume"];
+    let inputs = &vectors["inputs"];
+    let locator = vec![BlockHash::from_str(inputs["H5"].as_str().unwrap()).unwrap()];
+    let stop = BlockHash::from_str(inputs["Z"].as_str().unwrap()).unwrap();
+    let message = Message::GetShareHeaders(GetShareHeaders::new(locator, stop, None));
+
+    let mut frame = Vec::new();
+    RawMessage::new_with_version(ProtocolVersion::V1_1, message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+/// The 1.0.0 layout leaves the resume point out, so the frame decodes with
+/// none even though the request had one.
+#[test]
+fn wire_vector_get_share_headers_v1_0_bitcoin_only() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["get_share_headers_v1_0_bitcoin_only"];
+    let inputs = &vectors["inputs"];
+    let locator = vec![BlockHash::from_str(inputs["H5"].as_str().unwrap()).unwrap()];
+    let stop = BlockHash::from_str(inputs["H7"].as_str().unwrap()).unwrap();
+    let resume = BlockHash::from_str(inputs["R"].as_str().unwrap()).unwrap();
+    let message =
+        Message::GetShareHeaders(GetShareHeaders::new(locator.clone(), stop, Some(resume)));
+
+    let mut frame = Vec::new();
+    RawMessage::new_with_version(ProtocolVersion::V1_0, message)
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded =
+        Message::consensus_decode_with_version(ProtocolVersion::V1_0, &mut &frame[8..]).unwrap();
+    assert_eq!(
+        decoded,
+        Message::GetShareHeaders(GetShareHeaders {
+            locator,
+            stop,
+            resume_after: None,
+            protocol_version: ProtocolVersion::V1_0,
+        })
+    );
+}
+
+#[test]
+fn wire_vector_get_share_blocks_h5_stop_zero() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["get_share_blocks_h5_stop_zero"];
+    let inputs = &vectors["inputs"];
+    let share_hash = BlockHash::from_str(inputs["H5"].as_str().unwrap()).unwrap();
+    let stop = BlockHash::from_str(inputs["Z"].as_str().unwrap()).unwrap();
+    let message = Message::GetShareBlocks(vec![share_hash], stop);
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+#[test]
+fn wire_vector_get_data_share_h5() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["get_data_share_h5"];
+    let share_hash = BlockHash::from_str(vectors["inputs"]["H5"].as_str().unwrap()).unwrap();
+    let message = Message::GetData(GetData::Block(share_hash));
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+#[test]
+fn wire_vector_get_data_txid_t() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["get_data_txid_t"];
+    let txid = Txid::from_str(vectors["inputs"]["T"].as_str().unwrap()).unwrap();
+    let message = Message::GetData(GetData::Txid(txid));
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+/// `W7` is written in display order, so its first internal byte is 7.
+#[test]
+fn wire_vector_get_data_weak_share_w7() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["get_data_weak_share_w7"];
+    let weak_share_hash = BlockHash::from_str(vectors["inputs"]["W7"].as_str().unwrap()).unwrap();
+    assert_eq!(weak_share_hash.to_byte_array()[0], 7);
+    let message = Message::GetData(GetData::WeakShare(weak_share_hash));
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+#[test]
+fn wire_vector_inventory_weak_share_hashes_none() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["inventory_weak_share_hashes_none"];
+    let message = Message::Inventory(InventoryMessage::WeakShareHashes(Vec::new()));
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+#[test]
+fn wire_vector_inventory_weak_share_hashes_zero_hash() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["inventory_weak_share_hashes_zero_hash"];
+    let weak_share_hash = BlockHash::from_str(vectors["inputs"]["Z"].as_str().unwrap()).unwrap();
+    let message = Message::Inventory(InventoryMessage::WeakShareHashes(vec![weak_share_hash]));
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+#[test]
+fn wire_vector_handshake_height_42_tip_h5() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["handshake_height_42_tip_h5"];
+    let tip_hash = BlockHash::from_str(vectors["inputs"]["H5"].as_str().unwrap()).unwrap();
+    let message = Message::Handshake(HandshakeData {
+        tip_height: 42,
+        tip_hash,
+    });
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+#[test]
+fn wire_vector_handshake_height_0_tip_zero() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["handshake_height_0_tip_zero"];
+    let tip_hash = BlockHash::from_str(vectors["inputs"]["Z"].as_str().unwrap()).unwrap();
+    let message = Message::Handshake(HandshakeData {
+        tip_height: 0,
+        tip_hash,
+    });
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+#[test]
+fn wire_vector_ack() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["ack"];
+    let message = Message::Ack;
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+/// The frame header alone is refused: the length is checked before any
+/// payload byte is read.
+#[test]
+fn wire_vector_must_fail_frame_payload_len_one_above_limit() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["frame_payload_len_one_above_limit"];
+    assert_eq!(vector["input"], "frame");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+    let payload_len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    assert_eq!(payload_len as usize, MAX_P2P_MESSAGE_SIZE + 1);
+
+    assert!(matches!(
+        RawMessage::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "Payload length exceeds maximum message size"
+        ))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_frame_ack_checksum_bit_flipped() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["frame_ack_checksum_bit_flipped"];
+    assert_eq!(vector["input"], "frame");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+    let mut ack_frame = Vec::new();
+    RawMessage::new(Message::Ack)
+        .consensus_encode(&mut ack_frame)
+        .unwrap();
+    ack_frame[4] ^= 0x01;
+    assert_eq!(bytes, ack_frame);
+
+    assert!(matches!(
+        RawMessage::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed("Checksum mismatch"))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_frame_ack_trailing_byte() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["frame_ack_trailing_byte"];
+    assert_eq!(vector["input"], "frame");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+    let mut ack_frame = Vec::new();
+    RawMessage::new(Message::Ack)
+        .consensus_encode(&mut ack_frame)
+        .unwrap();
+    ack_frame.push(0xff);
+    let payload_len = (ack_frame.len() - 8) as u32;
+    ack_frame[..4].copy_from_slice(&payload_len.to_le_bytes());
+    let checksum = sha256d::Hash::hash(&ack_frame[8..]);
+    ack_frame[4..8].copy_from_slice(&checksum[..4]);
+    assert_eq!(bytes, ack_frame);
+
+    assert!(matches!(
+        RawMessage::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "Trailing bytes after P2P message"
+        ))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_inventory_unknown_kind() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["inventory_unknown_kind"];
+    assert_eq!(vector["input"], "payload");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+
+    assert!(matches!(
+        Message::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "Invalid InventoryMessage discriminant"
+        ))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_get_data_unknown_kind() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["get_data_unknown_kind"];
+    assert_eq!(vector["input"], "payload");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+
+    assert!(matches!(
+        Message::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed("Invalid GetData discriminant"))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_get_share_headers_resume_presence_byte_2() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["get_share_headers_resume_presence_byte_2"];
+    assert_eq!(vector["input"], "payload");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+
+    assert!(matches!(
+        Message::consensus_decode_with_version(ProtocolVersion::V1_1, &mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "Invalid optional blockhash presence byte"
+        ))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_share_block_with_bch_no_headers() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["share_block_with_bch_no_headers"];
+    assert_eq!(vector["input"], "payload");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+
+    assert!(matches!(
+        Message::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "Bitcoin Cash header count outside 1 to 128"
+        ))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_share_block_with_bch_129_headers() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["share_block_with_bch_129_headers"];
+    assert_eq!(vector["input"], "payload");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+    assert_eq!(bytes.len(), 2 + (MAX_CARRIED_BCH_HEADERS + 1) * 80);
+
+    assert!(matches!(
+        Message::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "Bitcoin Cash header count outside 1 to 128"
+        ))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_get_carried_weak_shares_641_hashes() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["get_carried_weak_shares_641_hashes"];
+    assert_eq!(vector["input"], "payload");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+    assert_eq!(bytes.len(), 1 + 32 + 3 + (WEAK_CAP + 1) * 32);
+
+    assert!(matches!(
+        Message::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "More weak share hashes than a share carries"
+        ))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_carried_weak_shares_641_weak_shares() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["carried_weak_shares_641_weak_shares"];
+    assert_eq!(vector["input"], "payload");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+    assert_eq!(bytes.len(), 1 + 32 + 3 + (WEAK_CAP + 1) * 32);
+
+    assert!(matches!(
+        Message::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "More weak shares than a share carries"
+        ))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_share_headers_621_branches() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["share_headers_621_branches"];
+    assert_eq!(vector["input"], "payload");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+    assert_eq!(bytes.len(), 1 + 3 + (MAX_SHARE_HEADER_BATCH_LENGTH + 1) + 1);
+
+    assert!(matches!(
+        Message::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "Share header batch has too many branches"
+        ))
+    ));
+}
+
+#[test]
+fn wire_vector_must_fail_share_headers_branch_index_outside_table() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"]["share_headers_branch_index_outside_table"];
+    assert_eq!(vector["input"], "payload");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+
+    assert!(matches!(
+        Message::consensus_decode(&mut &bytes[..]),
+        Err(encode::Error::ParseFailed(
+            "Share header names a branch outside the batch"
+        ))
+    ));
+}
+
+/// The largest Bitcoin Cash share has room for 88 carried headers, fewer
+/// than the 128 a message may carry, and with that many it still fits one
+/// message, with no room for one more: the headers a share message carries
+/// never take it over the cap.
+#[test]
+fn test_largest_bch_share_block_with_its_carried_header_room_fits_max_message_size() {
+    let mut share = TestShareBlockBuilder::new()
+        .uncles(vec![BlockHash::all_zeros(); MAX_UNCLES])
+        .build();
+    share.header.miner_address = ShareOwner::CashP2pkh([0x11; 20]);
+    share.header.bch_coinbase = Some(BchCoinbase {
+        prefix: vec![0xff; 88],
+        merge_mining: MergeMiningCommitment::empty(),
+    });
+    let coinbase_padding = BCH_MAX_TX_SIZE - share.bitcoin_coinbase.total_size();
+    share.bitcoin_coinbase.output[0].script_pubkey =
+        bitcoin::ScriptBuf::from_bytes(vec![0; coinbase_padding]);
+    let mut share_transaction = share.transactions[0].0.clone();
+    share_transaction.output[0].script_pubkey =
+        bitcoin::ScriptBuf::from_bytes(vec![0; BLOCK_TXS_SIZE_LIMIT as usize]);
+    share.transactions = vec![ShareTransaction(share_transaction)];
+    share.template_merkle_branches = vec![TxMerkleNode::all_zeros(); 32];
+    let weak_share = WeakShare {
+        header: share.header.clone(),
+        coinbase_script_sig: bitcoin::ScriptBuf::from_bytes(vec![0x51; 100]),
+        coinbase_value: 0,
+        merkle_branch: vec![TxMerkleNode::all_zeros(); 32],
+    };
+    let weak_count = (WEAK_BYTES / weak_share.encoded_size()).min(WEAK_CAP);
+    share.header.weak_count = weak_count as u16;
+    share.weak_shares = vec![weak_share; weak_count];
+
+    let room = carried_header_room(&share);
+    let headers = vec![share.header.bitcoin_header; room];
+    let encoded = encode::serialize(&Message::ShareBlock(share, headers));
+
+    assert_eq!(room, 88);
+    assert!(
+        encoded.len() <= MAX_P2P_MESSAGE_SIZE,
+        "the largest share with {room} headers is {} bytes, over the {} byte cap",
+        encoded.len(),
+        MAX_P2P_MESSAGE_SIZE
+    );
+    assert!(encoded.len() + Header::SIZE > MAX_P2P_MESSAGE_SIZE);
+}
+
+/// An ordinary share leaves room for every carried header the cap allows.
+#[test]
+fn test_an_ordinary_share_block_has_room_for_every_carried_header() {
+    let share = TestShareBlockBuilder::new().build();
+    assert_eq!(carried_header_room(&share), MAX_CARRIED_BCH_HEADERS);
 }

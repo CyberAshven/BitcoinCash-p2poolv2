@@ -541,6 +541,15 @@ pub struct StratumConfig<State = Raw> {
     pub node_label: Option<String>,
     /// Maximum concurrent stratum connections. Default: 90% of OS fd limit.
     pub max_connections: Option<u32>,
+    /// Optional port for the TLS listener. The plain `port` keeps working
+    /// unchanged; miners connect to this one with `stratum+ssl://`.
+    pub tls_port: Option<u16>,
+    /// PEM certificate chain for the TLS listener, for example a Let's Encrypt
+    /// `fullchain.pem`. Required together with `tls_port` and `tls_key_path`.
+    pub tls_cert_path: Option<String>,
+    /// PEM private key for the TLS listener, for example a Let's Encrypt
+    /// `privkey.pem`. Required together with `tls_port` and `tls_cert_path`.
+    pub tls_key_path: Option<String>,
     /// Wait for the share chain to be current before accepting stratum
     /// connections. Set to false when bootstrapping a new network.
     #[serde(default = "default_wait_for_chain_sync")]
@@ -594,6 +603,45 @@ pub struct StratumConfig<State = Raw> {
     _state: PhantomData<State>,
 }
 
+/// Check the optional TLS listener settings.
+///
+/// The three settings are all or nothing: a half configured listener would
+/// either serve plain stratum to miners that asked for TLS or fail at bind
+/// time with a message that does not name the missing key. The TLS port must
+/// also differ from the plain port, which keeps serving plain stratum.
+fn validate_tls_settings<State>(config: &StratumConfig<State>) -> Result<(), ConfigError> {
+    let tls_port_set = config.tls_port.is_some();
+    let tls_cert_path_set = config.tls_cert_path.is_some();
+    let tls_key_path_set = config.tls_key_path.is_some();
+    if !tls_port_set && !tls_cert_path_set && !tls_key_path_set {
+        return Ok(());
+    }
+    let mut missing_keys: Vec<&str> = Vec::with_capacity(3);
+    if !tls_port_set {
+        missing_keys.push("tls_port");
+    }
+    if !tls_cert_path_set {
+        missing_keys.push("tls_cert_path");
+    }
+    if !tls_key_path_set {
+        missing_keys.push("tls_key_path");
+    }
+    if !missing_keys.is_empty() {
+        let missing = missing_keys.join(", ");
+        return Err(ConfigError {
+            message: format!("TLS listener is missing {missing}"),
+        });
+    }
+    if let Some(plain_port) = config.port
+        && config.tls_port == Some(plain_port)
+    {
+        return Err(ConfigError {
+            message: format!("tls_port {plain_port} must differ from the plain port"),
+        });
+    }
+    Ok(())
+}
+
 impl<State> StratumConfig<State> {
     /// The network difficulty, P2P protocol id, and payout parsing use.
     ///
@@ -618,6 +666,8 @@ impl StratumConfig<Raw> {
     /// On Bitcoin Cash the parsed `network` is [`Self::effective_network`].
     pub fn parse(mut self) -> Result<StratumConfig<Parsed>, ConfigError> {
         self.network = self.effective_network();
+
+        validate_tls_settings(&self)?;
 
         // Bitcoin Cash has a built-in donation address, so `donation` alone is
         // enough there. Bitcoin has none.
@@ -801,6 +851,7 @@ impl StratumConfig<Raw> {
             self.chain,
             self.bitcoin_cash_network,
             self.port,
+            self.tls_port,
             self.sv2_port,
         )?;
 
@@ -839,6 +890,9 @@ impl StratumConfig<Raw> {
             pool_signature: self.pool_signature,
             node_label: self.node_label,
             max_connections: self.max_connections,
+            tls_port: self.tls_port,
+            tls_cert_path: self.tls_cert_path,
+            tls_key_path: self.tls_key_path,
             wait_for_chain_sync: self.wait_for_chain_sync,
             mode: self.mode,
             merge_mining_tokens: self.merge_mining_tokens,
@@ -1191,12 +1245,15 @@ impl std::fmt::Debug for Sv2Authority {
 /// A Bitcoin Cash node serves Stratum V2, so it needs `sv2_port`. Stratum V1
 /// on `port` is plain text: a mainnet node refuses it, and a node on a test
 /// network serves it only when set, for test miners that speak nothing else.
+/// Stratum V1 over TLS on `tls_port` is still Stratum V1, so a mainnet node
+/// refuses it too; it needs a port of its own, apart from `sv2_port`.
 /// A Bitcoin node needs `port`, `sv2_port` or both, since a node without a
 /// stratum listener can take no work.
 fn validate_listeners(
     chain: Chain,
     bitcoin_cash_network: Option<BitcoinCashNetwork>,
     port: Option<u16>,
+    tls_port: Option<u16>,
     sv2_port: Option<u16>,
 ) -> Result<(), ConfigError> {
     match (chain, bitcoin_cash_network, port, sv2_port) {
@@ -1206,6 +1263,15 @@ fn validate_listeners(
                       device mines through a Stratum V2 translator such as Pickaxe"
                 .to_string(),
         }),
+        (Chain::BitcoinCash, Some(BitcoinCashNetwork::Mainnet), _, _) if tls_port.is_some() => {
+            Err(ConfigError {
+                message: "tls_port (Stratum V1 over TLS) is not allowed on Bitcoin Cash mainnet: \
+                          mainnet serves Stratum V2 alone. Remove tls_port, tls_cert_path and \
+                          tls_key_path; a Stratum V1 device mines through a Stratum V2 translator \
+                          such as Pickaxe"
+                    .to_string(),
+            })
+        }
         (Chain::BitcoinCash, _, _, None) => Err(ConfigError {
             message: "sv2_port is required when chain is bitcoin-cash: miners connect over \
                       Stratum V2"
@@ -1213,6 +1279,9 @@ fn validate_listeners(
         }),
         (Chain::Bitcoin, _, None, None) => Err(ConfigError {
             message: "port or sv2_port is required: the node needs a stratum listener".to_string(),
+        }),
+        (_, _, _, Some(sv2_port)) if tls_port == Some(sv2_port) => Err(ConfigError {
+            message: format!("tls_port {sv2_port} must differ from sv2_port"),
         }),
         _ => Ok(()),
     }
@@ -1389,6 +1458,9 @@ impl StratumConfig<Raw> {
             pool_signature: None,
             node_label: None,
             max_connections: None,
+            tls_port: None,
+            tls_cert_path: None,
+            tls_key_path: None,
             wait_for_chain_sync: true,
             mode: PoolMode::default(),
             merge_mining_tokens: None,
@@ -1753,7 +1825,7 @@ impl Default for NetworkConfig {
             max_inventory_per_second: 100,
             max_transaction_per_second: 100,
             max_requests_per_second: 100,
-            dial_timeout_secs: 30,
+            dial_timeout_secs: 10,
             blocked_ips: vec![],
             external_address: None,
             dns_seed: true,
@@ -1851,7 +1923,9 @@ pub struct ApiConfig {
     /// chain routes (including `GET /peers` and a tokenless `/ws`
     /// connection) they read without the API's authentication, for a
     /// public node. The node's own routes (`/metrics`, `/blocked_ips`,
-    /// `/jd_prepare`) keep requiring `auth_user`.
+    /// `/jd_prepare`) keep requiring `auth_user`, and peers' IP addresses
+    /// and ports are left out of `/peers` and the dashboard for a request
+    /// without that login; with no login configured, every request.
     #[serde(default)]
     pub public_dashboard: bool,
     /// A folder holding a self-hosted frontend's build, served for every

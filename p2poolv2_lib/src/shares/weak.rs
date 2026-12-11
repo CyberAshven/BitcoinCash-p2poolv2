@@ -1338,4 +1338,100 @@ mod tests {
             weak_root(std::slice::from_ref(&honest))
         );
     }
+
+    /// The difficulty vectors of `docs/porting/spec/04-difficulty.md`
+    /// sections 1.6 and 4.8, as published for porters in
+    /// `docs/porting/vectors/difficulty.json`: the work of a target as the
+    /// share chain counts it, and the weak ratios a chain starts with.
+    mod porting_vectors {
+        use super::*;
+        use crate::shares::bch_genesis;
+        use p2poolv2_wallet::bch_share::BchShareNetwork;
+
+        const DIFFICULTY_VECTORS: &str =
+            include_str!("../../../docs/porting/vectors/difficulty.json");
+
+        #[test]
+        fn difficulty_vector_work_1c384bd7() {
+            let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+            let vector = &vectors["work"]["1c384bd7"];
+            assert_eq!(vector["compact"], "0x1c384bd7");
+            let target = Target::from_compact(CompactTarget::from_consensus(0x1c38_4bd7));
+            assert_eq!(vector["work"], target_work(target).to_string());
+        }
+
+        #[test]
+        fn difficulty_vector_work_1c400000() {
+            let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+            let vector = &vectors["work"]["1c400000"];
+            assert_eq!(vector["compact"], "0x1c400000");
+            let target = Target::from_compact(CompactTarget::from_consensus(0x1c40_0000));
+            assert_eq!(vector["work"], target_work(target).to_string());
+        }
+
+        #[test]
+        fn difficulty_vector_work_1d00ffff() {
+            let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+            let vector = &vectors["work"]["1d00ffff"];
+            assert_eq!(vector["compact"], "0x1d00ffff");
+            let target = Target::from_compact(CompactTarget::from_consensus(0x1d00_ffff));
+            assert_eq!(vector["work"], target_work(target).to_string());
+        }
+
+        #[test]
+        fn difficulty_vector_work_1b4188f5() {
+            let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+            let vector = &vectors["work"]["1b4188f5"];
+            assert_eq!(vector["compact"], "0x1b4188f5");
+            let target = Target::from_compact(CompactTarget::from_consensus(0x1b41_88f5));
+            assert_eq!(vector["work"], target_work(target).to_string());
+        }
+
+        /// Every network's genesis share carries `GENESIS_WEAK_RATIO` and no
+        /// weak shares.
+        #[test]
+        fn difficulty_vector_weak_ratio_genesis() {
+            let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+            let mainnet = bch_genesis::build(BchShareNetwork::Mainnet).unwrap().header;
+            let chipnet = bch_genesis::build(BchShareNetwork::Chipnet).unwrap().header;
+            let regtest = bch_genesis::build(BchShareNetwork::Regtest).unwrap().header;
+            let scalenet = bch_genesis::build(BchShareNetwork::Scalenet)
+                .unwrap()
+                .header;
+            assert_eq!(vectors["weak_ratio"]["genesis"], mainnet.weak_ratio);
+            assert_eq!(vectors["weak_ratio"]["genesis"], chipnet.weak_ratio);
+            assert_eq!(vectors["weak_ratio"]["genesis"], regtest.weak_ratio);
+            assert_eq!(vectors["weak_ratio"]["genesis"], scalenet.weak_ratio);
+            assert_eq!((mainnet.weak_count, mainnet.weak_asking), (0, 0));
+            assert_eq!((chipnet.weak_count, chipnet.weak_asking), (0, 0));
+            assert_eq!((regtest.weak_count, regtest.weak_asking), (0, 0));
+            assert_eq!((scalenet.weak_count, scalenet.weak_asking), (0, 0));
+        }
+
+        /// The share at height 1 takes its weak ratio one step from the
+        /// genesis share's, which carries no weak shares: a rise.
+        #[test]
+        fn difficulty_vector_weak_ratio_first_share() {
+            let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+            let genesis = bch_genesis::build(BchShareNetwork::Mainnet).unwrap().header;
+            let first_share =
+                next_weak_ratio(genesis.weak_ratio, genesis.weak_count, genesis.weak_asking);
+            assert_eq!(vectors["weak_ratio"]["first_share"], first_share);
+        }
+
+        /// The share at height 2, when the share at height 1 carried no weak
+        /// shares, rises one more step.
+        #[test]
+        fn difficulty_vector_weak_ratio_second_share_after_first_carried_none() {
+            let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+            let genesis = bch_genesis::build(BchShareNetwork::Mainnet).unwrap().header;
+            let first_share =
+                next_weak_ratio(genesis.weak_ratio, genesis.weak_count, genesis.weak_asking);
+            let second_share = next_weak_ratio(first_share, 0, 0);
+            assert_eq!(
+                vectors["weak_ratio"]["second_share_after_first_carried_none"],
+                second_share
+            );
+        }
+    }
 }

@@ -7,6 +7,7 @@ use crate::node::SwarmSend;
 use crate::node::behaviour::request_response::ProtocolVersion;
 use crate::node::messages::{GetShareHeaders, ShareHeaderBatch};
 use crate::node::p2p_message_handlers::MAX_HEADERS_IN_RESPONSE;
+use crate::shares::bch_carried_headers::MAX_CARRIED_BCH_HEADERS;
 #[cfg(test)]
 #[mockall_double::double]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -24,7 +25,9 @@ use tracing::debug;
 ///     no per-height cap, paged mid-height when a page fills
 /// - stop at the stop block hash and limit to MAX_HEADERS_IN_RESPONSE blocks
 /// - respond with all headers found, each with the stored coinbase merkle
-///   branch its proof is checked against
+///   branch its proof is checked against, and the Bitcoin Cash headers a
+///   requester may lack to place the shares' BCH prevs (a header carries no
+///   weak shares, so none of theirs)
 pub async fn handle_getheaders<C: Send + Sync>(
     request: GetShareHeaders,
     chain_store_handle: ChainStoreHandle,
@@ -45,7 +48,8 @@ pub async fn handle_getheaders<C: Send + Sync>(
             MAX_HEADERS_IN_RESPONSE,
         )?,
     };
-    let bch_headers = chain_store_handle.carried_bch_headers(&response_headers);
+    let bch_headers =
+        chain_store_handle.carried_bch_headers(&response_headers, &[], MAX_CARRIED_BCH_HEADERS);
     let mut entries = Vec::with_capacity(response_headers.len());
     for header in response_headers {
         let branch = chain_store_handle.get_template_merkle_branches(&header.block_hash())?;

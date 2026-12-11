@@ -8,9 +8,10 @@
 A share chain is a blockchain of share blocks, and each share block embeds a
 Bitcoin Cash block header. The share chain's difficulty is far below Bitcoin
 Cash's, so the share chain is a chain of "weak" Bitcoin Cash blocks: one
-every 10 seconds, against one Bitcoin Cash block every minute (every 10
-minutes before CHIP-2025-03,
-[one-minute blocks](current-chain.md#one-minute-blocks)).
+every 10 seconds, against one Bitcoin Cash block every minute on a network
+that has switched to CHIP-2025-03 (chipnet since 2026-11-15, mainnet from
+2027-05-15) and every 10 minutes before
+([one-minute blocks](current-chain.md#one-minute-blocks)).
 
 Bitcoin Cash has one share chain. A share may be heavier than the minimum
 within a difficulty band, may carry weak shares, easier proofs of work from

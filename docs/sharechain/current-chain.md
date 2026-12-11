@@ -24,7 +24,8 @@ carry their one-minute-block ticks, see
   dials peers), and each new template's previous block is learned before
   jobs are built on it;
 - carried headers (`p2poolv2_lib/src/shares/bch_carried_headers.rs`): share
-  messages carry the BCH headers a receiver needs;
+  messages carry the BCH headers a receiver needs, for each share and each
+  weak share in a share's body;
 - the known BCH prev: a node stores a peer's share body only once it knows
   the share's BCH prev, and a share in the payout zone with an unknown BCH
   prev is `Recoverable` until its header arrives. Share headers, and so fork
@@ -82,7 +83,12 @@ three parts:
   needs to place its BCH prev: none when it builds on the same block as its
   parent, one after a new block, and the path back to the fork point after a
   reorg. They travel beside the share header, and the proof of work already
-  commits to them through the BCH prev.
+  commits to them through the BCH prev. A share's body also brings the
+  headers each weak share it carries needs, as far as the message has room
+  after the share's own: a weak share may be mined on a block that lost an
+  orphan race, with no share on it, and a node that never had that block
+  learns it from no other message. Which headers travel is node behaviour,
+  not a rule.
 - **Known BCH prev.** A node accepts a share only once it knows the header of
   the share's BCH prev; until then it waits for the headers. A share on a
   made-up block never gets a header, so no node accepts it.
@@ -96,7 +102,11 @@ three parts:
 
 Eligibility is measured from the paying share's BCH prev, never from a node's
 own BCHN tip, so every node that knows the same headers rebuilds the same
-coinbase. An ineligible share keeps its place in the window and earns
+coinbase. A node that lacks a header inside the paying chain
+(above the lowest BCH prev the window needs) does not pay from the shorter
+chain it can see: it waits for the header and checks the share again later
+(`UnknownBchPrev`, recoverable), since a short chain would pay fewer shares
+than a node with every header pays. An ineligible share keeps its place in the window and earns
 nothing. An ineligible uncle earns nothing and its nephew no bonus for it.
 
 On Bitcoin Cash the paying share's BCH prev also sizes the window. The window

@@ -1070,7 +1070,8 @@ impl Encodable for RawMessage {
     }
 }
 
-/// Decodes the newest protocol version's layout.
+/// Decodes the newest protocol version's layout. A payload with bytes left
+/// over after the message is rejected with `ParseFailed`.
 impl Decodable for RawMessage {
     fn consensus_decode<R: Read + ?Sized>(r: &mut R) -> Result<Self, encode::Error> {
         // Read header
@@ -1096,7 +1097,13 @@ impl Decodable for RawMessage {
             return Err(encode::Error::ParseFailed("Checksum mismatch"));
         }
 
-        let payload = Message::consensus_decode(&mut &payload_bytes[..])?;
+        let mut payload_reader = &payload_bytes[..];
+        let payload = Message::consensus_decode(&mut payload_reader)?;
+        if !payload_reader.is_empty() {
+            return Err(encode::Error::ParseFailed(
+                "Trailing bytes after P2P message",
+            ));
+        }
 
         Ok(RawMessage {
             payload_len,
@@ -1205,6 +1212,20 @@ impl Decodable for GetData {
             _ => Err(encode::Error::ParseFailed("Invalid GetData discriminant")),
         }
     }
+}
+
+/// How many Bitcoin Cash headers a `ShareBlock` message of `share_block`
+/// carries without going over `MAX_P2P_MESSAGE_SIZE`: all
+/// `MAX_CARRIED_BCH_HEADERS`, or fewer beside a body near the cap (the
+/// largest Bitcoin Cash share leaves room for about 88). A share relayed in
+/// a compact form is smaller: it goes as `ShareWithoutPayouts` once its
+/// coinbase outputs reach `RELAY_WITHOUT_PAYOUTS_MIN_BYTES`, and as
+/// `ShareWithWeakHashes` only below that, far under the cap.
+pub fn carried_header_room(share_block: &ShareBlock) -> usize {
+    let framing = 1 + VarInt::from(MAX_CARRIED_BCH_HEADERS).size();
+    let free =
+        MAX_P2P_MESSAGE_SIZE.saturating_sub(share_block.encoded_size().saturating_add(framing));
+    (free / Header::SIZE).min(MAX_CARRIED_BCH_HEADERS)
 }
 
 #[cfg(test)]

@@ -890,7 +890,7 @@ Header sync stores each header's branch, so a node can serve headers it holds
 without bodies. A batch also leaves out each header's bitcoin merkle root when
 the proof and branch give it back; the receiver derives it, and a forged proof
 derives a root whose header fails proof of work. `MAX_HEADERS_IN_RESPONSE`
-(900) is sized so the worst case still fits `MAX_P2P_MESSAGE_SIZE`: a distinct
+(600) is sized so the worst case still fits `MAX_P2P_MESSAGE_SIZE`: a distinct
 16-deep branch per header with its root included.
 
 ### Header timestamps

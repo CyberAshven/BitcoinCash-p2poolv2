@@ -176,9 +176,10 @@ Miner-facing rules are in [miner-options.md](miner-options.md#donation).
   coinbase (at most 780 bytes) fits. A coinbase larger than the room BCHN
   leaves makes the job fail, and the notifier then stops the node; an
   operator paying many miners in the coinbase on a full mempool should keep
-  `-percentblockmaxsize` below 100%. Coinbase maturity (100 blocks) is BCHN's
-  rule on the payout outputs; the share chain keeps its own maturity for
-  share outputs, `BCH_COINBASE_MATURITY` (100 shares) on Bitcoin Cash.
+  `-percentblockmaxsize` below 100%. Coinbase maturity (60,000 ticks: 100
+  ten-minute or 1,000 one-minute blocks) is BCHN's rule on the payout
+  outputs; the share chain keeps its own maturity for share outputs,
+  `BCH_COINBASE_MATURITY` (100 shares) on Bitcoin Cash.
 - **Node RPC.** BCHN `getblocktemplate` is selected at startup when
   `chain = "bitcoin-cash"`. `getblocktemplatelight` stays optional and is
   not called. ZMQ `hashblock` still wakes the same template task.
@@ -268,7 +269,7 @@ Miner-facing rules are in [miner-options.md](miner-options.md#donation).
     a `NewMiningJob` merkle root computed from them.
   - A new block tip sends the job as a future job followed by
     `SetNewPrevHash`; a refreshed template on the same tip sends an active
-    job with `min_ntime`.
+    job with `ntime_start`.
   - `SubmitShares*` rebuilds the header, submits it to the node when it
     meets the network target, emits it to the share chain when it meets the
     pool target, and answers success or `difficulty-too-low` against the

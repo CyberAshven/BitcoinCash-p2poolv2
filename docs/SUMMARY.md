@@ -35,6 +35,26 @@
   - [Selling shares](payouts/selling-shares.md)
 - [Upstream port map](upstream-port-map.md)
 
+# Porting the share chain
+
+- [Porting to other pool software](porting/README.md)
+  - [How to read this, and what to copy](porting/for-agents.md)
+  - [The BCH P2Pool Stratum V2 extensions are mandatory](porting/bch-sv2-extensions.md)
+  - [01 Transport and handshake](porting/spec/01-transport-and-handshake.md)
+  - [02 Wire messages](porting/spec/02-wire-messages.md)
+  - [03 Share format](porting/spec/03-share-format.md)
+  - [04 Difficulty](porting/spec/04-difficulty.md)
+  - [05 Validation](porting/spec/05-validation.md)
+  - [06 Coinbase and commitments](porting/spec/06-coinbase-and-commitments.md)
+  - [07 PPLNS accounting](porting/spec/07-pplns-accounting.md)
+  - [08 Sync and relay](porting/spec/08-sync-and-relay.md)
+  - [09 Limits and anti-spam](porting/spec/09-limits-and-anti-spam.md)
+  - [Adapter: Miningcore](porting/adapters/miningcore.md)
+  - [Adapter: CKPool](porting/adapters/ckpool.md)
+  - [Adapter: C or C++ pool](porting/adapters/c-cpp.md)
+  - [Conformance checklist](porting/conformance.md)
+  - [Test vectors](porting/vectors/README.md)
+
 # Bitcoin Cash design
 
 - [Plan and decisions](bch-plan.md)

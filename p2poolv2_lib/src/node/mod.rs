@@ -69,7 +69,7 @@ use libp2p::tcp::tokio::{TcpStream, Transport as TcpTransport};
 use libp2p::{
     Multiaddr, Swarm,
     kad::{Event as KademliaEvent, QueryResult},
-    swarm::{DialError, ListenError, SwarmEvent, dial_opts::DialOpts},
+    swarm::{ConnectionError, DialError, ListenError, SwarmEvent, dial_opts::DialOpts},
 };
 use std::collections::HashSet;
 use std::error::Error;
@@ -403,7 +403,6 @@ impl Node {
         .upgrade(libp2p::core::upgrade::Version::V1)
         .authenticate(noise_config)
         .multiplex(libp2p::yamux::Config::default())
-        .timeout(Duration::from_secs(dial_timeout_secs))
         .boxed();
 
         let mut swarm = SwarmBuilder::with_existing_identity(id_keys)
@@ -419,6 +418,8 @@ impl Node {
                     None => cfg,
                 }
             })
+            // The only connection setup timeout, covering dials and inbound upgrades
+            .with_connection_timeout(Duration::from_secs(dial_timeout_secs))
             .build();
 
         info!("Local peer id: {}", swarm.local_peer_id());
@@ -1026,6 +1027,7 @@ impl Node {
                 peer_id,
                 connection_id,
                 num_established,
+                cause,
                 ..
             } => {
                 self.connection_tracker.clear_ping_failures(connection_id);
@@ -1034,13 +1036,16 @@ impl Node {
                 let closed_lookup = self
                     .outgoing_peer_target
                     .record_connection_closed(connection_id);
+                let close_cause = connection_close_cause(cause.as_ref());
                 if num_established > 0 {
                     info!(
-                        "Closed connection {connection_id} to peer {peer_id}, {num_established} still open"
+                        "Closed connection {connection_id} to peer {peer_id} ({close_cause}), {num_established} still open"
                     );
                     return Ok(());
                 }
-                info!("Disconnected from peer: {peer_id} on connection {connection_id}");
+                info!(
+                    "Disconnected from peer: {peer_id} on connection {connection_id} ({close_cause})"
+                );
                 // A peer whose lookup connection this node closed is still up:
                 // Kademlia keeps it in its routing table, as disconnected.
                 if !closed_lookup {
@@ -1296,6 +1301,21 @@ impl Node {
     }
 }
 
+/// Describe why an established connection closed, for logging.
+///
+/// libp2p reports `None` for a successful active close, otherwise the I/O
+/// error or keep-alive timeout that ended the connection. It does not report
+/// which side initiated an active close. Only the I/O error kind is reported,
+/// so peer addresses that some transports put in error messages never reach
+/// the log.
+fn connection_close_cause(cause: Option<&ConnectionError>) -> String {
+    match cause {
+        None => "active close".to_string(),
+        Some(ConnectionError::KeepAliveTimeout) => "keep-alive timeout".to_string(),
+        Some(ConnectionError::IO(io_error)) => format!("I/O error: {:?}", io_error.kind()),
+    }
+}
+
 /// This test verifies that dialing an unreachable peer does not hang indefinitely,
 /// and that the libp2p Swarm emits a connection error within a reasonable timeout.
 ///
@@ -1325,6 +1345,7 @@ impl Node {
 mod tests {
     use super::ChainStoreHandle;
     use super::P2PoolBehaviourEvent;
+    use super::connection_close_cause;
     use super::connection_tracker::BlockedIps;
     use super::dns_or_tcp_transport;
     use super::outgoing_peer_target::OutgoingPeerTarget;
@@ -1342,12 +1363,13 @@ mod tests {
     use bitcoin::hashes::Hash;
     use bitcoindrpc::BitcoinRpcConfig;
     use futures::StreamExt;
+    use libp2p::core::transport::timeout::TransportTimeoutError;
     use libp2p::core::transport::{DialOpts as TransportDialOpts, PortUse, Transport};
     use libp2p::core::{ConnectedPoint, Endpoint};
     use libp2p::identify;
     use libp2p::identity::Keypair;
     use libp2p::ping::Failure;
-    use libp2p::swarm::{ConnectionId, DialError, SwarmEvent};
+    use libp2p::swarm::{ConnectionError, ConnectionId, DialError, SwarmEvent};
     use libp2p::tcp::Config as TcpConfig;
     use libp2p::tcp::tokio::Transport as TcpTransport;
     use libp2p::{Multiaddr, PeerId, TransportError};
@@ -2308,6 +2330,68 @@ mod tests {
         );
     }
 
+    /// A peer that accepts TCP but never answers the protocol handshake
+    /// makes the dial fail at dial_timeout_secs, set on the swarm with
+    /// with_connection_timeout in place of the libp2p builder default of
+    /// 10 seconds. A 2s setting keeps the test short and still fails if
+    /// the default is back in force.
+    #[tokio::test]
+    async fn test_dial_times_out_at_dial_timeout_secs_not_builder_default() {
+        //* Silent peer: accepts the TCP connection, then holds it without
+        //* ever answering multistream-select, so only a timeout ends the dial
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let silent_peer = tokio::spawn(async move {
+            let (_held_stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+        });
+        let mut config = build_test_config("", None);
+        config.network.dial_peers = vec![format!("/ip4/127.0.0.1/tcp/{port}")];
+        config.network.dial_timeout_secs = 2;
+        let start = Instant::now();
+        let mut node = build_test_node(config);
+
+        //* Wait at most 5s for the dial error. A swarm still on the 10s
+        //* builder default would not fail the dial in time, so the test fails
+        let dial_error = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(SwarmEvent::OutgoingConnectionError { error, .. }) =
+                    node.swarm.next().await
+                {
+                    return error;
+                }
+            }
+        })
+        .await
+        .expect("Dial should time out at dial_timeout_secs, before the 10s builder default");
+        let elapsed = start.elapsed();
+        silent_peer.abort();
+
+        assert!(
+            elapsed >= Duration::from_secs(2),
+            "Dial failed after {elapsed:?}, before dial_timeout_secs of 2s: {dial_error}"
+        );
+
+        //* The dial must end in the transport timeout, not in some other
+        //* handshake failure that happens to land inside the window
+        let DialError::Transport(transport_errors) = &dial_error else {
+            panic!("Expected a transport dial error, got: {dial_error}");
+        };
+        assert_eq!(transport_errors.len(), 1, "Dial error: {dial_error}");
+        let (_, TransportError::Other(io_error)) = &transport_errors[0] else {
+            panic!("Expected a transport upgrade error, got: {dial_error}");
+        };
+        //* The builder's OrTransport makes the boxed error a
+        //* TransportTimeoutError<Either<..>>, so compare against the Timeout
+        //* variant's own text instead of downcasting to that type
+        let expected_timeout = TransportTimeoutError::<io::Error>::Timeout.to_string();
+        assert_eq!(
+            io_error.get_ref().map(|error| error.to_string()),
+            Some(expected_timeout),
+            "Expected a transport timeout, got: {dial_error}"
+        );
+    }
+
     /// A failed dial_peer dial reported by the swarm reaches the reconnector,
     /// which ends the pending dial and backs off from 5s to 10s.
     #[tokio::test(start_paused = true)]
@@ -2721,5 +2805,32 @@ mod tests {
         let health = node.p2p_health();
         assert_eq!(health.outgoing_peers, 0);
         assert_eq!(health.incoming_peers, 1);
+    }
+
+    #[test]
+    fn test_connection_close_cause_reports_active_close() {
+        assert_eq!(connection_close_cause(None), "active close");
+    }
+
+    #[test]
+    fn test_connection_close_cause_reports_keep_alive_timeout() {
+        assert_eq!(
+            connection_close_cause(Some(&ConnectionError::KeepAliveTimeout)),
+            "keep-alive timeout"
+        );
+    }
+
+    /// The I/O error message can carry a peer address, so only its kind
+    /// may appear in the log.
+    #[test]
+    fn test_connection_close_cause_reports_io_error_kind_only() {
+        let error = ConnectionError::IO(io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "reset by /onion3/exampleonionaddress:56886",
+        ));
+        let cause = connection_close_cause(Some(&error));
+
+        assert_eq!(cause, "I/O error: ConnectionReset");
+        assert!(!cause.contains("onion"));
     }
 }

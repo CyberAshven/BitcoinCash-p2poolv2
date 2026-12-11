@@ -18,7 +18,7 @@ numbers, is on [Small miners](../small-miners.md); how the window credits
 each kind of work, on [PPLNS accounting](pplns-accounting.md).
 
 In force: the protocol tag segments `band-c64`, `levels-546x2-k1` and
-`weak4-640-100-48-256-320-64-4096-64-32-summary`, and store format 13.
+`weak4-640-100-48-256-320-64-4096-64-32-summary`, and store format 14.
 Earlier tags and formats: [Rule history](rule-history.md).
 
 ```text
@@ -294,6 +294,16 @@ by proof-of-work hash (`ShareWithWeakHashes`, protocol message segment
 `weak-by-hash`; [P2P network](../p2p-network.md#gossip)). Whole weak shares are pruned one
 payout depth below the confirmed tip, and their summary stays with the share
 body ([Pruning](../architecture/pruning.md)).
+
+A node neither pools nor carries a weak share mined on a share it holds as
+invalid, as it relays no share built on one: it refuses such a weak share
+when it arrives, and drops one already pooled when it next builds a share
+after finding the parent invalid. This is node behaviour, not a rule: a
+share that carries one is judged by the rules above alone. Header sync
+never serves an invalid share, so a node that stores a share carrying a
+weak share whose parent it has never seen asks its peers for that parent by
+hash, which they serve whatever its status; without it the carrier could
+not be checked.
 
 ### How weak shares are paid
 

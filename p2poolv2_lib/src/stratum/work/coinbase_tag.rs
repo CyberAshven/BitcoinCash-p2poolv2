@@ -202,11 +202,18 @@ impl NodeCoinbaseTag {
     }
 }
 
+/// The lines of a raw tag joined by ` | `, as the log prints them: the
+/// separator byte that DATUM parsers split on becomes the readable join, so
+/// a tag read out of a stored coinbase reads the same as this node's own.
+pub fn tag_text(tag_bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(tag_bytes);
+    text.replace(char::from(COINBASE_TAG_SEPARATOR), " | ")
+}
+
 /// The lines joined by ` | `, for the log.
 impl fmt::Display for NodeCoinbaseTag {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = String::from_utf8_lossy(&self.bytes);
-        formatter.write_str(&text.replace(char::from(COINBASE_TAG_SEPARATOR), " | "))
+        formatter.write_str(&tag_text(&self.bytes))
     }
 }
 

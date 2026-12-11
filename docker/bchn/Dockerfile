@@ -8,6 +8,12 @@
 # SHA256SUMS.29.2.0.asc) and match the digests GitHub shows for the release
 # assets. To upgrade, change BCHN_VERSION and both checksums together.
 #
+# Chipnet runs one-minute blocks since 2026-11-15, which 29.2.0 cannot follow:
+# it turns its RPC off there, and with -expire=0 it refuses every chipnet
+# block from 332,451. A chipnet image takes the BCHN team's chipnet-only
+# preview instead, from BCHN_DOWNLOAD, with the checksums of its signed lists
+# (docker/.env.sample, "Chipnet node").
+#
 # The base image is pinned by its multi-arch index digest, so a rebuild gets
 # the same Debian packages until the digest is changed on purpose.
 
@@ -19,6 +25,8 @@ ARG TARGETARCH
 ARG BCHN_VERSION=29.2.0
 ARG BCHN_SHA256_AMD64=23bbe9ff749136a9b832a2a59023ce76a5391322c1ea2f4f24b5b91f035081bc
 ARG BCHN_SHA256_ARM64=27e177e5a07dc78c2c0d18798ea2e3925111955509ecdc476e828e7ce8f46383
+# Where the tarball is; empty means the GitHub release of BCHN_VERSION.
+ARG BCHN_DOWNLOAD=
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
@@ -31,8 +39,8 @@ RUN set -eu; \
       *) echo "No BCHN release for ${TARGETARCH}" >&2; exit 1 ;; \
     esac; \
     tarball="bitcoin-cash-node-${BCHN_VERSION}-${arch}-linux-gnu.tar.gz"; \
-    curl -fsSL -o "/tmp/${tarball}" \
-      "https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/v${BCHN_VERSION}/${tarball}"; \
+    url="${BCHN_DOWNLOAD:-https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/v${BCHN_VERSION}}"; \
+    curl -fsSL -o "/tmp/${tarball}" "${url}/${tarball}"; \
     echo "${sum}  /tmp/${tarball}" | sha256sum -c -; \
     mkdir -p /opt/bchn; \
     tar -xzf "/tmp/${tarball}" -C /opt/bchn --strip-components=1; \

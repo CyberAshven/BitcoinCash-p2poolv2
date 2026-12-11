@@ -89,3 +89,14 @@ For a flag day:
   key, before and after.
 - The rule's page under `docs/sharechain/` and the CHANGELOG entry say
   that share-chain rules change and how nodes upgrade.
+- The porting specification under `docs/porting/spec/` changes in the same
+  pull request: the section that states the rule, its `path:line`
+  citations, its Open questions, and the vectors in `docs/porting/vectors/`
+  when bytes or arithmetic change. Other pool software implements the
+  share chain from that specification, so a rule it does not state is a
+  rule their nodes break. "Share-chain docs stay current" in AGENTS.md has
+  the checklist; the `Share-chain docs` workflow enforces it per pull
+  request.
+- This holds for changes that are not rule changes too, whenever they
+  change what a compatible peer must match: a message limit, a disconnect,
+  sync or relay behaviour a peer relies on.

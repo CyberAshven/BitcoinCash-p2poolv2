@@ -7,6 +7,9 @@ List of TLA+ specification files included in this directory:
 - ShareChain.tla:
     Specification of the ShareChain's handling of shares generation, validation, and maintaining the longest share chain.
     The module also handles uncle shares when a new share is generated and later received and organised into the share chain.
+    The constant `CountUncleWork` picks the chain work rule: `ShareChain.cfg` sets it to `TRUE`, upstream's Bitcoin rule where a share's chain work adds its uncles' work; `ShareChainBCH.cfg` sets it to `FALSE`, the Bitcoin Cash rule (`own-work`) where uncles are paid but add no chain work.
+    At `MaxShares = 3` both configurations pass with 12,217 distinct states, and no reachable state there has an uncle, so the two rules are not told apart at that size.
+    At `MaxShares = 4` a temporal property fails through stuttering under both rules, as it does in the model before `CountUncleWork` was added.
  
 == Building and Running the Specifications
 
@@ -19,6 +22,8 @@ Once you have downloaded the vscode extension you can then run the model checker
 ```
 java -cp ~/.local/share/tlaplus/lib/tla2tools.jar -XX:+UseParallelGC -DTLA-Library= -Dtlc2.TLC.ide=vscode tlc2.TLC ShareChain.tla -tool -modelcheck -config ShareChain.cfg -workers 16 -coverage 1
 ```
+
+For the Bitcoin Cash rule, pass `-config ShareChainBCH.cfg`. Use fewer workers on a machine shared with other work.
 === Generate PDF of the specification
 
 ```

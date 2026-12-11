@@ -100,8 +100,9 @@ Bitcoin Cash coinbase, serialized
 +-- prefix: a whole number of 64-byte SHA-256 blocks ------------------+
 |  version                                                             |
 |  input: height, aux flags, extranonce, timestamp, pool signature     |
-|  outputs: donation, fee, PPLNS payouts                               |
-|  output: merge-mining commitment                                     |
+|  output 0: merge-mining commitment (when the share has one)          |
+|  outputs: donation, fee, direct PPLNS payouts                        |
+|  output: payout tree root (when some payees go in the tree)          |
 |  output: padding (OP_RETURN, 0 to 63 bytes)                          |
 +----------------------------------------------------------------------+
 +-- tail: 47 bytes ----------------------------------------------------+

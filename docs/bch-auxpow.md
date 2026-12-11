@@ -299,7 +299,10 @@ misses some of that token's wins.
 A miner checks before hashing that their leaves pay them, and only the
 donation and fee they agreed to, and claims their own wins. P2Pool
 discloses both in Pickaxe's formats (`stratum::merge_disclosure`), only to
-firmware that asks.
+firmware that asks. Other pool software MUST implement the disclosure in
+the roles
+[The BCH P2Pool Stratum V2 extensions are mandatory](porting/bch-sv2-extensions.md)
+lists.
 
 **The leaves (`CTMD` v2),** the same bytes Job Declaration uses
 (`shares::auxpow::Disclosure`):

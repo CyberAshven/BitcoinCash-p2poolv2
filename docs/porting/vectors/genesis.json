@@ -1,0 +1,28 @@
+{
+  "description": "Bitcoin Cash genesis share vectors (docs/porting/spec/03-share-format.md section 9.2). Each share hash is asserted by genesis_vector_<network>_share_hash in p2poolv2_lib/src/shares/bch_genesis.rs, each genesis tag by genesis_vector_<network>_tag in p2poolv2_lib/src/node/behaviour/request_response.rs, and the chipnet header bytes by genesis_vector_chipnet_header_bytes in p2poolv2_lib/src/shares/bch_genesis.rs.",
+  "source_commit": "5e6be0b64b69f713c2294d749d8a98f88eaa4976",
+  "fields": {
+    "networks.<network>.share_hash": "The genesis share hash, SHA-256d of the header encoding, in display order (reversed from the internal order the hash is computed and sent in).",
+    "networks.<network>.genesis_tag": "The first 8 hex characters of share_hash, as carried in the protocol string.",
+    "networks.chipnet.header_hex": "The full chipnet genesis share header in the encoding of section 3.1 (merkle root included), lowercase hex. Its SHA-256d, reversed, is share_hash."
+  },
+  "networks": {
+    "mainnet": {
+      "share_hash": "e51d6c0a6a7a83abcfcdbf08617c2f5c395fafde2e0fa24dd4a87accf72bd093",
+      "genesis_tag": "e51d6c0a"
+    },
+    "chipnet": {
+      "share_hash": "ebfe6801d28d5b0222d99a38f1c133bbcc3019318ee02f60c289d05f8877f26e",
+      "genesis_tag": "ebfe6801",
+      "header_hex": "000000000000000000000000000000000000000000000000000000000000000000011976a91436b2f44bc0f1b83fbcf874c3bcb33a76849aadda88ac201436b2f44bc0f1b83fbcf874c3bcb33a76849aadda0100000001000000d74b381c00040000d74b381c01008000000000000000000000000000000000000000000000000000000000000000000000000000000100000000000000000000000000000000000000000000000000000000000000000000003ba3edfd7a7b12b27ac72c3e67768f617fc81bc3888a51323a9fb8aa4b1e5e4af1a93c5fffff001d01d3cd06d74b381c30aae86900000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "regtest": {
+      "share_hash": "08a272275a0de2efd36299bcd94cfe60c7f0c34777483624cdfbdac575024c02",
+      "genesis_tag": "08a27227"
+    },
+    "scalenet": {
+      "share_hash": "a957263308346e9e0bba8ed01eda37f2efa1f1c8aab1be8a4e856dcce5ac94a4",
+      "genesis_tag": "a9572633"
+    }
+  }
+}

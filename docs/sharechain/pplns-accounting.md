@@ -31,9 +31,10 @@ older shares                                                      newest
 ```
 
 - **Maturity skip.** The newest 100 shares are not paid yet
-  (`BCH_COINBASE_MATURITY`). A share is paid once it is 100 deep, as Bitcoin
-  Cash spends a coinbase after 100 blocks: a count of the chain's own blocks,
-  not a span of time. At 10-second shares that is about 17 minutes. The same
+  (`BCH_COINBASE_MATURITY`). A share is paid once it is 100 deep: a count of
+  the share chain's own shares, not a span of time. (Bitcoin Cash's own
+  coinbase maturity is 60,000 ticks, 100 ten-minute or 1,000 one-minute
+  blocks, CHIP-2025-03; the 100-share depth is the share chain's rule.) At 10-second shares that is about 17 minutes. The same
   depth makes a share's coinbase output spendable on the share chain. The
   first 100 shares of a new chain are always mature for payout.
 - **PPLNS window.** Below the skip, a Bitcoin Cash coinbase pays the shares
@@ -87,6 +88,15 @@ after the donation and the operator fee in proportion to those weights. On
 Bitcoin Cash, a share's weight goes to whoever holds the share's payout right
 when the block is found: the miner, or a buyer
 ([Trading shares for BCH](../atomic-swap/bch-share-trading.md#payout-rights)).
+
+A share in the window can still earn nothing. Its weight is kept for
+sizing the window, but it is paid only when its BCH prev is on the paying
+chain or one block off it (`bch-prev-1off-ticks`), and a share that found a
+block is paid only when the paying chain holds that block
+(`found-block-on-chain`); see
+[Mining on the current chain](current-chain.md). The genesis share
+is paid only when nothing else in the window is (`genesis-last-resort`,
+[rule history](rule-history.md)).
 
 How the weights become coinbase outputs is on
 [Coinbase payouts](../payouts/coinbase.md).

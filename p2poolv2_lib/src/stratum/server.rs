@@ -31,6 +31,10 @@ use crate::stratum::messages::{
 use crate::stratum::session::Session;
 use crate::stratum::session_timeout::{self, check_session_timeouts};
 use crate::stratum::sv2::{self, PoolTransactionCache, Sv2Mining};
+use crate::stratum::tls::{
+    CERTIFICATE_RELOAD_INTERVAL, StratumTlsConfig, TLS_HANDSHAKE_TIMEOUT, build_tls_acceptor,
+    complete_handshake, spawn_certificate_reloader,
+};
 use crate::stratum::work::band_policy::miner_job_band;
 use crate::stratum::work::error::WorkError;
 use crate::stratum::work::level_policy::session_payout_level;
@@ -40,12 +44,19 @@ use crate::stratum::work::prepared_notify::{
 use crate::stratum::work::tracker::JobTracker;
 use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient};
+use std::error;
+use std::future::pending;
+use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader, split};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::time::timeout;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::server::TlsStream;
 use tokio_stream::StreamExt;
 use tokio_util::codec::{FramedRead, LinesCodec};
 use tracing::{debug, error, info, warn};
@@ -75,6 +86,8 @@ pub struct StratumServer {
     pub bch_share_network: Option<p2poolv2_wallet::bch_share::BchShareNetwork>,
     /// Pool wide Bitcoin Cash share hash, when the operator configured one.
     pub cash_share: Option<[u8; 20]>,
+    /// Optional TLS listener settings from `[stratum] tls_port` and friends.
+    pub tls: Option<StratumTlsConfig>,
     shutdown_rx: oneshot::Receiver<()>,
     connections_handle: ClientConnectionsHandle,
     emissions_tx: EmissionSender,
@@ -146,6 +159,7 @@ pub struct StratumServerBuilder {
     extra_submit_nodes: Vec<BitcoinRpcConfig>,
     merge_mining_tokens: Option<PathBuf>,
     weak_share_tx: Option<WeakShareEventSender>,
+    tls: Option<StratumTlsConfig>,
 }
 
 impl StratumServerBuilder {
@@ -260,6 +274,12 @@ impl StratumServerBuilder {
         self
     }
 
+    /// Configure the optional TLS listener.
+    pub fn tls(mut self, tls: Option<StratumTlsConfig>) -> Self {
+        self.tls = tls;
+        self
+    }
+
     pub fn share_chain(mut self, share_chain: Chain) -> Self {
         self.share_chain = share_chain;
         self
@@ -333,6 +353,7 @@ impl StratumServerBuilder {
             share_chain: self.share_chain,
             bch_share_network: self.bch_share_network,
             cash_share: self.cash_share,
+            tls: self.tls,
             chain_store_handle: self
                 .chain_store_handle
                 .ok_or("chain store handle is required")?,
@@ -475,6 +496,11 @@ impl StratumServer {
             None => None,
         };
 
+        let tls_listener = match &self.tls {
+            Some(tls_settings) => Some(start_tls_listener(tls_settings, &self.hostname).await?),
+            None => None,
+        };
+
         // SV1 and SV2 connections share one limit, so opening the SV2 port
         // does not raise the number of sockets and jobs a node may carry.
         let max_connections = self.max_connections.unwrap_or_else(default_max_connections);
@@ -516,6 +542,8 @@ impl StratumServer {
                 sv2_stop_receiver,
             ));
         }
+
+        let (tls_ready_tx, mut tls_ready_rx) = mpsc::channel(TLS_READY_CHANNEL_CAPACITY);
 
         if let Some(ready_tx) = ready_tx {
             info!(
@@ -561,6 +589,50 @@ impl StratumServer {
                             error!("Connection failed: {}", e);
                         }
                     }
+                }
+                tls_connection = accept_tls_connection(&tls_listener) => {
+                    match tls_connection {
+                        Ok((stream, client_address, tls_acceptor)) => {
+                            match connection_semaphore.clone().try_acquire_owned() {
+                                Ok(permit) => {
+                                    spawn_tls_handshake(
+                                        stream,
+                                        client_address,
+                                        tls_acceptor,
+                                        permit,
+                                        tls_ready_tx.clone(),
+                                    );
+                                }
+                                Err(_) => {
+                                    debug!("Max connections reached, rejecting {}", client_address);
+                                    drop(stream);
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            error!("TLS accept failed: {}", error);
+                        }
+                    }
+                }
+                Some(ready) = tls_ready_rx.recv() => {
+                    let TlsReadyConnection { stream, client_address, permit } = ready;
+                    let (reader, writer) = split(stream);
+                    let ctx = self.context(
+                        &tracker_handle,
+                        &bitcoindrpc_client,
+                        &found_block_submitter,
+                        &metrics,
+                    );
+                    spawn_connection_handler(
+                        reader,
+                        writer,
+                        client_address,
+                        &self.connections_handle,
+                        ctx,
+                        self.version_mask,
+                        template_rx.clone(),
+                        permit,
+                    ).await;
                 }
             }
         }
@@ -633,11 +705,112 @@ fn default_max_connections() -> u32 {
     1024
 }
 
-/// Accepts a new stratum connection, spawning a handler task.
+/// Capacity of the channel that carries handshaken TLS connections back to
+/// the accept loop.
+const TLS_READY_CHANNEL_CAPACITY: usize = 64;
+
+/// A TLS connection that finished its handshake and is ready for stratum.
+struct TlsReadyConnection {
+    stream: TlsStream<TcpStream>,
+    client_address: SocketAddr,
+    permit: OwnedSemaphorePermit,
+}
+
+/// Start the reloader and bind the TLS listener.
 ///
-/// Sets TCP_NODELAY, registers the connection, and spawns a tokio task that
-/// runs `handle_connection`. The semaphore permit is moved into the spawned
-/// task so it is released when the connection closes.
+/// The certificate was already loaded by [`StratumTlsConfig::load`] when the
+/// node started, so a bad certificate never gets this far. Fails closed: a
+/// listener that cannot be built or bound stops the server instead of
+/// falling back to plain stratum.
+async fn start_tls_listener(
+    tls_settings: &StratumTlsConfig,
+    hostname: &str,
+) -> Result<(TcpListener, TlsAcceptor), Box<dyn error::Error + Send>> {
+    let current_key = spawn_certificate_reloader(
+        tls_settings.cert_path.clone(),
+        tls_settings.key_path.clone(),
+        tls_settings.initial_digests.clone(),
+        tls_settings.initial_key.clone(),
+        CERTIFICATE_RELOAD_INTERVAL,
+    );
+    let tls_acceptor =
+        build_tls_acceptor(current_key).map_err(|error| -> Box<dyn error::Error + Send> {
+            Box::new(io::Error::other(format!(
+                "Failed to build the TLS acceptor: {error}"
+            )))
+        })?;
+    let tls_bind_address = format!("{}:{}", hostname, tls_settings.port);
+    let listener = match TcpListener::bind(&tls_bind_address).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            error!("Failed to bind the TLS listener: {error}");
+            return Err(Box::new(error));
+        }
+    };
+    info!("Stratum TLS listener bound to {}", tls_bind_address);
+    Ok((listener, tls_acceptor))
+}
+
+/// Run the TLS handshake for one connection in its own task.
+///
+/// The handshake never runs in the accept loop: a client that connects and
+/// sends nothing would otherwise stall every other miner. On success the
+/// stream goes back to the accept loop, which registers it and spawns the
+/// handler; on failure or timeout the connection and its permit are dropped.
+/// TCP_NODELAY is set first, as on the plain path.
+fn spawn_tls_handshake(
+    stream: TcpStream,
+    client_address: SocketAddr,
+    tls_acceptor: TlsAcceptor,
+    permit: OwnedSemaphorePermit,
+    ready_tx: mpsc::Sender<TlsReadyConnection>,
+) {
+    if let Err(error) = stream.set_nodelay(true) {
+        error!(
+            "Failed to set TCP_NODELAY for {}: {}",
+            client_address, error
+        );
+    }
+    tokio::spawn(async move {
+        match complete_handshake(tls_acceptor, stream, TLS_HANDSHAKE_TIMEOUT, client_address).await
+        {
+            Some(tls_stream) => {
+                let ready = TlsReadyConnection {
+                    stream: tls_stream,
+                    client_address,
+                    permit,
+                };
+                if ready_tx.send(ready).await.is_err() {
+                    debug!(
+                        "TLS connection from {} dropped, server is gone",
+                        client_address
+                    );
+                }
+            }
+            None => {
+                debug!("Dropping TLS connection from {}", client_address);
+            }
+        }
+    });
+}
+
+/// Wait for the next TLS connection, or forever when no TLS listener is bound.
+async fn accept_tls_connection(
+    listener: &Option<(TcpListener, TlsAcceptor)>,
+) -> io::Result<(TcpStream, SocketAddr, TlsAcceptor)> {
+    match listener {
+        Some((tcp_listener, tls_acceptor)) => {
+            let (stream, client_address) = tcp_listener.accept().await?;
+            Ok((stream, client_address, tls_acceptor.clone()))
+        }
+        None => pending().await,
+    }
+}
+
+/// Accepts a new plain stratum connection, spawning a handler task.
+///
+/// Sets TCP_NODELAY, then hands the split halves to
+/// [`spawn_connection_handler`], which both the plain and the TLS paths use.
 async fn accept_connection(
     stream: TcpStream,
     addr: SocketAddr,
@@ -650,18 +823,52 @@ async fn accept_connection(
     if let Err(e) = stream.set_nodelay(true) {
         error!("Failed to set TCP_NODELAY for {}: {}", addr, e);
     }
-    debug!("New connection from: {}", addr);
-
-    let (message_rx, shutdown_rx) = connections_handle.add(addr).await;
     let (reader, writer) = stream.into_split();
+    spawn_connection_handler(
+        reader,
+        writer,
+        addr,
+        connections_handle,
+        ctx,
+        version_mask,
+        template_rx,
+        connection_permit,
+    )
+    .await;
+}
+
+/// Register a connection and spawn the task that handles it.
+///
+/// Shared by the plain and TLS paths: both hand over a reader and a writer.
+/// Once `handle_connection` returns, the writer is shut down so a TLS client
+/// receives close_notify. The semaphore permit is moved into the spawned task
+/// so it is released when the connection closes.
+#[allow(clippy::too_many_arguments)]
+async fn spawn_connection_handler<R, W>(
+    reader: R,
+    writer: W,
+    client_address: SocketAddr,
+    connections_handle: &ClientConnectionsHandle,
+    ctx: StratumContext,
+    version_mask: i32,
+    template_rx: watch::Receiver<Option<Arc<PreparedNotifyParams>>>,
+    connection_permit: OwnedSemaphorePermit,
+) where
+    R: AsyncRead + Unpin + Send + 'static,
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    debug!("New connection from: {}", client_address);
+
+    let (message_rx, shutdown_rx) = connections_handle.add(client_address).await;
     let buf_reader = BufReader::new(reader);
 
     tokio::spawn(async move {
         let _permit = connection_permit;
+        let mut writer = writer;
         if handle_connection(
             buf_reader,
-            writer,
-            addr,
+            &mut writer,
+            client_address,
             message_rx,
             shutdown_rx,
             version_mask,
@@ -672,9 +879,36 @@ async fn accept_connection(
         .await
         .is_err()
         {
-            error!("Error occurred while handling connection {addr}. Closing connection.");
+            error!("Error handling connection {client_address}, closing.");
         }
+        close_writer(&mut writer, client_address).await;
     });
+}
+
+/// How long a closing connection has to send its last bytes, including the
+/// TLS close_notify, before it is dropped anyway.
+const CONNECTION_CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Shut down the write half of a finished connection.
+///
+/// On TLS this sends close_notify, so the client sees a clean end of the
+/// session rather than a truncation. On plain TCP it sends the FIN that
+/// dropping the write half would send anyway. Bounded by
+/// `CONNECTION_CLOSE_TIMEOUT`, so a client that stops reading cannot hold the
+/// connection and its permit open.
+async fn close_writer<W>(writer: &mut W, client_address: SocketAddr)
+where
+    W: AsyncWrite + Unpin,
+{
+    match timeout(CONNECTION_CLOSE_TIMEOUT, writer.shutdown()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => {
+            debug!("Failed to close connection to {client_address}: {error}");
+        }
+        Err(_) => {
+            debug!("Timed out closing connection to {client_address}");
+        }
+    }
 }
 
 /// A context for the Stratum server easing the number of parameters passed around.
@@ -817,7 +1051,7 @@ where
                 ) {
                     Ok(job_lines) => {
                         debug!("Tx {addr} first notify after authorize {job_lines:?}");
-                        if let Err(e) = writer.write_all(job_lines.as_bytes()).await {
+                        if let Err(e) = write_lines(&mut writer, &job_lines).await {
                             error!("Failed to write first notify to {addr}: {e}");
                             break;
                         }
@@ -841,7 +1075,7 @@ where
                     // Ignore messages until the user has authorized
                 } else {
                     debug!("Tx {addr} {message:?}");
-                    if let Err(e) = writer.write_all(format!("{message}\n").as_bytes()).await {
+                    if let Err(e) = write_line(&mut writer, &message).await {
                         error!("Failed to write to {}: {}", addr, e);
                         break;
                     }
@@ -867,7 +1101,7 @@ where
                     ) {
                         Ok(job_lines) => {
                             debug!("Tx {addr} notify for new template {job_lines:?}");
-                            if let Err(e) = writer.write_all(job_lines.as_bytes()).await {
+                            if let Err(e) = write_lines(&mut writer, &job_lines).await {
                                 error!("Failed to write notify to {addr}: {e}");
                                 break;
                             }
@@ -1064,6 +1298,30 @@ fn serialize_line(message: &Message<'_>) -> Result<String, WorkError> {
         })
 }
 
+/// Write one newline terminated stratum message and flush it.
+///
+/// The flush is what puts a TLS message on the wire: tokio-rustls returns from
+/// `write_all` with encrypted records still buffered in the session when the
+/// socket would block, and nothing sends them until the next write. On plain
+/// TCP the flush is a no-op.
+async fn write_line<W>(writer: &mut W, message: &str) -> io::Result<()>
+where
+    W: AsyncWriteExt + Unpin,
+{
+    writer.write_all(format!("{message}\n").as_bytes()).await?;
+    writer.flush().await
+}
+
+/// Write stratum lines that already end in newlines, as `job_lines` gives
+/// them, and flush them, as [`write_line`] does.
+async fn write_lines<W>(writer: &mut W, lines: &str) -> io::Result<()>
+where
+    W: AsyncWriteExt + Unpin,
+{
+    writer.write_all(lines.as_bytes()).await?;
+    writer.flush().await
+}
+
 async fn process_incoming_message<W, D>(
     line: &str,
     writer: &mut W,
@@ -1091,10 +1349,7 @@ where
                     };
 
                     debug!("Tx {addr} {response_json:?}");
-                    if let Err(e) = writer
-                        .write_all(format!("{response_json}\n").as_bytes())
-                        .await
-                    {
+                    if let Err(e) = write_line(writer, &response_json).await {
                         return Err(Box::new(e));
                     }
                 }
@@ -1111,7 +1366,7 @@ where
         Err(_) => {
             let error_response = Response::new_error(None, StratumErrorCode::ParseError);
             if let Ok(json) = serde_json::to_string(&error_response) {
-                let _ = writer.write_all(format!("{json}\n").as_bytes()).await;
+                let _ = write_line(writer, &json).await;
             }
             Err(Box::new(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -1138,9 +1393,15 @@ mod stratum_server_tests {
     use bitcoin::{CompactTarget, Target};
     use bitcoindrpc::test_utils::setup_mock_bitcoin_rpc;
     use p2poolv2_config::DEFAULT_VERSION_MASK;
+    use rcgen::generate_simple_self_signed;
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use std::sync::Arc;
+    use tokio::io::{AsyncReadExt, BufWriter, duplex};
     use tokio::sync::mpsc;
+    use tokio_rustls::TlsConnector;
+    use tokio_rustls::rustls::crypto::aws_lc_rs;
+    use tokio_rustls::rustls::pki_types::ServerName;
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 
     #[tokio::test]
     async fn withdrawing_work_closes_the_sv1_connection() {
@@ -1380,6 +1641,94 @@ mod stratum_server_tests {
         );
 
         assert!(response.ends_with("\n"),);
+    }
+
+    #[tokio::test]
+    async fn test_handle_connection_flushes_response_while_connection_is_open() {
+        let (_mock_rpc_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+        let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 8080);
+        let (_, message_rx) = mpsc::channel(10);
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let tracker_handle = start_tracker_actor();
+        let (emissions_tx, _emissions_rx) = mpsc::channel(10);
+        let (pplns_shares_tx, _pplns_shares_rx) = mpsc::channel(10);
+        let stats_dir = tempfile::tempdir().unwrap();
+        let metrics_handle = metrics::start_metrics(stats_dir.path().to_str().unwrap().to_string())
+            .await
+            .unwrap();
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+
+        let ctx = StratumContext {
+            found_block_submitter: FoundBlockSubmitter::single_attempt(),
+            tracker_handle: tracker_handle.clone(),
+            bitcoindrpc_client: BitcoindRpcClient::new(
+                &bitcoinrpc_config.url,
+                &bitcoinrpc_config.username,
+                &bitcoinrpc_config.password,
+            )
+            .unwrap(),
+            metrics: metrics_handle,
+            start_difficulty: 10000,
+            minimum_difficulty: 1,
+            maximum_difficulty: Some(2),
+            ignore_difficulty: false,
+            validate_addresses: true,
+            emissions_tx,
+            pplns_shares_tx,
+            network: bitcoin::network::Network::Regtest,
+            chain_store_handle,
+            mode: PoolMode::P2poolv2,
+            miner_address: Some(make_test_share_address(1, bitcoin::Network::Testnet4)),
+            share_chain: crate::config::Chain::Bitcoin,
+            bch_share_network: None,
+            cash_share: None,
+            template_refresh_tx: None,
+            merge_mining_logs: None,
+            weak_share_tx: None,
+        };
+
+        //* The server writes through a BufWriter, which like a TLS session
+        //* accepts bytes it has not yet put on the wire.
+        let (client_stream, server_stream) = duplex(64 * 1024);
+        let (server_reader, server_writer) = split(server_stream);
+        let (client_reader, mut client_writer) = split(client_stream);
+        let (_template_tx, template_rx) = watch::channel(None);
+        let handler = tokio::spawn(async move {
+            handle_connection(
+                BufReader::new(server_reader),
+                BufWriter::new(server_writer),
+                addr,
+                message_rx,
+                shutdown_rx,
+                DEFAULT_VERSION_MASK,
+                ctx,
+                &SystemTimeProvider {},
+                template_rx,
+            )
+            .await
+        });
+
+        let request = SimpleRequest::new_subscribe(1, "agent".to_string(), "1.0".to_string(), None);
+        let request_line = serde_json::to_string(&request).unwrap() + "\n";
+        client_writer
+            .write_all(request_line.as_bytes())
+            .await
+            .unwrap();
+
+        //* The connection stays open, so the response only arrives if the
+        //* server flushed it after writing.
+        let mut client_lines = BufReader::new(client_reader).lines();
+        let response_line = timeout(Duration::from_secs(2), client_lines.next_line())
+            .await
+            .expect("subscribe response should reach the client while the connection is open")
+            .unwrap()
+            .expect("connection should still be open");
+        let response_json: serde_json::Value = serde_json::from_str(&response_line).unwrap();
+        assert_eq!(response_json["id"], 1);
+        assert!(response_json["result"].is_array());
+
+        shutdown_tx.send(()).unwrap();
+        assert!(handler.await.unwrap().is_ok());
     }
 
     #[tokio::test]
@@ -3151,5 +3500,121 @@ mod stratum_server_tests {
         let sent = previous_block_check(&update);
         assert!(sent.ends_with(",false]}"));
         assert_eq!(unstamped(&lines), unstamped(&sent));
+    }
+
+    #[tokio::test]
+    async fn test_tls_connection_closed_by_server_sends_close_notify() {
+        let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (_mock_rpc_server, bitcoinrpc_config) = setup_mock_bitcoin_rpc().await;
+
+        let (shares_tx, _shares_rx) = mpsc::channel(10);
+        let (pplns_shares_tx, _pplns_shares_rx) = mpsc::channel(10);
+        let stats_dir = tempfile::tempdir().unwrap();
+        let metrics_handle = metrics::start_metrics(stats_dir.path().to_str().unwrap().to_string())
+            .await
+            .unwrap();
+        let tracker_handle = start_tracker_actor();
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as u32;
+        let genesis = TestShareBlockBuilder::new().time(now).build();
+        chain_store_handle
+            .init_or_setup_genesis(genesis)
+            .await
+            .unwrap();
+
+        //* Park the per-connection shutdown sender so only the server's own
+        //* decision to close ends the connection.
+        let (keep_alive_tx, _keep_alive_rx) = mpsc::channel::<oneshot::Sender<()>>(10);
+        let mut connections_handle = ClientConnectionsHandle::default();
+        connections_handle
+            .expect_add()
+            .times(1)
+            .returning(move |_client_address| {
+                let (_message_tx, message_rx) = mpsc::channel(10);
+                let (connection_shutdown_tx, connection_shutdown_rx) = oneshot::channel();
+                let _ = keep_alive_tx.try_send(connection_shutdown_tx);
+                (message_rx, connection_shutdown_rx)
+            });
+
+        let certificate_directory = tempfile::tempdir().unwrap();
+        let certified = generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_path = certificate_directory.path().join("cert.pem");
+        let key_path = certificate_directory.path().join("key.pem");
+        std::fs::write(&cert_path, certified.cert.pem()).unwrap();
+        std::fs::write(&key_path, certified.signing_key.serialize_pem()).unwrap();
+        let tls_config = StratumTlsConfig::load(12402, cert_path, key_path).unwrap();
+
+        let mut server = StratumServerBuilder::default()
+            .hostname("127.0.0.1".to_string())
+            .port(12401)
+            .start_difficulty(1)
+            .minimum_difficulty(1)
+            .maximum_difficulty(Some(2))
+            .network(bitcoin::network::Network::Regtest)
+            .version_mask(DEFAULT_VERSION_MASK)
+            .shutdown_rx(shutdown_rx)
+            .connections_handle(connections_handle)
+            .emissions_tx(shares_tx)
+            .pplns_shares_tx(pplns_shares_tx)
+            .chain_store_handle(chain_store_handle)
+            .tls(Some(tls_config))
+            .build()
+            .await
+            .unwrap();
+
+        let (ready_tx, ready_rx) = oneshot::channel();
+        let (_template_tx, template_rx) = watch::channel(None);
+        let server_handle = tokio::spawn(async move {
+            let _ = server
+                .start(
+                    Some(ready_tx),
+                    tracker_handle.clone(),
+                    bitcoinrpc_config,
+                    metrics_handle,
+                    template_rx,
+                )
+                .await;
+        });
+        ready_rx.await.expect("Server should signal readiness");
+
+        let mut root_store = RootCertStore::empty();
+        root_store.add(certified.cert.der().clone()).unwrap();
+        let provider = Arc::new(aws_lc_rs::default_provider());
+        let client_config = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        let connector = TlsConnector::from(Arc::new(client_config));
+        let tcp_stream = TcpStream::connect("127.0.0.1:12402").await.unwrap();
+        let mut client_stream = connector
+            .connect(ServerName::try_from("localhost").unwrap(), tcp_stream)
+            .await
+            .unwrap();
+
+        //* A line that is not JSON makes the server answer with a parse error
+        //* and close the connection.
+        client_stream.write_all(b"not json\n").await.unwrap();
+
+        //* A clean close reads to the end. Without close_notify the client's
+        //* read fails with UnexpectedEof.
+        let mut received = Vec::new();
+        let read_result = timeout(
+            Duration::from_secs(5),
+            client_stream.read_to_end(&mut received),
+        )
+        .await
+        .expect("server should close the connection");
+        assert!(
+            read_result.is_ok(),
+            "server should end the TLS session with close_notify: {read_result:?}"
+        );
+        assert!(String::from_utf8_lossy(&received).contains("Parse error"));
+
+        shutdown_tx.send(()).expect("Failed to send shutdown");
+        let _ = server_handle.await;
     }
 }

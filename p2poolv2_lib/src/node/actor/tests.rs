@@ -221,3 +221,117 @@ fn the_announcement_queue_never_passes_the_pool_cap() {
         "the newest hash is kept when the queue is past MAX_POOL_WEAK_SHARES"
     );
 }
+
+#[test]
+fn test_sync_retry_rotates_through_four_peers_in_id_order() {
+    //* The local id sorts before every peer, so the rotation starts at peers[0].
+    let mut peers = vec![
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+    ];
+    peers.sort_unstable();
+    let local_peer_id = peers.remove(0);
+
+    let first = next_sync_retry_peer(&peers, local_peer_id).unwrap();
+    let second = next_sync_retry_peer(&peers, first).unwrap();
+    let third = next_sync_retry_peer(&peers, second).unwrap();
+    let fourth = next_sync_retry_peer(&peers, third).unwrap();
+
+    assert_eq!(first, peers[0]);
+    assert_eq!(second, peers[1]);
+    assert_eq!(third, peers[2]);
+    assert_eq!(fourth, peers[3]);
+    assert_eq!(next_sync_retry_peer(&peers, fourth), Some(first));
+}
+
+#[test]
+fn test_sync_retry_asks_all_eight_peers() {
+    //* The local id sorts before every peer, so the rotation starts at peers[0].
+    let mut peers = vec![
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+    ];
+    peers.sort_unstable();
+    let local_peer_id = peers.remove(0);
+
+    let first = next_sync_retry_peer(&peers, local_peer_id).unwrap();
+    let second = next_sync_retry_peer(&peers, first).unwrap();
+    let third = next_sync_retry_peer(&peers, second).unwrap();
+    let fourth = next_sync_retry_peer(&peers, third).unwrap();
+    let fifth = next_sync_retry_peer(&peers, fourth).unwrap();
+    let sixth = next_sync_retry_peer(&peers, fifth).unwrap();
+    let seventh = next_sync_retry_peer(&peers, sixth).unwrap();
+    let eighth = next_sync_retry_peer(&peers, seventh).unwrap();
+
+    assert_eq!(first, peers[0]);
+    assert_eq!(second, peers[1]);
+    assert_eq!(third, peers[2]);
+    assert_eq!(fourth, peers[3]);
+    assert_eq!(fifth, peers[4]);
+    assert_eq!(sixth, peers[5]);
+    assert_eq!(seventh, peers[6]);
+    assert_eq!(eighth, peers[7]);
+    assert_eq!(next_sync_retry_peer(&peers, eighth), Some(first));
+}
+
+#[test]
+fn test_sync_retry_starts_at_peer_after_local_peer_id() {
+    //* The local id sorts between peers[1] and peers[2], so the first
+    //* retry skips the lowest peer ids and asks peers[2].
+    let mut peers = vec![
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+    ];
+    peers.sort_unstable();
+    let local_peer_id = peers.remove(2);
+
+    assert_eq!(next_sync_retry_peer(&peers, local_peer_id), Some(peers[2]));
+}
+
+#[test]
+fn test_sync_retry_returns_none_without_peers() {
+    assert_eq!(next_sync_retry_peer(&[], PeerId::random()), None);
+}
+
+#[test]
+fn test_sync_retry_continues_after_last_peer_disconnects() {
+    let mut peers = vec![
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+        PeerId::random(),
+    ];
+    peers.sort_unstable();
+    let disconnected = peers.remove(1);
+
+    assert_eq!(next_sync_retry_peer(&peers, disconnected), Some(peers[1]));
+}
+
+#[test]
+fn test_sync_retry_wraps_to_first_peer() {
+    let mut peers = vec![PeerId::random(), PeerId::random(), PeerId::random()];
+    peers.sort_unstable();
+
+    assert_eq!(next_sync_retry_peer(&peers, peers[2]), Some(peers[0]));
+}
+
+#[test]
+fn test_sync_retry_single_peer() {
+    let peer = PeerId::random();
+
+    assert_eq!(next_sync_retry_peer(&[peer], PeerId::random()), Some(peer));
+    assert_eq!(next_sync_retry_peer(&[peer], peer), Some(peer));
+}

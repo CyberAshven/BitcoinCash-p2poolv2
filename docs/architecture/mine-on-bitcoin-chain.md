@@ -626,6 +626,15 @@ section lists only where the build differs from the design above.
   the job builder withdraws the work instead of stopping the node. An
   unknown prev while building a window, the paying share's or a window
   share's, is `Recoverable` (`UnknownBchPrev`).
+- **Weak shares' headers.** A share's body carries weak shares, each with
+  its own bitcoin prev, which the body's check needs known. A message
+  carrying a body also carries each weak share's required headers, walked
+  from its bitcoin prev and its own share parent's, in the room the share's
+  own headers leave (`MAX_CARRIED_BCH_HEADERS`, and no more than keep the
+  message within `MAX_P2P_MESSAGE_SIZE`). Without them, a weak share mined
+  on a block that lost an orphan race, with no share on that block, left
+  every node that never had the block unable to check the share carrying
+  it until the payout window moved past it.
 - **Not built:** retaining a share whose carried headers do not link for a
   later retry. Its body is dropped and fetched again on the next sync retry.
 
