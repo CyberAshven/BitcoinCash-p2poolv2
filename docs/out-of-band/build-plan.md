@@ -61,8 +61,8 @@ four weeks for one focused developer; everything is about two to three months.
       no fee ranking inside a block. Marked superseded, pointing here.
       (`dddc9e9`)
 - [ ] Settle the [open questions](design.md#open-questions): P2PKH by
-      default, slots per weak share, the deadline for a blind note's bytes.
-- [ ] Simulator: slots per weak share over a one-week lookback (starting
+      default, lost races per weak share, the deadline for a blind note's bytes.
+- [ ] Simulator: lost races per weak share over a one-week lookback (starting
       point: about two), and how long a new Bitaxe waits for its first; the
       share of weeks with none at 10 and 100 times today's hashrate.
 
@@ -179,17 +179,16 @@ Peers already negotiate request-response versions
 - [ ] Ticket check: signature by a `miner_address` key with work in the last
       week of shares (60,480) below the fixed depth (the 100-share maturity
       point), weak shares included, bought payout rights excluded.
-- [ ] Slots per weak share (from research), a weekly total: each note
-      carries its number and a share height from the last 100 shares; refuse
-      a number above the key's total at that height; the same number twice
-      within a week costs the key its slots for a week. Per listener, with a
-      bounded queue ordered by claimed fee.
+- [ ] Any number of notes per key with work in the last week; a local
+      ledger of each key's lost races, allowed up to about two per weak share
+      in the last week (from research), then Fast pauses. Per listener, with
+      a bounded queue ordered by claimed fee.
 - [ ] An announcement lives to its own expiry once accepted.
 - [ ] Fetch on the same connection, with a size cap and a timeout; no fetch URL.
-- [ ] Split penalty: a false txid or fee claim costs the signing key its slots
-      for a week; a failure only because an input was spent
-      (`bad-txns-inputs-missingorspent`) costs only that note's slot; any other
-      failure counts as a false claim.
+- [ ] Split penalty: a false txid or fee claim costs the signing key Fast for
+      a week; a failure only because an input was spent
+      (`bad-txns-inputs-missingorspent`) uses one of the key's allowance; any
+      other failure counts as a false claim.
 - [ ] Relay an accepted transaction to pool peers; never one that failed.
 - [ ] Message tag or protocol-version bump, so old nodes ignore it.
 - [ ] Tor and I2P: fetch and ban on the overlay the announcement used; no
@@ -199,8 +198,8 @@ Peers already negotiate request-response versions
       nodes at once, over Tor where it can; accept them before the next block
       if the commit burns at least the node's price and the bytes hash to the
       committed txid; pass them to pool peers.
-- [ ] Relay for others: announce other people's transactions with spare
-      slots; check the transaction pays the relay price through an output
+- [ ] Relay for others: announce other people's transactions with the
+      miner's own key; check the transaction pays the relay price through an output
       before announcing.
 - [ ] A higher bar for transactions that came in an envelope: twice the bar by
       default, set per node. A transaction keeps the route by which this
@@ -210,7 +209,7 @@ Peers already negotiate request-response versions
       picked at random weighted by work; the relayer signs the
       note blind, marked "bytes follow"; the sender's node sends the bytes
       to a few pool nodes once it sees the note, over Tor when it has it; a local ledger per
-      key (outstanding swaps up to the key's slots, relayers that relay back
+      key (outstanding swaps up to the key's remaining allowance, relayers that relay back
       served first); timeout, then another relayer, then Private again later
       or the envelope, Fast only if the miner picks it; a note whose bytes
       never come is void after a short deadline; drop relayers that never
@@ -218,12 +217,14 @@ Peers already negotiate request-response versions
       button.
 - [ ] Accept the bytes of a "bytes follow" note from any peer, only for a
       live note and only if they hash to its txid.
-- [ ] A blind relayer shifts a false-claim penalty, or any failure but a lost
-      race, to the asker by showing the asker's signed swap request.
+- [ ] A blind relayer shifts a false-claim penalty, any failure but a lost
+      race, and a lost race's use of the allowance, to the asker by showing
+      the asker's signed swap request.
 - [ ] At the same fee, hold note transactions before envelope transactions
       when a block's room is full.
-- [ ] About two slots per weak share in the last week; no fixed floor per
-      key, which splitting work across keys would multiply.
+- [ ] Miners have the privilege: any number of notes whose transactions are
+      mined; about two lost races per weak share in the last week; no fixed
+      floor per key, which splitting work across keys would multiply.
 
 ## Operator experience
 
@@ -234,7 +235,8 @@ Peers already negotiate request-response versions
 - [ ] Dashboard figures. Decide first: pool-wide earnings, or a per-node tally
       (see the proposed change in [Design](design.md#operator-experience)).
 - [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
-      picked for the sender, free slots for a miner.
+      picked for the sender; a miner sees whether he has Fast and his
+      allowance left.
 - [ ] On that page a miner gets two buttons: Private (relay swap, the
       default) and Fast (own key, if he picks it); the envelope is there too,
       its price paid from coins that are not mining payouts.

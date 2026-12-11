@@ -60,20 +60,24 @@ size. A Bitaxe or an Avalon is the cheap way in for someone who sends them
 often; it is an example, not a limit. An app that needs the next block, such
 as an oracle, a DEX or a liquidity service, buys one Bitaxe (about $100) and
 has the fast way in for years, paid for in electricity, as long as the Bitaxe
-keeps finding shares.
+keeps finding shares. There is no limit on how many it sends, only on how
+many fail.
 
 - The announcement is signed with the sender's share key (the `p2pool:`
   share-owner address).
 - The listener checks that the key found shares in the last week of the share
   chain (60,480 shares at 10 seconds). Every node keeps about 14 days of
   shares, weak shares included, so they agree without an extra lookup.
-- Slots are a weekly total, not a count of live notes: about two notes for
-  each weak share's worth in that week. Each note carries its number, from 1
-  up to that total, so a key never sends more than its total in any seven
-  days. A Bitaxe finds about 9 weak shares a week at today's hashrate with
-  the pool at 10%, so about 18 notes a week; a day of mining buys 2 or 3.
-  More hashrate gives more slots, but only by mining real shares for the
-  pool.
+- Miners have the privilege: a key with work in the last week may send any
+  number of notes. A note whose transaction is mined costs nothing; it paid
+  its fee to the pool. Only failures are limited, because only a failed note
+  makes nodes check for nothing. A false claim costs the key Fast for a
+  week. A lost race (an input spent first) uses the key's allowance: about
+  two for each weak share's worth in the last week. A Bitaxe finds about 9
+  weak shares a week at today's hashrate with the pool at 10%, so about 18
+  lost races a week; when they are used up, Fast pauses until it mines more.
+  More hashrate gives a larger allowance, but only by mining real shares for
+  the pool.
 - A Bitaxe that loses its connection loses nothing: its shares stay in the
   week, and it starts from zero only after a whole week without a share.
 - Why a week and not the payout window: with one-minute blocks the window is
@@ -81,12 +85,12 @@ keeps finding shares.
   3% of the time.
 
 The ticket is both the entry barrier and the incentive. The shares that buy
-slots also earn PPLNS and secure the chain, so a regular sender's miner pays
+Fast also earn PPLNS and secure the chain, so a regular sender's miner pays
 him back. Mining stays the best way in.
 
-An ASIC owner is not a griefer here. Every slot costs a real share, so a
-spammer either burns electricity until he stops, or keeps going and is now a
-full-time miner securing the chain and paying the pool. By the time the attack
+An ASIC owner is not a griefer here. Every failure he may cause costs a real
+share, so a spammer either burns electricity until he stops, or keeps going
+and is now a full-time miner securing the chain and paying the pool. By the time the attack
 is large, it has become mining. His announcements still have to clear each
 listener's bar.
 
@@ -186,8 +190,8 @@ Two routes:
   Bitaxe finds its first in about a day on average at today's numbers, about
   two at ten times today's hashrate. Until then his own node's template
   carries his transaction from the start, and the envelope or a paid relayer
-  reaches the rest of the pool. No free slots for new keys: keys cost nothing
-  to make, so free slots would be free spam.
+  reaches the rest of the pool. Nothing for new keys: keys cost nothing to
+  make, so a free allowance would be free spam.
 - A sender with no miner pays a miner to relay the note (Fast), or uses the
   envelope.
 - On either route, a sender who wants it sooner raises the transaction's own
@@ -209,14 +213,14 @@ own fee stays the only payment to the pool.
    sees it early. No
    new addresses, nothing to manage. See [Relay swap](#relay-swap).
 2. **Relay income.** A miner announces other people's transactions with his
-   spare slots, for a price. The sender pays him through an output of the
+   own key, for a price. The sender pays him through an output of the
    transaction itself, so he is paid only if it is mined: no trust, no
    channel. The node has a "Relay for others" switch and a price, and the
    "Get a tx mined" page lists relayers' prices next to the envelope's. A
    paid relayer sees the transaction, and a relayer that passes on junk loses
-   his own slots, so he checks first; his node's watcher does that anyway.
+   Fast for a week, so he checks first; his node's watcher does that anyway.
    This is not a payment to the block builder: the relayer carries no orphan
-   risk and is paid for his slot whoever finds the block. A non-miner who uses
+   risk and is paid for his note whoever finds the block. A non-miner who uses
    a relayer pays neither the commit price nor the envelope's higher bar, so
    a relayer can ask up to about what the envelope would cost him extra.
 3. **Miner discount.** A transaction that came in an envelope must clear twice
@@ -228,15 +232,16 @@ own fee stays the only payment to the pool.
 4. **Notes first.** At the same fee, a transaction that came with a note is
    held before one that came in an envelope when a block's room for count,
    check time or space is full.
-5. **A Bitaxe holds slots.** Slots follow a week of work: about two notes for
-   each weak share's worth found in the last week, so $100 buys about 18
-   notes a week at today's numbers (see the
+5. **A Bitaxe sends without limit.** Any number of notes whose transactions
+   are mined; only lost races use an allowance, about two for each weak
+   share's worth found in the last week, so $100 covers about 18 lost races a
+   week at today's numbers (see the
    [share-key ticket](#1-p2pool-miner-share-key-ticket-fast-the-original-idea)).
    At ten times today's hashrate, or with the pool at 30%, a Bitaxe finds
    about 3.6 a week, and about 3 weeks in 100 bring none, so the page shows a
-   miner his slots rather than promising a number. Not a fixed floor per key:
-   a large miner could multiply a floor by splitting his work across many
-   keys.
+   miner whether he has Fast rather than promising it. No fixed floor per
+   key: a large miner could multiply a floor by splitting his work across
+   many keys.
 6. **Show the sender the math.** The "Get a tx mined" page tells a sender who
    uses envelopes what they have cost him more than Fast, and after how many
    more a Bitaxe would have paid for itself, with the steps to set one up on
@@ -279,18 +284,19 @@ the pool over Tor. One hop: no channels and no routing of our own.
   cannot check. The only honest failure is a lost race: an input spent first
   (`bad-txns-inputs-missingorspent`). Any other failure, or a false fee or
   size, is a false claim, and the relayer shows the sender's signed request so
-  the sender's key loses its slots instead (see [Ticket rules](#ticket-rules)).
-  Honest senders are never exposed. A lost race costs the relayer that note's
-  slot, and it stops serving askers whose transactions keep failing or whose
+  the sender's key loses Fast instead (see [Ticket rules](#ticket-rules)).
+  Honest senders are never exposed. A lost race uses the asker's allowance,
+  not the relayer's: the relayer shows the signed request. It stops serving
+  askers whose transactions keep failing or whose
   bytes never come.
 - **Only miners can ask.** The request needs a share key with work in the
   last week, so non-miners get no free route and the reason to buy a Bitaxe
   stays.
 - Each node keeps its own ledger per share key: a key may have as many swaps
-  outstanding as its own slots, and a node serves first the keys that have
-  relayed for it. The ledger is local and never shared, so it needs no rule.
-- Every note still uses one slot of the key that signs it, so the number of
-  notes in the pool is still bounded by the work in the last week.
+  outstanding as its remaining allowance, and a node serves first the keys
+  that have relayed for it. The ledger is local and never shared, so it needs no rule.
+- Every lost race still uses the allowance of the key that asked, so the
+  checks wasted in the pool stay bounded by the work in the last week.
 - No answer, or no note seen in the pool within a timeout: the node asks
   another relayer. After a few tries it offers Private again later or the
   envelope; Fast, which signs with his own key, only if he picks it. Bytes
@@ -338,21 +344,21 @@ txid.
 | No relayer answers | His node tries other relayers, then offers Private again later or the envelope; Fast (his own key) only if he picks it |
 | His node has no Tor | Private still works and nobody outside the pool sees it early; his direct peers could guess the transaction is his |
 | He sends a time-sensitive trade | Either button: nobody outside the pool sees it first, but pool nodes hold it until a pool block, a median of 14 blocks at 5% of hashrate; a trade that cannot be seen that long is exposed |
-| He lied about the fee in his request | The relayer shows his signed request; his key loses its slots, not the relayer's |
+| He lied about the fee in his request | The relayer shows his signed request; his key loses Fast, not the relayer's |
 | His bytes never arrive after the note | The note is void after a short deadline; the relayer stops serving him |
-| His Bitaxe stops | Notes already sent live to their expiry; he gets no new slots once its last share is a week old |
+| His Bitaxe stops | Notes already sent live to their expiry; he loses Fast once its last share is a week old |
 | His Bitaxe loses its connection for a night | Nothing lost: his shares stay in the week and his notes go on |
-| His Bitaxe mined one day, then stopped | About 1.3 weak shares give 2 or 3 notes for that week, each number used once; then none until he mines again |
-| He sends the same note number to two listeners | The two signed notes meet in the pool; his key loses its slots for a week |
-| He just bought his Bitaxe | No slots until its first weak share, about a day on average today; meanwhile his own node mines it in any block he finds, and the envelope or a paid relayer reaches the rest |
+| His Bitaxe mined one day, then stopped | Fast for a week, any number of notes that get mined, and 2 or 3 lost races allowed; then nothing until he mines again |
+| He sends valid transactions and spends their inputs elsewhere first | Each lost race uses his allowance, about two per weak share; then Fast pauses until he mines more |
+| He just bought his Bitaxe | No Fast until its first weak share, about a day on average today; meanwhile his own node mines it in any block he finds, and the envelope or a paid relayer reaches the rest |
 | A Bitaxe on someone else's node | Signs notes with its owner's key, or its owner runs a node for relay swap |
 | A non-miner now and then | The envelope: its fee and twice the bar |
 | A non-miner often | The page shows what the envelope cost him and when a Bitaxe pays off; or he pays a relayer up to about what the envelope would cost him extra |
-| Someone asks relayers to pass on junk | A blind relayer cannot check; any failure but a lost race is a false claim, his signed request is shown, and his key loses its slots |
-| A relayed transaction loses an honest race | An input was spent first: the relayer loses that note's slot only |
-| A relayer lies about a fee | It cannot gain: it computes the fee from the inputs itself, and a false claim costs its key all its slots for a week |
+| Someone asks relayers to pass on junk | A blind relayer cannot check; any failure but a lost race is a false claim, his signed request is shown, and his key loses Fast |
+| A relayed transaction loses an honest race | An input was spent first: it uses one of the asker's allowance; the relayer shows the request |
+| A relayer lies about a fee | It cannot gain: it computes the fee from the inputs itself, and a false claim costs its key Fast for a week |
 | A relayer takes swaps and never announces | The asker sees no note, tries another and drops it |
-| A big miner splits his work across many keys | Slots and relayer picks follow work and there is no floor per key, so he gains nothing |
+| A big miner splits his work across many keys | The allowance and relayer picks follow work and there is no floor per key, so he gains nothing |
 | A miner names an envelope transaction in a note to lower its bar | Nothing changes: a transaction keeps the route by which a node first saw it |
 | A reorg undoes the block that mined his transaction | Watchers hold it again at once; payees wait a few more blocks |
 | A non-miner tries to ask for a swap | Refused: a swap request needs a share key with work in the last week |
@@ -374,8 +380,8 @@ pay the pool.
 
 ### Ticket rules
 
-- Slots follow the key that did the work: the `miner_address` in each share
-  header, weak shares included. Bought payout rights do not count, or slots
+- Fast follows the key that did the work: the `miner_address` in each share
+  header, weak shares included. Bought payout rights do not count, or Fast
   could be bought without mining.
 - Work is counted over the last week of shares (60,480 shares), below a
   fixed depth such as the 100-share maturity point, so every listener reaches
@@ -383,27 +389,26 @@ pay the pool.
   week is always there.
 - An announcement made while the key had work in the last week stays valid
   until its own expiry, even if that work later ages out.
-- Each note carries its number and a share height from the last 100 shares,
-  so it cannot be dated back. A listener refuses a number above the key's
-  weekly total at that height. A number is used up for a week whether its
-  transaction is mined, dropped or expires. Two notes from one key with the
-  same number less than a week apart are a cheat: the two signed notes are
-  the proof, and the key loses all its slots for a week.
+- A key may send any number of notes. A note whose transaction is mined, or
+  is still waiting for room, costs nothing.
 - Penalties are split. A note whose txid or fee claim is false costs the
-  signing key all its slots for a week. A transaction that fails only because
-  an input was already spent (`bad-txns-inputs-missingorspent`) costs only
-  that note's slot: that is an honest race on a shared coin. Any other
+  signing key Fast for a week. A transaction that fails only because an
+  input was already spent (`bad-txns-inputs-missingorspent`) uses one of the
+  key's allowance, about two per weak share in the last week: that is an
+  honest race on a shared coin, and the allowance stops a key from making
+  nodes check for free by racing itself. Any other
   consensus failure counts as a false claim; a signer who saw the
   transaction checked it first, so only a liar pays. Without the split, no
   one would relay for others.
 - A relayer that signed blind shifts a false-claim penalty to the asker by
   showing the asker's signed swap request for the same txid, fee and size;
-  that key loses its slots instead. Anyone can check the request's signature
+  that key loses Fast instead, and a lost race uses that key's allowance.
+  Anyone can check the request's signature
   and the key's work in the last week.
 - The bytes of a note marked "bytes follow" are accepted from any peer, only
   for a txid with a live note and only if they hash to it. Unasked-for bytes
   are ignored, so this opens no spam route.
-- A miner may announce other people's transactions with his slots, for free or
+- A miner may announce other people's transactions with his key, for free or
   for a price. That is the relayer market, and it pays small miners (see
   [Making mining the better deal](#making-mining-the-better-deal)).
 - The miner's node is online anyway and serves the bytes, so the miner path
@@ -414,9 +419,10 @@ pay the pool.
   identity and its payout address. Private, the default (relay
   swap), has another miner sign blind instead. Otherwise a sender who cares uses the
   envelope, which carries no mining key, or a paid relayer.
-- Each listener checks the numbers itself, and pool peers pass notes on, so
-  a key that sends one number to two listeners is caught when the notes meet.
-  Each listener's queue stays bounded.
+- Each listener counts a key's lost races itself, in a local ledger that
+  needs no shared rule. Each listener's queue stays bounded and ordered by
+  fee, and a block's room still limits what goes in; a paying transaction
+  waits, it is never refused.
 - When a transaction carried in an envelope conflicts with the mempool, the
   sidecar sends the double-spend proof as soon as it reads the envelope.
 - Announcements between pool peers are a new message. They need a message tag
@@ -564,7 +570,7 @@ them off.
 |---|---|---|---|
 | The transaction's own fee | Everyone, on both routes | Inclusion: more watchers whose bar it clears, and a place ahead when caps are reached | The pool, through PPLNS |
 | The commit's price | Envelope users | Entry: the anti-spam ticket | Nobody: it is burned |
-| A relay fee, if any | A sender who uses a relayer | The relayer's slot | The relayer, through an output of the transaction |
+| A relay fee, if any | A sender who uses a relayer | The relayer's note | The relayer, through an output of the transaction |
 
 A sender who wants it sooner raises the transaction's own fee. That never
 buys replacing a public payment, beating another payload on the same coin, or
@@ -610,7 +616,8 @@ speak in money.
   nobody outside the pool sees it early) and Fast (his own key, if he picks
   it). The envelope is there too (its price paid from coins that are not
   mining payouts). A non-miner sees what his envelopes have cost him
-  and when a Bitaxe would pay off. A miner also sees his free slots. The Y%
+  and when a Bitaxe would pay off. A miner also sees whether he has Fast and
+  how much of his allowance is left. The Y%
   is estimated from the pool's own blocks: which of them carried the held
   transactions the node relayed. A commit names only a txid, so commits alone
   cannot show who included what.
@@ -656,8 +663,8 @@ what the pool earns together.
   sends proofs. toorik2's lab refuses P2PKH inputs by default, so no payload
   ever touches a coin that proofs protect; it also tested the proof path.
   Which one ships as the default.
-- **Slots per weak share.** About two is the starting point, counted over a
-  week (see [Making mining the better deal](#making-mining-the-better-deal)).
+- **Lost races per weak share.** About two is the starting point, counted
+  over a week (see [Making mining the better deal](#making-mining-the-better-deal)).
   The simulator should confirm it.
 - **The week at higher hashrate.** With the pool at 10% and one-minute
   blocks, a Bitaxe has a week with no weak share 0.01% of the time today and
@@ -666,18 +673,18 @@ what the pool earns together.
   [small-miners-design.md](../sharechain/small-miners-design.md)). So the
   week holds to about ten times today's hashrate. Past that, a Bitaxe's pay
   fails too (46% of months without a payment at Bitcoin's hashrate), and
-  notes follow whatever fixes small-miner pay, because they are counted in
-  weak shares.
+  Fast follows whatever fixes small-miner pay, because it is counted in weak
+  shares. A longer lookback was turned down: a week is how long a penalty or
+  a mistake should last, and four weeks is too long if something goes wrong.
 - **Deadlines:** how short "a short deadline" is for the bytes of a blind
   note.
-- **Canonical bytes** for the signed announcement (with its number and share
-  height) and the swap request.
+- **Canonical bytes** for the signed announcement and the swap request.
 - **Relay swap details:** how much credit a new key starts with, the timeout
   before asking another relayer.
 - **Fast and private together,** later and only if senders ask. The node
   could mine each share under a new share key and payout address from the
-  same wallet, and sign each note with a key used once. No spam cost: slots
-  still come from real shares, split across keys. The costs: a new key counts
+  same wallet, and sign each note with a key used once. No spam cost: the
+  allowance still comes from real shares, split across keys. The costs: a new key counts
   only after its share is 100 shares deep (about 17 minutes); payouts split
   across many addresses, more of them below the payout levels and paid by the
   draw; merging those coins later links them again; about 34 coinbase bytes
@@ -717,3 +724,4 @@ what the pool earns together.
 | 11 Dec 2026 | toorik2's review, lab `dddc9e9` | The commit's price is burned (no extra bytes); bytes before the next block or the commit is void; same-block conflicts settled by a draw; one commit per transaction; a package named by one hash; slots over a one-week lookback, about two per weak share; a blind relayer's failures other than a lost race go to the asker; a transaction keeps its first route; relayers picked by work; jobs holding a dropped transaction removed; held again after a reorg; no watcher inside the node |
 | 11 Dec 2026 | Maintainer | No check-time cap per transaction: a valid transaction that pays is never refused, only made to wait for room in a block |
 | 11 Dec 2026 | Maintainer | Slots are a weekly total: each note numbered, a number used once a week, a number used twice costs the key its slots; a lost connection loses nothing; the week holds to about ten times today's hashrate |
+| 11 Dec 2026 | Maintainer | Miners have the privilege: any number of notes whose transactions are mined; only lost races use an allowance, about two per weak share in the last week; note numbers dropped; the week stays, as four weeks is too long if something goes wrong |
