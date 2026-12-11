@@ -1,0 +1,369 @@
+# Design
+
+Every rule settled for out-of-band submission of non-standard transactions,
+with its reason. The [decision log](#decision-log) at the end says when each
+one was settled and where.
+
+Words used here:
+
+- **Refused transaction:** valid under consensus, refused by default relay
+  policy. Examples: an `OP_RETURN` over the relay limit, a dust output, a
+  transaction over 100 kB, a script that policy refuses because it is slow to
+  check.
+- **Watcher** (or sidecar): the code beside a mining node that finds refused
+  transactions, checks them and adds them to the node's templates.
+- **Bar:** the least fee a watcher asks for a transaction. It covers what
+  including the transaction costs the miner.
+- **Payload:** a refused transaction carried in an envelope.
+
+## Goal and limits
+
+- A refused transaction that pays well should reach every P2Pool miner who is
+  willing to mine it, not only a big pool's private desk.
+- It covers anything consensus allows and relay refuses, if the fee clears
+  the bar. It never covers what consensus forbids: no miner can put that in a
+  block.
+- Not a consensus change, not a soft fork, not a share-chain rule, and not a
+  change to BCHN's default policy.
+- P2Pool running on mainnet comes first.
+
+## Principles
+
+- **Keep it simple. Do not build a second network.** No channels, no
+  separate gossip network, no new peer protocol in the first version. The
+  first version reads envelopes from blocks and adds them to templates;
+  nothing new goes over the wire. Announcements between pool nodes come later,
+  on the links the node already has.
+- **Consensus is the only shared rule.** Peers never check a share's Bitcoin
+  Cash transactions (see [Why no share-chain rule](#why-no-share-chain-rule)),
+  so what a node puts in its own template is its own business. Each
+  operator's bar is also their content policy. There is no shared filter, and
+  limits are per listener, never global.
+- **The fee is the only payment.** No payment to the builder, no payment to
+  listeners, no forfeitable bond.
+- **0-conf stays safe.** First-seen holds, there is no replace-by-fee, and
+  double-spend proofs are sent. Without these the layer would be
+  replace-by-fee again and would kill 0-conf.
+
+## Ways in
+
+Every way in ends in the same checks and the same fee-ordered template.
+
+### 1. P2Pool miner: share-key ticket (the default, and the original idea)
+
+Anyone who sends non-standard transactions joins P2Pool as a miner, of any
+size. A Bitaxe or an Avalon is the cheap way in for someone who sends them
+often; it is an example, not a limit.
+
+- The announcement is signed with the sender's share key (the `p2pool:`
+  share-owner address).
+- The listener checks that the key has shares in the current PPLNS window.
+  Every node holds the same window, so they agree without an extra lookup.
+- Live announcements are limited in proportion to that work, for example a
+  few per share. More hashrate gives more slots, but only by mining real
+  shares for the pool.
+
+The ticket is both the entry barrier and the incentive. The shares that buy
+slots also earn PPLNS and secure the chain, so a regular sender's miner pays
+him back. Mining stays the best way in.
+
+An ASIC owner is not a griefer here. Every slot costs a real share, so a
+spammer either burns electricity until he stops, or keeps going and is now a
+full-time miner securing the chain and paying the pool. By the time the attack
+is large, it has become mining. His announcements still have to clear each
+listener's bar.
+
+Being a miner alone is not enough to reach other miners' blocks: a share
+carries no template transactions, so a transaction in your own template is
+mined only in blocks you find. The announcement is what puts it in everyone
+else's.
+
+### 2. No miner, online: coin bond
+
+- The announcement names an outpoint, ideally one of the transaction's own
+  inputs, and is signed by that coin's key.
+- The listener checks with `gettxout` that the coin is unspent and worth at
+  least the claimed fee.
+- One live announcement per outpoint. The coin never moves, so an honest
+  sender pays nothing unless the transaction is mined. Spending the coin
+  elsewhere ends the announcement.
+- If every input is a covenant with no single signer, a separate coin works
+  the same way.
+
+### 3. No miner, offline: envelope
+
+toorik2's design. The payload's bytes ride in ordinary standard transactions
+as push data, and a watcher reads them from a block. The carrying
+transactions' fees (about 1 sat per byte) are the ticket. The sender can go
+offline after broadcasting, and a watcher that starts later still finds the
+payload on chain. The cost is one block of delay and about twice the payload's
+size in block space. The format is in [Lab results](lab.md#the-envelope).
+
+Envelope spam pays miners: the carriage fee is paid whether or not the payload
+turns out valid. A miner pays no carriage fee in blocks it finds itself, so it
+can make other watchers work for free, up to the space of its own blocks.
+
+### 4. Your own block
+
+Anyone can put anything consensus-valid into a block they find. That needs no
+ticket and is not part of this design.
+
+### Order between the ways in
+
+As each listener's own policy, not a shared rule:
+
+- A share ticket goes ahead of a bond at the same fee.
+- A bond coin gets one slot where a miner's shares get several.
+- The bond and the envelope are fallbacks for those who cannot mine, not a free
+  shortcut.
+
+A separate hash stamp (Hashcash, Nostr NIP-13) is not used. A stamp a phone can
+make costs an ASIC nothing. Shares are the same proof of work, and they also
+pay the pool.
+
+### Ticket rules
+
+- Slots follow the key that did the work: the `miner_address` in each share
+  header, weak shares included. Bought payout rights do not count, or slots
+  could be bought without mining.
+- The window is checked at a fixed depth, such as the 100-share maturity
+  point, so every listener reaches the same answer.
+- An announcement made while the key had work in the window stays valid until
+  its own expiry, even if that work later leaves. Small miners drift in and out.
+- A lie costs a share key its slots for a full window. A bond coin is ignored
+  until the announcement's expiry.
+- A miner may announce other people's transactions with his slots, for free or
+  for a price. That is the relayer market, and it pays small miners.
+- The miner's node is online anyway and serves the bytes, so the miner path
+  does not need the sender to stay reachable.
+- Privacy: a share-key signature links the transaction to that mining
+  identity. A sender who cares uses a miner who announces for him, or a coin
+  bond.
+- Slot limits are per listener. A sender can spread announcements across
+  listeners, but each queue stays bounded.
+- When a transaction carried in an envelope conflicts with the mempool, the
+  sidecar sends the double-spend proof as soon as it reads the envelope.
+- Announcements between pool peers are a new message. They need a message tag
+  or a protocol-version bump, not a share-chain rule change.
+
+## What a watcher does
+
+Whatever way a transaction came in:
+
+1. **Find it.** From an announcement that clears the bar (fetch on the same
+   connection, with a size cap and a timeout), or from a confirmed envelope
+   in a block.
+2. **Rebuild and match.** The bytes must hash to the announced or noted txid.
+3. **Rules that need no script.** Input count cap. Inputs confirmed or inside
+   the same package. Unspent, counting the mempool. The fee is inputs minus
+   outputs; an announced fee that turns out lower is a lie.
+4. **The bar.** The fee must cover the transaction's cost to the miner:
+   `fee >= ordinary fee + margin x hops x expected loss per hop`, where the
+   expected loss comes from the delay the transaction adds to a block's spread
+   (size and measured check time). The lab's numbers and settings are in
+   [Lab results](lab.md#cost-of-a-slow-transaction).
+5. **Consensus check.** A block proposal (BIP 22/23) of a coinbase plus the
+   transaction, with the coinbase claiming subsidy plus the fee. One call
+   proves the transaction valid and the fee real. Time the call; refuse a
+   transaction whose check is longer than a template may add. A high fee never
+   overrides consensus, SigChecks or the check-time cap.
+6. **Hold it** and add it to templates by fee, highest first, within caps: a
+   count, total check time, room under the block size limit, and SigChecks.
+   Insert in canonical (txid) order and raise the coinbase value.
+7. **Check the whole block** with a proposal whenever the held set or the tip
+   has changed. If it fails, find and drop the transaction that fails.
+8. **Relay** an accepted transaction to pool peers, so whichever node finds the
+   block can include it. Never relay one that failed any check.
+
+### Packages
+
+- Announce the txids in parent-to-child order. An envelope carries them in
+  that order.
+- The bond is any input that spends an existing coin.
+- The fee is checked for the whole package against total size and check time.
+  A cheap parent can ride on a child that pays well.
+- One block proposal with the whole package is the validity check.
+- All or nothing, with caps on count and bytes. The lab caps a package at 25
+  transactions.
+
+### Template sources
+
+- `template_source = "rpc"` and `"sv2"`: the node holds the template's
+  transactions, so the watcher can insert and check.
+- `template_source = "rpc_light"`: off. The node holds no transactions, so the
+  whole block cannot be checked, and BCHN does not check the scripts of
+  `additional_txs`.
+- Coinbase-Only Job Declaration miners build their own blocks and do not carry
+  these transactions. Full-Template Job Declaration clients need the watcher on
+  their side.
+- Publish the plain template at once and the one with held transactions when
+  its checks are back, so miners never wait on a check.
+
+### Unusual scripts
+
+The watcher never asks why relay refused a transaction, only whether it is
+valid and whether it pays. Price by size and measured check time, with a hard
+cap per transaction: a transaction too slow to check is dropped whatever it
+pays.
+
+## Protecting 0-conf
+
+These are on in every preset and are shown to operators as "Protects 0-conf",
+not as settings. Nothing outside a watcher can enforce them: a greedy watcher
+earns more by ignoring them. That is why they ship on, and why no preset turns
+them off.
+
+- **The public mempool always wins** a conflict, whichever arrived first. A
+  held transaction is dropped as soon as a conflicting one appears there.
+  Otherwise a transaction sent only to miners is a double-spend against 0-conf
+  that no proof can show.
+- **No replacement.** A held transaction is never swapped for a higher-fee one
+  that spends the same coins.
+- **No fee auction inside a block.** Between two refused transactions on the
+  same coin, the one first seen (the earlier block, for envelopes) holds,
+  whatever the later one pays. Two that arrive in the same block are not
+  ranked by fee: that would be replace-by-fee for the length of one block, and
+  a public payload's spend can be copied and outbid. The mechanism is still to
+  settle with toorik2 (see [Open questions](#open-questions)); the proposal is
+  that neither is held.
+- **Clean jobs.** Dropping a held transaction is not enough, because a block
+  found on a job handed out earlier still carries it (shown in the lab). When a
+  held transaction is dropped, the watcher replaces its live jobs at once with
+  `clean_jobs`.
+- **Follow the mempool live.** The node hears only `hashblock` over ZMQ today,
+  and its P2P listener asks for no transactions. A public spend must be seen
+  when it arrives, not at the next template: subscribe to the node's
+  transaction feed (BCHN ZMQ `hashtx`/`rawtx`) or check held inputs on every
+  mempool change.
+- **The sidecar builds and sends the double-spend proof.** A node refuses a
+  non-standard transaction before its double-spend path, so it never makes the
+  proof. The sidecar holds both spends, builds the proof and sends it to peers
+  in the network's double-spend proof message: wire name `dsproof-beta` in
+  BCHN and Knuth today. Take the name from the node; do not hard-code it. BCHN
+  has RPCs to read proofs and none to submit one.
+- **Proofs cover P2PKH coins only.** For other coins the mempool-wins rule
+  still holds, but merchants get no warning.
+- **Refuse P2PKH inputs signed with `SIGHASH_UTXOS`.** As BCHN's code reads, no
+  proof can be made for them.
+
+## Money
+
+- The transaction's own in-band fee is the only payment. It enlarges the
+  coinbase, and PPLNS splits it across the window. Finding the block does not
+  make the fee the finder's.
+- Pool nodes pass an accepted transaction to each other. Hoarding is the worse
+  deal for every member: if every node has it, every pool block can carry it.
+- Paid big transactions are welcome, slow or not. The bar is only the orphan
+  cost; everything above it is profit for the window.
+- No forfeitable bond, and no payment to whoever builds the block. Proving a
+  cheat in script is heavy, and if cheats paid miners, miners would gain from
+  cheats. Blacklisting is the penalty.
+- A sender may still pay one miner directly through an output of the
+  transaction. That is allowed but invisible to the window, and only that
+  miner will include the transaction. Watchers rank by in-band fee only.
+
+## Why no share-chain rule
+
+`ShareBlock` (`p2poolv2_lib/src/shares/share_block/mod.rs`) carries the share
+header, share-chain transactions, the coinbase merkle branch, the Bitcoin Cash
+coinbase and the carried weak shares. It does not carry the Bitcoin Cash
+template's transactions. Peers rebuild and check the coinbase, and the merkle
+branch proves the coinbase is in the block; what else is in the block they
+never see. So nodes cannot disagree about a share because of these
+transactions, and no share-level cap or fee floor is needed.
+
+The one cost others carry: a block stuffed with slow transactions spreads more
+slowly and is more likely to be orphaned, and an orphan costs the whole
+window. The bar and the check-time cap are how a watcher protects its own
+blocks. It is the same freedom any solo miner has today.
+
+## Operator experience
+
+Approved by the maintainer on 10 December. Most operators never change a
+setting, so the default is the design. It should be generous, and it should
+speak in money.
+
+- **One switch, on by default:** "Earn extra fees from special transactions".
+- **The dashboard shows earnings:** extra fees earned, paying transactions
+  waiting and the biggest fee among them.
+- **Presets, not numbers:** Balanced (the default: anything that pays above
+  its cost), Max earnings (smaller margin, bigger queue, higher check-time
+  cap), Careful (several times the cost, small cap), Off. The node works out
+  the numbers itself from measured check time, block propagation and the
+  current subsidy. Raw values sit under Advanced.
+- **Always on, shown as such:** the consensus check, first-seen with the public
+  mempool winning, no replacement, double-spend proofs ("Protects 0-conf").
+- **For senders, a "Get a tx mined" page:** paste the raw transaction, get a
+  quote ("needs at least X BCH; about Y% of the pool's hashrate takes it at
+  this fee"), and the page picks the ticket: share key if you mine, otherwise
+  a coin bond, otherwise an envelope. A miner also sees his free slots. The Y%
+  can be estimated from the chain: confirmed envelopes are the same list for
+  everyone, so a watcher can count which blocks included the valid ones
+  ([Lab results](lab.md#who-includes)).
+- **Where it lives:** the P2Pool dashboard and TUI, the StartOS package as one
+  preset field plus a "Get a tx mined" action, and later a read-only "extra
+  fees earned" figure in AxeOS and pickaxe.
+
+Proposed change, not yet decided: show the pool-wide figure, not a per-node
+"you would have earned" tally. A node's own switch changes only the blocks it
+finds, so its own gain from watching scales with the square of its share of
+the pool (toorik2's arithmetic: q x s^2 x F for a pool with share q of BCH, a
+node with share s of the pool and a fee F). For a tiny node that tally is near
+zero and would push operators to turn the switch off. What keeps default-on
+working is that watching costs next to nothing, so the dashboard should show
+what the pool earns together.
+
+## Nodes
+
+- **BCHN:** proposal checks work today. A proposal check holds the node's main
+  lock, so checks belong on a second node: one of the operator's
+  `[[submit_nodes]]` can do it.
+- **Knuth:** proposal checks need draft
+  [k-nuth/kth#1169](https://github.com/k-nuth/kth/pull/1169). Knuth accepts
+  transactions of 63 and 64 bytes, which BCHN refuses
+  ([k-nuth/kth#1128](https://github.com/k-nuth/kth/issues/1128)). Until that is
+  fixed, a watcher on Knuth alone refuses transactions under 65 bytes itself.
+  Knuth's own mempool takes what BCHN refuses, so a miner on Knuth can also be
+  handed such a transaction directly.
+- **BCHD and Flowee:** not tested.
+- **A watcher inside BCHN or Knuth** is the later step the issue expects. The
+  node-side part of the envelope path is only reading confirmed envelopes and
+  keeping their payloads (the lab's `unwrap.patch` shows the effect on block
+  spread).
+
+## Open questions
+
+- **Same-block conflicts.** What replaces fee ranking when two payloads on one
+  coin confirm in the same block. Proposed: neither is held, and the coin is
+  free for a later envelope. Anyone who can spend the coin can already cancel
+  a payload with a standard spend, so this adds no new power.
+- **P2PKH payloads by default.** The maintainer's design takes P2PKH coins and
+  sends proofs. toorik2's lab refuses P2PKH inputs by default, so no payload
+  ever touches a coin that proofs protect; it also tested the proof path.
+  Which one ships as the default.
+- **Slots per share,** and whether a Bitaxe on weak shares gets enough of them.
+  Needs numbers from the simulator.
+- **Canonical bytes** for the signed announcement.
+- **How long** a held transaction may sit in templates, and how many odd
+  transactions one node checks per template.
+- **A cost that does not move with load.** The lab times each check on the
+  wall clock. A real watcher should price by the VM's operation cost and
+  SigChecks instead; a proposal returns only yes or a reason today.
+- **What would prove the design wrong:** operators turn the watcher off rather
+  than run it; honest announcements cannot beat spam without a ticket that
+  costs more than the fee; fetches become the denial-of-service path; included
+  transactions produce blocks other nodes are slow to accept.
+
+## Decision log
+
+| Date | Where | What was settled |
+|---|---|---|
+| 9 Dec 2026 | toorik2's design note | The envelope carrier, the watcher, the bar formula |
+| 10 Dec 2026 | #194 body and reply | Three ways in; share-key ticket as the default; hash stamp dropped; coin bond from the transaction's own input |
+| 10 Dec 2026 | #194 body and reply | ASIC owners are not griefers; share ticket ahead of a bond; the 11 ticket rules |
+| 10 Dec 2026 | #194 body and reply | Packages; price by check time with a cap; public mempool wins; no replacement; first-seen and double-spend proofs required; proof name taken from the node |
+| 10 Dec 2026 | #194 body and reply | No forfeitable bond, no builder payment, fees only; paid big transactions welcome |
+| 10 Dec 2026 | #194 body and reply | Operator experience: one switch, presets, always-on protections, "Get a tx mined" |
+| 10 Dec 2026 | Code check | No share-chain rule needed: `ShareBlock` carries no template transactions |
+| 10 Dec 2026 | toorik2's lab, `f878935` | Clean jobs needed; packages and the proof path work; one-minute blocks keep the bar |
+| 11 Dec 2026 | Maintainer | No fee auction inside a block; clean jobs; live mempool feed; refuse `SIGHASH_UTXOS` P2PKH inputs; Knuth refuses under 65 bytes until #1128; keep it simple, no second network |
