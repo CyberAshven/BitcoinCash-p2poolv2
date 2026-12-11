@@ -24,6 +24,9 @@ https://matrix.to/#/#p2poolv2:matrix.org[Matrix], its design notes on its
 https://github.com/p2poolv2/p2poolv2/wiki[wiki] and
 https://github.com/p2poolv2/docs[docs].
 
+A mirror of this repository, with its issues and merge requests, is on
+https://gitlab.com/CyberAshven/gh-BitcoinCash-p2poolv2[GitLab].
+
 Status: **alpha.** The pool runs on chipnet; mainnet has not started. Try it
 on regtest or chipnet first.
 
