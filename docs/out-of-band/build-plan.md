@@ -1,11 +1,13 @@
 # Build plan
 
-The work in order. Tick an item in the same pull request that does it, and
-link the PR, commit or evidence. Each phase can ship on its own, and none
-changes a share-chain rule, so none needs a share-chain restart.
+The order in which to build the one design in [Design](design.md). These are
+steps toward it, not versions of it: no step adds a route the design does not
+have. Tick an item in the same pull request that does it, and link the PR,
+commit or evidence. No step changes a share-chain rule, so none needs a
+share-chain restart.
 
-Rough size, an estimate and not a measurement: phase 1 is about three to four
-weeks for one focused developer; all phases are about two to three months.
+Rough size, an estimate and not a measurement: the watcher is about three to
+four weeks for one focused developer; everything is about two to three months.
 
 ## Before you write code
 
@@ -21,7 +23,7 @@ weeks for one focused developer; all phases are about two to three months.
   it has become a share-chain rule, and it needs the maintainer's agreement
   first (`.agents/skills/bch-share-chain-rules`).
 
-## Phase 0: research
+## Research
 
 - [x] Design settled on #194: share-key ticket first, the 11 ticket rules,
       the 0-conf rules, money, operator experience.
@@ -56,7 +58,7 @@ weeks for one focused developer; all phases are about two to three months.
       Bitaxe on weak shares gets enough of them (goal: one Bitaxe holds at
       least two at the pool's size).
 
-## Phase 0.5: chipnet with no new code
+## A chipnet trial with no new code
 
 BCHN's `-acceptnonstdtxn` ("Relay and mine non-standard transactions") is
 allowed on test chains, chipnet included, and refused on mainnet. A P2Pool
@@ -72,19 +74,21 @@ is fine where coins are worthless.
       record the P2Pool block that includes it.
 - [ ] Post the txid and block on #194.
 
-## Phase 1: envelope watcher in this repository
+## The watcher
 
-Nothing new on the wire. Refused transactions come only from confirmed
-envelopes. The repository is Rust only, so this is a port of the lab, not a
-copy.
+Checks a refused transaction, prices it and puts it in this node's templates.
+It can be built and tested with transactions handed straight to the node
+(the "Get a tx mined" page or an RPC) before any message goes between pool
+nodes. The repository is Rust only, so this is a port of the lab, not a copy.
 
-Reading envelopes:
+Taking transactions in:
 
 - [ ] A watcher module in `p2poolv2_lib`, fed by block notifications (ZMQ
       `hashblock`, `p2poolv2_lib/src/stratum/zmq_listener.rs`, or the node P2P
       listener, `p2poolv2_lib/src/stratum/node_p2p_listener.rs`).
-- [ ] Parse the envelope format ([Lab results](lab.md#the-envelope)): note,
-      chunks, expiry; rebuild the payload; match the txid.
+- [ ] Take a transaction handed to this node; match its txid.
+- [ ] Read envelope commits from blocks (tag, txid, size, expiry; the lab's
+      format without chunks) and match them to the bytes handed in.
 - [ ] Reorgs: forget what a removed block brought, and read back payloads it
       had mined.
 - [ ] Stores with caps: held, waiting, without a verdict; ordered by fee per
@@ -105,7 +109,7 @@ Judging a payload:
 - [ ] Packages: parent first, fee over the whole package, one proposal, all or
       nothing, at most 25 transactions.
 - [ ] Two payloads on one coin: the earlier block holds; inside one block, no
-      fee ranking (the rule settled in phase 0).
+      fee ranking (the rule settled in research).
 
 Templates:
 
@@ -131,7 +135,8 @@ Protecting 0-conf:
       (`p2poolv2_lib/src/stratum/work/notify.rs`).
 - [ ] Build the double-spend proof from both spends and send it to the node as
       a peer, with the message name taken from the node, not hard-coded.
-- [ ] Do the same when a newly read envelope conflicts with the mempool.
+- [ ] Do the same when a newly read envelope commit names a transaction that
+      conflicts with the mempool.
 
 Evidence:
 
@@ -142,7 +147,7 @@ Evidence:
       time cap, package size, expiry, 65 bytes).
 - [ ] Config documented in `docs/miner-options.md`; CHANGELOG entry.
 
-## Phase 2: announcements with share-key tickets
+## Notes and envelopes between pool nodes
 
 A new message between pool peers, on the links the node already has. The
 pattern to follow is `on_relay_transaction` (`p2poolv2_lib/src/node/actor.rs`).
@@ -156,7 +161,7 @@ Peers already negotiate request-response versions
 - [ ] Ticket check: signature by a `miner_address` key with work in the window at
       the fixed depth (the 100-share maturity point), weak shares included,
       bought payout rights excluded.
-- [ ] Slots per share (from phase 0), per listener, with a bounded queue
+- [ ] Slots per share (from research), per listener, with a bounded queue
       ordered by claimed fee.
 - [ ] An announcement lives to its own expiry once accepted.
 - [ ] Fetch on the same connection, with a size cap and a timeout; no fetch URL.
@@ -166,10 +171,9 @@ Peers already negotiate request-response versions
 - [ ] Message tag or protocol-version bump, so old nodes ignore it.
 - [ ] Tor and I2P: fetch and ban on the overlay the announcement used; no
       clearnet retry; I2P timeouts never apply to share relay.
-- [ ] Envelope as a commit only: the envelope's commit transaction without
-      chunks. Accept the payload's bytes once the commit confirms and its fee
-      meets the node's price; the bytes must hash to the committed txid; pass
-      them to pool peers. From here the full envelope is only for phase 1.
+- [ ] Envelope: accept a transaction's bytes once its commit confirms and the
+      commit's fee meets the node's price; the bytes must hash to the
+      committed txid; pass them to pool peers.
 - [ ] Relay for others: announce other people's transactions with spare
       slots; check the transaction pays the relay price through an output
       before announcing.
@@ -186,7 +190,7 @@ Peers already negotiate request-response versions
 - [ ] Slots per unit of work set so one Bitaxe holds at least two; no fixed
       floor per key, which splitting work across keys would multiply.
 
-## Phase 3: operator experience
+## Operator experience
 
 - [ ] One switch, "Earn extra fees from special transactions", on by default.
 - [ ] Presets Balanced (default), Max earnings, Careful, Off; the node works out
@@ -197,16 +201,15 @@ Peers already negotiate request-response versions
 - [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
       picked for the sender, free slots for a miner.
 - [ ] On that page a miner gets Fast by relay swap, "Sign it myself", or the
-      envelope (a commit only from phase 2, paid from coins that are not
-      mining payouts).
+      envelope (its fee paid from coins that are not mining payouts).
 - [ ] The page shows a sender what his envelopes cost more than Fast and after
       how many more a Bitaxe pays for itself, with the steps to set one up.
 - [ ] "Relay for others" switch and price; relayers' prices listed next to the
       envelope's on the page; relay income on the dashboard.
 - [ ] TUI, StartOS preset field and action, later AxeOS and pickaxe.
 
-## Phase 4: in the node
+## Later: inside the node
 
-- [ ] A watcher inside BCHN or Knuth that keeps payloads of confirmed
-      envelopes for rebuilding blocks, so a payload adds one check, not one per
-      hop (the lab's `unwrap.patch` shows the effect).
+- [ ] A watcher inside BCHN or Knuth that keeps the transactions it has
+      checked for rebuilding blocks, so each adds one check, not one per hop
+      (the lab's `unwrap.patch` shows the effect).

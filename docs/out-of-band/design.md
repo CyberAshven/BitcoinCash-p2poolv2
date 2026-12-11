@@ -29,11 +29,12 @@ Words used here:
 
 ## Principles
 
-- **Keep it simple. Do not build a second network.** No channels, no
-  separate gossip network, no new peer protocol in the first version. The
-  first version reads envelopes from blocks and adds them to templates;
-  nothing new goes over the wire. Announcements between pool nodes come later,
-  on the links the node already has.
+- **Keep it simple. Do not build a second network.** No channels and no
+  separate gossip network. Notes and envelope bytes travel between pool nodes
+  on the links they already have.
+- **One design.** This page is the design as it will run. The
+  [Build plan](build-plan.md) only says in what order to build it; there are
+  no interim routes.
 - **Consensus is the only shared rule.** Peers never check a share's Bitcoin
   Cash transactions (see [Why no share-chain rule](#why-no-share-chain-rule)),
   so what a node puts in its own template is its own business. Each
@@ -91,53 +92,42 @@ carries no template transactions, so a transaction in your own template is
 mined only in blocks you find. The announcement is what puts it in everyone
 else's.
 
-### 2. Envelope: anyone, always paid (Private)
+### 2. Envelope: anyone, always paid
 
-toorik2's design. The payload's bytes ride in ordinary standard transactions
-as push data, and a watcher reads them from a block. The carrying
-transactions' fees (about 1 sat per byte) are the ticket. The sender can go
-offline after broadcasting, and a watcher that starts later still finds the
-payload on chain. The cost is one block of delay and about twice the payload's
-size in block space. The format is in [Lab results](lab.md#the-envelope).
+A small commit transaction on chain, and the transaction's bytes handed to a
+pool node.
 
-Envelope spam pays miners: the carriage fee is paid whether or not the payload
-turns out valid. A miner pays no carriage fee in blocks it finds itself, so it
-can make other watchers work for free, up to the space of its own blocks.
-
-**The envelope's flaw: it stores the payload twice.** The carriers put a full
-copy of the payload on chain, and then the payload itself is mined. That second
-copy does no work. What the carriage fee buys is a price paid up front, and a
-price is only a calculation: it needs no bytes on chain. Today the waste looks
-small, because fees are about 1 sat per byte. It will not stay small. Fees in
-fiat terms can rise, and the transactions this is for will grow (post-quantum
-signatures are often kilobytes each, and covenants that carry proofs can be
-larger), so a second
-copy of every large payload becomes a real cost to the sender and to every
-archive node. From phase 2 the envelope is only its
-[commit](#from-phase-2-the-envelope-as-a-commit-only). The full envelope stays
-only for phase 1, which adds nothing new on the wire.
-
-#### From phase 2: the envelope as a commit only
-
-The envelope's commit transaction alone, without the chunks. Its data output
-already holds the tag, the payload's txid, its size and an expiry height.
-
-- The sender pays the commit's fee up front. Each node calculates the least
-  fee it asks from the payload's size and check cost, starting from what the
-  carriers would have cost.
-- The sender hands the payload's bytes to any P2Pool node (the "Get a tx
+- The commit is an ordinary standard transaction. Its data output holds a tag,
+  the transaction's txid, its size and an expiry height (the commit format of
+  toorik2's lab, [Lab results](lab.md#the-envelope), without the chunks).
+- The sender pays the commit's fee up front. Each node sets the least fee it
+  asks, from the transaction's size and check cost.
+- The sender hands the transaction's bytes to any P2Pool node (the "Get a tx
   mined" page), which passes them to its pool peers once the commit confirms.
   The bytes must hash to the committed txid, so no node can swap them, and a
-  node that sits on them can be skipped by giving them to another.
-- About 100 bytes on chain instead of a second copy of the payload.
-- The fee is paid whether the payload is valid or not, so miners are never
-  made to check for free.
-- No mining key is involved, so it is also the private way in for a miner
-  (the Private button).
+  node that sits on them can be skipped by giving them to another. The sender
+  can go offline once a node has them.
+- About 100 bytes on chain.
+- The fee is paid whether the transaction is valid or not, so miners are
+  never made to check for free. A miner pays no commit fee in blocks it finds
+  itself, so it can make other watchers check for free, up to the space of
+  its own blocks.
+- No mining key is involved.
 - The wait is one block, for the commit to confirm: an unconfirmed fee could
   be spent elsewhere.
 - The commit's fee goes to whoever mines the commit, usually another pool. For
-  P2Pool it is a spam cost, not income; P2Pool earns the payload's own fee.
+  P2Pool it is a spam cost, not income; P2Pool earns the transaction's own
+  fee.
+
+**Why only a commit.** toorik2's lab carried the whole transaction inside the
+envelope, in chunk transactions after the commit. That stores it twice: once
+in the chunks, once when it is mined. The chunks only prove the sender paid,
+and paying is a calculation, not storage. Today the waste looks small, at
+about 1 sat per byte, but fees in fiat terms can rise and these transactions
+will grow (post-quantum signatures are often kilobytes each, and covenants
+that carry proofs can be larger). So the design keeps the commit and drops
+the chunks. The lab's chunked envelope remains the evidence that the watcher,
+packages and double-spend proofs work.
 
 ### 3. Your own block
 
@@ -150,8 +140,7 @@ Two routes:
 
 - **Fast:** a note signed with a share key. Miners only, no extra fee, the
   next block the pool finds.
-- **Envelope:** anyone, always pays its fee, one block later. The full
-  envelope in phase 1, a commit only from phase 2.
+- **Envelope:** anyone, always pays its fee, one block later.
 
 - A miner uses Fast, which [relay swap](#relay-swap) makes private by
   default. The envelope is for non-miners.
@@ -247,8 +236,9 @@ month or $1.60 at $0.15 per kWh, partly or wholly paid back by its pool
 payouts. BCH at $500, as an example only. The bar from
 [Lab results](lab.md#cost-of-a-slow-transaction): 360,000 sat for a 1 kB
 transaction refused for its format, 1,904,695 sat for the measured megabyte.
-From phase 2 the envelope's own fee starts from what the carriers would have
-cost: about 1,650 sat for 1 kB and 1,040,732 sat for 1 MB.
+The envelope's own fee, set by each node, is taken here as what carrying the
+whole transaction cost in the lab: about 1,650 sat for 1 kB and 1,040,732 sat
+for 1 MB.
 
 | Transaction | Surcharge | The envelope costs more than Fast by | At $500 per BCH | A Bitaxe has paid for itself after |
 |---|---|---|---|---|
@@ -262,8 +252,8 @@ A relayer can ask up to about one bar per transaction: about 360,000 sat
 often depends on demand, so no income is promised.
 
 The envelope stays the right choice for a sender of a few transactions a
-year, for one with no node, in phase 1 before notes exist, and for a
-time-sensitive trade that no relayer should see first.
+year, for one with no node, and for a time-sensitive trade that no relayer
+should see first.
 
 #### Scenarios
 
@@ -333,8 +323,8 @@ pay the pool.
 Whatever way a transaction came in:
 
 1. **Find it.** From an announcement that clears the bar (fetch on the same
-   connection, with a size cap and a timeout), or from a confirmed envelope
-   in a block.
+   connection, with a size cap and a timeout), or from an envelope: its
+   commit confirmed in a block and its bytes from a pool node.
 2. **Rebuild and match.** The bytes must hash to the announced or noted txid.
 3. **Rules that need no script.** Input count cap. Inputs confirmed or inside
    the same package. Unspent, counting the mempool. The fee is inputs minus
@@ -498,7 +488,7 @@ speak in money.
   for a time-sensitive trade, or the envelope (its fee paid from coins that
   are not mining payouts). A non-miner sees what his envelopes have cost him
   and when a Bitaxe would pay off. A miner also sees his free slots. The Y%
-  can be estimated from the chain: confirmed envelopes are the same list for
+  can be estimated from the chain: confirmed envelope commits are the same list for
   everyone, so a watcher can count which blocks included the valid ones
   ([Lab results](lab.md#who-includes)).
 - **Relay swap:** on by default for a node with a share key; it relays one
@@ -531,10 +521,10 @@ what the pool earns together.
   Knuth's own mempool takes what BCHN refuses, so a miner on Knuth can also be
   handed such a transaction directly.
 - **BCHD and Flowee:** not tested.
-- **A watcher inside BCHN or Knuth** is the later step the issue expects. The
-  node-side part of the envelope path is only reading confirmed envelopes and
-  keeping their payloads (the lab's `unwrap.patch` shows the effect on block
-  spread).
+- **A watcher inside BCHN or Knuth** is a later step the issue expects. A node
+  that keeps the transactions it has checked rebuilds a block carrying them
+  without asking, so each adds one check, not one per hop (the lab's
+  `unwrap.patch` shows the effect on block spread).
 
 ## Open questions
 
@@ -585,7 +575,8 @@ what the pool earns together.
 | 10 Dec 2026 | Code check | No share-chain rule needed: `ShareBlock` carries no template transactions |
 | 10 Dec 2026 | toorik2's lab, `f878935` | Clean jobs needed; packages and the proof path work; one-minute blocks keep the bar |
 | 11 Dec 2026 | Maintainer | Privacy: a Private button; rotating share keys left for later |
-| 11 Dec 2026 | Maintainer | The envelope stores the payload twice; from phase 2 the envelope is only its commit, with the bytes handed to a node; a miner uses the envelope only for Private |
+| 11 Dec 2026 | Maintainer | The envelope stores the payload twice, so the envelope is only its commit, with the bytes handed to a node; a miner uses the envelope only for Private |
+| 11 Dec 2026 | Maintainer | One final design: no interim routes and no phases in the design; the chunked envelope is lab evidence only |
 | 11 Dec 2026 | Maintainer | Push senders to a Bitaxe: relay swap makes Fast private and free; split penalty; envelope transactions clear twice the bar by default; the page shows the sender the math |
 | 11 Dec 2026 | Maintainer | Two routes, Fast and envelope, and two fees. Mining made the better deal: relay income through an output, a higher bar for envelope transactions, notes held first, slots so one Bitaxe holds at least two |
 | 11 Dec 2026 | Maintainer | Coin bond dropped: a sender with no miner pays a miner to announce, or uses an envelope; two ways in |

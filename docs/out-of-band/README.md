@@ -27,7 +27,6 @@ blocks they work on and share its fee.
 | An app that sends these often (an oracle, a DEX, a liquidity service) | Buy one Bitaxe (about $100) and you are in the row above, for years | About $100 once, then electricity | In the next block the pool finds |
 | You do not mine, but you are in a hurry | Pay a miner who relays for others to send the note for you | Their relay fee, paid through an output of your transaction, so only if it is mined; up to about what the envelope would cost you extra | In the next block the pool finds |
 | You do not mine, or you mine and want privacy | Send it as an envelope: a small commit naming your transaction, with the transaction handed to any pool node; then go offline | The envelope's fee, a price each node sets, and twice the usual minimum fee on the transaction itself | One block later (about a minute once blocks are one minute) |
-| The same, in phase 1, before nodes pass notes to each other | The full envelope: your transaction inside ordinary transactions | A carrying fee of about 1 to 1.5 satoshis per byte of your transaction (1,646 sat for a 1,102-byte one) | One block later |
 | You find a block yourself | Put it in your own block | Nothing | When you find the block |
 
 In every row the sender also pays the transaction's own fee. That fee goes to
@@ -142,12 +141,12 @@ carries no mining key at all; its fee is paid from coins that did not come
 from your mining payouts. Whatever the route, the transaction's own inputs
 still show whose coins it spends, as with any transaction.
 
-**Why the envelope shrinks to a commit.** The full envelope puts a whole
-second copy of the transaction on chain only to prove the sender paid. Paying
-is a calculation, not storage, so from phase 2 the envelope is only its
-commit, about 100 bytes, and the transaction itself goes to a pool node. This
-matters more over time: fees can rise, and transactions will grow
-(post-quantum signatures are often kilobytes each).
+**Why the envelope is only a commit.** toorik2's lab put a whole second copy
+of the transaction on chain only to prove the sender paid. Paying is a
+calculation, not storage, so the envelope is just a small commit, about 100
+bytes, and the transaction itself goes to a pool node. This matters more over
+time: fees can rise, and transactions will grow (post-quantum signatures are
+often kilobytes each).
 
 ### Miners in the pool
 
@@ -186,15 +185,15 @@ matters more over time: fees can rise, and transactions will grow
   [reply of 10 December](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7583179385).
   [Design](design.md) carries all of it, plus the rules the lab added on
   10 December.
-- toorik2's lab proves the envelope path on regtest: on BCHN, on Knuth beside
-  BCHN, and on Knuth alone. It covers packages of refused transactions, a
+- toorik2's lab proves the watcher on regtest, with a chunked envelope: on
+  BCHN, on Knuth beside BCHN, and on Knuth alone. It covers packages of refused transactions, a
   conflict with a public payment (the sidecar publishes the double-spend
   proof), and one-minute blocks. See [Lab results](lab.md).
 - Knuth can check block proposals in draft
   [k-nuth/kth#1169](https://github.com/k-nuth/kth/pull/1169), so the sidecar
   can run beside Knuth with no BCHN.
-- Nothing is in this repository's code yet. The first step that adds code
-  is [Build plan](build-plan.md), phase 1.
+- Nothing is in this repository's code yet. The first code is the watcher in
+  [Build plan](build-plan.md).
 
 ## Picking up this work
 
@@ -218,7 +217,8 @@ directory alone, without the conversations that produced it.
 
 The repository allows only Rust (see `AGENTS.md`), so the Python lab stays in
 toorik2's repository and is pinned here by commit. Its port to Rust belongs in
-`p2poolv2_tools` and in the integration tests (build plan, phase 1).
+`p2poolv2_tools` and in the integration tests (see the watcher in the build
+plan).
 
 ## Where the source material lives
 
