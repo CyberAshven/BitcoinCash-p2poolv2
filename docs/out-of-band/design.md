@@ -200,7 +200,8 @@ own fee stays the only payment to the pool.
 1. **Relay swap: Private by default, and free.** Another miner, picked at
    random, signs the note without seeing the transaction, and the transaction
    reaches the pool over Tor; in return the sender's node signs one for
-   someone else. Nothing ties it to the sender and nobody sees it early. No
+   someone else. Nothing ties it to the sender and nobody outside the pool
+   sees it early. No
    new addresses, nothing to manage. See [Relay swap](#relay-swap).
 2. **Relay income.** A miner announces other people's transactions with his
    spare slots, for a price. The sender pays him through an output of the
@@ -291,9 +292,9 @@ the pool over Tor. One hop: no channels and no routing of our own.
   that never arrive: the note is void after a short deadline. A relayer that
   takes requests and never announces is dropped from the node's list.
 - **Without Tor it still works.** The relayer still sees only the txid, so
-  nobody sees the transaction early. The bytes then come from the sender's
-  own node, so his direct peers could guess it is his; Tor closes that. Tor
-  is a privacy extra, not a requirement.
+  nobody outside the pool sees the transaction early. The bytes then come
+  from the sender's own node, so his direct peers could guess it is his; Tor
+  closes that. Tor is a privacy extra, not a requirement.
 - It needs a node: a Bitaxe on someone else's node signs with its owner's key (Fast),
   or its owner runs a node of his own (the StartOS package).
 
@@ -328,9 +329,9 @@ txid.
 
 | Who | What happens |
 |---|---|
-| A Bitaxe owner with his own node sends one | Private, the default: another miner signs blind, the transaction goes out over Tor, the next pool block mines it; free, not tied to him, nobody sees it early |
+| A Bitaxe owner with his own node sends one | Private, the default: another miner signs blind, the transaction goes out over Tor, the next pool block mines it; free, not tied to him, nobody outside the pool sees it early |
 | No relayer answers | His node tries other relayers, then offers Private again later or the envelope; Fast (his own key) only if he picks it |
-| His node has no Tor | Private still works and nobody sees it early; his direct peers could guess the transaction is his |
+| His node has no Tor | Private still works and nobody outside the pool sees it early; his direct peers could guess the transaction is his |
 | He sends a time-sensitive trade | Either button: nobody outside the pool sees it first, but pool nodes hold it until a pool block, a median of 14 blocks at 5% of hashrate; a trade that cannot be seen that long is exposed |
 | He lied about the fee in his request | The relayer shows his signed request; his key loses its slots, not the relayer's |
 | His bytes never arrive after the note | The note is void after a short deadline; the relayer stops serving him |
@@ -591,8 +592,9 @@ speak in money.
   this fee"), and the page picks the way in: share key if you mine, otherwise
   an envelope, or a miner who relays it for a price. A miner gets two
   buttons: Private (relay swap, the default: free, not tied to his key,
-  nobody sees it early) and Fast (his own key, when no relayer answers). The envelope is there too (its fee paid from coins that are not mining
-  payouts). A non-miner sees what his envelopes have cost him
+  nobody outside the pool sees it early) and Fast (his own key, if he picks
+  it). The envelope is there too (its price paid from coins that are not
+  mining payouts). A non-miner sees what his envelopes have cost him
   and when a Bitaxe would pay off. A miner also sees his free slots. The Y%
   is estimated from the pool's own blocks: which of them carried the held
   transactions the node relayed. A commit names only a txid, so commits alone
