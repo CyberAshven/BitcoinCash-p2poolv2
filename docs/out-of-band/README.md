@@ -23,10 +23,10 @@ blocks they work on and share its fee.
 
 | Who you are | What you do | What it costs you | When it is mined |
 |---|---|---|---|
-| You mine in the pool, even with one Bitaxe | Sign a note about your transaction with your mining key and give it to the pool | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
+| You mine in the pool, even with one Bitaxe | Your node asks another miner to sign a note about your transaction and send it to the pool, and signs one for them in return (relay swap) | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
 | An app that sends these often (an oracle, a DEX, a liquidity service) | Buy one Bitaxe (about $100) and you are in the row above, for years | About $100 once, then electricity | In the next block the pool finds |
-| You do not mine, but you are in a hurry | Pay a miner who relays for others to send the note for you | Their relay fee, paid through an output of your transaction, so only if it is mined | In the next block the pool finds |
-| You do not mine, or you mine and want privacy | Send it as an envelope: a small commit naming your transaction, with the transaction handed to any pool node; then go offline | The envelope's fee, a price each node sets, and a somewhat higher fee on the transaction itself | One block later (about a minute once blocks are one minute) |
+| You do not mine, but you are in a hurry | Pay a miner who relays for others to send the note for you | Their relay fee, paid through an output of your transaction, so only if it is mined; up to about what the envelope would cost you extra | In the next block the pool finds |
+| You do not mine, or you mine and want privacy | Send it as an envelope: a small commit naming your transaction, with the transaction handed to any pool node; then go offline | The envelope's fee, a price each node sets, and twice the usual minimum fee on the transaction itself | One block later (about a minute once blocks are one minute) |
 | The same, in phase 1, before nodes pass notes to each other | The full envelope: your transaction inside ordinary transactions | A carrying fee of about 1 to 1.5 satoshis per byte of your transaction (1,646 sat for a 1,102-byte one) | One block later |
 | You find a block yourself | Put it in your own block | Nothing | When you find the block |
 
@@ -80,25 +80,53 @@ covers the miner's risk; everything above it is profit shared by the pool.
 That is also why the dashboard should show what the whole pool earns from
 these fees, not one node's tally.
 
-**What a Bitaxe gets you.** Two routes exist: **Fast**, a note signed with a
-mining key, for miners only and free; and the **envelope**, for anyone, always
-paid. A Bitaxe owner has both:
+**What a Bitaxe gets you.** The aim is that anyone who sends these more than
+now and then buys one. Two routes exist: **Fast**, a note signed by a miner,
+for miners only and free; and the **envelope**, for anyone, always paid. A
+Bitaxe owner has both:
 
 | | Bitaxe owner | No miner |
 |---|---|---|
-| Fast: free notes, next pool block | Yes | No |
-| Private: the envelope, when wanted | Yes | Yes, the only route of their own |
-| A lower bar than envelope transactions | Yes | No |
+| Fast: free, next pool block | Yes | No |
+| Private without paying: another miner signs your note (relay swap) | Yes | No |
+| The envelope, when wanted | Yes | Yes, the only route of their own |
+| Half the minimum fee an envelope transaction pays | Yes | No |
 | Held first when a node is full | Yes | No |
 | Pool payouts | Yes | No |
 | Can find the block themselves | Yes, rarely | No |
-| Income from relaying others' notes | Yes, if switched on | No |
+| Income from relaying others' transactions | Yes, if switched on | No |
 
-Fast, the lower bar and being held first are on by default; relaying for
-others is a switch. Each node sets how much higher the bar is
-for envelope transactions, for example 50% more, and that extra goes to the
-pool. Slots are set so that one Bitaxe always holds at least two notes at a
-time, so $100 buys access that does not come and go.
+Fast, relay swap, the lower minimum and being held first are on by default;
+relaying for others for money is a switch. Each node sets the envelope's
+higher minimum, twice the usual by default, and that extra goes to the pool.
+Slots are set so that one Bitaxe always holds at least two notes at a time,
+so $100 buys access that does not come and go.
+
+**Relay swap, in plain words.** Your node does not sign your note with your
+key. It hands your transaction to another miner's node, picked at random,
+which checks it, signs and sends it; your node does the same for someone else
+in return. So the note says "this miner passed it on", not "this miner sent
+it". It is free, it is fast, and there are no extra addresses to look after.
+Only miners can ask for it. If nobody answers, your node asks you: sign it
+yourself, or send an envelope. For a trade where seconds matter, such as a
+DEX order, press **Sign it myself**, because the miner who passes it on sees
+it a few seconds before everyone else.
+
+**The math: when a Bitaxe pays for itself.** Assuming a Bitaxe costs about
+$100 and about $1.60 a month in power (partly or wholly paid back by its pool
+payouts), and BCH at $500 as an example:
+
+| Your transaction | The envelope costs you more than Fast, each time | A Bitaxe has paid for itself after |
+|---|---|---|
+| Small (1 kB) | about 0.0036 BCH, $1.81 | about 55 transactions |
+| Large (1 MB) | about 0.029 BCH, $14.73 | about 7 transactions |
+
+Someone who sends a small one every week, or a large one now and then, is
+better off with a Bitaxe within a year. Someone who sends a few a year is
+better off with the envelope, and pays the pool more for it. A Bitaxe owner
+who also relays for others can earn up to about $1.80 for a small one and
+$9.50 for a large one each time, if people ask. The full table, with the
+assumptions, is in [Design](design.md#the-numbers).
 
 **Two fees.** The transaction's own fee buys inclusion: more miners take it,
 and it is held ahead when space runs short. It goes to the pool. The
@@ -107,14 +135,12 @@ mines the envelope, usually another pool. To get mined sooner, raise the
 transaction's own fee; raising the envelope's fee buys almost nothing. No
 fee ever buys replacing a payment that is already public.
 
-**Privacy.** Mining keys carry no names, but a note signed with yours ties
-the transaction to your mining key and payout address. When that matters,
-press **Private** instead of **Fast** on the "Get a tx mined" page. Private
-sends it as an envelope, which carries no mining key: nothing to set up, about
-a minute slower once blocks are one minute, and it costs the envelope's fee.
-The wallet pays that fee from coins that did not come from your mining
-payouts. The transaction's own inputs still show whose coins it spends, as
-with any transaction.
+**Privacy.** Mining keys carry no names, and with relay swap your note is not
+even signed with yours: another miner signs it. If you sign it yourself, it
+ties the transaction to your mining key and payout address. The envelope
+carries no mining key at all; its fee is paid from coins that did not come
+from your mining payouts. Whatever the route, the transaction's own inputs
+still show whose coins it spends, as with any transaction.
 
 **Why the envelope shrinks to a commit.** The full envelope puts a whole
 second copy of the transaction on chain only to prove the sender paid. Paying
@@ -139,7 +165,11 @@ matters more over time: fees can rise, and transactions will grow
 |---|---|
 | Someone sends a flood of notes from a miner | Each note needs real mining work, so the flood costs electricity, and that work also helps the pool |
 | Someone sends a flood of envelopes | Each envelope pays its fee to miners whether the transaction inside is good or not |
-| Someone sends a transaction the network would reject | The check catches it and it never reaches a block; a miner who sent it loses its notes for a while |
+| Someone sends a transaction the network would reject | The check catches it and it never reaches a block; a miner who claimed a false fee loses its notes for a while, and one that lost an honest race loses only that note |
+| Someone asks other miners to pass on junk | Each one checks before signing, so it costs a check, not a note, and the asker is dropped |
+| A miner takes relay swaps and never sends them | The asker sees nothing in the pool, asks another miner and drops that one |
+| Someone with no miner asks for a relay swap | Refused: only a mining key with recent work can ask |
+| A big miner splits his work across many keys | Notes follow work, not keys, so he gains nothing |
 | Someone tries to swap a payment for a different one | The first one seen wins, and for payments to ordinary addresses a warning goes out to shops |
 
 ## Pages

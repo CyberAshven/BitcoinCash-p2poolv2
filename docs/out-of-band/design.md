@@ -153,7 +153,8 @@ Two routes:
 - **Envelope:** anyone, always pays its fee, one block later. The full
   envelope in phase 1, a commit only from phase 2.
 
-- A miner uses the envelope only for Private. Fast is free.
+- A miner uses Fast, which [relay swap](#relay-swap) makes private by
+  default. The envelope is for non-miners.
 - A sender with no miner pays a miner to relay the note (Fast), or uses the
   envelope.
 - On either route, a sender who wants it sooner raises the transaction's own
@@ -161,12 +162,21 @@ Two routes:
 
 ### Making mining the better deal
 
-Fast alone saves about one block and the envelope's fee, which is a weak
-reason to buy a Bitaxe. Four node policies make it stronger. None is a
-share-chain rule, and the transaction's own fee stays the only payment to the
-pool.
+The aim: anyone who sends these transactions more than now and then buys a
+Bitaxe. On its own, Fast saves only about one block and the envelope's fee,
+and a note signed with your own key is less private than an envelope, so a
+sender who cares only about his own transactions would pick the envelope. Six
+node policies change that. None is a share-chain rule, and the transaction's
+own fee stays the only payment to the pool.
 
-1. **Relay income.** A miner announces other people's transactions with his
+1. **Relay swap: Fast is private too, and free.** A miner's node does not sign
+   its own note. It hands the transaction to another miner's node, picked at
+   random among those that relay, which checks it, signs the note and
+   announces it; in return it signs one for someone else. The signature then
+   says "this miner relayed it", not "this miner sent it", and with relaying
+   on by default it points at a random miner. No new addresses, nothing for
+   the user to manage. See [Relay swap](#relay-swap).
+2. **Relay income.** A miner announces other people's transactions with his
    spare slots, for a price. The sender pays him through an output of the
    transaction itself, so he is paid only if it is mined: no trust, no
    channel. The node has a "Relay for others" switch and a price, and the
@@ -174,25 +184,104 @@ pool.
    relayer that passes on junk loses his own slots, so he checks first; his
    node's watcher does that anyway. This is not a payment to the block
    builder: the relayer carries no orphan risk and is paid for his slot
-   whoever finds the block.
-2. **Miner discount.** A transaction that came in an envelope must clear a
-   higher bar than one that came with a note, for example 50% more, set by
-   each node. The extra is part of the transaction's own fee, so it goes to
-   the pool. It is a price per route, not an auction.
-3. **Notes first.** At the same fee, a transaction that came with a note is
+   whoever finds the block. A non-miner who uses a relayer clears the
+   ordinary bar instead of the envelope's higher one, so a relayer can ask up
+   to about one bar.
+3. **Miner discount.** A transaction that came in an envelope must clear twice
+   the bar of one that came with a note (a 100% surcharge by default, set by
+   each node). The extra is part of the transaction's own fee, so it goes to
+   the pool. It is a price per route, not an auction. A transaction that any
+   accepted note names counts as a note transaction.
+4. **Notes first.** At the same fee, a transaction that came with a note is
    held before one that came in an envelope when a node's caps on count,
    check time or space are reached.
-4. **A Bitaxe holds slots.** Slots per unit of work are set so that one
+5. **A Bitaxe holds slots.** Slots per unit of work are set so that one
    Bitaxe on weak shares holds at least two at the pool's size, so $100 buys
    access that does not come and go. Not a fixed floor per key: a large miner
    could multiply a floor by splitting his work across many keys.
+6. **Show the sender the math.** The "Get a tx mined" page tells a sender who
+   uses envelopes what they have cost him more than Fast, and after how many
+   more a Bitaxe would have paid for itself, with the steps to set one up on
+   his own node.
 
-So a miner gets free and fast notes, priority, a lower bar, pool payouts, the
-occasional block of his own, and relay income. A non-miner pays the
-envelope's fee and the higher bar, or pays a miner to relay; either way
+So a miner gets free, fast and private notes, priority, a lower bar, pool
+payouts, the occasional block of his own, and relay income. A non-miner pays
+the envelope's fee and twice the bar, or pays a miner to relay; either way
 miners are paid. A node that sets the surcharge too high sends non-miners to
 watchers outside the pool, so each node finds the level. As fees and
 transactions grow, so does the gap, and the reason to mine grows with it.
+
+#### Relay swap
+
+- Only miners can ask. A swap request is signed with the asker's share key,
+  which must have work in the window. Non-miners get no free route, so the
+  reason to buy a Bitaxe stays.
+- Each node keeps its own ledger per share key: a key may have as many swaps
+  outstanding as its own slots, and a node serves first the keys that have
+  relayed for it. The ledger is local and never shared, so it needs no rule.
+- The relayer checks the transaction with its own watcher before signing, as
+  for its own. Junk costs it a check, not a slot.
+- Every note still uses one slot of the key that signs it, so the number of
+  notes in the pool is still bounded by the work in the window.
+- No answer, or no note seen in the pool within a timeout: the node asks
+  another relayer. After a few tries it asks the sender: sign it yourself, or
+  send an envelope. A relayer that takes requests and never announces is
+  dropped from the node's list.
+- What the relayer learns: which node handed it the transaction, and the
+  transaction a few seconds before the rest of the pool. Tor hides the node's
+  address. One hop for now; passing through two relayers is a later option.
+- Time-sensitive trades (a DEX order, a liquidation, an oracle update on a
+  shared coin): the relayer sees the transaction first and could race it with
+  its own spend of the same coin. A sender for whom that matters presses
+  "Sign it myself" and gives up privacy for that transaction.
+- It needs the split penalty in [Ticket rules](#ticket-rules): a relayer that
+  passes on an honest race loses only that note's slot, or nobody would
+  relay.
+- It needs a node. A Bitaxe on someone else's node signs its notes with its
+  owner's key, or its owner runs a node of his own (the StartOS package).
+
+#### The numbers
+
+Assumptions: a Bitaxe costs about $100 and draws about 15 W, about 11 kWh a
+month or $1.60 at $0.15 per kWh, partly or wholly paid back by its pool
+payouts. BCH at $500, as an example only. The bar from
+[Lab results](lab.md#cost-of-a-slow-transaction): 360,000 sat for a 1 kB
+transaction refused for its format, 1,904,695 sat for the measured megabyte.
+From phase 2 the envelope's own fee starts from what the carriers would have
+cost: about 1,650 sat for 1 kB and 1,040,732 sat for 1 MB.
+
+| Transaction | Surcharge | The envelope costs more than Fast by | At $500 per BCH | A Bitaxe has paid for itself after |
+|---|---|---|---|---|
+| 1 kB | 50% | 181,650 sat | $0.91 | about 110 transactions |
+| 1 kB | 100% (the default) | 361,650 sat | $1.81 | about 55 |
+| 1 MB | 50% | about 1,993,000 sat | $9.96 | about 10 |
+| 1 MB | 100% (the default) | about 2,945,000 sat | $14.73 | about 7 |
+
+A relayer can ask up to about one bar per transaction: about 360,000 sat
+($1.80) for a small one and 1.9 million sat ($9.50) for the megabyte. How
+often depends on demand, so no income is promised.
+
+The envelope stays the right choice for a sender of a few transactions a
+year, for one with no node, in phase 1 before notes exist, and for a
+time-sensitive trade that no relayer should see first.
+
+#### Scenarios
+
+| Who | What happens |
+|---|---|
+| A Bitaxe owner with his own node sends one | Relay swap: another miner signs, the next pool block mines it, it is free, and nothing ties it to his key |
+| No relayer answers | His node tries another, then asks him: sign it yourself, or send an envelope |
+| He sends a time-sensitive trade | He presses "Sign it myself": fast and free, tied to his key |
+| His Bitaxe stops | Notes already sent live to their expiry; he gets no new slots once its work leaves the window |
+| A Bitaxe on someone else's node | Signs notes with its owner's key, or its owner runs a node for relay swap |
+| A non-miner now and then | The envelope: its fee and twice the bar |
+| A non-miner often | The page shows what the envelope cost him and when a Bitaxe pays off; or he pays a relayer up to about one bar |
+| Someone asks relayers to pass on junk | Each relayer's check catches it before signing; it costs a check, not a slot, and he is dropped |
+| A relayed transaction loses an honest race | The relayer loses that note's slot only |
+| A relayer lies about a fee | It cannot gain: it computes the fee from the inputs itself, and a false claim costs its key all its slots for a window |
+| A relayer takes swaps and never announces | The asker sees no note, tries another and drops it |
+| A big miner splits his work across many keys | Slots follow work and there is no floor per key, so he gains nothing |
+| A non-miner tries to ask for a swap | Refused: a swap request needs a share key with work in the window |
 
 ### Dropped ideas
 
@@ -218,16 +307,20 @@ pay the pool.
   point, so every listener reaches the same answer.
 - An announcement made while the key had work in the window stays valid until
   its own expiry, even if that work later leaves. Small miners drift in and out.
-- A lie costs a share key its slots for a full window.
+- Penalties are split. A note whose txid or fee claim is false costs the
+  signing key all its slots for a full window; the signer computes the fee
+  from the inputs itself, so only a liar pays. A transaction that fails the
+  consensus check costs only that note's slot, because an honest race on a
+  shared coin can fail it. Without the split, no one would relay for others.
 - A miner may announce other people's transactions with his slots, for free or
   for a price. That is the relayer market, and it pays small miners (see
   [Making mining the better deal](#making-mining-the-better-deal)).
 - The miner's node is online anyway and serves the bytes, so the miner path
   does not need the sender to stay reachable.
 - Privacy: a share-key signature links the transaction to that mining
-  identity and the payout address in its shares. A sender who cares uses the
-  envelope (the Private button), which carries no mining key, or a miner who
-  announces for him.
+  identity and the payout address in its shares. Relay swap, on by default,
+  has another miner sign instead. Otherwise a sender who cares uses the
+  envelope, which carries no mining key, or a paid relayer.
 - Slot limits are per listener. A sender can spread announcements across
   listeners, but each queue stays bounded.
 - When a transaction carried in an envelope conflicts with the mempool, the
@@ -400,13 +493,16 @@ speak in money.
 - **For senders, a "Get a tx mined" page:** paste the raw transaction, get a
   quote ("needs at least X BCH; about Y% of the pool's hashrate takes it at
   this fee"), and the page picks the way in: share key if you mine, otherwise
-  an envelope, or a miner who relays it for a price. A miner chooses Fast
-  (share key, next block) or Private (the envelope, one block later, no link
-  to his mining key; the envelope's fee is paid from coins that are not
-  mining payouts). A miner also sees his free slots. The Y%
+  an envelope, or a miner who relays it for a price. A miner gets Fast by
+  relay swap (next block, free, not tied to his key), or "Sign it myself"
+  for a time-sensitive trade, or the envelope (its fee paid from coins that
+  are not mining payouts). A non-miner sees what his envelopes have cost him
+  and when a Bitaxe would pay off. A miner also sees his free slots. The Y%
   can be estimated from the chain: confirmed envelopes are the same list for
   everyone, so a watcher can count which blocks included the valid ones
   ([Lab results](lab.md#who-includes)).
+- **Relay swap:** on by default for a node with a share key; it relays one
+  note for another miner for each one relayed for it.
 - **Relay for others:** a switch and a price. The dashboard shows relay
   income next to the extra fees earned.
 - **Where it lives:** the P2Pool dashboard and TUI, the StartOS package as one
@@ -454,7 +550,9 @@ what the pool earns together.
   The goal is at least two for one Bitaxe at the pool's size (see
   [Making mining the better deal](#making-mining-the-better-deal)). Needs
   numbers from the simulator.
-- **Canonical bytes** for the signed announcement.
+- **Canonical bytes** for the signed announcement and the swap request.
+- **Relay swap details:** how much credit a new key starts with, the timeout
+  before asking another relayer, and whether a second hop is worth it later.
 - **Fast and private together,** later and only if senders ask. The node
   could mine each share under a new share key and payout address from the
   same wallet, and sign each note with a key used once. No spam cost: slots
@@ -488,6 +586,7 @@ what the pool earns together.
 | 10 Dec 2026 | toorik2's lab, `f878935` | Clean jobs needed; packages and the proof path work; one-minute blocks keep the bar |
 | 11 Dec 2026 | Maintainer | Privacy: a Private button; rotating share keys left for later |
 | 11 Dec 2026 | Maintainer | The envelope stores the payload twice; from phase 2 the envelope is only its commit, with the bytes handed to a node; a miner uses the envelope only for Private |
+| 11 Dec 2026 | Maintainer | Push senders to a Bitaxe: relay swap makes Fast private and free; split penalty; envelope transactions clear twice the bar by default; the page shows the sender the math |
 | 11 Dec 2026 | Maintainer | Two routes, Fast and envelope, and two fees. Mining made the better deal: relay income through an output, a higher bar for envelope transactions, notes held first, slots so one Bitaxe holds at least two |
 | 11 Dec 2026 | Maintainer | Coin bond dropped: a sender with no miner pays a miner to announce, or uses an envelope; two ways in |
 | 11 Dec 2026 | Maintainer | No fee auction inside a block; clean jobs; live mempool feed; refuse `SIGHASH_UTXOS` P2PKH inputs; Knuth refuses under 65 bytes until #1128; keep it simple, no second network |

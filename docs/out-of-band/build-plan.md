@@ -160,8 +160,8 @@ Peers already negotiate request-response versions
       ordered by claimed fee.
 - [ ] An announcement lives to its own expiry once accepted.
 - [ ] Fetch on the same connection, with a size cap and a timeout; no fetch URL.
-- [ ] A lie (txid mismatch, fee short, consensus failure) costs the key its
-      slots for a full window.
+- [ ] Split penalty: a false txid or fee claim costs the signing key its slots
+      for a full window; a consensus failure costs only that note's slot.
 - [ ] Relay an accepted transaction to pool peers; never one that failed.
 - [ ] Message tag or protocol-version bump, so old nodes ignore it.
 - [ ] Tor and I2P: fetch and ban on the overlay the announcement used; no
@@ -173,8 +173,14 @@ Peers already negotiate request-response versions
 - [ ] Relay for others: announce other people's transactions with spare
       slots; check the transaction pays the relay price through an output
       before announcing.
-- [ ] A higher bar for transactions that came in an envelope (a surcharge each
-      node sets, default to be decided, for example 50%).
+- [ ] A higher bar for transactions that came in an envelope: twice the bar by
+      default, set per node. A transaction any accepted note names counts as
+      a note transaction.
+- [ ] Relay swap: a swap request signed with a share key that has work in the
+      window; the relayer checks, signs and announces; a local ledger per key
+      (outstanding swaps up to the key's slots, relayers that relay back
+      served first); timeout, then another relayer, then ask the sender;
+      drop relayers that never announce. On by default.
 - [ ] At the same fee, hold note transactions before envelope transactions
       when caps are reached.
 - [ ] Slots per unit of work set so one Bitaxe holds at least two; no fixed
@@ -190,8 +196,11 @@ Peers already negotiate request-response versions
       (see the proposed change in [Design](design.md#operator-experience)).
 - [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
       picked for the sender, free slots for a miner.
-- [ ] Fast or Private on that page: Private sends an envelope (a commit only
-      from phase 2), paid from coins that are not mining payouts.
+- [ ] On that page a miner gets Fast by relay swap, "Sign it myself", or the
+      envelope (a commit only from phase 2, paid from coins that are not
+      mining payouts).
+- [ ] The page shows a sender what his envelopes cost more than Fast and after
+      how many more a Bitaxe pays for itself, with the steps to set one up.
 - [ ] "Relay for others" switch and price; relayers' prices listed next to the
       envelope's on the page; relay income on the dashboard.
 - [ ] TUI, StartOS preset field and action, later AxeOS and pickaxe.
