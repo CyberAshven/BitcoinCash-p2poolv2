@@ -78,19 +78,7 @@ carries no template transactions, so a transaction in your own template is
 mined only in blocks you find. The announcement is what puts it in everyone
 else's.
 
-### 2. No miner, online: coin bond
-
-- The announcement names an outpoint, ideally one of the transaction's own
-  inputs, and is signed by that coin's key.
-- The listener checks with `gettxout` that the coin is unspent and worth at
-  least the claimed fee.
-- One live announcement per outpoint. The coin never moves, so an honest
-  sender pays nothing unless the transaction is mined. Spending the coin
-  elsewhere ends the announcement.
-- If every input is a covenant with no single signer, a separate coin works
-  the same way.
-
-### 3. No miner, offline: envelope
+### 2. No miner: envelope
 
 toorik2's design. The payload's bytes ride in ordinary standard transactions
 as push data, and a watcher reads them from a block. The carrying
@@ -103,21 +91,31 @@ Envelope spam pays miners: the carriage fee is paid whether or not the payload
 turns out valid. A miner pays no carriage fee in blocks it finds itself, so it
 can make other watchers work for free, up to the space of its own blocks.
 
-### 4. Your own block
+### 3. Your own block
 
 Anyone can put anything consensus-valid into a block they find. That needs no
 ticket and is not part of this design.
 
-### Order between the ways in
+### Which way in
 
-As each listener's own policy, not a shared rule:
+- A miner, of any size, uses his share key.
+- A sender with no miner who wants the next block pays a miner to announce
+  the transaction with his share key. Otherwise he uses an envelope.
+- The envelope is the way in for those who do not mine, not a free shortcut:
+  its carrying fee is paid whether the payload is valid or not.
 
-- A share ticket goes ahead of a bond at the same fee.
-- A bond coin gets one slot where a miner's shares get several.
-- The bond and the envelope are fallbacks for those who cannot mine, not a free
-  shortcut.
+### Dropped ideas
 
-A separate hash stamp (Hashcash, Nostr NIP-13) is not used. A stamp a phone can
+**Coin bond.** toorik2 proposed signing the announcement with the key of an unspent coin, one
+live announcement per coin ("add a coin to the stamp", `PROPOSAL.md`). It was
+dropped on 11 Dec 2026. It is a rate limit, not a price: a coin behind a
+transaction that fails the consensus check pays miners nothing, so it is the
+one way in where miners can be made to check for free. The only sender it
+served, one with no miner who wants the next block, can pay a miner to
+announce, or wait one block for an envelope. It also ties the announcement to
+the sender's coin.
+
+**Hash stamp.** A separate hash stamp (Hashcash, Nostr NIP-13) is not used. A stamp a phone can
 make costs an ASIC nothing. Shares are the same proof of work, and they also
 pay the pool.
 
@@ -130,15 +128,14 @@ pay the pool.
   point, so every listener reaches the same answer.
 - An announcement made while the key had work in the window stays valid until
   its own expiry, even if that work later leaves. Small miners drift in and out.
-- A lie costs a share key its slots for a full window. A bond coin is ignored
-  until the announcement's expiry.
+- A lie costs a share key its slots for a full window.
 - A miner may announce other people's transactions with his slots, for free or
   for a price. That is the relayer market, and it pays small miners.
 - The miner's node is online anyway and serves the bytes, so the miner path
   does not need the sender to stay reachable.
 - Privacy: a share-key signature links the transaction to that mining
-  identity. A sender who cares uses a miner who announces for him, or a coin
-  bond.
+  identity. A sender who cares uses a miner who announces for him, or an
+  envelope.
 - Slot limits are per listener. A sender can spread announcements across
   listeners, but each queue stays bounded.
 - When a transaction carried in an envelope conflicts with the mempool, the
@@ -179,7 +176,6 @@ Whatever way a transaction came in:
 
 - Announce the txids in parent-to-child order. An envelope carries them in
   that order.
-- The bond is any input that spends an existing coin.
 - The fee is checked for the whole package against total size and check time.
   A cheap parent can ride on a child that pays well.
 - One block proposal with the whole package is the validity check.
@@ -295,8 +291,8 @@ speak in money.
   mempool winning, no replacement, double-spend proofs ("Protects 0-conf").
 - **For senders, a "Get a tx mined" page:** paste the raw transaction, get a
   quote ("needs at least X BCH; about Y% of the pool's hashrate takes it at
-  this fee"), and the page picks the ticket: share key if you mine, otherwise
-  a coin bond, otherwise an envelope. A miner also sees his free slots. The Y%
+  this fee"), and the page picks the way in: share key if you mine, otherwise
+  an envelope, or a miner who announces it for a price. A miner also sees his free slots. The Y%
   can be estimated from the chain: confirmed envelopes are the same list for
   everyone, so a watcher can count which blocks included the valid ones
   ([Lab results](lab.md#who-includes)).
@@ -366,4 +362,5 @@ what the pool earns together.
 | 10 Dec 2026 | #194 body and reply | Operator experience: one switch, presets, always-on protections, "Get a tx mined" |
 | 10 Dec 2026 | Code check | No share-chain rule needed: `ShareBlock` carries no template transactions |
 | 10 Dec 2026 | toorik2's lab, `f878935` | Clean jobs needed; packages and the proof path work; one-minute blocks keep the bar |
+| 11 Dec 2026 | Maintainer | Coin bond dropped: a sender with no miner pays a miner to announce, or uses an envelope; two ways in |
 | 11 Dec 2026 | Maintainer | No fee auction inside a block; clean jobs; live mempool feed; refuse `SIGHASH_UTXOS` P2PKH inputs; Knuth refuses under 65 bytes until #1128; keep it simple, no second network |

@@ -23,8 +23,8 @@ weeks for one focused developer; all phases are about two to three months.
 
 ## Phase 0: research
 
-- [x] Design settled on #194: three ways in, share-key ticket first, the 11
-      ticket rules, the 0-conf rules, money, operator experience.
+- [x] Design settled on #194: share-key ticket first, the 11 ticket rules,
+      the 0-conf rules, money, operator experience.
       ([issue body](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194),
       [reply](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7583179385))
 - [x] Checked in code that `ShareBlock` carries no template transactions, so no
@@ -47,9 +47,9 @@ weeks for one focused developer; all phases are about two to three months.
 - [ ] Lab: a P2PKH input signed with `SIGHASH_UTXOS` (expected: no proof is
       possible, so the watcher must refuse it).
 - [ ] Lab: two payloads on one coin in the same block under the no-auction rule.
-- [ ] toorik2's `PROPOSAL.md` brought in line with [Design](design.md): three ways
-      in with the share-key ticket, packages allowed, no fee ranking inside a
-      block.
+- [ ] toorik2's `PROPOSAL.md` brought in line with [Design](design.md): two
+      ways in (share-key ticket and envelope, no coin bond), packages allowed,
+      no fee ranking inside a block.
 - [ ] Settle the [open questions](design.md#open-questions): same-block
       conflicts, P2PKH by default, slots per share.
 - [ ] Simulator: how many announcement slots one share buys, and whether a
@@ -166,14 +166,7 @@ Peers already negotiate request-response versions
 - [ ] Tor and I2P: fetch and ban on the overlay the announcement used; no
       clearnet retry; I2P timeouts never apply to share relay.
 
-## Phase 3: coin bond
-
-- [ ] Announcement names an outpoint and is signed by its key; `gettxout`
-      checks unspent and worth at least the claimed fee.
-- [ ] One live announcement per outpoint; a lie blocks the coin until expiry.
-- [ ] A bond goes behind a share ticket at the same fee, and gets one slot.
-
-## Phase 4: operator experience
+## Phase 3: operator experience
 
 - [ ] One switch, "Earn extra fees from special transactions", on by default.
 - [ ] Presets Balanced (default), Max earnings, Careful, Off; the node works out
@@ -185,7 +178,7 @@ Peers already negotiate request-response versions
       picked for the sender, free slots for a miner.
 - [ ] TUI, StartOS preset field and action, later AxeOS and pickaxe.
 
-## Phase 5: in the node
+## Phase 4: in the node
 
 - [ ] A watcher inside BCHN or Knuth that keeps payloads of confirmed
       envelopes for rebuilding blocks, so a payload adds one check, not one per
