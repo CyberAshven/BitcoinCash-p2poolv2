@@ -1070,7 +1070,8 @@ impl Encodable for RawMessage {
     }
 }
 
-/// Decodes the newest protocol version's layout.
+/// Decodes the newest protocol version's layout. A payload with bytes left
+/// over after the message is rejected with `ParseFailed`.
 impl Decodable for RawMessage {
     fn consensus_decode<R: Read + ?Sized>(r: &mut R) -> Result<Self, encode::Error> {
         // Read header
@@ -1096,7 +1097,13 @@ impl Decodable for RawMessage {
             return Err(encode::Error::ParseFailed("Checksum mismatch"));
         }
 
-        let payload = Message::consensus_decode(&mut &payload_bytes[..])?;
+        let mut payload_reader = &payload_bytes[..];
+        let payload = Message::consensus_decode(&mut payload_reader)?;
+        if !payload_reader.is_empty() {
+            return Err(encode::Error::ParseFailed(
+                "Trailing bytes after P2P message",
+            ));
+        }
 
         Ok(RawMessage {
             payload_len,

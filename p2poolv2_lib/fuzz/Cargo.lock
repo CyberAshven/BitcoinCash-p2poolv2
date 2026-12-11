@@ -2775,6 +2775,7 @@ dependencies = [
  "fs4",
  "futures",
  "hex",
+ "hickory-resolver",
  "hmac",
  "job_declaration_sv2",
  "k256",

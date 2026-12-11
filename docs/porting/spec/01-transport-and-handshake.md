@@ -24,7 +24,7 @@ specific to P2Poolv2 except the protocol strings of section 2.
 | Upgrade negotiation | multistream-select `/multistream/1.0.0` | Version 1 (the dialer waits for each confirmation) for the security and multiplexer upgrades | `lib/node/mod.rs:403`, `upgrade(Version::V1)` |
 | Security | `/noise` | `Noise_XX_25519_ChaChaPoly_SHA256` with the libp2p handshake payload; the prologue is the network prologue of section 2.5 | `lib/node/mod.rs:370`, `noise::Config::new(..).with_prologue(..)` |
 | Multiplexer | `/yamux/1.0.0` | Library defaults (512 streams per connection in yamux 0.14.1) | `lib/node/mod.rs:405`, `yamux::Config::default()` |
-| Upgrade timeout | | Security and multiplexer upgrade together within `dial_timeout_secs` (sample value 30 s) | `lib/node/mod.rs:406`, `.timeout(..)`; `config.sample.toml:94` |
+| Connection timeout | | Dial, security and multiplexer upgrade together within `dial_timeout_secs` (default and sample value 10 s), for outbound and inbound connections | `lib/node/mod.rs:422`, `SwarmBuilder::with_connection_timeout(..)`; `config.sample.toml:94` |
 | Identity | libp2p peer ID | ed25519 key pair, kept across restarts unless `ephemeral_node_key` | `lib/node/node_key.rs:7`, `:38`, `Keypair::generate_ed25519` |
 | Connection limits | (no wire protocol) | Section 8 | `lib/node/behaviour/mod.rs:99`, `connection_limits` |
 | Kademlia | `<prefix>/kad/1.0.0` (section 2.5) | Server mode, in-memory store, 60 s query timeout; used only to find peers | `lib/node/behaviour/mod.rs:76`-`85`, `KADEMLIA_QUERY_TIMEOUT_SECS` |
@@ -226,16 +226,19 @@ the network's default port, or on the port written as `host:port`
 
 | Network | Built-in seeds | Source |
 |---|---|---|
-| chipnet | `p2poolv2-chipnet.realbitcoin.cash`, port 6886 | `lib/node/dns_seeds.rs:62`, `BITCOIN_CASH_CHIPNET_SEED_HOSTNAMES` |
-| mainnet | none | `lib/node/dns_seeds.rs:57`, `BITCOIN_CASH_MAINNET_SEED_HOSTNAMES` |
-| regtest, scalenet | none | `lib/node/dns_seeds.rs:113`-`116`, `dns_seeds_for_bitcoin_cash` |
+| chipnet | `p2poolv2-chipnet.realbitcoin.cash`, port 6886 | `lib/node/dns_seeds.rs:64`, `BITCOIN_CASH_CHIPNET_SEED_HOSTNAMES` |
+| mainnet | none | `lib/node/dns_seeds.rs:59`, `BITCOIN_CASH_MAINNET_SEED_HOSTNAMES` |
+| regtest, scalenet | none | `lib/node/dns_seeds.rs:115`-`118`, `dns_seeds_for_bitcoin_cash` |
 
 The reference node takes at most 16 addresses from one seed
-(`MAX_ADDRESSES_PER_SEED`, `lib/node/dns_seeds.rs:41`), gives each lookup
-10 s (`DNS_SEED_LOOKUP_TIMEOUT_SECS`, `:33`), and asks the seeds at start
+(`MAX_ADDRESSES_PER_SEED`, `lib/node/dns_seeds.rs:43`), gives each lookup
+10 s (`DNS_SEED_LOOKUP_TIMEOUT_SECS`, `:35`), and asks the seeds at start
 when it has no `dial_peers`, or 10 s in when none of them connected
-(`DNS_SEED_FALLBACK_DELAY_SECS`, `:37`). `[network] dns_seed_hosts`
-replaces the built-in list. A compatible peer MAY use the same seeds.
+(`DNS_SEED_FALLBACK_DELAY_SECS`, `:39`). It looks all seeds up at once, with
+the hickory resolver configured from `/etc/resolv.conf`, and dials each
+seed's addresses as that seed answers (`dial_dns_seeds_with`, `:222`).
+`[network] dns_seed_hosts` replaces the built-in list. A compatible peer MAY
+use the same seeds.
 
 ### 3.3 Nostr announcements
 
@@ -380,7 +383,7 @@ outbound relay depends on it.
 | Cause | Where it fails | Result at the reference node |
 |---|---|---|
 | Prologue differs in any byte (other network, genesis, rule or message tag) | Noise handshake | No connection |
-| Upgrade (Noise plus Yamux) slower than `dial_timeout_secs` | Transport upgrade | No connection |
+| Connection setup (TCP, Noise plus Yamux) slower than `dial_timeout_secs` | Connection timeout | No connection |
 | IP in `blocked_ips` | Connection established | Disconnected at once (`lib/node/mod.rs:963`-`966`) |
 | Over a connection limit (section 8) | Connection established | Connection refused |
 | Request-response string differs, for example a peer offering only `/1.0.0` | Stream negotiation | The request fails as unsupported; no share-chain traffic on that connection |
@@ -421,7 +424,7 @@ values; the table gives the sample configuration, which equals
 | `max_established_incoming` | 128 | Inbound connections; a full node refuses new inbound peers | `config.sample.toml:74` |
 | `max_established_outgoing` | 50 | Outbound connections | `config.sample.toml:75` |
 | `max_established_per_peer` | 2 | Connections to one peer ID; two lets simultaneous dials both survive | `config.sample.toml:87`; `p2poolv2_config/src/lib.rs:1744`-`1749` |
-| `dial_timeout_secs` | 30 | Transport upgrade timeout | `config.sample.toml:94` |
+| `dial_timeout_secs` | 10 | Connection setup timeout, outbound and inbound | `config.sample.toml:94`; `p2poolv2_config/src/lib.rs:1756` |
 | `max_requests_per_second` | 100 | Per-peer inbound request rate ([09](09-limits-and-anti-spam.md)) | `config.sample.toml:93` |
 | `target_outgoing_peers` | 16 | Outbound peers the node keeps; each is some node's inbound peer | `p2poolv2_config/src/lib.rs:1728` |
 
