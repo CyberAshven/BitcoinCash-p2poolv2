@@ -42,9 +42,10 @@ customer of one.
 yourself. Your note reaches every node in the pool, and whichever pool miner
 finds the next block includes your transaction. So how soon it is mined
 depends on the size of the whole pool, not on your Bitaxe. Your Bitaxe can
-also find the block itself, rarely, like a lottery ticket. It works on your own
-node's template, which holds your transaction, so a block it finds carries
-it: build your own transaction, mine your own transaction. The fee is still
+also find the block itself, rarely, like a lottery ticket. Connect it to your
+own P2Pool node: that node's template holds your transaction from the start,
+so a block your Bitaxe finds carries it. Build your own transaction, mine your
+own transaction. The fee is still
 shared by the pool, as with any block. "The next block the pool finds" waits,
 counted in Bitcoin Cash blocks (from [Lab results](lab.md#who-includes)):
 
