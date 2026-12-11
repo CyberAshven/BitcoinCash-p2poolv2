@@ -32,6 +32,18 @@ blocks they work on and share its fee.
 In every row the sender also pays the transaction's own fee. That fee goes to
 the pool and is shared among its miners like any other fee.
 
+Mining is the best way in, because the same small miner does four things at
+once: it earns BCH from the pool, it gives its owner the fast way in, it helps
+secure Bitcoin Cash, and it makes its owner a member of the pool rather than a
+customer of one.
+
+**Privacy.** Your note is signed with your mining key, so it ties the
+transaction to that key and to the payout address in your shares. If that
+matters, give the Bitaxe a mining key and payout address used for nothing
+else, or have another miner send the note for you, or use an envelope. The
+transaction's own inputs still show whose coins it spends, as with any
+transaction.
+
 ### Miners in the pool
 
 | What the miner's node does | Why |

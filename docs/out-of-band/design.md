@@ -139,8 +139,9 @@ pay the pool.
 - The miner's node is online anyway and serves the bytes, so the miner path
   does not need the sender to stay reachable.
 - Privacy: a share-key signature links the transaction to that mining
-  identity. A sender who cares uses a miner who announces for him, or an
-  envelope.
+  identity and the payout address in its shares. A sender who cares mines
+  under a share key and payout address kept only for this, uses a miner who
+  announces for him, or uses an envelope.
 - Slot limits are per listener. A sender can spread announcements across
   listeners, but each queue stays bounded.
 - When a transaction carried in an envelope conflicts with the mempool, the
