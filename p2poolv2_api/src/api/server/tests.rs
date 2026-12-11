@@ -22,7 +22,10 @@ use bitcoin::hashes::Hash;
 use bitcoin::{Amount, Network, TxOut};
 use p2poolv2_lib::accounting::stats::metrics;
 use p2poolv2_lib::address::share_owner::ShareOwner;
+use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
+use p2poolv2_lib::shares::bch_asert::BchAsert;
+use p2poolv2_lib::shares::bch_headers::KnownBchHeader;
 use p2poolv2_lib::shares::share_block::ShareBlock;
 use p2poolv2_lib::shares::weak_pool::{WeakPool, WeakShareSource};
 use p2poolv2_lib::store::found_block::EffortSnapshot;
@@ -30,7 +33,8 @@ use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
 use p2poolv2_lib::stratum::work::coinbase::parse_address;
 use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
 use p2poolv2_lib::test_utils::{
-    TestShareBlockBuilder, setup_test_chain_store_handle, test_weak_share_on,
+    TestShareBlockBuilder, setup_test_bitcoin_cash_chain_store_handle,
+    setup_test_chain_store_handle, store_test_header_chain, test_weak_share_on,
 };
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -40,12 +44,23 @@ use std::sync::Arc;
 /// Helper to build an AppState with the given NodeHandle for endpoint tests.
 async fn build_test_state(node_handle: NodeHandle) -> (Arc<AppState>, tempfile::TempDir) {
     let (chain_store_handle, temp_dir) = setup_test_chain_store_handle(true).await;
+    let state = build_test_state_on(node_handle, chain_store_handle).await;
+    (state, temp_dir)
+}
+
+/// The same state on an already-built `chain_store_handle`, for tests that
+/// need a specific network's store. The caller keeps the handle's temp dir
+/// alive for as long as the state lives.
+async fn build_test_state_on(
+    node_handle: NodeHandle,
+    chain_store_handle: ChainStoreHandle,
+) -> Arc<AppState> {
     let metrics_temp = tempfile::tempdir().unwrap();
     let metrics_handle = metrics::start_metrics(metrics_temp.path().to_str().unwrap().to_string())
         .await
         .unwrap();
     let tracker_handle = start_tracker_actor();
-    let state = Arc::new(AppState {
+    Arc::new(AppState {
         app_config: AppConfig {
             network: bitcoin::Network::Signet,
             cash_network: None,
@@ -62,8 +77,7 @@ async fn build_test_state(node_handle: NodeHandle) -> (Arc<AppState>, tempfile::
         sv2_port: None,
         sv2_pubkey: None,
         pplns_window: None,
-    });
-    (state, temp_dir)
+    })
 }
 
 #[tokio::test]
@@ -1060,12 +1074,99 @@ async fn test_found_blocks_route_reports_effort_snapshots() {
     assert_eq!(blocks.len(), 2);
     assert_eq!(blocks[0]["bitcoin_height"], 100);
     assert_eq!(blocks[0]["effort"]["work"], serde_json::json!(900_000.0));
+    // This store cannot say what the chain required at that height (a
+    // Bitcoin node's store, no known bitcoin prev), so the denominator
+    // falls back to the block's own nBits as it did before.
     assert_eq!(
         blocks[0]["effort"]["network_difficulty"],
         serde_json::json!(600_000.0)
     );
     assert_eq!(blocks[1]["bitcoin_height"], 99);
     assert!(blocks[1]["effort"].is_null());
+}
+
+/// On a Bitcoin Cash store that knows the found block's bitcoin prev,
+/// the effort denominator is the chain difficulty in force at that height,
+/// not the block's own nBits. The fixture reproduces a chipnet
+/// minimum-difficulty find: own nBits at the proof-of-work limit
+/// (difficulty 1), chain requiring far more.
+#[tokio::test]
+async fn test_found_blocks_route_reports_chain_effort_when_the_chain_is_known() {
+    let (chain_store_handle, _store_temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let state = build_test_state_on(NodeHandle::new_for_test(), chain_store_handle.clone()).await;
+    let prev = KnownBchHeader {
+        height: 20_000,
+        header: bitcoin::block::Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: bitcoin::BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            // On schedule after the chipnet anchor: a hundred days in,
+            // a thousand ten-minute blocks (tick delta 1,893,600).
+            time: 1_605_451_779 + 1_893_600,
+            bits: bitcoin::pow::CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 0,
+        },
+        ticks: 12_000_000,
+        next_interval: 600,
+    };
+    state
+        .chain_store_handle
+        .add_bch_headers(vec![prev])
+        .await
+        .unwrap();
+    let mut share = TestShareBlockBuilder::new().build().header;
+    share.bitcoin_header.prev_blockhash = prev.block_hash();
+    share.bitcoin_header.bits = bitcoin::pow::CompactTarget::from_consensus(0x1d00ffff);
+    let share_hash = store_test_header_chain(&state.chain_store_handle, &share, 1, |_, _| {})[0];
+    let found = FoundBlock {
+        bitcoin_height: 20_001,
+        bitcoin_blockhash: bitcoin::BlockHash::from_str(&"ee".repeat(32)).unwrap(),
+        share_blockhash: share_hash,
+        bitcoin_time: prev.header.time,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+    state
+        .chain_store_handle
+        .record_accepted_found_block(found.clone())
+        .await
+        .unwrap();
+    state
+        .chain_store_handle
+        .set_accepted_found_block_effort(
+            found.bitcoin_blockhash,
+            EffortSnapshot {
+                work: 212_828.77,
+                network_difficulty: Some(1.0),
+            },
+        )
+        .await
+        .unwrap();
+
+    let (status, body) = get_json(
+        build_router(state.clone(), state.app_config.clone()),
+        "/found_blocks",
+    )
+    .await;
+    assert_eq!(status, http::StatusCode::OK);
+    let blocks = body.as_array().unwrap();
+    assert_eq!(blocks.len(), 1);
+
+    let required = BchAsert::CHIPNET
+        .next_bits(prev.tick_info(), prev.header.time)
+        .expect("ASERT governs chipnet above its anchor");
+    let chain_difficulty = bitcoin::Target::from_compact(required).difficulty_float();
+    assert!(chain_difficulty > 1.0, "fixture must exceed difficulty 1");
+    // The effort denominator is the chain's requirement, not the
+    // minimum-difficulty block's own pow-limit nBits.
+    assert_eq!(
+        blocks[0]["effort"]["network_difficulty"],
+        serde_json::json!(chain_difficulty)
+    );
+    assert_eq!(blocks[0]["effort"]["work"], serde_json::json!(212_828.77));
+    // No luck field: effort is the whole story.
+    assert!(blocks[0].get("luck").is_none());
 }
 
 /// A pool block a Bitcoin Cash reorganisation orphaned moves from

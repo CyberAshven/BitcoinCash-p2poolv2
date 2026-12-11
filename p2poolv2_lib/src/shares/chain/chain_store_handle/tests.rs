@@ -1,14 +1,21 @@
-use crate::config::PoolMode;
+use crate::config::{BitcoinCashNetwork, PoolMode};
 use crate::pool_difficulty::AsertParent;
+use crate::shares::bch_asert::BchAsert;
+use crate::shares::bch_headers::KnownBchHeader;
 use crate::store::Store;
+use crate::store::found_block::{EffortSnapshot, FoundBlock};
 use crate::store::script_history::{ScriptHistoryEntry, ScriptHistoryPage, script_hash};
 use crate::store::writer::StoreError;
 use crate::test_utils::{
     TestShareBlockBuilder, build_confirmed_test_chain, funding_outpoint, genesis_for_tests,
-    setup_test_chain_store_handle, test_funding_transaction,
+    setup_test_bitcoin_cash_chain_store_handle, setup_test_chain_store_handle,
+    store_test_header_chain, test_funding_transaction,
 };
 use bitcoin::BlockHash;
+use bitcoin::Target;
+use bitcoin::block::Header;
 use bitcoin::hashes::Hash;
+use bitcoin::pow::CompactTarget;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A store already holding another share chain must be rejected, not
@@ -1530,4 +1537,189 @@ async fn test_mining_base_counts_unvalidated_blocks_above_confirmed_tip() {
     let mining_base = chain_store_handle.get_mining_base().unwrap();
     assert_eq!(mining_base.blockhash, blocks[2].block_hash());
     assert_eq!(mining_base.unvalidated_above, 1);
+}
+
+/// The chain difficulty in force at a found block's height comes from its
+/// bitcoin prev's required nBits, not from the found block's own. Here the
+/// find is a minimum-difficulty block (own nBits at the proof-of-work
+/// limit) while ASERT asks more of a block at that height, so the effort
+/// denominator is the chain's requirement rather than 1.
+#[tokio::test]
+async fn test_effort_inputs_reads_the_chain_difficulty_from_the_bitcoin_prev() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let prev = KnownBchHeader {
+        height: 20_000,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            // On schedule after the chipnet anchor: a hundred days in,
+            // a thousand ten-minute blocks (tick delta 1,893,600).
+            time: 1_605_451_779 + 1_893_600,
+            bits: CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 0,
+        },
+        ticks: 12_000_000,
+        next_interval: 600,
+    };
+    chain_store_handle
+        .add_bch_headers(vec![prev])
+        .await
+        .unwrap();
+    let mut share = TestShareBlockBuilder::new().build().header;
+    share.bitcoin_header.prev_blockhash = prev.block_hash();
+    share.bitcoin_header.bits = CompactTarget::from_consensus(0x1d00ffff);
+    let share_hash = store_test_header_chain(&chain_store_handle, &share, 1, |_, _| {})[0];
+    let block = FoundBlock {
+        bitcoin_height: 20_001,
+        bitcoin_blockhash: BlockHash::from_byte_array([1; 32]),
+        share_blockhash: share_hash,
+        bitcoin_time: prev.header.time,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: Some(EffortSnapshot {
+            work: 4_200.0,
+            network_difficulty: Some(1.0),
+        }),
+    };
+
+    let inputs = chain_store_handle.effort_inputs(&block);
+
+    let required = BchAsert::CHIPNET
+        .next_bits(prev.tick_info(), prev.header.time)
+        .expect("ASERT governs chipnet above its anchor");
+    let chain_difficulty = Target::from_compact(required).difficulty_float();
+    assert_eq!(inputs.work, Some(4_200.0));
+    assert_eq!(inputs.chain_difficulty, Some(chain_difficulty));
+    assert!(
+        chain_difficulty > 1.0,
+        "the fixture must sit above difficulty 1 to tell the denominator apart from the block's own nBits, got {chain_difficulty}"
+    );
+}
+
+/// A found block whose bitcoin prev this node never learned has no chain
+/// difficulty: the work still reads, and only the denominator is missing
+/// rather than guessed.
+#[tokio::test]
+async fn test_effort_inputs_without_a_known_bitcoin_prev_has_no_chain_difficulty() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let share = TestShareBlockBuilder::new().build().header;
+    let share_hash = store_test_header_chain(&chain_store_handle, &share, 1, |_, _| {})[0];
+    let block = FoundBlock {
+        bitcoin_height: 20_001,
+        bitcoin_blockhash: BlockHash::from_byte_array([2; 32]),
+        share_blockhash: share_hash,
+        bitcoin_time: share.bitcoin_header.time,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: Some(EffortSnapshot {
+            work: 4_200.0,
+            network_difficulty: Some(1.0),
+        }),
+    };
+
+    let inputs = chain_store_handle.effort_inputs(&block);
+
+    assert_eq!(inputs.work, Some(4_200.0));
+    assert_eq!(inputs.chain_difficulty, None);
+}
+
+/// A block accepted before snapshots were kept has no work to report, but
+/// the denominator still reads: it comes from headers, not the snapshot.
+#[tokio::test]
+async fn test_effort_inputs_reads_the_chain_difficulty_for_a_block_without_a_snapshot() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let prev = KnownBchHeader {
+        height: 20_000,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_605_451_779 + 1_893_600,
+            bits: CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 0,
+        },
+        ticks: 12_000_000,
+        next_interval: 600,
+    };
+    chain_store_handle
+        .add_bch_headers(vec![prev])
+        .await
+        .unwrap();
+    let mut share = TestShareBlockBuilder::new().build().header;
+    share.bitcoin_header.prev_blockhash = prev.block_hash();
+    let share_hash = store_test_header_chain(&chain_store_handle, &share, 1, |_, _| {})[0];
+    let block = FoundBlock {
+        bitcoin_height: 20_001,
+        bitcoin_blockhash: BlockHash::from_byte_array([3; 32]),
+        share_blockhash: share_hash,
+        bitcoin_time: prev.header.time,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    };
+
+    let inputs = chain_store_handle.effort_inputs(&block);
+
+    assert_eq!(inputs.work, None);
+    assert_eq!(
+        inputs.chain_difficulty,
+        Some(
+            Target::from_compact(
+                BchAsert::CHIPNET
+                    .next_bits(prev.tick_info(), prev.header.time)
+                    .unwrap()
+            )
+            .difficulty_float()
+        )
+    );
+}
+
+/// A found block whose share header is gone (pruned away) names no bitcoin
+/// prev to look up, so it has no denominator, but its work still reads.
+#[tokio::test]
+async fn test_effort_inputs_without_a_share_header_has_no_chain_difficulty() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let block = FoundBlock {
+        bitcoin_height: 20_001,
+        bitcoin_blockhash: BlockHash::from_byte_array([4; 32]),
+        share_blockhash: BlockHash::from_byte_array([7; 32]),
+        bitcoin_time: 1_607_345_379,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: Some(EffortSnapshot {
+            work: 4_200.0,
+            network_difficulty: Some(741680.6586),
+        }),
+    };
+
+    let inputs = chain_store_handle.effort_inputs(&block);
+
+    assert_eq!(inputs.work, Some(4_200.0));
+    assert_eq!(inputs.chain_difficulty, None);
+}
+
+/// A Bitcoin node has no Bitcoin Cash rules, so nothing can say what a
+/// block at that height was required to cost, however its headers read.
+#[tokio::test]
+async fn test_effort_inputs_on_a_bitcoin_node_has_no_chain_difficulty() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let share = TestShareBlockBuilder::new().build().header;
+    let share_hash = store_test_header_chain(&chain_store_handle, &share, 1, |_, _| {})[0];
+    let block = FoundBlock {
+        bitcoin_height: 100,
+        bitcoin_blockhash: BlockHash::from_byte_array([5; 32]),
+        share_blockhash: share_hash,
+        bitcoin_time: share.bitcoin_header.time,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: Some(EffortSnapshot {
+            work: 900_000.0,
+            network_difficulty: Some(600_000.0),
+        }),
+    };
+
+    let inputs = chain_store_handle.effort_inputs(&block);
+
+    assert_eq!(inputs.work, Some(900_000.0));
+    assert_eq!(inputs.chain_difficulty, None);
 }

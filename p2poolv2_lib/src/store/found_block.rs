@@ -84,9 +84,15 @@ pub enum FoundBlockStatus {
 
 /// The block effort metric captured when a find resets it: the confirmed
 /// sharechain work since the previous find (the numerator of the effort
-/// ratio) and the network difficulty of the block's header at that moment
-/// (the denominator). Kept per accepted block so the effort percent stays
-/// reproducible after the difficulty moves on.
+/// ratio) and the network difficulty of the block's header at that moment.
+/// Kept per accepted block so the effort percent stays reproducible after
+/// the difficulty moves on.
+///
+/// The stored `network_difficulty` is the found block's own nBits, which
+/// can be the proof-of-work limit on a test network that allows
+/// minimum-difficulty blocks. Dashboards therefore re-derive the effort
+/// denominator from the chain at read time (`ChainStoreHandle::effort_inputs`)
+/// rather than using this value as the denominator.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct EffortSnapshot {
     /// Confirmed sharechain pool difficulty accumulated since the previous
@@ -96,6 +102,27 @@ pub struct EffortSnapshot {
     /// mainnet-relative units as the live `network_difficulty` gauge.
     /// `None` when the header could not be read at acceptance.
     pub network_difficulty: Option<f64>,
+}
+
+/// A found block's effort inputs, derived at read time from the store:
+/// the round's work from its snapshot and the difficulty the chain
+/// required of a block at that height
+/// (`ChainStoreHandle::effort_inputs`).
+///
+/// Every field is `Option` because each degrades on its own: an old block
+/// has no snapshot, and a node that cannot determine the chain (Bitcoin,
+/// scalenet, a pruned header) no chain difficulty. Callers compose the
+/// response from what is known rather than failing the read.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EffortInputs {
+    /// The round's work from the found block's effort snapshot, `None`
+    /// when the block was accepted without one.
+    pub work: Option<f64>,
+    /// The difficulty Bitcoin Cash required of a block at this height: the
+    /// found block's bitcoin prev's nBits under the network's rules,
+    /// excluding the minimum-difficulty allowance. `None` when the chain
+    /// cannot be determined from this node's store.
+    pub chain_difficulty: Option<f64>,
 }
 
 /// The value half of a FoundBlocks entry, encoded with bitcoin consensus

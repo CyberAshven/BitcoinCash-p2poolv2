@@ -10,6 +10,7 @@ use axum::{
 };
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::address_display::payout_address_string;
+use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use p2poolv2_lib::store::found_block::{EffortSnapshot, FoundBlock};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -33,16 +34,33 @@ pub struct FoundBlockResponse {
     pub share_blockhash: String,
     pub bitcoin_time: u32,
     pub miner_bitcoin_address: String,
-    /// The work since the previous find over the network difficulty of the
-    /// header that claimed this block, kept when it was accepted. Blocks
-    /// accepted before snapshots were kept have no effort.
+    /// The work since the previous find over the network difficulty the
+    /// chain required at this block's height, kept when it was accepted
+    /// and re-derived from the store at read time. The denominator falls
+    /// back to the block's own nBits where the chain cannot be
+    /// determined, which on a test network that allows
+    /// minimum-difficulty blocks can read far too high. Blocks accepted
+    /// before snapshots were kept have no effort.
     pub effort: Option<EffortSnapshot>,
 }
 
 impl FoundBlockResponse {
     /// The store keeps the payout address in Bitcoin's base58 spelling; on a
     /// Bitcoin Cash node it is shown as CashAddr, as everywhere else.
-    fn new(block: &FoundBlock, cash_network: Option<BchShareNetwork>) -> Self {
+    ///
+    /// `chain_store_handle` derives the effort denominator at read time
+    /// (`ChainStoreHandle::effort_inputs`); nothing extra is stored on
+    /// the block.
+    fn new(
+        block: &FoundBlock,
+        cash_network: Option<BchShareNetwork>,
+        chain_store_handle: &ChainStoreHandle,
+    ) -> Self {
+        let inputs = chain_store_handle.effort_inputs(block);
+        let effort = block.effort.map(|snapshot| EffortSnapshot {
+            work: snapshot.work,
+            network_difficulty: inputs.chain_difficulty.or(snapshot.network_difficulty),
+        });
         Self {
             bitcoin_height: block.bitcoin_height,
             bitcoin_blockhash: block.bitcoin_blockhash.to_string(),
@@ -55,7 +73,7 @@ impl FoundBlockResponse {
                 Ok(address) => payout_address_string(&address, cash_network),
                 Err(_) => block.miner_bitcoin_address.clone(),
             },
-            effort: block.effort,
+            effort,
         }
     }
 }
@@ -81,7 +99,7 @@ pub(crate) async fn found_blocks(
             })?;
         let mut response: Vec<FoundBlockResponse> = found_blocks
             .iter()
-            .map(|block| FoundBlockResponse::new(block, cash_network))
+            .map(|block| FoundBlockResponse::new(block, cash_network, &state.chain_store_handle))
             .collect();
         response.sort_by_key(|block| std::cmp::Reverse(block.bitcoin_height));
         return Ok(Json(response));
@@ -102,7 +120,7 @@ pub(crate) async fn found_blocks(
     let response: Vec<FoundBlockResponse> = latest_found_blocks
         .found_blocks
         .iter()
-        .map(|block| FoundBlockResponse::new(block, cash_network))
+        .map(|block| FoundBlockResponse::new(block, cash_network, &state.chain_store_handle))
         .collect();
     Ok(Json(response))
 }
@@ -123,7 +141,7 @@ pub(crate) async fn orphaned_blocks(
         })?;
     let mut response: Vec<FoundBlockResponse> = orphaned_blocks
         .iter()
-        .map(|block| FoundBlockResponse::new(block, cash_network))
+        .map(|block| FoundBlockResponse::new(block, cash_network, &state.chain_store_handle))
         .collect();
     response.sort_by_key(|block| std::cmp::Reverse(block.bitcoin_height));
     Ok(Json(response))
