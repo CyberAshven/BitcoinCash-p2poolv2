@@ -78,6 +78,10 @@ full-time miner securing the chain and paying the pool. By the time the attack
 is large, it has become mining. His announcements still have to clear each
 listener's bar.
 
+The order: build your own transaction, connect your miner to your own node,
+your node sends the note, and whoever finds the next block mines it, usually
+another pool miner but possibly your own Bitaxe.
+
 Build your own transaction, mine your own transaction: a miner connected to
 his own node works on a template that holds his transaction from the start,
 so any block his miner finds carries it, even a Bitaxe's rare one. A miner on
