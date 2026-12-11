@@ -1585,3 +1585,21 @@ fn load_rejects_zero_start_difficulty_in_file() {
         "stratum.start_difficulty must be non-zero"
     );
 }
+
+#[test]
+fn validate_rejects_zero_minimum_difficulty() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.minimum_difficulty = 0;
+
+    let error = config.validate_stratum_difficulties().unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "stratum.minimum_difficulty must be non-zero"
+    );
+}

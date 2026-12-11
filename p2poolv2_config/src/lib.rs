@@ -2256,6 +2256,11 @@ impl Config {
                 "stratum.start_difficulty must be non-zero".to_string(),
             ));
         }
+        if self.stratum.minimum_difficulty == 0 {
+            return Err(config::ConfigError::Message(
+                "stratum.minimum_difficulty must be non-zero".to_string(),
+            ));
+        }
         Ok(())
     }
 
