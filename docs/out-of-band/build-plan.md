@@ -53,7 +53,8 @@ weeks for one focused developer; all phases are about two to three months.
 - [ ] Settle the [open questions](design.md#open-questions): same-block
       conflicts, P2PKH by default, slots per share.
 - [ ] Simulator: how many announcement slots one share buys, and whether a
-      Bitaxe on weak shares gets enough of them.
+      Bitaxe on weak shares gets enough of them (goal: one Bitaxe holds at
+      least two at the pool's size).
 
 ## Phase 0.5: chipnet with no new code
 
@@ -165,10 +166,19 @@ Peers already negotiate request-response versions
 - [ ] Message tag or protocol-version bump, so old nodes ignore it.
 - [ ] Tor and I2P: fetch and ban on the overlay the announcement used; no
       clearnet retry; I2P timeouts never apply to share relay.
-- [ ] Paid commit: the envelope's commit transaction without chunks. Accept
-      the payload's bytes once the commit confirms and its fee meets the
-      node's price; the bytes must hash to the committed txid; pass them to
-      pool peers. From here the full envelope is only for phase 1.
+- [ ] Envelope as a commit only: the envelope's commit transaction without
+      chunks. Accept the payload's bytes once the commit confirms and its fee
+      meets the node's price; the bytes must hash to the committed txid; pass
+      them to pool peers. From here the full envelope is only for phase 1.
+- [ ] Relay for others: announce other people's transactions with spare
+      slots; check the transaction pays the relay price through an output
+      before announcing.
+- [ ] A higher bar for transactions that came in an envelope (a surcharge each
+      node sets, default to be decided, for example 50%).
+- [ ] At the same fee, hold note transactions before envelope transactions
+      when caps are reached.
+- [ ] Slots per unit of work set so one Bitaxe holds at least two; no fixed
+      floor per key, which splitting work across keys would multiply.
 
 ## Phase 3: operator experience
 
@@ -180,8 +190,10 @@ Peers already negotiate request-response versions
       (see the proposed change in [Design](design.md#operator-experience)).
 - [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
       picked for the sender, free slots for a miner.
-- [ ] Fast or Private on that page: Private pays a commit (an envelope in
-      phase 1) from coins that are not mining payouts.
+- [ ] Fast or Private on that page: Private sends an envelope (a commit only
+      from phase 2), paid from coins that are not mining payouts.
+- [ ] "Relay for others" switch and price; relayers' prices listed next to the
+      envelope's on the page; relay income on the dashboard.
 - [ ] TUI, StartOS preset field and action, later AxeOS and pickaxe.
 
 ## Phase 4: in the node
