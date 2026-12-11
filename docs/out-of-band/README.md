@@ -38,6 +38,36 @@ once: it earns BCH from the pool, it gives its owner the fast way in, it helps
 secure Bitcoin Cash, and it makes its owner a member of the pool rather than a
 customer of one.
 
+**A Bitaxe buys access, not luck.** You do not have to find the block
+yourself. Your note reaches every node in the pool, and whichever pool miner
+finds the next block includes your transaction. So how soon it is mined
+depends on the size of the whole pool, not on your Bitaxe. "The next block the
+pool finds" waits, counted in Bitcoin Cash blocks (from
+[Lab results](lab.md#who-includes)):
+
+| Pool's share of all BCH hashrate | Half are mined within | 95% are mined within |
+|---|---|---|
+| 1% | 69 blocks | 299 blocks |
+| 5% | 14 blocks | 59 blocks |
+| 20% | 4 blocks | 14 blocks |
+
+With one-minute blocks, 14 blocks is about a quarter of an hour.
+
+**How the fees grow the pool.** Only blocks from miners who run the watcher
+can carry these transactions, so their fees are extra income other pools do
+not get. That feeds itself:
+
+1. These fees make the pool pay more than other pools.
+2. More hashrate joins the pool.
+3. The pool finds blocks more often, so these transactions are mined sooner.
+4. More apps send them, and buy a Bitaxe to do it.
+5. More fees, and the circle goes round again.
+
+A sender in a hurry can pay a higher fee. The bar is only the floor that
+covers the miner's risk; everything above it is profit shared by the pool.
+That is also why the dashboard should show what the whole pool earns from
+these fees, not one node's tally.
+
 **Privacy.** Mining keys carry no names, but a note signed with yours ties
 the transaction to your mining key and payout address. When that matters,
 press **Private** instead of **Fast** on the "Get a tx mined" page. Private
