@@ -31,7 +31,9 @@ Words used here:
 
 - **Keep it simple. Do not build a second network.** No channels and no
   separate gossip network. Notes and envelope bytes travel between pool nodes
-  on the links they already have.
+  on the links they already have. The one new link is a wallet handing
+  envelope bytes to a few pool nodes; it finds them the way a new pool node
+  does, from the pool's DNS seeds.
 - **One design.** This page is the design as it will run. The
   [Build plan](build-plan.md) only says in what order to build it; there are
   no interim routes.
@@ -58,16 +60,20 @@ size. A Bitaxe or an Avalon is the cheap way in for someone who sends them
 often; it is an example, not a limit. An app that needs the next block, such
 as an oracle, a DEX or a liquidity service, buys one Bitaxe (about $100) and
 has the fast way in for years, paid for in electricity, as long as the Bitaxe
-keeps work in the window (see slots per share under
-[Open questions](#open-questions)).
+keeps finding shares.
 
 - The announcement is signed with the sender's share key (the `p2pool:`
   share-owner address).
-- The listener checks that the key has shares in the current PPLNS window.
-  Every node holds the same window, so they agree without an extra lookup.
-- Live announcements are limited in proportion to that work, for example a
-  few per share. More hashrate gives more slots, but only by mining real
-  shares for the pool.
+- The listener checks that the key found shares in the last week of the share
+  chain (60,480 shares at 10 seconds). Every node keeps about 14 days of
+  shares, weak shares included, so they agree without an extra lookup.
+- Live announcements are limited in proportion to that week's work: about two
+  for each weak share's worth. A Bitaxe finds about 9 weak shares a week at
+  today's hashrate with the pool at 10%, so about 18 notes a week. More
+  hashrate gives more slots, but only by mining real shares for the pool.
+- Why a week and not the payout window: with one-minute blocks the window is
+  about 30 minutes at 10% of hashrate, and a Bitaxe has work in it only about
+  3% of the time.
 
 The ticket is both the entry barrier and the incentive. The shares that buy
 slots also earn PPLNS and secure the chain, so a regular sender's miner pays
@@ -87,8 +93,9 @@ Build your own transaction, mine your own transaction: a miner connected to
 his own node works on a template that holds his transaction from the start,
 so any block his miner finds carries it, even a Bitaxe's rare one. A miner on
 someone else's node gets it there only once that node accepts the note. The
-fee is still shared across the window. But being a miner alone is not enough to reach other miners' blocks: a share
-carries no template transactions, so a transaction in your own template is
+fee is still shared across the window. But being a miner alone is not
+enough to reach other miners' blocks: a share carries no template
+transactions, so a transaction in your own template is
 mined only in blocks you find. The announcement is what puts it in everyone
 else's.
 
@@ -99,29 +106,39 @@ pool node.
 
 - The commit is an ordinary standard transaction. Its data output holds a tag,
   the transaction's txid, its size and an expiry height (the commit format of
-  toorik2's lab, [Lab results](lab.md#the-envelope), without the chunks).
-- The sender pays the commit's fee up front. Each node sets the least fee it
-  asks, from the transaction's size and check cost.
+  toorik2's lab, [Lab results](lab.md#the-envelope), without the chunks). A
+  package is named by one hash over its txids in parent-to-child order, plus
+  the total size: 47 bytes, where a list of txids would fit only six.
+- One commit per transaction. The data limit, 223 bytes, is a total over all
+  data outputs, so several commits in one transaction would share it.
+- **The price is burned.** The sender puts the price in the data output's
+  value, so nobody gets it, not even a miner who mines his own commits. It
+  adds no bytes: the data output is there anyway, and the commit was 240
+  bytes with 0 or with 100,000 sat burned; the burned output never enters the
+  coin set ([Lab results](lab.md#the-commit-and-sighash_utxos-11-december)).
+  Each node sets the least it asks from the claimed size; the check cost is
+  not known until the bytes arrive. Watchers fetch in order of the amount
+  burned, with a cap on the claimed bytes they fetch per block.
 - Once the commit confirms, the sender's wallet sends the transaction's bytes
   to a few pool nodes at once, and they pass them on. Tor, where the wallet
   has it, hides where they came from; without it the envelope still works.
   Before that, nobody has the bytes, so nobody can race them. The bytes must
-  hash to the committed txid, so no node can swap them. The sender can go
-  offline once they are out, about a minute after the commit with one-minute
-  blocks.
+  hash to the committed txid, so no node can swap them.
+- **The bytes must arrive before the next block.** After that the commit is
+  void. Without a deadline a commit would be a free option: commit several
+  versions of a spend and reveal later whichever hurts someone else. The
+  sender can go offline once the bytes are out, about a minute after the
+  commit with one-minute blocks.
 - About 240 bytes on chain: some 44 bytes of data in an ordinary commit
-  transaction, measured on BCHN v29.2.0 and v29.2.1
-  ([Lab results](lab.md#the-commit-and-sighash_utxos-11-december)).
-- The fee is paid whether the transaction is valid or not, so miners are
-  never made to check for free. A miner pays no commit fee in blocks it finds
-  itself, so it can make other watchers check for free, up to the space of
-  its own blocks.
+  transaction, measured on BCHN v29.2.0 and v29.2.1.
+- The price is paid whether the transaction is valid or not, so miners are
+  never made to check for free.
 - No mining key is involved.
-- The wait is one block, for the commit to confirm: an unconfirmed fee could
-  be spent elsewhere.
-- The commit's fee goes to whoever mines the commit, usually another pool. For
-  P2Pool it is a spam cost, not income; P2Pool earns the transaction's own
-  fee.
+- The wait is one block, for the commit to confirm: an unconfirmed payment
+  could be spent elsewhere.
+- For P2Pool the price is a spam cost, not income; P2Pool earns the
+  transaction's own fee. The commit's small ordinary fee goes to whoever mines
+  it.
 
 **Why only a commit.** toorik2's lab carried the whole transaction inside the
 envelope, in chunk transactions after the commit. That stores it twice: once
@@ -152,9 +169,20 @@ Two routes:
 - A miner has two buttons, both free. **Private** (the default):
   [relay swap](#relay-swap), another miner signs the note blind and the
   transaction reaches the pool over Tor. **Fast**: his node signs with his own
-  key, for when no relayer answers. Nobody sees the
+  key, for when no relayer answers. Nobody outside the pool sees the
   transaction before the pool does either way. The envelope is for
   non-miners.
+- **Pool nodes do see it while it waits.** Anyone can run a pool node, and the
+  bytes sit there until the pool finds a block: a median of 14 blocks at 5% of
+  hashrate, 69 at 1%. A trade that cannot be seen that long before it is mined
+  is exposed on every route here.
+- **A new miner waits for his first weak share.** A key counts once it has a
+  weak share in the last week, 100 shares deep (about 17 minutes). A new
+  Bitaxe finds its first in about a day on average at today's numbers, about
+  two at ten times today's hashrate. Until then his own node's template
+  carries his transaction from the start, and the envelope or a paid relayer
+  reaches the rest of the pool. No free slots for new keys: keys cost nothing
+  to make, so free slots would be free spam.
 - A sender with no miner pays a miner to relay the note (Fast), or uses the
   envelope.
 - On either route, a sender who wants it sooner raises the transaction's own
@@ -179,24 +207,30 @@ own fee stays the only payment to the pool.
    transaction itself, so he is paid only if it is mined: no trust, no
    channel. The node has a "Relay for others" switch and a price, and the
    "Get a tx mined" page lists relayers' prices next to the envelope's. A
-   relayer that passes on junk loses his own slots, so he checks first; his
-   node's watcher does that anyway. This is not a payment to the block
-   builder: the relayer carries no orphan risk and is paid for his slot
-   whoever finds the block. A non-miner who uses a relayer clears the
-   ordinary bar instead of the envelope's higher one, so a relayer can ask up
-   to about one bar.
+   paid relayer sees the transaction, and a relayer that passes on junk loses
+   his own slots, so he checks first; his node's watcher does that anyway.
+   This is not a payment to the block builder: the relayer carries no orphan
+   risk and is paid for his slot whoever finds the block. A non-miner who uses
+   a relayer pays neither the commit price nor the envelope's higher bar, so
+   a relayer can ask up to about what the envelope would cost him extra.
 3. **Miner discount.** A transaction that came in an envelope must clear twice
    the bar of one that came with a note (a 100% surcharge by default, set by
    each node). The extra is part of the transaction's own fee, so it goes to
-   the pool. It is a price per route, not an auction. A transaction that any
-   accepted note names counts as a note transaction.
+   the pool. It is a price per route, not an auction. A transaction keeps the
+   route by which a node first saw it, so a note that names an envelope
+   transaction does not lower its bar.
 4. **Notes first.** At the same fee, a transaction that came with a note is
-   held before one that came in an envelope when a node's caps on count,
-   check time or space are reached.
-5. **A Bitaxe holds slots.** Slots per unit of work are set so that one
-   Bitaxe on weak shares holds at least two at the pool's size, so $100 buys
-   access that does not come and go. Not a fixed floor per key: a large miner
-   could multiply a floor by splitting his work across many keys.
+   held before one that came in an envelope when a block's room for count,
+   check time or space is full.
+5. **A Bitaxe holds slots.** Slots follow a week of work: about two notes for
+   each weak share's worth found in the last week, so $100 buys about 18
+   notes a week at today's numbers (see the
+   [share-key ticket](#1-p2pool-miner-share-key-ticket-fast-the-original-idea)).
+   At ten times today's hashrate, or with the pool at 30%, a Bitaxe finds
+   about 3.6 a week, and about 3 weeks in 100 bring none, so the page shows a
+   miner his slots rather than promising a number. Not a fixed floor per key:
+   a large miner could multiply a floor by splitting his work across many
+   keys.
 6. **Show the sender the math.** The "Get a tx mined" page tells a sender who
    uses envelopes what they have cost him more than Fast, and after how many
    more a Bitaxe would have paid for itself, with the steps to set one up on
@@ -214,41 +248,48 @@ transactions grow, so does the gap, and the reason to mine grows with it.
 The relayer signs without seeing the transaction, and the transaction reaches
 the pool over Tor. One hop: no channels and no routing of our own.
 
-1. The sender's node sends a relayer, picked at random among those that relay,
-   a swap request: the txid, the claimed fee and the claimed size, signed with
-   the sender's share key. Not the transaction.
+1. The sender's node sends a relayer, picked at random and weighted by work
+   among those that relay, a swap request: the txid, the claimed fee and the
+   claimed size, signed with the sender's share key. Not the transaction.
+   Weighting by work means a large miner gains nothing by splitting his work
+   across many keys to be picked more often.
 2. The relayer signs the note blind and announces it. The note says the bytes
    follow from elsewhere.
 3. When the sender's node sees that note in the pool, it sends the
-   transaction over Tor to a few pool nodes at once, which pass it on as
-   usual.
+   transaction over Tor, where it has it, to a few pool nodes at once, which
+   pass it on as usual.
 4. Every node checks it as usual. The bytes must hash to the txid, so nobody
    can swap them.
 
-- **Nobody sees it early.** The relayer has only the txid, so there is nothing
-  to race. The transaction reaches the pool the way any payment does.
+- **Nobody outside the pool sees it early.** The relayer has only the txid, so
+  there is nothing to race. The transaction reaches the pool the way any
+  payment does, and pool nodes hold it until a pool block (see
+  [Which way in](#which-way-in)).
 - **Nothing ties it to the sender.** The note carries the relayer's key, and
   the bytes arrive over Tor, not from the sender's node. Only the one random
   relayer knows which key asked for which txid, and it never sees the
   contents.
-- **The relayer carries no risk from a liar.** If the claimed fee or size is
-  false, the relayer shows the sender's signed request and the sender's key
-  loses its slots instead (see [Ticket rules](#ticket-rules)). Honest senders
-  are never exposed. An honest race costs the relayer that note's slot, and
-  it stops serving askers whose transactions keep failing or whose bytes
-  never come.
+- **The relayer carries no risk from what it cannot see.** A blind relayer
+  cannot check. The only honest failure is a lost race: an input spent first
+  (`bad-txns-inputs-missingorspent`). Any other failure, or a false fee or
+  size, is a false claim, and the relayer shows the sender's signed request so
+  the sender's key loses its slots instead (see [Ticket rules](#ticket-rules)).
+  Honest senders are never exposed. A lost race costs the relayer that note's
+  slot, and it stops serving askers whose transactions keep failing or whose
+  bytes never come.
 - **Only miners can ask.** The request needs a share key with work in the
-  window, so non-miners get no free route and the reason to buy a Bitaxe
+  last week, so non-miners get no free route and the reason to buy a Bitaxe
   stays.
 - Each node keeps its own ledger per share key: a key may have as many swaps
   outstanding as its own slots, and a node serves first the keys that have
   relayed for it. The ledger is local and never shared, so it needs no rule.
 - Every note still uses one slot of the key that signs it, so the number of
-  notes in the pool is still bounded by the work in the window.
+  notes in the pool is still bounded by the work in the last week.
 - No answer, or no note seen in the pool within a timeout: the node asks
-  another relayer, and after a few tries offers Fast instead. Bytes that never
-  arrive: the note expires. A relayer that takes requests and never announces
-  is dropped from the node's list.
+  another relayer. After a few tries it offers Private again later or the
+  envelope; Fast, which signs with his own key, only if he picks it. Bytes
+  that never arrive: the note is void after a short deadline. A relayer that
+  takes requests and never announces is dropped from the node's list.
 - **Without Tor it still works.** The relayer still sees only the txid, so
   nobody sees the transaction early. The bytes then come from the sender's
   own node, so his direct peers could guess it is his; Tor closes that. Tor
@@ -274,34 +315,38 @@ for 1 MB.
 | 1 MB | 50% | about 1,993,000 sat | $9.96 | about 10 |
 | 1 MB | 100% (the default) | about 2,945,000 sat | $14.73 | about 7 |
 
-A relayer can ask up to about one bar per transaction: about 360,000 sat
-($1.80) for a small one and 1.9 million sat ($9.50) for the megabyte. How
-often depends on demand, so no income is promised.
+A relayer can ask up to about what the envelope would cost the sender extra,
+the 100% rows above: about 361,650 sat ($1.81) for a small transaction and
+2,945,000 sat ($14.73) for the megabyte. How often depends on demand, so no
+income is promised.
 
 The envelope stays the right choice for a sender of a few transactions a
-year, for one with no node, and for a time-sensitive trade that no relayer
-should see first.
+year, for one with no node, and for one who wants no relayer to know even the
+txid.
 
 #### Scenarios
 
 | Who | What happens |
 |---|---|
 | A Bitaxe owner with his own node sends one | Private, the default: another miner signs blind, the transaction goes out over Tor, the next pool block mines it; free, not tied to him, nobody sees it early |
-| No relayer answers | His node tries another relayer, then offers Fast (his own key) |
+| No relayer answers | His node tries other relayers, then offers Private again later or the envelope; Fast (his own key) only if he picks it |
 | His node has no Tor | Private still works and nobody sees it early; his direct peers could guess the transaction is his |
-| He sends a time-sensitive trade | Either button: nobody sees it before the pool does |
+| He sends a time-sensitive trade | Either button: nobody outside the pool sees it first, but pool nodes hold it until a pool block, a median of 14 blocks at 5% of hashrate; a trade that cannot be seen that long is exposed |
 | He lied about the fee in his request | The relayer shows his signed request; his key loses its slots, not the relayer's |
-| His bytes never arrive after the note | The note expires; the relayer stops serving him |
-| His Bitaxe stops | Notes already sent live to their expiry; he gets no new slots once its work leaves the window |
+| His bytes never arrive after the note | The note is void after a short deadline; the relayer stops serving him |
+| His Bitaxe stops | Notes already sent live to their expiry; he gets no new slots once its last share is a week old |
+| He just bought his Bitaxe | No slots until its first weak share, about a day on average today; meanwhile his own node mines it in any block he finds, and the envelope or a paid relayer reaches the rest |
 | A Bitaxe on someone else's node | Signs notes with its owner's key, or its owner runs a node for relay swap |
 | A non-miner now and then | The envelope: its fee and twice the bar |
-| A non-miner often | The page shows what the envelope cost him and when a Bitaxe pays off; or he pays a relayer up to about one bar |
-| Someone asks relayers to pass on junk | Each relayer's check catches it before signing; it costs a check, not a slot, and he is dropped |
-| A relayed transaction loses an honest race | The relayer loses that note's slot only |
-| A relayer lies about a fee | It cannot gain: it computes the fee from the inputs itself, and a false claim costs its key all its slots for a window |
+| A non-miner often | The page shows what the envelope cost him and when a Bitaxe pays off; or he pays a relayer up to about what the envelope would cost him extra |
+| Someone asks relayers to pass on junk | A blind relayer cannot check; any failure but a lost race is a false claim, his signed request is shown, and his key loses its slots |
+| A relayed transaction loses an honest race | An input was spent first: the relayer loses that note's slot only |
+| A relayer lies about a fee | It cannot gain: it computes the fee from the inputs itself, and a false claim costs its key all its slots for a week |
 | A relayer takes swaps and never announces | The asker sees no note, tries another and drops it |
-| A big miner splits his work across many keys | Slots follow work and there is no floor per key, so he gains nothing |
-| A non-miner tries to ask for a swap | Refused: a swap request needs a share key with work in the window |
+| A big miner splits his work across many keys | Slots and relayer picks follow work and there is no floor per key, so he gains nothing |
+| A miner names an envelope transaction in a note to lower its bar | Nothing changes: a transaction keeps the route by which a node first saw it |
+| A reorg undoes the block that mined his transaction | Watchers hold it again at once; payees wait a few more blocks |
+| A non-miner tries to ask for a swap | Refused: a swap request needs a share key with work in the last week |
 
 ### Dropped ideas
 
@@ -323,19 +368,23 @@ pay the pool.
 - Slots follow the key that did the work: the `miner_address` in each share
   header, weak shares included. Bought payout rights do not count, or slots
   could be bought without mining.
-- The window is checked at a fixed depth, such as the 100-share maturity
-  point, so every listener reaches the same answer.
-- An announcement made while the key had work in the window stays valid until
-  its own expiry, even if that work later leaves. Small miners drift in and out.
+- Work is counted over the last week of shares (60,480 shares), below a
+  fixed depth such as the 100-share maturity point, so every listener reaches
+  the same answer. Nodes keep whole weak shares for about 14 days, so the
+  week is always there.
+- An announcement made while the key had work in the last week stays valid
+  until its own expiry, even if that work later ages out.
 - Penalties are split. A note whose txid or fee claim is false costs the
-  signing key all its slots for a full window; the signer computes the fee
-  from the inputs itself, so only a liar pays. A transaction that fails the
-  consensus check costs only that note's slot, because an honest race on a
-  shared coin can fail it. Without the split, no one would relay for others.
+  signing key all its slots for a week. A transaction that fails only because
+  an input was already spent (`bad-txns-inputs-missingorspent`) costs only
+  that note's slot: that is an honest race on a shared coin. Any other
+  consensus failure counts as a false claim; a signer who saw the
+  transaction checked it first, so only a liar pays. Without the split, no
+  one would relay for others.
 - A relayer that signed blind shifts a false-claim penalty to the asker by
   showing the asker's signed swap request for the same txid, fee and size;
   that key loses its slots instead. Anyone can check the request's signature
-  and the key's work in the window.
+  and the key's work in the last week.
 - The bytes of a note marked "bytes follow" are accepted from any peer, only
   for a txid with a live note and only if they hash to it. Unasked-for bytes
   are ignored, so this opens no spam route.
@@ -344,8 +393,10 @@ pay the pool.
   [Making mining the better deal](#making-mining-the-better-deal)).
 - The miner's node is online anyway and serves the bytes, so the miner path
   does not need the sender to stay reachable.
-- Privacy: a share-key signature links the transaction to that mining
-  identity and the payout address in its shares. Private, the default (relay
+- Privacy: Fast signs with the share key. It is not the payout address's key
+  (the code never derives one from the other), but every share header
+  carries both, so a share-key signature links the transaction to that mining
+  identity and its payout address. Private, the default (relay
   swap), has another miner sign blind instead. Otherwise a sender who cares uses the
   envelope, which carries no mining key, or a paid relayer.
 - Slot limits are per listener. A sender can spread announcements across
@@ -361,8 +412,9 @@ Whatever way a transaction came in:
 
 1. **Find it.** From an announcement that clears the bar (fetch on the same
    connection, with a size cap and a timeout; for a relay-swap note, the
-   bytes from any peer), or from an envelope: its commit confirmed in a block
-   and its bytes from any peer.
+   bytes from any peer), or from an envelope: its commit confirmed in a block,
+   burning at least the node's price for the claimed size, and its bytes from
+   any peer before the next block, fetched in order of the amount burned.
 2. **Rebuild and match.** The bytes must hash to the announced or noted txid.
 3. **Rules that need no script.** Input count cap. Inputs confirmed or inside
    the same package. Unspent, counting the mempool. The fee is inputs minus
@@ -374,12 +426,13 @@ Whatever way a transaction came in:
    [Lab results](lab.md#cost-of-a-slow-transaction).
 5. **Consensus check.** A block proposal (BIP 22/23) of a coinbase plus the
    transaction, with the coinbase claiming subsidy plus the fee. One call
-   proves the transaction valid and the fee real. Time the call; refuse a
-   transaction whose check is longer than a template may add. A high fee never
-   overrides consensus, SigChecks or the check-time cap.
-6. **Hold it** and add it to templates by fee, highest first, within caps: a
-   count, total check time, room under the block size limit, and SigChecks.
-   Insert in canonical (txid) order and raise the coinbase value.
+   proves the transaction valid and the fee real. Time the call: the time goes
+   into the bar. A high fee never overrides consensus.
+6. **Hold it** and add it to templates by fee, highest first, within one
+   block's room: a count, total check time, the block size limit, and
+   SigChecks. What does not fit waits for the next block; a valid transaction
+   that pays is never refused for being big or slow. Insert in canonical
+   (txid) order and raise the coinbase value.
 7. **Check the whole block** with a proposal whenever the held set or the tip
    has changed. If it fails, find and drop the transaction that fails.
 8. **Relay** an accepted transaction to pool peers, so whichever node finds the
@@ -387,8 +440,9 @@ Whatever way a transaction came in:
 
 ### Packages
 
-- Announce the txids in parent-to-child order. An envelope carries them in
-  that order.
+- Announce the txids in parent-to-child order. An envelope's commit names
+  the package by one hash over the txids in that order, plus the total
+  size.
 - The fee is checked for the whole package against total size and check time.
   A cheap parent can ride on a child that pays well.
 - One block proposal with the whole package is the validity check.
@@ -411,9 +465,12 @@ Whatever way a transaction came in:
 ### Unusual scripts
 
 The watcher never asks why relay refused a transaction, only whether it is
-valid and whether it pays. Price by size and measured check time, with a hard
-cap per transaction: a transaction too slow to check is dropped whatever it
-pays.
+valid and whether it pays. Price by size and measured check time; no cap per
+transaction. BCH's VM limits already bound a valid transaction's script work
+by its size, and the lab's near-worst 974,144-byte transaction checked in 137
+to 140 ms. A heavy transaction pays more, and if a block's room is full it
+waits for the next one. Covenants and large contracts are customers, not a
+risk to refuse.
 
 ## Protecting 0-conf
 
@@ -429,16 +486,27 @@ them off.
 - **No replacement.** A held transaction is never swapped for a higher-fee one
   that spends the same coins.
 - **No fee auction inside a block.** Between two refused transactions on the
-  same coin, the one first seen (the earlier block, for envelopes) holds,
-  whatever the later one pays. Two that arrive in the same block are not
-  ranked by fee: that would be replace-by-fee for the length of one block, and
-  a public payload's spend can be copied and outbid. The mechanism is still to
-  settle with toorik2 (see [Open questions](#open-questions)); the proposal is
-  that neither is held.
+  same coin, the one first seen holds, whatever the later one pays. For
+  envelopes that is the one whose commit confirmed in the earlier block: with
+  the one-block deadline, its bytes were out before the later commit
+  confirmed. Two whose commits confirm in the same block are settled by a
+  draw: the one with the lowest hash of the confirming block's hash and its
+  txid holds. A rival counts only if its bytes arrived in time and it passed
+  every check, the bar included. No fee enters, so it is not an auction, and
+  every watcher reaches the same answer. Not txid order: senders can grind
+  txids. A griefer who commits a rival every block wins only some draws and
+  pays the full price each time.
 - **Clean jobs.** Dropping a held transaction is not enough, because a block
   found on a job handed out earlier still carries it (shown in the lab). When a
   held transaction is dropped, the watcher replaces its live jobs at once with
-  `clean_jobs`.
+  `clean_jobs`, and removes the jobs that carry it from the job tracker. Today
+  the tracker keeps a job 15 to 30 minutes and takes a share for any job it
+  still holds, submitting it as a block if it meets the network target
+  (`stratum/work/tracker/mod.rs`, `stratum/message_handlers/submit.rs`), so a
+  rig that ignores `clean_jobs` could still get a dropped transaction mined.
+- **Reorgs.** A reorg can undo a block that mined a held transaction, and then
+  a public spend could win again. Watchers hold such a transaction again at
+  once, and payees of these transactions should wait a few more blocks.
 - **Follow the mempool live.** The node hears only `hashblock` over ZMQ today,
   and its P2P listener asks for no transactions. A public spend must be seen
   when it arrives, not at the next template: subscribe to the node's
@@ -479,13 +547,13 @@ them off.
 | Fee | Who pays | What it buys | Who gets it |
 |---|---|---|---|
 | The transaction's own fee | Everyone, on both routes | Inclusion: more watchers whose bar it clears, and a place ahead when caps are reached | The pool, through PPLNS |
-| The envelope's fee | Envelope users | Entry: the anti-spam ticket | Whoever mines the envelope, usually another pool |
+| The commit's price | Envelope users | Entry: the anti-spam ticket | Nobody: it is burned |
 | A relay fee, if any | A sender who uses a relayer | The relayer's slot | The relayer, through an output of the transaction |
 
 A sender who wants it sooner raises the transaction's own fee. That never
 buys replacing a public payment, beating another payload on the same coin, or
-passing the consensus check or the check-time cap. Raising the envelope's fee
-buys almost nothing: at most the envelope confirms a little sooner.
+passing the consensus check. Burning more than the price buys only an
+earlier fetch when many commits arrive at once.
 
 ## Why no share-chain rule
 
@@ -499,8 +567,8 @@ transactions, and no share-level cap or fee floor is needed.
 
 The one cost others carry: a block stuffed with slow transactions spreads more
 slowly and is more likely to be orphaned, and an orphan costs the whole
-window. The bar and the check-time cap are how a watcher protects its own
-blocks. It is the same freedom any solo miner has today.
+window. The bar and the block's room for check time are how a watcher
+protects its own blocks. It is the same freedom any solo miner has today.
 
 ## Operator experience
 
@@ -512,8 +580,8 @@ speak in money.
 - **The dashboard shows earnings:** extra fees earned, paying transactions
   waiting and the biggest fee among them.
 - **Presets, not numbers:** Balanced (the default: anything that pays above
-  its cost), Max earnings (smaller margin, bigger queue, higher check-time
-  cap), Careful (several times the cost, small cap), Off. The node works out
+  its cost), Max earnings (smaller margin, bigger queue, more check time per
+  block), Careful (several times the cost, less check time per block), Off. The node works out
   the numbers itself from measured check time, block propagation and the
   current subsidy. Raw values sit under Advanced.
 - **Always on, shown as such:** the consensus check, first-seen with the public
@@ -526,9 +594,9 @@ speak in money.
   nobody sees it early) and Fast (his own key, when no relayer answers). The envelope is there too (its fee paid from coins that are not mining
   payouts). A non-miner sees what his envelopes have cost him
   and when a Bitaxe would pay off. A miner also sees his free slots. The Y%
-  can be estimated from the chain: confirmed envelope commits are the same list for
-  everyone, so a watcher can count which blocks included the valid ones
-  ([Lab results](lab.md#who-includes)).
+  is estimated from the pool's own blocks: which of them carried the held
+  transactions the node relayed. A commit names only a txid, so commits alone
+  cannot show who included what.
 - **Relay swap:** on by default for a node with a share key, so Private
   always finds relayers; a node relays one note for another miner for each
   one relayed for it.
@@ -560,25 +628,22 @@ what the pool earns together.
   Knuth's own mempool takes what BCHN refuses, so a miner on Knuth can also be
   handed such a transaction directly.
 - **BCHD and Flowee:** not tested.
-- **A watcher inside BCHN or Knuth** is a later step the issue expects. A node
-  that keeps the transactions it has checked rebuilds a block carrying them
-  without asking, so each adds one check, not one per hop (the lab's
-  `unwrap.patch` shows the effect on block spread).
+- **A watcher inside BCHN or Knuth** is not planned. The issue suggests it,
+  and the lab's `unwrap.patch` helped because stock nodes had relayed the
+  chunks. With the envelope only a commit, nodes outside the pool never see
+  the bytes, so the bar keeps its hops term either way.
 
 ## Open questions
 
-- **Same-block conflicts.** What replaces fee ranking when two payloads on one
-  coin confirm in the same block. Proposed: neither is held, and the coin is
-  free for a later envelope. Anyone who can spend the coin can already cancel
-  a payload with a standard spend, so this adds no new power.
 - **P2PKH payloads by default.** The maintainer's design takes P2PKH coins and
   sends proofs. toorik2's lab refuses P2PKH inputs by default, so no payload
   ever touches a coin that proofs protect; it also tested the proof path.
   Which one ships as the default.
-- **Slots per share,** and whether a Bitaxe on weak shares gets enough of them.
-  The goal is at least two for one Bitaxe at the pool's size (see
-  [Making mining the better deal](#making-mining-the-better-deal)). Needs
-  numbers from the simulator.
+- **Slots per weak share.** About two is the starting point, counted over a
+  week (see [Making mining the better deal](#making-mining-the-better-deal)).
+  The simulator should confirm it.
+- **Deadlines:** how short "a short deadline" is for the bytes of a blind
+  note.
 - **Canonical bytes** for the signed announcement and the swap request.
 - **Relay swap details:** how much credit a new key starts with, the timeout
   before asking another relayer.
@@ -589,7 +654,7 @@ what the pool earns together.
   only after its share is 100 shares deep (about 17 minutes); payouts split
   across many addresses, more of them below the payout levels and paid by the
   draw; merging those coins later links them again; about 34 coinbase bytes
-  per extra payee; and at most one private note per share in the window. Peers
+  per extra payee; and at most one private note per share in the last week. Peers
   can still see that the keys' shares come from one node.
 - **How long** a held transaction may sit in templates, and how many odd
   transactions one node checks per template.
@@ -622,3 +687,5 @@ what the pool earns together.
 | 11 Dec 2026 | Maintainer | Two routes, Fast and envelope, and two fees. Mining made the better deal: relay income through an output, a higher bar for envelope transactions, notes held first, slots so one Bitaxe holds at least two |
 | 11 Dec 2026 | Maintainer | Coin bond dropped: a sender with no miner pays a miner to announce, or uses an envelope; two ways in |
 | 11 Dec 2026 | Maintainer | No fee auction inside a block; clean jobs; live mempool feed; refuse `SIGHASH_UTXOS` P2PKH inputs; Knuth refuses under 65 bytes until #1128; keep it simple, no second network |
+| 11 Dec 2026 | toorik2's review, lab `dddc9e9` | The commit's price is burned (no extra bytes); bytes before the next block or the commit is void; same-block conflicts settled by a draw; one commit per transaction; a package named by one hash; slots over a one-week lookback, about two per weak share; a blind relayer's failures other than a lost race go to the asker; a transaction keeps its first route; relayers picked by work; jobs holding a dropped transaction removed; held again after a reorg; no watcher inside the node |
+| 11 Dec 2026 | Maintainer | No check-time cap per transaction: a valid transaction that pays is never refused, only made to wait for room in a block |

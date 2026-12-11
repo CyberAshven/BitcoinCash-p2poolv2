@@ -26,7 +26,8 @@ blocks they work on and share its fee.
 | You mine in the pool, even with one Bitaxe | Press **Private** (the default): another miner signs a note about your transaction without seeing it, and your node sends the transaction over Tor (below) | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
 | An app that sends these often (an oracle, a DEX, a liquidity service) | Buy one Bitaxe (about $100) and you are in the row above, for years | About $100 once, then electricity | In the next block the pool finds |
 | You do not mine, but you are in a hurry | Pay a miner who relays for others to send the note for you | Their relay fee, paid through an output of your transaction, so only if it is mined; up to about what the envelope would cost you extra | In the next block the pool finds |
-| You do not mine, or you mine and want privacy | Send it as an envelope: a small commit naming your transaction, with the transaction handed to any pool node; then go offline | The envelope's fee, a price each node sets, and twice the usual minimum fee on the transaction itself | One block later (about a minute once blocks are one minute) |
+| You do not mine, or you mine and want privacy | Send it as an envelope: a small commit naming your transaction; once it confirms, your wallet hands the transaction to a few pool nodes before the next block; then go offline | The envelope's price, burned (each node sets it by your transaction's size), and twice the usual minimum fee on the transaction itself | One block later (about a minute once blocks are one minute) |
+| You just bought a Bitaxe | Plug it into your own node; until it finds its first weak share, use the envelope or a paid relayer | Nothing extra once it has found one, about a day on average | Your own node's blocks carry it from the start; the whole pool's once you have notes |
 | You find a block yourself | Put it in your own block | Nothing | When you find the block |
 
 In every row the sender also pays the transaction's own fee. That fee goes to
@@ -98,22 +99,28 @@ Bitaxe owner has both:
 Fast, relay swap, the lower minimum and being held first are on by default;
 relaying for others for money is a switch. Each node sets the envelope's
 higher minimum, twice the usual by default, and that extra goes to the pool.
-Slots are set so that one Bitaxe always holds at least two notes at a time,
-so $100 buys access that does not come and go.
+Each weak share your Bitaxe found in the last week gives you about two
+notes: about 18 a week at today's numbers. A new Bitaxe gets its first notes
+once it finds its first weak share, about a day after you plug it in. Keys
+cost nothing to make, so a key with no work gets no free notes; otherwise
+they would be free spam.
 
 **Private and Fast, in plain words.** A miner gets two buttons, both free.
 
 - **Private** (the default): your node tells another miner, picked at random,
   only your transaction's id and the fee you claim. That miner signs the note
   without seeing the transaction, and your node then sends the transaction
-  over Tor to a few pool nodes at once. Nobody sees it early, and nothing ties
-  it to you. Your node does the same for someone else in return. If you lie
-  about the fee, the other miner shows your signed request and you lose your
-  notes, not him.
-- **Fast**: your node signs the note with your own mining key. It is there
-  for when no other miner answers.
+  over Tor to a few pool nodes at once. Nobody outside the pool sees it early,
+  and nothing ties it to you. Your node does the same for someone else in
+  return. The other miner cannot check what it signs, so if you lie about the
+  fee, or your transaction fails for any reason other than losing a race for
+  a coin, it shows your signed request and you lose your notes, not him.
+- **Fast**: your node signs the note with your own mining key, if you choose
+  it. When no other miner answers, your node tries Private again later or
+  offers the envelope.
 
-No Tor? Private still works, and nobody sees your transaction early. Without
+No Tor? Private still works, and nobody outside the pool sees your
+transaction early. Without
 Tor your transaction leaves from your own node, so the nodes you connect to
 could guess it is yours. Tor is an extra, not a requirement.
 
@@ -131,30 +138,42 @@ payouts), and BCH at $500 as an example:
 Someone who sends a small one every week, or a large one now and then, is
 better off with a Bitaxe within a year. Someone who sends a few a year is
 better off with the envelope, and pays the pool more for it. A Bitaxe owner
-who also relays for others can earn up to about $1.80 for a small one and
-$9.50 for a large one each time, if people ask. The full table, with the
+who also relays for others can ask up to about what the envelope would cost
+the sender extra, $1.81 for a small one and $14.73 for a large one each
+time, if people ask. The full table, with the
 assumptions, is in [Design](design.md#the-numbers).
 
 **Two fees.** The transaction's own fee buys inclusion: more miners take it,
 and it is held ahead when space runs short. It goes to the pool. The
-envelope's fee only buys entry, as a guard against spam, and goes to whoever
-mines the envelope, usually another pool. To get mined sooner, raise the
-transaction's own fee; raising the envelope's fee buys almost nothing. No
-fee ever buys replacing a payment that is already public.
+envelope's price only buys entry, as a guard against spam, and is burned:
+nobody gets it, so no miner can send envelopes for free in his own blocks.
+Burning adds no bytes; the price sits in the commit's data output, which is
+there anyway. To get mined sooner, raise the transaction's own fee. No fee
+ever buys replacing a payment that is already public.
+
+**Big contracts are welcome.** A transaction is never refused for being big
+or slow to check, up to Bitcoin Cash's 1 MB limit. Bitcoin Cash already
+limits how slow a valid transaction can be, and the lab's near-worst
+megabyte checked in about 140 ms. A heavy transaction pays more, and if a
+block is full it waits for the next one.
 
 **Privacy.** Mining keys carry no names. Private, the default, has another
 miner sign without seeing your transaction, and the transaction arrives over
-Tor. Fast signs with yours, which ties the transaction to your mining key and
-payout address. The envelope
-carries no mining key at all; its fee is paid from coins that did not come
-from your mining payouts. Whatever the route, the transaction's own inputs
-still show whose coins it spends, as with any transaction.
+Tor. Fast signs with your share key. That is not your payout key, but your
+shares carry both addresses, so it ties the transaction to your payout
+address too. The envelope carries no mining key at all; its price is paid
+from coins that did not come from your mining payouts. Whatever the route,
+the transaction's own inputs still show whose coins it spends, as with any
+transaction. And whatever the route, every pool node has your transaction
+while it waits for a pool block, and anyone can run one: a trade that must
+not be seen before it is mined is exposed for that long.
 
 **Why the envelope is only a commit.** toorik2's lab put a whole second copy
 of the transaction on chain, so that nothing had to be handed over and every
 watcher read the same payloads from the chain. That stores it twice, so the
 envelope here is just a small commit, about 240 bytes, and the transaction
-itself goes to a pool node. This matters more over time: fees can rise, and
+itself goes to a pool node. Of those bytes, 44 are data: what ties the price
+to one transaction. This matters more over time: fees can rise, and
 transactions will grow (post-quantum signatures are often kilobytes each).
 
 ### Miners in the pool
@@ -163,6 +182,7 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 |---|---|
 | Checks every such transaction with its Bitcoin Cash node before using it | A transaction the network would reject never goes into a block, so the miner never loses a block over one |
 | Takes it only if the fee is worth the extra work and the slightly slower block | The fee has to pay for the risk; the node works out the price itself |
+| Never refuses a valid transaction that pays, however big or slow | If a block is full, it waits for the next one; big contracts are customers |
 | Puts it in the blocks it works on | Whichever pool miner finds the block, the fee is shared across the pool |
 | Never lets it replace a payment that is already public | Shops that accept payments before they confirm stay safe |
 | Lets the operator pick Balanced, Max earnings, Careful or Off | One switch, on by default; no need to understand the numbers |
@@ -172,13 +192,15 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 | Who | What happens |
 |---|---|
 | Someone sends a flood of notes from a miner | Each note needs real mining work, so the flood costs electricity, and that work also helps the pool |
-| Someone sends a flood of envelopes | Each envelope pays its fee to miners whether the transaction inside is good or not |
-| Someone sends a transaction the network would reject | The check catches it and it never reaches a block; a miner who claimed a false fee loses its notes for a while, and one that lost an honest race loses only that note |
-| Someone asks other miners to pass on junk | Each one checks before signing, so it costs a check, not a note, and the asker is dropped |
+| Someone sends a flood of envelopes | Each envelope burns its price whether the transaction inside is good or not, and no miner gets it back |
+| Someone commits several versions of a spend and reveals the one that hurts | The bytes must arrive before the next block or the commit is void; two in the same block are settled by a draw, and each try burns the full price |
+| Someone sends a transaction the network would reject | The check catches it and it never reaches a block; a miner who claimed a false fee loses its notes for a while, and one that lost an honest race (an input spent first) loses only that note |
+| Someone asks other miners to pass on junk | A blind signer cannot check, so any failure except losing a race counts against the asker's signed request, and the asker loses his notes |
 | A miner takes relay swaps and never sends them | The asker sees nothing in the pool, asks another miner and drops that one |
 | Someone asks another miner to sign for a fee he will not pay | The other miner shows the signed request, and the asker loses his notes |
 | Someone with no miner asks for a relay swap | Refused: only a mining key with recent work can ask |
-| A big miner splits his work across many keys | Notes follow work, not keys, so he gains nothing |
+| A big miner splits his work across many keys | Notes and relay picks follow work, not keys, so he gains nothing |
+| A miner names an envelope transaction in a note to dodge the higher minimum | Nothing changes: a transaction keeps the route by which a node first saw it |
 | Someone tries to swap a payment for a different one | The first one seen wins, and for payments to ordinary addresses a warning goes out to shops |
 
 ## Pages
@@ -192,7 +214,7 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 ## Status on 11 December 2026
 
 - The design is settled in the issue body and in the
-  [reply of 10 December](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7583179385).
+  [reply of 10 December](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7615998354).
   [Design](design.md) carries all of it, plus the rules the lab added on
   10 December.
 - toorik2's lab proves the watcher on regtest, with a chunked envelope: on
@@ -236,7 +258,7 @@ plan).
   maintainer.
 - The envelope design note and lab:
   [gitlab.com/layer1-cash-group/bch-relay-envelope](https://gitlab.com/layer1-cash-group/bch-relay-envelope),
-  `main` at `f878935` (10 December 2026). Its `PROPOSAL.md` is the
+  `main` at `dddc9e9` (11 December 2026). Its `PROPOSAL.md` is the
   envelope design note of 9 December; its `README.md` has the newer results.
   toorik2's GitHub account is suspended, so the old
   `github.com/toorik2/bch-relay-envelope` link no longer works.
