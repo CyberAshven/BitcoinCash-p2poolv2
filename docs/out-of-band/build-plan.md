@@ -165,6 +165,10 @@ Peers already negotiate request-response versions
 - [ ] Message tag or protocol-version bump, so old nodes ignore it.
 - [ ] Tor and I2P: fetch and ban on the overlay the announcement used; no
       clearnet retry; I2P timeouts never apply to share relay.
+- [ ] Paid commit: the envelope's commit transaction without chunks. Accept
+      the payload's bytes once the commit confirms and its fee meets the
+      node's price; the bytes must hash to the committed txid; pass them to
+      pool peers. From here the full envelope is only for phase 1.
 
 ## Phase 3: operator experience
 
@@ -176,8 +180,8 @@ Peers already negotiate request-response versions
       (see the proposed change in [Design](design.md#operator-experience)).
 - [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
       picked for the sender, free slots for a miner.
-- [ ] Fast or Private on that page: Private sends an envelope and pays the
-      carrying fee from coins that are not mining payouts.
+- [ ] Fast or Private on that page: Private pays a commit (an envelope in
+      phase 1) from coins that are not mining payouts.
 - [ ] TUI, StartOS preset field and action, later AxeOS and pickaxe.
 
 ## Phase 4: in the node

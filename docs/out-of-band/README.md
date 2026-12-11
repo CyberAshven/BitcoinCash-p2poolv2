@@ -26,7 +26,8 @@ blocks they work on and share its fee.
 | You mine in the pool, even with one Bitaxe | Sign a note about your transaction with your mining key and give it to the pool | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
 | An app that sends these often (an oracle, a DEX, a liquidity service) | Buy one Bitaxe (about $100) and you are in the row above, for years | About $100 once, then electricity | In the next block the pool finds |
 | You do not mine, but you are in a hurry | Pay someone who mines in the pool to send the note for you | Their price | In the next block the pool finds |
-| You do not mine and can wait a little | Put your transaction inside ordinary transactions (an envelope) and go offline | A carrying fee of about 1 to 1.5 satoshis per byte of your transaction (1,646 sat for a 1,102-byte one) | One block later (about a minute once blocks are one minute) |
+| You do not mine and can wait a little | Post a small paid commit naming your transaction, and hand the transaction to any pool node | The commit's fee, a price each node sets | One block later (about a minute once blocks are one minute) |
+| The same, before nodes pass notes to each other (phase 1 only) | Put your transaction inside ordinary transactions (an envelope) and go offline | A carrying fee of about 1 to 1.5 satoshis per byte of your transaction (1,646 sat for a 1,102-byte one) | One block later |
 | You find a block yourself | Put it in your own block | Nothing | When you find the block |
 
 In every row the sender also pays the transaction's own fee. That fee goes to
@@ -40,10 +41,15 @@ customer of one.
 **Privacy.** Mining keys carry no names, but a note signed with yours ties
 the transaction to your mining key and payout address. When that matters,
 press **Private** instead of **Fast** on the "Get a tx mined" page. Private
-sends the transaction as an envelope, which carries no mining key: nothing to
-set up, about a minute slower once blocks are one minute, and it costs the
-carrying fee. The wallet pays that fee from coins that did not come from your
-mining payouts. The transaction's own inputs still show whose coins it spends,
+pays a small commit, which carries no mining key: nothing to set up, about a
+minute slower once blocks are one minute, and it costs the commit's fee. The
+wallet pays that fee from coins that did not come from your mining payouts.
+
+**Why not the envelope.** The envelope puts a whole second copy of the
+transaction on chain only to prove the sender paid. Paying is a calculation,
+not storage, so the commit pays the same way in about 100 bytes. This matters
+more over time: fees can rise, and transactions will grow (post-quantum
+signatures are often kilobytes each). The transaction's own inputs still show whose coins it spends,
 as with any transaction.
 
 ### Miners in the pool
