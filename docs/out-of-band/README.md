@@ -37,12 +37,14 @@ once: it earns BCH from the pool, it gives its owner the fast way in, it helps
 secure Bitcoin Cash, and it makes its owner a member of the pool rather than a
 customer of one.
 
-**Privacy.** Your note is signed with your mining key, so it ties the
-transaction to that key and to the payout address in your shares. If that
-matters, give the Bitaxe a mining key and payout address used for nothing
-else, or have another miner send the note for you, or use an envelope. The
-transaction's own inputs still show whose coins it spends, as with any
-transaction.
+**Privacy.** Mining keys carry no names, but a note signed with yours ties
+the transaction to your mining key and payout address. When that matters,
+press **Private** instead of **Fast** on the "Get a tx mined" page. Private
+sends the transaction as an envelope, which carries no mining key: nothing to
+set up, about a minute slower once blocks are one minute, and it costs the
+carrying fee. The wallet pays that fee from coins that did not come from your
+mining payouts. The transaction's own inputs still show whose coins it spends,
+as with any transaction.
 
 ### Miners in the pool
 
