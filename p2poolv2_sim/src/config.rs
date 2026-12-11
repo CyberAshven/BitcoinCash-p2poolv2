@@ -38,9 +38,51 @@ impl SimNodeConfig {
             )
             .build()?
             .try_deserialize()?;
+        loaded.node.validate_stratum_difficulties()?;
         Ok(Self {
             node: loaded.node.with_bitcoin_cash_network_derived(),
             sim: loaded.sim,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use tempfile::Builder;
+
+    #[test]
+    fn load_accepts_sample_node_config() {
+        let sample = include_str!("../../config.sample.toml");
+        let mut file = Builder::new().suffix(".toml").tempfile().unwrap();
+        write!(
+            file,
+            "{sample}\n[sim]\nminer_address = \"sim-miner\"\nhashrate = 1.0\nblock_to_share_ratio = 1\n"
+        )
+        .unwrap();
+
+        let config = SimNodeConfig::load(file.path().to_str().unwrap()).unwrap();
+
+        assert_eq!(config.node.stratum.start_difficulty, 1000);
+    }
+
+    #[test]
+    fn load_rejects_zero_start_difficulty() {
+        let sample = include_str!("../../config.sample.toml")
+            .replace("start_difficulty = 1000\n", "start_difficulty = 0\n");
+        let mut file = Builder::new().suffix(".toml").tempfile().unwrap();
+        write!(
+            file,
+            "{sample}\n[sim]\nminer_address = \"sim-miner\"\nhashrate = 1.0\nblock_to_share_ratio = 1\n"
+        )
+        .unwrap();
+
+        let error = SimNodeConfig::load(file.path().to_str().unwrap()).unwrap_err();
+
+        assert_eq!(
+            error.to_string(),
+            "stratum.start_difficulty must be non-zero"
+        );
     }
 }
