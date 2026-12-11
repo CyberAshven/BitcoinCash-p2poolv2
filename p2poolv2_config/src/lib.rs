@@ -2266,6 +2266,14 @@ impl Config {
                 "stratum.maximum_difficulty must be non-zero".to_string(),
             ));
         }
+        if let Some(maximum) = self.stratum.maximum_difficulty
+            && self.stratum.minimum_difficulty > maximum
+        {
+            return Err(config::ConfigError::Message(
+                "stratum.minimum_difficulty must not be above stratum.maximum_difficulty"
+                    .to_string(),
+            ));
+        }
         Ok(())
     }
 
