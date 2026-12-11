@@ -2232,6 +2232,7 @@ impl Config {
         loaded.validate_tor_proxy()?;
         loaded.validate_api_port()?;
         loaded.validate_max_requests_per_second()?;
+        loaded.validate_stratum_difficulties()?;
         Ok(loaded.with_bitcoin_cash_network_derived())
     }
 
@@ -2242,6 +2243,17 @@ impl Config {
         if self.api.port == 0 {
             return Err(config::ConfigError::Message(
                 "api.port must be non-zero".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validate the stratum difficulty settings. `load` calls this; any
+    /// other loader of a `Config` should call it too.
+    pub fn validate_stratum_difficulties(&self) -> Result<(), config::ConfigError> {
+        if self.stratum.start_difficulty == 0 {
+            return Err(config::ConfigError::Message(
+                "stratum.start_difficulty must be non-zero".to_string(),
             ));
         }
         Ok(())

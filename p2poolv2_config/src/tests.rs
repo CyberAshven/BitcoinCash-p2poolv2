@@ -3,8 +3,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
+use std::io::Write;
 use p2poolv2_wallet::bch_share::{BchShareAddress, BchShareNetwork};
 use temp_env::{with_var, with_vars};
+use tempfile::Builder;
 use tokio_test::assert_err;
 
 /// The node key sits beside the store unless `node_key_path` names a
@@ -1537,4 +1539,49 @@ fn tls_listener_absent_parses_as_before() {
     assert!(parsed.tls_port.is_none());
     assert!(parsed.tls_cert_path.is_none());
     assert!(parsed.tls_key_path.is_none());
+}
+
+#[test]
+fn validate_accepts_sample_stratum_difficulties() {
+    let config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+
+    assert!(config.validate_stratum_difficulties().is_ok());
+}
+
+#[test]
+fn validate_rejects_zero_start_difficulty() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.start_difficulty = 0;
+
+    let error = config.validate_stratum_difficulties().unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "stratum.start_difficulty must be non-zero"
+    );
+}
+
+#[test]
+fn load_rejects_zero_start_difficulty_in_file() {
+    let sample = include_str!("../../config.sample.toml")
+        .replace("start_difficulty = 1000\n", "start_difficulty = 0\n");
+    let mut file = Builder::new().suffix(".toml").tempfile().unwrap();
+    file.write_all(sample.as_bytes()).unwrap();
+
+    let error = Config::load(file.path().to_str().unwrap()).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "stratum.start_difficulty must be non-zero"
+    );
 }
