@@ -28,7 +28,7 @@ four weeks for one focused developer; everything is about two to three months.
 - [x] Design settled on #194: share-key ticket first, the 11 ticket rules,
       the 0-conf rules, money, operator experience.
       ([issue body](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194),
-      [reply](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7583179385))
+      [reply](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7615998354))
 - [x] Checked in code that `ShareBlock` carries no template transactions, so no
       share-chain rule is needed. (`p2poolv2_lib/src/shares/share_block/mod.rs`)
 - [x] Envelope carrier and watcher proven on BCHN regtest: 21 experiments, 186
@@ -51,16 +51,19 @@ four weeks for one focused developer; everything is about two to three months.
       possible, so the watcher must refuse it). Confirmed: a double spend signed
       that way makes no proof and leaves the payment at score 1.
       (`commit_probe.py`, `dddc9e9`)
-- [ ] Lab: two payloads on one coin in the same block under the no-auction rule.
+- [x] toorik2's review of the design at `c42bb8a1`: burned commit price,
+      bytes deadline, same-block draw, one commit per transaction, package
+      hash, one-week lookback for slots, and the stale-job finding, all taken
+      into [Design](design.md). (lab `dddc9e9`)
+- [ ] Lab: two payloads on one coin in the same block, settled by the draw.
 - [x] toorik2's `PROPOSAL.md` brought in line with [Design](design.md): two
       ways in (share-key ticket and envelope, no coin bond), packages allowed,
       no fee ranking inside a block. Marked superseded, pointing here.
       (`dddc9e9`)
-- [ ] Settle the [open questions](design.md#open-questions): same-block
-      conflicts, P2PKH by default, slots per share.
-- [ ] Simulator: how many announcement slots one share buys, and whether a
-      Bitaxe on weak shares gets enough of them (goal: one Bitaxe holds at
-      least two at the pool's size).
+- [ ] Settle the [open questions](design.md#open-questions): P2PKH by
+      default, slots per weak share, the deadline for a blind note's bytes.
+- [ ] Simulator: slots per weak share over a one-week lookback (starting
+      point: about two), and how long a new Bitaxe waits for its first.
 
 ## A chipnet trial with no new code
 
@@ -91,10 +94,13 @@ Taking transactions in:
       `hashblock`, `p2poolv2_lib/src/stratum/zmq_listener.rs`, or the node P2P
       listener, `p2poolv2_lib/src/stratum/node_p2p_listener.rs`).
 - [ ] Take a transaction handed to this node; match its txid.
-- [ ] Read envelope commits from blocks (tag, txid, size, expiry; the lab's
-      format without chunks) and match them to the bytes handed in.
-- [ ] Reorgs: forget what a removed block brought, and read back payloads it
-      had mined.
+- [ ] Read envelope commits from blocks (tag, txid or package hash, size,
+      expiry; the lab's format without chunks; one per transaction) and match
+      them to the bytes handed in. The price is the value burned in the data
+      output; fetch in order of the amount burned, with a cap on claimed bytes
+      per block; a commit whose bytes miss the next block is void.
+- [ ] Reorgs: forget what a removed block brought, and hold again at once the
+      payloads it had mined.
 - [ ] Stores with caps: held, waiting, without a verdict; ordered by fee per
       byte.
 
@@ -108,19 +114,22 @@ Judging a payload:
 - [ ] The bar from size and measured check time; settings for hops, margin and
       round trip.
 - [ ] Proposal of coinbase plus payload through `validate_block_proposal`
-      (`bitcoindrpc/src/lib.rs`), timed, with a check-time cap. Preferably on
-      a second node from `[[submit_nodes]]`.
+      (`bitcoindrpc/src/lib.rs`), timed; the time goes into the bar, with no
+      cap per transaction. Preferably on a second node from
+      `[[submit_nodes]]`.
 - [ ] Packages: parent first, fee over the whole package, one proposal, all or
       nothing, at most 25 transactions.
-- [ ] Two payloads on one coin: the earlier block holds; inside one block, no
-      fee ranking (the rule settled in research).
+- [ ] Two payloads on one coin: the earlier block holds; inside one block,
+      the lowest hash of (confirming block hash, txid) among rivals whose bytes
+      arrived in time and passed every check.
 
 Templates:
 
 - [ ] Insert held payloads into `BlockTemplate.transactions`
       (`p2poolv2_lib/src/stratum/work/block_template.rs`) in canonical txid
-      order; raise `coinbasevalue`; keep size and SigChecks under the limits
-      with the largest coinbase.
+      order; raise `coinbasevalue`; keep size, check time and SigChecks under
+      one block's room with the largest coinbase. What does not fit waits for
+      the next block.
 - [ ] Publish the plain template at once and the one with payloads when its
       checks are back, beside `relay_templates_learning_prevs`
       (`p2poolv2_lib/src/node/bch_header_feeder.rs`), which already alters and
@@ -137,6 +146,10 @@ Protecting 0-conf:
 - [ ] Drop a held payload as soon as a public spend of its coin appears, and
       replace live jobs at once with `clean_jobs`
       (`p2poolv2_lib/src/stratum/work/notify.rs`).
+- [ ] Remove the jobs that carry a dropped payload from the job tracker. Today
+      a job lives 15 to 30 minutes and a share for it is still submitted as a
+      block (`p2poolv2_lib/src/stratum/work/tracker/mod.rs`,
+      `p2poolv2_lib/src/stratum/message_handlers/submit.rs`).
 - [ ] Build the double-spend proof from both spends and send it to the node as
       a peer, with the message name taken from the node, not hard-coded.
 - [ ] Do the same when a newly read envelope commit names a transaction that
@@ -147,8 +160,8 @@ Evidence:
 - [ ] Port the lab's experiments to Rust: integration tests and a regtest
       harness in `p2poolv2_tools`, following
       `.agents/skills/bch-e2e-evidence`.
-- [ ] Every rule tested one step either side of its limit (input cap, check
-      time cap, package size, expiry, 65 bytes).
+- [ ] Every rule tested one step either side of its limit (input cap, block
+      check-time room, package size, expiry, bytes deadline, 65 bytes).
 - [ ] Config documented in `docs/miner-options.md`; CHANGELOG entry.
 
 ## Notes and envelopes between pool nodes
@@ -162,45 +175,51 @@ Peers already negotiate request-response versions
 - [ ] Canonical bytes of the announcement: version, txid, claimed fee, claimed
       size, expiry, ticket. Two implementations must sign and verify the same
       bytes.
-- [ ] Ticket check: signature by a `miner_address` key with work in the window at
-      the fixed depth (the 100-share maturity point), weak shares included,
-      bought payout rights excluded.
-- [ ] Slots per share (from research), per listener, with a bounded queue
+- [ ] Ticket check: signature by a `miner_address` key with work in the last
+      week of shares (60,480) below the fixed depth (the 100-share maturity
+      point), weak shares included, bought payout rights excluded.
+- [ ] Slots per weak share (from research), per listener, with a bounded queue
       ordered by claimed fee.
 - [ ] An announcement lives to its own expiry once accepted.
 - [ ] Fetch on the same connection, with a size cap and a timeout; no fetch URL.
 - [ ] Split penalty: a false txid or fee claim costs the signing key its slots
-      for a full window; a consensus failure costs only that note's slot.
+      for a week; a failure only because an input was spent
+      (`bad-txns-inputs-missingorspent`) costs only that note's slot; any other
+      failure counts as a false claim.
 - [ ] Relay an accepted transaction to pool peers; never one that failed.
 - [ ] Message tag or protocol-version bump, so old nodes ignore it.
 - [ ] Tor and I2P: fetch and ban on the overlay the announcement used; no
       clearnet retry; I2P timeouts never apply to share relay.
-- [ ] Envelope: the wallet sends a transaction's bytes only once its commit
-      confirms, to a few pool nodes at once, over Tor where it can; accept
-      them if the commit's fee meets the node's price and the bytes hash to
-      the committed txid; pass them to pool peers.
+- [ ] Envelope: the wallet finds pool nodes from the pool's DNS seeds and
+      sends a transaction's bytes only once its commit confirms, to a few pool
+      nodes at once, over Tor where it can; accept them before the next block
+      if the commit burns at least the node's price and the bytes hash to the
+      committed txid; pass them to pool peers.
 - [ ] Relay for others: announce other people's transactions with spare
       slots; check the transaction pays the relay price through an output
       before announcing.
 - [ ] A higher bar for transactions that came in an envelope: twice the bar by
-      default, set per node. A transaction any accepted note names counts as
-      a note transaction.
+      default, set per node. A transaction keeps the route by which this
+      node first saw it.
 - [ ] Relay swap: a swap request (txid, claimed fee, claimed size) signed
-      with a share key that has work in the window; the relayer signs the
+      with a share key that has work in the last week, sent to a relayer
+      picked at random weighted by work; the relayer signs the
       note blind, marked "bytes follow"; the sender's node sends the bytes
       to a few pool nodes once it sees the note, over Tor when it has it; a local ledger per
       key (outstanding swaps up to the key's slots, relayers that relay back
-      served first); timeout, then another relayer, then offer Fast; drop
-      relayers that never announce. On by default; Private is the default
+      served first); timeout, then another relayer, then Private again later
+      or the envelope, Fast only if the miner picks it; a note whose bytes
+      never come is void after a short deadline; drop relayers that never
+      announce. On by default; Private is the default
       button.
 - [ ] Accept the bytes of a "bytes follow" note from any peer, only for a
       live note and only if they hash to its txid.
-- [ ] A relayer shifts a false-claim penalty to the asker by showing the
-      asker's signed swap request.
+- [ ] A blind relayer shifts a false-claim penalty, or any failure but a lost
+      race, to the asker by showing the asker's signed swap request.
 - [ ] At the same fee, hold note transactions before envelope transactions
-      when caps are reached.
-- [ ] Slots per unit of work set so one Bitaxe holds at least two; no fixed
-      floor per key, which splitting work across keys would multiply.
+      when a block's room is full.
+- [ ] About two slots per weak share in the last week; no fixed floor per
+      key, which splitting work across keys would multiply.
 
 ## Operator experience
 
@@ -213,16 +232,14 @@ Peers already negotiate request-response versions
 - [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
       picked for the sender, free slots for a miner.
 - [ ] On that page a miner gets two buttons: Private (relay swap, the
-      default) and Fast (own key, when no relayer answers); the envelope is there too, its fee paid from coins that are not
-      mining payouts.
+      default) and Fast (own key, if he picks it); the envelope is there too,
+      its price paid from coins that are not mining payouts.
+- [ ] A new miner sees when his first notes should come (his first weak
+      share), and meanwhile the envelope or a paid relayer.
+- [ ] The inclusion estimate from the pool's own blocks: which of them carried
+      the held transactions this node relayed.
 - [ ] The page shows a sender what his envelopes cost more than Fast and after
       how many more a Bitaxe pays for itself, with the steps to set one up.
 - [ ] "Relay for others" switch and price; relayers' prices listed next to the
       envelope's on the page; relay income on the dashboard.
 - [ ] TUI, StartOS preset field and action, later AxeOS and pickaxe.
-
-## Later: inside the node
-
-- [ ] A watcher inside BCHN or Knuth that keeps the transactions it has
-      checked for rebuilding blocks, so each adds one check, not one per hop
-      (the lab's `unwrap.patch` shows the effect).
