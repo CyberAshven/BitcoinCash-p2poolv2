@@ -7,6 +7,20 @@ changes a share-chain rule, so none needs a share-chain restart.
 Rough size, an estimate and not a measurement: phase 1 is about three to four
 weeks for one focused developer; all phases are about two to three months.
 
+## Before you write code
+
+- All code is Rust, as `AGENTS.md` requires. The Python lab is the reference
+  for what must happen, not code to translate line by line. Do not add
+  Python, JavaScript or shell tools.
+- The lab's experiments become Rust integration tests, and its regtest harness
+  becomes a tool in `p2poolv2_tools`.
+- Before each push: `cargo fmt --check`, `cargo clippy --workspace
+  --all-targets -- -D warnings` and `cargo nextest run --workspace`, all clean.
+- Test every limit one step either side of it.
+- If a change could make two nodes disagree about a share or a coinbase, stop:
+  it has become a share-chain rule, and it needs the maintainer's agreement
+  first (`.agents/skills/bch-share-chain-rules`).
+
 ## Phase 0: research
 
 - [x] Design settled on #194: three ways in, share-key ticket first, the 11
