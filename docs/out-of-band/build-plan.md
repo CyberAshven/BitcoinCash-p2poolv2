@@ -45,13 +45,17 @@ four weeks for one focused developer; everything is about two to three months.
 - [x] Knuth proposal mode drafted: k-nuth/kth#1169, head `9e43cae8`.
 - [ ] k-nuth/kth#1169 merged, or redesigned by the Knuth maintainer.
 - [ ] k-nuth/kth#1128 fixed (Knuth accepts transactions under 65 bytes).
-- [ ] Knuth-alone lab run again on Knuth 1.11.0 or later.
-- [ ] Lab: a P2PKH input signed with `SIGHASH_UTXOS` (expected: no proof is
-      possible, so the watcher must refuse it).
+- [x] Knuth-alone lab run again on Knuth 1.11.0 or later: the operation-cost
+      difference is gone; the 63- and 64-byte one (#1128) remains. (`dddc9e9`)
+- [x] Lab: a P2PKH input signed with `SIGHASH_UTXOS` (expected: no proof is
+      possible, so the watcher must refuse it). Confirmed: a double spend signed
+      that way makes no proof and leaves the payment at score 1.
+      (`commit_probe.py`, `dddc9e9`)
 - [ ] Lab: two payloads on one coin in the same block under the no-auction rule.
-- [ ] toorik2's `PROPOSAL.md` brought in line with [Design](design.md): two
+- [x] toorik2's `PROPOSAL.md` brought in line with [Design](design.md): two
       ways in (share-key ticket and envelope, no coin bond), packages allowed,
-      no fee ranking inside a block.
+      no fee ranking inside a block. Marked superseded, pointing here.
+      (`dddc9e9`)
 - [ ] Settle the [open questions](design.md#open-questions): same-block
       conflicts, P2PKH by default, slots per share.
 - [ ] Simulator: how many announcement slots one share buys, and whether a
