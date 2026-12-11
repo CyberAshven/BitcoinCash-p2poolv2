@@ -16,6 +16,7 @@ pub mod server;
 pub mod session;
 pub mod session_timeout;
 pub mod sv2;
+pub mod tls;
 pub mod util;
 pub(crate) mod validate_username;
 pub mod work;

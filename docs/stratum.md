@@ -18,6 +18,16 @@ is written in Rust in `p2poolv2_lib/src/stratum/`. Stratum V2 is served on
 while Stratum V1 is on, since it is plain text. A Bitcoin node, as upstream,
 needs `port` or `sv2_port`.
 
+Stratum V1 can also be served over TLS (`stratum+ssl://`) on `tls_port`,
+with `tls_cert_path` and `tls_key_path`, a PEM certificate chain and key such
+as Let's Encrypt's `fullchain.pem` and `privkey.pem` (`stratum/tls.rs`, from
+upstream). The node checks the pair when it starts and refuses to start on a
+bad one; it reads the files again every minute and serves a renewed
+certificate without a restart, keeping the old one if the new pair does not
+load. TLS connections share `max_connections` with the others. A Bitcoin
+Cash mainnet node refuses `tls_port` as it refuses `port`: mainnet serves
+Stratum V2 alone, which Noise encrypts.
+
 ## Components
 
 ```text

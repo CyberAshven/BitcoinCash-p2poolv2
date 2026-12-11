@@ -114,6 +114,15 @@ format and genesis re-pin.
 
 ### Added
 
+- An optional Stratum V1 listener over TLS (`stratum+ssl://`):
+  `[stratum] tls_port`, `tls_cert_path` and `tls_key_path`, all three or
+  none. The certificate pair is checked at start, read again every minute
+  and served renewed without a restart; each handshake has 10 seconds and
+  shares `max_connections`, and a closing connection sends close_notify.
+  Every Stratum V1 write is now flushed. On Bitcoin Cash it is for test
+  networks only, as `port` is: a mainnet node refuses `tls_port`, and it
+  must differ from `sv2_port`. Stratum V2 keeps its Noise encryption
+  (upstream `p2poolv2` #831, #854, #870; `rcgen` 0.14.10 for the tests).
 - Multi-node `sim` integration tests exercising partition heals, concurrent
   mining convergence, late joiners, restarts, and stale shares beyond uncle
   depth (upstream `p2poolv2` #833, #836, #837).

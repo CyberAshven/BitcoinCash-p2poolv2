@@ -75,6 +75,7 @@ codec_sv2 = { version = "8.1.0", features = ["noise_sv2"] }
 noise_sv2 = "2.1.0"
 mining_sv2 = "13.0.0"
 template_distribution_sv2 = "8.0.0"
+tokio-rustls = { workspace = true }
 
 [dev-dependencies]
 libauth.workspace = true
@@ -94,6 +95,7 @@ mockall_double.workspace = true
 temp-env = { workspace = true }
 tokio-test.workspace = true
 criterion.workspace = true
+rcgen = { workspace = true }
 
 [[bench]]
 name = "pplns_window"

@@ -138,6 +138,15 @@ hostname = "0.0.0.0"
 # without Stratum V2 firmware. Pickaxe can translate for those devices
 # instead. Miners connect over Stratum V2, on sv2_port below.
 # port = 3333
+# Stratum V1 over TLS (stratum+ssl://host:tls_port), for test networks only,
+# as port above: a mainnet node refuses it. It encrypts Stratum V1 for test
+# miners outside your own network and needs no plain port beside it. Point
+# these at your certificate chain and private key in PEM form, for example
+# from Let's Encrypt. The files are checked for changes every minute and
+# reloaded, so renewals need no restart.
+# tls_port = 3334
+# tls_cert_path = "/etc/letsencrypt/live/pool.example.com/fullchain.pem"
+# tls_key_path = "/etc/letsencrypt/live/pool.example.com/privkey.pem"
 # Set true once dial_peers lists a node of a running share chain, so miners
 # connect only after this node has synced it. A new share chain never looks
 # current, so leave it false when you start one: with true, the first node's
