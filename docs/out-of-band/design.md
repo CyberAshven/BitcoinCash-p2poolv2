@@ -78,7 +78,10 @@ full-time miner securing the chain and paying the pool. By the time the attack
 is large, it has become mining. His announcements still have to clear each
 listener's bar.
 
-Being a miner alone is not enough to reach other miners' blocks: a share
+Build your own transaction, mine your own transaction: a miner's own node
+holds his transaction in its template, so any block his miner finds carries
+it, even a Bitaxe's rare one. The fee is still shared across the window. But
+being a miner alone is not enough to reach other miners' blocks: a share
 carries no template transactions, so a transaction in your own template is
 mined only in blocks you find. The announcement is what puts it in everyone
 else's.
