@@ -100,10 +100,12 @@ Fast, relay swap, the lower minimum and being held first are on by default;
 relaying for others for money is a switch. Each node sets the envelope's
 higher minimum, twice the usual by default, and that extra goes to the pool.
 Each weak share your Bitaxe found in the last week gives you about two
-notes: about 18 a week at today's numbers. A new Bitaxe gets its first notes
-once it finds its first weak share, about a day after you plug it in. Keys
-cost nothing to make, so a key with no work gets no free notes; otherwise
-they would be free spam.
+notes: about 18 a week at today's numbers. That is a total for the week,
+not a number you can reuse: a day of mining gives 2 or 3. If your Bitaxe
+loses its connection you lose nothing; its shares stay in the week. A new
+Bitaxe gets its first notes once it finds its first weak share, about a day
+after you plug it in. Keys cost nothing to make, so a key with no work gets
+no free notes; otherwise they would be free spam.
 
 **Private and Fast, in plain words.** A miner gets two buttons, both free.
 
