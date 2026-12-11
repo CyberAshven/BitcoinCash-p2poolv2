@@ -355,8 +355,15 @@ is the same array either way.
 
 ```json
 [{"bitcoin_height":289001,"bitcoin_blockhash":"0000...","share_blockhash":"47fb...",
-  "bitcoin_time":1792675942,"miner_bitcoin_address":"bchtest:qr..."}]
+  "bitcoin_time":1792675942,"miner_bitcoin_address":"bchtest:qr...",
+  "coinbase_tag":"P2Poolv2 | Operator | BCHN 29.2.1 | ab3x"}]
 ```
+
+`coinbase_tag` is the coinbase tag of the share that carried the block,
+read from the share body in the node's store; it is `null` when that
+body has been pruned. The WASM dashboard reads it from this response,
+so opening a block page or the Blocks chart's donut never fires a
+`/share?hash=` lookup per block.
 
 Only blocks in the node's best chain are listed. A block a Bitcoin Cash
 reorganisation took out of it moves to `/orphaned_blocks`.

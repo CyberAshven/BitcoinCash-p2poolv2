@@ -261,6 +261,12 @@ pub struct FoundBlock {
     /// does not keep them yet.
     #[serde(default)]
     pub effort: Option<FoundBlockEffort>,
+    /// The coinbase tag of this find's share, read by the node from its
+    /// stored share body. `null` when that body was pruned or the
+    /// coinbase carries no tag, and absent (defaulting to `null`) from
+    /// a node that does not report it yet.
+    #[serde(default)]
+    pub coinbase_tag: Option<String>,
 }
 
 /// A found block's kept effort, as `/found_blocks` reports it.

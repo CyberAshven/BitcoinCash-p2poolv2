@@ -11,6 +11,8 @@ mod api;
 mod app;
 mod chart;
 mod connect;
+mod distribution;
+mod donut;
 mod format;
 mod layout;
 mod route;
