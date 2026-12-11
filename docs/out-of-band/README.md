@@ -13,6 +13,44 @@ This is research and design, tracked in
 Nothing here is built into the node yet, and getting P2Pool running on
 mainnet stays first. Nothing here is a consensus change or a share-chain rule.
 
+## Who does what, in plain words
+
+Two groups take part. **Senders** have an unusual transaction they want in a
+block. **Miners in the pool**, with a Bitaxe or a big machine, put it in the
+blocks they work on and share its fee.
+
+### Senders
+
+| Who you are | What you do | What it costs you | When it is mined |
+|---|---|---|---|
+| You mine in the pool, even with one Bitaxe | Sign a note about your transaction with your mining key and give it to the pool | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
+| An app that sends these often (an oracle, a DEX, a liquidity service) | Buy one Bitaxe (about $100) and you are in the row above, for years | About $100 once, then electricity | In the next block the pool finds |
+| You do not mine, but you are in a hurry | Pay someone who mines in the pool to send the note for you | Their price | In the next block the pool finds |
+| You do not mine and can wait a little | Put your transaction inside ordinary transactions (an envelope) and go offline | About 1 satoshi per byte, for about twice your transaction's size | One block later (about a minute once blocks are one minute) |
+| You find a block yourself | Put it in your own block | Nothing | When you find the block |
+
+In every row the sender also pays the transaction's own fee. That fee goes to
+the pool and is shared among its miners like any other fee.
+
+### Miners in the pool
+
+| What the miner's node does | Why |
+|---|---|
+| Checks every such transaction with its Bitcoin Cash node before using it | A transaction the network would reject never goes into a block, so the miner never loses a block over one |
+| Takes it only if the fee is worth the extra work and the slightly slower block | The fee has to pay for the risk; the node works out the price itself |
+| Puts it in the blocks it works on | Whichever pool miner finds the block, the fee is shared across the pool |
+| Never lets it replace a payment that is already public | Shops that accept payments before they confirm stay safe |
+| Lets the operator pick Balanced, Max earnings, Careful or Off | One switch, on by default; no need to understand the numbers |
+
+### When someone tries to cheat
+
+| Who | What happens |
+|---|---|
+| Someone sends a flood of notes from a miner | Each note needs real mining work, so the flood costs electricity, and that work also helps the pool |
+| Someone sends a flood of envelopes | Each envelope pays its fee to miners whether the transaction inside is good or not |
+| Someone sends a transaction the network would reject | The check catches it and it never reaches a block; a miner who sent it loses its notes for a while |
+| Someone tries to swap a payment for a different one | The first one seen wins, and for payments to ordinary addresses a warning goes out to shops |
+
 ## Pages
 
 | Page | What it holds |

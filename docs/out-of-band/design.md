@@ -47,7 +47,8 @@ Words used here:
 
 ## Ways in
 
-Every way in ends in the same checks and the same fee-ordered template.
+Every way in ends in the same checks and the same fee-ordered template. A
+plain-words table of who does what is in the [overview](README.md#who-does-what-in-plain-words).
 
 ### 1. P2Pool miner: share-key ticket (the default, and the original idea)
 
