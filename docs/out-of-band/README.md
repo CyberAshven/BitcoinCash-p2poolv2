@@ -26,7 +26,7 @@ blocks they work on and share its fee.
 | You mine in the pool, even with one Bitaxe | Sign a note about your transaction with your mining key and give it to the pool | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
 | An app that sends these often (an oracle, a DEX, a liquidity service) | Buy one Bitaxe (about $100) and you are in the row above, for years | About $100 once, then electricity | In the next block the pool finds |
 | You do not mine, but you are in a hurry | Pay someone who mines in the pool to send the note for you | Their price | In the next block the pool finds |
-| You do not mine and can wait a little | Put your transaction inside ordinary transactions (an envelope) and go offline | About 1 satoshi per byte, for about twice your transaction's size | One block later (about a minute once blocks are one minute) |
+| You do not mine and can wait a little | Put your transaction inside ordinary transactions (an envelope) and go offline | A carrying fee of about 1 to 1.5 satoshis per byte of your transaction (1,646 sat for a 1,102-byte one) | One block later (about a minute once blocks are one minute) |
 | You find a block yourself | Put it in your own block | Nothing | When you find the block |
 
 In every row the sender also pays the transaction's own fee. That fee goes to
