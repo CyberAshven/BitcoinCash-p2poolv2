@@ -96,18 +96,55 @@ Envelope spam pays miners: the carriage fee is paid whether or not the payload
 turns out valid. A miner pays no carriage fee in blocks it finds itself, so it
 can make other watchers work for free, up to the space of its own blocks.
 
+**The envelope's flaw: it stores the payload twice.** The carriers put a full
+copy of the payload on chain, and then the payload itself is mined. That second
+copy does no work. What the carriage fee buys is a price paid up front, and a
+price is only a calculation: it needs no bytes on chain. Today the waste looks
+small, because fees are about 1 sat per byte. It will not stay small. Fees in
+fiat terms can rise, and the transactions this is for will grow (post-quantum
+signatures are often kilobytes each, and covenants that carry proofs can be
+larger), so a second
+copy of every large payload becomes a real cost to the sender and to every
+archive node. From phase 2 the [paid commit](#4-paid-commit-from-phase-2)
+replaces it. The full envelope stays only for phase 1, which adds nothing new
+on the wire.
+
 ### 3. Your own block
 
 Anyone can put anything consensus-valid into a block they find. That needs no
 ticket and is not part of this design.
 
+### 4. Paid commit (from phase 2)
+
+The envelope's commit transaction alone, without the chunks. Its data output
+already holds the tag, the payload's txid, its size and an expiry height.
+
+- The sender pays the commit's fee up front. Each node calculates the least
+  fee it asks from the payload's size and check cost, starting from what the
+  carriers would have cost.
+- The sender hands the payload's bytes to any P2Pool node (the "Get a tx
+  mined" page), which passes them to its pool peers once the commit confirms.
+  The bytes must hash to the committed txid, so no node can swap them, and a
+  node that sits on them can be skipped by giving them to another.
+- About 100 bytes on chain instead of a second copy of the payload.
+- The fee is paid whether the payload is valid or not, so miners are never
+  made to check for free.
+- No mining key is involved, so it is also the private way in for a miner.
+- The wait is one block, for the commit to confirm: an unconfirmed fee could
+  be spent elsewhere.
+- The commit's fee goes to whoever mines the commit, usually another pool. For
+  P2Pool it is a spam cost, not income; P2Pool earns the payload's own fee.
+
 ### Which way in
 
-- A miner, of any size, uses his share key.
+- A miner, of any size, uses his share key: next block, no extra cost.
 - A sender with no miner who wants the next block pays a miner to announce
-  the transaction with his share key. Otherwise he uses an envelope.
-- The envelope is the way in for those who do not mine, not a free shortcut:
-  its carrying fee is paid whether the payload is valid or not.
+  the transaction with his share key. Otherwise he pays a commit (an envelope
+  in phase 1).
+- A miner who wants privacy pays a commit. A miner never needs an envelope.
+- The paid routes are for occasional senders. Each node sets the commit fee,
+  and a regular sender finds a Bitaxe cheaper. That gap grows as fees and
+  transactions grow, so the reason to mine grows with them.
 
 ### Dropped ideas
 
@@ -139,8 +176,8 @@ pay the pool.
 - The miner's node is online anyway and serves the bytes, so the miner path
   does not need the sender to stay reachable.
 - Privacy: a share-key signature links the transaction to that mining
-  identity and the payout address in its shares. A sender who cares sends an
-  envelope (the Private button), which carries no mining key, or uses a miner
+  identity and the payout address in its shares. A sender who cares pays a
+  commit (the Private button), which carries no mining key, or uses a miner
   who announces for him.
 - Slot limits are per listener. A sender can spread announcements across
   listeners, but each queue stays bounded.
@@ -299,8 +336,8 @@ speak in money.
   quote ("needs at least X BCH; about Y% of the pool's hashrate takes it at
   this fee"), and the page picks the way in: share key if you mine, otherwise
   an envelope, or a miner who announces it for a price. A miner chooses Fast
-  (share key, next block) or Private (envelope, one block later, no link to
-  his mining key; the carrying fee is paid from coins that are not mining
+  (share key, next block) or Private (paid commit, one block later, no link
+  to his mining key; the commit fee is paid from coins that are not mining
   payouts). A miner also sees his free slots. The Y%
   can be estimated from the chain: confirmed envelopes are the same list for
   everyone, so a watcher can count which blocks included the valid ones
@@ -380,6 +417,7 @@ what the pool earns together.
 | 10 Dec 2026 | #194 body and reply | Operator experience: one switch, presets, always-on protections, "Get a tx mined" |
 | 10 Dec 2026 | Code check | No share-chain rule needed: `ShareBlock` carries no template transactions |
 | 10 Dec 2026 | toorik2's lab, `f878935` | Clean jobs needed; packages and the proof path work; one-minute blocks keep the bar |
-| 11 Dec 2026 | Maintainer | Privacy: a Private button that sends an envelope; rotating share keys left for later |
+| 11 Dec 2026 | Maintainer | Privacy: a Private button; rotating share keys left for later |
+| 11 Dec 2026 | Maintainer | The envelope stores the payload twice; a paid commit with the bytes handed to a node replaces it from phase 2; miners never need an envelope |
 | 11 Dec 2026 | Maintainer | Coin bond dropped: a sender with no miner pays a miner to announce, or uses an envelope; two ways in |
 | 11 Dec 2026 | Maintainer | No fee auction inside a block; clean jobs; live mempool feed; refuse `SIGHASH_UTXOS` P2PKH inputs; Knuth refuses under 65 bytes until #1128; keep it simple, no second network |
