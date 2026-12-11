@@ -111,7 +111,11 @@ so $100 buys access that does not come and go.
   about the fee, the other miner shows your signed request and you lose your
   notes, not him.
 - **Fast**: your node signs the note with your own mining key. It is there
-  for when no other miner answers or your node has no Tor.
+  for when no other miner answers.
+
+No Tor? Private still works, and nobody sees your transaction early. Without
+Tor your transaction leaves from your own node, so the nodes you connect to
+could guess it is yours. Tor is an extra, not a requirement.
 
 Only miners get either button.
 

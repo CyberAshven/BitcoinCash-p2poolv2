@@ -184,7 +184,7 @@ Peers already negotiate request-response versions
 - [ ] Relay swap: a swap request (txid, claimed fee, claimed size) signed
       with a share key that has work in the window; the relayer signs the
       note blind, marked "bytes follow"; the sender's node sends the bytes
-      over Tor to a few pool nodes once it sees the note; a local ledger per
+      to a few pool nodes once it sees the note, over Tor when it has it; a local ledger per
       key (outstanding swaps up to the key's slots, relayers that relay back
       served first); timeout, then another relayer, then offer Fast; drop
       relayers that never announce. On by default; Private is the default
@@ -209,8 +209,7 @@ Peers already negotiate request-response versions
 - [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
       picked for the sender, free slots for a miner.
 - [ ] On that page a miner gets two buttons: Private (relay swap, the
-      default) and Fast (own key, when no relayer answers or there is no
-      Tor); the envelope is there too, its fee paid from coins that are not
+      default) and Fast (own key, when no relayer answers); the envelope is there too, its fee paid from coins that are not
       mining payouts.
 - [ ] The page shows a sender what his envelopes cost more than Fast and after
       how many more a Bitaxe pays for itself, with the steps to set one up.
