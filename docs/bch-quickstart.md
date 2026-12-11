@@ -27,7 +27,8 @@ zmqpubhashblock=tcp://127.0.0.1:28332
 - BCHN fills templates only to `-percentblockmaxsize` of the block size limit
   (50% on mainnet by default). 100% is fine: the pool adds a coinbase with
   one output per miner in the PPLNS window, and when a full template leaves
-  too little room for it, the node drops BCHN's cheapest transactions.
+  too little room for it, the node drops BCHN's cheapest transactions. Light
+  templates are the exception, below.
 
 ### Or run BCHD
 
@@ -199,9 +200,10 @@ merkle branch, and a found block goes back as header and coinbase with
   `getblocktemplate`, with a warning logged once.
 - The node's mining size limit (`-blockmaxsize` or equivalent), the pool's
   coinbase and 89 bytes of header and transaction count must fit the block
-  size limit, or the node withdraws work and logs why. BCHN's default leaves
-  half the block on mainnet and regtest, none on chipnet: lower
-  `-blockmaxsize` there.
+  size limit, or the node withdraws work and logs why. BCHN keeps a light
+  template's transactions, so the pool cannot drop any to make room. BCHN's
+  default leaves half the block on mainnet and regtest, none on chipnet:
+  lower `-blockmaxsize` there.
 - Not with `[[submit_nodes]]`: only the node that made a template can
   complete its block.
 - BCHN writes each light job's transactions under `<datadir>/gbt/` and

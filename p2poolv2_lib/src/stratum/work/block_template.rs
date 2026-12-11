@@ -355,8 +355,22 @@ impl BlockTemplate {
     ///
     /// A light template lists no transactions and a Template Provider's
     /// template is the provider's to change, so neither is trimmed.
+    ///
+    /// The coinbase value loses the fees the node reports, so a node whose
+    /// fees do not add up would make the coinbase claim fees no longer in
+    /// the block. A template whose fees are more than its coinbase value is
+    /// therefore never trimmed.
     pub(crate) fn without_cheapest_transactions(&self, bytes: u64) -> Option<BlockTemplate> {
         if self.light.is_some() || self.provided.is_some() {
+            return None;
+        }
+        let total_fees = self
+            .transactions
+            .iter()
+            .try_fold(0u64, |total, transaction| {
+                total.checked_add(transaction.fee)
+            })?;
+        if total_fees > self.coinbasevalue {
             return None;
         }
         let count = self.transactions.len();
@@ -1012,19 +1026,23 @@ mod tests {
         assert!(template.without_cheapest_transactions(total + 1).is_none());
     }
 
-    /// Fees larger than the coinbase value are the node's error, not room.
+    /// Fees that add up to more than the coinbase value are the node's
+    /// error: nothing is trimmed, even when the dropped fee alone would fit.
     #[test]
     fn trimming_refuses_fees_above_the_coinbase_value() {
-        let mut template = template_with(vec![paying(bch_template_transaction(1), 10)]);
-        template.coinbasevalue = 9;
+        let mut template = template_with(vec![
+            paying(bch_template_transaction(1), 10),
+            paying(bch_template_transaction(2), 1_000),
+        ]);
+        template.coinbasevalue = 1_009;
         assert!(template.without_cheapest_transactions(1).is_none());
-        template.coinbasevalue = 10;
+        template.coinbasevalue = 1_010;
         assert_eq!(
             template
                 .without_cheapest_transactions(1)
                 .unwrap()
                 .coinbasevalue,
-            0
+            1_000
         );
     }
 

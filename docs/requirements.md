@@ -30,7 +30,10 @@ for development.
 - No wallet (`disablewallet=1` is fine) and no `txindex`. Pruning is fine.
 - Any `-percentblockmaxsize`, 100% included. When BCHN's template leaves
   too little room for the pool's coinbase, the node drops BCHN's cheapest
-  transactions until it fits.
+  transactions until it fits. Light templates
+  (`template_source = "rpc_light"`) cannot be trimmed, as BCHN keeps their
+  transactions: they still need room left by `-blockmaxsize`
+  ([Light templates](bch-quickstart.md#light-templates)).
 
 ### The P2Poolv2 node
 
