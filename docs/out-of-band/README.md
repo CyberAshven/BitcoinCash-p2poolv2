@@ -38,6 +38,14 @@ once: it earns BCH from the pool, it gives its owner the fast way in, it helps
 secure Bitcoin Cash, and it makes its owner a member of the pool rather than a
 customer of one.
 
+**The order, for a miner:**
+
+1. Build your own transaction.
+2. Connect your Bitaxe to your own P2Pool node.
+3. Your node sends the note to the pool.
+4. Whoever finds the next block mines it: usually another pool miner, but it
+   may be your own Bitaxe too. Either way the pool shares the fee.
+
 **A Bitaxe buys access, not luck.** You do not have to find the block
 yourself. Your note reaches every node in the pool, and whichever pool miner
 finds the next block includes your transaction. So how soon it is mined
