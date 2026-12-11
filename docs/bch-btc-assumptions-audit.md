@@ -57,7 +57,7 @@ test runs on chipnet unless it needs block sizes chipnet cannot reach.
 | M6 | Uncle rate at 10-second shares on BCH | Three chipnet nodes on different continents for 48 hours; count uncles against shares | The share period | Open on chipnet; the network simulation puts it at 2.1% on 100 nodes |
 | M7 | Today's live block size limit | `getblockheader <tip> true` on a mainnet and a chipnet BCHN, reading `ablastate` | The floor figures | Open |
 | M8 | Share-chain reorg depths | Count reorg depths in the chipnet nodes' logs for a week | `BCH_COINBASE_MATURITY` and a share buyer's confirmations | Open |
-| M9 | Coinbase room at full blocks | Fill the mempool past the limit with `-percentblockmaxsize=100` and a coinbase over 2 KB; the node must keep serving work and warn | A8 | Open |
+| M9 | Coinbase room at full blocks | Fill the mempool past the limit with `-percentblockmaxsize=100` and a coinbase over 2 KB; the node must keep serving work, drop the cheapest transactions and log it | A8 | Open; covered by a notifier test on a synthetic template |
 
 ## Done
 
@@ -72,7 +72,7 @@ on a fresh store.
 | A4 | Template Provider templates checked against a fixed 32 MB floor | BCHN's `ablastate.nextblocksizelimit` for the parent, the floor only as a fallback | no | #33 |
 | A5 | 32-bit `sizelimit` and `sigoplimit` | `u64` | no | #33 |
 | A6 | Full template every poll, decoded several times, an unread decoded cache | Cache dropped; light templates with `template_source = "rpc_light"`, `submitblocklight` for their blocks | no | #33, #41 |
-| A8 | An oversized final block stopped the node | Work is withdrawn until a template fits, and the operator is told to lower `-blockmaxsize` or `-percentblockmaxsize`; BCHN's template is never trimmed | no | #37 |
+| A8 | An oversized final block stopped the node | Work is withdrawn until a template fits. A BCHN template too full for the pool's coinbase has its cheapest transactions dropped, so `-percentblockmaxsize` may stay at 100% | no | #37, #300 |
 | A10 | Payouts limited to what `rust-bitcoin`'s `Address` holds | Token-aware CashAddr; P2PKH, P2SH20 and P2SH32 payout scripts; payees ordered by weight, ties by script bytes | yes | #33, #37 |
 | A11 | Two-week window cap from upstream | Kept after the window cap study: it binds only in the smallest pools, and a longer cap only costs nodes | no | #119 |
 | A12 | Depths sized by Bitcoin's 6,048-share maturity | Payout depth 121,063 and prune depth 242,126 from the 100-share maturity | yes | #33 |

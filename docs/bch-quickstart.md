@@ -25,8 +25,9 @@ zmqpubhashblock=tcp://127.0.0.1:28332
   checking again in 300s`). Mine one block first:
   `bitcoin-cli -regtest generatetoaddress 1 <bchreg: address>`.
 - BCHN fills templates only to `-percentblockmaxsize` of the block size limit
-  (50% on mainnet by default). Leave it below 100%: the pool adds a coinbase
-  with one output per miner in the PPLNS window.
+  (50% on mainnet by default). 100% is fine: the pool adds a coinbase with
+  one output per miner in the PPLNS window, and when a full template leaves
+  too little room for it, the node drops BCHN's cheapest transactions.
 
 ### Or run BCHD
 

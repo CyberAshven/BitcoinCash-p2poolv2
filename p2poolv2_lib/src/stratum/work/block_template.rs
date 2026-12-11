@@ -20,6 +20,12 @@ use std::collections::HashMap;
 /// node keeps for it.
 const MAX_TRANSACTION_COUNT_SIZE: u64 = 9;
 
+/// Bytes a template the pool trims for its coinbase keeps free beyond the
+/// coinbase it was trimmed for: the 1,000 bytes BCHN itself leaves, so a
+/// miner's own job, whose donation adds a payee to the same template, still
+/// fits.
+pub(crate) const TRIMMED_TEMPLATE_SPARE: u64 = 1_000;
+
 /// A light template's job (`template_source = "rpc_light"`): the node kept
 /// the template's transactions and gave their merkle branch instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -305,6 +311,140 @@ impl BlockTemplate {
         Ok(())
     }
 
+    /// The size of a block on this template with `coinbase`: the header,
+    /// the transaction count, the coinbase and the template's transactions.
+    /// `None` past `u64::MAX`.
+    fn bch_block_size(&self, coinbase: &Transaction) -> Option<u64> {
+        let prefix_size = Header::SIZE as u64
+            + VarInt(self.transactions.len() as u64 + 1).size() as u64
+            + coinbase.total_size() as u64;
+        self.transactions
+            .iter()
+            .try_fold(prefix_size, |size, transaction| {
+                size.checked_add(transaction.data.len() as u64 / 2)
+            })
+    }
+
+    /// How many bytes a block on this template with `coinbase` is over the
+    /// block size limit, or `None` when it fits. A light template and a
+    /// Template Provider's template are never trimmed, so they report
+    /// `None` and are left to [`Self::validate_bch_block_size`].
+    pub(crate) fn bch_block_excess(&self, coinbase: &Transaction) -> Option<u64> {
+        if self.light.is_some() || self.provided.is_some() {
+            return None;
+        }
+        let size = self.bch_block_size(coinbase).unwrap_or(u64::MAX);
+        (size > self.sizelimit).then(|| size - self.sizelimit)
+    }
+
+    /// This template without its cheapest transactions, enough of them that
+    /// a block on it is at least `bytes` smaller, or `None` when even every
+    /// transaction is not enough.
+    ///
+    /// BCHN fills its template up to `-percentblockmaxsize` of the block
+    /// size limit and leaves only 1,000 bytes for the coinbase; a pool
+    /// coinbase paying many miners can be larger. The pool then makes room
+    /// itself rather than ask the operator to leave part of every block
+    /// empty. It drops the transaction with the lowest fee per byte among
+    /// those no other template transaction spends, and repeats, so a kept
+    /// transaction never loses the parent it spends. BCHN's template is in
+    /// canonical (txid) order, not dependency order, and omits `depends`, so
+    /// the parents come from each transaction's inputs. The kept
+    /// transactions keep their order, `depends` is renumbered, and the
+    /// coinbase value loses the dropped fees.
+    ///
+    /// A light template lists no transactions and a Template Provider's
+    /// template is the provider's to change, so neither is trimmed.
+    pub(crate) fn without_cheapest_transactions(&self, bytes: u64) -> Option<BlockTemplate> {
+        if self.light.is_some() || self.provided.is_some() {
+            return None;
+        }
+        let count = self.transactions.len();
+        let index_of: HashMap<Txid, usize> = self
+            .transactions
+            .iter()
+            .enumerate()
+            .filter_map(|(index, transaction)| {
+                transaction
+                    .txid
+                    .parse::<Txid>()
+                    .ok()
+                    .map(|txid| (txid, index))
+            })
+            .collect();
+        let mut parents: Vec<Vec<usize>> = Vec::with_capacity(count);
+        let mut children = vec![0usize; count];
+        for (index, template_transaction) in self.transactions.iter().enumerate() {
+            let transaction = Transaction::try_from(template_transaction).ok()?;
+            let mut spent: Vec<usize> = transaction
+                .input
+                .iter()
+                .filter_map(|input| index_of.get(&input.previous_output.txid).copied())
+                .filter(|parent| *parent != index)
+                .collect();
+            spent.sort_unstable();
+            spent.dedup();
+            for parent in &spent {
+                children[*parent] += 1;
+            }
+            parents.push(spent);
+        }
+
+        let size = |index: usize| self.transactions[index].data.len() as u64 / 2;
+        let mut leaves: std::collections::BinaryHeap<CheapestFirst> = (0..count)
+            .filter(|index| children[*index] == 0)
+            .map(|index| CheapestFirst::new(index, self.transactions[index].fee, size(index)))
+            .collect();
+        let mut dropped = vec![false; count];
+        let (mut freed, mut dropped_fees) = (0u64, 0u64);
+        while freed < bytes {
+            let leaf = leaves.pop()?;
+            dropped[leaf.index] = true;
+            freed = freed.saturating_add(leaf.size);
+            dropped_fees = dropped_fees.checked_add(leaf.fee)?;
+            for parent in &parents[leaf.index] {
+                children[*parent] -= 1;
+                if children[*parent] == 0 {
+                    leaves.push(CheapestFirst::new(
+                        *parent,
+                        self.transactions[*parent].fee,
+                        size(*parent),
+                    ));
+                }
+            }
+        }
+
+        let mut new_position = vec![0u32; count];
+        let mut kept = 0u32;
+        for (index, position) in new_position.iter_mut().enumerate() {
+            if !dropped[index] {
+                kept += 1;
+                *position = kept;
+            }
+        }
+        let mut trimmed = self.clone();
+        trimmed.coinbasevalue = self.coinbasevalue.checked_sub(dropped_fees)?;
+        trimmed.transactions = self
+            .transactions
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !dropped[*index])
+            .map(|(_, transaction)| {
+                let mut transaction = transaction.clone();
+                transaction.depends = transaction
+                    .depends
+                    .iter()
+                    .filter_map(|depend| {
+                        let old = usize::try_from(*depend).ok()?.checked_sub(1)?;
+                        new_position.get(old).copied().filter(|new| *new != 0)
+                    })
+                    .collect();
+                transaction
+            })
+            .collect();
+        Some(trimmed)
+    }
+
     /// Check the final size of an already validated BCH template with its coinbase.
     /// A light template is checked with the node's mining size limit in place
     /// of its transactions' bytes ([`LightJob::validate_block_size`]).
@@ -312,31 +452,53 @@ impl BlockTemplate {
         if let Some(light) = &self.light {
             return light.validate_block_size(self.sizelimit, coinbase);
         }
-        let prefix_size = Header::SIZE
-            + VarInt(self.transactions.len() as u64 + 1).size()
-            + coinbase.total_size();
-        let block_size = self
-            .transactions
-            .iter()
-            .try_fold(prefix_size, |size, transaction| {
-                size.checked_add(transaction.data.len() / 2)
-            });
-        if block_size.is_none_or(|size| size as u64 > self.sizelimit) {
-            let size = block_size.map_or_else(
-                || "more than usize::MAX".to_string(),
-                |size| size.to_string(),
-            );
+        let block_size = self.bch_block_size(coinbase);
+        if block_size.is_none_or(|size| size > self.sizelimit) {
+            let size = block_size
+                .map_or_else(|| "more than u64::MAX".to_string(), |size| size.to_string());
             return Err(WorkError {
                 message: format!(
-                    "BCH block of {size} bytes including its {}-byte coinbase exceeds BCHN's block \
-                     size limit of {} bytes. Lower BCHN's -blockmaxsize or \
-                     -percentblockmaxsize so its templates leave room for the pool's coinbase",
+                    "BCH block of {size} bytes including its {}-byte coinbase exceeds the block \
+                     size limit of {} bytes",
                     coinbase.total_size(),
                     self.sizelimit
                 ),
             });
         }
         Ok(())
+    }
+}
+
+/// A template transaction ordered so a max-heap pops the lowest fee per byte
+/// first, and of equal rates the latest in the template, so the order is the
+/// same on every run.
+#[derive(Debug, PartialEq, Eq)]
+struct CheapestFirst {
+    index: usize,
+    fee: u64,
+    size: u64,
+}
+
+impl CheapestFirst {
+    fn new(index: usize, fee: u64, size: u64) -> Self {
+        Self { index, fee, size }
+    }
+}
+
+impl Ord for CheapestFirst {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // fee/size < other.fee/other.size, compared without division.
+        let rate = u128::from(self.fee) * u128::from(other.size.max(1));
+        let other_rate = u128::from(other.fee) * u128::from(self.size.max(1));
+        other_rate
+            .cmp(&rate)
+            .then_with(|| self.index.cmp(&other.index))
+    }
+}
+
+impl PartialOrd for CheapestFirst {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
     }
 }
 
@@ -714,6 +876,171 @@ mod tests {
                 .message
                 .contains("merkle branch")
         );
+    }
+
+    /// `transaction` with `fee`.
+    fn paying(mut transaction: TemplateTransaction, fee: u64) -> TemplateTransaction {
+        transaction.fee = fee;
+        transaction
+    }
+
+    /// A template transaction like `bch_template_transaction(index)` that
+    /// spends output 0 of `parent`.
+    fn spending(parent: &TemplateTransaction, index: u32, fee: u64) -> TemplateTransaction {
+        let mut transaction = Transaction::try_from(&bch_template_transaction(index)).unwrap();
+        transaction.input[0].previous_output = bitcoin::OutPoint {
+            txid: parent.txid.parse().unwrap(),
+            vout: 0,
+        };
+        let txid = transaction.compute_txid().to_string();
+        TemplateTransaction {
+            data: bitcoin::consensus::encode::serialize_hex(&transaction),
+            txid: txid.clone(),
+            hash: txid,
+            depends: Vec::new(),
+            fee,
+            sigops: 0,
+            weight: 0,
+        }
+    }
+
+    fn template_with(transactions: Vec<TemplateTransaction>) -> BlockTemplate {
+        let mut template: BlockTemplate = serde_json::from_str(BCHN_TEMPLATE).unwrap();
+        template.transactions = transactions;
+        template
+    }
+
+    fn txids(template: &BlockTemplate) -> Vec<&str> {
+        template
+            .transactions
+            .iter()
+            .map(|transaction| transaction.txid.as_str())
+            .collect()
+    }
+
+    /// The excess is the bytes past the limit: none at the exact limit, one
+    /// a byte below it.
+    #[test]
+    fn bch_block_excess_is_none_at_the_limit_and_one_a_byte_below() {
+        let mut template = template_with(vec![bch_template_transaction(1)]);
+        let coinbase = test_coinbase_transaction(1);
+        template.sizelimit = template.bch_block_size(&coinbase).unwrap();
+        assert_eq!(template.bch_block_excess(&coinbase), None);
+        template.sizelimit -= 1;
+        assert_eq!(template.bch_block_excess(&coinbase), Some(1));
+    }
+
+    /// Freeing exactly one transaction's bytes drops only the cheapest per
+    /// byte; one byte more drops the next cheapest too. The kept ones keep
+    /// their order and the coinbase value loses the dropped fees.
+    #[test]
+    fn trimming_drops_the_cheapest_transactions_by_the_byte() {
+        let first = paying(bch_template_transaction(1), 300);
+        let second = paying(bch_template_transaction(2), 100);
+        let third = paying(bch_template_transaction(3), 200);
+        let size = first.data.len() as u64 / 2;
+        let template = template_with(vec![first.clone(), second.clone(), third.clone()]);
+
+        let trimmed = template.without_cheapest_transactions(size).unwrap();
+        assert_eq!(txids(&trimmed), vec![&first.txid, &third.txid]);
+        assert_eq!(trimmed.coinbasevalue, template.coinbasevalue - 100);
+
+        let trimmed = template.without_cheapest_transactions(size + 1).unwrap();
+        assert_eq!(txids(&trimmed), vec![&first.txid]);
+        assert_eq!(trimmed.coinbasevalue, template.coinbasevalue - 300);
+    }
+
+    /// Nothing to free drops nothing.
+    #[test]
+    fn trimming_zero_bytes_keeps_every_transaction() {
+        let template = template_with(vec![paying(bch_template_transaction(1), 5)]);
+        let trimmed = template.without_cheapest_transactions(0).unwrap();
+        assert_eq!(txids(&trimmed), txids(&template));
+        assert_eq!(trimmed.coinbasevalue, template.coinbasevalue);
+    }
+
+    /// A parent is never dropped while a kept transaction spends it, even
+    /// when it pays the least: the cheapest transaction nothing spends goes
+    /// first, and the parent only after its child.
+    #[test]
+    fn trimming_keeps_a_parent_while_its_child_stays() {
+        let parent = paying(bch_template_transaction(1), 0);
+        let child = spending(&parent, 2, 1_000);
+        let other = paying(bch_template_transaction(3), 50);
+        let size = parent.data.len() as u64 / 2;
+        let template = template_with(vec![child.clone(), other.clone(), parent.clone()]);
+
+        let trimmed = template.without_cheapest_transactions(size).unwrap();
+        assert_eq!(txids(&trimmed), vec![&child.txid, &parent.txid]);
+
+        let trimmed = template
+            .without_cheapest_transactions(2 * size + 1)
+            .unwrap();
+        assert!(trimmed.transactions.is_empty());
+        assert_eq!(trimmed.coinbasevalue, template.coinbasevalue - 1_050);
+    }
+
+    /// A kept transaction's `depends` names its parent's new position.
+    #[test]
+    fn trimming_renumbers_depends() {
+        let cheap = paying(bch_template_transaction(1), 0);
+        let parent = paying(bch_template_transaction(2), 500);
+        let mut child = spending(&parent, 3, 500);
+        child.depends = vec![2];
+        let size = cheap.data.len() as u64 / 2;
+        let template = template_with(vec![cheap, parent.clone(), child.clone()]);
+
+        let trimmed = template.without_cheapest_transactions(size).unwrap();
+        assert_eq!(txids(&trimmed), vec![&parent.txid, &child.txid]);
+        assert_eq!(trimmed.transactions[1].depends, vec![1]);
+    }
+
+    /// Every transaction is not enough: one byte more than they all hold
+    /// cannot be freed, their exact total can.
+    #[test]
+    fn trimming_more_than_every_transaction_holds_gives_up() {
+        let template = template_with(vec![
+            paying(bch_template_transaction(1), 1),
+            paying(bch_template_transaction(2), 2),
+        ]);
+        let total: u64 = template
+            .transactions
+            .iter()
+            .map(|transaction| transaction.data.len() as u64 / 2)
+            .sum();
+        assert!(template.without_cheapest_transactions(total).is_some());
+        assert!(template.without_cheapest_transactions(total + 1).is_none());
+    }
+
+    /// Fees larger than the coinbase value are the node's error, not room.
+    #[test]
+    fn trimming_refuses_fees_above_the_coinbase_value() {
+        let mut template = template_with(vec![paying(bch_template_transaction(1), 10)]);
+        template.coinbasevalue = 9;
+        assert!(template.without_cheapest_transactions(1).is_none());
+        template.coinbasevalue = 10;
+        assert_eq!(
+            template
+                .without_cheapest_transactions(1)
+                .unwrap()
+                .coinbasevalue,
+            0
+        );
+    }
+
+    /// A light template lists no transactions to drop and is never trimmed.
+    #[test]
+    fn a_light_template_is_never_trimmed() {
+        let mut template = template_with(Vec::new());
+        template.light = Some(LightJob {
+            job_id: "ec631dfd0a785808f1341c9c6596d8bd25c3e13a".to_string(),
+            merkle_branch: vec![TxMerkleNode::all_zeros()],
+            mining_block_size_limit: 16_000_000,
+        });
+        let coinbase = test_coinbase_transaction(1);
+        template.sizelimit = 81;
+        assert_eq!(template.bch_block_excess(&coinbase), None);
+        assert!(template.without_cheapest_transactions(0).is_none());
     }
 
     #[test]

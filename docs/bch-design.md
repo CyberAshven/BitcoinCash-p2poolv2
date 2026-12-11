@@ -172,11 +172,13 @@ Miner-facing rules are in [miner-options.md](miner-options.md#donation).
   `ablastate.nextblocksizelimit`). Each job is checked with the coinbase this
   node adds, against the same limit. BCHN fills templates only to
   `-percentblockmaxsize` of the limit (default 50% on mainnet, 100% on
-  chipnet) and always leaves 1,000 bytes for the coinbase, which today's
-  coinbase (at most 780 bytes) fits. A coinbase larger than the room BCHN
-  leaves makes the job fail, and the notifier then stops the node; an
-  operator paying many miners in the coinbase on a full mempool should keep
-  `-percentblockmaxsize` below 100%. Coinbase maturity (60,000 ticks: 100
+  chipnet) and always leaves 1,000 bytes for the coinbase. A pool coinbase
+  paying many miners can be larger than that. The node then drops BCHN's
+  transactions with the lowest fee per byte, never one a kept transaction
+  spends, until the coinbase fits with another 1,000 bytes to spare, and
+  pays the window again on the coinbase value less the dropped fees. A
+  Template Provider's template and a light template are never trimmed; one
+  that cannot fit withdraws the work until a template fits. Coinbase maturity (60,000 ticks: 100
   ten-minute or 1,000 one-minute blocks) is BCHN's rule on the payout
   outputs; the share chain keeps its own maturity for share outputs,
   `BCH_COINBASE_MATURITY` (100 shares) on Bitcoin Cash.

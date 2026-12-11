@@ -28,8 +28,9 @@ for development.
   with a long random `rpcpassword`. P2Poolv2 logs in with a user and
   password; it cannot read BCHN's `.cookie` file yet.
 - No wallet (`disablewallet=1` is fine) and no `txindex`. Pruning is fine.
-- `-percentblockmaxsize` below 100% (mainnet default 50%), to leave room for
-  the pool's coinbase.
+- Any `-percentblockmaxsize`, 100% included. When BCHN's template leaves
+  too little room for the pool's coinbase, the node drops BCHN's cheapest
+  transactions until it fits.
 
 ### The P2Poolv2 node
 
