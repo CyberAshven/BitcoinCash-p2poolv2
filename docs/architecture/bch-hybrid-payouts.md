@@ -348,10 +348,20 @@ of their leaves. Coinbase outputs have no dust rule (section 2).
   (`EXECUTOR_POLL_INTERVAL`). On each new tip it broadcasts the 1 sat/byte
   transactions of every tree whose coinbase has matured, root
   first, finishes the children of a 2 or 3 sat/byte root someone else
-  broadcast, and rebroadcasts until every transaction of one root variant
-  has been confirmed for 6 tips in a row (`SETTLED_TIPS`). A spent root
-  proves nothing about its children; a rejection, transport error or
-  missing input keeps descendants pending. Duplicates are harmless.
+  broadcast, and rebroadcasts until the tree has looked settled for 6 tips
+  in a row (`SETTLED_TIPS`). It looks settled when every transaction of one
+  root variant answers "already in chain", or when the coinbase's tree
+  output is spent on chain and every node transaction answers "already in
+  chain" or "missing inputs", none accepted or refused. BCHN and Knuth
+  answer "already in chain" (-27) only while a confirmed transaction has an
+  unspent output, and "missing inputs" (-25) once all are spent: every inner
+  node of a three-level tree, whose leaves spend it in the same block, and a
+  node whose payees spend their outputs at once. The covenant fixes the one
+  transaction that can spend each node's coin, so below a confirmed root a
+  missing input means the child is confirmed; a child still in the mempool
+  is accepted again. A spent root alone proves nothing about its children;
+  a rejection, a transport error or a transaction still waiting keeps the
+  tree pending. Duplicates are harmless.
 - **Data** (`store/payout_tree.rs`). Before a found block goes out, over
   Stratum V1, V2 or Job Declaration, the finding node stores the job's tree
   payees with the coinbase txid, root output, block height and hash; if that
@@ -480,8 +490,10 @@ and about 1,900 payees) are on
   ignored by default, run nightly on Knuth and on BCHN by the
   `payout-tree-regtest` job of `sim-nightly.yml`): a token-share coinbase
   with 700 payees (79 direct, a two-level tree for 621) that the executor
-  broadcasts only after maturity, each payee checked to the satoshi, and a
-  no-token coinbase over 100 KB paying 3,000 miners directly. The tests mine
+  broadcasts only after maturity, each payee checked to the satoshi; a
+  one-node tree whose payees spend both its outputs at once, which settles
+  though the node answers -25 for its confirmed root; and a no-token
+  coinbase over 100 KB paying 3,000 miners directly. The tests mine
   their own blocks over `submitblock`. Knuth needs k-nuth/kth#1131 (master
   from e48d8496, not in 1.9.0), whose `sendrawtransaction` answers the
   refusal codes the executor settles a tree on; the job builds that commit.
