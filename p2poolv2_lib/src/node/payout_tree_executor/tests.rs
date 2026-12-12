@@ -10,6 +10,7 @@ use crate::shares::bch_headers::KnownBchHeader;
 use bitcoin::hashes::Hash;
 use bitcoin::{PubkeyHash, ScriptBuf};
 use std::sync::{Arc, Mutex};
+use tempfile::tempdir;
 
 /// The height the stand-in node reports for every block: a chipnet block
 /// after its one-minute activation, where it matters.
@@ -640,6 +641,168 @@ async fn a_found_tree_is_kept() {
     let executor = PayoutTreeExecutor::new(FakeNode::new(0), store, payout_tree_channel().1);
 
     executor.keep(stored).await;
+}
+
+/// A kept tree is also saved in the folder.
+#[tokio::test]
+async fn a_kept_tree_is_saved_in_the_folder() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().join("payout_trees"));
+    let stored = stored_tree(3);
+    let mut store = ChainStoreHandle::default();
+    store.expect_get_payout_tree().returning(|_| Ok(None));
+    store
+        .expect_put_payout_tree()
+        .times(1)
+        .returning(|_| Ok(()));
+    let executor = PayoutTreeExecutor::new(FakeNode::new(0), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    executor.keep(stored.clone()).await;
+
+    assert_eq!(folder.trees().unwrap(), vec![stored]);
+}
+
+/// A validator hands over a found block's tree again when it validates the
+/// share again; a tree the store holds executed gets no new copy.
+#[tokio::test]
+async fn a_tree_the_store_holds_executed_is_not_saved_again() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    let mut executed = stored.clone();
+    executed.executed = true;
+    let mut store = ChainStoreHandle::default();
+    store
+        .expect_get_payout_tree()
+        .returning(move |_| Ok(Some(executed.clone())));
+    store.expect_put_payout_tree().returning(|_| Ok(()));
+    let executor = PayoutTreeExecutor::new(FakeNode::new(0), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    executor.keep(stored).await;
+
+    assert!(folder.trees().unwrap().is_empty());
+}
+
+/// The case of a flag day: the store is new and holds no tree, and the
+/// folder's copy goes back into it.
+#[tokio::test]
+async fn a_saved_tree_the_store_lacks_is_restored() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    folder.save(&stored).unwrap();
+    let expected = stored.clone();
+    let mut store = ChainStoreHandle::default();
+    store.expect_get_payout_tree().returning(|_| Ok(None));
+    store
+        .expect_put_payout_tree()
+        .withf(move |tree| *tree == expected)
+        .times(1)
+        .returning(|_| Ok(()));
+    let executor = PayoutTreeExecutor::new(FakeNode::new(0), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    executor.restore_saved_trees().await;
+
+    assert!(folder.holds(&stored.coinbase_txid));
+}
+
+/// A copy left behind for a tree the store holds executed is removed, not
+/// restored.
+#[tokio::test]
+async fn a_saved_tree_the_store_holds_executed_is_removed_at_start() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    folder.save(&stored).unwrap();
+    let mut executed = stored.clone();
+    executed.executed = true;
+    let mut store = ChainStoreHandle::default();
+    store
+        .expect_get_payout_tree()
+        .returning(move |_| Ok(Some(executed.clone())));
+    store.expect_put_payout_tree().never();
+    let executor = PayoutTreeExecutor::new(FakeNode::new(0), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    executor.restore_saved_trees().await;
+
+    assert!(!folder.holds(&stored.coinbase_txid));
+}
+
+/// A tree that went into the store without the executor, as a found
+/// block's does, or before the folder existed, is saved on the next tip,
+/// mature or not.
+#[tokio::test]
+async fn a_pending_tree_without_a_copy_is_saved_on_a_new_tip() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    let node = FakeNode::new(99);
+    let mut executor = PayoutTreeExecutor::new(
+        node.clone(),
+        store_with(stored.clone()),
+        payout_tree_channel().1,
+    )
+    .with_folder(folder.clone());
+
+    executor.execute_round().await;
+
+    assert!(node.sent().is_empty());
+    assert_eq!(folder.trees().unwrap(), vec![stored]);
+}
+
+/// Once a tree is marked executed its copy is removed.
+#[tokio::test]
+async fn an_executed_tree_is_removed_from_the_folder() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    let coinbase_txid = stored.coinbase_txid;
+    folder.save(&stored).unwrap();
+    let mut store = store_with(stored);
+    store
+        .expect_mark_payout_tree_executed()
+        .withf(move |txid| *txid == coinbase_txid)
+        .times(1)
+        .returning(|_| Ok(()));
+    let node = FakeNode::new(150);
+    *node.outcome.lock().unwrap() = BroadcastOutcome::InChain;
+    *node.root_unspent.lock().unwrap() = false;
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    for byte in 1..=SETTLED_TIPS as u8 {
+        node.advance_tip(byte);
+        executor.execute_round().await;
+    }
+
+    assert!(!folder.holds(&coinbase_txid));
+}
+
+/// The record of a block BCHN never learns is removed, and its copy with it.
+#[tokio::test]
+async fn an_expired_tree_of_an_unknown_block_is_removed_from_the_folder() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    let coinbase_txid = stored.coinbase_txid;
+    folder.save(&stored).unwrap();
+    let mut store = store_with(stored);
+    store
+        .expect_record_unknown_payout_tree_tip()
+        .times(1)
+        .returning(|_, _| Ok(true));
+    let node = FakeNode::new(0);
+    *node.confirmations.lock().unwrap() = None;
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    executor.execute_round().await;
+
+    assert!(!folder.holds(&coinbase_txid));
 }
 
 #[test]

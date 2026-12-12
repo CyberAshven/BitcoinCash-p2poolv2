@@ -35,6 +35,7 @@ use crate::node::p2p_message_handlers::senders::share_block::weak_shares_to_pref
 use crate::node::payout_tree_executor::{
     PayoutTreeExecutor, PayoutTreeSender, payout_tree_channel,
 };
+use crate::node::payout_tree_folder::PayoutTreeFolder;
 use crate::node::peer_book;
 use crate::node::request_response_handler::block_fetcher::{
     BlockFetcher, create_block_fetcher_channel,
@@ -641,7 +642,8 @@ fn start_payout_tree_executor(
     };
     let (sink, found) = payout_tree_channel();
     let executor = PayoutTreeExecutor::new(client, chain_store_handle.clone(), found)
-        .with_tick_schedule(bitcoin_cash_tick_schedule(config));
+        .with_tick_schedule(bitcoin_cash_tick_schedule(config))
+        .with_folder(PayoutTreeFolder::new(config.store.payout_tree_folder()));
     tokio::spawn(executor.run());
     Some(sink)
 }

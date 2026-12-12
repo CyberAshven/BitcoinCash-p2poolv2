@@ -45,11 +45,13 @@ use p2poolv2_lib::config::PayoutAddress;
 use p2poolv2_lib::node::payout_tree_executor::{
     PayoutTreeExecutor, SETTLED_TIPS, payout_tree_channel,
 };
+use p2poolv2_lib::node::payout_tree_folder::PayoutTreeFolder;
 use p2poolv2_lib::store::payout_tree::StoredPayoutTree;
 use p2poolv2_lib::test_utils::setup_test_chain_store_handle;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::str::FromStr;
+use tempfile::tempdir;
 
 /// The regtest node the tests mine on, from the environment.
 pub(crate) fn regtest_node() -> BitcoindRpcClient {
@@ -463,6 +465,110 @@ async fn node_regtest_settles_a_tree_whose_payees_spend_every_output() {
             .unwrap()
             .executed
     );
+}
+
+/// A flag day before a tree executes: the operator deletes the store and the
+/// node starts with a fresh one. The tree kept with the first store is saved
+/// in the folder beside it; the executor of the fresh store puts it back,
+/// broadcasts it after maturity, every payee is paid to the satoshi, and
+/// once the tree settles its copy is removed. Without the folder the fresh
+/// store holds no tree and nothing is ever broadcast.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_a_pending_tree_survives_a_fresh_store() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let next = next_block(&node).await;
+    let payouts = build_pplns_outputs(
+        next.coinbase_value,
+        &PplnsWeights::without_levels(weights(81, 0x35)),
+        &None,
+        None,
+        &None,
+        None,
+        PayoutSplit::for_chain(Chain::BitcoinCash, true),
+    )
+    .unwrap();
+    let tree = payouts.tree.clone().unwrap();
+    assert_eq!(tree.payees().len(), 2);
+    assert_eq!(tree.node_count(), 1);
+    let (coinbase, blockhash, height) = mine_coinbase(&node, &payouts).await;
+    let root_vout = coinbase
+        .output
+        .iter()
+        .position(|output| *output == tree.root_output())
+        .unwrap() as u32;
+    let stored = StoredPayoutTree::new(
+        &tree,
+        coinbase.compute_txid(),
+        root_vout,
+        blockhash,
+        height,
+        BlockHash::all_zeros(),
+    );
+    let folder_dir = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(folder_dir.path().join("payout_trees"));
+
+    let (old_store, old_store_dir) = setup_test_chain_store_handle(true).await;
+    let old_executor =
+        PayoutTreeExecutor::new(node.clone(), old_store.clone(), payout_tree_channel().1)
+            .with_folder(folder.clone());
+    old_executor.keep(stored.clone()).await;
+    assert!(folder.holds(&stored.coinbase_txid));
+    drop(old_executor);
+    drop(old_store);
+    drop(old_store_dir);
+
+    let (new_store, _new_store_dir) = setup_test_chain_store_handle(true).await;
+    assert!(
+        new_store
+            .get_payout_tree(&stored.coinbase_txid)
+            .unwrap()
+            .is_none()
+    );
+    let mut executor =
+        PayoutTreeExecutor::new(node.clone(), new_store.clone(), payout_tree_channel().1)
+            .with_folder(folder.clone());
+    executor.restore_saved_trees().await;
+    assert_eq!(
+        new_store.get_payout_tree(&stored.coinbase_txid).unwrap(),
+        Some(stored.clone())
+    );
+
+    mine(&node, 99).await;
+    executor.execute_round().await;
+    mine(&node, 1).await;
+    let root = tree
+        .node_transactions(1, stored.root_outpoint())
+        .unwrap()
+        .remove(0);
+    let root_txid = root.compute_txid();
+    let expected: Vec<Option<u64>> = root
+        .output
+        .iter()
+        .map(|output| Some(output.value.to_sat()))
+        .collect();
+    let held = vec![
+        utxo_value(&node, root_txid, 0).await,
+        utxo_value(&node, root_txid, 1).await,
+    ];
+    assert_eq!(held, expected);
+
+    for _ in 0..SETTLED_TIPS {
+        executor.execute_round().await;
+        mine(&node, 1).await;
+    }
+    executor.execute_round().await;
+    assert!(
+        new_store
+            .get_payout_tree(&stored.coinbase_txid)
+            .unwrap()
+            .unwrap()
+            .executed
+    );
+    assert!(!folder.holds(&stored.coinbase_txid));
 }
 
 /// A no-token share pays every miner directly: the node accepts a coinbase
