@@ -29,7 +29,7 @@ the node depends on what they speak and who builds the block template:
   [Pickaxe](https://github.com/CyberAshven/pickaxe-miner), built on the
   Stratum V2 reference implementation's crates, or the reference
   implementation's own Translator Proxy.
-- **Your own Knuth builds the templates:** Knuth speaks Stratum V2 itself.
+- **Your own Knuth builds the templates:** Knuth speaks Stratum V2 natively.
   It serves your Stratum V2 devices, builds their templates from your own
   mempool and declares each job to the P2Pool node with Job Declaration
   (Coinbase-Only keeps your transactions on your side). Stratum V1 devices
