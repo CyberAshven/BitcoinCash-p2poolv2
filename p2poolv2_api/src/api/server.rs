@@ -26,6 +26,7 @@ use p2poolv2_lib::shares::band::BAND_CAP_UNIT;
 use p2poolv2_lib::shares::share_block::ShareHeader;
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
 use p2poolv2_lib::stratum::work::tracker::{JobTracker, parse_coinbase};
+use p2poolv2_lib::utils::tcp_listener::bind_tcp_listeners;
 use p2poolv2_lib::{
     accounting::{payout::simple_pplns::SimplePplnsShare, stats::metrics::MetricsHandle},
     config::ApiConfig,
@@ -34,13 +35,13 @@ use p2poolv2_lib::{
 };
 use serde::Deserialize;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio::net::{TcpListener, lookup_host};
+use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
@@ -386,8 +387,8 @@ pub async fn start_api_server(
     }
     let app = build_router_with_history(app_state, app_config, history, web);
 
-    let addresses = resolve_addresses(&config.hostname, config.port).await?;
-    let (listeners, actual_port) = bind_addresses(&addresses).await?;
+    let (listeners, actual_port) =
+        bind_tcp_listeners(&config.hostname, config.port, "API server").await?;
     let has_login = config.auth_user.is_some() && config.auth_token.is_some();
     warn_listeners_without_login(&listeners, has_login, network)?;
 
@@ -404,76 +405,6 @@ pub async fn start_api_server(
         tokio::spawn(serve_listener(listener, app.clone(), stop_receiver.clone()));
     }
     Ok((shutdown_tx, actual_port))
-}
-
-/// Resolve the configured hostname and port to the socket addresses to
-/// bind, in resolver order with duplicates removed.
-///
-/// Resolvers can return the same address more than once (for example
-/// when /etc/hosts lists localhost on two lines); binding it twice
-/// would log a spurious bind failure. A lookup failure is returned with
-/// the hostname and port added, so the operator can tell which
-/// `api.hostname` value failed to resolve.
-async fn resolve_addresses(hostname: &str, port: u16) -> Result<Vec<SocketAddr>, io::Error> {
-    let resolved = lookup_host((hostname, port)).await.map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("API server could not resolve {hostname}:{port}: {error}"),
-        )
-    })?;
-    let mut addresses = Vec::with_capacity(resolved.size_hint().0);
-    for address in resolved {
-        if !addresses.contains(&address) {
-            addresses.push(address);
-        }
-    }
-    Ok(addresses)
-}
-
-/// Bind a listener on each address and return the listeners with their
-/// shared port.
-///
-/// When the requested port is 0 (used by tests; the node config rejects
-/// it), the port the OS picks for the first successful bind is reused
-/// for the remaining addresses, so all listeners share one port. An
-/// address that fails to bind is logged as a warning and skipped. If no
-/// address binds, returns the last bind error with context added, or
-/// `AddrNotAvailable` when there are no addresses.
-///
-/// Serving on a subset of the resolved addresses is intended policy,
-/// matching Bitcoin Core's RPC server: startup succeeds as long as at
-/// least one address binds, and each failed address is reported in the
-/// log.
-async fn bind_addresses(addresses: &[SocketAddr]) -> Result<(Vec<TcpListener>, u16), io::Error> {
-    let mut listeners = Vec::with_capacity(addresses.len());
-    let mut bound_port = addresses.first().map_or(0, SocketAddr::port);
-    let mut last_error = None;
-    for address in addresses {
-        let mut address = *address;
-        address.set_port(bound_port);
-        match TcpListener::bind(address).await {
-            Ok(listener) => {
-                let local_address = listener.local_addr()?;
-                info!("API server listening on {local_address}");
-                bound_port = local_address.port();
-                listeners.push(listener);
-            }
-            Err(error) => {
-                warn!("API server could not bind {address}: {error}");
-                last_error = Some(error);
-            }
-        }
-    }
-    if listeners.is_empty() {
-        let error = last_error.unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::AddrNotAvailable, "no addresses to bind")
-        });
-        return Err(io::Error::new(
-            error.kind(),
-            format!("API server could not bind any address: {error}"),
-        ));
-    }
-    Ok((listeners, bound_port))
 }
 
 /// Whether the API on `address` answers other computers with no login,

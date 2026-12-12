@@ -123,7 +123,7 @@ async fn bchn_declared_jobs_reach_both_real_nodes_over_noise() {
     let (template_sender, template_rx) = watch::channel(Some(Arc::clone(&prepared)));
     let authority = test_sv2_authority();
     let listener = bind("127.0.0.1", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let address = listener.first_local_addr().unwrap();
     let connection_limit = Arc::new(Semaphore::new(3));
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let server = tokio::spawn(serve(
@@ -620,7 +620,7 @@ async fn bchn_jobs_on_requested_payout_outputs_reach_both_real_nodes() {
     let (template_sender, template_rx) = watch::channel(Some(Arc::clone(&prepared)));
     let authority = test_sv2_authority();
     let listener = bind("127.0.0.1", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let address = listener.first_local_addr().unwrap();
     let connection_limit = Arc::new(Semaphore::new(3));
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let server = tokio::spawn(serve(
