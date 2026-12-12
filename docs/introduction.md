@@ -37,6 +37,9 @@ The decisions behind these: [Plan and decisions](bch-plan.md).
 - Run a node: [Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md),
   [Requirements](requirements.md), [Docker, Ansible and Umbrel](deployment.md).
 - Mine on a node: [Miner options](miner-options.md).
+- Join the share chain from your own pool software (Miningcore, CKPool, a
+  pool in C or C++, a private fork):
+  [Porting to other pool software](porting/README.md#find-your-page).
 - Risks: [Known attacks and threat model](known-attacks.md).
 - How it works, ported from upstream's documentation site (see the
   [port map](upstream-port-map.md)): [Why P2Poolv2](why-p2poolv2.md),

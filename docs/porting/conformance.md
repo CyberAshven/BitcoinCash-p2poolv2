@@ -1,8 +1,14 @@
 # Conformance checklist
 
+> Native peer: every milestone, in order. Beside a node: only
+> [BCH SV2 extensions](#bch-sv2-extensions).
+> [Find your page](README.md#find-your-page).
+
 What an implementation of this specification checks at each milestone of
 [README.md](README.md#milestones). Run every check against a reference
-P2Poolv2 node on chipnet, built from the commit the specification names.
+P2Poolv2 node on chipnet, built from the spec version you implement
+(`sharechain-spec-N`, [README.md](README.md#spec-versions)). None of the
+checks needs your source code: a closed-source port runs them the same way.
 
 There is no automated conformance suite that drives a foreign node yet.
 Reproduce the vectors in [vectors/](vectors/README.md) first: the reference

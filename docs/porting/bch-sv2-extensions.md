@@ -1,5 +1,8 @@
 # The BCH P2Pool Stratum V2 extensions are mandatory
 
+> Every route: beside a node and native peer alike.
+> [Find your page](README.md#find-your-page).
+
 Standard Stratum V2 cannot pay a P2Pool share, carry a Bitcoin Cash block,
 or show a miner the CashTokens merge-mined for them. A P2Pool node on
 Bitcoin Cash speaks five Stratum V2 extensions to close those gaps. Every

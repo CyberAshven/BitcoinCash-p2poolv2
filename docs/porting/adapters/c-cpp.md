@@ -1,5 +1,9 @@
 # Adapter: a pool written in C or C++
 
+> Beside a node: read [Before you start](#before-you-start). Native peer:
+> the whole page, after the [spec sections](../README.md#milestones).
+> [Find your page](../README.md#find-your-page).
+
 Scope: where the share chain fits in a mining pool written in C or C++
 that is not CKPool (for CKPool, see [ckpool.md](ckpool.md)). Every pool has
 the same few components; this page names them, says which section of
@@ -11,6 +15,11 @@ Reference symbols are at commit `5e6be0b6`; `lib/` stands for
 
 ## Before you start
 
+- A modified fork, or a closed one, and how a pool keeps up when the
+  share-chain rules change: [Keeping up with rule changes](../README.md#keeping-up-with-rule-changes)
+  and [Private and modified forks](../README.md#private-and-modified-forks).
+  Beside a node, a rule change is a node upgrade; your pool's code does not
+  change.
 - If the pool only needs its miners paid by the share chain, run a
   P2Poolv2 node beside it instead
   ([../README.md](../README.md#two-ways-to-join)). The pool then needs a

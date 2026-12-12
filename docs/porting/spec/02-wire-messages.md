@@ -1,5 +1,11 @@
 # 02 Wire messages
 
+> Native peer only: section 02 of 09.
+> Previous: [01 Transport and handshake](01-transport-and-handshake.md).
+> Next: [03 Share format](03-share-format.md).
+> Running a node beside your pool? You do not need this page:
+> [Find your page](../README.md#find-your-page).
+
 Scope: the bytes on a request-response stream between two Bitcoin Cash
 share chain nodes. This covers the frame around each message, the
 encoding rules, every message type with its discriminant and byte layout,

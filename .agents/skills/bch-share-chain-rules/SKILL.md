@@ -97,6 +97,11 @@ For a flag day:
   rule their nodes break. "Share-chain docs stay current" in AGENTS.md has
   the checklist; the `Share-chain docs` workflow enforces it per pull
   request.
+- A change to the protocol string adds a row to "Porting spec versions" in
+  `rule-history.md` (the next `sharechain-spec-N` and what a port changes),
+  and the merge commit is tagged with that name. Pools that run their own
+  software pin a spec version; without the row they cannot tell what to
+  change.
 - This holds for changes that are not rule changes too, whenever they
   change what a compatible peer must match: a message limit, a disconnect,
   sync or relay behaviour a peer relies on.

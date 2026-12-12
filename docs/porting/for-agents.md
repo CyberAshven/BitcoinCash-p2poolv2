@@ -10,7 +10,9 @@ adapter without the sections misses the bytes.
 
 Source of truth: commit `5e6be0b6` (branch `alpha`). Where a sentence and
 the code disagree, the code is right and the sentence is a bug. Line numbers
-drift; search the symbol named next to them.
+drift; search the symbol named next to them. Pin the port to a spec version
+(`sharechain-spec-N`, [README.md](README.md#spec-versions)): build the
+reference node and take the vectors from that tag.
 
 ## Read in this order
 

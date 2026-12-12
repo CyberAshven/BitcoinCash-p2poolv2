@@ -1,5 +1,10 @@
 # 01 Transport and handshake
 
+> Native peer only: section 01 of 09.
+> Next: [02 Wire messages](02-wire-messages.md).
+> Running a node beside your pool? You do not need this page:
+> [Find your page](../README.md#find-your-page).
+
 Scope: how a peer reaches a Bitcoin Cash share chain node and is accepted as
 a share-chain peer. This covers the libp2p stack, the protocol strings that
 keep nodes on other networks, genesis shares, rules or messages apart, the

@@ -114,6 +114,16 @@ format and genesis re-pin.
 
 ### Added
 
+- Porting docs are easier to navigate and say how a port keeps up with rule
+  changes. `docs/porting/README.md` gains "Find your page" (by pool:
+  Miningcore, CKPool, C or C++, closed or modified forks) and "Keeping up
+  with rule changes": what a flag day means beside a node and for a native
+  peer, how to notice a pool is behind, spec version tags
+  (`sharechain-spec-N`), and private and modified forks.
+  `docs/sharechain/rule-history.md` lists the spec versions and what a port
+  changes for each. Every spec, adapter and checklist page says which route
+  it is for, and the book's sidebar puts the native peer specification in
+  its own part.
 - An optional Stratum V1 listener over TLS (`stratum+ssl://`):
   `[stratum] tls_port`, `tls_cert_path` and `tls_key_path`, all three or
   none. The certificate pair is checked at start, read again every minute

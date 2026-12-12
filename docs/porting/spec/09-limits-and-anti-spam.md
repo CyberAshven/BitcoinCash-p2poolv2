@@ -1,5 +1,10 @@
 # 09 Limits and anti-spam
 
+> Native peer only: section 09 of 09.
+> Previous: [08 Sync and relay](08-sync-and-relay.md).
+> Running a node beside your pool? You do not need this page:
+> [Find your page](../README.md#find-your-page).
+
 Scope: how a pool that joins the share chain keeps miners and peers from
 flooding it, which limits a compatible peer MUST enforce, and which ones the
 reference implementation adds as local policy. This is the section a public

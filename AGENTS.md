@@ -145,6 +145,13 @@ per-peer limit. Then:
    updating the spec text that explains it.
 4. Bump the "Source of truth" commit at the top of each spec section you
    checked.
+5. If the protocol string changes (a rule tag or message tag segment), add
+   a row to "Porting spec versions" in `rule-history.md`: the next
+   `sharechain-spec-N`, the new segments and store format, and what a port
+   changes (sections, vectors, extensions). After the pull request merges,
+   the maintainer tags the merge commit on `alpha` with that name, so other
+   pool software can pin it (`docs/porting/README.md`, "Keeping up with
+   rule changes").
 
 The Stratum V2 extensions a P2Pool node speaks (`0x0001`, `0x0002`,
 `0x4D4D`, `0x4C54`, `0x5052`) are mandatory for other pool software in the

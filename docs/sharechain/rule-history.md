@@ -14,6 +14,9 @@ alpha each change has shipped with a new segment and a fresh store instead.
 Dates are when the rule was made; the PR column names the pull request that
 brought it to `alpha`.
 
+Other pool software follows these changes through the versions of the
+porting specification: [Porting spec versions](#porting-spec-versions).
+
 ## The protocol string
 
 A Bitcoin Cash node's libp2p protocol string is
@@ -169,3 +172,17 @@ The pinned hashes (`bch_genesis` tests) changed with these flag days:
 | 3 | The band cap follows the share version. | 2026-11-09 | #82 |
 | 4 | The payout level follows the band cap. | 2026-11-09 | #83 |
 | 5 | The weak ratio follows the payout level. | 2026-11-09 | #84 |
+
+## Porting spec versions
+
+Other pool software implements the share chain from
+[docs/porting/](../porting/README.md). Each change to the protocol string
+gives that specification a new version: a git tag `sharechain-spec-N` on
+the `alpha` commit where the specification, its vectors and the code agree
+for that rule set. The last column says what a port changes to move to the
+version from the one before
+([Keeping up with rule changes](../porting/README.md#keeping-up-with-rule-changes)).
+
+| Version | Date | Protocol string and store | What a port changes |
+| --- | --- | --- | --- |
+| `sharechain-spec-1` | 2026-12-12 | The rule tag segments listed above; message tag `weak-by-hash/without-payouts/headers-resume`; store format 14; job token layout 5 | First version: sections 01 to 09, `bch-sv2-extensions.md` and every vector. |
