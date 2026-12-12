@@ -92,11 +92,13 @@ jobs:
 
       # Each router gets its own data directory, SAM port and transport
       # port, and no HTTP console or proxies. A router joins the network
-      # through the reseed servers, then builds its first tunnels.
+      # through the reseed servers, then builds its first tunnels. The data,
+      # logs and pid files sit under ~/.i2pd: the AppArmor profile of the
+      # Ubuntu package lets i2pd write only there and in /var/lib/i2pd.
       - name: Start two i2pd routers
         run: |
           set -euo pipefail
-          i2p_dir="$RUNNER_TEMP/i2p"
+          i2p_dir="$HOME/.i2pd"
           for n in 1 2; do
             mkdir -p "$i2p_dir/r$n"
             i2pd --datadir="$i2p_dir/r$n" --daemon \
@@ -186,7 +188,7 @@ jobs:
           if [ -z "$i2p" ]; then
             echo "Node A logged no I2P address in 10 minutes" >&2
             tail -n 80 "$A_DIR/node.log"
-            tail -n 40 "$RUNNER_TEMP/i2p/i2pd1.log"
+            tail -n 40 "$HOME/.i2pd/i2pd1.log"
             exit 1
           fi
           echo "A_I2P=$i2p" >> "$GITHUB_ENV"
@@ -352,7 +354,7 @@ jobs:
           cp "$A_DIR/node.log" "$RUNNER_TEMP/logs/a.log" 2> /dev/null || true
           sudo cp "$B_DIR/node.log" "$RUNNER_TEMP/logs/b.log" 2> /dev/null || true
           sudo chown "$(id -u)" "$RUNNER_TEMP/logs/b.log" 2> /dev/null || true
-          cp "$RUNNER_TEMP"/i2p/i2pd*.log "$RUNNER_TEMP/logs/" 2> /dev/null || true
+          cp "$HOME"/.i2pd/i2pd*.log "$RUNNER_TEMP/logs/" 2> /dev/null || true
           cp "$A_DIR/node.toml" "$RUNNER_TEMP/logs/a.toml" 2> /dev/null || true
           sudo cp "$B_DIR/node.toml" "$RUNNER_TEMP/logs/b.toml" 2> /dev/null || true
           sudo chown "$(id -u)" "$RUNNER_TEMP/logs/b.toml" 2> /dev/null || true
