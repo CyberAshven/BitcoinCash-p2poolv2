@@ -86,6 +86,10 @@ Copy these values. Do not re-derive them from a paraphrase.
 | SV2 large templates extension | `LARGE_TEMPLATES_EXTENSION` | `0x4C54` |
 | SV2 payout outputs extension | `PAYOUT_OUTPUTS_EXTENSION` | `0x5052` |
 | Verify anchor depth | `MAX_VERIFY_ANCHOR_DEPTH` | 100 shares |
+| Message version, and the oldest still read | `BCH_MESSAGE_VERSION`, `BCH_MIN_MESSAGE_VERSION` | 1, 1 |
+| Handshake with the message version | `HANDSHAKE_WITH_MESSAGE_VERSION` | message type 17 |
+| Message tag (fixed) | `BCH_MESSAGES_TAG` | `messages-by-handshake` |
+| Share version vote | `SHARE_VERSION_VOTE_DEPTH`, `SHARE_VERSION_VOTE_SPAN`, `SHARE_VERSION_ACTIVATION_PERCENT` | 25920, 2592, 60 |
 
 Also copy the outputs of these tests, and require the same outputs before
 writing the next section. The inputs are the arguments in each test; the

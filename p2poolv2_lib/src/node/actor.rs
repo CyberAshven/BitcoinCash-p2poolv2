@@ -41,6 +41,7 @@ use crate::node::request_response_handler::block_fetcher::{
 };
 use crate::node::request_sender::RequestSender;
 use crate::node::response_worker::{ResponseWorker, create_response_worker_channel};
+use crate::node::upgrade_watch::UpgradeWatcher;
 use crate::node::validation_worker::{ValidationWorker, create_validation_channel};
 use crate::node::weak_share_worker::{WeakShareNetwork, WeakShareWorker};
 #[cfg(test)]
@@ -791,6 +792,19 @@ impl NodeActor {
                 })
                 .id();
             worker_names.insert(feeder_id, "BCH header feeder");
+        }
+
+        //* The upgrade watch tells the operator when the pool moves to a
+        //* share version this build does not implement (`upgrade_watch`).
+        if chain == Chain::BitcoinCash {
+            let watcher = UpgradeWatcher::new(chain_store_handle.clone());
+            let watcher_id = workers
+                .spawn(async move {
+                    watcher.run().await;
+                    Ok(())
+                })
+                .id();
+            worker_names.insert(watcher_id, "Upgrade watch");
         }
 
         let organise_worker_id = workers

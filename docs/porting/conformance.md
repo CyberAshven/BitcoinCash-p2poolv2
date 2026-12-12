@@ -21,7 +21,12 @@ way to find an encoding or arithmetic bug.
       handshake with the protocol string of
       [01](spec/01-transport-and-handshake.md). A deliberately wrong rule
       tag or genesis prefix fails the handshake.
-- [ ] Sends and answers the application `Handshake` message.
+- [ ] Sends and answers the application `Handshake` message. On Bitcoin
+      Cash it sends `HandshakeWithMessageVersion` (17) with its message
+      version, reproduces the `handshake_message_version_1_height_42_tip_h5`
+      vector, sends each peer only the messages of that peer's version, and
+      keeps peering with a peer that gives a newer version
+      ([02](spec/02-wire-messages.md) section 6.9a).
 - [ ] Encodes and decodes every message of [02](spec/02-wire-messages.md),
       and reproduces the test vectors of its section 11. Every message it
       sends is in canonical form (02 section 9); re-encoding a canonical

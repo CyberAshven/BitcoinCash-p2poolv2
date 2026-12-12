@@ -26,6 +26,7 @@ pub mod request_sender;
 pub mod response_worker;
 mod running_lock;
 mod tor_control;
+pub mod upgrade_watch;
 pub mod validation_worker;
 mod weak_share_fetch;
 mod weak_share_fill;
@@ -250,6 +251,9 @@ struct Node {
     swarm_tx: mpsc::Sender<SwarmSend<ResponseChannel<Message>>>,
     swarm_rx: mpsc::Receiver<SwarmSend<ResponseChannel<Message>>>,
     chain_store_handle: ChainStoreHandle,
+    /// The message version this node's handshake carries:
+    /// `messages::BCH_MESSAGE_VERSION` on Bitcoin Cash, none on Bitcoin.
+    message_version: Option<u32>,
     request_response_handler: RequestResponseHandler<ResponseChannel<Message>>,
     monitoring_event_sender: MonitoringEventSender,
     peer_reconnector: peer_reconnector::PeerReconnector,
@@ -552,6 +556,8 @@ impl Node {
             swarm_tx,
             swarm_rx,
             chain_store_handle,
+            message_version: (config.stratum.chain == crate::config::Chain::BitcoinCash)
+                .then_some(messages::BCH_MESSAGE_VERSION),
             request_response_handler,
             monitoring_event_sender,
             peer_reconnector,
@@ -980,9 +986,10 @@ impl Node {
                             info!(
                                 "Connection {connection_id} to lookup-only peer {peer_id} is not a lookup, sending the handshake"
                             );
-                            if let Ok(handshake_message) =
-                                build_handshake_message(&self.chain_store_handle)
-                            {
+                            if let Ok(handshake_message) = build_handshake_message(
+                                &self.chain_store_handle,
+                                self.message_version,
+                            ) {
                                 self.swarm.send_request(&peer_id, handshake_message);
                             }
                         }
@@ -996,7 +1003,10 @@ impl Node {
                         );
                     }
                     ConnectionAction::Accept(ref peer_info) => {
-                        match build_handshake_message(&self.chain_store_handle) {
+                        match build_handshake_message(
+                            &self.chain_store_handle,
+                            self.message_version,
+                        ) {
                             Ok(handshake_message) => {
                                 self.swarm.send_request(&peer_id, handshake_message);
                                 debug!(

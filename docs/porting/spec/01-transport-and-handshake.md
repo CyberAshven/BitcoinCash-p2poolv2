@@ -156,11 +156,14 @@ The four computed segments (5, 10, 11, 12) evaluate to the values shown at
 this commit; `test_bitcoin_cash_protocol_string_carries_the_payout_rule`
 (`lib/node/behaviour/request_response.rs:536`) pins the whole string.
 
-The message tag is `weak-by-hash/without-payouts/headers-resume`
-(`BCH_MESSAGES_TAG`, `lib/node/behaviour/request_response.rs:116`). It names
-the P2P messages a Bitcoin Cash node speaks beyond upstream's. It is not a
-share-chain rule, but two nodes that cannot read each other's messages MUST
-NOT peer, so it is part of every string.
+The message tag is `messages-by-handshake` (`BCH_MESSAGES_TAG` in
+`lib/node/behaviour/request_response.rs`). It is fixed: it says that the
+nodes agree on their P2P messages through the message version in their
+handshake (section 6.1, [02](02-wire-messages.md) section 6.9a), so a
+message change does not change the string and old and new nodes keep
+peering. Until 2026-12-12 the tag named the messages themselves
+(`weak-by-hash/without-payouts/headers-resume`), and each message change was
+a flag day; moving to `messages-by-handshake` was the last one.
 
 A peer MUST copy the segments as strings. Deriving a segment from a
 constant is only safe when the constant and the format are copied exactly.
@@ -185,11 +188,11 @@ neither offers nor accepts `<prefix>/1.0.0` as a request-response protocol.
 A compatible peer MUST offer and accept `<prefix>/1.1.0`, and MUST use the
 1.1.0 message layouts of [02](02-wire-messages.md).
 
-The chipnet prologue at this commit, 474 bytes (genesis tag from section
+The chipnet prologue at this commit, 452 bytes (genesis tag from section
 2.3, the rest from the test at `lib/node/behaviour/request_response.rs:545`):
 
 ```text
-/p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/weak-by-hash/without-payouts/headers-resume/1.0.0
+/p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/messages-by-handshake/1.0.0
 ```
 
 The request-response string is the same with `/1.1.0` at the end, and the
@@ -210,7 +213,11 @@ Kademlia string the same with `/kad/1.0.0`
   prologue is the check.
 - Each rule change so far has been a flag day: a new segment, a new string,
   and a fresh store ([rule-history.md](../../sharechain/rule-history.md)).
-  There is no in-band version negotiation between rule sets.
+  A later rule change may instead come by the share-version vote
+  ([05](05-validation.md), V7): it keeps the string, and nodes on both
+  versions keep peering while the vote runs.
+- Message changes do not change the string: nodes agree on messages through
+  the message version in their handshake (section 6.1).
 
 ## 3. Ports, addresses and seeds
 
@@ -328,8 +335,11 @@ and MAY support Kademlia.
 
 When a connection to a peer is established, the reference node sends that
 peer a `Handshake` request carrying the height and hash of its confirmed
-share chain tip ([02](02-wire-messages.md): discriminant 8, then height u32
-little-endian, then the 32-byte hash) (`build_handshake_message`,
+share chain tip and, on Bitcoin Cash, its message version
+(`BCH_MESSAGE_VERSION`, 1 today; [02](02-wire-messages.md) section 6.9a:
+discriminant 17, then height u32 little-endian, the 32-byte hash, and the
+version u32 little-endian. A Bitcoin node sends discriminant 8 without the
+version) (`build_handshake_message`,
 `lib/node/p2p_message_handlers/senders/handshake.rs:20`; sent at
 `lib/node/mod.rs:998`). Both sides do this; neither waits for the other.
 The receiver answers `Ack` (`handle_handshake`,
@@ -356,6 +366,12 @@ A compatible peer:
   `lib/node/request_response_handler/mod.rs:274`; `share_chain_peers`,
   `lib/node/mod.rs:722`).
 - MUST answer a received `Handshake` with `Ack` within the request timeout.
+- On Bitcoin Cash, MUST send the handshake with its message version (17),
+  and MUST follow the message version rules of [02](02-wire-messages.md)
+  section 6.9a: send a peer only the messages of the peer's version, and
+  treat a peer as `BCH_MIN_MESSAGE_VERSION` until its handshake arrives. The
+  reference node disconnects a peer whose version is below
+  `BCH_MIN_MESSAGE_VERSION`.
 - MUST put in `tip_hash` the hash of the share it considers its confirmed
   tip, and in `tip_height` that share's height. A reference node whose
   store has no confirmed tip sends no `Handshake` (it always holds genesis,

@@ -11,7 +11,8 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::store::writer::StoreError;
 use tracing::error;
 
-/// Build a handshake message carrying our confirmed tip height and hash.
+/// Build a handshake message carrying our confirmed tip height and hash, and
+/// on Bitcoin Cash our message version (`messages::BCH_MESSAGE_VERSION`).
 ///
 /// Both sides of a connection send this on establishment so each can determine
 /// whether it needs to sync headers from the other. Synchronous so the node's
@@ -19,6 +20,7 @@ use tracing::error;
 /// send on `swarm_tx`.
 pub fn build_handshake_message(
     chain_store_handle: &ChainStoreHandle,
+    message_version: Option<u32>,
 ) -> Result<Message, StoreError> {
     let tip_height = chain_store_handle
         .get_tip_height()
@@ -36,6 +38,7 @@ pub fn build_handshake_message(
     Ok(Message::Handshake(HandshakeData {
         tip_height,
         tip_hash,
+        message_version,
     }))
 }
 
@@ -63,10 +66,17 @@ mod tests {
             .times(1)
             .return_once(move || Ok(tip_hash));
 
-        match build_handshake_message(&chain_store_handle) {
+        match build_handshake_message(
+            &chain_store_handle,
+            Some(crate::node::messages::BCH_MESSAGE_VERSION),
+        ) {
             Ok(Message::Handshake(data)) => {
                 assert_eq!(data.tip_height, 42);
                 assert_eq!(data.tip_hash, tip_hash);
+                assert_eq!(
+                    data.message_version,
+                    Some(crate::node::messages::BCH_MESSAGE_VERSION)
+                );
             }
             other => panic!("Expected Handshake message, got {other:?}"),
         }
@@ -90,10 +100,12 @@ mod tests {
             .times(1)
             .return_once(move || Ok(genesis_hash));
 
-        match build_handshake_message(&chain_store_handle) {
+        match build_handshake_message(&chain_store_handle, None) {
             Ok(Message::Handshake(data)) => {
                 assert_eq!(data.tip_height, 0);
                 assert_eq!(data.tip_hash, genesis_hash);
+                // A Bitcoin node's handshake stays upstream's.
+                assert_eq!(data.message_version, None);
             }
             other => panic!("Expected Handshake message, got {other:?}"),
         }
@@ -108,7 +120,7 @@ mod tests {
             .times(1)
             .return_once(|| Err(StoreError::Database("disk failure".into())));
 
-        let result = build_handshake_message(&chain_store_handle);
+        let result = build_handshake_message(&chain_store_handle, None);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("disk failure"));
     }
@@ -127,7 +139,7 @@ mod tests {
             .times(1)
             .return_once(|| Err(StoreError::Database("corrupt store".into())));
 
-        let result = build_handshake_message(&chain_store_handle);
+        let result = build_handshake_message(&chain_store_handle, None);
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("corrupt store"));
     }

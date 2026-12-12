@@ -154,18 +154,32 @@ long before a live node does. Then:
 ## Keeping up with rule changes
 
 The share chain is in alpha and its rules still change.
-[rule-history.md](../sharechain/rule-history.md) lists every change. Each
-one so far has been a flag day: the protocol string
-([01](spec/01-transport-and-handshake.md) section 2) changes, so a peer
-still on the old rules fails the handshake with every upgraded node instead
-of forking silently. It is safe, but a peer that has not caught up is off
-the network until it does.
+[rule-history.md](../sharechain/rule-history.md) lists every change and
+how each kind reaches the network. There are three kinds:
+
+- **A flag day.** The rule tag in the protocol string
+  ([01](spec/01-transport-and-handshake.md) section 2) changes, so a peer
+  still on the old rules fails the handshake with every upgraded node
+  instead of forking silently. Every rule change of the alpha so far went
+  this way.
+- **The share-version vote.** A rule ships as share version `n + 1` and
+  the protocol string stays the same. Old and new nodes keep peering while
+  the vote runs; shares switch once 60% of the work about three days back
+  desires the new version, and upgraded nodes start producing it at 95%.
+  Operators vote by upgrading, nothing else: a node's vote is the newest
+  version its binary implements.
+- **A message version.** A new P2P message raises the message version in
+  the handshake ([02](spec/02-wire-messages.md) section 6.9a), and a node
+  sends it only to peers that read it. Old and new nodes keep peering for
+  good.
 
 How much of a change reaches your code depends on the route:
 
 | What changed | Beside a node | Native peer |
 |---|---|---|
-| A share-chain rule or the message tag (a flag day) | Upgrade the node, delete its share-chain store, restart. Your pool's code does not change. | Change what the version's row in [Porting spec versions](../sharechain/rule-history.md#porting-spec-versions) lists, pass its vectors and conformance checks, and upgrade the same day as the other nodes. |
+| A rule, by flag day | Upgrade the node, delete its share-chain store, restart. Your pool's code does not change. | Change what the version's row in [Porting spec versions](../sharechain/rule-history.md#porting-spec-versions) lists, pass its vectors and conformance checks, and upgrade the same day as the other nodes. |
+| A rule, by the share-version vote | Upgrade the node within the three days the vote takes; the upgrade watch below says when. Your pool's code does not change. | Implement the new version's rules beside the old ones, raise your newest version (your shares' `desired_version`), and ship before the switch. Section [05](spec/05-validation.md) rule V7 is the vote. |
+| A P2P message (message version) | Nothing urgent: the node keeps peering. Upgrade when convenient. | Optional until the minimum message version reaches yours; then implement the messages the row lists. |
 | A Stratum V2 extension | Change your client as [bch-sv2-extensions.md](bch-sv2-extensions.md) and the CHANGELOG say. Extensions change far less often than share-chain rules. | The same, if your peer speaks Stratum V2. |
 | The store format | Delete the node's share-chain store and restart. | Nothing: your store is your own. |
 
@@ -173,21 +187,40 @@ So the route beside a node is also the one that keeps up most easily.
 
 ### Noticing you are behind
 
+- **A reference node tells you.** Its upgrade watch reads the votes in the
+  share chain and shows a banner at the top of every dashboard page, logs
+  each change once, and answers `/share_version` (JSON, for a status page
+  or a package health check) in stages:
+
+  | `stage` | Means |
+  |---|---|
+  | `none` | Nothing to do |
+  | `available` | Some recent work runs a newer share version; upgrade when convenient |
+  | `expected` | At least 60% of recent work runs it; upgrade within about three days |
+  | `imminent` | The vote span supports it; the switch can come at any share |
+  | `behind` | Shares of the newer version arrive and this node refuses them; it no longer follows the pool |
+
+- **A native peer** reads the same signal from the shares it validates:
+  each header's `desired_version` is its miner's vote. A port SHOULD warn
+  its operator as the reference node does once work desiring a version
+  newer than its own appears, and MUST refuse a share whose `version` is
+  newer than it implements ([05](spec/05-validation.md), V7).
+- A reference node logs its protocol string at start
+  (`P2P protocol string: ...`). A native peer whose string differs from a
+  current node's is on an older or newer rule set (a flag day); it shows
+  as failed handshakes and no share-chain peers.
+- A node refuses a share-chain store of another format at start-up; that
+  is the store format changing, not a fault.
 - Watch [rule-history.md](../sharechain/rule-history.md), the CHANGELOG
   (its Breaking list) and the
   [releases page](https://github.com/CyberAshven/BitcoinCash-p2poolv2/releases).
-- A reference node logs its protocol string at start
-  (`P2P protocol string: ...`). A native peer whose string differs from a
-  current node's is on an older or newer rule set; it shows as failed
-  handshakes and no share-chain peers.
-- A node refuses a share-chain store of another format at start-up; that
-  is the store format changing, not a fault.
 
 ### Spec versions
 
-Each change to the protocol string gives this specification a new version:
-a git tag `sharechain-spec-N` on the `alpha` commit where the
-specification, the vectors and the code agree for that rule set.
+Each change a port must follow gives this specification a new version: a
+flag day, a new share version or a new message version. The version is a
+git tag `sharechain-spec-N` on the `alpha` commit where the specification,
+the vectors and the code agree.
 [Porting spec versions](../sharechain/rule-history.md#porting-spec-versions)
 lists each version, its protocol string, and what a port changes to move to
 it from the one before. A native port should:

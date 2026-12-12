@@ -702,6 +702,7 @@ async fn test_a_lookup_only_peer_is_acked_and_not_synced() {
     let handshake = Message::Handshake(crate::node::messages::HandshakeData {
         tip_height: 7,
         tip_hash: BlockHash::all_zeros(),
+        message_version: None,
     });
     handler
         .dispatch_request(
@@ -749,6 +750,7 @@ async fn test_a_peer_is_a_share_chain_peer_once_it_sends_a_handshake() {
     let handshake = Message::Handshake(crate::node::messages::HandshakeData {
         tip_height: 7,
         tip_hash: BlockHash::all_zeros(),
+        message_version: None,
     });
     handler
         .dispatch_request(

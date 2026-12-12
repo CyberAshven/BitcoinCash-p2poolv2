@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::node::SwarmSend;
-use crate::node::messages::{HandshakeData, Message};
+use crate::node::messages::{BCH_MIN_MESSAGE_VERSION, HandshakeData, Message};
 use crate::node::p2p_message_handlers::senders::send_getheaders;
 #[cfg(test)]
 #[mockall_double::double]
@@ -14,9 +14,14 @@ use crate::store::block_tx_metadata::Status;
 use crate::store::writer::StoreError;
 use std::error::Error;
 use tokio::sync::mpsc;
-use tracing::{debug, error};
+use tracing::{debug, error, info};
 
 /// Handle a Handshake message received from a peer.
+///
+/// A Bitcoin Cash peer's handshake carries its message version. One older
+/// than [`BCH_MIN_MESSAGE_VERSION`] sends messages this node no longer reads,
+/// so it is disconnected; a newer one keeps peering and sends this node only
+/// the messages of its version (`messages::BCH_MESSAGE_VERSION`).
 ///
 /// Sends an Ack response on the request-response channel, then sends a
 /// getheaders request unless the peer's confirmed tip is a block we have fully
@@ -50,6 +55,21 @@ pub async fn handle_handshake<C: Send + Sync>(
     {
         error!("Failed to send handshake ack: {}", err);
         return Err(format!("Failed to send handshake ack: {err}").into());
+    }
+
+    if let Some(message_version) = handshake_data.message_version {
+        if message_version < BCH_MIN_MESSAGE_VERSION {
+            info!(
+                "Peer {peer} speaks message version {message_version}, older than the \
+                 {BCH_MIN_MESSAGE_VERSION} this node still reads; disconnecting"
+            );
+            swarm_tx
+                .send(SwarmSend::Disconnect(peer))
+                .await
+                .map_err(|error| format!("Failed to disconnect peer {peer}: {error}"))?;
+            return Ok(());
+        }
+        debug!("Peer {peer} speaks message version {message_version}");
     }
 
     let local_tip_height = chain_store_handle
@@ -155,6 +175,7 @@ mod tests {
         let handshake_data = HandshakeData {
             tip_height: 10,
             tip_hash: BlockHash::all_zeros(),
+            message_version: None,
         };
 
         let result = handle_handshake(
@@ -237,6 +258,7 @@ mod tests {
         let handshake_data = HandshakeData {
             tip_height: 5,
             tip_hash: BlockHash::all_zeros(),
+            message_version: None,
         };
 
         let result = handle_handshake(
@@ -312,6 +334,7 @@ mod tests {
         let handshake_data = HandshakeData {
             tip_height: 5,
             tip_hash: peer_tip_hash,
+            message_version: None,
         };
 
         let result = handle_handshake(
@@ -386,6 +409,7 @@ mod tests {
         let handshake_data = HandshakeData {
             tip_height: 12,
             tip_hash: peer_tip_hash,
+            message_version: None,
         };
 
         let result = handle_handshake(
@@ -449,6 +473,7 @@ mod tests {
         let handshake_data = HandshakeData {
             tip_height: 5,
             tip_hash: BlockHash::all_zeros(),
+            message_version: None,
         };
 
         let result = handle_handshake(
@@ -493,6 +518,7 @@ mod tests {
         let handshake_data = HandshakeData {
             tip_height: 10,
             tip_hash: shared_tip_hash,
+            message_version: None,
         };
 
         let result = handle_handshake(
@@ -560,6 +586,7 @@ mod tests {
         let handshake_data = HandshakeData {
             tip_height: 10,
             tip_hash: peer_tip_hash,
+            message_version: None,
         };
 
         let result = handle_handshake(
@@ -635,6 +662,7 @@ mod tests {
         let handshake_data = HandshakeData {
             tip_height: 5,
             tip_hash: BlockHash::all_zeros(),
+            message_version: None,
         };
 
         let result = handle_handshake(
@@ -682,6 +710,7 @@ mod tests {
         let handshake_data = HandshakeData {
             tip_height: 10,
             tip_hash: BlockHash::all_zeros(),
+            message_version: None,
         };
 
         let result = handle_handshake(
@@ -728,6 +757,7 @@ mod tests {
         let handshake_data = HandshakeData {
             tip_height: 10,
             tip_hash: BlockHash::all_zeros(),
+            message_version: None,
         };
 
         let result = handle_handshake(
@@ -745,6 +775,73 @@ mod tests {
         match ack_message {
             SwarmSend::Response(_, Message::Ack) => {}
             _ => panic!("Expected SwarmSend::Response with Ack"),
+        }
+    }
+
+    /// A peer whose handshake carries a message version one below the
+    /// minimum this node reads is disconnected after the Ack, with no sync.
+    #[tokio::test]
+    async fn test_handle_handshake_disconnects_a_peer_below_the_minimum_message_version() {
+        let peer_id = libp2p::PeerId::random();
+        let chain_store_handle = ChainStoreHandle::default();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(10);
+        let handshake_data = HandshakeData {
+            tip_height: 10,
+            tip_hash: BlockHash::all_zeros(),
+            message_version: Some(BCH_MIN_MESSAGE_VERSION - 1),
+        };
+
+        handle_handshake(handshake_data, peer_id, chain_store_handle, 1u32, swarm_tx)
+            .await
+            .unwrap();
+
+        assert!(matches!(
+            swarm_rx.recv().await.unwrap(),
+            SwarmSend::Response(1u32, Message::Ack)
+        ));
+        match swarm_rx.recv().await.unwrap() {
+            SwarmSend::Disconnect(sent_peer) => assert_eq!(sent_peer, peer_id),
+            _ => panic!("Expected SwarmSend::Disconnect"),
+        }
+        assert!(swarm_rx.try_recv().is_err());
+    }
+
+    /// The minimum itself, and a newer version, keep peering: the handshake
+    /// goes on to compare tips.
+    #[tokio::test]
+    async fn test_handle_handshake_keeps_a_peer_at_or_above_the_minimum_message_version() {
+        for message_version in [
+            BCH_MIN_MESSAGE_VERSION,
+            crate::node::messages::BCH_MESSAGE_VERSION + 1,
+        ] {
+            let peer_id = libp2p::PeerId::random();
+            let mut chain_store_handle = ChainStoreHandle::default();
+            let tip_hash = BlockHash::all_zeros();
+            chain_store_handle
+                .expect_get_tip_height()
+                .times(1)
+                .return_once(|| Ok(Some(10)));
+            chain_store_handle
+                .expect_get_chain_tip()
+                .times(1)
+                .return_once(move || Ok(tip_hash));
+            let (swarm_tx, mut swarm_rx) = mpsc::channel(10);
+            let handshake_data = HandshakeData {
+                tip_height: 10,
+                tip_hash,
+                message_version: Some(message_version),
+            };
+
+            handle_handshake(handshake_data, peer_id, chain_store_handle, 1u32, swarm_tx)
+                .await
+                .unwrap();
+
+            assert!(matches!(
+                swarm_rx.recv().await.unwrap(),
+                SwarmSend::Response(1u32, Message::Ack)
+            ));
+            // Same tip: nothing else to send, and no disconnect.
+            assert!(swarm_rx.try_recv().is_err(), "version {message_version}");
         }
     }
 }

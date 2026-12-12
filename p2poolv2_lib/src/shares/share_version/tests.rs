@@ -190,3 +190,28 @@ fn tally_weighs_by_work_and_counts_newer_desires_as_support() {
     );
     assert!(by_bits.supports(1, 100));
 }
+
+#[test]
+fn percent_desiring_rounds_down_at_each_side_of_a_boundary() {
+    // 3 of 5 units: exactly 60%.
+    assert_eq!(tally(2, 3, 5).percent_desiring(2), 60);
+    // 59 of 100 and 60 of 100: one unit either side of the activation line.
+    assert_eq!(tally(2, 59, 100).percent_desiring(2), 59);
+    assert_eq!(tally(2, 60, 100).percent_desiring(2), 60);
+    // 1 of 3 is 33.3...%, rounded down.
+    assert_eq!(tally(2, 1, 3).percent_desiring(2), 33);
+    assert_eq!(tally(2, 0, 4).percent_desiring(2), 0);
+    assert_eq!(tally(2, 4, 4).percent_desiring(2), 100);
+    // An empty tally supports nothing.
+    assert_eq!(VersionTally::default().percent_desiring(1), 0);
+}
+
+#[test]
+fn newest_desired_is_the_highest_version_any_share_desires() {
+    assert_eq!(VersionTally::default().newest_desired(), None);
+    assert_eq!(tally(2, 1, 3).newest_desired(), Some(2));
+    assert_eq!(tally(2, 0, 3).newest_desired(), Some(1));
+    let mut mixed = tally(2, 1, 3);
+    mixed.add(5, Target::MAX.to_work());
+    assert_eq!(mixed.newest_desired(), Some(5));
+}
