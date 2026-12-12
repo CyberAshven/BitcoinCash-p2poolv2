@@ -1152,8 +1152,9 @@ fn is_loopback_host(host: &str) -> bool {
 
 /// Decode a Stratum V2 public key in the reference implementation's text
 /// form: Base58Check of version `[1, 0]` and the 32-byte x-only key.
-/// `field` names the setting in the error.
-fn decode_sv2_public_key(text: &str, field: &str) -> Result<[u8; 32], ConfigError> {
+/// `field` names the setting in the error. The SV2 CPU miner in
+/// p2poolv2_tools reads the pool's key with it too.
+pub fn decode_sv2_public_key(text: &str, field: &str) -> Result<[u8; 32], ConfigError> {
     let bytes = base58::decode_check(text).map_err(|error| ConfigError {
         message: format!("Invalid {field}: {error}"),
     })?;

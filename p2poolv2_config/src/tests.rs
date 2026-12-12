@@ -1389,9 +1389,9 @@ fn every_network_refuses_a_stratum_v1_port() {
             config.sv2_port = sv2_port;
             let error = config.parse().unwrap_err();
             assert!(
-                error
-                    .message
-                    .starts_with("port (Stratum V1) is not supported: miners connect over Stratum V2 only"),
+                error.message.starts_with(
+                    "port (Stratum V1) is not supported: miners connect over Stratum V2 only"
+                ),
                 "{network:?} {sv2_port:?}: {}",
                 error.message
             );

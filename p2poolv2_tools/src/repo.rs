@@ -15,8 +15,3 @@ pub fn root() -> PathBuf {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     manifest.parent().map(PathBuf::from).unwrap_or(manifest)
 }
-
-/// `load-tests/jmeter-testing`, where the JMeter plan and configs live.
-pub fn jmeter_dir() -> PathBuf {
-    root().join("load-tests").join("jmeter-testing")
-}
