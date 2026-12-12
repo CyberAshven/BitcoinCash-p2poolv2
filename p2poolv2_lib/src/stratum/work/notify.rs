@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::block_template::BlockTemplate;
+use super::block_template::{BlockTemplate, TRIMMED_TEMPLATE_SPARE};
 use super::error::WorkError;
 use super::gbt::LOST_CONTACT_AFTER;
 use crate::accounting::CoinbasePayouts;
@@ -43,7 +43,7 @@ use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
-use tracing::{debug, error, warn};
+use tracing::{debug, error, info, warn};
 
 /// Session-level context for building notify messages.
 ///
@@ -117,6 +117,12 @@ fn build_output_distribution(
         })
 }
 
+/// How many times one template is trimmed for the pool's coinbase before
+/// the job is given up. Each round drops at least the bytes the coinbase was
+/// over by and pays the window again on the lower value, which leaves the
+/// coinbase the same size or smaller, so a second round is already rare.
+const MAX_TEMPLATE_TRIMS: usize = 4;
+
 /// Build a PreparedNotifyParams from a template using the notify context.
 ///
 /// Queries chain state (tip, uncles, difficulty) and prepares the
@@ -186,59 +192,89 @@ fn build_prepared_notify(
     let share_rate_limit =
         pool_hashrate.and_then(|pool_hashrate| bch_share_rate_limit(template, pool_hashrate));
 
-    //* Anchor the payout on the same `tip` we commit as prev_share_blockhash
-    //* below, so a confirmed-chain advance between reads cannot make the
-    //* coinbase pay a window inconsistent with its declared prev.
-    let output_distribution = build_output_distribution(template, tip, context)?;
-    let weights = context.payout.pplns_weights();
-    let merge_tokens = context.merge_tokens.as_mut().and_then(TokenFile::current);
-    let (output_distribution, merge_tokens) = merge_token_payouts(
-        template,
-        output_distribution,
-        weights.as_ref(),
-        merge_tokens,
-        context,
-    )?;
     let share_transactions = context
         .share_transaction_pool
         .as_ref()
         .map(|pool| pool.select_for_share(tip))
         .unwrap_or_default();
 
-    PreparedNotifyParamsBuilder::new(
-        Arc::clone(template),
-        output_distribution,
-        context.coinbase_tag.as_bytes(),
-        clean_jobs,
-    )
-    .share_chain_id(Some(context.coinbase_tag.share_chain_id()))
-    .pplns_weights(weights)
-    .payout_split(PayoutSplit::for_chain(
-        context.config.chain,
-        merge_tokens.is_some(),
-    ))
-    .merge_tokens(merge_tokens)
-    .prev_share_blockhash(tip)
-    .uncles(uncles)
-    .bits(target)
-    .chain_share_bits(chain_share_bits)
-    .donation_address(context.config.donation_address().cloned())
-    .donation(context.config.donation)
-    .fee_address(context.config.fee_address().cloned())
-    .fee(context.config.fee)
-    .include_merge_mining(context.config.chain == crate::config::Chain::BitcoinCash)
-    .miner_donations(miner_donation_address(&context.config))
-    .share_version(share_version)
-    .band_cap(band_cap)
-    .share_rate_limit(share_rate_limit)
-    .target_ceiling(Some(context.pool_difficulty.target_ceiling()))
-    .weak_shares(weak_ratio, weak_shares, weak_asking)
-    .weak_target(weak_target)
-    .pool_hashrate(pool_hashrate)
-    .payout_level(context.config.payout_level())
-    .spend_cost(context.config.spend_cost())
-    .share_transactions(share_transactions)
-    .build()
+    //* A Bitcoin Cash coinbase paying many miners can be larger than the
+    //* room BCHN leaves in a full template. Drop BCHN's cheapest
+    //* transactions until it fits, then pay the window again on the lower
+    //* coinbase value: the payouts, and so the coinbase's size, follow it.
+    let mut template = Arc::clone(template);
+    for round in 0..=MAX_TEMPLATE_TRIMS {
+        //* Anchor the payout on the same `tip` we commit as prev_share_blockhash
+        //* below, so a confirmed-chain advance between reads cannot make the
+        //* coinbase pay a window inconsistent with its declared prev.
+        let output_distribution = build_output_distribution(&template, tip, context)?;
+        let weights = context.payout.pplns_weights();
+        let merge_tokens = context.merge_tokens.as_mut().and_then(TokenFile::current);
+        let (output_distribution, merge_tokens) = merge_token_payouts(
+            &template,
+            output_distribution,
+            weights.as_ref(),
+            merge_tokens,
+            context,
+        )?;
+
+        //* The coinbase depends only on the template and the payouts, so
+        //* it is measured before the share's other parts are moved in.
+        let builder = PreparedNotifyParamsBuilder::new(
+            Arc::clone(&template),
+            output_distribution,
+            context.coinbase_tag.as_bytes(),
+            clean_jobs,
+        )
+        .payout_split(PayoutSplit::for_chain(
+            context.config.chain,
+            merge_tokens.is_some(),
+        ))
+        .merge_tokens(merge_tokens)
+        .include_merge_mining(context.config.chain == crate::config::Chain::BitcoinCash);
+
+        let trimmed = match builder.bch_block_excess()? {
+            Some(excess) if round < MAX_TEMPLATE_TRIMS => template
+                .without_cheapest_transactions(excess.saturating_add(TRIMMED_TEMPLATE_SPARE)),
+            _ => None,
+        };
+        let Some(trimmed) = trimmed else {
+            return builder
+                .share_chain_id(Some(context.coinbase_tag.share_chain_id()))
+                .pplns_weights(weights)
+                .prev_share_blockhash(tip)
+                .uncles(uncles)
+                .bits(target)
+                .chain_share_bits(chain_share_bits)
+                .donation_address(context.config.donation_address().cloned())
+                .donation(context.config.donation)
+                .fee_address(context.config.fee_address().cloned())
+                .fee(context.config.fee)
+                .miner_donations(miner_donation_address(&context.config))
+                .share_version(share_version)
+                .band_cap(band_cap)
+                .share_rate_limit(share_rate_limit)
+                .target_ceiling(Some(context.pool_difficulty.target_ceiling()))
+                .weak_shares(weak_ratio, weak_shares, weak_asking)
+                .weak_target(weak_target)
+                .pool_hashrate(pool_hashrate)
+                .payout_level(context.config.payout_level())
+                .spend_cost(context.config.spend_cost())
+                .share_transactions(share_transactions)
+                .build();
+        };
+        info!(
+            "Dropped {} of {} template transactions ({} sat of fees) at height {} so the pool's \
+             coinbase fits the {}-byte block size limit",
+            template.transactions.len() - trimmed.transactions.len(),
+            template.transactions.len(),
+            template.coinbasevalue - trimmed.coinbasevalue,
+            template.height,
+            template.sizelimit
+        );
+        template = Arc::new(trimmed);
+    }
+    unreachable!("the last round builds without trimming")
 }
 
 /// The weak shares of a Bitcoin Cash template on `mining_base` (`tip`, at
@@ -503,8 +539,10 @@ pub type NotifyReceiver = mpsc::Receiver<NotifyCmd>;
 /// Build a PreparedNotifyParams and publish it via the watch channel.
 ///
 /// A preparation failure withdraws the previous job from both mining and Job
-/// Declaration, and returns `Ok(false)` so a later template can recover. No
-/// template transactions are removed: their CTOR order is not dependency order.
+/// Declaration, and returns `Ok(false)` so a later template can recover. A
+/// template too full for the pool's coinbase is trimmed first
+/// ([`BlockTemplate::without_cheapest_transactions`]); it fails only when even
+/// that cannot make room.
 /// Returns `Ok(true)` after publishing, or `Err` if all receivers were dropped.
 fn publish_prepared_notify(
     template: &Arc<BlockTemplate>,
@@ -951,6 +989,138 @@ mod tests {
         )
         .unwrap();
         assert!(notify.params.clean_jobs);
+        drop(notify_tx);
+        task_handle.await.unwrap();
+    }
+
+    /// A BCHN template too full for the pool's coinbase is no longer
+    /// withdrawn: the cheapest transactions are dropped, with the spare
+    /// BCHN itself leaves, the coinbase pays the lower value, and the job
+    /// fits the block size limit.
+    #[tokio::test]
+    async fn test_start_notify_trims_a_full_bch_template_for_the_coinbase() {
+        let (template_tx, mut template_rx) = watch::channel(None);
+        let (notify_tx, notify_rx) = mpsc::channel(10);
+        let mut chain_store_handle = ChainStoreHandle::default();
+        let genesis = genesis_for_tests();
+        let genesis_hash = genesis.block_hash();
+        let genesis_header = genesis.header.clone();
+        chain_store_handle
+            .expect_get_mining_base_and_uncles()
+            .returning(move || Ok((genesis_hash, vec![])));
+        chain_store_handle.expect_get_asert_parent().returning(|_| {
+            let header = genesis_for_tests().header;
+            Ok(AsertParent::from_header(&header, 0, header.time))
+        });
+        chain_store_handle
+            .expect_get_share_header()
+            .returning(|_| Ok(genesis_for_tests().header));
+        chain_store_handle
+            .expect_get_confirmed_headers_in_range()
+            .returning(|_, _| Ok(vec![]));
+        let pool_difficulty =
+            pool_difficulty::PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+        let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+        config.chain = crate::config::Chain::BitcoinCash;
+        config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        let address = PayoutAddress::from(Address::p2pkh(
+            bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        ));
+        let mut payout = MockPayoutDistribution::default();
+        payout.expect_pplns_weights().returning(|| None);
+        payout
+            .expect_get_output_distribution()
+            .returning(move |_, _, _, amount, _| {
+                Ok(CoinbasePayouts::direct(vec![OutputPair {
+                    address: address.clone(),
+                    amount,
+                }]))
+            });
+        let task_handle = tokio::spawn(async move {
+            start_notify(
+                notify_rx,
+                template_tx,
+                chain_store_handle,
+                &config,
+                NodeCoinbaseTag::new("", "", test_share_chain_id()),
+                Box::new(payout),
+                pool_difficulty,
+                PoolTransactionCache::new(),
+                None,
+                None,
+                start_tracker_actor(),
+            )
+            .await;
+        });
+
+        let mut template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap();
+        let mut transactions: Vec<_> = (0..60)
+            .map(|index| {
+                let mut transaction = crate::test_utils::bch_template_transaction(index + 1);
+                transaction.fee = 1_000 + u64::from(index);
+                transaction
+            })
+            .collect();
+        transactions.sort_by(|a, b| {
+            let txid = |t: &crate::stratum::work::block_template::TemplateTransaction| {
+                t.txid.parse::<bitcoin::Txid>().unwrap()
+            };
+            txid(a)
+                .as_byte_array()
+                .iter()
+                .rev()
+                .cmp(txid(b).as_byte_array().iter().rev())
+        });
+        let transaction_bytes: u64 = transactions
+            .iter()
+            .map(|transaction| transaction.data.len() as u64 / 2)
+            .sum();
+        template.transactions = transactions;
+        template.coinbasevalue += 60 * 1_000 + (0..60).sum::<u64>();
+        // Room for the header, the count and every transaction, and 100
+        // bytes: less than the pool's coinbase.
+        template.sizelimit = 80 + 1 + transaction_bytes + 100;
+        template.validate_bch().unwrap();
+
+        notify_tx
+            .send(NotifyCmd::SendToAll {
+                template: Arc::new(template.clone()),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), template_rx.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        let prepared = template_rx.borrow_and_update().clone().unwrap();
+        let trimmed = prepared.template();
+        let dropped = template.transactions.len() - trimmed.transactions.len();
+        assert!(dropped > 0 && dropped < template.transactions.len());
+        // The cheapest went: every kept fee is above every dropped one.
+        let kept: std::collections::HashSet<_> = trimmed
+            .transactions
+            .iter()
+            .map(|t| t.txid.clone())
+            .collect();
+        let lowest_kept = trimmed.transactions.iter().map(|t| t.fee).min().unwrap();
+        let dropped_fees: Vec<u64> = template
+            .transactions
+            .iter()
+            .filter(|t| !kept.contains(&t.txid))
+            .map(|t| t.fee)
+            .collect();
+        assert!(dropped_fees.iter().all(|fee| *fee < lowest_kept));
+        assert_eq!(
+            trimmed.coinbasevalue,
+            template.coinbasevalue - dropped_fees.iter().sum::<u64>()
+        );
+        trimmed.validate_bch().unwrap();
+        let tracker = start_tracker_actor();
+        build_notify_from_prepared(&prepared, None, None, &tracker).unwrap();
         drop(notify_tx);
         task_handle.await.unwrap();
     }

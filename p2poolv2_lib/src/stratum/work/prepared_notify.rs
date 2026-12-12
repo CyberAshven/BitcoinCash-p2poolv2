@@ -1150,14 +1150,19 @@ impl PreparedNotifyParamsBuilder {
         self
     }
 
-    /// Build the PreparedNotifyParams by constructing the coinbase transaction
-    /// with a dummy commitment hash, splitting it, and constructing the
-    /// pre-serialized JSON template.
-    ///
-    /// coinbase1 is static (same for all miners). coinbase2 is split around its
-    /// two per-miner parts -- the nsecs push at the front and the commitment
-    /// hash bytes before the locktime -- into a static middle and locktime.
-    pub fn build(self) -> Result<PreparedNotifyParams, WorkError> {
+    /// The commitment hash every job's coinbase is built with before each
+    /// miner's own replaces it.
+    fn dummy_commitment_hash() -> hashes::sha256::Hash {
+        hashes::sha256::Hash::from_byte_array([0xab_u8; 32])
+    }
+
+    /// The coinbase this builder's jobs carry, with a placeholder commitment
+    /// hash and nsecs, and output 0: the empty merge-mining commitment, or,
+    /// when the node merge-mines tokens, their layout with a placeholder root
+    /// each miner's own replaces. Every miner's coinbase is then this size.
+    fn placeholder_coinbase(
+        &self,
+    ) -> Result<(bitcoin::Transaction, Option<MergeMiningCommitment>), WorkError> {
         let coinbaseaux = parse_flags(self.template.coinbaseaux.get("flags").cloned())?;
         let witness_commitment = self
             .template
@@ -1168,23 +1173,14 @@ impl PreparedNotifyParamsBuilder {
             .map_err(|error| WorkError {
                 message: format!("Invalid witness commitment: {error}"),
             })?;
-
-        // Build coinbase with dummy commitment hash and dummy nsecs.
-        // After split_coinbase, coinbase1 is fully static, coinbase2 starts
-        // with [nsecs_push][pool_sig_push]... and ends with
-        // [commitment_hash][locktime].
-        let dummy_commitment_hash = hashes::sha256::Hash::from_byte_array([0xab_u8; 32]);
-
-        // Output 0: the empty commitment, or, when the node merge-mines
-        // tokens, their layout with a placeholder root each miner's own
-        // replaces. Every miner's coinbase is then the same size.
-        let merge_tokens = self.merge_tokens.filter(|_| self.include_merge_mining);
+        let merge_tokens = self
+            .merge_tokens
+            .as_ref()
+            .filter(|_| self.include_merge_mining);
         let merge_mining = self.include_merge_mining.then(|| {
-            merge_tokens
-                .as_ref()
-                .map_or(MergeMiningCommitment::empty(), |tokens| {
-                    tokens.placeholder_commitment()
-                })
+            merge_tokens.map_or(MergeMiningCommitment::empty(), |tokens| {
+                tokens.placeholder_commitment()
+            })
         });
         if merge_tokens.is_some()
             && self.payout_split != PayoutSplit::for_chain(crate::config::Chain::BitcoinCash, true)
@@ -1201,12 +1197,38 @@ impl PreparedNotifyParamsBuilder {
             coinbaseaux,
             witness_commitment.as_ref(),
             &self.pool_signature,
-            Some(dummy_commitment_hash),
+            Some(Self::dummy_commitment_hash()),
             0u64,
             None,
             merge_mining,
             self.payouts.tree_output().as_ref(),
         )?;
+        Ok((coinbase, merge_mining))
+    }
+
+    /// How many bytes a Bitcoin Cash block on this builder's template, with
+    /// the coinbase its jobs carry, is over the block size limit; `None`
+    /// when it fits, on Bitcoin, and for a template the pool never trims
+    /// ([`BlockTemplate::bch_block_excess`]).
+    pub fn bch_block_excess(&self) -> Result<Option<u64>, WorkError> {
+        if !self.include_merge_mining {
+            return Ok(None);
+        }
+        let (coinbase, _) = self.placeholder_coinbase()?;
+        Ok(self.template.bch_block_excess(&coinbase))
+    }
+
+    /// Build the PreparedNotifyParams by constructing the coinbase transaction
+    /// with a dummy commitment hash, splitting it, and constructing the
+    /// pre-serialized JSON template.
+    ///
+    /// coinbase1 is static (same for all miners). coinbase2 is split around its
+    /// two per-miner parts -- the nsecs push at the front and the commitment
+    /// hash bytes before the locktime -- into a static middle and locktime.
+    pub fn build(self) -> Result<PreparedNotifyParams, WorkError> {
+        let dummy_commitment_hash = Self::dummy_commitment_hash();
+        let (coinbase, merge_mining) = self.placeholder_coinbase()?;
+        let merge_tokens = self.merge_tokens.filter(|_| self.include_merge_mining);
 
         if self.include_merge_mining {
             self.template.validate_bch_block_size(&coinbase)?;

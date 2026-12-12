@@ -464,7 +464,7 @@ What BCHN sees: no-token coinbases with up to thousands of outputs, token
 coinbases with one P2SH32 tree output, and after maturity standard
 transactions with no signatures, push-only unlocking and outputs above dust.
 Limits outside P2Pool (Stratum V1 firmware, the 65,535-byte SV2 fields,
-about 1,900 payees, and BCHN's `-percentblockmaxsize`) are on
+and about 1,900 payees) are on
 [Pool size limits](../sharechain/pool-size.md) and [Stratum](../stratum.md).
 
 ## 9. How it is tested

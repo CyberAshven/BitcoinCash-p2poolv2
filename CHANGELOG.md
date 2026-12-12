@@ -354,6 +354,13 @@ format and genesis re-pin.
 
 ### Changed
 
+- A Bitcoin Cash template too full for the pool's coinbase is trimmed
+  instead of withdrawn: the node drops BCHN's transactions with the lowest
+  fee per byte, never one a kept transaction spends, until the coinbase
+  fits with 1,000 bytes to spare, and pays the window on the coinbase value
+  less the dropped fees. BCHN may now run with `-percentblockmaxsize=100`.
+  Template Provider and light templates are not trimmed. No share-chain
+  rule change (#300).
 - A P2P frame whose payload has bytes left over after its message is
   refused, by the request-response codec and by `RawMessage`, so each
   message has one accepted encoding. Nodes never sent such bytes, and the
