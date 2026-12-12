@@ -389,6 +389,11 @@ format and genesis re-pin.
 - Docker: a BCHN 29.2.0 image and a regtest stack that mines through the
   pool (#31).
 - Ansible: Bitcoin Cash config keys and a `monitoring_p2poolv2` role (#31).
+- `docs/out-of-band/`: out-of-band submission of non-standard transactions
+  (#194). The design settled with the maintainer, toorik2's envelope lab
+  results (BCHN, Knuth beside BCHN, Knuth alone on k-nuth/kth#1169,
+  packages, a sidecar double-spend proof, one-minute blocks), and a build
+  plan as checklists. Docs only; no code, no share-chain rule.
 
 ### Changed
 
