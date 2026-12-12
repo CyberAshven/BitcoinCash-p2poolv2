@@ -664,6 +664,21 @@ format and genesis re-pin.
 
 ### Fixed
 
+- Stratum V1, Stratum TLS, Stratum V2 and Electrum listen on every address
+  their configured hostname resolves to, on one port, as the API already
+  did. A hostname such as `localhost` that resolves to both `::1` and
+  `127.0.0.1` used to get a listener on the first address only, so miners
+  and wallets on the other address family could not connect. An address
+  that fails to bind is logged and skipped; the server stops only when none
+  binds (upstream `p2poolv2` #903; Stratum V2 is this fork's own).
+- `network.max_requests_per_second = 0` is refused when the config loads. It
+  used to pass, and the per-peer rate limiter then panicked on the first
+  peer connection (upstream `p2poolv2` #895).
+- A log file that cannot be opened stops the node with an error on stderr
+  instead of a panic (upstream `p2poolv2` #902).
+- `just setup-dev` runs under dash, the `sh` of Debian and Ubuntu, which has
+  no `pipefail`. The README lists the native build dependencies and
+  cargo-nextest (upstream `p2poolv2` #888).
 - The share-trade guide's chipnet example set the buyer's BCH refund at the
   block height plus 72. Since one-minute blocks a lock height counts
   ten-minute units, so that refund opened months later, and the seller could

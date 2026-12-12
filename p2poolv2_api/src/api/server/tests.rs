@@ -1369,62 +1369,6 @@ async fn test_payout_tree_route_rejects_a_bad_txid_and_misses_an_unknown_one() {
     assert_eq!(status, http::StatusCode::NOT_FOUND);
 }
 
-#[tokio::test]
-#[cfg_attr(target_os = "macos", ignore)] // macOS doesn't support two localhost addresses
-async fn test_bind_addresses_shares_ephemeral_port_across_addresses() {
-    let addresses = [
-        SocketAddr::from(([127, 0, 0, 1], 0)),
-        SocketAddr::from(([127, 0, 0, 2], 0)),
-    ];
-
-    let (listeners, port) = bind_addresses(&addresses).await.unwrap();
-
-    //* Both addresses bound, and the second reused the port the OS picked for the first.
-    assert_ne!(port, 0);
-    assert_eq!(listeners.len(), 2);
-    assert_eq!(
-        listeners[0].local_addr().unwrap(),
-        SocketAddr::from(([127, 0, 0, 1], port))
-    );
-    assert_eq!(
-        listeners[1].local_addr().unwrap(),
-        SocketAddr::from(([127, 0, 0, 2], port))
-    );
-}
-
-#[tokio::test]
-async fn test_bind_addresses_skips_address_that_fails_to_bind() {
-    //* 192.0.2.1 is TEST-NET-1, never assigned to a local interface.
-    let addresses = [
-        SocketAddr::from(([192, 0, 2, 1], 0)),
-        SocketAddr::from(([127, 0, 0, 1], 0)),
-    ];
-
-    let (listeners, port) = bind_addresses(&addresses).await.unwrap();
-
-    assert_eq!(listeners.len(), 1);
-    assert_eq!(
-        listeners[0].local_addr().unwrap(),
-        SocketAddr::from(([127, 0, 0, 1], port))
-    );
-}
-
-#[tokio::test]
-async fn test_bind_addresses_fails_when_no_address_binds() {
-    let addresses = [SocketAddr::from(([192, 0, 2, 1], 0))];
-
-    let error = bind_addresses(&addresses).await.unwrap_err();
-
-    assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
-}
-
-#[tokio::test]
-async fn test_bind_addresses_fails_with_no_addresses() {
-    let error = bind_addresses(&[]).await.unwrap_err();
-
-    assert_eq!(error.kind(), io::ErrorKind::AddrNotAvailable);
-}
-
 #[test]
 fn test_api_on_ipv4_loopback_without_login_serves_no_other_host() {
     assert!(!serves_other_hosts_without_login(

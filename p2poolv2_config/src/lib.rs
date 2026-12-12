@@ -2184,6 +2184,7 @@ impl Config {
         loaded.validate_submit_nodes()?;
         loaded.validate_tor_proxy()?;
         loaded.validate_api_port()?;
+        loaded.validate_max_requests_per_second()?;
         Ok(loaded.with_bitcoin_cash_network_derived())
     }
 
@@ -2194,6 +2195,18 @@ impl Config {
         if self.api.port == 0 {
             return Err(config::ConfigError::Message(
                 "api.port must be non-zero".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reject `network.max_requests_per_second = 0`. The per-peer rate
+    /// limiter needs a positive rate and panics on the first peer
+    /// connection otherwise.
+    fn validate_max_requests_per_second(&self) -> Result<(), config::ConfigError> {
+        if self.network.max_requests_per_second == 0 {
+            return Err(config::ConfigError::Message(
+                "network.max_requests_per_second must be non-zero".to_string(),
             ));
         }
         Ok(())

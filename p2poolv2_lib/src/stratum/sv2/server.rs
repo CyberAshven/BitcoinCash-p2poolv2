@@ -29,6 +29,7 @@ use crate::stratum::merge_disclosure::{
 };
 use crate::stratum::server::StratumContext;
 use crate::stratum::work::prepared_notify::PreparedNotifyParams;
+use crate::utils::tcp_listener::TcpListenerSet;
 use binary_sv2::Deserialize;
 use job_declaration_sv2::{
     AllocateMiningJobToken, MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN, MESSAGE_TYPE_PUSH_SOLUTION,
@@ -38,10 +39,10 @@ use std::future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::time::timeout;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, warn};
 
 /// Time a client has to complete the Noise handshake after connecting.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -57,15 +58,16 @@ pub(crate) struct Sv2Mining {
     pub template_rx: TemplateReceiver,
 }
 
-/// Bind the Stratum V2 listener to `hostname:port`.
+/// Bind the Stratum V2 listener on every address `hostname:port` resolves
+/// to, all on one port.
 ///
-/// The address is resolved the way the SV1 listener resolves its own, so a
-/// host name such as `localhost` works as well as an IP literal. An error
-/// here means the node has no SV2 socket, and the caller should stop.
-pub async fn bind(hostname: &str, port: u16) -> Result<TcpListener, std::io::Error> {
-    let listener = TcpListener::bind((hostname, port)).await?;
-    info!("Stratum V2 listening on {}", listener.local_addr()?);
-    Ok(listener)
+/// A host name such as `localhost` works as well as an IP literal, and one
+/// that resolves to both IPv4 and IPv6 serves both, as the Stratum V1, TLS,
+/// Electrum and API listeners do. An address that fails to bind is logged
+/// and skipped; an error here means no address bound, so the node has no
+/// SV2 socket and the caller should stop.
+pub async fn bind(hostname: &str, port: u16) -> Result<TcpListenerSet, std::io::Error> {
+    TcpListenerSet::bind(hostname, port, "Stratum V2").await
 }
 
 /// Serve `listener` until `shutdown` changes or its sender is dropped.
@@ -85,7 +87,7 @@ pub async fn bind(hostname: &str, port: u16) -> Result<TcpListener, std::io::Err
 /// connection cap. A connection arriving with no permit left is closed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve<ShutdownSignal>(
-    listener: TcpListener,
+    mut listener: TcpListenerSet,
     connection_limit: Arc<Semaphore>,
     pool_transactions: PoolTransactionCache,
     merge_mining: Option<MergeMiningCommitment>,

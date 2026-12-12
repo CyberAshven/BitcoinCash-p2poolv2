@@ -13,6 +13,8 @@ use crate::store::Store;
 use crate::store::writer::{StoreHandle, StoreWriter, write_channel};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 #[cfg(any(test, feature = "test-utils"))]
+use std::net::Ipv6Addr;
+#[cfg(any(test, feature = "test-utils"))]
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-utils"))]
 use tempfile::{TempDir, tempdir};
@@ -764,6 +766,21 @@ pub fn test_coinbase_transaction(index: usize) -> bitcoin::Transaction {
         BlockHash::from_byte_array([index as u8; 32]),
         &[],
     )
+}
+
+/// Return a port that is free on both IPv4 and IPv6 for every address.
+///
+/// Binds a wildcard `[::]:0` socket, which is dual-stack on Linux, so the
+/// kernel only picks a port no socket of either family holds, then
+/// releases it. Use it instead of port 0 when a test binds a hostname that
+/// resolves to several addresses: with port 0 the port picked for the
+/// first address may already be taken on the others.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn free_dual_stack_port() -> u16 {
+    let listener =
+        std::net::TcpListener::bind(std::net::SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)))
+            .unwrap();
+    listener.local_addr().unwrap().port()
 }
 
 /// A non-coinbase, non-witness transaction for template parser checks.
