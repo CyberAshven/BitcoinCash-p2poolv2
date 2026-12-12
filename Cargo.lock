@@ -4620,12 +4620,18 @@ dependencies = [
 name = "p2poolv2_tools"
 version = "0.0.1-alpha"
 dependencies = [
+ "binary_sv2",
  "bitcoin",
  "bitcoindrpc",
  "clap",
+ "codec_sv2",
+ "common_messages_sv2",
+ "framing_sv2",
  "futures",
  "glob",
  "memchr",
+ "mining_sv2",
+ "noise_sv2",
  "p2poolv2_config",
  "p2poolv2_wallet",
  "plotters",

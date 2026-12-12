@@ -1,15 +1,15 @@
 #!/bin/sh
-# Give the regtest CPU miner its Stratum identity. POSIX shell glue; it runs
+# Give the regtest CPU miner its Stratum V2 identity. POSIX shell glue; it runs
 # in the p2poolv2 image, talks to BCHN's JSON-RPC with curl and converts the
 # share key's address with p2poolv2_cli.
 #
 # It takes two fresh addresses from the BCHN wallet "miner": one receives the
 # miner's PPLNS payouts, the other's key owns its shares. Neither key leaves
 # BCHN's wallet, and nothing here makes a key. It writes
-#   MUJINA_POOL_USER=<bchreg: payout address>.<worker>
-#   MUJINA_POOL_PASS=p2p=<rp2pool: share address>
-# to $OUTPUT, which the miner service reads at start. An existing file is
-# kept, so the miner keeps its identity across restarts.
+#   SV2_MINER_USER_IDENTITY=<bchreg: payout address>.<worker>,p2p=<rp2pool: share address>
+# to $OUTPUT, which the miner service reads at start. An existing identity is
+# kept, so the miner keeps it across restarts; a file from before the miner
+# spoke Stratum V2, without one, is replaced.
 set -eu
 
 RPC_URL=${RPC_URL:-http://bchn:18443}
@@ -18,7 +18,7 @@ RPC_PASSWORD=${RPC_PASSWORD:-p2pool}
 OUTPUT=${OUTPUT:-/regtest/miner.env}
 WORKER=${WORKER:-cpu}
 
-if [ -s "$OUTPUT" ]; then
+if [ -s "$OUTPUT" ] && grep -q '^SV2_MINER_USER_IDENTITY=' "$OUTPUT"; then
   echo "Keeping the miner identity in $OUTPUT:"
   cat "$OUTPUT"
   exit 0
@@ -59,10 +59,7 @@ case "$share" in
 esac
 
 umask 022
-{
-  echo "MUJINA_POOL_USER=$payout.$WORKER"
-  echo "MUJINA_POOL_PASS=p2p=$share"
-} > "$OUTPUT"
+echo "SV2_MINER_USER_IDENTITY=$payout.$WORKER,p2p=$share" > "$OUTPUT"
 
 echo "Miner identity written to $OUTPUT:"
 cat "$OUTPUT"

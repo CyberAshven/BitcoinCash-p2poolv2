@@ -2,10 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{
-    donation_percent, join_login_options, parse_miner_donation, parse_password,
-    resolve_miner_donation, split_user_identity,
-};
+use super::{donation_percent, parse_miner_donation, resolve_miner_donation, split_user_identity};
 use crate::config::{Chain, PoolMode};
 
 fn donation(options: &str) -> Result<Option<u16>, String> {
@@ -97,8 +94,11 @@ fn every_separator_of_the_login_options_works() {
     assert_eq!(donation("d=1000;donation=0.5"), Ok(Some(50)));
     assert_eq!(donation("d=1000 donation=0.5"), Ok(Some(50)));
     assert_eq!(donation("d=1000\tdonation=0.5"), Ok(Some(50)));
-    let parsed = parse_password("d=1000,donation=0.5,th=10");
-    assert_eq!(parsed.difficulty, Some(1000));
+    #[cfg(feature = "stratum-v1")]
+    assert_eq!(
+        super::parse_password("d=1000,donation=0.5,th=10").difficulty,
+        Some(1000)
+    );
 }
 
 #[test]
@@ -146,8 +146,10 @@ fn an_identity_splits_at_its_first_option() {
     );
 }
 
+#[cfg(feature = "stratum-v1")]
 #[test]
 fn username_options_come_before_the_password() {
+    use super::join_login_options;
     assert_eq!(join_login_options(None, None), None);
     assert_eq!(
         join_login_options(Some("donation=0"), None).as_deref(),

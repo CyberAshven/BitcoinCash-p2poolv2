@@ -78,15 +78,13 @@ pplns_ttl_days = 7
 
 [stratum]
 hostname = "0.0.0.0"
-# Stratum V1 port. Off unless set: Stratum V1 sends everything in plain text,
-# so turn it on only on your own network, for devices without Stratum V2
-# firmware. Under compose, P2POOL_STRATUM__PORT in .env sets it; the sample
-# .env sets it on regtest for the CPU miner.
-# port = 3333
+# Miners connect over Stratum V2 only, on sv2_port below. The node refuses
+# the Stratum V1 settings (port, tls_port, tls_cert_path, tls_key_path): a
+# device that speaks only Stratum V1 mines through a Stratum V2 translator
+# on the miner's side, such as Pickaxe.
 start_difficulty = 10000
 minimum_difficulty = 100
-# Highest difficulty a miner gets, also when it asks for more with d= or
-# mining.suggest_difficulty. Default 4294967296 (2^32), about 5.5 EH/s at one
+# Highest difficulty a miner gets. Default 4294967296 (2^32), about 5.5 EH/s at one
 # share every 3.33 seconds.
 # maximum_difficulty = 4294967296
 

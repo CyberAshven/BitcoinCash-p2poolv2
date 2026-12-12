@@ -22,10 +22,10 @@ P2Poolv2 developers.
   rules; regtest is for development.
 - **1% donation** by default, an optional operator fee (1% unless set), at
   most 10% each, enforced by the share chain.
-- **Stratum V2 first** (Noise, standard and extended channels, both Job
-  Declaration modes, Template Providers); Stratum V1 for older firmware
-  only where the operator turns it on, or through a translator such as
-  Pickaxe ([Miner options](miner-options.md)).
+- **Stratum V2 only** (Noise, standard and extended channels, both Job
+  Declaration modes, Template Providers); older Stratum V1 firmware mines
+  through a translator such as Pickaxe on its own network
+  ([Miner options](miner-options.md)).
 - **Share trading:** a share's payout right can be sold for BCH through a
   hash time locked contract ([Trading shares for BCH](atomic-swap/bch-share-trading.md)).
 - **All Rust,** the built-in dashboard included.

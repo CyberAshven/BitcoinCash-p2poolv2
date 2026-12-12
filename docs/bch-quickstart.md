@@ -180,13 +180,9 @@ How the cuts are taken: [Payout distribution](architecture/payout-distribution.m
 
 ### Stratum V2
 
-`sv2_port` is required on Bitcoin Cash: miners connect over Stratum V2
-(standard and extended channels, and Job Declaration). Stratum V1 on
-`[stratum] port` is off unless set, and only test networks take it: a
-mainnet node refuses it and serves Stratum V2 alone. It is plain text, so
-turn it on only on the miners' own network; the node logs a warning while it
-is on. The
-identities are in
+`sv2_port` is required: miners connect over Stratum V2 only (standard and
+extended channels, and Job Declaration). The node refuses the Stratum V1
+settings (`port`, `tls_port`) on every network. The identities are in
 [Miner options](miner-options.md#stratum-v2). Without keys, frames are
 unencrypted, which the specification allows only between local roles: keep
 the port on localhost or a trusted LAN. To require Noise, set an authority key
@@ -273,8 +269,9 @@ computer reaches directly.
 
 How miners connect, with or without a node of their own, is in
 [connecting-a-miner.md](connecting-a-miner.md), with your P2Pool node as the
-instance they mine at. Every option (`p2p=`, `d=`,
-`th=` and the Stratum V2 identity) is in [miner-options.md](miner-options.md).
+instance they mine at. The Stratum V2 identity and every option (`p2p=`,
+`donation=`, `min-payout=`, `fee-tolerance=`) are in
+[miner-options.md](miner-options.md).
 
 Stratum V2: `<node>:<sv2_port>`, user identity `<payout CashAddr>.<worker>`
 (add `,p2p=<share address>` if `miner_address` is unset), and the authority
@@ -283,14 +280,7 @@ modes, is in [bch-job-declaration.md](bch-job-declaration.md).
 
 Stratum V1 devices mine through a translator on the miner's side, such as
 Pickaxe ([Stratum V1 devices through Stratum V2](miner-options.md#stratum-v1-devices-through-stratum-v2)).
-On a test network node that sets `[stratum] port`, they can also connect
-directly:
-
-```
-url:      stratum+tcp://<node>:<port>
-user:     <payout CashAddr>.<worker>      (the bitcoincash: prefix is optional)
-password: x                                (or p2p=<share address> if miner_address is unset)
-```
+The node itself has no Stratum V1 port.
 
 Payouts arrive in the coinbase of each block the pool finds and are spendable
 about 17 hours later, as for any Bitcoin Cash coinbase: 1,000 one-minute

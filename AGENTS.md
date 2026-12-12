@@ -182,7 +182,7 @@ diff.
 | `p2poolv2_wallet` | Share chain address type: bech32m over a witness v1 (P2TR) output key, HRP `p2pool`/`tp2pool`/`sp2pool`/`rp2pool` |
 | `p2poolv2_tests` | Integration tests (multi-node P2P, stratum, API) |
 | `p2poolv2_sim` | No-PoW load-test simulation binary (feature-gated with `sim`) |
-| `p2poolv2_tools` | Developer tools: sim swarm harness (`cargo sim`), mock bitcoind, log analysers, JMeter drivers; see `docs/tooling.md` |
+| `p2poolv2_tools` | Developer tools: sim swarm harness (`cargo sim`), mock bitcoind, log analysers, the SV2 CPU miner; see `docs/tooling.md` |
 | `bitcoindrpc` | JSON-RPC 1.0 client for Bitcoin Core |
 | `p2poolv2_tui` | Terminal UI for a Bitcoin Cash node and its BCHN, ported from upstream's PDM; AGPL-3.0-or-later, unlike the rest of the workspace |
 | `p2poolv2_safa` | SAFA AuxPoW covenant tool (`cargo safa`): compiles the covenant and checks claims in libauth-rs's BCH 2026 VM; AGPL-3.0-or-later; see `p2poolv2_safa/README.md` |

@@ -18,6 +18,15 @@ format and genesis re-pin.
 
 ### Breaking
 
+- Miners connect over Stratum V2 only, on every chain and network, test
+  networks included. The config refuses `port`, `tls_port`, `tls_cert_path`
+  and `tls_key_path` and names the one to remove; `sv2_port` is required.
+  Stratum V1 devices mine through a translator on their own network, such as
+  Pickaxe. The Stratum V1 server code builds only with the new `p2poolv2_lib`
+  feature `stratum-v1`, for tests; no release enables it. The `/network`
+  endpoint no longer sends `stratum_port`, and the dashboard Help page no
+  longer prints a Stratum V1 URL. Docker: remove `P2POOL_STRATUM__PORT` from
+  an older `.env`; Ansible: remove `stratum_port` (the playbook stops on it).
 - Bitcoin Cash P2P messages are agreed through the handshake. The message
   tag of the protocol string is now the fixed `messages-by-handshake`, and
   each node gives its message version in its handshake (message type 17,
@@ -135,6 +144,10 @@ format and genesis re-pin.
   network (`i2p-e2e.yml`) and two that find each other through a Nostr relay
   (`nostr-e2e.yml`). `docs/private-networking.md` gives settings to copy for
   Tor, I2P and Nostr.
+- `sv2_cpu_miner` in `p2poolv2_tools` (`cargo sv2-cpu-miner`): a Stratum V2
+  CPU miner for regtest and test networks, plain text or Noise, with a cap
+  on submissions a minute. The Docker regtest stack and its CI mine with it
+  (`docker/sv2-cpu-miner/Dockerfile`) instead of mujina, a Stratum V1 miner.
 - An upgrade watch on Bitcoin Cash nodes. Upgrading the node is its vote in
   the share-version vote; the watch tells operators who have not upgraded,
   in stages (`available`, `expected`, `imminent`, `behind`), as a banner at
@@ -668,6 +681,9 @@ format and genesis re-pin.
 
 ### Removed
 
+- The JMeter Stratum V1 load test (`load-tests/jmeter-testing/`) and its
+  `jmeter-bench` driver.
+- The Umbrel external app's Stratum V1 port 3341.
 - The `bch_share_chain` setting: a config that still sets it is refused at
   start-up, and the Docker, Umbrel and Ansible store folders are named after
   the network alone (#82).

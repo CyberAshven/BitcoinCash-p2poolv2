@@ -38,6 +38,7 @@ use crate::shares::weak::{
 use crate::shares::witness_commitment::WitnessCommitment;
 use crate::stratum::difficulty_adjuster::share_difficulty_ceiling;
 use crate::stratum::parse_password::MINER_DONATION_STEP;
+#[cfg(feature = "stratum-v1")]
 use crate::stratum::util::{reverse_four_byte_chunks, to_be_hex};
 use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
 use bitcoin::consensus::Encodable;
@@ -224,13 +225,18 @@ pub struct PreparedNotifyParams {
     /// How those weights become outputs: the chain's split, anchored at
     /// `prev_share_blockhash`.
     payout_split: PayoutSplit,
-    /// Pre-serialized JSON notify string with placeholder job_id and coinbase2
+    /// Pre-serialized Stratum V1 `mining.notify` JSON with placeholder
+    /// job_id and coinbase2.
+    #[cfg(feature = "stratum-v1")]
     json_template: String,
     /// Byte offset of the 16-char job_id placeholder in json_template
+    #[cfg(feature = "stratum-v1")]
     job_id_offset: usize,
     /// Byte offset of the coinbase2 placeholder in json_template
+    #[cfg(feature = "stratum-v1")]
     coinbase2_offset: usize,
     /// Length of the coinbase2 placeholder in json_template
+    #[cfg(feature = "stratum-v1")]
     coinbase2_placeholder_len: usize,
     /// Pre-serialized commitment fields before time:
     /// prev_share_blockhash + uncles + bits
@@ -809,6 +815,7 @@ impl PreparedNotifyParams {
     }
 }
 
+#[cfg(feature = "stratum-v1")]
 /// Serialize the merkle branches array as a JSON array string.
 fn serialize_merkle_branches_json(branches: &[String]) -> String {
     let mut result = String::with_capacity(branches.len() * 68);
@@ -825,6 +832,7 @@ fn serialize_merkle_branches_json(branches: &[String]) -> String {
     result
 }
 
+#[cfg(feature = "stratum-v1")]
 /// Build the pre-serialized JSON notify string by concatenation.
 ///
 /// coinbase1 is static. coinbase2 gets a placeholder that is replaced per-miner.
@@ -1266,24 +1274,26 @@ impl PreparedNotifyParamsBuilder {
 
         // Pre-compute merkle branches
         let merkle_branches_raw = build_merkle_branches_for_template(&self.template)?;
-        let merkle_branches_hex: Vec<String> = merkle_branches_raw
-            .iter()
-            .map(|branch| to_be_hex(&branch.to_string()))
-            .collect();
+        // The Stratum V1 notify, serialized once for every miner.
+        #[cfg(feature = "stratum-v1")]
+        let (json_template, job_id_offset, coinbase2_offset, coinbase2_placeholder_len) = {
+            let merkle_branches_hex: Vec<String> = merkle_branches_raw
+                .iter()
+                .map(|branch| to_be_hex(&branch.to_string()))
+                .collect();
 
-        let prevhash_byte_swapped = reverse_four_byte_chunks(&self.template.previousblockhash)
-            .map_err(|error| WorkError {
-                message: format!("Failed to reverse previous block hash: {error}"),
-            })?;
+            let prevhash_byte_swapped = reverse_four_byte_chunks(&self.template.previousblockhash)
+                .map_err(|error| WorkError {
+                    message: format!("Failed to reverse previous block hash: {error}"),
+                })?;
 
-        let version_hex = hex::encode(self.template.version.to_be_bytes());
-        let ntime_hex = hex::encode(self.template.curtime.to_be_bytes());
+            let version_hex = hex::encode(self.template.version.to_be_bytes());
+            let ntime_hex = hex::encode(self.template.curtime.to_be_bytes());
 
-        // Use a zero-filled placeholder for coinbase2 in the JSON template.
-        // It will be replaced per-miner with the actual coinbase2.
-        let coinbase2_placeholder = "0".repeat(coinbase2_full.len());
+            // Use a zero-filled placeholder for coinbase2 in the JSON template.
+            // It will be replaced per-miner with the actual coinbase2.
+            let coinbase2_placeholder = "0".repeat(coinbase2_full.len());
 
-        let (json_template, job_id_offset, coinbase2_offset, coinbase2_placeholder_len) =
             build_json_template(
                 &coinbase1,
                 &coinbase2_placeholder,
@@ -1293,7 +1303,8 @@ impl PreparedNotifyParamsBuilder {
                 &self.template.bits,
                 &ntime_hex,
                 self.clean_jobs,
-            );
+            )
+        };
 
         let commitment_prefix =
             build_commitment_prefix(self.prev_share_blockhash, &self.uncles, self.bits);
@@ -1350,9 +1361,13 @@ impl PreparedNotifyParamsBuilder {
             pplns_weights: self.pplns_weights,
             miner_donations,
             payout_split: self.payout_split,
+            #[cfg(feature = "stratum-v1")]
             json_template,
+            #[cfg(feature = "stratum-v1")]
             job_id_offset,
+            #[cfg(feature = "stratum-v1")]
             coinbase2_offset,
+            #[cfg(feature = "stratum-v1")]
             coinbase2_placeholder_len,
             commitment_prefix,
             commitment_suffix,
@@ -1736,7 +1751,7 @@ pub(crate) fn insert_miner_job(
 /// job id and coinbase2 placeholders in the pre-built JSON. The SV1 server
 /// uses [`build_notify_with_job_id`], which also gives the job's id. The job
 /// is at the minimum.
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 pub(crate) fn build_notify_from_prepared(
     prepared: &PreparedNotifyParams,
     miner_bitcoin_address: Option<&PayoutAddress>,
@@ -1758,6 +1773,7 @@ pub(crate) fn build_notify_from_prepared(
 /// inserted, for what follows the notify (a miner's token leaves). A heavier
 /// miner's `job_band` and a miner's own `payout_level` pass through to
 /// [`insert_miner_job`].
+#[cfg(feature = "stratum-v1")]
 pub(crate) fn build_notify_with_job_id(
     prepared: &PreparedNotifyParams,
     miner_bitcoin_address: Option<&PayoutAddress>,
@@ -1793,6 +1809,7 @@ pub(crate) fn build_notify_with_job_id(
 /// Set `clean_jobs` on `notify_json`, a notify built from prepared params,
 /// whether or not the params were published with it. The flag is the
 /// notify's last param ([`build_json_template`]).
+#[cfg(feature = "stratum-v1")]
 pub(crate) fn set_clean_jobs(notify_json: &mut String) {
     const NOT_CLEAN: &str = ",false]}";
     if notify_json.ends_with(NOT_CLEAN) {

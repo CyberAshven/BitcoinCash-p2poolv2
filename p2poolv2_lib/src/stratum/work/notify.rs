@@ -717,13 +717,15 @@ mod tests {
     use crate::pool_difficulty::AsertParent;
     use crate::shares::bch_asert::{U256, get_compact};
     use crate::shares::bch_headers::KnownBchHeader;
+    #[cfg(feature = "stratum-v1")]
     use crate::stratum::messages::Notify;
     use crate::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
     use crate::stratum::work::coinbase::extract_outputs_from_coinbase2;
-    use crate::stratum::work::prepared_notify::{
-        PreparedNotifyParamsBuilder, build_notify_from_prepared,
-    };
-    use crate::stratum::work::tracker::{JobId, start_tracker_actor};
+    use crate::stratum::work::prepared_notify::PreparedNotifyParamsBuilder;
+    #[cfg(feature = "stratum-v1")]
+    use crate::stratum::work::prepared_notify::build_notify_from_prepared;
+    use crate::stratum::work::prepared_notify::insert_miner_job;
+    use crate::stratum::work::tracker::start_tracker_actor;
     use crate::test_utils::genesis_for_tests;
     use crate::test_utils::make_test_share_address;
     use crate::test_utils::test_share_chain_id;
@@ -745,6 +747,7 @@ mod tests {
         mock_payout
     }
 
+    #[cfg(feature = "stratum-v1")]
     #[tokio::test]
     async fn test_build_notify_from_gbt_and_compare_to_expected() {
         let data = include_str!(
@@ -983,12 +986,16 @@ mod tests {
             prepared.template().previousblockhash,
             template.previousblockhash
         );
-        let tracker = start_tracker_actor();
-        let notify: Notify = serde_json::from_str(
-            &build_notify_from_prepared(&prepared, None, None, &tracker).unwrap(),
-        )
-        .unwrap();
-        assert!(notify.params.clean_jobs);
+        // Stratum V1 miners are told to drop their older jobs.
+        #[cfg(feature = "stratum-v1")]
+        {
+            let tracker = start_tracker_actor();
+            let notify: Notify = serde_json::from_str(
+                &build_notify_from_prepared(&prepared, None, None, &tracker).unwrap(),
+            )
+            .unwrap();
+            assert!(notify.params.clean_jobs);
+        }
         drop(notify_tx);
         task_handle.await.unwrap();
     }
@@ -1120,7 +1127,7 @@ mod tests {
         );
         trimmed.validate_bch().unwrap();
         let tracker = start_tracker_actor();
-        build_notify_from_prepared(&prepared, None, None, &tracker).unwrap();
+        insert_miner_job(&prepared, None, None, None, None, &tracker);
         drop(notify_tx);
         task_handle.await.unwrap();
     }
@@ -1128,6 +1135,7 @@ mod tests {
     /// A template with new bits on the same parent, as a test network's
     /// minimum-difficulty rule brings two minutes after a one-minute parent,
     /// is published with clean jobs; the same bits again are not.
+    #[cfg(feature = "stratum-v1")]
     #[tokio::test]
     async fn test_start_notify_cleans_jobs_on_new_bits_at_the_same_parent() {
         let (template_tx, mut template_rx) = watch::channel(None);
@@ -1351,12 +1359,20 @@ mod tests {
             .unwrap()
             .unwrap();
         let prepared = template_rx.borrow_and_update().clone().unwrap();
-        let tracker = start_tracker_actor();
-        let notify: Notify = serde_json::from_str(
-            &build_notify_from_prepared(&prepared, None, None, &tracker).unwrap(),
-        )
-        .unwrap();
-        assert!(notify.params.clean_jobs);
+        assert_eq!(
+            prepared.template().previousblockhash,
+            template.previousblockhash
+        );
+        // Stratum V1 miners are told to drop their older jobs.
+        #[cfg(feature = "stratum-v1")]
+        {
+            let tracker = start_tracker_actor();
+            let notify: Notify = serde_json::from_str(
+                &build_notify_from_prepared(&prepared, None, None, &tracker).unwrap(),
+            )
+            .unwrap();
+            assert!(notify.params.clean_jobs);
+        }
         drop(notify_tx);
         task_handle.await.unwrap();
     }
@@ -1455,15 +1471,17 @@ mod tests {
                 .unwrap();
         let miner_address = PayoutAddress::from(Address::p2wpkh(&miner_pubkey, Network::Signet));
         let tracker_handle = start_tracker_actor();
-        let result = build_notify_from_prepared(
+        let (job_id, _coinbase2) = insert_miner_job(
             prepared.as_ref().unwrap(),
             Some(&miner_address),
             Some(p2poolv2_wallet::share_owner::ShareOwner::Taproot(
                 make_test_share_address(1, bitcoin::Network::Signet).witness_program(),
             )),
+            None,
+            None,
             &tracker_handle,
         );
-        assert!(result.is_ok(), "build_notify_from_prepared should succeed");
+        assert!(tracker_handle.get_job(job_id).is_some());
 
         // Cleanup
         drop(notify_tx);
@@ -1538,24 +1556,20 @@ mod tests {
         let prepared = prepared.unwrap();
 
         // Build per-miner notify from prepared
-        let notify_str = build_notify_from_prepared(
+        let (job_id, _coinbase2) = insert_miner_job(
             &prepared,
             Some(&btcaddress),
             Some(p2poolv2_wallet::share_owner::ShareOwner::Taproot(
                 make_test_share_address(1, bitcoin::Network::Signet).witness_program(),
             )),
+            None,
+            None,
             &tracker_handle,
-        )
-        .expect("build_notify_from_prepared should succeed");
-
-        // Verify notify string is valid JSON
-        let notify: Notify = serde_json::from_str(&notify_str).expect("Invalid notify JSON");
-        assert_eq!(notify.params.version, "20000000");
-        assert_eq!(notify.params.nbits, "207fffff");
-        assert!(!notify.params.clean_jobs);
+        );
+        assert_eq!(prepared.template().version, 0x20000000);
+        assert_eq!(prepared.template().bits, "207fffff");
 
         // Verify the job was inserted in the tracker
-        let job_id = JobId(u64::from_str_radix(&notify.params.job_id, 16).unwrap());
         let job_details = tracker_handle.get_job(job_id);
         assert!(job_details.is_some());
         let details = job_details.unwrap();
@@ -1641,18 +1655,17 @@ mod tests {
 
         let address = original_output_pairs[0].address.clone();
         let tracker_handle = start_tracker_actor();
-        let notify_json = build_notify_from_prepared(
+        let (_job_id, coinbase2_hex) = insert_miner_job(
             &prepared,
             Some(&address),
             Some(p2poolv2_wallet::share_owner::ShareOwner::Taproot(
                 make_test_share_address(1, bitcoin::Network::Signet).witness_program(),
             )),
+            None,
+            None,
             &tracker_handle,
-        )
-        .expect("Failed to build notify");
-
-        let notify: Notify = serde_json::from_str(&notify_json).expect("Invalid notify JSON");
-        let coinbase2_hex = &notify.params.coinbase2;
+        );
+        let coinbase2_hex = &coinbase2_hex;
 
         // Extract outputs from coinbase2 and verify they match the original
         let extracted_txouts = extract_outputs_from_coinbase2(coinbase2_hex).unwrap();

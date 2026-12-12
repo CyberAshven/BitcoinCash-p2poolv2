@@ -11,8 +11,8 @@ are binaries of the `p2poolv2_tools` crate, run through cargo aliases in
 | `cargo mock-bitcoind` | `mock_bitcoind` | Mock node JSON-RPC server for stratum load tests, answering as BCHN by default |
 | `cargo share-lifecycle <log>...` | `share_lifecycle` | Lifecycle of each share in one or two node logs |
 | `cargo share-latency <log or glob>...` | `share_latency` | Share propagation and confirmation latencies across node logs |
-| `cargo jmeter-bench <command>` | `jmeter_bench` | JMeter stratum load tests: A/B benchmark, flamegraph, remote load, GUI, results summary |
-| `cargo tcp-monitor` | `tcp_monitor` | TCP connection monitor for a pool's stratum port |
+| `cargo sv2-cpu-miner` | `sv2_cpu_miner` | Stratum V2 CPU miner for regtest and test networks; the Docker regtest stack's miner |
+| `cargo tcp-monitor` | `tcp_monitor` | TCP connection monitor for a pool's Stratum V2 port |
 | `cargo nostr-relay` | `nostr_relay` | In-memory Nostr relay (NIP-01) for tests; CI's `nostr-e2e.yml` points nodes at it |
 | `cargo pool-diagnose` | `pool_diagnose` | System and process diagnostics for a pool under load |
 | `cargo netsim <command>` | `netsim` (crate `p2poolv2_netsim`) | Discrete-event simulation of share propagation at scale; see `docs/simulation/network-sim.md` |
@@ -129,12 +129,23 @@ CashAddr, with or without prefix: `isvalid`, the prefixed address,
 payout parser (P2PKH, P2SH20, P2SH32, token-aware or not), so a legacy base58
 address answers `isvalid: false`.
 
-One Bitcoin assumption remains: the JMeter plan and configs under
-`load-tests/jmeter-testing/` mine Bitcoin signet (`stratum.jmx` authorizes a
-`tb1` address, `config-load-test.toml` runs the pool on signet, and the
-CKPool configs are Bitcoin, since CKPool reads no CashAddr). `jmeter-bench`
-therefore runs the mock with `--node bitcoin-core`, which keeps the signet
-template and answers every address valid, with `iswitness`.
+`sv2-cpu-miner` opens one standard channel on a node's `sv2_port`, grinds
+each job's nonce and sends `SubmitSharesStandard` for every header that
+meets the channel target or the network target. It talks plain text to a
+node on loopback, or runs the Noise handshake with
+`--authority-public-key` (the node's `sv2_authority_public_key`). On regtest
+nearly every hash is a block, so `--max-submits-per-minute` (default 6)
+paces the chain. Every option also reads an `SV2_MINER_*` environment
+variable, which `docker/docker-compose.yml` sets:
+
+```sh
+cargo sv2-cpu-miner --pool 127.0.0.1:3336 \
+  --user-identity 'bchreg:q....cpu,p2p=rp2pool:q...'
+```
+
+The JMeter stratum load test (`load-tests/jmeter-testing/`, its
+`jmeter-bench` driver and `stratum.jmx`) is gone: it drove Stratum V1, which
+the node no longer serves.
 
 ## Mapping from the old scripts
 
@@ -149,18 +160,15 @@ template and answers every address valid, with `iswitness`.
 | `load-tests/sim/maturity_check.py` | `cargo sim maturity-check` (`sim/maturity.rs`) |
 | `load-tests/sim/plot-metrics.py`, `plot-metrics.sh` | `cargo sim plot-metrics` (`sim/plot.rs`) |
 | `load-tests/jmeter-testing/mock-bitcoind/server.js` (and its `package.json`, `.nvmrc`, `README.md`) | `cargo mock-bitcoind` (`mock_bitcoind.rs`) |
-| `load-tests/jmeter-testing/benchmark.sh` | `cargo jmeter-bench benchmark` (`jmeter.rs`) |
-| `load-tests/jmeter-testing/flamegraph.sh` | `cargo jmeter-bench flamegraph` (`jmeter.rs`) |
-| `load-tests/jmeter-testing/run_remote_load.sh` | `cargo jmeter-bench remote` (`jmeter.rs`) |
-| `load-tests/jmeter-testing/run_jmeter.sh` | `cargo jmeter-bench gui` (`jmeter.rs`) |
 | `load-tests/diagnosis/tcp-monitor.sh` | `cargo tcp-monitor` (`tcp_monitor.rs`) |
 | `load-tests/diagnosis/p2pool_diagnose.sh` | `cargo pool-diagnose` (`diagnose.rs`) |
 | `debug_tools/parse_share_lifecycle.py` | `cargo share-lifecycle` (`share_lifecycle.rs`) |
 | `debug_tools/share_latency.py` | `cargo share-latency` (`share_latency.rs`) |
 | `debug_tools/README.md` | this file |
 
-The JMeter test plan and configs (`load-tests/jmeter-testing/stratum.jmx`,
-`config-load-test.toml`, `ckpool-*.json`) stay where they were.
+The JMeter scripts upstream still has (`benchmark.sh`, `flamegraph.sh`,
+`run_remote_load.sh`, `run_jmeter.sh`, `stratum.jmx` and its configs) are
+not ported: they load-test Stratum V1.
 
 ### Merging upstream
 
@@ -192,8 +200,6 @@ They behave as the scripts did, except:
   across midnight) and prints `->` and "proportional to" in ASCII.
 - `maturity-check` reads a coinbase output's `addresses` list as well as its
   `address`, since node versions differ in which one `getblock` prints.
-- `jmeter-bench benchmark` serves the mock in-process and builds only
-  `p2poolv2` (`cargo build -p p2poolv2_node --release`).
 - `tcp-monitor` reads `/proc/net/tcp` and matches the pool port exactly (the
   script's `ss` count was always zero), with ASCII symbols.
 - `pool-diagnose` counts threads, file descriptors and TCP connections from

@@ -44,8 +44,7 @@ pplns_ttl_days = 7
 
 [stratum]
 hostname = "0.0.0.0"
-port = 3333 # the SV1 port
-sv2_port = 3336
+sv2_port = 3336 # the miners' port
 start_difficulty = 10000
 minimum_difficulty = 100
 bootstrap_address = "bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2"
