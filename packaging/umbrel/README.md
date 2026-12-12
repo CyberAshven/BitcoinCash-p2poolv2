@@ -5,10 +5,10 @@ apps that run a P2Poolv2 node for Bitcoin Cash. It is a port of upstream's
 [p2poolv2/umbrel-app](https://github.com/p2poolv2/umbrel-app), which runs
 the Bitcoin version on Umbrel's Bitcoin Node app.
 
-| App | Bitcoin Cash Node | Network | Stratum V2 | Stratum V1 (chipnet only, off by default) | Share chain P2P | Dashboard | Grafana |
-|---|---|---|---|---|---|---|---|
-| P2Pool for Bitcoin Cash (`bch-p2pool`) | Umbrel's Bitcoin Cash Node app | mainnet | 3345 | none | 6890 | 36890 | 3342 |
-| P2Pool for Bitcoin Cash (external node) (`bch-p2pool-external`) | BCHN on another computer | chipnet by default, or mainnet | 3346 | 3341 | 6891 | 36891 | 3343 |
+| App | Bitcoin Cash Node | Network | Stratum V2 | Share chain P2P | Dashboard | Grafana |
+|---|---|---|---|---|---|---|
+| P2Pool for Bitcoin Cash (`bch-p2pool`) | Umbrel's Bitcoin Cash Node app | mainnet | 3345 | 6890 | 36890 | 3342 |
+| P2Pool for Bitcoin Cash (external node) (`bch-p2pool-external`) | BCHN on another computer | chipnet by default, or mainnet | 3346 | 6891 | 36891 | 3343 |
 
 Both apps run the fork's image,
 `ghcr.io/cyberashven/bitcoincash-p2poolv2:v0.0.1-alpha` (amd64 and arm64),
@@ -112,19 +112,10 @@ user identity:  <payout CashAddr>.<worker>     (the bitcoincash: prefix is optio
                 add ,p2p=<share address> if miner_address is unset
 ```
 
-Stratum V1 is off: it sends everything in plain text. A device without
-Stratum V2 firmware mines through an SV2 translator such as
-[Pickaxe](https://github.com/CyberAshven/pickaxe-miner). Mainnet serves
-Stratum V2 alone: the node refuses a Stratum V1 port there. On chipnet, a
-test device can also mine on your own network through the external node
-app's Stratum V1 port: uncomment `port = 3341` in `p2pool.toml`, restart the
-app, and then
-
-```
-url:      stratum+tcp://umbrel.local:3341
-user:     <payout CashAddr>.<worker>           (the bitcoincash: prefix is optional)
-password: x                                    (or p2p=<share address> if miner_address is unset)
-```
+Miners connect over Stratum V2 only, on every network: the node has no
+Stratum V1 port. A device without Stratum V2 firmware mines through a
+Stratum V2 translator such as
+[Pickaxe](https://github.com/CyberAshven/pickaxe-miner).
 
 Every option is in
 [miner-options.md](https://github.com/CyberAshven/BitcoinCash-p2poolv2/blob/main/docs/miner-options.md). The
@@ -238,7 +229,7 @@ the app's settings. Both images are pinned by version and digest, as in
 | Port | Used by |
 |---|---|
 | 3345, 6890, 36890, 3342 | `bch-p2pool`: Stratum V2, share chain P2P, dashboard, Grafana |
-| 3346, 3341, 6891, 36891, 3343 | `bch-p2pool-external`: Stratum V2, Stratum V1 (chipnet only, off by default), share chain P2P, dashboard, Grafana |
+| 3346, 6891, 36891, 3343 | `bch-p2pool-external`: Stratum V2, share chain P2P, dashboard, Grafana |
 | 3333, 6884, 36884, 3001 | P2Poolv2 for Bitcoin (`p2poolv2/umbrel-app`), 3001 its Grafana |
 | 2100, 8332 to 8335, 28332 to 28336 | Bitcoin Node |
 | 2105, 8334, 9332, 9333, 9335, 48332 to 48336 | Bitcoin Knots |

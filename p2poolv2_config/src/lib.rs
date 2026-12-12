@@ -393,9 +393,9 @@ pub struct Parsed;
 pub struct StratumConfig<State = Raw> {
     /// The hostname for the Stratum server
     pub hostname: String,
-    /// The Stratum V1 port. Absent means the node serves no Stratum V1; on
-    /// Bitcoin Cash it then serves Stratum V2 alone, on `sv2_port`. Bitcoin
-    /// Cash mainnet refuses it: there Stratum V2 is the only protocol.
+    /// The Stratum V1 port, kept only so a config that still sets it is
+    /// refused with a message saying why: miners connect over Stratum V2
+    /// only, on `sv2_port` (see `validate_listeners`).
     #[serde(default)]
     pub port: Option<u16>,
     /// The start difficulty for all miners that connect to the server
@@ -541,14 +541,14 @@ pub struct StratumConfig<State = Raw> {
     pub node_label: Option<String>,
     /// Maximum concurrent stratum connections. Default: 90% of OS fd limit.
     pub max_connections: Option<u32>,
-    /// Optional port for the TLS listener. The plain `port` keeps working
-    /// unchanged; miners connect to this one with `stratum+ssl://`.
+    /// The Stratum V1 over TLS port and its certificate and key, kept only
+    /// so a config that still sets them is refused with a message saying
+    /// why (see `validate_listeners`). Stratum V2 encrypts with its Noise
+    /// handshake instead.
     pub tls_port: Option<u16>,
-    /// PEM certificate chain for the TLS listener, for example a Let's Encrypt
-    /// `fullchain.pem`. Required together with `tls_port` and `tls_key_path`.
+    /// See [`Self::tls_port`].
     pub tls_cert_path: Option<String>,
-    /// PEM private key for the TLS listener, for example a Let's Encrypt
-    /// `privkey.pem`. Required together with `tls_port` and `tls_cert_path`.
+    /// See [`Self::tls_port`].
     pub tls_key_path: Option<String>,
     /// Wait for the share chain to be current before accepting stratum
     /// connections. Set to false when bootstrapping a new network.
@@ -603,45 +603,6 @@ pub struct StratumConfig<State = Raw> {
     _state: PhantomData<State>,
 }
 
-/// Check the optional TLS listener settings.
-///
-/// The three settings are all or nothing: a half configured listener would
-/// either serve plain stratum to miners that asked for TLS or fail at bind
-/// time with a message that does not name the missing key. The TLS port must
-/// also differ from the plain port, which keeps serving plain stratum.
-fn validate_tls_settings<State>(config: &StratumConfig<State>) -> Result<(), ConfigError> {
-    let tls_port_set = config.tls_port.is_some();
-    let tls_cert_path_set = config.tls_cert_path.is_some();
-    let tls_key_path_set = config.tls_key_path.is_some();
-    if !tls_port_set && !tls_cert_path_set && !tls_key_path_set {
-        return Ok(());
-    }
-    let mut missing_keys: Vec<&str> = Vec::with_capacity(3);
-    if !tls_port_set {
-        missing_keys.push("tls_port");
-    }
-    if !tls_cert_path_set {
-        missing_keys.push("tls_cert_path");
-    }
-    if !tls_key_path_set {
-        missing_keys.push("tls_key_path");
-    }
-    if !missing_keys.is_empty() {
-        let missing = missing_keys.join(", ");
-        return Err(ConfigError {
-            message: format!("TLS listener is missing {missing}"),
-        });
-    }
-    if let Some(plain_port) = config.port
-        && config.tls_port == Some(plain_port)
-    {
-        return Err(ConfigError {
-            message: format!("tls_port {plain_port} must differ from the plain port"),
-        });
-    }
-    Ok(())
-}
-
 impl<State> StratumConfig<State> {
     /// The network difficulty, P2P protocol id, and payout parsing use.
     ///
@@ -667,7 +628,12 @@ impl StratumConfig<Raw> {
     pub fn parse(mut self) -> Result<StratumConfig<Parsed>, ConfigError> {
         self.network = self.effective_network();
 
-        validate_tls_settings(&self)?;
+        validate_listeners(
+            self.port,
+            self.tls_port,
+            self.tls_cert_path.is_some() || self.tls_key_path.is_some(),
+            self.sv2_port,
+        )?;
 
         // Bitcoin Cash has a built-in donation address, so `donation` alone is
         // enough there. Bitcoin has none.
@@ -835,7 +801,6 @@ impl StratumConfig<Raw> {
         }
 
         let sv2_authority = parse_sv2_authority(
-            self.sv2_port,
             self.sv2_authority_public_key.as_deref(),
             self.sv2_authority_secret_key.as_deref(),
             self.sv2_cert_validity_secs,
@@ -847,13 +812,6 @@ impl StratumConfig<Raw> {
             self.template_provider_address.as_deref(),
             self.template_provider_authority_public_key.as_deref(),
             self.template_provider_proxy.as_deref(),
-        )?;
-        validate_listeners(
-            self.chain,
-            self.bitcoin_cash_network,
-            self.port,
-            self.tls_port,
-            self.sv2_port,
         )?;
 
         Ok(StratumConfig {
@@ -1243,58 +1201,55 @@ impl std::fmt::Debug for Sv2Authority {
     }
 }
 
-/// A Bitcoin Cash node serves Stratum V2, so it needs `sv2_port`. Stratum V1
-/// on `port` is plain text: a mainnet node refuses it, and a node on a test
-/// network serves it only when set, for test miners that speak nothing else.
-/// Stratum V1 over TLS on `tls_port` is still Stratum V1, so a mainnet node
-/// refuses it too; it needs a port of its own, apart from `sv2_port`.
-/// A Bitcoin node needs `port`, `sv2_port` or both, since a node without a
-/// stratum listener can take no work.
+/// Miners connect over Stratum V2 only, on every chain and network, so a
+/// node needs `sv2_port` and refuses the Stratum V1 settings: `port`, and
+/// `tls_port`, `tls_cert_path` and `tls_key_path` for Stratum V1 over TLS.
+///
+/// Stratum V1 is plain JSON over TCP: anyone on the path can read a miner's
+/// login and change its work. Stratum V2 encrypts with its Noise handshake
+/// and carries the share chain's own extensions, so a node speaking both
+/// would keep a second, weaker way in to defend and test. A device that
+/// speaks only Stratum V1 mines through a Stratum V2 translator on the
+/// miner's side, such as Pickaxe. The node's Stratum V1 code is built only
+/// with the `stratum-v1` feature of `p2poolv2_lib`, which no shipped build
+/// enables, and even then this check keeps its listeners off.
 fn validate_listeners(
-    chain: Chain,
-    bitcoin_cash_network: Option<BitcoinCashNetwork>,
     port: Option<u16>,
     tls_port: Option<u16>,
+    tls_certificate_set: bool,
     sv2_port: Option<u16>,
 ) -> Result<(), ConfigError> {
-    match (chain, bitcoin_cash_network, port, sv2_port) {
-        (Chain::BitcoinCash, Some(BitcoinCashNetwork::Mainnet), Some(_), _) => Err(ConfigError {
-            message: "port (Stratum V1) is not allowed on Bitcoin Cash mainnet: Stratum V1 is \
-                      plain text, so mainnet serves Stratum V2 alone. Remove port; a Stratum V1 \
-                      device mines through a Stratum V2 translator such as Pickaxe"
+    if port.is_some() {
+        return Err(ConfigError {
+            message: "port (Stratum V1) is not supported: miners connect over Stratum V2 only, \
+                      on sv2_port. Remove port; a Stratum V1 device mines through a Stratum V2 \
+                      translator such as Pickaxe"
                 .to_string(),
-        }),
-        (Chain::BitcoinCash, Some(BitcoinCashNetwork::Mainnet), _, _) if tls_port.is_some() => {
-            Err(ConfigError {
-                message: "tls_port (Stratum V1 over TLS) is not allowed on Bitcoin Cash mainnet: \
-                          mainnet serves Stratum V2 alone. Remove tls_port, tls_cert_path and \
-                          tls_key_path; a Stratum V1 device mines through a Stratum V2 translator \
-                          such as Pickaxe"
-                    .to_string(),
-            })
-        }
-        (Chain::BitcoinCash, _, _, None) => Err(ConfigError {
-            message: "sv2_port is required when chain is bitcoin-cash: miners connect over \
-                      Stratum V2"
-                .to_string(),
-        }),
-        (Chain::Bitcoin, _, None, None) => Err(ConfigError {
-            message: "port or sv2_port is required: the node needs a stratum listener".to_string(),
-        }),
-        (_, _, _, Some(sv2_port)) if tls_port == Some(sv2_port) => Err(ConfigError {
-            message: format!("tls_port {sv2_port} must differ from sv2_port"),
-        }),
-        _ => Ok(()),
+        });
     }
+    if tls_port.is_some() || tls_certificate_set {
+        return Err(ConfigError {
+            message: "tls_port, tls_cert_path and tls_key_path (Stratum V1 over TLS) are not \
+                      supported: miners connect over Stratum V2 only, which encrypts with its \
+                      Noise handshake (sv2_authority_public_key and sv2_authority_secret_key). \
+                      Remove them"
+                .to_string(),
+        });
+    }
+    if sv2_port.is_none() {
+        return Err(ConfigError {
+            message: "sv2_port is required: miners connect over Stratum V2".to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Decode the configured Stratum V2 authority keys, if any.
 ///
-/// Both keys or neither; they need `sv2_port`; and the public key must be
+/// Both keys or neither, and the public key must be
 /// the one the secret key derives, so a typo cannot make every miner's
 /// handshake fail against a key the operator did not mean to publish.
 fn parse_sv2_authority(
-    sv2_port: Option<u16>,
     public_key: Option<&str>,
     secret_key: Option<&str>,
     cert_validity_secs: Option<u64>,
@@ -1308,11 +1263,6 @@ fn parse_sv2_authority(
             });
         }
     };
-    if sv2_port.is_none() {
-        return Err(ConfigError {
-            message: "sv2_authority keys need sv2_port".to_string(),
-        });
-    }
     let public_key = decode_sv2_public_key(public_text, "sv2_authority_public_key")?;
     let secret_bytes = base58::decode_check(secret_text).map_err(|_| ConfigError {
         message: "Invalid sv2_authority_secret_key: not Base58Check".to_string(),
@@ -1429,7 +1379,7 @@ impl StratumConfig<Raw> {
     pub fn new_for_test_default() -> Self {
         StratumConfig {
             hostname: "127.0.0.1".to_string(),
-            port: Some(3333),
+            port: None,
             start_difficulty: 1,
             minimum_difficulty: 1,
             maximum_difficulty: Some(1000),
@@ -1445,7 +1395,7 @@ impl StratumConfig<Raw> {
             network: bitcoin::Network::Signet,
             chain: Chain::Bitcoin,
             bitcoin_cash_network: None,
-            sv2_port: None,
+            sv2_port: Some(3336),
             sv2_authority_public_key: None,
             sv2_authority_secret_key: None,
             sv2_cert_validity_secs: None,

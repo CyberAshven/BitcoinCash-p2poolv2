@@ -149,21 +149,10 @@ chain = "bitcoin-cash"
 # unless [bitcoinrpc] is BCHN on this network.
 bitcoin_cash_network = "chipnet"
 hostname = "0.0.0.0"
-# Stratum V1 port, for test networks only: a mainnet node refuses it and
-# serves Stratum V2 alone. Off unless set: Stratum V1 sends everything in
-# plain text, so turn it on only on your own network, for test devices
-# without Stratum V2 firmware. Pickaxe can translate for those devices
-# instead. Miners connect over Stratum V2, on sv2_port below.
-# port = 3333
-# Stratum V1 over TLS (stratum+ssl://host:tls_port), for test networks only,
-# as port above: a mainnet node refuses it. It encrypts Stratum V1 for test
-# miners outside your own network and needs no plain port beside it. Point
-# these at your certificate chain and private key in PEM form, for example
-# from Let's Encrypt. The files are checked for changes every minute and
-# reloaded, so renewals need no restart.
-# tls_port = 3334
-# tls_cert_path = "/etc/letsencrypt/live/pool.example.com/fullchain.pem"
-# tls_key_path = "/etc/letsencrypt/live/pool.example.com/privkey.pem"
+# Miners connect over Stratum V2 only, on sv2_port below. The node refuses
+# the Stratum V1 settings (port, tls_port, tls_cert_path, tls_key_path): a
+# device that speaks only Stratum V1 mines through a Stratum V2 translator
+# on the miner's side, such as Pickaxe.
 # Set true once dial_peers lists a node of a running share chain, so miners
 # connect only after this node has synced it. A new share chain never looks
 # current, so leave it false when you start one: with true, the first node's
@@ -175,8 +164,7 @@ wait_for_chain_sync = false
 # and Bitaxes; vardiff raises it for ASICs.
 start_difficulty = 1000
 minimum_difficulty = 1
-# Highest difficulty a miner gets, also when it asks for more with d= or
-# mining.suggest_difficulty. Default 4294967296 (2^32), about 5.5 EH/s at one
+# Highest difficulty a miner gets. Default 4294967296 (2^32), about 5.5 EH/s at one
 # share every 3.33 seconds.
 # maximum_difficulty = 4294967296
 # Share address owning every share this node mines: a CashAddr share address
@@ -207,7 +195,7 @@ bootstrap_address = "bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2"
 # bchtest: and bchreg:). Set donation to raise or lower it, or to 0 to opt
 # out. It is the default for miners whose login does not choose their own:
 # each miner may with donation=<percent>, 0 to 10 in steps of 0.5, in the
-# SV1 username or password or the SV2 identity (docs/miner-options.md), and
+# Stratum V2 identity (docs/miner-options.md), and
 # this setting never overrides that choice. donation_address may be left
 # out; if set it must be that same address, because the share chain rejects
 # a Bitcoin Cash donation paid anywhere else.
@@ -244,12 +232,12 @@ zmqpubhashblock = "tcp://127.0.0.1:28332"
 # never fires and can stay as it is. Absent means template fetches on ZMQ
 # and every 10 seconds only.
 # node_p2p_address = "127.0.0.1:48333"
-# Stratum V2 listen port, required on Bitcoin Cash. Without the authority
+# Stratum V2 listen port, required. Without the authority
 # keys below, frames are unencrypted, so keep it on localhost or a trusted LAN.
 # A Mining connection opens standard or extended channels with
 # user_identity "<payout address>.<worker>"; its shares belong to
 # miner_address. Without miner_address, a miner appends its own share
-# address as in the SV1 password: "<payout address>.<worker>,p2p=<address>".
+# address after a comma: "<payout address>.<worker>,p2p=<address>".
 # Job Declaration connections are served too. Bitcoin Cash jobs include one
 # AuxPoW output.
 sv2_port = 3336

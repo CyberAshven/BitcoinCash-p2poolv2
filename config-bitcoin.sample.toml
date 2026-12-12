@@ -66,18 +66,13 @@ pplns_ttl_days = 7
 
 [stratum]
 hostname = "0.0.0.0"
-port = 3333
-# Optional TLS listener for miners outside your LAN (stratum+ssl://host:tls_port).
-# The plain port above keeps working. Point these at your certificate chain and
-# private key in PEM form, for example from Let's Encrypt. The files are checked
-# for changes every minute and reloaded, so renewals need no restart.
-# tls_port = 3334
-# tls_cert_path = "/etc/letsencrypt/live/pool.example.com/fullchain.pem"
-# tls_key_path = "/etc/letsencrypt/live/pool.example.com/privkey.pem"
+# Miners connect over Stratum V2 only, on sv2_port below. The node refuses
+# the Stratum V1 settings (port, tls_port, tls_cert_path, tls_key_path): a
+# device that speaks only Stratum V1 mines through a Stratum V2 translator
+# on the miner's side, such as Pickaxe.
 start_difficulty = 10000
 minimum_difficulty = 100
-# Highest difficulty a miner gets, also when it asks for more with d= or
-# mining.suggest_difficulty. Default 4294967296 (2^32), about 5.5 EH/s at one
+# Highest difficulty a miner gets. Default 4294967296 (2^32), about 5.5 EH/s at one
 # share every 3.33 seconds.
 # maximum_difficulty = 4294967296
 solo_address = "tb1qyazxde6558qj6z3d9np5e6msmrspwpf6k0qggk"
@@ -126,15 +121,15 @@ zmqpubhashblock = "tcp://127.0.0.1:28332"
 # chain = "bitcoin"
 # Required with chain = "bitcoin-cash": "mainnet", "chipnet", or "regtest".
 # bitcoin_cash_network = "chipnet"
-# Stratum V2 listen port. Absent means the node does not open an SV2 socket.
-# Local frames are unencrypted, so keep it on localhost or a trusted LAN.
+# Stratum V2 listen port, required. Without the authority keys below,
+# frames are unencrypted, so keep it on localhost or a trusted LAN.
 # A Mining connection opens standard or extended channels with
 # user_identity "<payout address>.<worker>"; its shares belong to
 # miner_address. Without miner_address, a miner appends its own share
-# address as in the SV1 password: "<payout address>.<worker>,p2p=<address>".
+# address after a comma: "<payout address>.<worker>,p2p=<address>".
 # Job Declaration connections are served too. Bitcoin Cash jobs include one
 # AuxPoW output.
-# sv2_port = 3336
+sv2_port = 3336
 # Noise encryption for Stratum V2, signed by your authority key. Set both
 # keys, in the Stratum V2 reference implementation's text form, to require
 # the encrypted handshake on every SV2 connection; miners pin the public key.
