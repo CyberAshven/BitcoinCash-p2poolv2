@@ -18,39 +18,27 @@ miners coordinate directly and verify their rewards without a pool operator.
 4. Your node, or none: mine with BCHN, BCHD or Knuth building your own
    templates, or with no node at all at a public P2Pool instance.
 
-## How Pickaxe, Knuth and P2Pool fit together
+## Ways to mine
 
-```
-  native SV2               with Pickaxe
+A P2Pool node speaks Stratum V2. What sits between your devices and
+the node depends on what they speak and who builds the block template:
 
-  SV2 ASICs                SV1 or SV2 ASICs
-      |                          |
-      v                          v
-  your Knuth                Pickaxe <-- your Knuth, BCHN or BCHD
-      |                          |
-      +-------------+------------+
-                    |  SV2 + Noise, Job Declaration,
-                    |  Coinbase-Only recommended
-                    v
-  SV2 ASICs --> P2Pool node <-- share chain --> other P2Pool nodes
-  with no node      ^               TCP or Tor onion
-                    |
-                    +-- templates: BCHN over RPC, or over SV2 from Knuth,
-                        bchn-sv2-bridge or Pickaxe beside the P2Pool node
-```
-
-- **Knuth** speaks Stratum V2 itself. It serves SV2 devices on your network,
-  builds their templates from your own mempool and declares each job to a
-  P2Pool node (Coinbase-Only keeps your transactions on your side), so SV2
-  devices need no other software. Beside a P2Pool node it is also a
-  Template Provider (`template_source = "sv2"`) that pushes each new
-  template over SV2; the node keeps its RPC login to check them.
-- **Pickaxe** manages the devices and translates for Stratum V1 ones. With
-  BCHN or BCHD, which speak no Stratum V2, Pickaxe reads the node and
-  declares the jobs itself.
-- **BCHN** serves a P2Pool node over RPC, or over SV2 through
+- **Stratum V2 devices, no node of your own:** straight to the P2Pool node.
+- **Stratum V1 devices:** through a translator proxy on your side that takes
+  their Stratum V1 connections and opens Stratum V2 channels to the node,
+  such as the Stratum V2 reference implementation's Translator Proxy or
+  [Pickaxe](https://github.com/CyberAshven/pickaxe-miner).
+- **Your own Knuth builds the templates:** Knuth speaks Stratum V2 itself.
+  It serves your Stratum V2 devices, builds their templates from your own
+  mempool and declares each job to the P2Pool node with Job Declaration
+  (Coinbase-Only keeps your transactions on your side). Stratum V1 devices
+  reach Knuth through a translator proxy.
+- **Your own BCHN or BCHD builds the templates:** they speak no Stratum V2,
+  so Pickaxe reads the node and declares the jobs.
+- **A P2Pool node of your own:** it takes templates from BCHN or BCHD over
+  RPC, or over Stratum V2 from a Template Provider: Knuth,
   [bchn-sv2-bridge](https://github.com/danhaus93-ops/bchn-sv2-bridge) or
-  Pickaxe's template server (`pickaxe stratum-v2 serve --tp-listen`).
+  Pickaxe (`pickaxe stratum-v2 serve --tp-listen`).
 
 Connecting to a P2Pool node, from the commands in
 [docs/connecting-a-miner.md](docs/connecting-a-miner.md):
