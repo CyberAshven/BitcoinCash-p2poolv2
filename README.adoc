@@ -51,10 +51,10 @@ The full list, with reasons, is in link:docs/bch-plan.md[docs/bch-plan.md],
 * *Bitcoin Cash rules:* CashAddr payouts, P2PKH share owners, canonical
   transaction order, BCH's ASERT anchored at each share's parent for share
   difficulty.
-* *Stratum V2 first:* Noise encryption, standard and extended channels, both
-  Job Declaration modes, templates from a Template Provider. Stratum V1 is off
-  unless the operator turns it on, for older firmware on the miners' own
-  network.
+* *Stratum V2 only:* Noise encryption, standard and extended channels, both
+  Job Declaration modes, templates from a Template Provider. The node serves no
+  Stratum V1 on any network: older firmware mines through a translator on the
+  miners' own network.
 * *Share trading on Bitcoin Cash:* a share's payout right can be sold for BCH
   through a hash time locked contract. No Lightning.
 * *All code is Rust,* including the dashboard; CSS and HTML for styling only.

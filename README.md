@@ -115,10 +115,10 @@ The full list, with reasons, is in [docs/bch-plan.md](docs/bch-plan.md),
   canonical transaction order, BCH's ASERT anchored at each share's
   parent for share difficulty.
 
-- **Stratum V2 first:** Noise encryption, standard and extended
+- **Stratum V2 only:** Noise encryption, standard and extended
   channels, both Job Declaration modes, templates from a Template
-  Provider. Stratum V1 is off unless the operator turns it on, for
-  older firmware on the miners' own network.
+  Provider. The node serves no Stratum V1 on any network: older
+  firmware mines through a translator on the miners' own network.
 
 - **Share trading on Bitcoin Cash:** a share's payout right can be sold
   for BCH through a hash time locked contract. No Lightning.
