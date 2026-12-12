@@ -29,6 +29,26 @@ fn node_key_file_defaults_beside_the_store() {
     assert_eq!(network.node_key_file("/var/lib/p2pool/store.db"), None);
 }
 
+/// The saved payout trees sit beside the store, not in it, so deleting the
+/// store directory keeps them.
+#[test]
+fn payout_tree_folder_is_beside_the_store() {
+    let mut store = StoreConfig {
+        path: "/var/lib/p2pool/store.db".to_string(),
+        pplns_ttl_days: 7,
+        keep_whole_weak_shares: false,
+    };
+    assert_eq!(
+        store.payout_tree_folder(),
+        std::path::PathBuf::from("/var/lib/p2pool").join(DEFAULT_PAYOUT_TREE_FOLDER)
+    );
+    store.path = "store.db".to_string();
+    assert_eq!(
+        store.payout_tree_folder(),
+        std::path::PathBuf::from("").join(DEFAULT_PAYOUT_TREE_FOLDER)
+    );
+}
+
 /// `proxy_clearnet` dials through `tor_proxy`, so loading refuses it
 /// without one, and an onion `onlynet` without `tor_proxy` or
 /// `listen_onion`, whose service brings the default Tor SOCKS port. With

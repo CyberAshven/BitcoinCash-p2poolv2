@@ -178,6 +178,11 @@ to root, and the node cannot write it. Remove it, which starts a new store
 docker compose run --rm --no-deps --user root --entrypoint chown p2poolv2 -R 1000:1000 /p2poolv2
 ----
 
+Removing the volume also removes `/p2poolv2/data/payout_trees`, the copies
+of payout trees still waiting to be executed. On a flag day delete only the
+store directory, `/p2poolv2/data/<network>`, so the node puts those trees
+back into the new store.
+
 == Running multiple P2Poolv2 nodes
 
 First, start the shared infrastructure (BCHN + default node):

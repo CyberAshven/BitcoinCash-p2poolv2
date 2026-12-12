@@ -35,12 +35,18 @@
 //!   download, so minimum-difficulty claims on test networks cannot build an
 //!   unbounded polling backlog.
 //!
+//! With a folder (`with_folder`, `payout_trees/` beside the store on a
+//! running node) it also keeps a copy of every pending tree there, and at
+//! start-up puts the copies back into the store, so a flag day's fresh store
+//! does not lose a tree that still waits (`node::payout_tree_folder`).
+//!
 //! It needs no keys and no money: the covenant fixes every transaction, so
 //! every node broadcasts the same bytes and duplicates are harmless. BCH has
 //! no unconfirmed chain limit since 2021, so a whole tree goes at once. A
 //! node-local task, not a share-chain rule.
 
 use crate::accounting::payout::payout_tree::{BCH_TREE_EXECUTION_FEE_RATE, BCH_TREE_FEE_RATES};
+use crate::node::payout_tree_folder::PayoutTreeFolder;
 use crate::shares::bch_asert::TickSchedule;
 #[cfg(test)]
 #[mockall_double::double]
@@ -233,6 +239,8 @@ pub struct PayoutTreeExecutor<N: TreeExecutionNode> {
     /// The network's pins, which count a coinbase's maturity by height
     /// while the known headers cannot.
     tick_schedule: TickSchedule,
+    /// Where a copy of every pending tree is kept, if anywhere.
+    folder: Option<PayoutTreeFolder>,
 }
 
 impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
@@ -250,6 +258,7 @@ impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
             last_tip: None,
             settled_tips: HashMap::new(),
             tick_schedule: TickSchedule::TEN_MINUTES,
+            folder: None,
         }
     }
 
@@ -261,9 +270,18 @@ impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
         self
     }
 
-    /// Keep every tree sent on the channel and execute on each poll, until
-    /// the channel closes.
+    /// The executor that keeps a copy of every pending tree in `folder` and
+    /// puts the copies back into the store when it starts.
+    pub fn with_folder(mut self, folder: PayoutTreeFolder) -> Self {
+        self.folder = Some(folder);
+        self
+    }
+
+    /// Put the folder's saved trees back into the store, then keep every
+    /// tree sent on the channel and execute on each poll, until the channel
+    /// closes.
     pub async fn run(mut self) {
+        self.restore_saved_trees().await;
         let mut interval = tokio::time::interval(EXECUTOR_POLL_INTERVAL);
         loop {
             tokio::select! {
@@ -277,12 +295,109 @@ impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
         info!("Payout tree executor stopped: the validator's channel closed");
     }
 
-    /// Keep a found block's tree.
+    /// Keep a found block's tree, and a copy in the folder unless the store
+    /// already holds it executed.
     pub async fn keep(&self, tree: StoredPayoutTree) {
         let coinbase_txid = tree.coinbase_txid;
+        self.save_unless_executed(&tree);
         match self.chain_store_handle.put_payout_tree(tree).await {
             Ok(()) => info!("Kept the payout tree of coinbase {coinbase_txid}"),
             Err(error) => warn!("Failed to keep the payout tree of {coinbase_txid}: {error}"),
+        }
+    }
+
+    /// Put every tree saved in the folder that the store does not hold back
+    /// into the store, so the trees still pending when the store was deleted
+    /// (a flag day) are executed as before. A saved tree the store holds
+    /// executed is removed from the folder.
+    pub async fn restore_saved_trees(&self) {
+        let Some(folder) = &self.folder else {
+            return;
+        };
+        let saved = match folder.trees() {
+            Ok(saved) => saved,
+            Err(error) => {
+                warn!(
+                    "Cannot read the saved payout trees in {}: {error}",
+                    folder.path().display()
+                );
+                return;
+            }
+        };
+        let mut restored = 0usize;
+        for tree in saved {
+            match self.chain_store_handle.get_payout_tree(&tree.coinbase_txid) {
+                Ok(Some(kept)) if kept.executed => self.forget_saved(&kept.coinbase_txid),
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => {
+                    let coinbase_txid = tree.coinbase_txid;
+                    match self.chain_store_handle.put_payout_tree(tree).await {
+                        Ok(()) => restored += 1,
+                        Err(error) => warn!(
+                            "Failed to restore the saved payout tree of {coinbase_txid}: {error}"
+                        ),
+                    }
+                }
+            }
+        }
+        if restored > 0 {
+            info!(
+                "Restored {restored} saved payout trees from {} into the store",
+                folder.path().display()
+            );
+        }
+    }
+
+    /// Save `tree` in the folder, unless the store already holds it
+    /// executed: a validator hands over a found block's tree again whenever
+    /// it validates the share again.
+    fn save_unless_executed(&self, tree: &StoredPayoutTree) {
+        if self.folder.is_none() {
+            return;
+        }
+        let executed = matches!(
+            self.chain_store_handle.get_payout_tree(&tree.coinbase_txid),
+            Ok(Some(kept)) if kept.executed
+        );
+        if !executed {
+            self.save(tree);
+        }
+    }
+
+    /// Save a pending `tree` the folder does not hold: a found block's tree
+    /// goes into the store before the executor sees it, and trees kept
+    /// before the folder existed have no copy yet.
+    fn save_if_missing(&self, tree: &StoredPayoutTree) {
+        if let Some(folder) = &self.folder
+            && !folder.holds(&tree.coinbase_txid)
+        {
+            self.save(tree);
+        }
+    }
+
+    /// Save `tree` in the folder, logging a failure.
+    fn save(&self, tree: &StoredPayoutTree) {
+        if let Some(folder) = &self.folder
+            && let Err(error) = folder.save(tree)
+        {
+            warn!(
+                "Failed to save the payout tree of {} in {}: {error}",
+                tree.coinbase_txid,
+                folder.path().display()
+            );
+        }
+    }
+
+    /// Remove the folder's copy of the tree of `coinbase_txid`, logging a
+    /// failure.
+    fn forget_saved(&self, coinbase_txid: &Txid) {
+        if let Some(folder) = &self.folder
+            && let Err(error) = folder.remove(coinbase_txid)
+        {
+            warn!(
+                "Failed to remove the saved payout tree of {coinbase_txid} from {}: {error}",
+                folder.path().display()
+            );
         }
     }
 
@@ -310,6 +425,7 @@ impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
         // still downloading the chain does not know blocks it will soon have.
         let synced = matches!(self.node.in_initial_block_download().await, Ok(false));
         for tree in trees.iter().filter(|tree| !tree.executed) {
+            self.save_if_missing(tree);
             self.execute_tree(tree, tip, synced).await;
         }
     }
@@ -395,10 +511,13 @@ impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
                     .record_unknown_payout_tree_tip(stored.coinbase_txid, bitcoin_tip)
                     .await
                 {
-                    Ok(true) => info!(
-                        "Expired payout tree of unknown block {} (coinbase {})",
-                        stored.bitcoin_blockhash, stored.coinbase_txid
-                    ),
+                    Ok(true) => {
+                        self.forget_saved(&stored.coinbase_txid);
+                        info!(
+                            "Expired payout tree of unknown block {} (coinbase {})",
+                            stored.bitcoin_blockhash, stored.coinbase_txid
+                        )
+                    }
                     Ok(false) => {}
                     Err(error) => warn!(
                         "Cannot age payout tree of unknown block {}: {error}",
@@ -502,6 +621,7 @@ impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
         {
             Ok(()) => {
                 self.settled_tips.remove(&stored.coinbase_txid);
+                self.forget_saved(&stored.coinbase_txid);
                 info!("Payout tree of coinbase {} executed", stored.coinbase_txid);
             }
             Err(error) => warn!(

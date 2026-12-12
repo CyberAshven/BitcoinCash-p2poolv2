@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Share-chain rule changes on Bitcoin Cash, listed under Breaking, are flag
 days: every node upgrades together and starts from a fresh share-chain store
-(delete the store directory and restart). Each changes a segment of the
+(delete the store directory and restart; keep `payout_trees/` beside it,
+which carries the payout trees still waiting). Each changes a segment of the
 Bitcoin Cash protocol string, so nodes on different rules do not peer.
 Bitcoin Cash consensus is unchanged: the pool's blocks are ordinary Bitcoin
 Cash blocks. `docs/sharechain/rule-history.md` lists every segment, store
@@ -691,6 +692,13 @@ format and genesis re-pin.
   executor now also settles a tree whose coinbase output is spent on chain
   and whose node transactions all answer -27 or -25, none accepted or
   refused. No money was at risk.
+- A flag day lost every payout tree still waiting to be executed: the trees
+  lived only in the share-chain store, which every node deletes, and no node
+  validates the old found share again, so the coins stayed locked to their
+  payees until someone rebuilt the payee list. The executor now also keeps a
+  copy of each pending tree in `payout_trees/`, in the directory holding the
+  store, and at start-up puts every copy the store lacks back into it.
+  Delete only the store directory on a flag day.
 - The share-trade guide's chipnet example set the buyer's BCH refund at the
   block height plus 72. Since one-minute blocks a lock height counts
   ten-minute units, so that refund opened months later, and the seller could

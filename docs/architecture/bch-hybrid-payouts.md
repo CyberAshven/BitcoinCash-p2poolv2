@@ -368,6 +368,15 @@ of their leaves. Coinbase outputs have no dust rule (section 2).
   write fails the block still goes out. Every node also stores the tree when
   it validates the share, so a share-chain reorg does not lose it. Records
   stay after execution, about 50 bytes per tree payee.
+- **A copy beside the store** (`node/payout_tree_folder.rs`). The executor
+  also keeps every pending tree in `payout_trees/`, in the directory holding
+  the store as the node key is, one `<coinbase txid>.tree` file with the
+  record's bytes: written when it keeps a tree and on each new tip for any
+  pending tree without one, removed once the tree is executed or its block
+  expires unknown. At start-up it puts every copy the store lacks back into
+  it. A flag day deletes the store directory and starts a new share chain,
+  so no node validates the old found share again; the folder carries the
+  trees still waiting across it.
 - **Unknown blocks.** A test-network share can claim a block with a
   minimum-difficulty header that no BCHN accepts. A record whose block BCHN
   does not know is removed after 6 distinct new tips that report it unknown
@@ -402,6 +411,7 @@ output for the tree: 44 bytes.
 | Dust sent to a node's address | A second UTXO with the same script | Spendable only with exactly `V`; an exact copy pays the payees twice |
 | BCH reorg | Before maturity as for direct payouts; after execution, node transactions return to the mempool | Executor rebroadcasts; txids do not change |
 | Share-chain reorg | The share that became the block leaves the share chain | The tree is fixed in the BCH block, stored by coinbase txid |
+| A flag day: every node starts a fresh store and a new share chain | No store holds the trees of found blocks still maturing | `payout_trees/` beside the store keeps a copy of each pending tree, which the executor puts back at start-up |
 | All P2Pool nodes offline or lose data | Money waits in the tree, with no deadline | Any copy of the tree data is enough: every node, the API, a payee's own, or a rebuild from the share chain |
 | BCH miners censor tree transactions | As for any transaction | Another miner includes them |
 
@@ -492,8 +502,10 @@ and about 1,900 payees) are on
   with 700 payees (79 direct, a two-level tree for 621) that the executor
   broadcasts only after maturity, each payee checked to the satoshi; a
   one-node tree whose payees spend both its outputs at once, which settles
-  though the node answers -25 for its confirmed root; and a no-token
-  coinbase over 100 KB paying 3,000 miners directly. The tests mine
+  though the node answers -25 for its confirmed root; a pending tree kept
+  with one store and put back from `payout_trees/` into a fresh one, as on
+  a flag day, then executed and paid; and a no-token coinbase over 100 KB
+  paying 3,000 miners directly. The tests mine
   their own blocks over `submitblock`. Knuth needs k-nuth/kth#1131 (master
   from e48d8496, not in 1.9.0), whose `sendrawtransaction` answers the
   refusal codes the executor settles a tree on; the job builds that commit.

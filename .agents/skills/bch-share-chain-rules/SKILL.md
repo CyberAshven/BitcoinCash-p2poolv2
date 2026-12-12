@@ -85,6 +85,9 @@ For a flag day:
   `OutdatedStore` message says what changed. Old stores are then refused
   at start-up and the chain is synced from scratch.
 - Chipnet and mainnet keep the same rules.
+- The upgrade notes tell operators to delete only the store directory:
+  `payout_trees/` beside it carries the payout trees still waiting into the
+  new store (`node/payout_tree_folder.rs`).
 
 ## Evidence and docs
 

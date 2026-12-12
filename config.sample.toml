@@ -114,6 +114,9 @@ dial_timeout_secs = 10
 # nostr_announce = true
 
 [store]
+# The directory holding the store also holds the node key and
+# payout_trees/, a copy of every payout tree still waiting to be executed.
+# On a flag day delete only the store directory, so pending trees carry over.
 path = "./store.db"
 pplns_ttl_days = 7
 # Keep the whole weak shares a Bitcoin Cash share carries until its body is

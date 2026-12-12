@@ -1862,6 +1862,22 @@ pub struct StoreConfig {
     pub keep_whole_weak_shares: bool,
 }
 
+/// Folder name of the saved pending payout trees, beside the store.
+pub const DEFAULT_PAYOUT_TREE_FOLDER: &str = "payout_trees";
+
+impl StoreConfig {
+    /// Where the payout tree executor keeps a copy of every pending payout
+    /// tree: [`DEFAULT_PAYOUT_TREE_FOLDER`] in the directory holding the
+    /// store, beside the node key, so deleting the store directory on a flag
+    /// day keeps it.
+    pub fn payout_tree_folder(&self) -> std::path::PathBuf {
+        std::path::Path::new(&self.path)
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(DEFAULT_PAYOUT_TREE_FOLDER)
+    }
+}
+
 fn default_wait_for_chain_sync() -> bool {
     true
 }

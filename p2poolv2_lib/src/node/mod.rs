@@ -19,6 +19,7 @@ pub mod organise_worker;
 mod outgoing_peer_target;
 pub mod p2p_health;
 pub mod payout_tree_executor;
+pub mod payout_tree_folder;
 mod peer_book;
 pub mod peer_reconnector;
 pub mod request_response_handler;

@@ -10,6 +10,9 @@ Every rule change so far has been a flag day: every node upgrades together
 and starts from a fresh share-chain store. The share-version vote
 (`shares::share_version`) is in place for later changes, but during the
 alpha each change has shipped with a new segment and a fresh store instead.
+Operators delete only the store directory: `payout_trees/` beside it keeps a
+copy of every payout tree still waiting, which the node puts back into the
+fresh store (`node/payout_tree_folder.rs`).
 
 Dates are when the rule was made; the PR column names the pull request that
 brought it to `alpha`.
