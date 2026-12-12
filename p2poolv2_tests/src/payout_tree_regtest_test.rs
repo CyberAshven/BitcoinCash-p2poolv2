@@ -35,7 +35,7 @@ use bitcoin::{
     Address, Amount, Block, BlockHash, CompactTarget, Network, OutPoint, PubkeyHash, ScriptBuf,
     Sequence, Transaction, TxIn, TxMerkleNode, TxOut, Txid, Witness,
 };
-use bitcoindrpc::BitcoindRpcClient;
+use bitcoindrpc::{BitcoindRpcClient, BitcoindRpcError};
 use p2poolv2_lib::accounting::CoinbasePayouts;
 use p2poolv2_lib::accounting::payout::coinbase_budget::PayoutSplit;
 use p2poolv2_lib::accounting::payout::payout_distribution::build_pplns_outputs;
@@ -45,11 +45,13 @@ use p2poolv2_lib::config::PayoutAddress;
 use p2poolv2_lib::node::payout_tree_executor::{
     PayoutTreeExecutor, SETTLED_TIPS, payout_tree_channel,
 };
+use p2poolv2_lib::node::payout_tree_folder::PayoutTreeFolder;
 use p2poolv2_lib::store::payout_tree::StoredPayoutTree;
 use p2poolv2_lib::test_utils::setup_test_chain_store_handle;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::str::FromStr;
+use tempfile::tempdir;
 
 /// The regtest node the tests mine on, from the environment.
 pub(crate) fn regtest_node() -> BitcoindRpcClient {
@@ -338,6 +340,235 @@ async fn node_regtest_executes_a_two_level_payout_tree() {
             .unwrap()
             .executed
     );
+}
+
+/// A one-node tree whose two payees spend both its outputs one block after
+/// it confirms. The payees are P2SH of `OP_1` and of `OP_2`, which anyone
+/// can spend, weighing more than 79 others, so a token share pays the 79
+/// directly and the two through the tree. Once both outputs are spent the
+/// node answers "missing inputs" (-25) for the confirmed root, not "already
+/// in chain" (-27), and the executor still marks the tree executed: its
+/// coinbase output is spent and no node transaction is waiting.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_settles_a_tree_whose_payees_spend_every_output() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let next = next_block(&node).await;
+    let anyone_can_spend =
+        |opcode: u8| Address::p2sh(&ScriptBuf::from_bytes(vec![opcode]), Network::Regtest).unwrap();
+    let mut payee_weights = weights(79, 0x34);
+    payee_weights.insert(anyone_can_spend(0x51).into(), 1_000);
+    payee_weights.insert(anyone_can_spend(0x52).into(), 1_001);
+    let payouts = build_pplns_outputs(
+        next.coinbase_value,
+        &PplnsWeights::without_levels(payee_weights),
+        &None,
+        None,
+        &None,
+        None,
+        PayoutSplit::for_chain(Chain::BitcoinCash, true),
+    )
+    .unwrap();
+    let tree = payouts.tree.clone().unwrap();
+    assert_eq!(payouts.outputs.len(), 79);
+    assert_eq!(tree.payees().len(), 2);
+    assert_eq!(tree.node_count(), 1);
+
+    let (coinbase, blockhash, height) = mine_coinbase(&node, &payouts).await;
+    let root_vout = coinbase
+        .output
+        .iter()
+        .position(|output| *output == tree.root_output())
+        .unwrap() as u32;
+    let stored = StoredPayoutTree::new(
+        &tree,
+        coinbase.compute_txid(),
+        root_vout,
+        blockhash,
+        height,
+        BlockHash::all_zeros(),
+    );
+    let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(true).await;
+    let mut executor = PayoutTreeExecutor::new(
+        node.clone(),
+        chain_store_handle.clone(),
+        payout_tree_channel().1,
+    );
+    executor.keep(stored.clone()).await;
+    mine(&node, 99).await;
+    executor.execute_round().await;
+    mine(&node, 1).await;
+    let root = tree
+        .node_transactions(1, stored.root_outpoint())
+        .unwrap()
+        .remove(0);
+    let root_txid = root.compute_txid();
+    assert!(utxo_value(&node, root_txid, 0).await.is_some());
+
+    let inputs: Vec<TxIn> = root
+        .output
+        .iter()
+        .enumerate()
+        .map(|(vout, output)| {
+            let opcode = if output.script_pubkey == anyone_can_spend(0x51).script_pubkey() {
+                0x51
+            } else {
+                0x52
+            };
+            TxIn {
+                previous_output: OutPoint::new(root_txid, vout as u32),
+                script_sig: Builder::new().push_slice([opcode]).into_script(),
+                sequence: Sequence::MAX,
+                witness: Witness::new(),
+            }
+        })
+        .collect();
+    let spent_value: u64 = root.output.iter().map(|output| output.value.to_sat()).sum();
+    let spend = Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: inputs,
+        output: vec![TxOut {
+            value: Amount::from_sat(spent_value - 2_000),
+            script_pubkey: burn_script(),
+        }],
+    };
+    call(
+        &node,
+        "sendrawtransaction",
+        vec![json!(serialize_hex(&spend))],
+    )
+    .await;
+    mine(&node, 1).await;
+    assert_eq!(utxo_value(&node, root_txid, 0).await, None);
+    assert_eq!(utxo_value(&node, root_txid, 1).await, None);
+    let resent: Result<Value, BitcoindRpcError> = node
+        .request("sendrawtransaction", vec![json!(serialize_hex(&root))])
+        .await;
+    assert!(
+        matches!(resent, Err(BitcoindRpcError::RpcError { code: -25, .. })),
+        "the confirmed, fully spent root: {resent:?}"
+    );
+
+    for _ in 0..SETTLED_TIPS {
+        executor.execute_round().await;
+        mine(&node, 1).await;
+    }
+    executor.execute_round().await;
+    assert!(
+        chain_store_handle
+            .get_payout_tree(&stored.coinbase_txid)
+            .unwrap()
+            .unwrap()
+            .executed
+    );
+}
+
+/// A flag day before a tree executes: the operator deletes the store and the
+/// node starts with a fresh one. The tree kept with the first store is saved
+/// in the folder beside it; the executor of the fresh store puts it back,
+/// broadcasts it after maturity, every payee is paid to the satoshi, and
+/// once the tree settles its copy is removed. Without the folder the fresh
+/// store holds no tree and nothing is ever broadcast.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_a_pending_tree_survives_a_fresh_store() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let next = next_block(&node).await;
+    let payouts = build_pplns_outputs(
+        next.coinbase_value,
+        &PplnsWeights::without_levels(weights(81, 0x35)),
+        &None,
+        None,
+        &None,
+        None,
+        PayoutSplit::for_chain(Chain::BitcoinCash, true),
+    )
+    .unwrap();
+    let tree = payouts.tree.clone().unwrap();
+    assert_eq!(tree.payees().len(), 2);
+    assert_eq!(tree.node_count(), 1);
+    let (coinbase, blockhash, height) = mine_coinbase(&node, &payouts).await;
+    let root_vout = coinbase
+        .output
+        .iter()
+        .position(|output| *output == tree.root_output())
+        .unwrap() as u32;
+    let stored = StoredPayoutTree::new(
+        &tree,
+        coinbase.compute_txid(),
+        root_vout,
+        blockhash,
+        height,
+        BlockHash::all_zeros(),
+    );
+    let folder_dir = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(folder_dir.path().join("payout_trees"));
+
+    let (old_store, old_store_dir) = setup_test_chain_store_handle(true).await;
+    let old_executor =
+        PayoutTreeExecutor::new(node.clone(), old_store.clone(), payout_tree_channel().1)
+            .with_folder(folder.clone());
+    old_executor.keep(stored.clone()).await;
+    assert!(folder.holds(&stored.coinbase_txid));
+    drop(old_executor);
+    drop(old_store);
+    drop(old_store_dir);
+
+    let (new_store, _new_store_dir) = setup_test_chain_store_handle(true).await;
+    assert!(
+        new_store
+            .get_payout_tree(&stored.coinbase_txid)
+            .unwrap()
+            .is_none()
+    );
+    let mut executor =
+        PayoutTreeExecutor::new(node.clone(), new_store.clone(), payout_tree_channel().1)
+            .with_folder(folder.clone());
+    executor.restore_saved_trees().await;
+    assert_eq!(
+        new_store.get_payout_tree(&stored.coinbase_txid).unwrap(),
+        Some(stored.clone())
+    );
+
+    mine(&node, 99).await;
+    executor.execute_round().await;
+    mine(&node, 1).await;
+    let root = tree
+        .node_transactions(1, stored.root_outpoint())
+        .unwrap()
+        .remove(0);
+    let root_txid = root.compute_txid();
+    let expected: Vec<Option<u64>> = root
+        .output
+        .iter()
+        .map(|output| Some(output.value.to_sat()))
+        .collect();
+    let held = vec![
+        utxo_value(&node, root_txid, 0).await,
+        utxo_value(&node, root_txid, 1).await,
+    ];
+    assert_eq!(held, expected);
+
+    for _ in 0..SETTLED_TIPS {
+        executor.execute_round().await;
+        mine(&node, 1).await;
+    }
+    executor.execute_round().await;
+    assert!(
+        new_store
+            .get_payout_tree(&stored.coinbase_txid)
+            .unwrap()
+            .unwrap()
+            .executed
+    );
+    assert!(!folder.holds(&stored.coinbase_txid));
 }
 
 /// A no-token share pays every miner directly: the node accepts a coinbase

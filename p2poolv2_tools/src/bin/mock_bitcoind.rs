@@ -21,8 +21,7 @@ enum Node {
     /// CashAddr for --network.
     Bchn,
     /// Bitcoin Core: the Bitcoin signet template, and validateaddress calls
-    /// every address a valid witness address. For the JMeter comparison with
-    /// CKPool, which mines Bitcoin.
+    /// every address a valid witness address.
     BitcoinCore,
 }
 

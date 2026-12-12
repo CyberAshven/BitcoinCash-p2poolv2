@@ -72,6 +72,10 @@
       "message": "Handshake, height 0, tip Z",
       "frame_hex": "2500000058d4943c08000000000000000000000000000000000000000000000000000000000000000000000000"
     },
+    "handshake_message_version_1_height_42_tip_h5": {
+      "message": "Handshake with message version 1 (type 17, what a Bitcoin Cash node sends), height 42, tip H5",
+      "frame_hex": "29000000dcd847a2112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001000000"
+    },
     "ack": {
       "message": "Ack",
       "frame_hex": "010000002ad16b1809"

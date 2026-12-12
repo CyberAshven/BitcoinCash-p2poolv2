@@ -75,7 +75,34 @@ mod message_discriminants {
     /// proof-of-work hash (`ShareWithoutPayouts`), preceded by the Bitcoin
     /// Cash headers it carries, which may be none.
     pub const SHARE_WITHOUT_PAYOUTS: u8 = 16;
+    /// `HANDSHAKE` followed by the sender's message version
+    /// ([`super::BCH_MESSAGE_VERSION`]). A Bitcoin Cash node sends it; a
+    /// Bitcoin node keeps upstream's `HANDSHAKE`.
+    pub const HANDSHAKE_WITH_MESSAGE_VERSION: u8 = 17;
 }
+
+/// The version of the P2P messages this Bitcoin Cash node reads and sends,
+/// carried in its handshake (`HANDSHAKE_WITH_MESSAGE_VERSION`).
+///
+/// Version 1 is every message this file defines: shares relayed with their
+/// weak shares by hash (`ShareWithWeakHashes`, `GetCarriedWeakShares`,
+/// `CarriedWeakShares`), without their payouts (`ShareWithoutPayouts`), and
+/// upstream's request-response protocol 1.1.0 (`headers-resume`). Before it
+/// the same set was named by a message tag in the protocol string, so
+/// changing a message was a flag day.
+///
+/// A later message change raises this version instead, and nodes on both
+/// keep peering: the new node sends the new message only to a peer whose
+/// handshake gave a version at least as high, and treats a peer as
+/// [`BCH_MIN_MESSAGE_VERSION`] until its handshake arrives. Every node keeps
+/// reading the messages of every version from the minimum up.
+pub const BCH_MESSAGE_VERSION: u32 = 1;
+
+/// The oldest message version this node still talks to. A peer whose
+/// handshake gives an older one is disconnected. Raising it retires the old
+/// messages; it is the one message change that makes old nodes stop peering,
+/// so it waits until they are gone.
+pub const BCH_MIN_MESSAGE_VERSION: u32 = 1;
 
 /// InventoryMessage discriminants to determine the type of inventory message
 mod inventory_discriminants {
@@ -247,6 +274,9 @@ fn decode_optional_blockhash<R: Read + ?Sized>(
 pub struct HandshakeData {
     pub tip_height: u32,
     pub tip_hash: BlockHash,
+    /// The sender's message version ([`BCH_MESSAGE_VERSION`]) on Bitcoin
+    /// Cash; `None` on Bitcoin, whose handshake stays upstream's.
+    pub message_version: Option<u32>,
 }
 
 /// A complete P2P network message with protocol framing.
@@ -923,9 +953,15 @@ impl Message {
                 Ok(len)
             }
             Message::Handshake(handshake_data) => {
-                let mut len = HANDSHAKE.consensus_encode(w)?;
+                let mut len = match handshake_data.message_version {
+                    Some(_) => HANDSHAKE_WITH_MESSAGE_VERSION.consensus_encode(w)?,
+                    None => HANDSHAKE.consensus_encode(w)?,
+                };
                 len += handshake_data.tip_height.consensus_encode(w)?;
                 len += handshake_data.tip_hash.consensus_encode(w)?;
+                if let Some(message_version) = handshake_data.message_version {
+                    len += message_version.consensus_encode(w)?;
+                }
                 Ok(len)
             }
             Message::WeakShare(weak_share) => {
@@ -1012,6 +1048,12 @@ impl Message {
             HANDSHAKE => Ok(Message::Handshake(HandshakeData {
                 tip_height: u32::consensus_decode(r)?,
                 tip_hash: BlockHash::consensus_decode(r)?,
+                message_version: None,
+            })),
+            HANDSHAKE_WITH_MESSAGE_VERSION => Ok(Message::Handshake(HandshakeData {
+                tip_height: u32::consensus_decode(r)?,
+                tip_hash: BlockHash::consensus_decode(r)?,
+                message_version: Some(u32::consensus_decode(r)?),
             })),
             WEAK_SHARE => Ok(Message::WeakShare(WeakShare::consensus_decode(r)?)),
             SHARE_WITH_WEAK_HASHES => {

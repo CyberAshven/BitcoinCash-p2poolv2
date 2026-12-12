@@ -36,6 +36,8 @@ pub fn default_test_config() -> Config {
             listen_onion: false,
             tor_control: p2poolv2_lib::config::DEFAULT_TOR_CONTROL.to_string(),
             tor_password: None,
+            i2p_sam: None,
+            listen_i2p: false,
             proxy_clearnet: false,
             onlynet: None,
             dns_seed_hosts: vec![],

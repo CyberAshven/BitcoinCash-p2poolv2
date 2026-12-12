@@ -43,7 +43,6 @@ async fn build_test_state() -> (Arc<AppState>, tempfile::TempDir) {
         monitoring_event_sender: create_monitoring_event_channel(),
         auth_user: None,
         auth_token: None,
-        stratum_port: Some(3333),
         sv2_port: None,
         sv2_pubkey: None,
         pplns_window: None,

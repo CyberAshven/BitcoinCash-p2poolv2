@@ -938,11 +938,14 @@ prologue and Identify use `network_prologue()`, frozen at the v0.18 string, so
 old and new nodes still connect. Share chain isolation comes from the chain and
 genesis segments of these strings, not from the version.
 
-On Bitcoin Cash the strings also carry the rule and message tags, and the
-message tag gained `headers-resume` with 1.1.0. A Bitcoin Cash node from before
-it fails the Noise handshake with a current one instead of falling back to
-1.0.0, so Bitcoin Cash nodes always speak 1.1.0 to each other and 1.0.0 is left
-for a Bitcoin node talking to upstream's.
+On Bitcoin Cash the strings also carry the rule and message tags. The
+message tag gained `headers-resume` with 1.1.0, so a Bitcoin Cash node from
+before it fails the Noise handshake with a current one instead of falling
+back to 1.0.0; Bitcoin Cash nodes always speak 1.1.0 to each other and 1.0.0
+is left for a Bitcoin node talking to upstream's. Since 2026-12-12 the
+message tag is fixed (`messages-by-handshake`) and message changes go by
+the message version in the handshake (`BCH_MESSAGE_VERSION`); 1.1.0 is part
+of message version 1.
 
 A server answers `GetShareHeaders` by the version it arrived on:
 

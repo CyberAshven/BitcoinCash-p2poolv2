@@ -58,12 +58,8 @@ pplns_ttl_days = 7
 hostname = "0.0.0.0"
 start_difficulty = 10000
 minimum_difficulty = 100
-# Miners connect over Stratum V2 on port 3346. Stratum V1 is off: it sends
-# everything in plain text. On chipnet you can run it on your own network,
-# for test devices without Stratum V2 firmware: the app publishes 3341 for
-# it; uncomment to turn it on. The node refuses it on mainnet, which serves
-# Stratum V2 alone. Pickaxe can translate for those devices instead.
-# port = 3341
+# Miners connect over Stratum V2 only, on port 3346. A device that speaks
+# only Stratum V1 mines through a Stratum V2 translator such as Pickaxe.
 # network: "chipnet" or "mainnet". BCHN must run the same network.
 bitcoin_cash_network = "chipnet"
 

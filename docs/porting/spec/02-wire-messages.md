@@ -1,5 +1,11 @@
 # 02 Wire messages
 
+> Native peer only: section 02 of 09.
+> Previous: [01 Transport and handshake](01-transport-and-handshake.md).
+> Next: [03 Share format](03-share-format.md).
+> Running a node beside your pool? You do not need this page:
+> [Find your page](../README.md#find-your-page).
+
 Scope: the bytes on a request-response stream between two Bitcoin Cash
 share chain nodes. This covers the frame around each message, the
 encoding rules, every message type with its discriminant and byte layout,
@@ -127,6 +133,7 @@ error (`lib/node/messages.rs:1040`, "Invalid Message discriminant").
 | 14 | `GetCarriedWeakShares` | Request | `CarriedWeakShares` | Yes |
 | 15 | `CarriedWeakShares` | Response to `GetCarriedWeakShares` | | Yes |
 | 16 | `ShareWithoutPayouts` | Request | `Ack` | Yes |
+| 17 | `HandshakeWithMessageVersion` | Request | `Ack` | Yes: a Bitcoin Cash node's only handshake |
 
 Values 10 and 11 are the same messages as 4 and 5 with carried Bitcoin Cash
 headers in front; a sender uses them only when it carries at least one
@@ -361,9 +368,43 @@ transaction pool; a refusal is not held against the peer
 | 1 | 4 | u32 LE | `tip_height`: height of the sender's confirmed tip |
 | 5 | 32 | Hash | `tip_hash`: hash of the sender's confirmed tip |
 
-37 bytes in all (`HandshakeData`, `lib/node/messages.rs:247`-`250`; encoder
-`:925`-`930`; decoder `:1012`-`1015`). Answered with `Ack`. Its use is in
-[01](01-transport-and-handshake.md), section 6.
+37 bytes in all (`HandshakeData` in `lib/node/messages.rs`; encoder and
+decoder under `HANDSHAKE`). Answered with `Ack`. Its use is in
+[01](01-transport-and-handshake.md), section 6. A Bitcoin Cash node sends
+`HandshakeWithMessageVersion` (17) instead and reads both; type 8 stays for
+Bitcoin nodes, whose handshake is upstream's.
+
+### 6.9a `HandshakeWithMessageVersion` (17)
+
+| Offset | Size | Type | Field |
+|---|---|---|---|
+| 0 | 1 | u8 | `0x11` |
+| 1 | 4 | u32 LE | `tip_height`: height of the sender's confirmed tip |
+| 5 | 32 | Hash | `tip_hash`: hash of the sender's confirmed tip |
+| 37 | 4 | u32 LE | `message_version`: the newest message version the sender reads and sends |
+
+41 bytes in all (`HANDSHAKE_WITH_MESSAGE_VERSION` in `lib/node/messages.rs`;
+`HandshakeData::message_version`). Answered with `Ack`. The layout is fixed
+for good: a later message version changes the value, never the layout.
+
+Message version 1 (`BCH_MESSAGE_VERSION`) is every message of this section:
+types 0 to 17, `GetShareHeaders` in its 1.1.0 layout. The rules that let
+nodes on different message versions keep peering:
+
+- A node MUST send a message added in version `n` only to a peer whose
+  handshake gave a version of at least `n`. Until a peer's handshake
+  arrives, it MUST treat the peer as `BCH_MIN_MESSAGE_VERSION`.
+- A node MUST keep reading the messages of every version from
+  `BCH_MIN_MESSAGE_VERSION` to its own.
+- A node disconnects a peer whose handshake gives a version below
+  `BCH_MIN_MESSAGE_VERSION` (1 today), after the `Ack`
+  (`handle_handshake`, `lib/node/p2p_message_handlers/receivers/handshake.rs`).
+  A peer giving a newer version than its own keeps peering.
+
+Before message versions, the protocol string named the messages
+(`weak-by-hash/without-payouts/headers-resume`) and each message change was
+a flag day; [01](01-transport-and-handshake.md) section 2.4 has the segment
+that replaced it.
 
 ### 6.10 `Ack` (9)
 
@@ -602,6 +643,7 @@ parentheses give the older round-trip test that uses the same inputs.
 | `inventory_weak_share_hashes_zero_hash` | `Inventory` weak share hashes `[Z]` (`:427`, count 1) | `23000000` `4063e901` `000201` + 32 zero bytes |
 | `handshake_height_42_tip_h5` | `Handshake` height 42, tip `H5` (`:591`) | `25000000` `02fcf3af` `082a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
 | `handshake_height_0_tip_zero` | `Handshake` height 0, tip `Z` (`:615`) | `25000000` `58d4943c` `0800000000` + 32 zero bytes |
+| `handshake_message_version_1_height_42_tip_h5` | `HandshakeWithMessageVersion` version 1, height 42, tip `H5` (what a Bitcoin Cash node sends) | `29000000` `dcd847a2` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001000000` |
 | `ack` | `Ack` (`:636`) | `01000000` `2ad16b18` `09` |
 
 Payloads that MUST fail to decode. The first column names the entry in

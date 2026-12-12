@@ -283,6 +283,20 @@ proof of work binds it, and of the Job Declaration token. Version 1 is the
 rule set in force, and no node implements another yet. Bitcoin shares carry
 no version.
 
+Operators vote by upgrading: a node's shares desire the newest version its
+binary implements, with nothing to configure. The upgrade watch
+(`node/upgrade_watch.rs`) tells an operator who has not upgraded, without
+changing what the node validates. It counts the votes of the newest 2,592
+shares and of the vote span every minute, and reports a stage:
+`available` (some recent work desires a newer version), `expected` (60% of
+recent work does: the switch can come in about three days), `imminent` (60%
+of the vote span does: the switch can come at any share) or `behind` (a
+share following a newer version arrived in the last hour and was refused).
+The stage shows as a banner on every dashboard page, as one log line per
+change, and at `/share_version`. A rule the vote activates keeps the
+protocol string, so nodes on both versions peer while it runs; a test pins
+the rule tag per share version (`RULE_TAG_BY_SHARE_VERSION`).
+
 ## Mining on the current chain
 
 A coinbase pays a share only if the Bitcoin Cash block the share builds on

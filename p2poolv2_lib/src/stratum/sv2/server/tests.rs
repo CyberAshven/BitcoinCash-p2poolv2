@@ -74,8 +74,8 @@ use wiremock::{
 #[tokio::test]
 async fn withdrawing_work_closes_the_sv2_connection() {
     let (context, _emissions, _directories) = test_bch_stratum_context("http://127.0.0.1:1").await;
-    let listener = bind("127.0.0.1", 0).await.unwrap();
-    let _client = TcpStream::connect(listener.local_addr().unwrap())
+    let mut listener = bind("127.0.0.1", 0).await.unwrap();
+    let _client = TcpStream::connect(listener.first_local_addr().unwrap())
         .await
         .unwrap();
     let (stream, _) = listener.accept().await.unwrap();
@@ -148,7 +148,7 @@ async fn encrypted_bch_job_declaration_modes_install_mine_and_emit() {
     let (ctx, mut emissions, _dirs) = test_bch_stratum_context(&rpc.uri()).await;
     let authority = test_sv2_authority();
     let listener = bind("127.0.0.1", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let address = listener.first_local_addr().unwrap();
     let connection_limit = Arc::new(Semaphore::new(3));
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let server = tokio::spawn(serve(
@@ -572,7 +572,7 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
     let (ctx, mut emissions, _dirs) = test_bch_stratum_context(&rpc.uri()).await;
     let authority = test_sv2_authority();
     let listener = bind("127.0.0.1", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let address = listener.first_local_addr().unwrap();
     let connection_limit = Arc::new(Semaphore::new(3));
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let server = tokio::spawn(serve(
@@ -934,7 +934,7 @@ async fn a_moved_anchor_pushes_payout_outputs_stale_and_refuses_earlier_tokens()
     let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
     let authority = test_sv2_authority();
     let listener = bind("127.0.0.1", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let address = listener.first_local_addr().unwrap();
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let server = tokio::spawn(serve(
         listener,
@@ -1112,8 +1112,8 @@ async fn disconnect_releases_the_authorized_worker_and_connection_permit() {
         merge_mining_logs: None,
         weak_share_tx: None,
     };
-    let listener = bind("127.0.0.1", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let mut listener = bind("127.0.0.1", 0).await.unwrap();
+    let address = listener.first_local_addr().unwrap();
     let mut client = TcpStream::connect(address).await.unwrap();
     let (stream, _) = listener.accept().await.unwrap();
     let registry = Arc::new(Mutex::new(JobRegistry::new(
@@ -1832,7 +1832,37 @@ async fn a_custom_job_on_a_token_of_a_closed_declarator_gets_an_error_reply() {
 #[tokio::test]
 async fn bind_resolves_a_host_name() {
     let listener = bind("localhost", 0).await.unwrap();
-    assert!(listener.local_addr().unwrap().ip().is_loopback());
+    assert!(listener.first_local_addr().unwrap().ip().is_loopback());
+}
+
+/// A host name that resolves to both `::1` and `127.0.0.1` gets a listener
+/// on each, on one port, so IPv6 and IPv4 miners both reach Stratum V2.
+#[tokio::test]
+async fn bind_serves_both_addresses_of_a_dual_stack_host_name() {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let port = crate::test_utils::free_dual_stack_port();
+    let mut listener = bind("localhost", port).await.unwrap();
+    assert_eq!(listener.port(), port);
+
+    let ipv6_client = TcpStream::connect(SocketAddr::from((Ipv6Addr::LOCALHOST, port)))
+        .await
+        .unwrap();
+    let (ipv6_server, ipv6_client_address) = listener.accept().await.unwrap();
+    assert_eq!(
+        ipv6_server.local_addr().unwrap().ip(),
+        IpAddr::V6(Ipv6Addr::LOCALHOST)
+    );
+    assert_eq!(ipv6_client_address, ipv6_client.local_addr().unwrap());
+
+    let ipv4_client = TcpStream::connect(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+        .await
+        .unwrap();
+    let (ipv4_server, ipv4_client_address) = listener.accept().await.unwrap();
+    assert_eq!(
+        ipv4_server.local_addr().unwrap().ip(),
+        IpAddr::V4(Ipv4Addr::LOCALHOST)
+    );
+    assert_eq!(ipv4_client_address, ipv4_client.local_addr().unwrap());
 }
 
 #[tokio::test]
@@ -1844,7 +1874,7 @@ async fn bind_reports_an_unresolvable_host() {
 async fn noise_listener_answers_setup_connection_to_a_client_pinning_its_key() {
     let authority = test_sv2_authority();
     let listener = bind("localhost", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let address = listener.first_local_addr().unwrap();
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let server = tokio::spawn(serve(
         listener,
@@ -1875,7 +1905,7 @@ async fn noise_listener_answers_setup_connection_to_a_client_pinning_its_key() {
 async fn a_client_pinning_another_authority_key_rejects_the_handshake() {
     let authority = test_sv2_authority();
     let listener = bind("localhost", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let address = listener.first_local_addr().unwrap();
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let server = tokio::spawn(serve(
         listener,
@@ -1914,7 +1944,7 @@ async fn a_client_pinning_another_authority_key_rejects_the_handshake() {
 #[tokio::test]
 async fn served_listener_answers_setup_connection() {
     let listener = bind("localhost", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let address = listener.first_local_addr().unwrap();
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let server = tokio::spawn(serve(
         listener,
@@ -1962,7 +1992,7 @@ async fn served_listener_answers_setup_connection() {
 #[tokio::test]
 async fn a_connection_over_the_shared_limit_is_closed() {
     let listener = bind("localhost", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let address = listener.first_local_addr().unwrap();
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let server = tokio::spawn(serve(
         listener,
@@ -2016,7 +2046,7 @@ async fn an_extended_client_hears_why_its_channel_closes_when_the_coinbase_outgr
     let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
     let authority = test_sv2_authority();
     let listener = bind("127.0.0.1", 0).await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let address = listener.first_local_addr().unwrap();
     let (shutdown_sender, shutdown_receiver) = watch::channel(());
     let server = tokio::spawn(serve(
         listener,

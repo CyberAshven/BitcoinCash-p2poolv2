@@ -46,18 +46,16 @@ use crate::stratum::difficulty_adjuster::{
 use crate::stratum::merge_disclosure::{
     JOB_LEAVES, MERGE_DISCLOSURE_EXTENSION, WIN_PROOF, job_leaves_payload, win_proof_payload,
 };
-use crate::stratum::message_handlers::authorize_response::{
-    resolve_cash_share, resolve_share_address,
-};
-use crate::stratum::message_handlers::submit::{
-    PoolShare, emit_pool_share, get_true_difficulty, submit_found_block, submit_pushed_block,
-};
 use crate::stratum::parse_password::{
     donation_percent, extract_string_value, log_unknown_options, parse_password,
     resolve_miner_donation, resolve_miner_payout_level, split_user_identity,
 };
+use crate::stratum::pool_share::{
+    PoolShare, emit_pool_share, get_true_difficulty, submit_found_block, submit_pushed_block,
+};
 use crate::stratum::server::StratumContext;
 use crate::stratum::session::Session;
+use crate::stratum::share_address::{resolve_cash_share, resolve_share_address};
 use crate::stratum::validate_username;
 use crate::stratum::work::band_policy::miner_job_band;
 use crate::stratum::work::coinbase_tag::check_declared_coinbase_tag;

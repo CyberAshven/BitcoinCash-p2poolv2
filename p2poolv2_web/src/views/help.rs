@@ -51,27 +51,8 @@ pub fn HelpPage() -> impl IntoView {
         .filter(|hostname| !hostname.is_empty())
         .unwrap_or_else(|| "<this node>".to_string());
     let site = ctx().site;
-    // The ports arrive with `/network`. The Stratum V1 lines appear only
-    // for a node that sends a Stratum V1 port, since it is off unless the
-    // operator turns it on.
-    let stratum_v1 = {
-        let host = host.clone();
-        move || {
-            site.get()
-                .and_then(|site| site.stratum_port)
-                .map(|port| {
-                    let url = format!("stratum+tcp://{host}:{port}");
-                    view! {
-                        <p>"Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port."</p>
-                        <ul>
-                            <li>"URL: " <code>{url}</code></li>
-                            <li>"User: " <code>"<payout address>.<worker name>"</code></li>
-                            <li>"Password: " <code>"p2p=<share chain address>"</code></li>
-                        </ul>
-                    }
-                })
-        }
-    };
+    // The SV2 port arrives with `/network`: miners connect over Stratum V2
+    // only, and a Stratum V1 device through the translator below.
     let sv2 = move || {
         let port = site
             .get()
@@ -218,7 +199,6 @@ pub fn HelpPage() -> impl IntoView {
                     " in place of " <code>"pickaxe"</code> "."
                 </p>
                 <p>"Point your SV1 miner at " <code>"sv1-listen IP:port"</code></p>
-                {stratum_v1}
             </div>
             <div class="help-section">
                 <h3>"Pages"</h3>

@@ -35,12 +35,14 @@ use crate::node::p2p_message_handlers::senders::share_block::weak_shares_to_pref
 use crate::node::payout_tree_executor::{
     PayoutTreeExecutor, PayoutTreeSender, payout_tree_channel,
 };
+use crate::node::payout_tree_folder::PayoutTreeFolder;
 use crate::node::peer_book;
 use crate::node::request_response_handler::block_fetcher::{
     BlockFetcher, create_block_fetcher_channel,
 };
 use crate::node::request_sender::RequestSender;
 use crate::node::response_worker::{ResponseWorker, create_response_worker_channel};
+use crate::node::upgrade_watch::UpgradeWatcher;
 use crate::node::validation_worker::{ValidationWorker, create_validation_channel};
 use crate::node::weak_share_worker::{WeakShareNetwork, WeakShareWorker};
 #[cfg(test)]
@@ -640,7 +642,8 @@ fn start_payout_tree_executor(
     };
     let (sink, found) = payout_tree_channel();
     let executor = PayoutTreeExecutor::new(client, chain_store_handle.clone(), found)
-        .with_tick_schedule(bitcoin_cash_tick_schedule(config));
+        .with_tick_schedule(bitcoin_cash_tick_schedule(config))
+        .with_folder(PayoutTreeFolder::new(config.store.payout_tree_folder()));
     tokio::spawn(executor.run());
     Some(sink)
 }
@@ -791,6 +794,19 @@ impl NodeActor {
                 })
                 .id();
             worker_names.insert(feeder_id, "BCH header feeder");
+        }
+
+        //* The upgrade watch tells the operator when the pool moves to a
+        //* share version this build does not implement (`upgrade_watch`).
+        if chain == Chain::BitcoinCash {
+            let watcher = UpgradeWatcher::new(chain_store_handle.clone());
+            let watcher_id = workers
+                .spawn(async move {
+                    watcher.run().await;
+                    Ok(())
+                })
+                .id();
+            worker_names.insert(watcher_id, "Upgrade watch");
         }
 
         let organise_worker_id = workers
@@ -973,6 +989,7 @@ impl NodeActor {
 
         // Tor: ask the control port to make this node an onion service.
         self.node.start_onion_service();
+        self.node.start_i2p_session();
 
         // Nostr: announce this node, and look peers up while short of them,
         // first when DNS seeds would be asked, then every few minutes.
@@ -1223,6 +1240,8 @@ impl NodeActor {
             SwarmSend::Dial(address) => self.node.dial_seed(address),
             SwarmSend::OnionServiceUp(address) => self.node.onion_service_up(address),
             SwarmSend::OnionServiceDown(address) => self.node.onion_service_down(&address),
+            SwarmSend::I2pServiceUp(address) => self.node.i2p_service_up(address),
+            SwarmSend::I2pServiceDown(address) => self.node.i2p_service_down(&address),
         }
     }
 

@@ -16,7 +16,7 @@ _default:
 # Sets up the development environment with all needed files
 @setup-dev:
     #!/usr/bin/env sh
-    set -euo pipefail
+    set -eu
 
     [ -f docker/.env ] || cp -v docker/.env.sample docker/.env
     [ -f config-dev.toml ] || cp -v config.sample.toml config-dev.toml

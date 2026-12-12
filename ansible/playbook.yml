@@ -27,6 +27,24 @@
   become: true
 
   tasks:
+    # Miners connect over Stratum V2 only; the node refuses a Stratum V1
+    # port on every network. Stop here rather than deploy a config the node
+    # would refuse at start.
+    - name: Refuse a Stratum V1 port
+      ansible.builtin.assert:
+        that: instance.stratum_port is not defined
+        fail_msg: >-
+          Instance {{ instance.instance }} sets stratum_port (Stratum V1), which
+          P2Poolv2 does not support: miners connect over Stratum V2 only, on
+          sv2_port. Remove stratum_port; a Stratum V1 device mines through a
+          Stratum V2 translator such as Pickaxe.
+        quiet: true
+      loop: "{{ p2poolv2_instances }}"
+      loop_control:
+        loop_var: instance
+        label: "{{ instance.instance }}"
+      tags: [p2poolv2]
+
     - name: Deploy p2poolv2 instance
       ansible.builtin.include_role:
         name: p2poolv2
@@ -36,7 +54,6 @@
         p2poolv2_instance: "{{ instance.instance }}"
         p2poolv2_p2p_listen_address: "{{ instance.p2p_listen_address }}"
         p2poolv2_sv2_port: "{{ instance.sv2_port }}"
-        p2poolv2_stratum_port: "{{ instance.stratum_port | default('') }}"
         p2poolv2_start_difficulty: "{{ instance.start_difficulty }}"
         p2poolv2_minimum_difficulty: "{{ instance.minimum_difficulty }}"
         p2poolv2_maximum_difficulty: "{{ instance.maximum_difficulty | default('') }}"

@@ -21,7 +21,7 @@ use std::time::Duration;
 #[derive(Parser)]
 #[command(name = "tcp_monitor")]
 struct Arguments {
-    /// Mining pool port to monitor (default 3333).
+    /// Mining pool port to monitor (default 3336, the Stratum V2 port).
     #[arg(short, long)]
     port: Option<u16>,
     /// CSV log file (default ./tcp-monitor.log).
@@ -46,7 +46,7 @@ fn options(arguments: Arguments) -> p2poolv2_tools::ToolResult<MonitorOptions> {
     Ok(MonitorOptions {
         port: match arguments.port {
             Some(port) => port,
-            None => env_vars::parsed("POOL_PORT", 3333)?,
+            None => env_vars::parsed("POOL_PORT", 3336)?,
         },
         log_file: arguments
             .log_file

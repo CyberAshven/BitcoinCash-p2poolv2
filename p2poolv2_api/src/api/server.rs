@@ -26,6 +26,7 @@ use p2poolv2_lib::shares::band::BAND_CAP_UNIT;
 use p2poolv2_lib::shares::share_block::ShareHeader;
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
 use p2poolv2_lib::stratum::work::tracker::{JobTracker, parse_coinbase};
+use p2poolv2_lib::utils::tcp_listener::bind_tcp_listeners;
 use p2poolv2_lib::{
     accounting::{payout::simple_pplns::SimplePplnsShare, stats::metrics::MetricsHandle},
     config::ApiConfig,
@@ -34,13 +35,13 @@ use p2poolv2_lib::{
 };
 use serde::Deserialize;
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
-use tokio::net::{TcpListener, lookup_host};
+use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
@@ -57,9 +58,6 @@ pub(crate) struct AppState {
     pub(crate) monitoring_event_sender: MonitoringEventSender,
     pub(crate) auth_user: Option<String>,
     pub(crate) auth_token: Option<String>,
-    /// The port the stratum server listens on, which the help page tells a
-    /// miner to connect to.
-    pub(crate) stratum_port: Option<u16>,
     /// The port the stratum V2 endpoint listens on, or `None` when the node
     /// runs without SV2.
     pub(crate) sv2_port: Option<u16>,
@@ -208,6 +206,10 @@ pub(crate) fn build_router_with_history(
         .route("/payout_tree", get(endpoints::payout_trees::payout_tree))
         .route("/miners", get(endpoints::miners::miners))
         .route("/network", get(endpoints::network::network))
+        .route(
+            "/share_version",
+            get(endpoints::share_version::share_version),
+        )
         .route("/peers", get(peers))
         .merge(endpoints::hashrate::router(
             app_state.clone(),
@@ -297,10 +299,10 @@ pub(crate) fn build_router_with_history(
 /// on (or dropping) the returned channel stops every listener.
 ///
 /// `pplns_window` is the node's share chain PPLNS window, or `None` when the
-/// node does not pay from it; `/miner` reads it. `stratum_port` and
-/// `sv2_port` are the ports the node's stratum endpoints listen on; the
-/// help page tells a miner to connect there. `stratum_port` is `None` when
-/// the node serves no Stratum V1, and `sv2_port` when it runs without SV2.
+/// node does not pay from it; `/miner` reads it. `sv2_port` is the port the
+/// node's Stratum V2 endpoint listens on, the only one miners connect to;
+/// the help page tells a miner to connect there. It is `None` for a node
+/// without SV2.
 /// `sv2_pubkey` is the authority public key the
 /// SV2 endpoint pins, or `None` without Noise keys; the help page prints
 /// `Not configured` then.
@@ -319,7 +321,6 @@ pub async fn start_api_server(
     network: bitcoin::Network,
     cash_network: Option<BchShareNetwork>,
     pplns_window: Option<Arc<RwLock<PplnsWindow>>>,
-    stratum_port: Option<u16>,
     sv2_port: Option<u16>,
     sv2_pubkey: Option<String>,
 ) -> Result<(oneshot::Sender<()>, u16), std::io::Error> {
@@ -338,7 +339,6 @@ pub async fn start_api_server(
         monitoring_event_sender,
         auth_user: config.auth_user.clone(),
         auth_token: config.auth_token.clone(),
-        stratum_port,
         sv2_port,
         sv2_pubkey,
         pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
@@ -382,8 +382,8 @@ pub async fn start_api_server(
     }
     let app = build_router_with_history(app_state, app_config, history, web);
 
-    let addresses = resolve_addresses(&config.hostname, config.port).await?;
-    let (listeners, actual_port) = bind_addresses(&addresses).await?;
+    let (listeners, actual_port) =
+        bind_tcp_listeners(&config.hostname, config.port, "API server").await?;
     let has_login = config.auth_user.is_some() && config.auth_token.is_some();
     warn_listeners_without_login(&listeners, has_login, network)?;
 
@@ -400,76 +400,6 @@ pub async fn start_api_server(
         tokio::spawn(serve_listener(listener, app.clone(), stop_receiver.clone()));
     }
     Ok((shutdown_tx, actual_port))
-}
-
-/// Resolve the configured hostname and port to the socket addresses to
-/// bind, in resolver order with duplicates removed.
-///
-/// Resolvers can return the same address more than once (for example
-/// when /etc/hosts lists localhost on two lines); binding it twice
-/// would log a spurious bind failure. A lookup failure is returned with
-/// the hostname and port added, so the operator can tell which
-/// `api.hostname` value failed to resolve.
-async fn resolve_addresses(hostname: &str, port: u16) -> Result<Vec<SocketAddr>, io::Error> {
-    let resolved = lookup_host((hostname, port)).await.map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("API server could not resolve {hostname}:{port}: {error}"),
-        )
-    })?;
-    let mut addresses = Vec::with_capacity(resolved.size_hint().0);
-    for address in resolved {
-        if !addresses.contains(&address) {
-            addresses.push(address);
-        }
-    }
-    Ok(addresses)
-}
-
-/// Bind a listener on each address and return the listeners with their
-/// shared port.
-///
-/// When the requested port is 0 (used by tests; the node config rejects
-/// it), the port the OS picks for the first successful bind is reused
-/// for the remaining addresses, so all listeners share one port. An
-/// address that fails to bind is logged as a warning and skipped. If no
-/// address binds, returns the last bind error with context added, or
-/// `AddrNotAvailable` when there are no addresses.
-///
-/// Serving on a subset of the resolved addresses is intended policy,
-/// matching Bitcoin Core's RPC server: startup succeeds as long as at
-/// least one address binds, and each failed address is reported in the
-/// log.
-async fn bind_addresses(addresses: &[SocketAddr]) -> Result<(Vec<TcpListener>, u16), io::Error> {
-    let mut listeners = Vec::with_capacity(addresses.len());
-    let mut bound_port = addresses.first().map_or(0, SocketAddr::port);
-    let mut last_error = None;
-    for address in addresses {
-        let mut address = *address;
-        address.set_port(bound_port);
-        match TcpListener::bind(address).await {
-            Ok(listener) => {
-                let local_address = listener.local_addr()?;
-                info!("API server listening on {local_address}");
-                bound_port = local_address.port();
-                listeners.push(listener);
-            }
-            Err(error) => {
-                warn!("API server could not bind {address}: {error}");
-                last_error = Some(error);
-            }
-        }
-    }
-    if listeners.is_empty() {
-        let error = last_error.unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::AddrNotAvailable, "no addresses to bind")
-        });
-        return Err(io::Error::new(
-            error.kind(),
-            format!("API server could not bind any address: {error}"),
-        ));
-    }
-    Ok((listeners, bound_port))
 }
 
 /// Whether the API on `address` answers other computers with no login,

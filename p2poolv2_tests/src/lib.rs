@@ -36,7 +36,7 @@ mod share_trading_test;
 mod share_transaction_relay_test;
 #[cfg(all(test, feature = "sim"))]
 mod stale_share_test;
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 mod stratum_server_test;
 #[cfg(all(test, feature = "sim"))]
 mod sync_scenarios_test;

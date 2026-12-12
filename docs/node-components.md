@@ -11,7 +11,7 @@ and talks to the other nodes. Block templates come from Bitcoin Cash Node
 (BCHN) or a Stratum V2 Template Provider.
 
 ```text
-   Miner rigs (Stratum V1 or V2)
+   Miner rigs (Stratum V2)
           |        ^
    shares |        | work
           v        |
@@ -37,7 +37,7 @@ other nodes.
    and every 10 seconds, or from a Template Provider
    (`template_source = "sv2"`). See [Stratum server and vardiff](stratum.md).
 2. Builds work from the template and the controller's coinbase and pool
-   difficulty, over Stratum V1 and V2 (channels and Job Declaration).
+   difficulty, over Stratum V2 (channels and Job Declaration).
 3. Hands shares that meet the pool difficulty to the controller, and sends a
    share that meets the Bitcoin Cash target as a block at once: `submitblock`
    to BCHN, or back to the Template Provider.

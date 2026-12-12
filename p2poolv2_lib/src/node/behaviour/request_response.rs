@@ -78,42 +78,22 @@ fn share_chain_rule_tag(chain: Chain) -> Option<String> {
     }
 }
 
-/// Name of the P2P messages a Bitcoin Cash node speaks beyond upstream's,
-/// carried after the rule tag.
+/// The message segment of a Bitcoin Cash node's protocol strings, after the
+/// rule tag. It names how the nodes agree on their P2P messages, and it does
+/// not change when the messages do.
 ///
-/// Not a share-chain rule: the shares, their headers, their weak roots and
-/// what a node stores are the same either side of it. But two nodes that
-/// cannot read each other's messages must not peer either, or one decodes
-/// the other's message as malformed and the share in it is lost, so a
-/// change to the messages changes this segment and the Noise prologue keeps
-/// the two apart, as it does for a rule. The network is in alpha: every node
-/// restarts on the new binary.
+/// Until 2026-12-12 this segment named the messages themselves
+/// (`weak-by-hash/without-payouts/headers-resume`), so every message change
+/// was a flag day: a new segment, and old and new nodes stopped peering.
+/// Each node now gives its message version in its handshake
+/// (`messages::BCH_MESSAGE_VERSION`, message type
+/// `HANDSHAKE_WITH_MESSAGE_VERSION`), and a newer node sends a newer message
+/// only to a peer whose handshake gave a version that reads it. Message
+/// version 1 is the set the old segment named. Moving to this segment was
+/// the last message flag day; `docs/sharechain/rule-history.md` lists it.
 ///
-/// `weak-by-hash`: a new share relayed to peers lists the weak shares it
-/// carries by proof-of-work hash (`ShareWithWeakHashes`), sending whole
-/// beside the list only the ones its peers probably lack, and a peer whose
-/// weak pool still lacks some asks the sender for them
-/// (`GetCarriedWeakShares`, answered with `CarriedWeakShares`).
-///
-/// `without-payouts`: a new share whose coinbase outputs are large
-/// (`RELAY_WITHOUT_PAYOUTS_MIN_BYTES`) is relayed without them
-/// (`ShareWithoutPayouts`, which also lists the weak shares by hash), and the
-/// receiver rebuilds them from its PPLNS window as validation does. A
-/// smaller share still goes whole, as `ShareWithWeakHashes` or `ShareBlock`.
-///
-/// `headers-resume`: upstream's request-response protocol 1.1.0
-/// (`ProtocolVersion`). `GetShareHeaders` carries the last header the
-/// requester got (`resume_after`), and the answer serves every share at a
-/// height, a page ending inside a height if it fills, where 1.0.0 cuts each
-/// height at `MAX_BLOCKS_PER_HEIGHT` shares. Upstream picks the version per
-/// stream, so without the segment a node before it would peer on 1.0.0 and
-/// get cut heights, which can leave out the share the chain goes through.
-/// With it, Bitcoin Cash nodes always speak 1.1.0 to each other; 1.0.0 stays
-/// for a Bitcoin node and upstream's nodes.
-///
-/// Sync still sends shares and weak shares whole.
-/// `docs/sharechain/rule-history.md` lists when each segment came.
-const BCH_MESSAGES_TAG: &str = "weak-by-hash/without-payouts/headers-resume";
+/// Not a share-chain rule: shares and stores are the same either side.
+const BCH_MESSAGES_TAG: &str = "messages-by-handshake";
 
 /// The share chain part of every protocol string: the genesis tag, followed
 /// on Bitcoin Cash by the rule tag and the message tag.
@@ -168,9 +148,9 @@ pub const SUPPORTED_PROTOCOL_VERSIONS: [ProtocolVersion; 2] =
 /// Request-response versions a node on `chain` offers, most preferred first.
 ///
 /// A Bitcoin node offers [`SUPPORTED_PROTOCOL_VERSIONS`], as upstream does.
-/// A Bitcoin Cash node offers 1.1.0 alone: the `headers-resume` segment of
-/// its protocol strings came with 1.1.0, so every peer that can negotiate
-/// with it speaks 1.1.0, and 1.0.0 would never be picked. With one version
+/// A Bitcoin Cash node offers 1.1.0 alone: message version 1
+/// ([`BCH_MESSAGES_TAG`]) includes 1.1.0 (`headers-resume`), so every peer
+/// that can negotiate with it speaks 1.1.0, and 1.0.0 would never be picked. With one version
 /// offered, an outbound stream settles on it without waiting for the peer's
 /// answer (multistream-select `V1Lazy`, [`substream_negotiation`]), so a
 /// relayed share leaves with the stream's first bytes, not one round trip
@@ -215,8 +195,8 @@ pub fn substream_negotiation(chain: Chain) -> Option<libp2p::core::upgrade::Vers
 /// request-response protocol version. Noise requires byte-identical
 /// prologues, so changing it would stop old and new nodes from connecting at
 /// all and leave nothing to negotiate a version over. On Bitcoin it is the
-/// string v0.18 nodes use; on Bitcoin Cash the rule and message tags in its
-/// share chain segment are what keep nodes apart.
+/// string v0.18 nodes use; on Bitcoin Cash the rule tag in its share chain
+/// segment is what keeps nodes on different rules apart.
 pub fn network_prologue(
     network: bitcoin::Network,
     chain: Chain,
@@ -464,12 +444,14 @@ mod tests {
     use super::{
         BCH_MESSAGES_TAG, ConsensusCodec, GENESIS_TAG_LEN, P2PoolRequestResponseProtocol,
         ProtocolVersion, SUPPORTED_PROTOCOL_VERSIONS, kad_protocol_string, network_prologue,
-        protocol_versions, request_response_protocol_string, substream_negotiation,
+        protocol_versions, request_response_protocol_string, share_chain_rule_tag,
+        substream_negotiation,
     };
     use crate::config::Chain;
     use crate::node::messages::{GetShareHeaders, Message, RawMessage, ShareHeaderBatch};
     use crate::shares::bch_genesis;
     use crate::shares::share_block::ShareBlock;
+    use crate::shares::share_version::MAX_SUPPORTED_SHARE_VERSION;
     use crate::test_utils::TestShareBlockBuilder;
     use bitcoin::consensus::{Decodable, Encodable};
     use bitcoin::hashes::{Hash, sha256d};
@@ -554,91 +536,61 @@ mod tests {
         assert_eq!(
             network_prologue(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash),
             format!(
-                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/weak-by-hash/without-payouts/headers-resume/1.0.0"
+                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/messages-by-handshake/1.0.0"
             )
         );
     }
 
-    /// A new share is relayed with the weak shares it carries listed by
-    /// hash. A node before it derived the same string
-    /// without `/weak-by-hash`: it cannot read the new share message or the
-    /// request for carried weak shares, so the two strings differ and the
-    /// nodes fail the handshake rather than decode each other's messages as
-    /// malformed. Kademlia's string changes with it, as with every segment.
+    /// The message segment names the handshake that carries each node's
+    /// message version, and it stays put when the messages change. The
+    /// string differs from the one before it, which named the messages
+    /// (`weak-by-hash/without-payouts/headers-resume`), so this last message
+    /// flag day keeps old and new nodes apart; and from a string with no
+    /// message segment, which a node before `weak-by-hash` derived.
     #[test]
-    fn test_bitcoin_cash_protocol_string_carries_the_weak_by_hash_messages() {
+    fn test_bitcoin_cash_protocol_string_names_the_message_handshake() {
         let genesis_hash = bch_genesis::build(BchShareNetwork::Chipnet)
             .unwrap()
             .block_hash();
         let current = network_prologue(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
-        let before = rules_only(current.clone());
-
-        assert_ne!(current, before, "weak shares by hash change the messages");
         assert!(
-            current.ends_with(
-                "/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/weak-by-hash/without-payouts/headers-resume/1.0.0"
-            ),
+            current.ends_with("/own-work/found-block-on-chain/messages-by-handshake/1.0.0"),
             "{current}"
         );
-        assert!(
-            before.ends_with("/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/1.0.0"),
-            "{before}"
+        let before = current.replace(
+            "/messages-by-handshake/",
+            "/weak-by-hash/without-payouts/headers-resume/",
         );
-        let kad = kad_protocol_string(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
-        assert!(
-            kad.ends_with("/weak-by-hash/without-payouts/headers-resume/kad/1.0.0"),
-            "{kad}"
-        );
-    }
-
-    /// A new share with large coinbase outputs is relayed without them (`ShareWithoutPayouts`). A node on `weak-by-hash` alone
-    /// derived the string without `/without-payouts`: it cannot read the new
-    /// share message, so the two fail the handshake rather than drop large
-    /// shares as malformed.
-    #[test]
-    fn test_bitcoin_cash_protocol_string_carries_the_without_payouts_message() {
-        let genesis_hash = bch_genesis::build(BchShareNetwork::Chipnet)
-            .unwrap()
-            .block_hash();
-        let current = network_prologue(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
-        let weak_by_hash_only = current
-            .replace("/headers-resume/", "/")
-            .replace("/without-payouts/", "/");
-
-        assert_ne!(current, weak_by_hash_only);
-        assert!(
-            weak_by_hash_only.ends_with("/weak-by-hash/1.0.0"),
-            "{weak_by_hash_only}"
-        );
-        let kad = kad_protocol_string(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
-        assert_ne!(kad, kad.replace("/without-payouts/", "/"));
-    }
-
-    /// A header request carries the last header the requester got and the
-    /// answer serves every share at a height
-    /// (request-response 1.1.0). A node on `without-payouts` derived the
-    /// string without `/headers-resume` and would peer on 1.0.0, where heights
-    /// are cut, so the two strings differ and the nodes fail the handshake
-    /// instead. Kademlia's string changes with it.
-    #[test]
-    fn test_bitcoin_cash_protocol_string_carries_the_headers_resume_messages() {
-        let genesis_hash = bch_genesis::build(BchShareNetwork::Chipnet)
-            .unwrap()
-            .block_hash();
-        let current = network_prologue(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
-        let before = current.replace("/headers-resume/", "/");
-
         assert_ne!(current, before);
-        assert!(
-            current.ends_with("/without-payouts/headers-resume/1.0.0"),
-            "{current}"
-        );
-        assert!(
-            before.ends_with("/weak-by-hash/without-payouts/1.0.0"),
-            "{before}"
-        );
+        assert_ne!(current, rules_only(current.clone()));
         let kad = kad_protocol_string(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
-        assert_ne!(kad, kad.replace("/headers-resume/", "/"));
+        assert!(kad.ends_with("/messages-by-handshake/kad/1.0.0"), "{kad}");
+    }
+
+    /// Each share version this build implements, with the rule tag its nodes
+    /// peer under. A version that activates by the share-version vote
+    /// (`shares::share_version`) must keep the rule tag of the version before
+    /// it, so nodes on both keep peering while the vote runs: add its row
+    /// with the same tag. The array's length follows
+    /// `MAX_SUPPORTED_SHARE_VERSION`, so raising it without a row does not
+    /// compile. A flag day changes every row's tag at once, on purpose.
+    const RULE_TAG_BY_SHARE_VERSION: [(u32, &str); MAX_SUPPORTED_SHARE_VERSION as usize] = [(
+        1,
+        "pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain",
+    )];
+
+    #[test]
+    fn a_share_version_from_the_vote_keeps_the_rule_tag() {
+        let rule_tag = share_chain_rule_tag(Chain::BitcoinCash).unwrap();
+        for (index, (version, pinned)) in RULE_TAG_BY_SHARE_VERSION.iter().enumerate() {
+            assert_eq!(*version, index as u32 + 1, "rows run from version 1");
+            assert_eq!(
+                *pinned, rule_tag,
+                "share version {version} peers under another rule tag: a version the vote \
+                 activates must not change the protocol string, or its nodes and the older \
+                 ones stop peering while the vote runs"
+            );
+        }
     }
 
     /// On Bitcoin Cash both request-response versions carry the prologue's
@@ -1211,7 +1163,7 @@ mod tests {
         assert_eq!(
             kad_protocol_string(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash),
             format!(
-                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/weak-by-hash/without-payouts/headers-resume/kad/1.0.0"
+                "/p2pool/test/{expected_tag}/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/messages-by-handshake/kad/1.0.0"
             )
         );
     }

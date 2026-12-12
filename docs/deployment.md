@@ -22,8 +22,8 @@ docker compose exec -T bchn bcli getblockcount    # grows past 101
 ```
 
 One-shot services mine 101 blocks to BCHN's dev wallet and take a payout
-address and share-owner key from it; a Rust CPU miner (mujina) then mines
-through the node. On regtest every submitted hash also meets the block
+address and share-owner key from it; a Stratum V2 CPU miner
+(`sv2_cpu_miner` from `p2poolv2_tools`) then mines through the node. On regtest every submitted hash also meets the block
 target, so blocks reach BCHN within seconds; shares still need their full
 difficulty, which takes a CPU hours.
 

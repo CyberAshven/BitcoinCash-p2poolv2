@@ -5,7 +5,10 @@ file names the commit it was produced at (`source_commit`) and describes its
 fields. The reference implementation's tests read these files and compare
 every value with what the code computes, so a vector here cannot disagree
 with the code: a change to an encoding or a formula fails those tests until
-the vectors and the specification are updated together.
+the vectors and the specification are updated together. A port runs the
+vectors of the spec version it implements (`sharechain-spec-N`,
+[../README.md](../README.md#spec-versions)); a vector that fails after moving
+to the next version shows what changed.
 
 | File | Contents | Section | Checked by |
 |---|---|---|---|

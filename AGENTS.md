@@ -145,6 +145,17 @@ per-peer limit. Then:
    updating the spec text that explains it.
 4. Bump the "Source of truth" commit at the top of each spec section you
    checked.
+5. If the protocol string changes (a rule tag segment), a share version is
+   added (`MAX_SUPPORTED_SHARE_VERSION`) or the message version rises
+   (`BCH_MESSAGE_VERSION`, `BCH_MIN_MESSAGE_VERSION`), add a row to
+   "Porting spec versions" in `rule-history.md`: the next
+   `sharechain-spec-N`, what changed, and what a port changes (sections,
+   vectors, extensions). A share version the vote activates keeps the rule
+   tag (`a_share_version_from_the_vote_keeps_the_rule_tag`); a message
+   change raises the message version, never the message tag. After the
+   pull request merges, the maintainer tags the merge commit on `alpha`
+   with that name, so other pool software can pin it
+   (`docs/porting/README.md`, "Keeping up with rule changes").
 
 The Stratum V2 extensions a P2Pool node speaks (`0x0001`, `0x0002`,
 `0x4D4D`, `0x4C54`, `0x5052`) are mandatory for other pool software in the
@@ -171,7 +182,7 @@ diff.
 | `p2poolv2_wallet` | Share chain address type: bech32m over a witness v1 (P2TR) output key, HRP `p2pool`/`tp2pool`/`sp2pool`/`rp2pool` |
 | `p2poolv2_tests` | Integration tests (multi-node P2P, stratum, API) |
 | `p2poolv2_sim` | No-PoW load-test simulation binary (feature-gated with `sim`) |
-| `p2poolv2_tools` | Developer tools: sim swarm harness (`cargo sim`), mock bitcoind, log analysers, JMeter drivers; see `docs/tooling.md` |
+| `p2poolv2_tools` | Developer tools: sim swarm harness (`cargo sim`), mock bitcoind, log analysers, the SV2 CPU miner; see `docs/tooling.md` |
 | `bitcoindrpc` | JSON-RPC 1.0 client for Bitcoin Core |
 | `p2poolv2_tui` | Terminal UI for a Bitcoin Cash node and its BCHN, ported from upstream's PDM; AGPL-3.0-or-later, unlike the rest of the workspace |
 | `p2poolv2_safa` | SAFA AuxPoW covenant tool (`cargo safa`): compiles the covenant and checks claims in libauth-rs's BCH 2026 VM; AGPL-3.0-or-later; see `p2poolv2_safa/README.md` |
@@ -211,8 +222,8 @@ Most modules are discoverable by name; these are the non-obvious ones:
 - **ASERT**: difficulty adjustment algorithm for share target
 - **PPLNS**: pay-per-last-N-shares payout scheme
 - **Pool modes**: P2Poolv2 (sharechain PPLNS) vs Hydrapool (time-window
-  PPLNS). Hydrapool is Bitcoin only: a Bitcoin Cash node refuses it at
-  startup.
+  PPLNS). Hydrapool's code stays as upstream has it, but the config refuses
+  `mode = "hydrapool"` at startup on every chain: no node can turn it on.
 
 ## Testing
 

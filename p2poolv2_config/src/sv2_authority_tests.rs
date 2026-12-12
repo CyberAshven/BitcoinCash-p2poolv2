@@ -83,15 +83,6 @@ fn a_public_key_alone_is_rejected() {
 }
 
 #[test]
-fn keys_without_an_sv2_port_are_rejected() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.sv2_authority_public_key = Some(PUBLIC_KEY.to_string());
-    config.sv2_authority_secret_key = Some(SECRET_KEY.to_string());
-    let error = config.parse().unwrap_err();
-    assert!(error.message.contains("need sv2_port"), "{}", error.message);
-}
-
-#[test]
 fn a_corrupted_public_key_is_rejected() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.sv2_port = Some(3336);

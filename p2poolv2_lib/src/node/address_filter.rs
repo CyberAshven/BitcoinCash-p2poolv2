@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::i2p::ADDRESS_BYTES as I2P_ADDRESS_BYTES;
 use super::onion::is_valid_onion3;
 use crate::config::{NetworkConfig, PeerNetwork};
 use libp2p::Multiaddr;
@@ -111,7 +112,8 @@ pub fn is_routable_multiaddr(address: &Multiaddr) -> bool {
 }
 
 /// The networks the node dials peers on (`NetworkConfig::dials`): those
-/// `onlynet` lists, or IPv4, IPv6 and, through a Tor proxy, onion.
+/// `onlynet` lists, or IPv4, IPv6, through a Tor proxy onion, and through an
+/// I2P SAM bridge I2P.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Reachable {
     ipv4: bool,
@@ -120,6 +122,7 @@ pub(crate) struct Reachable {
     /// node has a proxy for it (`with_onion_proxy`).
     onion_allowed: bool,
     onion: bool,
+    i2p: bool,
 }
 
 impl Reachable {
@@ -131,6 +134,7 @@ impl Reachable {
             ipv6: config.dials(PeerNetwork::Ipv6),
             onion_allowed: config.onlynet_allows(PeerNetwork::Onion),
             onion: config.dials(PeerNetwork::Onion),
+            i2p: config.dials(PeerNetwork::I2p),
         }
     }
 
@@ -154,21 +158,24 @@ impl Reachable {
             Some(Protocol::Ip6(_) | Protocol::Dns6(_)) => self.ipv6,
             Some(Protocol::Dns(_) | Protocol::Dnsaddr(_)) => self.ipv4 || self.ipv6,
             Some(Protocol::Onion3(_)) => self.onion,
+            Some(Protocol::Garlic32(_)) => self.i2p,
             _ => false,
         }
     }
 }
 
 /// Whether the node can reach `address`: one on a network it dials
-/// (`Reachable::allows`), at a globally routable IP or a v3 onion address.
-/// A node without Tor neither learns nor dials onion addresses, and an
-/// onion-only node no IP.
+/// (`Reachable::allows`), at a globally routable IP, a v3 onion address or a
+/// 32-byte I2P address. A node without Tor neither learns nor dials onion
+/// addresses, one without I2P no I2P address, and an onion-only node no IP.
 pub(crate) fn is_reachable(address: &Multiaddr, reachable: Reachable) -> bool {
     reachable.allows(address)
         && (is_routable_multiaddr(address)
-            || address.iter().any(
-                |protocol| matches!(protocol, Protocol::Onion3(onion3) if is_valid_onion3(onion3.hash())),
-            ))
+            || address.iter().any(|protocol| match protocol {
+                Protocol::Onion3(onion3) => is_valid_onion3(onion3.hash()),
+                Protocol::Garlic32(hash) => hash.len() == I2P_ADDRESS_BYTES,
+                _ => false,
+            }))
 }
 
 /// A network group as Bitcoin Cash Node draws one (`CNetAddr::GetGroup` in
@@ -176,12 +183,14 @@ pub(crate) fn is_reachable(address: &Multiaddr, reachable: Reachable) -> bool {
 /// 32 bits of an IPv6 address. Addresses in one group are cheap to get in
 /// bulk; many groups are not, so outgoing peers are spread over groups. An
 /// onion address's group is the first 4 bits of its key, as in Bitcoin Cash
-/// Node; onion keys are cheap to make, so these groups spread peers less.
+/// Node, and an I2P address's the first 4 bits of its hash, as in Bitcoin
+/// Core; such keys are cheap to make, so these groups spread peers less.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum NetworkGroup {
     Ipv4([u8; 2]),
     Ipv6([u16; 2]),
     Onion(u8),
+    I2p(u8),
 }
 
 /// The network group of the globally routable IP address or v3 onion
@@ -201,6 +210,9 @@ pub(crate) fn network_group(address: &Multiaddr) -> Option<NetworkGroup> {
             Protocol::Onion3(onion) => {
                 let key = onion.hash();
                 return is_valid_onion3(key).then_some(NetworkGroup::Onion(key[0] >> 4));
+            }
+            Protocol::Garlic32(hash) => {
+                return (hash.len() == I2P_ADDRESS_BYTES).then(|| NetworkGroup::I2p(hash[0] >> 4));
             }
             _ => {}
         }

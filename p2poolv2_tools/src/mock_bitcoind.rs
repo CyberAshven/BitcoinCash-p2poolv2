@@ -2,21 +2,20 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! A mock node JSON-RPC 1.0 server for stratum load tests.
+//! A mock node JSON-RPC 1.0 server for stratum tests.
 //!
 //! It answers `getblocktemplate` with a fixed template whose target is so
-//! easy that every share a load-test miner submits is a block, so the pool
-//! under test calls `submitblock` on every submit. It replaces
-//! `load-tests/jmeter-testing/mock-bitcoind/server.js` and serves the same
-//! responses on the same port.
+//! easy that every share a test miner submits is a block, so the pool
+//! under test calls `submitblock` on every submit. It replaced the
+//! JavaScript server of the JMeter load test, since deleted, and serves the
+//! same responses on the same port.
 //!
 //! By default it answers as BCHN, the Bitcoin Cash node this pool mines
 //! against: the built-in template is a BCHN regtest template
 //! (`bitcoindrpc/test_data/bchn-regtest-template.json`) and
 //! `validateaddress` decodes a CashAddr and answers with BCHN's fields.
 //! [`NodeKind::BitcoinCore`] keeps the JavaScript server's Bitcoin signet
-//! template and answers, for the JMeter comparison with CKPool, which still
-//! mines Bitcoin signet (`config-load-test.toml`, the CKPool configs).
+//! template and answers.
 //!
 //! As BCHN it also serves the header of the block its template builds on:
 //! the node follows BCHN's headers (mining on the current chain), and the
@@ -91,8 +90,7 @@ static CONTENT_LENGTH: LazyLock<Regex> =
 pub enum NodeKind {
     /// BCHN on a Bitcoin Cash network, the default on regtest.
     Bchn(BitcoinCashNetwork),
-    /// Bitcoin Core on signet, as the JavaScript server answered: for the
-    /// JMeter comparison with CKPool, which mines Bitcoin.
+    /// Bitcoin Core on signet, as the JavaScript server answered.
     BitcoinCore,
 }
 

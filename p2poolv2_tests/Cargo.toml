@@ -19,6 +19,8 @@ publish.workspace = true
 # exists only so `--all-features` (which enables p2poolv2_lib/sim workspace
 # wide) sets a cfg the test code can gate on. See node_swarm_test.rs.
 sim = ["p2poolv2_lib/sim"]
+# The Stratum V1 server test, for the all-features lint and coverage jobs.
+stratum-v1 = ["p2poolv2_lib/stratum-v1"]
 
 [dev-dependencies]
 p2poolv2_lib = { workspace = true, features = ["test-utils", "hydrapool-pplns-accounting"] }

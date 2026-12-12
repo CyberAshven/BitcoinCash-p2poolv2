@@ -348,16 +348,35 @@ of their leaves. Coinbase outputs have no dust rule (section 2).
   (`EXECUTOR_POLL_INTERVAL`). On each new tip it broadcasts the 1 sat/byte
   transactions of every tree whose coinbase has matured, root
   first, finishes the children of a 2 or 3 sat/byte root someone else
-  broadcast, and rebroadcasts until every transaction of one root variant
-  has been confirmed for 6 tips in a row (`SETTLED_TIPS`). A spent root
-  proves nothing about its children; a rejection, transport error or
-  missing input keeps descendants pending. Duplicates are harmless.
+  broadcast, and rebroadcasts until the tree has looked settled for 6 tips
+  in a row (`SETTLED_TIPS`). It looks settled when every transaction of one
+  root variant answers "already in chain", or when the coinbase's tree
+  output is spent on chain and every node transaction answers "already in
+  chain" or "missing inputs", none accepted or refused. BCHN and Knuth
+  answer "already in chain" (-27) only while a confirmed transaction has an
+  unspent output, and "missing inputs" (-25) once all are spent: every inner
+  node of a three-level tree, whose leaves spend it in the same block, and a
+  node whose payees spend their outputs at once. The covenant fixes the one
+  transaction that can spend each node's coin, so below a confirmed root a
+  missing input means the child is confirmed; a child still in the mempool
+  is accepted again. A spent root alone proves nothing about its children;
+  a rejection, a transport error or a transaction still waiting keeps the
+  tree pending. Duplicates are harmless.
 - **Data** (`store/payout_tree.rs`). Before a found block goes out, over
   Stratum V1, V2 or Job Declaration, the finding node stores the job's tree
   payees with the coinbase txid, root output, block height and hash; if that
   write fails the block still goes out. Every node also stores the tree when
   it validates the share, so a share-chain reorg does not lose it. Records
   stay after execution, about 50 bytes per tree payee.
+- **A copy beside the store** (`node/payout_tree_folder.rs`). The executor
+  also keeps every pending tree in `payout_trees/`, in the directory holding
+  the store as the node key is, one `<coinbase txid>.tree` file with the
+  record's bytes: written when it keeps a tree and on each new tip for any
+  pending tree without one, removed once the tree is executed or its block
+  expires unknown. At start-up it puts every copy the store lacks back into
+  it. A flag day deletes the store directory and starts a new share chain,
+  so no node validates the old found share again; the folder carries the
+  trees still waiting across it.
 - **Unknown blocks.** A test-network share can claim a block with a
   minimum-difficulty header that no BCHN accepts. A record whose block BCHN
   does not know is removed after 6 distinct new tips that report it unknown
@@ -392,6 +411,7 @@ output for the tree: 44 bytes.
 | Dust sent to a node's address | A second UTXO with the same script | Spendable only with exactly `V`; an exact copy pays the payees twice |
 | BCH reorg | Before maturity as for direct payouts; after execution, node transactions return to the mempool | Executor rebroadcasts; txids do not change |
 | Share-chain reorg | The share that became the block leaves the share chain | The tree is fixed in the BCH block, stored by coinbase txid |
+| A flag day: every node starts a fresh store and a new share chain | No store holds the trees of found blocks still maturing | `payout_trees/` beside the store keeps a copy of each pending tree, which the executor puts back at start-up |
 | All P2Pool nodes offline or lose data | Money waits in the tree, with no deadline | Any copy of the tree data is enough: every node, the API, a payee's own, or a rebuild from the share chain |
 | BCH miners censor tree transactions | As for any transaction | Another miner includes them |
 
@@ -464,7 +484,7 @@ What BCHN sees: no-token coinbases with up to thousands of outputs, token
 coinbases with one P2SH32 tree output, and after maturity standard
 transactions with no signatures, push-only unlocking and outputs above dust.
 Limits outside P2Pool (Stratum V1 firmware, the 65,535-byte SV2 fields,
-about 1,900 payees, and BCHN's `-percentblockmaxsize`) are on
+and about 1,900 payees) are on
 [Pool size limits](../sharechain/pool-size.md) and [Stratum](../stratum.md).
 
 ## 9. How it is tested
@@ -480,8 +500,12 @@ about 1,900 payees, and BCHN's `-percentblockmaxsize`) are on
   ignored by default, run nightly on Knuth and on BCHN by the
   `payout-tree-regtest` job of `sim-nightly.yml`): a token-share coinbase
   with 700 payees (79 direct, a two-level tree for 621) that the executor
-  broadcasts only after maturity, each payee checked to the satoshi, and a
-  no-token coinbase over 100 KB paying 3,000 miners directly. The tests mine
+  broadcasts only after maturity, each payee checked to the satoshi; a
+  one-node tree whose payees spend both its outputs at once, which settles
+  though the node answers -25 for its confirmed root; a pending tree kept
+  with one store and put back from `payout_trees/` into a fresh one, as on
+  a flag day, then executed and paid; and a no-token coinbase over 100 KB
+  paying 3,000 miners directly. The tests mine
   their own blocks over `submitblock`. Knuth needs k-nuth/kth#1131 (master
   from e48d8496, not in 1.9.0), whose `sendrawtransaction` answers the
   refusal codes the executor settles a tree on; the job builds that commit.

@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Share-chain rule changes on Bitcoin Cash, listed under Breaking, are flag
 days: every node upgrades together and starts from a fresh share-chain store
-(delete the store directory and restart). Each changes a segment of the
+(delete the store directory and restart; keep `payout_trees/` beside it,
+which carries the payout trees still waiting). Each changes a segment of the
 Bitcoin Cash protocol string, so nodes on different rules do not peer.
 Bitcoin Cash consensus is unchanged: the pool's blocks are ordinary Bitcoin
 Cash blocks. `docs/sharechain/rule-history.md` lists every segment, store
@@ -17,6 +18,23 @@ format and genesis re-pin.
 
 ### Breaking
 
+- Miners connect over Stratum V2 only, on every chain and network, test
+  networks included. The config refuses `port`, `tls_port`, `tls_cert_path`
+  and `tls_key_path` and names the one to remove; `sv2_port` is required.
+  Stratum V1 devices mine through a translator on their own network, such as
+  Pickaxe. The Stratum V1 server code builds only with the new `p2poolv2_lib`
+  feature `stratum-v1`, for tests; no release enables it. The `/network`
+  endpoint no longer sends `stratum_port`, and the dashboard Help page no
+  longer prints a Stratum V1 URL. Docker: remove `P2POOL_STRATUM__PORT` from
+  an older `.env`; Ansible: remove `stratum_port` (the playbook stops on it).
+- Bitcoin Cash P2P messages are agreed through the handshake. The message
+  tag of the protocol string is now the fixed `messages-by-handshake`, and
+  each node gives its message version in its handshake (message type 17,
+  version 1: the messages `weak-by-hash/without-payouts/headers-resume`
+  named). This is the last message flag day: nodes before it and after it do
+  not peer, so every node upgrades together. Shares and stores are
+  unchanged; no resync. Later message changes raise the message version and
+  keep old and new nodes peering.
 - A Bitcoin Cash share whose hash meets the nBits Bitcoin Cash requires
   after its BCH prev found a block, and a coinbase pays it, as a share or an
   uncle, only when the paying chain holds that block. A withheld, invalid or
@@ -114,6 +132,40 @@ format and genesis re-pin.
 
 ### Added
 
+- I2P peers on the share chain: with `[network] i2p_sam` set to an I2P
+  router's SAM bridge, the node dials `/garlic32/<address>` peers through it,
+  as Bitcoin Core's `-i2psam`, and with `listen_i2p` (on by default) accepts
+  them: the router forwards inbound streams to `listen_address`, the key stays
+  in `i2p_private_key` beside the store, and the address is advertised through
+  Identify and on Nostr. `onlynet` takes `"i2p"`; an I2P-only node opens no
+  clearnet connection and announces only its I2P address. Nostr
+  announcements carry I2P addresses, read only by nodes with `i2p_sam`.
+  Without it, I2P addresses are ignored. CI runs two nodes over the real I2P
+  network (`i2p-e2e.yml`) and two that find each other through a Nostr relay
+  (`nostr-e2e.yml`). `docs/private-networking.md` gives settings to copy for
+  Tor, I2P and Nostr.
+- `sv2_cpu_miner` in `p2poolv2_tools` (`cargo sv2-cpu-miner`): a Stratum V2
+  CPU miner for regtest and test networks, plain text or Noise, with a cap
+  on submissions a minute. The Docker regtest stack and its CI mine with it
+  (`docker/sv2-cpu-miner/Dockerfile`) instead of mujina, a Stratum V1 miner.
+- An upgrade watch on Bitcoin Cash nodes. Upgrading the node is its vote in
+  the share-version vote; the watch tells operators who have not upgraded,
+  in stages (`available`, `expected`, `imminent`, `behind`), as a banner at
+  the top of every dashboard page, one log line per change, and the new
+  `/share_version` endpoint for status pages and package health checks. It
+  reads the store only and changes nothing the node validates or mines.
+- A test pins the rule tag for each share version, so a rule the vote
+  activates cannot change the protocol string and split the nodes mid-vote.
+- Porting docs are easier to navigate and say how a port keeps up with rule
+  changes. `docs/porting/README.md` gains "Find your page" (by pool:
+  Miningcore, CKPool, C or C++, closed or modified forks) and "Keeping up
+  with rule changes": what a flag day means beside a node and for a native
+  peer, how to notice a pool is behind, spec version tags
+  (`sharechain-spec-N`), and private and modified forks.
+  `docs/sharechain/rule-history.md` lists the spec versions and what a port
+  changes for each. Every spec, adapter and checklist page says which route
+  it is for, and the book's sidebar puts the native peer specification in
+  its own part.
 - An optional Stratum V1 listener over TLS (`stratum+ssl://`):
   `[stratum] tls_port`, `tls_cert_path` and `tls_key_path`, all three or
   none. The certificate pair is checked at start, read again every minute
@@ -354,6 +406,20 @@ format and genesis re-pin.
 
 ### Changed
 
+- `mode = "hydrapool"` is refused at startup on every chain, Bitcoin too, not
+  only on Bitcoin Cash. Hydrapool's code stays as upstream has it, but no
+  configuration turns it on; nodes run the share chain only.
+- A Bitcoin Cash template too full for the pool's coinbase is trimmed
+  instead of withdrawn: the node drops BCHN's transactions with the lowest
+  fee per byte, never one a kept transaction spends, until the coinbase
+  fits with 1,000 bytes to spare, and pays the window on the coinbase value
+  less the dropped fees. BCHN may now run with `-percentblockmaxsize=100`.
+  Template Provider and light templates are not trimmed. No share-chain
+  rule change (#300).
+- The README, quickstart and requirements recommend
+  `percentblockmaxsize=100` for BCHN, with regtest measurements of a full
+  mempool at 50% and 100%; the Docker stack's mainnet and chipnet BCHN
+  configs set it.
 - A P2P frame whose payload has bytes left over after its message is
   refused, by the request-response codec and by `RawMessage`, so each
   message has one accepted encoding. Nodes never sent such bytes, and the
@@ -615,6 +681,9 @@ format and genesis re-pin.
 
 ### Removed
 
+- The JMeter Stratum V1 load test (`load-tests/jmeter-testing/`) and its
+  `jmeter-bench` driver.
+- The Umbrel external app's Stratum V1 port 3341.
 - The `bch_share_chain` setting: a config that still sets it is refused at
   start-up, and the Docker, Umbrel and Ansible store folders are named after
   the network alone (#82).
@@ -627,6 +696,37 @@ format and genesis re-pin.
 
 ### Fixed
 
+- Stratum V1, Stratum TLS, Stratum V2 and Electrum listen on every address
+  their configured hostname resolves to, on one port, as the API already
+  did. A hostname such as `localhost` that resolves to both `::1` and
+  `127.0.0.1` used to get a listener on the first address only, so miners
+  and wallets on the other address family could not connect. An address
+  that fails to bind is logged and skipped; the server stops only when none
+  binds (upstream `p2poolv2` #903; Stratum V2 is this fork's own).
+- `network.max_requests_per_second = 0` is refused when the config loads. It
+  used to pass, and the per-peer rate limiter then panicked on the first
+  peer connection (upstream `p2poolv2` #895).
+- A log file that cannot be opened stops the node with an error on stderr
+  instead of a panic (upstream `p2poolv2` #902).
+- `just setup-dev` runs under dash, the `sh` of Debian and Ubuntu, which has
+  no `pipefail`. The README lists the native build dependencies and
+  cargo-nextest (upstream `p2poolv2` #888).
+- A payout tree whose inner node transactions had every output spent was
+  never marked executed, and was broadcast again on every new tip for ever:
+  BCHN and Knuth answer "missing inputs" (-25) for a confirmed transaction
+  once all its outputs are spent, not "already in chain" (-27). That is
+  every three-level tree, whose middle nodes its leaves spend in the same
+  block, and any node whose payees spend their outputs at once. The
+  executor now also settles a tree whose coinbase output is spent on chain
+  and whose node transactions all answer -27 or -25, none accepted or
+  refused. No money was at risk.
+- A flag day lost every payout tree still waiting to be executed: the trees
+  lived only in the share-chain store, which every node deletes, and no node
+  validates the old found share again, so the coins stayed locked to their
+  payees until someone rebuilt the payee list. The executor now also keeps a
+  copy of each pending tree in `payout_trees/`, in the directory holding the
+  store, and at start-up puts every copy the store lacks back into it.
+  Delete only the store directory on a flag day.
 - The share-trade guide's chipnet example set the buyer's BCH refund at the
   block height plus 72. Since one-minute blocks a lock height counts
   ten-minute units, so that refund opened months later, and the seller could

@@ -25,6 +25,7 @@ fn address_alone_is_parsed() {
 #[test]
 fn address_after_difficulty_is_parsed() {
     let parsed = parse_password(&format!("d=1000,p2p={SHARE_ADDRESS}"));
+    #[cfg(feature = "stratum-v1")]
     assert_eq!(parsed.difficulty, Some(1000));
     assert_eq!(
         parsed.miner_address.unwrap().unwrap().to_string(),
@@ -35,6 +36,7 @@ fn address_after_difficulty_is_parsed() {
 #[test]
 fn address_before_difficulty_is_parsed() {
     let parsed = parse_password(&format!("p2p={SHARE_ADDRESS},d=1000"));
+    #[cfg(feature = "stratum-v1")]
     assert_eq!(parsed.difficulty, Some(1000));
     assert_eq!(
         parsed.miner_address.unwrap().unwrap().to_string(),
@@ -45,6 +47,7 @@ fn address_before_difficulty_is_parsed() {
 #[test]
 fn address_is_parsed_alongside_terahash() {
     let parsed = parse_password(&format!("th=100 p2p={SHARE_ADDRESS}"));
+    #[cfg(feature = "stratum-v1")]
     assert!(parsed.difficulty.is_some());
     assert_eq!(
         parsed.miner_address.unwrap().unwrap().to_string(),
@@ -55,6 +58,7 @@ fn address_is_parsed_alongside_terahash() {
 #[test]
 fn semicolon_separates_the_address_from_a_later_option() {
     let parsed = parse_password(&format!("p2p={SHARE_ADDRESS};d=1000"));
+    #[cfg(feature = "stratum-v1")]
     assert_eq!(parsed.difficulty, Some(1000));
     assert_eq!(
         parsed.miner_address.unwrap().unwrap().to_string(),
@@ -143,5 +147,6 @@ fn heavily_truncated_address_is_rejected() {
 fn empty_value_followed_by_another_option_yields_none() {
     let parsed = parse_password("p2p=,d=1000");
     assert!(parsed.miner_address.is_none());
+    #[cfg(feature = "stratum-v1")]
     assert_eq!(parsed.difficulty, Some(1000));
 }

@@ -22,10 +22,10 @@ P2Poolv2 developers.
   rules; regtest is for development.
 - **1% donation** by default, an optional operator fee (1% unless set), at
   most 10% each, enforced by the share chain.
-- **Stratum V2 first** (Noise, standard and extended channels, both Job
-  Declaration modes, Template Providers); Stratum V1 for older firmware
-  only where the operator turns it on, or through a translator such as
-  Pickaxe ([Miner options](miner-options.md)).
+- **Stratum V2 only** (Noise, standard and extended channels, both Job
+  Declaration modes, Template Providers); older Stratum V1 firmware mines
+  through a translator such as Pickaxe on its own network
+  ([Miner options](miner-options.md)).
 - **Share trading:** a share's payout right can be sold for BCH through a
   hash time locked contract ([Trading shares for BCH](atomic-swap/bch-share-trading.md)).
 - **All Rust,** the built-in dashboard included.
@@ -37,6 +37,9 @@ The decisions behind these: [Plan and decisions](bch-plan.md).
 - Run a node: [Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md),
   [Requirements](requirements.md), [Docker, Ansible and Umbrel](deployment.md).
 - Mine on a node: [Miner options](miner-options.md).
+- Join the share chain from your own pool software (Miningcore, CKPool, a
+  pool in C or C++, a private fork):
+  [Porting to other pool software](porting/README.md#find-your-page).
 - Risks: [Known attacks and threat model](known-attacks.md).
 - How it works, ported from upstream's documentation site (see the
   [port map](upstream-port-map.md)): [Why P2Poolv2](why-p2poolv2.md),

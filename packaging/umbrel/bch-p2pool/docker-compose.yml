@@ -9,10 +9,9 @@
 # the variables here.
 #
 # Ports: Stratum V2 3345 and share chain P2P 6890 are published on the
-# Umbrel. The app mines mainnet, which serves Stratum V2 alone, so it has no
-# Stratum V1 port. They differ from the Bitcoin P2Poolv2 app's 3333 and 6884,
+# Umbrel. Miners connect over Stratum V2 only. They differ from the Bitcoin P2Poolv2 app's 3333 and 6884,
 # from Umbrel's Bitcoin and Bitcoin Cash Node apps, and from this store's
-# external node app (3346, 3341, 6891), so all of them can run side by side.
+# external node app (3346, 6891), so all of them can run side by side.
 # The API and dashboard (46884) are reached only through Umbrel's app proxy.
 
 services:

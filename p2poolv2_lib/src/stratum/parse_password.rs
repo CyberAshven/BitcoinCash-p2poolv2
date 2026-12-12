@@ -2,23 +2,26 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Parse a miner's login options: difficulty hints, the share address and
-//! the P2Pool donation.
+//! Parse a miner's login options: the share address, the P2Pool donation
+//! and the payout level.
 //!
-//! Miners give options in the SV1 password, after a comma in the SV1
-//! username, or after a comma in the SV2 identity:
-//! - `d=<integer>` sets the difficulty directly
-//! - `th=<integer>` specifies terahash/s, converted to difficulty
+//! Miners give options after a comma in the Stratum V2 identity:
 //! - `p2p=<miner share address>` names the owner of the miner's share coinbase outputs
 //! - `donation=<percent>` chooses the miner's own P2Pool donation on Bitcoin
 //!   Cash, 0 to 10 in steps of 0.5 (see [`parse_miner_donation`])
 //! - `min-payout=<satoshis>` and `fee-tolerance=<percent>` choose the miner's
 //!   payout level on Bitcoin Cash (see [`parse_miner_payout_level`])
 //!
-//! If both `d=` and `th=` are present, `d=` takes priority, and `min-payout=`
-//! takes priority over `fee-tolerance=`. Keys P2Pool does not read, such as
+//! `min-payout=` takes priority over `fee-tolerance=`. Keys P2Pool does not read, such as
 //! Pickaxe's own `pickaxe-donation=`, are ignored, so one login works at both
 //! kinds of pool.
+//!
+//! Stratum V1 (the `stratum-v1` feature, in no shipped build) also reads
+//! them from its password and after a comma in its username, with two
+//! difficulty hints of its own: `d=<integer>` sets the difficulty directly
+//! and `th=<integer>` gives terahash/s, converted to difficulty; `d=` wins
+//! when both are present. A Stratum V2 miner states its hashrate when it
+//! opens a channel instead.
 //!
 //! This module only extracts values. Policy lives with the caller: difficulty
 //! clamping and the share address network check both happen at authorize.
@@ -28,6 +31,7 @@
 
 use crate::address::{Address, AddressError};
 use crate::config::{Chain, PoolMode};
+#[cfg(feature = "stratum-v1")]
 use crate::stratum::difficulty_adjuster::TARGET_DRR;
 use crate::stratum::work::level_policy::PayoutLevelChoice;
 use p2poolv2_config::MAX_BITCOIN_CASH_CUT;
@@ -38,7 +42,10 @@ use tracing::debug;
 const OPTION_SEPARATORS: [char; 4] = [',', ' ', '\t', ';'];
 
 /// The option keys P2Pool reads. Any other key is ignored.
+#[cfg(feature = "stratum-v1")]
 const KNOWN_OPTION_KEYS: [&str; 6] = ["d", "th", "p2p", "donation", "min-payout", "fee-tolerance"];
+#[cfg(not(feature = "stratum-v1"))]
+const KNOWN_OPTION_KEYS: [&str; 4] = ["p2p", "donation", "min-payout", "fee-tolerance"];
 
 /// The largest `fee-tolerance=`: 100%, in basis points.
 const MAX_FEE_TOLERANCE: u32 = 10_000;
@@ -51,6 +58,7 @@ pub(crate) const MINER_DONATION_STEP: u16 = 50;
 pub struct ParsedPassword {
     /// The optional difficulty supplied by a miner connecting to node's stratum
     /// server.
+    #[cfg(feature = "stratum-v1")]
     pub difficulty: Option<u64>,
 
     /// The share chain address from `p2p=`, in three distinguishable states:
@@ -63,13 +71,14 @@ pub struct ParsedPassword {
     pub miner_address: Option<Result<Address, AddressError>>,
 }
 
-/// Parse the password string for `d=`, `th=` and `p2p=` options.
+/// Parse the options for `p2p=`, and with Stratum V1 its `d=` and `th=`.
 ///
-/// Scans the password for recognized options anywhere in the string,
+/// Scans the options for recognized keys anywhere in the string,
 /// separated by commas, spaces, or at string boundaries.
 /// `d=` (explicit difficulty) takes priority over `th=` (terahash/s).
 pub fn parse_password(password: &str) -> ParsedPassword {
     ParsedPassword {
+        #[cfg(feature = "stratum-v1")]
         difficulty: parse_difficulty(password),
         miner_address: extract_string_value(password, "p2p=").map(Address::from_str),
     }
@@ -94,6 +103,7 @@ pub(crate) fn split_user_identity(user_identity: &str) -> (&str, Option<&str>) {
     (user_identity, None)
 }
 
+#[cfg(feature = "stratum-v1")]
 /// The options of an SV1 login: those after the username, then the password.
 pub(crate) fn join_login_options(
     username_options: Option<&str>,
@@ -344,6 +354,7 @@ pub(crate) fn resolve_miner_donation(
     Ok(donation)
 }
 
+#[cfg(feature = "stratum-v1")]
 /// Resolve the session start difficulty from `d=`, falling back to `th=`.
 fn parse_difficulty(password: &str) -> Option<u64> {
     let difficulty_value = extract_value(password, "d=");
@@ -410,6 +421,7 @@ pub(crate) fn extract_string_value<'a>(password: &'a str, key: &str) -> Option<&
     None
 }
 
+#[cfg(feature = "stratum-v1")]
 /// Extract an integer value for a given key (e.g., "d=" or "th=") from the password string.
 ///
 /// The key can appear at the start of the string, or after a comma or space.
@@ -448,6 +460,7 @@ fn extract_value(password: &str, key: &str) -> Option<u64> {
     None
 }
 
+#[cfg(feature = "stratum-v1")]
 /// Convert terahash/s to difficulty.
 ///
 /// Uses the formula: difficulty = hashrate_hps / (TARGET_DRR * 2^32)
@@ -460,7 +473,7 @@ fn terahash_to_difficulty(terahash: u64) -> u64 {
     difficulty as u64
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 mod tests;
 
 #[cfg(test)]

@@ -2361,6 +2361,7 @@ mod tests {
             bitcoin_time: time,
             miner_bitcoin_address: "bchtest:qtest".to_string(),
             effort: None,
+            coinbase_tag: None,
         }
     }
 

@@ -22,6 +22,7 @@ use bitcoin::{BlockHash, CompactTarget, Target};
 use maud::{DOCTYPE, Markup, html};
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
+use p2poolv2_lib::node::upgrade_watch::{UpgradeStage, UpgradeStatus};
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
 use p2poolv2_lib::store::found_block::EffortSnapshot;
 use serde::Serialize;
@@ -213,10 +214,6 @@ pub(crate) struct Site {
     /// Whether the node has an API login, so the header offers the Admin
     /// button that leads to `/dashboard/signin`.
     pub(crate) auth: bool,
-    /// The Stratum V1 port, which the help page prints in the URL a miner
-    /// points at, or `None` when the node serves no Stratum V1; the help
-    /// page then leaves the Stratum V1 lines out.
-    pub(crate) stratum_port: Option<u16>,
     /// The port the stratum V2 endpoint listens on, or `None` when the node
     /// runs without SV2; the help page then prints a placeholder.
     pub(crate) sv2_port: Option<u16>,
@@ -1165,6 +1162,9 @@ pub(crate) fn layout(
                     }
                 }
                 main.container {
+                    @if let Some(banner) = upgrade_banner(&p2poolv2_lib::node::upgrade_watch::current()) {
+                        (banner)
+                    }
                     @if !trail.is_empty() {
                         nav aria-label="breadcrumb" {
                             ul {
@@ -1191,6 +1191,23 @@ pub(crate) fn layout(
             }
         }
     }
+}
+
+/// The upgrade notice at the top of every page, when the pool is moving to
+/// a share version this node does not implement
+/// (`p2poolv2_lib::node::upgrade_watch`); `None` while there is nothing to
+/// do. `available` is a quiet notice, the later stages an urgent one.
+pub(crate) fn upgrade_banner(status: &UpgradeStatus) -> Option<Markup> {
+    let message = status.message.as_deref()?;
+    let urgent = status.stage >= UpgradeStage::Expected;
+    Some(html! {
+        div.upgrade-banner.urgent[urgent].notice[!urgent] role=(if urgent { "alert" } else { "status" }) {
+            strong { (if urgent { "Upgrade needed. " } else { "Upgrade available. " }) }
+            (message)
+            " "
+            a href="/share_version" { "Details" }
+        }
+    })
 }
 
 fn dashboard_crumb() -> Crumb {
@@ -2101,16 +2118,12 @@ pub(crate) fn help(site: &Site, host: &str) -> Markup {
     // same network reaches this node at it. Absent (HTTP/1.0, or a client
     // that sent no Host header) falls back to the placeholder.
     let stratum_host = if host.is_empty() { "<this node>" } else { host };
-    // Stratum V1 lines only for a node that serves it.
-    let stratum_url = site
-        .stratum_port
-        .map(|port| format!("stratum+tcp://{stratum_host}:{port}"));
     // Stratum V2 leads inside the section: the same discovered host on
     // the SV2 port, the identity packed into SV2's user_identity field,
     // and the authority public key pinned for the Noise handshake (SV2 has
     // no password itself: p2p= and the options ride after a comma in the
-    // identity, and the page labels them Password: and Options: so the
-    // list reads like the SV1 one below; the pin matters only when the
+    // identity, and the page labels them Password: and Options: as a
+    // miner's settings screen does; the pin matters only when the
     // node runs Noise keys, whose handshake encrypts every frame).
     let sv2_port = site
         .sv2_port
@@ -2215,14 +2228,6 @@ pub(crate) fn help(site: &Site, host: &str) -> Markup {
                     "."
                 }
                 p { "Point your SV1 miner at " code { "sv1-listen IP:port" } }
-                @if let Some(stratum_url) = &stratum_url {
-                    p { "Stratum V1 (Legacy, for decommission): point the miner at this node's SV1 port." }
-                    ul {
-                        li { "URL: " code { (stratum_url) } }
-                        li { "User: " code { "<payout address>.<worker name>" } }
-                        li { "Password: " code { "p2p=<share chain address>" } }
-                    }
-                }
             }
             div.help-section {
                 h3 { "Pages" }
@@ -2362,7 +2367,6 @@ mod tests {
             network: "Bitcoin Cash chipnet".to_string(),
             badge: "chipnet".to_string(),
             auth: true,
-            stratum_port: Some(3333),
             sv2_port: Some(3336),
             sv2_pubkey: Some("9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8".to_string()),
         }
@@ -2842,7 +2846,6 @@ mod tests {
                 network: "Bitcoin Cash chipnet".to_string(),
                 badge: "chipnet".to_string(),
                 auth: false,
-                stratum_port: Some(3333),
                 sv2_port: None,
                 sv2_pubkey: None,
             },
@@ -3072,7 +3075,10 @@ mod tests {
     #[test]
     fn the_help_page_points_a_miner_at_the_real_ports() {
         let page = help(&site(), "pool.example.org").into_string();
-        assert!(page.contains("stratum+tcp://pool.example.org:3333"));
+        assert!(
+            !page.contains("stratum+tcp://"),
+            "the node takes no Stratum V1"
+        );
         assert!(page.contains("Host: <code>pool.example.org:3336</code>"));
         assert!(
             page.contains("&lt;payout address&gt;.&lt;worker&gt;,p2p=&lt;share chain address&gt;")
@@ -3192,9 +3198,9 @@ mod tests {
     }
 
     #[test]
-    fn the_sv1_password_line_ends_after_the_share_address() {
+    fn the_password_line_ends_after_the_share_address() {
         let page = help(&site(), "").into_string();
-        assert!(page.contains("<li>Password: <code>p2p=&lt;share chain address&gt;</code></li>"));
+        assert!(page.contains("Password: <code>p2p=&lt;share chain address&gt;</code>, e.g."));
         assert!(!page.contains("which names who owns your shares"));
     }
 
@@ -3258,17 +3264,14 @@ mod tests {
         let mut site = site();
         site.sv2_port = None;
         let page = help(&site, "").into_string();
-        assert!(page.contains("stratum+tcp://&lt;this node&gt;:3333"));
         assert!(page.contains("&lt;this node&gt;:&lt;sv2 port&gt;"));
     }
 
-    /// A node that serves no Stratum V1 offers only Stratum V2 and the
-    /// translator.
+    /// The node takes miners over Stratum V2 only: the page offers Stratum
+    /// V2 and, for a Stratum V1 device, the translator.
     #[test]
-    fn the_help_page_leaves_stratum_v1_out_when_the_node_serves_none() {
-        let mut site = site();
-        site.stratum_port = None;
-        let page = help(&site, "pool.example").into_string();
+    fn the_help_page_offers_stratum_v2_and_the_translator_only() {
+        let page = help(&site(), "pool.example").into_string();
         assert!(!page.contains("stratum+tcp://"));
         assert!(!page.contains("this node's SV1 port"));
         assert!(page.contains("Host: <code>pool.example:3336</code>"));
@@ -3278,8 +3281,50 @@ mod tests {
     #[test]
     fn the_help_page_brackets_an_ipv6_host() {
         let page = help(&site(), "[::1]").into_string();
-        assert!(page.contains("stratum+tcp://[::1]:3333"));
         assert!(page.contains("Host: <code>[::1]:3336</code>"));
+    }
+
+    fn upgrade_status(stage: UpgradeStage) -> UpgradeStatus {
+        UpgradeStatus {
+            stage,
+            newer_version: Some(2),
+            recent_support_percent: 72,
+            message: p2poolv2_lib::node::upgrade_watch::message_of(stage, 2, 72),
+            ..UpgradeStatus::default()
+        }
+    }
+
+    #[test]
+    fn no_upgrade_banner_while_there_is_nothing_to_do() {
+        assert!(upgrade_banner(&UpgradeStatus::default()).is_none());
+    }
+
+    #[test]
+    fn an_available_upgrade_is_a_quiet_notice() {
+        let banner = upgrade_banner(&upgrade_status(UpgradeStage::Available))
+            .unwrap()
+            .into_string();
+        assert!(banner.contains("upgrade-banner notice"));
+        assert!(banner.contains(r#"role="status""#));
+        assert!(banner.contains("Upgrade available."));
+        assert!(banner.contains("72%"));
+        assert!(banner.contains(r#"href="/share_version""#));
+    }
+
+    #[test]
+    fn an_expected_switch_and_later_stages_are_urgent() {
+        for stage in [
+            UpgradeStage::Expected,
+            UpgradeStage::Imminent,
+            UpgradeStage::Behind,
+        ] {
+            let banner = upgrade_banner(&upgrade_status(stage))
+                .unwrap()
+                .into_string();
+            assert!(banner.contains("upgrade-banner urgent"), "{stage:?}");
+            assert!(banner.contains(r#"role="alert""#), "{stage:?}");
+            assert!(banner.contains("Upgrade needed."), "{stage:?}");
+        }
     }
 
     #[test]

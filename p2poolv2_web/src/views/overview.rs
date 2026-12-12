@@ -10,8 +10,10 @@ use super::blocks::{NO_BLOCKS_YET, blocks_table};
 use crate::api::{
     ChainInfo, FoundBlock, Hashrate, HashratePoint, Miners, Peer, Share, SharechainSeries,
 };
-use crate::app::{Ctx, ctx, polled};
+use crate::app::{Ctx, ctx, flip, polled};
 use crate::chart::{HashrateChart, SharechainChart};
+use crate::distribution::block_distribution;
+use crate::donut::distribution_figure;
 use crate::format::{
     BLOCK_INTERVAL_SECONDS, UNKNOWN, agent_version, difficulty_from_bits,
     difficulty_from_network_hashrate, fmt_ago, fmt_difficulty, fmt_duration, fmt_effort,
@@ -383,11 +385,13 @@ pub fn OverviewPage() -> impl IntoView {
     // The found-block diamonds, on by default like the pool and node
     // series: [stored_flag] reads only `"0"` as off.
     let blocks_visible = RwSignal::new(crate::app::stored_flag("p2pool.blocks-visible"));
-    // Sharechain chart tab: "sharechain" shows the sharechain chart;
-    // anything else shows the hashrate chart. Persisted in localStorage.
+    // Chart tab: "sharechain" shows the sharechain chart, "blocks" the
+    // distribution donut; anything else shows the hashrate chart.
+    // Persisted in localStorage.
     let chart_tab = RwSignal::new(
         match crate::app::stored(crate::app::local_storage(), "p2pool.chart").as_deref() {
             Some("sharechain") => "sharechain",
+            Some("blocks") => "blocks",
             _ => "hashrate",
         },
     );
@@ -405,6 +409,13 @@ pub fn OverviewPage() -> impl IntoView {
             crate::app::store(crate::app::local_storage(), "p2pool.chart", "sharechain");
         }
     };
+    let switch_to_blocks = {
+        let tab = chart_tab;
+        move |_| {
+            tab.set("blocks");
+            crate::app::store(crate::app::local_storage(), "p2pool.chart", "blocks");
+        }
+    };
     // Sharechain series visibility, persisted like the hashrate chips.
     let height_visible = RwSignal::new(crate::app::stored_flag("p2pool.height-visible"));
     let dmin_visible = RwSignal::new(crate::app::stored_flag("p2pool.dmin-visible"));
@@ -415,17 +426,6 @@ pub fn OverviewPage() -> impl IntoView {
     // they start from their own opt-in flags.
     let miners_visible = RwSignal::new(crate::app::stored_opt_in_flag("p2pool.miners-visible"));
     let workers_visible = RwSignal::new(crate::app::stored_opt_in_flag("p2pool.workers-visible"));
-    // The chips write the flip back so the next visit keeps it. `"1"`/`"0"`
-    // suits both flags: [stored_flag] reads only `"0"` as off, and
-    // [stored_opt_in_flag] reads only `"1"` as on.
-    let flip = |signal: RwSignal<bool>, key: &'static str| {
-        move |_| {
-            let next = !signal.get_untracked();
-            signal.set(next);
-            let stored = if next { "1" } else { "0" };
-            crate::app::store(crate::app::local_storage(), key, stored);
-        }
-    };
     let hashrate = polled::<Hashrate>(move || format!("/hashrate?window={}", window.get()));
     let sharechain =
         polled::<SharechainSeries>(move || format!("/sharechain?window={}", window.get()));
@@ -485,6 +485,7 @@ pub fn OverviewPage() -> impl IntoView {
                     bitcoin_time: block.bitcoin_time,
                     miner_bitcoin_address: block.miner_bitcoin_address.clone(),
                     effort: block.effort.clone(),
+                    coinbase_tag: block.coinbase_tag.clone(),
                 })
                 .collect::<Vec<FoundBlock>>()
         })
@@ -495,6 +496,20 @@ pub fn OverviewPage() -> impl IntoView {
     let to_points = |series: &[crate::api::SharechainPoint]| -> Vec<(u64, f64)> {
         series.iter().map(|p| (p.time, p.value)).collect()
     };
+    // The blocks tab's distribution: the window's finds grouped by the
+    // operators their tags claim, each tag read from the row
+    // `/found_blocks` itself carries, recomputed when a poll lands new
+    // finds or the clock's tick slides the window's edge past one. A
+    // Memo, so the figure re-renders only when the distribution itself
+    // changes, not on every tick of the clock.
+    let distribution = Memo::new(move |_| {
+        let now = clock.get();
+        let seconds = window.get();
+        let interval = loaded(&hashrate, |hashrate| hashrate.block_interval_secs).flatten();
+        loaded(&blocks, |found| {
+            block_distribution(found, now, seconds, interval)
+        })
+    });
     let sc_height =
         Memo::new(move |_| loaded(&sharechain, |data| to_points(&data.height)).unwrap_or_default());
     let sc_dmin = Memo::new(move |_| {
@@ -661,7 +676,18 @@ pub fn OverviewPage() -> impl IntoView {
             .iter()
             .find(|(window_seconds, ..)| *window_seconds == seconds)
             .map_or(WINDOWS[0].3, |(.., label)| label);
-        if chart_tab.get() == "sharechain" {
+        // The blocks tab brings its own row and note (the donut's
+        // fragment sizes itself), so it returns before the generic
+        // wrapper the other two tabs take.
+        if chart_tab.get() == "blocks" {
+            let period = WINDOWS
+                .iter()
+                .find(|(window_seconds, ..)| *window_seconds == seconds)
+                .map_or(WINDOWS[0].1, |(_, period, ..)| period)
+                .to_lowercase();
+            return distribution_figure(distribution.get().as_ref(), &period);
+        }
+        let figure = if chart_tab.get() == "sharechain" {
             view! {
                 <SharechainChart
                     height=sc_height
@@ -699,9 +725,14 @@ pub fn OverviewPage() -> impl IntoView {
                 />
             }
             .into_any()
-        }
+        };
+        view! { <div class="chart-wrap">{figure}</div> }.into_any()
     };
     let series_toggles = move || {
+        // A donut draws no series: the range buttons alone name the card.
+        if chart_tab.get() == "blocks" {
+            return ().into_any();
+        }
         if chart_tab.get() == "sharechain" {
             view! {
                 <span class="series-toggles" role="group" aria-label="Chart series">
@@ -993,13 +1024,22 @@ pub fn OverviewPage() -> impl IntoView {
                 >
                     "Sharechain"
                 </button>
+                <button
+                    class="head-switch"
+                    class:dim=move || chart_tab.get() != "blocks"
+                    aria-current=move || (chart_tab.get() == "blocks").then_some("true")
+                    type="button"
+                    on:click=switch_to_blocks
+                >
+                    "Blocks"
+                </button>
                 <span class="range-group" aria-label="Chart time range">
                     {reset_zoom}
                     {range_buttons}
                 </span>
             </h2>
             {series_toggles}
-            <div class="chart-wrap">{chart}</div>
+            {chart}
         </div>
         <div class="panel">
             <h2>"Blocks" <span class="panel-note">{blocks_note_text}</span></h2>

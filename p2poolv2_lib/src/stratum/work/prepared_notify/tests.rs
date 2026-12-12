@@ -3,7 +3,9 @@ use crate::accounting::OutputPair;
 use crate::shares::band::heavier_job_band;
 use crate::shares::validation::MAX_UNCLES;
 use crate::stratum::work::block_template::BlockTemplate;
-use crate::stratum::work::tracker::{JobId, start_tracker_actor};
+#[cfg(feature = "stratum-v1")]
+use crate::stratum::work::tracker::JobId;
+use crate::stratum::work::tracker::start_tracker_actor;
 use crate::test_utils::make_test_share_address;
 use crate::test_utils::make_test_share_program;
 use crate::test_utils::test_bch_prepared;
@@ -711,6 +713,7 @@ async fn coinbase_part_lengths_are_the_lengths_of_each_miners_job() {
     }
 }
 
+#[cfg(feature = "stratum-v1")]
 #[test]
 fn test_prepare_notify_params_produces_valid_json() {
     let template = Arc::new(test_template());
@@ -752,6 +755,7 @@ fn bch_job_rejects_a_coinbase_that_exceeds_the_block_limit() {
     assert!(result.err().unwrap().message.contains("block size limit"));
 }
 
+#[cfg(feature = "stratum-v1")]
 #[tokio::test]
 async fn test_build_notify_from_prepared_produces_valid_notify() {
     let template = Arc::new(test_template());
@@ -812,25 +816,21 @@ async fn test_commitment_hash_matches_struct_hash() {
         .build()
         .expect("build should succeed");
 
-    let notify_json = build_notify_from_prepared(
+    let (job_id, _coinbase2) = insert_miner_job(
         &prepared,
         Some(&address),
         Some(p2poolv2_wallet::share_owner::ShareOwner::Taproot(
             make_test_share_address(1, bitcoin::Network::Signet).witness_program(),
         )),
+        None,
+        None,
         &tracker_handle,
-    )
-    .expect("build_notify_from_prepared should succeed");
-
-    // Parse job_id from JSON to look up the tracker entry
-    let parsed: serde_json::Value = serde_json::from_str(&notify_json).unwrap();
-    let job_id_str = parsed["params"][0].as_str().unwrap();
-    let job_id = JobId(u64::from_str_radix(job_id_str, 16).unwrap());
+    );
     let details = tracker_handle.get_job(job_id).unwrap();
     let commitment = details.share_commitment.as_ref().unwrap();
 
     // Build the same commitment directly using the fresh time that
-    // build_notify_from_prepared stored in the tracker.
+    // insert_miner_job stored in the tracker.
     let direct_commitment = ShareCommitment {
         bch_coinbase: None,
         pool_merge_mining: None,
@@ -991,6 +991,7 @@ fn test_different_share_addresses_produce_different_hashes() {
     );
 }
 
+#[cfg(feature = "stratum-v1")]
 #[test]
 fn test_placeholder_offsets_produce_correct_overwrite() {
     let template = Arc::new(test_template());
@@ -1024,7 +1025,7 @@ fn test_placeholder_offsets_produce_correct_overwrite() {
 }
 
 #[tokio::test]
-async fn test_build_notify_from_prepared_with_none_address() {
+async fn test_insert_miner_job_with_none_address() {
     let template = Arc::new(test_template());
     let tracker_handle = start_tracker_actor();
 
@@ -1032,22 +1033,10 @@ async fn test_build_notify_from_prepared_with_none_address() {
         .build()
         .expect("build should succeed");
 
-    let notify_json = build_notify_from_prepared(&prepared, None, None, &tracker_handle)
-        .expect("build_notify_from_prepared with None address should succeed");
-
-    // Verify the result is valid JSON
-    let parsed: serde_json::Value =
-        serde_json::from_str(&notify_json).expect("notify JSON should be valid");
-    assert_eq!(parsed["method"], "mining.notify");
-
-    // Verify job_id was filled in (not zeros)
-    let params = parsed["params"].as_array().unwrap();
-    let job_id_str = params[0].as_str().unwrap();
-    assert_ne!(job_id_str, "0000000000000000");
+    let (job_id, coinbase2) = insert_miner_job(&prepared, None, None, None, None, &tracker_handle);
 
     // Verify nsecs and the commitment output were placed in coinbase2.
     // Format: "08" + 16 hex nsecs + middle + "6a20" + 64 hex hash + 8 hex locktime
-    let coinbase2 = params[3].as_str().unwrap();
     assert!(
         coinbase2.starts_with("08"),
         "coinbase2 should start with the nsecs push opcode"
@@ -1060,7 +1049,6 @@ async fn test_build_notify_from_prepared_with_none_address() {
     );
 
     // Verify job was inserted in tracker with no share_commitment
-    let job_id = JobId(u64::from_str_radix(job_id_str, 16).unwrap());
     let details = tracker_handle
         .get_job(job_id)
         .expect("Job should be in tracker");

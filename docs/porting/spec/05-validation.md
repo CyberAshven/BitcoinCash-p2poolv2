@@ -1,5 +1,11 @@
 # 05 Validation
 
+> Native peer only: section 05 of 09.
+> Previous: [04 Difficulty](04-difficulty.md).
+> Next: [06 Coinbase and commitments](06-coinbase-and-commitments.md).
+> Running a node beside your pool? You do not need this page:
+> [Find your page](../README.md#find-your-page).
+
 Scope: every check a share received from a peer goes through, in the order
 the reference node runs them, with the exact comparison and the outcome of
 each failure; then how a node picks its best chain, how it reorganises, when

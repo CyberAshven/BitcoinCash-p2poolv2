@@ -7,21 +7,84 @@
 
 **Mission:** Replace pool operators with miners
 
-A peer-to-peer Bitcoin Cash mining pool. Each miner runs a node next to
-its own Bitcoin Cash Node (BCHN), builds its own block templates, and
-agrees on a share chain with its peers instead of trusting a pool
-operator. Every block the pool finds pays the miners directly in its
-coinbase: nothing is held, and nobody has to sign before a miner owns
-its payout.
+P2Poolv2 for Bitcoin Cash is a peer-to-peer Bitcoin Cash mining pool where
+miners coordinate directly and verify their rewards without a pool operator.
 
-This is a fork of [P2Poolv2](https://github.com/p2poolv2/p2poolv2), the
-peer-to-peer Bitcoin pool. Its share chain with uncles, PPLNS
-accounting, Stratum server, storage and P2P network are the work of the
-P2Poolv2 developers (see [AUTHORS](AUTHORS)); this fork ports them to
-Bitcoin Cash and adds what Bitcoin Cash makes possible. Upstream's chat
-is on [Matrix](https://matrix.to/#/#p2poolv2:matrix.org), its design
-notes on its [wiki](https://github.com/p2poolv2/p2poolv2/wiki) and
-[docs](https://github.com/p2poolv2/docs).
+1. Share chain with uncles: all your work is accounted for.
+2. Every miner paid in the coinbase: no custody, nothing to sign before a
+   miner owns its payout.
+3. Share trading: sell a share's payout for BCH with a hash time locked
+   contract.
+4. Your node, or none: mine with BCHN, BCHD or Knuth building your own
+   templates, or with no node at all at a public P2Pool instance.
+
+## Ways to mine
+
+A P2Pool node speaks Stratum V2. What sits between your devices and
+the node depends on what they speak and who builds the block template:
+
+- **Stratum V2 devices, no node of your own:** straight to the P2Pool node.
+- **Stratum V1 devices:** through a translator proxy on your side that takes
+  their Stratum V1 connections and opens Stratum V2 channels to the node:
+  [Pickaxe](https://github.com/CyberAshven/pickaxe-miner), built on the
+  Stratum V2 reference implementation's crates, or the reference
+  implementation's own Translator Proxy.
+- **Your own Knuth builds the templates:** Knuth speaks Stratum V2 natively,
+  so it needs no Pickaxe:
+  - Stratum V2 devices connect straight to Knuth, encrypted with Noise
+    under Knuth's own authority key.
+  - You choose the transactions: Knuth builds every template from your own
+    mempool and declares each job to the P2Pool node with Job Declaration.
+  - Coinbase-Only, Knuth's default, keeps your transactions on your side:
+    the P2Pool node sees only the coinbase. Full-Template sends them too.
+  - While the P2Pool node cannot be reached, Knuth keeps mining and its
+    blocks pay your own address (`sv2.mining.address`).
+  - Beside a P2Pool node it is also a Template Provider
+    (`template_source = "sv2"`) that pushes each new template over
+    Stratum V2.
+  - Stratum V1 devices need only a translator proxy in front of Knuth.
+- **Your own BCHN or BCHD builds the templates:** they speak no Stratum V2,
+  so Pickaxe reads the node and declares the jobs.
+- **A P2Pool node of your own:** it takes templates from BCHN or BCHD over
+  RPC, or over Stratum V2 from a Template Provider: Knuth,
+  [bchn-sv2-bridge](https://github.com/danhaus93-ops/bchn-sv2-bridge) or
+  Pickaxe (`pickaxe stratum-v2 serve --tp-listen`).
+
+The Help page of a P2Pool node's dashboard has a settings generator: pick
+what your device speaks and who builds the block template (that node, your
+Knuth, or your BCHN or BCHD), type your addresses, and it prints the
+settings with the node's host, port and authority key filled in, each with
+a Copy button. Nothing typed there leaves your browser.
+
+The same settings by hand, from
+[docs/connecting-a-miner.md](docs/connecting-a-miner.md):
+
+```sh
+# SV2 device, no node of your own
+#   URL:  stratum2+tcp://<node>:3336/<authority key>
+#   User: <payout address>.<worker>,p2p=<share address>
+
+# SV1 device through Pickaxe, no node of your own
+pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
+  --upstream <node>:3336 --upstream-key <authority key> \
+  --upstream-user <payout address>.<worker>,p2p=<share address>
+
+# SV1 device through Pickaxe to your Knuth (Knuth declares the jobs)
+pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
+  --upstream <Knuth computer>:8442 --upstream-key <Knuth key> \
+  --upstream-user <worker>
+
+# Your BCHN or BCHD: Pickaxe declares the jobs
+pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
+  --upstream <node>:3336 --upstream-key <authority key> \
+  --upstream-user <payout address>.<worker>,p2p=<share address> \
+  --job-declaration coinbase
+```
+
+Knuth settings for Job Declaration are in
+[docs/connecting-a-miner.md](docs/connecting-a-miner.md#knuth), and a P2Pool
+node of your own beside BCHN, BCHD or Knuth in
+[docs/bch-quickstart.md](docs/bch-quickstart.md).
 
 Status: **alpha.** The pool runs on chipnet; mainnet has not started.
 Try it on regtest or chipnet first.
@@ -52,10 +115,10 @@ The full list, with reasons, is in [docs/bch-plan.md](docs/bch-plan.md),
   canonical transaction order, BCH's ASERT anchored at each share's
   parent for share difficulty.
 
-- **Stratum V2 first:** Noise encryption, standard and extended
+- **Stratum V2 only:** Noise encryption, standard and extended
   channels, both Job Declaration modes, templates from a Template
-  Provider. Stratum V1 is off unless the operator turns it on, for
-  older firmware on the miners' own network.
+  Provider. The node serves no Stratum V1 on any network: older
+  firmware mines through a translator on the miners' own network.
 
 - **Share trading on Bitcoin Cash:** a share's payout right can be sold
   for BCH through a hash time locked contract. No Lightning.
@@ -76,7 +139,13 @@ hardware, disk and ports are in
     rpcuser=p2pool
     rpcpassword=<a long random password>
     zmqpubhashblock=tcp://127.0.0.1:28332
+    percentblockmaxsize=100
     ```
+
+    `percentblockmaxsize=100` lets BCHN fill blocks to the limit (its
+    mainnet default is 50%): when the mempool holds more than half a
+    block, your blocks carry more fees, and the node drops the cheapest
+    transactions to fit its coinbase.
 
     On regtest add `allowunconnectedmining=1`: BCHN serves no templates
     without peers otherwise.
@@ -156,17 +225,10 @@ set to `<payout CashAddr>.<worker>,p2p=<share address>` and pin the
 node's authority public key (set the authority keys on the node for
 Noise).
 
-Stratum V1 devices mine through a translator on the miner's side, such
-as [Pickaxe](https://github.com/CyberAshven/pickaxe-miner). A node can
-also serve Stratum V1 itself, off unless `[stratum] port` is set and
-plain text, so only on the miners' own network:
-
-    url:      stratum+tcp://<node>:<port>
-    user:     <payout CashAddr>.<worker>        (the bitcoincash: prefix is optional)
-    password: p2p=<share address>               (leave out if the node sets miner_address)
-
-Add `d=<difficulty>` or `th=<TH/s>` to the password to choose the
-starting difficulty, for example `p2p=tp2pool:qq...,d=65536`.
+Miners connect over Stratum V2 only, on every network: Stratum V1 is
+plain text and leaves the miner no say in the block, so the node has no
+Stratum V1 port. Stratum V1 devices mine through a translator on the
+miner's side, such as [Pickaxe](https://github.com/CyberAshven/pickaxe-miner).
 
 How often a small miner finds shares and gets paid on the share chain
 is in [docs/small-miners.md](docs/small-miners.md).

@@ -93,7 +93,7 @@ impl P2PoolBehaviour {
         // An onion-only node (`onion_only`, or an `onlynet` without IPv4 and
         // IPv6) sends only its external, onion, address: a listen address
         // would name the host it hides.
-        .with_hide_listen_addrs(config.network.announces_only_onion());
+        .with_hide_listen_addrs(config.network.announces_no_clearnet());
         let identify_behaviour = identify::Behaviour::new(identify_config);
 
         let limits_config = connection_limits::ConnectionLimits::default()

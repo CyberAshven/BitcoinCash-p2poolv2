@@ -595,6 +595,7 @@ fn test_handshake_message_roundtrip() {
     let handshake_data = HandshakeData {
         tip_height: 42,
         tip_hash,
+        message_version: None,
     };
 
     let msg = Message::Handshake(handshake_data.clone());
@@ -616,6 +617,7 @@ fn test_handshake_message_fresh_node_roundtrip() {
     let handshake_data = HandshakeData {
         tip_height: 0,
         tip_hash: BlockHash::all_zeros(),
+        message_version: None,
     };
 
     let msg = Message::Handshake(handshake_data);
@@ -1350,6 +1352,7 @@ fn wire_vector_handshake_height_42_tip_h5() {
     let message = Message::Handshake(HandshakeData {
         tip_height: 42,
         tip_hash,
+        message_version: None,
     });
 
     let mut frame = Vec::new();
@@ -1371,7 +1374,33 @@ fn wire_vector_handshake_height_0_tip_zero() {
     let message = Message::Handshake(HandshakeData {
         tip_height: 0,
         tip_hash,
+        message_version: None,
     });
+
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(vector["frame_hex"], hex::encode(&frame));
+
+    let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+/// What a Bitcoin Cash node sends: the handshake with its message version
+/// (`HANDSHAKE_WITH_MESSAGE_VERSION`, type 17).
+#[test]
+fn wire_vector_handshake_message_version_1_height_42_tip_h5() {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["frames"]["handshake_message_version_1_height_42_tip_h5"];
+    let tip_hash = BlockHash::from_str(vectors["inputs"]["H5"].as_str().unwrap()).unwrap();
+    let message = Message::Handshake(HandshakeData {
+        tip_height: 42,
+        tip_hash,
+        message_version: Some(1),
+    });
+    assert_eq!(super::BCH_MESSAGE_VERSION, 1, "the vector is for version 1");
 
     let mut frame = Vec::new();
     RawMessage::new(message.clone())

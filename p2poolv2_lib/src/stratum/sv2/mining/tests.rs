@@ -11,15 +11,13 @@ use crate::stratum::difficulty_adjuster::share_difficulty_ceiling;
 use crate::stratum::merge_disclosure::{LineLog, MergeMiningLogs};
 use crate::stratum::sv2::session::encode_message;
 use crate::stratum::work::block_template::BlockTemplate;
-#[cfg(not(feature = "sim"))]
-use crate::stratum::work::difficulty::validate::validate_bitcoin_difficulty;
-use crate::stratum::work::prepared_notify::{
-    PreparedNotifyParamsBuilder, build_notify_from_prepared,
-};
+use crate::stratum::work::prepared_notify::PreparedNotifyParamsBuilder;
+#[cfg(feature = "stratum-v1")]
+use crate::stratum::work::prepared_notify::build_notify_from_prepared;
 use crate::stratum::work::tracker::start_tracker_actor;
 use crate::test_utils::{make_test_share_address, setup_test_chain_store_handle};
 #[cfg(not(feature = "sim"))]
-use crate::test_utils::{solve_job_submit, test_bch_prepared_with_tree_payees};
+use crate::test_utils::{solve_job, test_bch_prepared_with_tree_payees};
 use crate::test_utils::{
     test_bch_custom_job, test_bch_custom_job_with_prefix, test_bch_prepared,
     test_bch_prepared_for_template, test_bch_prepared_with_payee_count,
@@ -76,19 +74,11 @@ async fn sv2_standard_keeps_a_found_tree_before_share_pipeline_failure() {
     let channel = &channels.channels[&success.channel_id];
     let tracked_id = channel.jobs[&wire_job.job_id].tracker_job_id;
     let job = tracker.get_job(tracked_id).unwrap();
-    let solved = solve_job_submit(
-        tracked_id,
+    let found = solve_job(
         &job,
         &channel.session.enonce1_hex,
         &hex::encode(channel.standard_enonce2),
     );
-    let found = validate_bitcoin_difficulty(
-        &job,
-        &solved,
-        &channel.session.enonce1_hex,
-        DEFAULT_VERSION_MASK,
-    )
-    .unwrap();
     let mut submit = binary_sv2::to_bytes(SubmitSharesStandard {
         channel_id: success.channel_id,
         sequence_number: 1,
@@ -153,19 +143,11 @@ async fn sv2_block_on_a_marked_job(
     let channel = &channels.channels[&success.channel_id];
     let tracked_id = channel.jobs[&wire_job.job_id].tracker_job_id;
     let job = tracker.get_job(tracked_id).unwrap();
-    let solved = solve_job_submit(
-        tracked_id,
+    let found = solve_job(
         &job,
         &channel.session.enonce1_hex,
         &hex::encode(channel.standard_enonce2),
     );
-    let found = validate_bitcoin_difficulty(
-        &job,
-        &solved,
-        &channel.session.enonce1_hex,
-        DEFAULT_VERSION_MASK,
-    )
-    .unwrap();
     let mut submit = binary_sv2::to_bytes(SubmitSharesStandard {
         channel_id: success.channel_id,
         sequence_number: 1,
@@ -374,19 +356,7 @@ async fn sv2_extended_keeps_a_found_tree_before_share_pipeline_failure() {
     let channel = &channels.channels[&success.channel_id];
     let tracked_id = channel.jobs[&wire_job.job_id].tracker_job_id;
     let job = tracker.get_job(tracked_id).unwrap();
-    let solved = solve_job_submit(
-        tracked_id,
-        &job,
-        &channel.session.enonce1_hex,
-        "0000000000000001",
-    );
-    let found = validate_bitcoin_difficulty(
-        &job,
-        &solved,
-        &channel.session.enonce1_hex,
-        DEFAULT_VERSION_MASK,
-    )
-    .unwrap();
+    let found = solve_job(&job, &channel.session.enonce1_hex, "0000000000000001");
     let mut submit = binary_sv2::to_bytes(SubmitSharesExtended {
         channel_id: success.channel_id,
         sequence_number: 1,
@@ -2798,6 +2768,7 @@ async fn a_standard_channel_gets_templates_an_open_extended_channel_cannot_carry
 
 /// Stratum V1 has no 64 KiB field limit: both coinbase parts match the
 /// tracked job byte for byte and decode with all 2,000 direct payouts.
+#[cfg(feature = "stratum-v1")]
 #[tokio::test]
 async fn an_sv1_notify_carries_a_coinbase_an_extended_job_cannot() {
     let prepared = test_bch_prepared_with_payee_count(2_000);

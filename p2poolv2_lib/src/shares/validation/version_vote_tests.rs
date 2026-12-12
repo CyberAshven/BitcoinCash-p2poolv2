@@ -225,3 +225,41 @@ fn share_version_tally_wrapper_propagates_a_header_error() {
         Err(StoreError::NotFound(_))
     ));
 }
+
+/// The upgrade watch counts the newest shares from the tip itself
+/// (`skip = 0`): exactly `count` headers, the tip included.
+#[tokio::test]
+async fn share_version_tally_between_counts_from_the_start_share_itself() {
+    let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(false).await;
+    let template = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .build()
+        .header;
+    let hashes = store_test_header_chain(&chain_store_handle, &template, 6, |depth, header| {
+        header.bits = CompactTarget::from_consensus(0x207fffff);
+        header.share_version.desired_version = if depth < 3 { 2 } else { 1 };
+    });
+    let read = |blockhash: &BlockHash| chain_store_handle.get_share_header(blockhash);
+
+    // Three newest: all desire 2 (work 2 each).
+    let mut expected = VersionTally::default();
+    expected.add(2, Work::from_hex("0x06").unwrap());
+    assert_eq!(
+        super::tally_share_version_votes_between(hashes[0], 0, 3, read).unwrap(),
+        expected
+    );
+    // Four newest: one more, desiring 1.
+    expected.add(1, Work::from_hex("0x02").unwrap());
+    assert_eq!(
+        super::tally_share_version_votes_between(hashes[0], 0, 4, read).unwrap(),
+        expected
+    );
+    // Skipping one starts at the tip's parent.
+    let mut skipped = VersionTally::default();
+    skipped.add(2, Work::from_hex("0x04").unwrap());
+    skipped.add(1, Work::from_hex("0x02").unwrap());
+    assert_eq!(
+        super::tally_share_version_votes_between(hashes[0], 1, 3, read).unwrap(),
+        skipped
+    );
+}

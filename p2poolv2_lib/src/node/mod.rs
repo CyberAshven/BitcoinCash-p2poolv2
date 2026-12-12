@@ -10,6 +10,7 @@ mod dial_filter;
 mod dns_seeds;
 pub mod emission_worker;
 mod found_block_verifier;
+mod i2p;
 #[cfg(feature = "test-utils")]
 pub use found_block_verifier::TestFoundBlockVerifier;
 mod node_key;
@@ -19,6 +20,7 @@ pub mod organise_worker;
 mod outgoing_peer_target;
 pub mod p2p_health;
 pub mod payout_tree_executor;
+pub mod payout_tree_folder;
 mod peer_book;
 pub mod peer_reconnector;
 pub mod request_response_handler;
@@ -26,6 +28,7 @@ pub mod request_sender;
 pub mod response_worker;
 mod running_lock;
 mod tor_control;
+pub mod upgrade_watch;
 pub mod validation_worker;
 mod weak_share_fetch;
 mod weak_share_fill;
@@ -122,6 +125,11 @@ pub enum SwarmSend<C> {
     /// The control connection closed and Tor removed the service at this
     /// address: stop advertising it.
     OnionServiceDown(Multiaddr),
+    /// The I2P router opened this node's session, forwarding inbound
+    /// streams, at this address (`i2p`): advertise it.
+    I2pServiceUp(Multiaddr),
+    /// The session at this address closed: stop advertising it.
+    I2pServiceDown(Multiaddr),
 }
 
 use connection_tracker::{BlockedIps, ConnectionAction, ConnectionTracker, PING_FAILURE_THRESHOLD};
@@ -139,6 +147,11 @@ use outgoing_peer_target::{OutgoingCounts, OutgoingPeerTarget};
 /// only reaps connections where everything, identify included, has gone quiet.
 const IDLE_CONNECTION_TIMEOUT_SECS: u64 = 600;
 
+/// The `dial_timeout_secs` below which a node with I2P is warned: opening a
+/// stream to an I2P destination takes tunnel building and a lease set
+/// lookup, often tens of seconds.
+const I2P_DIAL_TIMEOUT_SECS: u64 = 60;
+
 /// The transport below the noise and yamux upgrade. A dial passes through
 /// four layers, in this order:
 ///
@@ -148,7 +161,9 @@ const IDLE_CONNECTION_TIMEOUT_SECS: u64 = 600;
 ///    `/dnsaddr` address that is not a configured dial_peer, so hostnames
 ///    learned from peers (Kademlia) are never resolved or dialed; and an IP
 ///    on the blocklist, for the dials that go through Tor.
-/// 2. With a Tor proxy (`tor_proxy`, or the default Tor SOCKS port once the
+/// 2. With an I2P SAM bridge (`i2p_sam`), a `/garlic32` address is dialed
+///    through the node's I2P session (`i2p::I2pTransport`) while it is up.
+///    With a Tor proxy (`tor_proxy`, or the default Tor SOCKS port once the
 ///    Tor control port has made the onion service), an `/onion3` address
 ///    is dialed through that Tor SOCKS5 proxy (`onion::OnionTransport`), and
 ///    with `proxy_clearnet` an IP or host-name address too, the name
@@ -174,6 +189,7 @@ fn base_transport(
     network: &NetworkConfig,
     blocked_ips: BlockedIps,
     onion_proxy: Option<onion::OnionProxy>,
+    i2p_session: Option<i2p::I2pSession>,
 ) -> Boxed<TcpStream> {
     let mut reachable = address_filter::Reachable::from_config(network);
     if onion_proxy.is_some() {
@@ -196,8 +212,16 @@ fn base_transport(
             .boxed(),
         None => direct,
     };
+    let overlay_or_direct = match i2p_session {
+        Some(session) => i2p::I2pTransport::new(session)
+            .or_transport(tor_or_direct)
+            .map(|stream, _| stream.into_inner())
+            .map_err(|error| error.into_inner())
+            .boxed(),
+        None => tor_or_direct,
+    };
     let configured_dns = dial_filter::configured_dns_addresses(&network.dial_peers);
-    DialFilter::new(tor_or_direct, move |address: &Multiaddr| {
+    DialFilter::new(overlay_or_direct, move |address: &Multiaddr| {
         reachable.allows(address)
             && dial_filter::is_configured_or_not_dns(address, &configured_dns)
             && dial_filter::is_not_blocked(address, &blocked_ips)
@@ -250,6 +274,9 @@ struct Node {
     swarm_tx: mpsc::Sender<SwarmSend<ResponseChannel<Message>>>,
     swarm_rx: mpsc::Receiver<SwarmSend<ResponseChannel<Message>>>,
     chain_store_handle: ChainStoreHandle,
+    /// The message version this node's handshake carries:
+    /// `messages::BCH_MESSAGE_VERSION` on Bitcoin Cash, none on Bitcoin.
+    message_version: Option<u32>,
     request_response_handler: RequestResponseHandler<ResponseChannel<Message>>,
     monitoring_event_sender: MonitoringEventSender,
     peer_reconnector: peer_reconnector::PeerReconnector,
@@ -262,9 +289,10 @@ struct Node {
     connection_tracker: ConnectionTracker,
     /// Whether an external address has been confirmed and advertised
     external_address_confirmed: bool,
-    /// Whether the node announces itself only as an onion service
-    /// (`onion_only`, or an `onlynet` without IPv4 and IPv6): it then takes
-    /// no external address from observations or listen addresses.
+    /// Whether the node announces itself only as an onion service or I2P
+    /// destination (`onion_only`, or an `onlynet` without IPv4 and IPv6): it
+    /// then takes no external address from observations or listen
+    /// addresses.
     onion_only: bool,
     /// Whether the node dials every peer through Tor (`proxy_clearnet`): the
     /// address a peer observes is that of a Tor exit, so it takes none, as
@@ -294,6 +322,14 @@ struct Node {
     /// The proxy onion dials go through, or None when the node can never
     /// dial onion peers: neither `tor_proxy` nor an onion service.
     onion_proxy: Option<onion::OnionProxy>,
+    /// The I2P session `i2p_sam` asks for, or None (`i2p`).
+    i2p_service: Option<i2p::I2pService>,
+    /// The session I2P dials go through, shared with the transport, or None
+    /// without `i2p_sam`.
+    i2p_session: Option<i2p::I2pSession>,
+    /// The task that keeps the session open, while it runs. Dropping it
+    /// closes the session's connections, and the router removes it.
+    i2p_session_task: Option<i2p::I2pSessionTask>,
     /// Held while the node runs, so no other node starts on its key or its
     /// peer book (`running_lock`). None for a node with `ephemeral_node_key`,
     /// which keeps neither.
@@ -352,6 +388,17 @@ impl Node {
             }
         }
 
+        let i2p_service = i2p::I2pService::from_config(&config);
+        let i2p_session = i2p_service
+            .as_ref()
+            .map(|service| i2p::I2pSession::new(service.sam.clone()));
+        if i2p_session.is_some() && config.network.dial_timeout_secs < I2P_DIAL_TIMEOUT_SECS {
+            warn!(
+                "dial_timeout_secs is {}: a stream to an I2P peer often takes longer to open; set it to {I2P_DIAL_TIMEOUT_SECS} or more",
+                config.network.dial_timeout_secs
+            );
+        }
+
         let nostr_seeds =
             nostr_seeds::from_config(&config, &id_keys, &network_protocol, onion_proxy.as_ref())?
                 .map(Arc::new);
@@ -399,6 +446,7 @@ impl Node {
             &config.network,
             blocked_ips.clone(),
             onion_proxy.clone(),
+            i2p_session.clone(),
         )
         .upgrade(libp2p::core::upgrade::Version::V1)
         .authenticate(noise_config)
@@ -429,21 +477,22 @@ impl Node {
 
         // `onion_only`, or an `onlynet` without IPv4 and IPv6: Bitcoin Cash
         // Node advertises no address on a network it does not reach.
-        let onion_only = config.network.announces_only_onion();
+        let onion_only = config.network.announces_no_clearnet();
         if onion_only {
             // Announcing an IP address would give away what an onion-only
             // node hides.
             if let Some(external_address) = &config.network.external_address
                 && let Ok(external_address) = external_address.parse::<Multiaddr>()
                 && onion::onion3_target(&external_address).is_none()
+                && i2p::garlic32_target(&external_address).is_none()
             {
                 return Err(format!(
-                    "external_address {external_address} is not an /onion3 address, and an onion-only node (onion_only, or an onlynet without ipv4 and ipv6) announces only an onion address"
+                    "external_address {external_address} is not an /onion3 or /garlic32 address, and an onion-only node (onion_only, or an onlynet without ipv4 and ipv6) announces only onion and I2P addresses"
                 )
                 .into());
             }
             info!(
-                "Onion-only: this node announces only an onion address, takes none from peers' observations and hides its listen addresses"
+                "Onion-only: this node announces only onion and I2P addresses, takes none from peers' observations and hides its listen addresses"
             );
         }
         if config.network.proxy_clearnet {
@@ -552,6 +601,8 @@ impl Node {
             swarm_tx,
             swarm_rx,
             chain_store_handle,
+            message_version: (config.stratum.chain == crate::config::Chain::BitcoinCash)
+                .then_some(messages::BCH_MESSAGE_VERSION),
             request_response_handler,
             monitoring_event_sender,
             peer_reconnector,
@@ -570,6 +621,9 @@ impl Node {
             onion_service_task: None,
             run_time_addresses: tokio::sync::watch::Sender::new(Vec::new()),
             onion_proxy,
+            i2p_service,
+            i2p_session,
+            i2p_session_task: None,
             _node_key_lock: node_key_lock,
             _peer_book_lock: peer_book_lock,
         };
@@ -584,13 +638,16 @@ impl Node {
     pub(crate) fn start_nostr_announcer(&mut self) {
         if let Some(seeds) = &self.nostr_seeds
             && seeds.announces
-            && (!seeds.announce.is_empty() || self.onion_service.is_some())
+            && (!seeds.announce.is_empty() || self.onion_service.is_some() || self.accepts_i2p())
             && self.nostr_announcer.is_none()
         {
             let mut announced: Vec<String> =
                 seeds.announce.iter().map(ToString::to_string).collect();
             if self.onion_service.is_some() {
                 announced.push("its onion service once Tor makes it".to_string());
+            }
+            if self.accepts_i2p() {
+                announced.push("its I2P address once the router opens it".to_string());
             }
             info!(
                 "Announcing {} on {} Nostr relays",
@@ -622,6 +679,65 @@ impl Node {
             service.control
         );
         self.onion_service_task = Some(tor_control::spawn(service, self.swarm_tx.clone()));
+    }
+
+    /// Whether the node accepts I2P peers: its I2P session forwards inbound
+    /// streams, and it advertises the session's address once it is open.
+    fn accepts_i2p(&self) -> bool {
+        self.i2p_service
+            .as_ref()
+            .is_some_and(|service| service.target.is_some())
+    }
+
+    /// Starts opening this node's I2P session (`i2p_sam`), one that accepts
+    /// peers once the listen port is known, a dial-only one at once. The
+    /// actor calls this at start, and the node again when a listen address
+    /// gives the port.
+    pub(crate) fn start_i2p_session(&mut self) {
+        let (Some(service), Some(session)) = (&self.i2p_service, &self.i2p_session) else {
+            return;
+        };
+        if self.i2p_session_task.is_some() {
+            return;
+        }
+        let mut service = service.clone();
+        if let Some(target) = &mut service.target {
+            let Some(port) = self.listen_port else {
+                return;
+            };
+            target.set_port(port);
+        }
+        info!(
+            "Asking the I2P SAM bridge at {} for this node's session",
+            service.sam
+        );
+        self.i2p_session_task = Some(i2p::spawn(service, session.clone(), self.swarm_tx.clone()));
+    }
+
+    /// The I2P router opened this node's session at `address`, forwarding
+    /// inbound streams to it: Identify sends it from now on, pushed to
+    /// connected peers at once, and the Nostr announcer publishes it.
+    fn i2p_service_up(&mut self, address: Multiaddr) {
+        info!("This node is reachable over I2P at {address}");
+        self.swarm.add_external_address(address.clone());
+        self.push_identify();
+        self.run_time_addresses.send_modify(|addresses| {
+            if !addresses.contains(&address) {
+                addresses.push(address);
+            }
+        });
+    }
+
+    /// The I2P session at `address` closed: the node stops advertising it
+    /// until the router opens it again.
+    fn i2p_service_down(&mut self, address: &Multiaddr) {
+        info!(
+            "This node is no longer reachable over I2P at {address}, until the SAM bridge opens its session again"
+        );
+        self.swarm.remove_external_address(address);
+        self.push_identify();
+        self.run_time_addresses
+            .send_modify(|addresses| addresses.retain(|known| known != address));
     }
 
     /// Tor's control port made this node an onion service at `address`:
@@ -745,6 +861,7 @@ impl Node {
             announcer.abort();
         }
         self.onion_service_task = None;
+        self.i2p_session_task = None;
         for peer_id in self.swarm.connected_peers().cloned().collect::<Vec<_>>() {
             self.swarm.disconnect_peer_id(peer_id).unwrap_or_default();
         }
@@ -926,6 +1043,7 @@ impl Node {
                     info!("Resolved actual listen port: {port}");
                     self.listen_port = Some(port);
                     self.start_onion_service();
+                    self.start_i2p_session();
                 }
                 // An onion-only node never announces an address it listens
                 // on, as Bitcoin Cash Node with -discover=0.
@@ -980,9 +1098,10 @@ impl Node {
                             info!(
                                 "Connection {connection_id} to lookup-only peer {peer_id} is not a lookup, sending the handshake"
                             );
-                            if let Ok(handshake_message) =
-                                build_handshake_message(&self.chain_store_handle)
-                            {
+                            if let Ok(handshake_message) = build_handshake_message(
+                                &self.chain_store_handle,
+                                self.message_version,
+                            ) {
                                 self.swarm.send_request(&peer_id, handshake_message);
                             }
                         }
@@ -996,7 +1115,10 @@ impl Node {
                         );
                     }
                     ConnectionAction::Accept(ref peer_info) => {
-                        match build_handshake_message(&self.chain_store_handle) {
+                        match build_handshake_message(
+                            &self.chain_store_handle,
+                            self.message_version,
+                        ) {
                             Ok(handshake_message) => {
                                 self.swarm.send_request(&peer_id, handshake_message);
                                 debug!(
@@ -1156,7 +1278,8 @@ impl Node {
                 self.outgoing_peer_target
                     .learn_addresses(peer_id, &info.listen_addrs);
                 // Add the peer's reachable advertised addresses to Kademlia:
-                // routable IPs and onion addresses on networks the node dials.
+                // routable IPs, onion and I2P addresses on networks the node
+                // dials.
                 let reachable = self.outgoing_peer_target.reachable();
                 for addr in info.listen_addrs {
                     if address_filter::is_reachable(&addr, reachable) {
@@ -1407,6 +1530,8 @@ mod tests {
             listen_onion: false,
             tor_control: crate::config::DEFAULT_TOR_CONTROL.to_string(),
             tor_password: None,
+            i2p_sam: None,
+            listen_i2p: false,
             proxy_clearnet: false,
             onlynet: None,
             dns_seed_hosts: vec![],
@@ -1545,6 +1670,8 @@ mod tests {
                 listen_onion: false,
                 tor_control: crate::config::DEFAULT_TOR_CONTROL.to_string(),
                 tor_password: None,
+                i2p_sam: None,
+                listen_i2p: false,
                 proxy_clearnet: false,
                 onlynet: None,
                 dns_seed_hosts: vec![],
@@ -2036,11 +2163,72 @@ mod tests {
             Ok(_) => panic!("an onion-only node started with an IP external_address"),
             Err(error) => error.to_string(),
         };
-        assert!(error.contains("not an /onion3 address"), "{error}");
+        assert!(
+            error.contains("not an /onion3 or /garlic32 address"),
+            "{error}"
+        );
 
         config.network.external_address = Some(format!("/onion3/{TOR_PROJECT_ONION}:6884"));
+        let node = build_test_node(config.clone());
+        assert!(node.external_address_confirmed);
+
+        config.network.external_address = Some(format!("/garlic32/{I2P_ADDRESS}"));
         let node = build_test_node(config);
         assert!(node.external_address_confirmed);
+    }
+
+    /// A 52-character I2P address (the base32 of a 32-byte hash).
+    const I2P_ADDRESS: &str = "ukeu3k5oycgaauneqgtnvselmt4yemvoilkln7jpvamvfx7dnkdq";
+
+    /// The I2P session the router opens is advertised and handed to the
+    /// Nostr announcer while it is up, and taken away when it closes.
+    #[tokio::test]
+    async fn an_i2p_session_is_advertised_while_it_is_up() {
+        let mut node = build_test_node(build_test_config("/ip4/127.0.0.1/tcp/0", None));
+        let address: Multiaddr = format!("/garlic32/{I2P_ADDRESS}").parse().unwrap();
+        let mut announced = node.run_time_addresses.subscribe();
+
+        node.i2p_service_up(address.clone());
+        assert!(
+            node.swarm
+                .external_addresses()
+                .any(|known| *known == address)
+        );
+        assert_eq!(*announced.borrow_and_update(), vec![address.clone()]);
+
+        node.i2p_service_down(&address);
+        assert!(
+            !node
+                .swarm
+                .external_addresses()
+                .any(|known| *known == address)
+        );
+        assert!(announced.borrow_and_update().is_empty());
+    }
+
+    /// An I2P-only node (`onlynet = ["i2p"]`) dials I2P peers alone and
+    /// announces only I2P addresses; it accepts I2P peers once it knows its
+    /// listen port, and without `i2p_sam` it does not start.
+    #[tokio::test]
+    async fn an_i2p_only_node_dials_and_announces_only_i2p() {
+        let mut config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config.network.onlynet = Some(vec![crate::config::PeerNetwork::I2p]);
+        assert!(config.validate_tor_proxy().is_err(), "i2p needs i2p_sam");
+        config.network.i2p_sam = Some("127.0.0.1:1".to_string());
+        config.network.listen_i2p = true;
+        config.validate_tor_proxy().unwrap();
+        let node = build_test_node(config);
+        assert!(node.onion_only, "an onlynet without IPv4 and IPv6");
+        assert!(node.accepts_i2p());
+        let reachable = node.outgoing_peer_target.reachable();
+        let i2p: Multiaddr = format!("/garlic32/{I2P_ADDRESS}").parse().unwrap();
+        assert!(reachable.allows(&i2p));
+        assert!(!reachable.allows(&"/ip4/93.184.216.34/tcp/6884".parse().unwrap()));
+        assert!(super::address_filter::is_reachable(&i2p, reachable));
+        assert_eq!(
+            super::address_filter::network_group(&i2p),
+            Some(super::address_filter::NetworkGroup::I2p(0xa))
+        );
     }
 
     /// A node makes an IP its external address from a peer's observation or

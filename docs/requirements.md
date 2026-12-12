@@ -28,8 +28,14 @@ for development.
   with a long random `rpcpassword`. P2Poolv2 logs in with a user and
   password; it cannot read BCHN's `.cookie` file yet.
 - No wallet (`disablewallet=1` is fine) and no `txindex`. Pruning is fine.
-- `-percentblockmaxsize` below 100% (mainnet default 50%), to leave room for
-  the pool's coinbase.
+- `percentblockmaxsize=100` recommended (the mainnet default is 50%), so
+  full mempools fill your blocks and pay their fees
+  ([why](bch-quickstart.md#1-run-bitcoin-cash-node)). When BCHN's template
+  leaves too little room for the pool's coinbase, the node drops BCHN's
+  cheapest transactions until it fits. Light templates
+  (`template_source = "rpc_light"`) cannot be trimmed, as BCHN keeps their
+  transactions: with them, leave room with `-blockmaxsize` instead
+  ([Light templates](bch-quickstart.md#light-templates)).
 
 ### The P2Poolv2 node
 
@@ -68,13 +74,13 @@ most 120,960) and RocksDB's caches in memory.
 | Port | Service | Who connects | Open to |
 |---|---|---|---|
 | 3336 | Stratum V2 (`sv2_port`, required) | miners, SV1 translators such as Pickaxe, proxies, Job Declaration clients | LAN without authority keys; with Noise keys, as you choose |
-| 3333 | Stratum V1 (`[stratum] port`, off unless set) | older firmware | the miners' own network only: Stratum V1 is plain text |
-| 3334 | Stratum V1 over TLS (`[stratum] tls_port`, off unless set; test networks only) | older firmware that speaks `stratum+ssl://` | as you choose: the session is encrypted |
 | 6884 / 6886 | Share chain P2P (`[network] listen_address`): mainnet / chipnet | other P2Poolv2 nodes | the internet, so others can dial you; set `external_address` behind NAT |
 | 46884 | API and dashboard (`[api] port`) | you, Prometheus, a reverse proxy | localhost or a reverse proxy; `public_dashboard` for a public node |
 | 8332 / 48332 / 18443 | BCHN RPC: mainnet / chipnet / regtest | the P2Poolv2 node | localhost only |
 | 8333 / 48333 / 18444 | BCHN P2P: mainnet / chipnet / regtest | Bitcoin Cash peers; the P2Poolv2 node with `node_p2p_address` | the internet (outbound is enough) |
 | 28332 | BCHN ZMQ `hashblock` | the P2Poolv2 node | localhost only |
+| 9050, 9051 | Tor SOCKS and control port (optional: `tor_proxy`, `tor_control`) | the P2Poolv2 node | localhost only |
+| 7656 | I2P router SAM bridge (optional: `i2p_sam`) | the P2Poolv2 node | localhost only |
 | 9090, 3000 | Prometheus, Grafana (optional) | you | localhost or a reverse proxy |
 
 Chipnet has a P2Poolv2 DNS seed, which a node uses by default

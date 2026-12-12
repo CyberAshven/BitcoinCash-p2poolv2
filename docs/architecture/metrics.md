@@ -285,6 +285,23 @@ leaves the block without effort). A block with no snapshot (accepted before
 snapshots were kept, a duplicate, a historical candidate) shows no line,
 never a zero, and `effort: null`.
 
+**Effort on `/found_blocks`.** The endpoint re-derives the effort
+denominator at read time (`ChainStoreHandle::effort_inputs`) rather than
+trusting the stored snapshot alone. The stored `network_difficulty`
+is the block's own nBits, which on a test network that allows
+minimum-difficulty blocks can be the proof-of-work limit (difficulty 1)
+while ASERT requires far more of the height; a formula over that pair reads
+as millions of percent. So `effort.network_difficulty` is the **chain
+difficulty in force**: the required nBits of the found block's bitcoin prev
+under `BchHeaderRules::sizing_bits` (ASERT without the minimum-difficulty
+allowance), computed from the share header's `bitcoin_header.prev_blockhash`
+and this node's BCH header store. Where the chain cannot be determined
+(Bitcoin node, scalenet, unknown prev header) it falls back to the block's
+own nBits, the value as stored.
+
+The correction is a read-time annotation; the stored snapshot and the
+`found_block_effort` gauge are unchanged.
+
 ### Found block submissions
 
 | Metric | Type | Source |

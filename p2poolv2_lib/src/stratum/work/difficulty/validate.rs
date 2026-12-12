@@ -3,16 +3,24 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::stratum::error::Error;
+#[cfg(feature = "stratum-v1")]
 use crate::stratum::messages::SimpleRequest;
+#[cfg(feature = "stratum-v1")]
 use crate::stratum::session::EXTRANONCE2_SIZE;
+#[cfg(feature = "stratum-v1")]
 use crate::stratum::work::gbt::compute_merkle_root_from_branches;
+#[cfg(feature = "stratum-v1")]
 use crate::stratum::work::tracker::JobDetails;
+#[cfg(feature = "stratum-v1")]
 use bitcoin::blockdata::block::Header;
 use bitcoin::consensus::deserialize;
 use hex::FromHex;
+#[cfg(feature = "stratum-v1")]
 use std::str::FromStr;
+#[cfg(feature = "stratum-v1")]
 use tracing::{debug, info};
 
+#[cfg(feature = "stratum-v1")]
 /// Share validation result
 ///
 /// Captures the header and coinbase, with a boolean to signal if block meets bitcoin difficulty
@@ -44,6 +52,7 @@ pub fn build_coinbase_from_components(
         .map_err(|_e| Error::InvalidParams("Failed to decode coinbase transaction".into()))
 }
 
+#[cfg(feature = "stratum-v1")]
 /// Check the miner's extranonce2 is the size announced in `mining.subscribe`.
 ///
 /// A different size shifts every coinbase byte after it, so the miner could
@@ -59,6 +68,7 @@ fn check_enonce2_length(enonce2: &str) -> Result<(), Error> {
     }
 }
 
+#[cfg(feature = "stratum-v1")]
 /// Applies version mask received with submission, if the version_bits is compatible with version_mask from session
 /// If params don't include version_bits, it returns the original header version
 fn apply_version_mask(
@@ -83,6 +93,7 @@ fn apply_version_mask(
     }
 }
 
+#[cfg(feature = "stratum-v1")]
 /// Validate the difficulty of a submitted share against the block template
 ///
 /// We build the block header from received submission and the corresponding block template.
@@ -164,33 +175,30 @@ pub fn validate_bitcoin_difficulty(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::load_valid_stratum_work_components;
+    use crate::test_utils::load_stratum_work_fixture;
 
     #[test]
     fn test_build_coinbase_from_components_rejects_trailing_bytes() {
-        let (_template, notify, submit, authorize_response) =
-            load_valid_stratum_work_components("../p2poolv2_tests/test_data/validation/stratum/b/");
-        let enonce1 = authorize_response.result.unwrap()[1].clone();
-        let enonce1 = enonce1.as_str().unwrap();
-        let enonce2 = submit.params[2].as_ref().unwrap();
+        let fixture =
+            load_stratum_work_fixture("../p2poolv2_tests/test_data/validation/stratum/b/");
 
         //* The job's real coinbase parts plus the miner's extranonces decode
         //* to exactly one transaction.
         let decoded = build_coinbase_from_components(
-            &notify.params.coinbase1,
-            enonce1,
-            enonce2,
-            &notify.params.coinbase2,
+            &fixture.coinbase1,
+            &fixture.enonce1,
+            &fixture.enonce2,
+            &fixture.coinbase2,
         )
         .expect("exact transaction must decode");
         assert!(decoded.is_coinbase());
 
         //* One extra byte after that transaction must be rejected, not ignored.
-        let coinbase2_with_trailing = format!("{}00", notify.params.coinbase2);
+        let coinbase2_with_trailing = format!("{}00", fixture.coinbase2);
         let result = build_coinbase_from_components(
-            &notify.params.coinbase1,
-            enonce1,
-            enonce2,
+            &fixture.coinbase1,
+            &fixture.enonce1,
+            &fixture.enonce2,
             &coinbase2_with_trailing,
         );
         assert!(
@@ -199,16 +207,19 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "stratum-v1")]
     #[test]
     fn test_check_enonce2_length_accepts_subscribed_size() {
         assert!(check_enonce2_length("0000000000000000").is_ok());
     }
 
+    #[cfg(feature = "stratum-v1")]
     #[test]
     fn test_check_enonce2_length_rejects_short_enonce2() {
         assert!(check_enonce2_length("00000000").is_err());
     }
 
+    #[cfg(feature = "stratum-v1")]
     #[test]
     fn test_check_enonce2_length_rejects_long_enonce2() {
         assert!(check_enonce2_length("000000000000000000").is_err());

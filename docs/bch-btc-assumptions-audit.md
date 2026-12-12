@@ -37,7 +37,7 @@ These override the findings.
 | A7: Stratum V2 large-block limits | Templates past 65,535 transactions or one 16 MiB frame travel over the BCH large templates extension `0x4C54`, for Job Declaration (PR #63) and from a Template Provider (PR #76). An extended job still carries at most 65,535 bytes of coinbase on each side of the extranonce (`MAX_EXTENDED_JOB_COINBASE_PART`, the SV2 field), so a larger coinbase (about 1,900 P2PKH payouts) is refused for that channel, and an open one is closed with `CloseChannel` and reason `coinbase-too-large` so its device learns why |
 | A9: Provider coinbase reserve | 0 SigChecks are reserved now, since a coinbase runs no scripts ([SigChecks spec](https://upgradespecs.bitcoincashnode.org/2020-05-15-sigchecks/)). The output reserve is still 65,382 bytes, the most `SubmitSolution`'s 64 KiB coinbase field can carry; a larger coinbase goes to the node over RPC. Widening SV2 fields is separate work |
 | A19: Test networks | Scalenet is a network (`sp2pool:` share addresses, its own share genesis, a 256 MB template floor), but has not been run here. Testnet4 is not added, and not decided against |
-| A22: Simulation and tools | The swarm runs on BCHN 29.2.0. `pplns_compare` in `p2poolv2_sim` remains an offline four-miner model, and the JMeter plan stays on Bitcoin signet for CKPool on purpose. Nothing yet shows large-block capacity |
+| A22: Simulation and tools | The swarm runs on BCHN 29.2.0. `pplns_compare` in `p2poolv2_sim` remains an offline four-miner model, and the JMeter plan, which stayed on Bitcoin signet for CKPool, is gone with Stratum V1. Nothing yet shows large-block capacity |
 | A25: Share pool refuses unconfirmed parents | `shares/transaction_pool.rs` holds only transactions whose inputs spend confirmed share outputs, so never a chain of unconfirmed transactions. BCH dropped its unconfirmed-chain limit on 2021-05-15 ([upgrade](https://upgradespecs.bitcoincashnode.org/2021-05-15-upgrade/)); allow in-pool parents after measuring trade use |
 | A27: API names | Metrics and Grafana labels no longer say `bitcoin` or `btc`. The JSON API keeps `miner_bitcoin_address`, `bitcoin_height` and the like: they are the share header's field names, read by the TUI, the dashboard and outside frontends, so renaming them is a separate API change |
 
@@ -57,7 +57,7 @@ test runs on chipnet unless it needs block sizes chipnet cannot reach.
 | M6 | Uncle rate at 10-second shares on BCH | Three chipnet nodes on different continents for 48 hours; count uncles against shares | The share period | Open on chipnet; the network simulation puts it at 2.1% on 100 nodes |
 | M7 | Today's live block size limit | `getblockheader <tip> true` on a mainnet and a chipnet BCHN, reading `ablastate` | The floor figures | Open |
 | M8 | Share-chain reorg depths | Count reorg depths in the chipnet nodes' logs for a week | `BCH_COINBASE_MATURITY` and a share buyer's confirmations | Open |
-| M9 | Coinbase room at full blocks | Fill the mempool past the limit with `-percentblockmaxsize=100` and a coinbase over 2 KB; the node must keep serving work and warn | A8 | Open |
+| M9 | Coinbase room at full blocks | Fill the mempool past the limit with `-percentblockmaxsize=100` and a coinbase over 2 KB; the node must keep serving work, drop the cheapest transactions and log it | A8 | Open; covered by a notifier test on a synthetic template |
 
 ## Done
 
@@ -72,7 +72,7 @@ on a fresh store.
 | A4 | Template Provider templates checked against a fixed 32 MB floor | BCHN's `ablastate.nextblocksizelimit` for the parent, the floor only as a fallback | no | #33 |
 | A5 | 32-bit `sizelimit` and `sigoplimit` | `u64` | no | #33 |
 | A6 | Full template every poll, decoded several times, an unread decoded cache | Cache dropped; light templates with `template_source = "rpc_light"`, `submitblocklight` for their blocks | no | #33, #41 |
-| A8 | An oversized final block stopped the node | Work is withdrawn until a template fits, and the operator is told to lower `-blockmaxsize` or `-percentblockmaxsize`; BCHN's template is never trimmed | no | #37 |
+| A8 | An oversized final block stopped the node | Work is withdrawn until a template fits. A BCHN template too full for the pool's coinbase has its cheapest transactions dropped, so `-percentblockmaxsize` may stay at 100% | no | #37, #300 |
 | A10 | Payouts limited to what `rust-bitcoin`'s `Address` holds | Token-aware CashAddr; P2PKH, P2SH20 and P2SH32 payout scripts; payees ordered by weight, ties by script bytes | yes | #33, #37 |
 | A11 | Two-week window cap from upstream | Kept after the window cap study: it binds only in the smallest pools, and a longer cap only costs nodes | no | #119 |
 | A12 | Depths sized by Bitcoin's 6,048-share maturity | Payout depth 121,063 and prune depth 242,126 from the 100-share maturity | yes | #33 |

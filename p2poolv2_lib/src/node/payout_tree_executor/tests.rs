@@ -10,6 +10,7 @@ use crate::shares::bch_headers::KnownBchHeader;
 use bitcoin::hashes::Hash;
 use bitcoin::{PubkeyHash, ScriptBuf};
 use std::sync::{Arc, Mutex};
+use tempfile::tempdir;
 
 /// The height the stand-in node reports for every block: a chipnet block
 /// after its one-minute activation, where it matters.
@@ -470,6 +471,121 @@ async fn a_501_payee_tree_settles_only_after_one_whole_variant_is_confirmed() {
     }
 }
 
+/// A one-node tree whose payees spent both outputs: BCHN answers "missing
+/// inputs" for the confirmed root and for every other variant, and the
+/// coinbase's tree output is spent, so the tree settles.
+#[tokio::test]
+async fn a_one_node_tree_whose_payees_spent_every_output_settles_after_six_tips() {
+    let stored = stored_tree(3);
+    let coinbase_txid = stored.coinbase_txid;
+    let mut store = store_with(stored);
+    store
+        .expect_mark_payout_tree_executed()
+        .withf(move |txid| *txid == coinbase_txid)
+        .times(1)
+        .returning(|_| Ok(()));
+    let node = FakeNode::new(150);
+    *node.outcome.lock().unwrap() = BroadcastOutcome::MissingInputs;
+    *node.root_unspent.lock().unwrap() = false;
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1);
+
+    for byte in 1..=SETTLED_TIPS as u8 {
+        node.advance_tip(byte);
+        executor.execute_round().await;
+    }
+}
+
+/// 501 payees make a root and two leaves. The root's outputs are spent by
+/// both leaves, one leaf still has an unspent payee output and the other's
+/// payees spent all of theirs: "missing inputs", "already in chain",
+/// "missing inputs". Every node is confirmed, so the tree settles.
+#[tokio::test]
+async fn a_tree_with_a_leaf_its_payees_emptied_settles_after_six_tips() {
+    let stored = stored_tree(501);
+    let coinbase_txid = stored.coinbase_txid;
+    let transactions = stored
+        .tree()
+        .unwrap()
+        .node_transactions(1, stored.root_outpoint())
+        .unwrap();
+    let mut store = store_with(stored);
+    store
+        .expect_mark_payout_tree_executed()
+        .withf(move |txid| *txid == coinbase_txid)
+        .times(1)
+        .returning(|_| Ok(()));
+    let node = FakeNode::new(150);
+    *node.outcome.lock().unwrap() = BroadcastOutcome::MissingInputs;
+    *node.root_unspent.lock().unwrap() = false;
+    node.transaction_outcomes
+        .lock()
+        .unwrap()
+        .insert(transactions[1].compute_txid(), BroadcastOutcome::InChain);
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1);
+
+    for byte in 1..=SETTLED_TIPS as u8 {
+        node.advance_tip(byte);
+        executor.execute_round().await;
+    }
+}
+
+/// The root's outputs are spent, but one leaf is still in the mempool: BCHN
+/// accepts it again, and the tree stays open.
+#[tokio::test]
+async fn a_spent_root_with_a_leaf_still_in_the_mempool_stays_pending() {
+    let stored = stored_tree(501);
+    let transactions = stored
+        .tree()
+        .unwrap()
+        .node_transactions(1, stored.root_outpoint())
+        .unwrap();
+    let mut store = store_with(stored);
+    store.expect_mark_payout_tree_executed().never();
+    let node = FakeNode::new(150);
+    *node.outcome.lock().unwrap() = BroadcastOutcome::MissingInputs;
+    *node.root_unspent.lock().unwrap() = false;
+    node.transaction_outcomes
+        .lock()
+        .unwrap()
+        .insert(transactions[1].compute_txid(), BroadcastOutcome::InChain);
+    node.transaction_outcomes
+        .lock()
+        .unwrap()
+        .insert(transactions[2].compute_txid(), BroadcastOutcome::Accepted);
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1);
+
+    for byte in 1..=(SETTLED_TIPS as u8 + 2) {
+        node.advance_tip(byte);
+        executor.execute_round().await;
+    }
+
+    assert_eq!(
+        executor.settled_tips.values().copied().collect::<Vec<_>>(),
+        vec![0]
+    );
+}
+
+/// "Missing inputs" everywhere proves nothing while the coinbase's tree
+/// output is unspent: no root is confirmed.
+#[tokio::test]
+async fn missing_inputs_with_the_tree_output_unspent_stay_pending() {
+    let mut store = store_with(stored_tree(3));
+    store.expect_mark_payout_tree_executed().never();
+    let node = FakeNode::new(150);
+    *node.outcome.lock().unwrap() = BroadcastOutcome::MissingInputs;
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1);
+
+    for byte in 1..=(SETTLED_TIPS as u8 + 2) {
+        node.advance_tip(byte);
+        executor.execute_round().await;
+    }
+
+    assert_eq!(
+        executor.settled_tips.values().copied().collect::<Vec<_>>(),
+        vec![0]
+    );
+}
+
 #[tokio::test]
 async fn an_unknown_block_is_aged_once_per_new_bch_tip() {
     let stored = stored_tree(3);
@@ -525,6 +641,168 @@ async fn a_found_tree_is_kept() {
     let executor = PayoutTreeExecutor::new(FakeNode::new(0), store, payout_tree_channel().1);
 
     executor.keep(stored).await;
+}
+
+/// A kept tree is also saved in the folder.
+#[tokio::test]
+async fn a_kept_tree_is_saved_in_the_folder() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().join("payout_trees"));
+    let stored = stored_tree(3);
+    let mut store = ChainStoreHandle::default();
+    store.expect_get_payout_tree().returning(|_| Ok(None));
+    store
+        .expect_put_payout_tree()
+        .times(1)
+        .returning(|_| Ok(()));
+    let executor = PayoutTreeExecutor::new(FakeNode::new(0), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    executor.keep(stored.clone()).await;
+
+    assert_eq!(folder.trees().unwrap(), vec![stored]);
+}
+
+/// A validator hands over a found block's tree again when it validates the
+/// share again; a tree the store holds executed gets no new copy.
+#[tokio::test]
+async fn a_tree_the_store_holds_executed_is_not_saved_again() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    let mut executed = stored.clone();
+    executed.executed = true;
+    let mut store = ChainStoreHandle::default();
+    store
+        .expect_get_payout_tree()
+        .returning(move |_| Ok(Some(executed.clone())));
+    store.expect_put_payout_tree().returning(|_| Ok(()));
+    let executor = PayoutTreeExecutor::new(FakeNode::new(0), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    executor.keep(stored).await;
+
+    assert!(folder.trees().unwrap().is_empty());
+}
+
+/// The case of a flag day: the store is new and holds no tree, and the
+/// folder's copy goes back into it.
+#[tokio::test]
+async fn a_saved_tree_the_store_lacks_is_restored() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    folder.save(&stored).unwrap();
+    let expected = stored.clone();
+    let mut store = ChainStoreHandle::default();
+    store.expect_get_payout_tree().returning(|_| Ok(None));
+    store
+        .expect_put_payout_tree()
+        .withf(move |tree| *tree == expected)
+        .times(1)
+        .returning(|_| Ok(()));
+    let executor = PayoutTreeExecutor::new(FakeNode::new(0), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    executor.restore_saved_trees().await;
+
+    assert!(folder.holds(&stored.coinbase_txid));
+}
+
+/// A copy left behind for a tree the store holds executed is removed, not
+/// restored.
+#[tokio::test]
+async fn a_saved_tree_the_store_holds_executed_is_removed_at_start() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    folder.save(&stored).unwrap();
+    let mut executed = stored.clone();
+    executed.executed = true;
+    let mut store = ChainStoreHandle::default();
+    store
+        .expect_get_payout_tree()
+        .returning(move |_| Ok(Some(executed.clone())));
+    store.expect_put_payout_tree().never();
+    let executor = PayoutTreeExecutor::new(FakeNode::new(0), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    executor.restore_saved_trees().await;
+
+    assert!(!folder.holds(&stored.coinbase_txid));
+}
+
+/// A tree that went into the store without the executor, as a found
+/// block's does, or before the folder existed, is saved on the next tip,
+/// mature or not.
+#[tokio::test]
+async fn a_pending_tree_without_a_copy_is_saved_on_a_new_tip() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    let node = FakeNode::new(99);
+    let mut executor = PayoutTreeExecutor::new(
+        node.clone(),
+        store_with(stored.clone()),
+        payout_tree_channel().1,
+    )
+    .with_folder(folder.clone());
+
+    executor.execute_round().await;
+
+    assert!(node.sent().is_empty());
+    assert_eq!(folder.trees().unwrap(), vec![stored]);
+}
+
+/// Once a tree is marked executed its copy is removed.
+#[tokio::test]
+async fn an_executed_tree_is_removed_from_the_folder() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    let coinbase_txid = stored.coinbase_txid;
+    folder.save(&stored).unwrap();
+    let mut store = store_with(stored);
+    store
+        .expect_mark_payout_tree_executed()
+        .withf(move |txid| *txid == coinbase_txid)
+        .times(1)
+        .returning(|_| Ok(()));
+    let node = FakeNode::new(150);
+    *node.outcome.lock().unwrap() = BroadcastOutcome::InChain;
+    *node.root_unspent.lock().unwrap() = false;
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    for byte in 1..=SETTLED_TIPS as u8 {
+        node.advance_tip(byte);
+        executor.execute_round().await;
+    }
+
+    assert!(!folder.holds(&coinbase_txid));
+}
+
+/// The record of a block BCHN never learns is removed, and its copy with it.
+#[tokio::test]
+async fn an_expired_tree_of_an_unknown_block_is_removed_from_the_folder() {
+    let directory = tempdir().unwrap();
+    let folder = PayoutTreeFolder::new(directory.path().to_path_buf());
+    let stored = stored_tree(3);
+    let coinbase_txid = stored.coinbase_txid;
+    folder.save(&stored).unwrap();
+    let mut store = store_with(stored);
+    store
+        .expect_record_unknown_payout_tree_tip()
+        .times(1)
+        .returning(|_, _| Ok(true));
+    let node = FakeNode::new(0);
+    *node.confirmations.lock().unwrap() = None;
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1)
+        .with_folder(folder.clone());
+
+    executor.execute_round().await;
+
+    assert!(!folder.holds(&coinbase_txid));
 }
 
 #[test]

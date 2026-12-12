@@ -12,21 +12,29 @@ rate.
 
 The server follows CKPool's parameters: one share about every 3.3 seconds
 per rig, and CKPool's vardiff algorithm, which years of use have tested. It
-is written in Rust in `p2poolv2_lib/src/stratum/`. Stratum V2 is served on
-`sv2_port`, which a Bitcoin Cash node requires, and Stratum V1 on
-`[stratum] port` only when it is set; a Bitcoin Cash node logs a warning
-while Stratum V1 is on, since it is plain text. A Bitcoin node, as upstream,
-needs `port` or `sv2_port`.
+is written in Rust in `p2poolv2_lib/src/stratum/`. Miners connect over
+Stratum V2 only, on `sv2_port`, which every node requires. The node refuses
+the Stratum V1 settings (`port`, `tls_port`, `tls_cert_path`,
+`tls_key_path`) on every chain and network, test networks included, and
+names the setting to remove.
 
-Stratum V1 can also be served over TLS (`stratum+ssl://`) on `tls_port`,
-with `tls_cert_path` and `tls_key_path`, a PEM certificate chain and key such
-as Let's Encrypt's `fullchain.pem` and `privkey.pem` (`stratum/tls.rs`, from
-upstream). The node checks the pair when it starts and refuses to start on a
-bad one; it reads the files again every minute and serves a renewed
-certificate without a restart, keeping the old one if the new pair does not
-load. TLS connections share `max_connections` with the others. A Bitcoin
-Cash mainnet node refuses `tls_port` as it refuses `port`: mainnet serves
-Stratum V2 alone, which Noise encrypts.
+Why Stratum V2 only: Stratum V1 sends logins, payout addresses and jobs in
+plain text, so anyone on the path can read or change where a miner's work
+pays; Stratum V2 encrypts with the Noise handshake against the operator's
+pinned authority key. Stratum V1 also gives the miner no say in the block's
+transactions, which Stratum V2's Job Declaration does
+([bch-job-declaration.md](bch-job-declaration.md)). A Stratum V1 device
+mines through a translator on its own network, such as Pickaxe
+([Stratum V1 devices through Stratum V2](miner-options.md#stratum-v1-devices-through-stratum-v2)).
+
+The Stratum V1 server code inherited from upstream (`stratum/server/sv1.rs`,
+`stratum/message_handlers/`, `stratum/tls.rs`) is still in the tree, built
+only with the `p2poolv2_lib` feature `stratum-v1`. No release build, image
+or package enables it; the `--all-features` CI jobs build and test it so it
+does not rot, and so a fix upstream makes there can still be ported. The
+pool logic both protocols share lives outside it, in `stratum/pool_share.rs`
+(a submitted header becomes a block, a share-chain share or a weak share)
+and `stratum/share_address.rs` (whose share address a session mines for).
 
 ## Components
 
@@ -34,7 +42,7 @@ Stratum V2 alone, which Noise encrypts.
 BCHN or Template Provider --templates----------> Template fetcher --> Job builder
 Share chain ---------------payouts, tip--------> Job builder
 Job builder <--------------difficulty----------> Vardiff
-Job builder ---------------mining.notify-------> Miners
+Job builder ---------------SV2 jobs------------> Miners
 Miners --------------------new share-----------> Share validator
 Share validator -----------pool shares---------> Share chain
 Share validator -----------blocks--------------> BCHN or Template Provider
@@ -69,15 +77,14 @@ ASERT's; anything else is `bad-diffbits`. The template relay
 each template by its parent's mark (`BchHeaderRules::min_difficulty_mark`):
 a job with ASERT's nBits carries a time no later than the mark, one with the
 limit's a time after it, and a share dated on the wrong side is refused
-(`nTime out of range` on SV1, `invalid-ntime` on SV2) instead of becoming a
+(`invalid-ntime`) instead of becoming a
 block the node refuses. A second after the mark, while the latest template
 still carries ASERT's nBits, the relay switches it itself: the same
 template, with the limit's nBits from `BchHeaderRules::required_bits` (the
 header check's), their target, and `mintime` and `curtime` past the mark
 (`BlockTemplate::past_min_difficulty_mark`), published as a new template.
-New nBits on the same parent clean the SV1 jobs, also for a session whose
-clean template the watch channel replaced, and give SV2 channels a
-`SetNewPrevHash`, so miners move to the easier work at once with either
+New nBits on the same parent give SV2 channels a `SetNewPrevHash`, so
+miners move to the easier work at once with either
 template source; a Template Provider cannot be asked for a template. A
 block on a switched provider template goes to the node over RPC, since
 `SubmitSolution` carries no nBits. With getblocktemplate the relay also
@@ -99,8 +106,7 @@ the node and the share chain ([The coinbase tag](#the-coinbase-tag)). The coinba
 within 1,000,000 bytes, or 3,072 on a job that merge-mines tokens, and the
 rest through a payout tree ([Coinbase payouts](payouts/coinbase.md)).
 
-Stratum V1 miners get the whole coinbase in `mining.notify`, so large jobs
-cost bandwidth and the firmware must handle them. An
+An
 [SV2 extended job](https://stratumprotocol.org/specification/05-mining-protocol/)
 carries its coinbase prefix and suffix as `B0_64K` fields of at most 65,535
 bytes, about 1,922 P2PKH payouts. A channel whose first job is larger gets
@@ -125,11 +131,10 @@ it does not overreact to luck. See
 **Share difficulty cap.** A miner's difficulty never goes above the share
 difficulty of its job (`share_difficulty_ceiling` in
 `stratum/difficulty_adjuster/mod.rs`), whatever vardiff,
-`minimum_difficulty`, `d=`, `th=` or `mining.suggest_difficulty` ask for: a
-miner submits only hashes that meet its own difficulty, and a higher one
-would throw away shares. Before each job the node lowers a session above the
-job's share difficulty with `mining.set_difficulty` (SV1) or `SetTarget`
-(SV2). The cap is the share difficulty rounded down, so its target is never
+`minimum_difficulty` or the channel's `nominal_hash_rate` ask for: a miner
+submits only hashes that meet its own difficulty, and a higher one would
+throw away shares. Before each job the node lowers a channel above the
+job's share difficulty with `SetTarget`. The cap is the share difficulty rounded down, so its target is never
 harder than the share target. P2Pool v1 did the same
 ([What P2Pool v1 knew about Bitcoin Cash](p2pool-v1-bch-lessons.md), V8).
 Once ASERT has settled, vardiff's own choice stays below the share
@@ -322,5 +327,5 @@ than at genesis. Why: [Share difficulty: ASERT](difficulty_adjustment/asert.md).
 
 ## Miner options
 
-Usernames, the `p2p=`, `d=` and `th=` password options, and Stratum V2
+The user identity, its `p2p=` and other options, and the Stratum V2
 settings are on [Miner options](miner-options.md).

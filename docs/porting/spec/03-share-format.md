@@ -1,5 +1,11 @@
 # 03 Share format
 
+> Native peer only: section 03 of 09.
+> Previous: [02 Wire messages](02-wire-messages.md).
+> Next: [04 Difficulty](04-difficulty.md).
+> Running a node beside your pool? You do not need this page:
+> [Find your page](../README.md#find-your-page).
+
 Scope: the byte layout of a Bitcoin Cash share header, share block and weak
 share; how the share hash is computed; the Bitcoin Cash header a share
 embeds and how its proof of work is read; payout address, share owner,

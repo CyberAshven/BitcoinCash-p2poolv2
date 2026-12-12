@@ -404,6 +404,45 @@ async fn a_relay_is_reached_through_the_proxy_by_name() {
     assert_eq!(events, vec![event]);
 }
 
+/// An announced I2P address is dialed only by a node with an I2P SAM
+/// bridge, never by one without it, on regtest either; an I2P-only node
+/// skips announced IP and onion addresses.
+#[test]
+fn an_announced_i2p_address_is_dialed_only_with_i2p() {
+    let own = node_key();
+    let i2p_node = node_key();
+    let i2p = "/garlic32/ukeu3k5oycgaauneqgtnvselmt4yemvoilkln7jpvamvfx7dnkdq";
+    let events = vec![announcement(&i2p_node, i2p, NOW)];
+
+    for accept_local in [false, true] {
+        assert!(
+            seeds(&own, vec![], accept_local)
+                .pick_dials(events.clone(), &HashSet::new(), NOW)
+                .is_empty()
+        );
+    }
+
+    let mut i2p_only = seeds(&own, vec![], false);
+    i2p_only.reachable = address_filter::Reachable::from_config(&NetworkConfig {
+        i2p_sam: Some("127.0.0.1:7656".to_string()),
+        onlynet: Some(vec![PeerNetwork::I2p]),
+        ..NetworkConfig::default()
+    });
+    assert_eq!(
+        i2p_only.pick_dials(events, &HashSet::new(), NOW),
+        vec![address_of(&i2p_node, i2p)]
+    );
+    let others = vec![
+        announcement(&node_key(), "/ip4/1.2.3.30/tcp/6890", NOW),
+        announcement(
+            &node_key(),
+            "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884",
+            NOW,
+        ),
+    ];
+    assert!(i2p_only.pick_dials(others, &HashSet::new(), NOW).is_empty());
+}
+
 /// An announced onion address is dialed only by a node that dials through
 /// Tor, never by one without it, on regtest either; an onion-only node
 /// skips announced IP addresses.

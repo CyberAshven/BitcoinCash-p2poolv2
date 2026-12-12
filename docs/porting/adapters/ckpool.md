@@ -1,5 +1,10 @@
 # Adapter: CKPool
 
+> Beside a node: read [Before you start](#before-you-start) and
+> [section 8](#8-the-alternative-ckpool-beside-a-node). Native peer: the
+> whole page, after the [spec sections](../README.md#milestones).
+> [Find your page](../README.md#find-your-page).
+
 Scope: where each part of the share chain fits in CKPool, the C pool, for
 an operator who wants a CKPool-based Bitcoin Cash pool to join the share
 chain natively. It maps the specification in [../spec](../spec) onto
@@ -12,6 +17,11 @@ share most function names; check the lines against your own tree.
 
 ## Before you start
 
+- A modified fork, or a closed one, and how a pool keeps up when the
+  share-chain rules change: [Keeping up with rule changes](../README.md#keeping-up-with-rule-changes)
+  and [Private and modified forks](../README.md#private-and-modified-forks).
+  Beside a node, a rule change is a node upgrade; your pool's code does not
+  change.
 - CKPool is GPLv3 (`COPYING`, and the header of every source file). Code
   you add inside CKPool, and any library you link into it, become part of a
   GPLv3 program: whoever distributes the binary must offer its source under
@@ -346,10 +356,9 @@ toward it:
   mode, `ckpool.c:1706`), CKPool opens one upstream Stratum V1 connection
   per user with that user's name and password (`check_global_user`,
   `stratifier.c:5466`; `parse_globaluser`, `generator.c:3169`), so each
-  miner keeps its own payout address. A node serves Stratum V1 only on a
-  test network and only when its operator turns it on; a mainnet node
-  serves Stratum V2 alone ([../../miner-options.md](../../miner-options.md#stratum-v1)).
-  So this works at most on chipnet, and has not been tested.
+  miner keeps its own payout address. A node serves no Stratum V1, on any
+  network ([../../miner-options.md](../../miner-options.md)), so proxy mode
+  has nothing upstream to connect to.
 
 ## 9. Checklist
 

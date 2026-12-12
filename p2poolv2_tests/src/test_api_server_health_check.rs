@@ -50,7 +50,6 @@ async fn test_api_server_without_authentication() -> Result<(), ApiError> {
         bitcoin::Network::Signet,
         None,
         None,
-        Some(3333),
         None,
         None,
     )
@@ -127,7 +126,6 @@ async fn test_api_server_accepts_hostname() -> Result<(), ApiError> {
         bitcoin::Network::Signet,
         None,
         None,
-        Some(3333),
         None,
         None,
     )
@@ -198,7 +196,6 @@ async fn test_api_server_with_authentication() -> Result<(), ApiError> {
         bitcoin::Network::Signet,
         None,
         None,
-        Some(3333),
         None,
         None,
     )
@@ -322,7 +319,6 @@ async fn test_pplns_shares_endpoint_get_all() -> Result<(), ApiError> {
         bitcoin::Network::Signet,
         None,
         None,
-        Some(3333),
         None,
         None,
     )
@@ -434,7 +430,6 @@ async fn test_pplns_shares_endpoint_limit() -> Result<(), ApiError> {
         bitcoin::Network::Signet,
         None,
         None,
-        Some(3333),
         None,
         None,
     )
@@ -541,7 +536,6 @@ async fn test_pplns_shares_endpoint_time_filter() -> Result<(), ApiError> {
         bitcoin::Network::Signet,
         None,
         None,
-        Some(3333),
         None,
         None,
     )

@@ -22,7 +22,7 @@ use crate::shares::bch_asert::BCH_POW_LIMIT_BITS;
 #[cfg(not(feature = "sim"))]
 use crate::shares::bch_headers::MinDifficultyMark;
 #[cfg(not(feature = "sim"))]
-use crate::stratum::message_handlers::submit::submit_found_block;
+use crate::stratum::pool_share::submit_found_block;
 #[cfg(not(feature = "sim"))]
 use crate::stratum::sv2::mining::MiningChannels;
 #[cfg(not(feature = "sim"))]

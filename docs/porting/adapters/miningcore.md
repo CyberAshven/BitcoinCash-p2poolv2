@@ -1,5 +1,9 @@
 # Adapter: Miningcore
 
+> Beside a node: read [Before you start](#before-you-start). Native peer:
+> the whole page, after the [spec sections](../README.md#milestones).
+> [Find your page](../README.md#find-your-page).
+
 Scope: where each part of the share chain fits in
 [Miningcore](https://github.com/oliverw/miningcore), the C# pool, for an
 operator who wants an existing Miningcore pool to join the share chain
@@ -13,6 +17,11 @@ Miningcore references are to `oliverw/miningcore` at `master`
 
 - The upstream repository is archived (read-only since 2023). Work in your
   own fork.
+- A modified fork, or a closed one, and how a pool keeps up when the
+  share-chain rules change: [Keeping up with rule changes](../README.md#keeping-up-with-rule-changes)
+  and [Private and modified forks](../README.md#private-and-modified-forks).
+  Beside a node, a rule change is a node upgrade; your pool's code does not
+  change.
 - It targets `net6.0` (`Miningcore.csproj`), which is out of support. Move
   the fork to a supported .NET first, as a separate change.
 - It is MIT licensed. This fork, as distributed, is AGPL-3.0; files from

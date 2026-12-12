@@ -95,12 +95,19 @@ fn miner_address_with_hydrapool_mode_is_rejected() {
     );
 }
 
+/// Hydrapool is refused with or without a miner address.
 #[test]
-fn hydrapool_without_a_miner_address_still_parses() {
+fn hydrapool_without_a_miner_address_is_refused_too() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.mode = PoolMode::Hydrapool;
 
-    assert!(config.parse().is_ok());
+    let error = config.parse().unwrap_err();
+
+    assert!(
+        error.message.contains("mode hydrapool is not available"),
+        "unexpected message: {}",
+        error.message
+    );
 }
 
 #[test]

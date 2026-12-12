@@ -1,5 +1,11 @@
 # 07 PPLNS accounting
 
+> Native peer only: section 07 of 09.
+> Previous: [06 Coinbase and commitments](06-coinbase-and-commitments.md).
+> Next: [08 Sync and relay](08-sync-and-relay.md).
+> Running a node beside your pool? You do not need this page:
+> [Find your page](../README.md#find-your-page).
+
 Scope: how a Bitcoin Cash share chain node turns the shares behind a
 paying share into PPLNS weights and then into satoshi amounts: the window
 bounds, the weight of each share, uncle and weak-share credit, the

@@ -1,5 +1,11 @@
 # 08 Sync and relay
 
+> Native peer only: section 08 of 09.
+> Previous: [07 PPLNS accounting](07-pplns-accounting.md).
+> Next: [09 Limits and anti-spam](09-limits-and-anti-spam.md).
+> Running a node beside your pool? You do not need this page:
+> [Find your page](../README.md#find-your-page).
+
 Scope: how a peer that joins the share chain catches up (header sync, then
 share block fetch), when it counts itself as current, how new shares,
 weak shares and share transactions travel between peers once it is, and

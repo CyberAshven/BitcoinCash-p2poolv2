@@ -29,6 +29,26 @@ fn node_key_file_defaults_beside_the_store() {
     assert_eq!(network.node_key_file("/var/lib/p2pool/store.db"), None);
 }
 
+/// The saved payout trees sit beside the store, not in it, so deleting the
+/// store directory keeps them.
+#[test]
+fn payout_tree_folder_is_beside_the_store() {
+    let mut store = StoreConfig {
+        path: "/var/lib/p2pool/store.db".to_string(),
+        pplns_ttl_days: 7,
+        keep_whole_weak_shares: false,
+    };
+    assert_eq!(
+        store.payout_tree_folder(),
+        std::path::PathBuf::from("/var/lib/p2pool").join(DEFAULT_PAYOUT_TREE_FOLDER)
+    );
+    store.path = "store.db".to_string();
+    assert_eq!(
+        store.payout_tree_folder(),
+        std::path::PathBuf::from("").join(DEFAULT_PAYOUT_TREE_FOLDER)
+    );
+}
+
 /// `proxy_clearnet` dials through `tor_proxy`, so loading refuses it
 /// without one, and an onion `onlynet` without `tor_proxy` or
 /// `listen_onion`, whose service brings the default Tor SOCKS port. With
@@ -68,7 +88,7 @@ fn tor_settings_without_a_tor_proxy_are_refused() {
         .unwrap();
     assert_eq!(onlynet, vec![PeerNetwork::Onion]);
     let mut config = Config::load("../config.sample.toml").unwrap();
-    assert!(!config.network.announces_only_onion());
+    assert!(!config.network.announces_no_clearnet());
     config.network.onlynet = Some(onlynet);
     config.network.listen_onion = false;
     assert_err!(config.validate_tor_proxy());
@@ -84,9 +104,9 @@ fn tor_settings_without_a_tor_proxy_are_refused() {
     assert!(config.network.dials(PeerNetwork::Onion));
     assert!(!config.network.dials(PeerNetwork::Ipv4));
     assert!(!config.network.dials_clearnet_directly());
-    assert!(config.network.announces_only_onion());
+    assert!(config.network.announces_no_clearnet());
     config.network.onlynet = Some(vec![PeerNetwork::Onion, PeerNetwork::Ipv6]);
-    assert!(!config.network.announces_only_onion());
+    assert!(!config.network.announces_no_clearnet());
 }
 
 /// The sample config keeps the node's identity by default.
@@ -423,7 +443,7 @@ fn env_overrides_used_by_docker_compose_all_apply() {
             ("P2POOL_STRATUM__CHAIN", Some("bitcoin-cash")),
             ("P2POOL_STRATUM__BITCOIN_CASH_NETWORK", Some("regtest")),
             ("P2POOL_STORE__PATH", Some("/p2poolv2/data/regtest")),
-            ("P2POOL_STRATUM__PORT", Some("3333")),
+            ("P2POOL_STRATUM__SV2_PORT", Some("3336")),
             ("P2POOL_API__PORT", Some("46884")),
             (
                 "P2POOL_NETWORK__LISTEN_ADDRESS",
@@ -439,7 +459,7 @@ fn env_overrides_used_by_docker_compose_all_apply() {
             );
             assert_eq!(config.stratum.network, Network::Regtest);
             assert_eq!(config.store.path, "/p2poolv2/data/regtest");
-            assert_eq!(config.stratum.port, Some(3333));
+            assert_eq!(config.stratum.sv2_port, Some(3336));
             assert_eq!(config.api.port, 46884);
             assert_eq!(config.network.listen_address, "/ip4/0.0.0.0/tcp/6884");
         },
@@ -884,20 +904,26 @@ fn parse_rejects_a_network_with_no_share_address_prefix() {
     );
 }
 
-/// Hydrapool builds no share commitment, so it needs no share address and
-/// must not be held to a rule that does not apply to it.
+/// Hydrapool is refused for what it is, whatever else the config says: on a
+/// network a share chain node could not use, the refusal names Hydrapool.
 #[test]
-fn parse_allows_an_unusable_network_in_hydrapool_mode() {
+fn parse_refuses_hydrapool_on_an_unusable_network() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.network = Network::Testnet;
     config.mode = PoolMode::Hydrapool;
     config.miner_address = None;
 
-    assert!(config.parse().is_ok());
+    let error = config.parse().unwrap_err();
+
+    assert!(
+        error.message.contains("mode hydrapool is not available"),
+        "unexpected message: {}",
+        error.message
+    );
 }
 
-/// A Bitcoin Cash node runs the share chain only: Hydrapool is refused at
-/// startup, before any other Bitcoin Cash setting is read.
+/// Hydrapool is refused at startup on every chain: on Bitcoin Cash, before
+/// any other Bitcoin Cash setting is read, and on Bitcoin too.
 #[test]
 fn bitcoin_cash_refuses_hydrapool_mode() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
@@ -908,11 +934,43 @@ fn bitcoin_cash_refuses_hydrapool_mode() {
     let error = config.parse().unwrap_err();
 
     assert!(
-        error
-            .message
-            .contains("mode hydrapool is not available when chain is bitcoin-cash"),
+        error.message.contains("mode hydrapool is not available"),
         "unexpected message: {}",
         error.message
+    );
+}
+
+#[test]
+fn bitcoin_refuses_hydrapool_mode() {
+    let mut config = StratumConfig::<Raw>::new_for_test_default();
+    config.chain = Chain::Bitcoin;
+    config.mode = PoolMode::Hydrapool;
+
+    let error = config.parse().unwrap_err();
+
+    assert!(
+        error.message.contains("mode hydrapool is not available"),
+        "unexpected message: {}",
+        error.message
+    );
+}
+
+#[test]
+fn bitcoin_cash_accepts_p2poolv2_mode() {
+    let mut config = StratumConfig::<Raw>::new_for_test_default();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
+    config.mode = PoolMode::P2poolv2;
+
+    let result = config.parse();
+
+    assert!(
+        result
+            .as_ref()
+            .err()
+            .is_none_or(|error| !error.message.contains("hydrapool")),
+        "p2poolv2 mode must not be refused as hydrapool: {:?}",
+        result.err().map(|error| error.message)
     );
 }
 
@@ -1175,9 +1233,9 @@ fn test_pool_mode_defaults_to_p2poolv2_in_test_helper() {
 #[test]
 fn test_pool_mode_survives_parse() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.mode = PoolMode::Hydrapool;
+    config.mode = PoolMode::P2poolv2;
     let parsed = config.parse().unwrap();
-    assert_eq!(parsed.mode, PoolMode::Hydrapool);
+    assert_eq!(parsed.mode, PoolMode::P2poolv2);
 }
 
 #[test]
@@ -1270,158 +1328,100 @@ fn bitcoin_cash_requires_its_network() {
     );
 }
 
-/// A Bitcoin Cash node serves Stratum V2, so it needs an SV2 port even when
-/// it also serves Stratum V1.
-#[test]
-fn bitcoin_cash_requires_an_sv2_port() {
+/// The stratum config of a node on `network`, Stratum V2 on 3336, as
+/// [`StratumConfig::new_for_test_default`] sets it: Bitcoin signet for
+/// `None`, else Bitcoin Cash.
+fn listener_config(network: Option<BitcoinCashNetwork>) -> StratumConfig<Raw> {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.chain = Chain::BitcoinCash;
-    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
-    config.bootstrap_address = "bchreg:qqzldt8u5mafprrw6uljppyqg30uhl97ey890dqm34".to_string();
-    assert_eq!(config.port, Some(3333));
-
-    let error = config.parse().unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("sv2_port is required when chain is bitcoin-cash"),
-        "unexpected message: {}",
-        error.message
-    );
-}
-
-/// Stratum V1 is optional on Bitcoin Cash: without `port` the node serves
-/// Stratum V2 alone.
-#[test]
-fn bitcoin_cash_parses_without_a_stratum_v1_port() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.chain = Chain::BitcoinCash;
-    config.sv2_port = Some(3336);
-    config.port = None;
-    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
-    config.bootstrap_address = "bchreg:qqzldt8u5mafprrw6uljppyqg30uhl97ey890dqm34".to_string();
-
-    let parsed = config.parse().unwrap();
-    assert_eq!(parsed.port, None);
-    assert_eq!(parsed.sv2_port, Some(3336));
-}
-
-/// A Bitcoin Cash stratum config on `network`, Stratum V2 on 3336 and
-/// Stratum V1 on 3333, as [`StratumConfig::new_for_test_default`] sets it.
-fn bitcoin_cash_config_with_stratum_v1(network: BitcoinCashNetwork) -> StratumConfig<Raw> {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.chain = Chain::BitcoinCash;
-    config.sv2_port = Some(3336);
-    config.bitcoin_cash_network = Some(network);
-    config.bootstrap_address = bitcoin_cash_donation_cashaddr(network).to_string();
-    assert_eq!(config.port, Some(3333));
+    if let Some(network) = network {
+        config.chain = Chain::BitcoinCash;
+        config.bitcoin_cash_network = Some(network);
+        config.bootstrap_address = bitcoin_cash_donation_cashaddr(network).to_string();
+    }
+    assert_eq!(config.port, None);
+    assert_eq!(config.sv2_port, Some(3336));
     config
 }
 
-/// Bitcoin Cash mainnet serves Stratum V2 alone: a Stratum V1 port there is
-/// a config error, not a listener.
-#[test]
-fn bitcoin_cash_mainnet_refuses_a_stratum_v1_port() {
-    let error = bitcoin_cash_config_with_stratum_v1(BitcoinCashNetwork::Mainnet)
-        .parse()
-        .unwrap_err();
-    assert!(
-        error
-            .message
-            .contains("port (Stratum V1) is not allowed on Bitcoin Cash mainnet"),
-        "unexpected message: {}",
-        error.message
-    );
+/// Every chain and network a node can run on.
+const EVERY_NETWORK: [Option<BitcoinCashNetwork>; 5] = [
+    None,
+    Some(BitcoinCashNetwork::Mainnet),
+    Some(BitcoinCashNetwork::Chipnet),
+    Some(BitcoinCashNetwork::Scalenet),
+    Some(BitcoinCashNetwork::Regtest),
+];
 
-    let mut config = bitcoin_cash_config_with_stratum_v1(BitcoinCashNetwork::Mainnet);
-    config.port = None;
-    let parsed = config.parse().unwrap();
-    assert_eq!(parsed.port, None);
-    assert_eq!(parsed.sv2_port, Some(3336));
-}
-
-/// The test networks keep Stratum V1 as an opt-in, for test miners that
-/// speak nothing else.
+/// Miners connect over Stratum V2 alone, on every chain and network.
 #[test]
-fn bitcoin_cash_test_networks_keep_an_opt_in_stratum_v1_port() {
-    for network in [
-        BitcoinCashNetwork::Chipnet,
-        BitcoinCashNetwork::Scalenet,
-        BitcoinCashNetwork::Regtest,
-    ] {
-        let parsed = bitcoin_cash_config_with_stratum_v1(network)
+fn every_network_parses_with_stratum_v2_alone() {
+    for network in EVERY_NETWORK {
+        let parsed = listener_config(network)
             .parse()
             .unwrap_or_else(|error| panic!("{network:?}: {}", error.message));
-        assert_eq!(parsed.port, Some(3333), "{network:?}");
+        assert_eq!(parsed.port, None, "{network:?}");
         assert_eq!(parsed.sv2_port, Some(3336), "{network:?}");
     }
 }
 
-/// Stratum V1 over TLS is still Stratum V1: Bitcoin Cash mainnet refuses a
-/// TLS listener as it refuses the plain one.
+/// A node without a Stratum V2 port could take no work.
 #[test]
-fn bitcoin_cash_mainnet_refuses_a_stratum_v1_tls_port() {
-    let mut config = bitcoin_cash_config_with_stratum_v1(BitcoinCashNetwork::Mainnet);
-    config.port = None;
-    config.tls_port = Some(3334);
-    config.tls_cert_path = Some("/etc/ssl/cert.pem".to_string());
-    config.tls_key_path = Some("/etc/ssl/key.pem".to_string());
-
-    let error = config.parse().unwrap_err();
-
-    assert!(
-        error
-            .message
-            .contains("tls_port (Stratum V1 over TLS) is not allowed on Bitcoin Cash mainnet"),
-        "unexpected message: {}",
-        error.message
-    );
+fn every_network_requires_an_sv2_port() {
+    for network in EVERY_NETWORK {
+        let mut config = listener_config(network);
+        config.sv2_port = None;
+        let error = config.parse().unwrap_err();
+        assert_eq!(
+            error.message, "sv2_port is required: miners connect over Stratum V2",
+            "{network:?}"
+        );
+    }
 }
 
-/// On a test network the TLS listener needs no plain Stratum V1 port beside
-/// it.
+/// A Stratum V1 port is refused on every chain and network, test networks
+/// included, and with or without a Stratum V2 port beside it.
 #[test]
-fn bitcoin_cash_chipnet_takes_a_tls_port_without_a_plain_port() {
-    let mut config = bitcoin_cash_config_with_stratum_v1(BitcoinCashNetwork::Chipnet);
-    config.port = None;
-    config.tls_port = Some(3334);
-    config.tls_cert_path = Some("/etc/ssl/cert.pem".to_string());
-    config.tls_key_path = Some("/etc/ssl/key.pem".to_string());
-
-    let parsed = config.parse().unwrap();
-
-    assert_eq!(parsed.port, None);
-    assert_eq!(parsed.tls_port, Some(3334));
-    assert_eq!(parsed.sv2_port, Some(3336));
+fn every_network_refuses_a_stratum_v1_port() {
+    for network in EVERY_NETWORK {
+        for sv2_port in [Some(3336), None] {
+            let mut config = listener_config(network);
+            config.port = Some(3333);
+            config.sv2_port = sv2_port;
+            let error = config.parse().unwrap_err();
+            assert!(
+                error.message.starts_with(
+                    "port (Stratum V1) is not supported: miners connect over Stratum V2 only"
+                ),
+                "{network:?} {sv2_port:?}: {}",
+                error.message
+            );
+            assert!(error.message.contains("Pickaxe"), "{}", error.message);
+        }
+    }
 }
 
-/// The TLS listener cannot share the Stratum V2 port.
+/// Stratum V1 over TLS is still Stratum V1: each of its three settings is
+/// refused alone, on every chain and network.
 #[test]
-fn a_tls_port_equal_to_the_sv2_port_is_refused() {
-    let mut config = bitcoin_cash_config_with_stratum_v1(BitcoinCashNetwork::Chipnet);
-    config.tls_port = Some(3336);
-    config.tls_cert_path = Some("/etc/ssl/cert.pem".to_string());
-    config.tls_key_path = Some("/etc/ssl/key.pem".to_string());
-
-    let error = config.parse().unwrap_err();
-
-    assert_eq!(error.message, "tls_port 3336 must differ from sv2_port");
-}
-
-/// A Bitcoin node keeps Stratum V1 on `port`, but one with no stratum
-/// listener at all could take no work.
-#[test]
-fn bitcoin_requires_a_stratum_listener() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.port = None;
-    config.sv2_port = None;
-
-    let error = config.parse().unwrap_err();
-    assert!(
-        error.message.contains("port or sv2_port is required"),
-        "unexpected message: {}",
-        error.message
-    );
+fn every_network_refuses_each_stratum_v1_tls_setting() {
+    for network in EVERY_NETWORK {
+        for setting in ["tls_port", "tls_cert_path", "tls_key_path"] {
+            let mut config = listener_config(network);
+            match setting {
+                "tls_port" => config.tls_port = Some(3334),
+                "tls_cert_path" => config.tls_cert_path = Some("/etc/ssl/cert.pem".to_string()),
+                _ => config.tls_key_path = Some("/etc/ssl/key.pem".to_string()),
+            }
+            let error = config.parse().unwrap_err();
+            assert!(
+                error.message.starts_with(
+                    "tls_port, tls_cert_path and tls_key_path (Stratum V1 over TLS) are not supported"
+                ),
+                "{network:?} {setting}: {}",
+                error.message
+            );
+        }
+    }
 }
 
 #[test]
@@ -1486,50 +1486,25 @@ fn load_rejects_zero_api_port() {
 }
 
 #[test]
-fn tls_listener_with_all_three_keys_parses() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.tls_port = Some(3334);
-    config.tls_cert_path = Some("/etc/ssl/cert.pem".to_string());
-    config.tls_key_path = Some("/etc/ssl/key.pem".to_string());
-
-    let parsed = config.parse().unwrap();
-
-    assert_eq!(parsed.tls_port, Some(3334));
-    assert_eq!(parsed.tls_cert_path.as_deref(), Some("/etc/ssl/cert.pem"));
-    assert_eq!(parsed.tls_key_path.as_deref(), Some("/etc/ssl/key.pem"));
+fn load_rejects_zero_max_requests_per_second() {
+    with_var("P2POOL_NETWORK__MAX_REQUESTS_PER_SECOND", Some("0"), || {
+        let error = Config::load("../config.sample.toml").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "network.max_requests_per_second must be non-zero"
+        );
+    });
 }
 
 #[test]
-fn tls_listener_with_only_the_certificate_path_is_rejected() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.tls_cert_path = Some("/etc/ssl/cert.pem".to_string());
-
-    let error = config.parse().unwrap_err();
-
-    assert!(
-        error.message.contains("tls_port") && error.message.contains("tls_key_path"),
-        "unexpected message: {}",
-        error.message
-    );
+fn load_accepts_one_max_request_per_second() {
+    with_var("P2POOL_NETWORK__MAX_REQUESTS_PER_SECOND", Some("1"), || {
+        let config = Config::load("../config.sample.toml").unwrap();
+        assert_eq!(config.network.max_requests_per_second, 1);
+    });
 }
 
-#[test]
-fn tls_port_equal_to_the_plain_port_is_rejected() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.port = Some(3333);
-    config.tls_port = Some(3333);
-    config.tls_cert_path = Some("/etc/ssl/cert.pem".to_string());
-    config.tls_key_path = Some("/etc/ssl/key.pem".to_string());
-
-    let error = config.parse().unwrap_err();
-
-    assert!(
-        error.message.contains("tls_port"),
-        "unexpected message: {}",
-        error.message
-    );
-}
-
+/// A node that sets none of the Stratum V1 over TLS settings parses.
 #[test]
 fn tls_listener_absent_parses_as_before() {
     let config = StratumConfig::<Raw>::new_for_test_default();
