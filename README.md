@@ -5,14 +5,18 @@
 
 # P2Poolv2 for Bitcoin Cash
 
-**Mission:** Replace pool operators with miners
+> **Mission:** Replace pool operators with miners
 
-A peer-to-peer Bitcoin Cash mining pool. Each miner runs a node next to
-its own Bitcoin Cash Node (BCHN), builds its own block templates, and
-agrees on a share chain with its peers instead of trusting a pool
-operator. Every block the pool finds pays the miners directly in its
-coinbase: nothing is held, and nobody has to sign before a miner owns
-its payout.
+P2Poolv2 for Bitcoin Cash is a peer-to-peer Bitcoin Cash mining pool where
+miners coordinate directly and verify their rewards without a pool operator.
+
+1. Share chain with uncles: all your work is accounted for.
+2. Every miner paid in the coinbase: no custody, nothing to sign before a
+   miner owns its payout.
+3. Share trading: sell a share's payout for BCH with a hash time locked
+   contract.
+4. Your node, or none: mine with BCHN, BCHD or Knuth building your own
+   templates, or with no node at all at a public P2Pool instance.
 
 This is a fork of [P2Poolv2](https://github.com/p2poolv2/p2poolv2), the
 peer-to-peer Bitcoin pool. Its share chain with uncles, PPLNS
@@ -22,6 +26,70 @@ Bitcoin Cash and adds what Bitcoin Cash makes possible. Upstream's chat
 is on [Matrix](https://matrix.to/#/#p2poolv2:matrix.org), its design
 notes on its [wiki](https://github.com/p2poolv2/p2poolv2/wiki) and
 [docs](https://github.com/p2poolv2/docs).
+
+## How Pickaxe, Knuth and P2Pool fit together
+
+```
+  native SV2               with Pickaxe
+
+  SV2 ASICs                SV1 or SV2 ASICs
+      |                          |
+      v                          v
+  your Knuth                Pickaxe <-- your Knuth, BCHN or BCHD
+      |                          |
+      +-------------+------------+
+                    |  SV2 + Noise, Job Declaration,
+                    |  Coinbase-Only recommended
+                    v
+  SV2 ASICs --> P2Pool node <-- share chain --> other P2Pool nodes
+  with no node      ^               TCP or Tor onion
+                    |
+                    +-- templates: BCHN over RPC, or over SV2 from Knuth,
+                        bchn-sv2-bridge or Pickaxe beside the P2Pool node
+```
+
+- **Knuth** speaks Stratum V2 itself. It serves SV2 devices on your network,
+  builds their templates from your own mempool and declares each job to a
+  P2Pool node (Coinbase-Only keeps your transactions on your side), so SV2
+  devices need no other software. Beside a P2Pool node it is also a
+  Template Provider (`template_source = "sv2"`) that pushes each new
+  template over SV2; the node keeps its RPC login to check them.
+- **Pickaxe** manages the devices and translates for Stratum V1 ones. With
+  BCHN or BCHD, which speak no Stratum V2, Pickaxe reads the node and
+  declares the jobs itself.
+- **BCHN** serves a P2Pool node over RPC, or over SV2 through
+  [bchn-sv2-bridge](https://github.com/danhaus93-ops/bchn-sv2-bridge) or
+  Pickaxe's template server (`pickaxe stratum-v2 serve --tp-listen`).
+
+Connecting to a P2Pool node, from the commands in
+[docs/connecting-a-miner.md](docs/connecting-a-miner.md):
+
+```sh
+# SV2 device, no node of your own
+#   URL:  stratum2+tcp://<node>:3336/<authority key>
+#   User: <payout address>.<worker>,p2p=<share address>
+
+# SV1 device through Pickaxe, no node of your own
+pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
+  --upstream <node>:3336 --upstream-key <authority key> \
+  --upstream-user <payout address>.<worker>,p2p=<share address>
+
+# SV1 device through Pickaxe to your Knuth (Knuth declares the jobs)
+pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
+  --upstream <Knuth computer>:8442 --upstream-key <Knuth key> \
+  --upstream-user <worker>
+
+# Your BCHN or BCHD: Pickaxe declares the jobs
+pickaxe stratum-v2 serve --sv1-listen <Pickaxe computer>:3333 \
+  --upstream <node>:3336 --upstream-key <authority key> \
+  --upstream-user <payout address>.<worker>,p2p=<share address> \
+  --job-declaration coinbase
+```
+
+Knuth settings for Job Declaration are in
+[docs/connecting-a-miner.md](docs/connecting-a-miner.md#knuth), and a P2Pool
+node of your own beside BCHN, BCHD or Knuth in
+[docs/bch-quickstart.md](docs/bch-quickstart.md).
 
 Status: **alpha.** The pool runs on chipnet; mainnet has not started.
 Try it on regtest or chipnet first.
