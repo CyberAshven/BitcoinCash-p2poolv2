@@ -90,18 +90,25 @@ impl FoundBlockResponse {
 
 /// Reads the coinbase tag each response row's share body carries, straight
 /// from the chain store: one lookup per row, no cache, so a tag that arrives
-/// with a body synced later shows on the next request. A `share_blockhash`
-/// that does not parse back (the response carries it as display text) leaves
-/// the tag `None`, the same answer a pruned body gives, rather than failing
-/// the whole list.
+/// with a body synced later shows on the next request. Each lookup reads the
+/// stored bitcoin coinbase alone, not the whole share body, so a request
+/// costs one coinbase read per row. A `share_blockhash` that does not parse
+/// back (the response carries it as display text), or a store read that
+/// fails, leaves the tag `None`, the same answer a pruned body gives, rather
+/// than failing the whole list.
 fn attach_coinbase_tags(response: &mut [FoundBlockResponse], state: &AppState) {
     for block in response.iter_mut() {
         block.coinbase_tag = block
             .share_blockhash
             .parse::<BlockHash>()
             .ok()
-            .and_then(|hash| state.chain_store_handle.get_share(&hash))
-            .and_then(|share| share.coinbase_tag());
+            .and_then(|hash| {
+                state
+                    .chain_store_handle
+                    .get_share_coinbase_tag(&hash)
+                    .ok()
+                    .flatten()
+            });
     }
 }
 

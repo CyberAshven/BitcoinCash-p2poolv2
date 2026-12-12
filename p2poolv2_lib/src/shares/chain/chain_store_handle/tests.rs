@@ -1723,3 +1723,61 @@ async fn test_effort_inputs_on_a_bitcoin_node_has_no_chain_difficulty() {
     assert_eq!(inputs.work, Some(900_000.0));
     assert_eq!(inputs.chain_difficulty, None);
 }
+
+/// The coinbase-only read gives the same tag the whole share does.
+#[tokio::test]
+async fn test_get_share_coinbase_tag_matches_the_tag_of_the_whole_share() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let blocks = build_confirmed_test_chain(&chain_store_handle, 2).await;
+    let hash = blocks[2].block_hash();
+    let whole_share_tag = chain_store_handle.get_share(&hash).unwrap().coinbase_tag();
+
+    let tag = chain_store_handle.get_share_coinbase_tag(&hash).unwrap();
+
+    assert_eq!(tag.as_deref(), Some("P2Poolv2"));
+    assert_eq!(tag, whole_share_tag);
+}
+
+/// A share the store does not hold has no tag, and that is not an error.
+#[tokio::test]
+async fn test_get_share_coinbase_tag_is_none_for_an_unknown_share() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+
+    assert_eq!(
+        chain_store_handle
+            .get_share_coinbase_tag(&BlockHash::all_zeros())
+            .unwrap(),
+        None
+    );
+}
+
+/// Pruning a body deletes its coinbase, so the tag goes with it, while the
+/// share just above the pruned range keeps its tag.
+#[tokio::test]
+async fn test_get_share_coinbase_tag_is_none_once_the_body_is_pruned() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+    let pruned = blocks[1].block_hash();
+    let kept = blocks[3].block_hash();
+    assert!(
+        chain_store_handle
+            .get_share_coinbase_tag(&pruned)
+            .unwrap()
+            .is_some()
+    );
+
+    chain_store_handle.prune_block_bodies(1, 3).await.unwrap();
+
+    assert_eq!(
+        chain_store_handle.get_share_coinbase_tag(&pruned).unwrap(),
+        None
+    );
+    assert!(chain_store_handle.get_share(&pruned).is_none());
+    assert_eq!(
+        chain_store_handle
+            .get_share_coinbase_tag(&kept)
+            .unwrap()
+            .as_deref(),
+        Some("P2Poolv2")
+    );
+}
