@@ -2248,8 +2248,10 @@ impl Config {
         Ok(())
     }
 
-    /// Validate the stratum difficulty settings. `load` calls this; any
-    /// other loader of a `Config` should call it too.
+    /// Validate the stratum difficulty settings: all are non-zero,
+    /// minimum is not above maximum, and start lies within minimum and
+    /// maximum (maximum only when set). `load` calls this; any other
+    /// loader of a `Config` should call it too.
     pub fn validate_stratum_difficulties(&self) -> Result<(), config::ConfigError> {
         if self.stratum.start_difficulty == 0 {
             return Err(config::ConfigError::Message(
@@ -2272,6 +2274,18 @@ impl Config {
             return Err(config::ConfigError::Message(
                 "stratum.minimum_difficulty must not be above stratum.maximum_difficulty"
                     .to_string(),
+            ));
+        }
+        if self.stratum.start_difficulty < self.stratum.minimum_difficulty {
+            return Err(config::ConfigError::Message(
+                "stratum.start_difficulty must not be below stratum.minimum_difficulty".to_string(),
+            ));
+        }
+        if let Some(maximum) = self.stratum.maximum_difficulty
+            && self.stratum.start_difficulty > maximum
+        {
+            return Err(config::ConfigError::Message(
+                "stratum.start_difficulty must not be above stratum.maximum_difficulty".to_string(),
             ));
         }
         Ok(())
