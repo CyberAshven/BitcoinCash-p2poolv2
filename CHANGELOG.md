@@ -380,6 +380,9 @@ format and genesis re-pin.
 
 ### Changed
 
+- `mode = "hydrapool"` is refused at startup on every chain, Bitcoin too, not
+  only on Bitcoin Cash. Hydrapool's code stays as upstream has it, but no
+  configuration turns it on; nodes run the share chain only.
 - A Bitcoin Cash template too full for the pool's coinbase is trimmed
   instead of withdrawn: the node drops BCHN's transactions with the lowest
   fee per byte, never one a kept transaction spends, until the coinbase

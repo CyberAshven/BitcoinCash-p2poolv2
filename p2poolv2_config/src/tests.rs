@@ -884,20 +884,26 @@ fn parse_rejects_a_network_with_no_share_address_prefix() {
     );
 }
 
-/// Hydrapool builds no share commitment, so it needs no share address and
-/// must not be held to a rule that does not apply to it.
+/// Hydrapool is refused for what it is, whatever else the config says: on a
+/// network a share chain node could not use, the refusal names Hydrapool.
 #[test]
-fn parse_allows_an_unusable_network_in_hydrapool_mode() {
+fn parse_refuses_hydrapool_on_an_unusable_network() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.network = Network::Testnet;
     config.mode = PoolMode::Hydrapool;
     config.miner_address = None;
 
-    assert!(config.parse().is_ok());
+    let error = config.parse().unwrap_err();
+
+    assert!(
+        error.message.contains("mode hydrapool is not available"),
+        "unexpected message: {}",
+        error.message
+    );
 }
 
-/// A Bitcoin Cash node runs the share chain only: Hydrapool is refused at
-/// startup, before any other Bitcoin Cash setting is read.
+/// Hydrapool is refused at startup on every chain: on Bitcoin Cash, before
+/// any other Bitcoin Cash setting is read, and on Bitcoin too.
 #[test]
 fn bitcoin_cash_refuses_hydrapool_mode() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
@@ -908,11 +914,43 @@ fn bitcoin_cash_refuses_hydrapool_mode() {
     let error = config.parse().unwrap_err();
 
     assert!(
-        error
-            .message
-            .contains("mode hydrapool is not available when chain is bitcoin-cash"),
+        error.message.contains("mode hydrapool is not available"),
         "unexpected message: {}",
         error.message
+    );
+}
+
+#[test]
+fn bitcoin_refuses_hydrapool_mode() {
+    let mut config = StratumConfig::<Raw>::new_for_test_default();
+    config.chain = Chain::Bitcoin;
+    config.mode = PoolMode::Hydrapool;
+
+    let error = config.parse().unwrap_err();
+
+    assert!(
+        error.message.contains("mode hydrapool is not available"),
+        "unexpected message: {}",
+        error.message
+    );
+}
+
+#[test]
+fn bitcoin_cash_accepts_p2poolv2_mode() {
+    let mut config = StratumConfig::<Raw>::new_for_test_default();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
+    config.mode = PoolMode::P2poolv2;
+
+    let result = config.parse();
+
+    assert!(
+        result
+            .as_ref()
+            .err()
+            .is_none_or(|error| !error.message.contains("hydrapool")),
+        "p2poolv2 mode must not be refused as hydrapool: {:?}",
+        result.err().map(|error| error.message)
     );
 }
 
@@ -1175,9 +1213,9 @@ fn test_pool_mode_defaults_to_p2poolv2_in_test_helper() {
 #[test]
 fn test_pool_mode_survives_parse() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.mode = PoolMode::Hydrapool;
+    config.mode = PoolMode::P2poolv2;
     let parsed = config.parse().unwrap();
-    assert_eq!(parsed.mode, PoolMode::Hydrapool);
+    assert_eq!(parsed.mode, PoolMode::P2poolv2);
 }
 
 #[test]
