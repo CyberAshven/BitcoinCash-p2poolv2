@@ -22,8 +22,14 @@
 //!   node before its children, and the child nodes of the other accepted
 //!   rates, so a tree someone else started at 2 or 3 satoshis per byte is
 //!   finished too;
-//! - rebroadcasts until every node transaction of one root variant is
-//!   confirmed for `SETTLED_TIPS` tips in a row, then marks the tree executed;
+//! - rebroadcasts until the tree has looked settled for `SETTLED_TIPS` tips
+//!   in a row, then marks the tree executed. It looks settled when every
+//!   node transaction of one root variant is confirmed, or when the
+//!   coinbase's tree output is spent on chain and no node transaction is
+//!   accepted or refused (`settles_without_any_waiting_transaction`): BCHN
+//!   and Knuth answer "already in chain" only while a confirmed transaction
+//!   has an unspent output, and "missing inputs" once every output is
+//!   spent, as for each inner node of a three-level tree;
 //! - drops the record of a block BCHN still does not know after
 //!   `UNKNOWN_BLOCK_TIP_LIMIT` new tips, counted only outside initial block
 //!   download, so minimum-difficulty claims on test networks cannot build an
@@ -335,6 +341,35 @@ impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
         }
     }
 
+    /// Whether `stored`'s tree has settled on this tip though no root variant
+    /// answered "already in chain" for every node transaction: every node
+    /// transaction broadcast this round answered "already in chain" or
+    /// "missing inputs", none accepted or refused
+    /// (`none_accepted_or_refused`), and the coinbase's tree output is spent
+    /// on the node's chain.
+    ///
+    /// BCHN, BCHD and Knuth answer "already in chain" only while a confirmed
+    /// transaction has an unspent output, and "missing inputs" once all its
+    /// outputs are spent: every inner node of a three-level tree, whose
+    /// leaves spend it in the same block, and any node whose payees spend
+    /// their outputs at once. Only a root variant can spend the tree output,
+    /// so a spent tree output means one root is confirmed. Below a confirmed
+    /// node "missing inputs" means confirmed too: the covenant fixes the one
+    /// transaction that can spend each node's coin, so the coin is gone only
+    /// once that child spent it, and a child still in the mempool is
+    /// accepted again. The other variants miss inputs that never existed.
+    async fn settles_without_any_waiting_transaction(
+        &self,
+        stored: &StoredPayoutTree,
+        none_accepted_or_refused: bool,
+    ) -> bool {
+        none_accepted_or_refused
+            && matches!(
+                self.node.unspent_on_chain(stored.root_outpoint()).await,
+                Ok(false)
+            )
+    }
+
     /// Broadcast one tree if it is mature, and mark it executed once it has
     /// settled.
     async fn execute_tree(
@@ -396,6 +431,7 @@ impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
             }
         };
         let mut confirmed_variant = false;
+        let mut none_accepted_or_refused = true;
         for fee_rate in BCH_TREE_FEE_RATES {
             let Some(transactions) = tree.node_transactions(fee_rate, stored.root_outpoint())
             else {
@@ -406,7 +442,12 @@ impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
             let mut root_confirmed = false;
             let mut descendants_confirmed = true;
             for (index, transaction) in transactions.iter().enumerate().skip(skip) {
-                match self.node.send_raw_transaction(transaction).await {
+                let outcome = self.node.send_raw_transaction(transaction).await;
+                none_accepted_or_refused &= matches!(
+                    outcome,
+                    BroadcastOutcome::InChain | BroadcastOutcome::MissingInputs
+                );
+                match outcome {
                     BroadcastOutcome::InChain => {
                         // A confirmed descendant also proves its root was
                         // confirmed, even after every root output is spent.
@@ -441,8 +482,12 @@ impl<N: TreeExecutionNode> PayoutTreeExecutor<N> {
             }
             confirmed_variant |= root_confirmed && descendants_confirmed;
         }
+        let settled_on_this_tip = confirmed_variant
+            || self
+                .settles_without_any_waiting_transaction(stored, none_accepted_or_refused)
+                .await;
         let settled = self.settled_tips.entry(stored.coinbase_txid).or_insert(0);
-        if !confirmed_variant {
+        if !settled_on_this_tip {
             *settled = 0;
             return;
         }

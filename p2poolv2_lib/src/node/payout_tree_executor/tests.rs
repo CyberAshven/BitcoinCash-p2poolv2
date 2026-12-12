@@ -470,6 +470,121 @@ async fn a_501_payee_tree_settles_only_after_one_whole_variant_is_confirmed() {
     }
 }
 
+/// A one-node tree whose payees spent both outputs: BCHN answers "missing
+/// inputs" for the confirmed root and for every other variant, and the
+/// coinbase's tree output is spent, so the tree settles.
+#[tokio::test]
+async fn a_one_node_tree_whose_payees_spent_every_output_settles_after_six_tips() {
+    let stored = stored_tree(3);
+    let coinbase_txid = stored.coinbase_txid;
+    let mut store = store_with(stored);
+    store
+        .expect_mark_payout_tree_executed()
+        .withf(move |txid| *txid == coinbase_txid)
+        .times(1)
+        .returning(|_| Ok(()));
+    let node = FakeNode::new(150);
+    *node.outcome.lock().unwrap() = BroadcastOutcome::MissingInputs;
+    *node.root_unspent.lock().unwrap() = false;
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1);
+
+    for byte in 1..=SETTLED_TIPS as u8 {
+        node.advance_tip(byte);
+        executor.execute_round().await;
+    }
+}
+
+/// 501 payees make a root and two leaves. The root's outputs are spent by
+/// both leaves, one leaf still has an unspent payee output and the other's
+/// payees spent all of theirs: "missing inputs", "already in chain",
+/// "missing inputs". Every node is confirmed, so the tree settles.
+#[tokio::test]
+async fn a_tree_with_a_leaf_its_payees_emptied_settles_after_six_tips() {
+    let stored = stored_tree(501);
+    let coinbase_txid = stored.coinbase_txid;
+    let transactions = stored
+        .tree()
+        .unwrap()
+        .node_transactions(1, stored.root_outpoint())
+        .unwrap();
+    let mut store = store_with(stored);
+    store
+        .expect_mark_payout_tree_executed()
+        .withf(move |txid| *txid == coinbase_txid)
+        .times(1)
+        .returning(|_| Ok(()));
+    let node = FakeNode::new(150);
+    *node.outcome.lock().unwrap() = BroadcastOutcome::MissingInputs;
+    *node.root_unspent.lock().unwrap() = false;
+    node.transaction_outcomes
+        .lock()
+        .unwrap()
+        .insert(transactions[1].compute_txid(), BroadcastOutcome::InChain);
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1);
+
+    for byte in 1..=SETTLED_TIPS as u8 {
+        node.advance_tip(byte);
+        executor.execute_round().await;
+    }
+}
+
+/// The root's outputs are spent, but one leaf is still in the mempool: BCHN
+/// accepts it again, and the tree stays open.
+#[tokio::test]
+async fn a_spent_root_with_a_leaf_still_in_the_mempool_stays_pending() {
+    let stored = stored_tree(501);
+    let transactions = stored
+        .tree()
+        .unwrap()
+        .node_transactions(1, stored.root_outpoint())
+        .unwrap();
+    let mut store = store_with(stored);
+    store.expect_mark_payout_tree_executed().never();
+    let node = FakeNode::new(150);
+    *node.outcome.lock().unwrap() = BroadcastOutcome::MissingInputs;
+    *node.root_unspent.lock().unwrap() = false;
+    node.transaction_outcomes
+        .lock()
+        .unwrap()
+        .insert(transactions[1].compute_txid(), BroadcastOutcome::InChain);
+    node.transaction_outcomes
+        .lock()
+        .unwrap()
+        .insert(transactions[2].compute_txid(), BroadcastOutcome::Accepted);
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1);
+
+    for byte in 1..=(SETTLED_TIPS as u8 + 2) {
+        node.advance_tip(byte);
+        executor.execute_round().await;
+    }
+
+    assert_eq!(
+        executor.settled_tips.values().copied().collect::<Vec<_>>(),
+        vec![0]
+    );
+}
+
+/// "Missing inputs" everywhere proves nothing while the coinbase's tree
+/// output is unspent: no root is confirmed.
+#[tokio::test]
+async fn missing_inputs_with_the_tree_output_unspent_stay_pending() {
+    let mut store = store_with(stored_tree(3));
+    store.expect_mark_payout_tree_executed().never();
+    let node = FakeNode::new(150);
+    *node.outcome.lock().unwrap() = BroadcastOutcome::MissingInputs;
+    let mut executor = PayoutTreeExecutor::new(node.clone(), store, payout_tree_channel().1);
+
+    for byte in 1..=(SETTLED_TIPS as u8 + 2) {
+        node.advance_tip(byte);
+        executor.execute_round().await;
+    }
+
+    assert_eq!(
+        executor.settled_tips.values().copied().collect::<Vec<_>>(),
+        vec![0]
+    );
+}
+
 #[tokio::test]
 async fn an_unknown_block_is_aged_once_per_new_bch_tip() {
     let stored = stored_tree(3);

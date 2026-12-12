@@ -682,6 +682,15 @@ format and genesis re-pin.
 - `just setup-dev` runs under dash, the `sh` of Debian and Ubuntu, which has
   no `pipefail`. The README lists the native build dependencies and
   cargo-nextest (upstream `p2poolv2` #888).
+- A payout tree whose inner node transactions had every output spent was
+  never marked executed, and was broadcast again on every new tip for ever:
+  BCHN and Knuth answer "missing inputs" (-25) for a confirmed transaction
+  once all its outputs are spent, not "already in chain" (-27). That is
+  every three-level tree, whose middle nodes its leaves spend in the same
+  block, and any node whose payees spend their outputs at once. The
+  executor now also settles a tree whose coinbase output is spent on chain
+  and whose node transactions all answer -27 or -25, none accepted or
+  refused. No money was at risk.
 - The share-trade guide's chipnet example set the buyer's BCH refund at the
   block height plus 72. Since one-minute blocks a lock height counts
   ten-minute units, so that refund opened months later, and the seller could
