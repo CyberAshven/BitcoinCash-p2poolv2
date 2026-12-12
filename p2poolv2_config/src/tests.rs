@@ -1486,6 +1486,25 @@ fn load_rejects_zero_api_port() {
 }
 
 #[test]
+fn load_rejects_zero_max_requests_per_second() {
+    with_var("P2POOL_NETWORK__MAX_REQUESTS_PER_SECOND", Some("0"), || {
+        let error = Config::load("../config.sample.toml").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "network.max_requests_per_second must be non-zero"
+        );
+    });
+}
+
+#[test]
+fn load_accepts_one_max_request_per_second() {
+    with_var("P2POOL_NETWORK__MAX_REQUESTS_PER_SECOND", Some("1"), || {
+        let config = Config::load("../config.sample.toml").unwrap();
+        assert_eq!(config.network.max_requests_per_second, 1);
+    });
+}
+
+#[test]
 fn tls_listener_with_all_three_keys_parses() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.tls_port = Some(3334);
