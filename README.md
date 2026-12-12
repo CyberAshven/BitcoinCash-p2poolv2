@@ -18,15 +18,6 @@ miners coordinate directly and verify their rewards without a pool operator.
 4. Your node, or none: mine with BCHN, BCHD or Knuth building your own
    templates, or with no node at all at a public P2Pool instance.
 
-This is a fork of [P2Poolv2](https://github.com/p2poolv2/p2poolv2), the
-peer-to-peer Bitcoin pool. Its share chain with uncles, PPLNS
-accounting, Stratum server, storage and P2P network are the work of the
-P2Poolv2 developers (see [AUTHORS](AUTHORS)); this fork ports them to
-Bitcoin Cash and adds what Bitcoin Cash makes possible. Upstream's chat
-is on [Matrix](https://matrix.to/#/#p2poolv2:matrix.org), its design
-notes on its [wiki](https://github.com/p2poolv2/p2poolv2/wiki) and
-[docs](https://github.com/p2poolv2/docs).
-
 ## How Pickaxe, Knuth and P2Pool fit together
 
 ```
