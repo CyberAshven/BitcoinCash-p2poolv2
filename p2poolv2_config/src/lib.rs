@@ -1530,8 +1530,9 @@ pub struct NetworkConfig {
     pub blocked_ips: Vec<String>,
     /// Optional external address override for nodes behind NAT.
     /// If set, this address is advertised to peers via the identify protocol.
-    /// Format: Multiaddr string, e.g. "/ip4/203.0.113.1/tcp/6884", or a Tor
-    /// onion service's "/onion3/<address>:6884".
+    /// Format: Multiaddr string, e.g. "/ip4/203.0.113.1/tcp/6884", a Tor
+    /// onion service's "/onion3/<address>:6884", or an I2P destination's
+    /// "/garlic32/<address>".
     #[serde(default)]
     pub external_address: Option<String>,
     // Fall back to the built-in DNS seeds for this network when no peer is
@@ -1552,19 +1553,19 @@ pub struct NetworkConfig {
     /// `proxy_clearnet` is on.
     #[serde(default)]
     pub tor_proxy: Option<String>,
-    /// Announce this node only as a Tor onion service, as Bitcoin Cash
-    /// Node's `-discover=0` with an onion `-externalip`: peers learn only an
-    /// `/onion3` `external_address`, or the service `listen_onion` makes.
-    /// The node takes no address from what peers observe, never makes a
-    /// listen address its external one, and sends no listen addresses
-    /// through Identify. A non-onion `external_address` stops it at start.
-    /// It announces on Nostr only when it reaches the relays through Tor,
-    /// as a node that opens no clearnet connection of its own does
-    /// (`proxy_clearnet`, or an onion-only `onlynet`): a relay it reached
-    /// directly would see its IP beside its onion address. An `onlynet`
-    /// without `"ipv4"` and `"ipv6"` turns this on too
-    /// ([`NetworkConfig::announces_only_onion`]). It governs what the node
-    /// announces, not what it dials. Default false.
+    /// Announce this node only as a Tor onion service or I2P destination,
+    /// as Bitcoin Cash Node's `-discover=0` with an onion `-externalip`:
+    /// peers learn only an `/onion3` or `/garlic32` `external_address`, or
+    /// the services `listen_onion` and `listen_i2p` make. The node takes no
+    /// address from what peers observe, never makes a listen address its
+    /// external one, and sends no listen addresses through Identify. An IP
+    /// `external_address` stops it at start. It announces on Nostr only
+    /// when it reaches the relays through Tor, as a node that opens no
+    /// clearnet connection of its own does (`proxy_clearnet`, or an
+    /// `onlynet` without `"ipv4"` and `"ipv6"`): a relay it reached directly
+    /// would see its IP beside its onion or I2P address. Such an `onlynet`
+    /// turns this on too ([`NetworkConfig::announces_no_clearnet`]). It
+    /// governs what the node announces, not what it dials. Default false.
     #[serde(default)]
     pub onion_only: bool,
     /// Make this node a Tor onion service through Tor's control port
@@ -1590,6 +1591,23 @@ pub struct NetworkConfig {
     /// stronger choice.
     #[serde(default)]
     pub tor_password: Option<String>,
+    /// The SAM bridge of an I2P router, `host:port`, as Bitcoin Core's
+    /// `-i2psam` (i2pd and Java I2P listen on `127.0.0.1:7656`). Set, the
+    /// node opens an I2P session there, dials `/garlic32/<address>` peers
+    /// through it, and with `listen_i2p` accepts I2P peers too. I2P speaks
+    /// no ports: SAM 3.1, as Bitcoin Core, so an I2P address has none.
+    /// Unset, the node neither dials nor learns I2P addresses.
+    #[serde(default)]
+    pub i2p_sam: Option<String>,
+    /// Accept I2P peers, as Bitcoin Core's `-i2pacceptincoming`: the node's
+    /// I2P destination forwards inbound streams to its `listen_address`,
+    /// and peers reach it at `/garlic32/<address>`. The destination's key is
+    /// kept in `i2p_private_key` beside the store, so the address survives
+    /// restarts; with `ephemeral_node_key` it is new on every start. Off,
+    /// or when the node does not listen, the session is transient and only
+    /// dials. Needs `i2p_sam`. Default true.
+    #[serde(default = "default_listen_i2p")]
+    pub listen_i2p: bool,
     /// Dial IPv4, IPv6 and host-name peers through `tor_proxy` too, names
     /// unresolved, as Bitcoin Cash Node's `-proxy` does. The node's own TCP
     /// then only listens, and it resolves no host name itself: DNS seeds are
@@ -1599,15 +1617,18 @@ pub struct NetworkConfig {
     #[serde(default)]
     pub proxy_clearnet: bool,
     /// The networks the node dials peers on, as Bitcoin Cash Node's
-    /// `-onlynet`: any of `"ipv4"`, `"ipv6"` and `"onion"`. Unset, it dials
-    /// IPv4, IPv6 and, through a Tor proxy, onion peers. A host name is
+    /// `-onlynet`: any of `"ipv4"`, `"ipv6"`, `"onion"` and `"i2p"`. Unset,
+    /// it dials IPv4, IPv6, through a Tor proxy onion peers and through an
+    /// I2P SAM bridge (`i2p_sam`) I2P peers. A host name is
     /// clearnet: `/dns4` is IPv4, `/dns6` IPv6, `/dns` either. With
-    /// `["onion"]` the node opens no clearnet connection: its own TCP only
-    /// listens, DNS seeds are skipped and Nostr relays are reached through
-    /// Tor. It then announces only onion addresses, as with `onion_only`,
-    /// since Bitcoin Cash Node advertises no address on a network it does
-    /// not reach. `"onion"` needs `tor_proxy`, or `listen_onion`, whose
-    /// service brings the default Tor SOCKS port, as `-listenonion` does.
+    /// `["onion"]`, `["i2p"]` or `["onion", "i2p"]` the node opens no
+    /// clearnet connection: its own TCP only listens, DNS seeds are skipped
+    /// and Nostr relays are reached through Tor, or not at all without it.
+    /// It then announces only onion and I2P addresses, as with
+    /// `onion_only`, since Bitcoin Cash Node advertises no address on a
+    /// network it does not reach. `"onion"` needs `tor_proxy`, or
+    /// `listen_onion`, whose service brings the default Tor SOCKS port, as
+    /// `-listenonion` does; `"i2p"` needs `i2p_sam`.
     #[serde(default)]
     pub onlynet: Option<Vec<PeerNetwork>>,
     /// DNS seed hostnames that replace the built-in ones, so a new seed can
@@ -1664,6 +1685,8 @@ pub enum PeerNetwork {
     /// default Tor SOCKS port once the Tor control port has made the onion
     /// service of the node.
     Onion,
+    /// `/garlic32` addresses, dialed through the I2P SAM bridge `i2p_sam`.
+    I2p,
 }
 
 fn default_dns_seed() -> bool {
@@ -1671,6 +1694,10 @@ fn default_dns_seed() -> bool {
 }
 
 fn default_listen_onion() -> bool {
+    true
+}
+
+fn default_listen_i2p() -> bool {
     true
 }
 
@@ -1713,6 +1740,10 @@ pub const DEFAULT_PEER_BOOK_FILE: &str = "p2p_peers.json";
 /// File name of the onion service's key, beside the store, as Bitcoin Cash
 /// Node names it.
 pub const DEFAULT_ONION_KEY_FILE: &str = "onion_v3_private_key";
+
+/// File name of the I2P destination's key, beside the store, as Bitcoin Core
+/// names it.
+pub const DEFAULT_I2P_KEY_FILE: &str = "i2p_private_key";
 
 impl NetworkConfig {
     /// Where this node keeps its libp2p identity: `node_key_path`, else
@@ -1763,6 +1794,22 @@ impl NetworkConfig {
         )
     }
 
+    /// Where this node keeps its I2P destination's key (`listen_i2p`):
+    /// [`DEFAULT_I2P_KEY_FILE`] in the directory holding `store_path`.
+    /// `None` with `ephemeral_node_key`, whose I2P address is new on every
+    /// start as its peer ID is.
+    pub fn i2p_key_file(&self, store_path: &str) -> Option<std::path::PathBuf> {
+        if self.ephemeral_node_key {
+            return None;
+        }
+        Some(
+            std::path::Path::new(store_path)
+                .parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join(DEFAULT_I2P_KEY_FILE),
+        )
+    }
+
     /// Whether `onlynet` lets the node dial peers on `network`: it lists
     /// `network`, or there is no `onlynet`.
     pub fn onlynet_allows(&self, network: PeerNetwork) -> bool {
@@ -1772,12 +1819,17 @@ impl NetworkConfig {
     }
 
     /// Whether the node dials peers on `network` from the start: one
-    /// `onlynet` allows, and onion only through a `tor_proxy`. Without one,
-    /// onion peers become dialable once the Tor control port has made the
-    /// onion service of the node, through the default Tor SOCKS port, if
-    /// `onlynet` allows onion.
+    /// `onlynet` allows, onion only through a `tor_proxy` and I2P only
+    /// through an `i2p_sam`. Without a `tor_proxy`, onion peers become
+    /// dialable once the Tor control port has made the onion service of the
+    /// node, through the default Tor SOCKS port, if `onlynet` allows onion.
     pub fn dials(&self, network: PeerNetwork) -> bool {
-        self.onlynet_allows(network) && (network != PeerNetwork::Onion || self.tor_proxy.is_some())
+        self.onlynet_allows(network)
+            && match network {
+                PeerNetwork::Ipv4 | PeerNetwork::Ipv6 => true,
+                PeerNetwork::Onion => self.tor_proxy.is_some(),
+                PeerNetwork::I2p => self.i2p_sam.is_some(),
+            }
     }
 
     /// Whether the node opens clearnet connections of its own: it dials
@@ -1788,10 +1840,11 @@ impl NetworkConfig {
         !self.proxy_clearnet && (self.dials(PeerNetwork::Ipv4) || self.dials(PeerNetwork::Ipv6))
     }
 
-    /// Whether the node announces only onion addresses: `onion_only`, or an
-    /// `onlynet` that allows neither IPv4 nor IPv6, as Bitcoin Cash Node
-    /// advertises no address on a network it does not reach.
-    pub fn announces_only_onion(&self) -> bool {
+    /// Whether the node announces only onion and I2P addresses, never an
+    /// IP: `onion_only`, or an `onlynet` that allows neither IPv4 nor IPv6,
+    /// as Bitcoin Cash Node advertises no address on a network it does not
+    /// reach.
+    pub fn announces_no_clearnet(&self) -> bool {
         let clearnet =
             self.onlynet_allows(PeerNetwork::Ipv4) || self.onlynet_allows(PeerNetwork::Ipv6);
         self.onion_only || !clearnet
@@ -1835,6 +1888,8 @@ impl Default for NetworkConfig {
             listen_onion: true,
             tor_control: default_tor_control(),
             tor_password: None,
+            i2p_sam: None,
+            listen_i2p: true,
             proxy_clearnet: false,
             onlynet: None,
             dns_seed_hosts: vec![],
@@ -2258,9 +2313,22 @@ impl Config {
                     .to_string(),
             ));
         }
+        if network.i2p_sam.is_none()
+            && network
+                .onlynet
+                .as_ref()
+                .is_some_and(|networks| networks.contains(&PeerNetwork::I2p))
+        {
+            return Err(config::ConfigError::Message(
+                "[network] onlynet lists \"i2p\", which needs i2p_sam, the SAM bridge of an I2P \
+                 router that I2P peers are dialed through, for example i2p_sam = \
+                 \"127.0.0.1:7656\""
+                    .to_string(),
+            ));
+        }
         if network.onlynet.as_ref().is_some_and(Vec::is_empty) {
             return Err(config::ConfigError::Message(
-                "[network] onlynet lists no network: list \"ipv4\", \"ipv6\" or \"onion\", or \
+                "[network] onlynet lists no network: list \"ipv4\", \"ipv6\", \"onion\" or \"i2p\", or \
                  leave it out to dial every network the node can reach"
                     .to_string(),
             ));

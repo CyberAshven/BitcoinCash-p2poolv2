@@ -81,6 +81,8 @@ most 120,960) and RocksDB's caches in memory.
 | 8332 / 48332 / 18443 | BCHN RPC: mainnet / chipnet / regtest | the P2Poolv2 node | localhost only |
 | 8333 / 48333 / 18444 | BCHN P2P: mainnet / chipnet / regtest | Bitcoin Cash peers; the P2Poolv2 node with `node_p2p_address` | the internet (outbound is enough) |
 | 28332 | BCHN ZMQ `hashblock` | the P2Poolv2 node | localhost only |
+| 9050, 9051 | Tor SOCKS and control port (optional: `tor_proxy`, `tor_control`) | the P2Poolv2 node | localhost only |
+| 7656 | I2P router SAM bridge (optional: `i2p_sam`) | the P2Poolv2 node | localhost only |
 | 9090, 3000 | Prometheus, Grafana (optional) | you | localhost or a reverse proxy |
 
 Chipnet has a P2Poolv2 DNS seed, which a node uses by default

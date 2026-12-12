@@ -725,14 +725,16 @@ fn dialable_addresses<'a>(
 }
 
 /// A globally routable IPv4 or IPv6 address followed by a TCP port and
-/// nothing else, what the node's TCP transport dials, or a v3 onion address
-/// alone, which it dials through Tor; either on a network the node dials
-/// (`reachable`: `onlynet`, and onion only with a Tor proxy).
+/// nothing else, what the node's TCP transport dials, a v3 onion address
+/// alone, which it dials through Tor, or an I2P address alone, which it dials
+/// through its I2P session; each on a network the node dials (`reachable`:
+/// `onlynet`, onion only with a Tor proxy and I2P only with a SAM bridge).
 fn is_dialable(address: &Multiaddr, reachable: Reachable) -> bool {
     let mut protocols = address.iter();
     let dialable_form = match (protocols.next(), protocols.next(), protocols.next()) {
         (Some(Protocol::Ip4(_) | Protocol::Ip6(_)), Some(Protocol::Tcp(port)), None) => port > 0,
         (Some(Protocol::Onion3(onion3)), None, None) => onion3.port() > 0,
+        (Some(Protocol::Garlic32(_)), None, None) => true,
         _ => false,
     };
     dialable_form && reachable.allows(address) && network_group(address).is_some()

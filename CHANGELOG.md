@@ -122,6 +122,18 @@ format and genesis re-pin.
 
 ### Added
 
+- I2P peers on the share chain: with `[network] i2p_sam` set to an I2P
+  router's SAM bridge, the node dials `/garlic32/<address>` peers through it,
+  as Bitcoin Core's `-i2psam`, and with `listen_i2p` (on by default) accepts
+  them: the router forwards inbound streams to `listen_address`, the key stays
+  in `i2p_private_key` beside the store, and the address is advertised through
+  Identify and on Nostr. `onlynet` takes `"i2p"`; an I2P-only node opens no
+  clearnet connection and announces only its I2P address. Nostr
+  announcements carry I2P addresses, read only by nodes with `i2p_sam`.
+  Without it, I2P addresses are ignored. CI runs two nodes over the real I2P
+  network (`i2p-e2e.yml`) and two that find each other through a Nostr relay
+  (`nostr-e2e.yml`). `docs/private-networking.md` gives settings to copy for
+  Tor, I2P and Nostr.
 - An upgrade watch on Bitcoin Cash nodes. Upgrading the node is its vote in
   the share-version vote; the watch tells operators who have not upgraded,
   in stages (`available`, `expected`, `imminent`, `behind`), as a banner at

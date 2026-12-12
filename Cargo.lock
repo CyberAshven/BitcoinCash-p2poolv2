@@ -4623,6 +4623,7 @@ dependencies = [
  "bitcoin",
  "bitcoindrpc",
  "clap",
+ "futures",
  "glob",
  "memchr",
  "p2poolv2_config",
@@ -4638,6 +4639,7 @@ dependencies = [
  "thiserror 2.0.21",
  "time",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "toml 1.1.6+spec-1.1.0",
 ]
 

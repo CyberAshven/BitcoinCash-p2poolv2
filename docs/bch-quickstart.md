@@ -149,6 +149,10 @@ waits to be dialed. Once connected it dials peers it learns of
 until it has `target_outgoing_peers` outgoing peers, 16 by default
 ([P2P network](p2p-network.md#outgoing-peers)).
 
+To take peers over Tor or I2P, hide the node's IP, or find peers through
+your own Nostr relays, copy a recipe from
+[Private networking](private-networking.md).
+
 `wait_for_chain_sync` in `[stratum]`: with `true`, the default, the Stratum
 port opens once the share chain tip is under 5 minutes old. The first node of
 a new share chain, and any node on regtest, must set `false` (the genesis

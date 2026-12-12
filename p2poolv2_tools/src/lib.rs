@@ -20,6 +20,7 @@ pub mod log_file;
 pub mod log_time;
 pub mod mock_bitcoind;
 pub mod node_api;
+pub mod nostr_relay;
 pub mod process;
 pub mod repo;
 pub mod seeded;

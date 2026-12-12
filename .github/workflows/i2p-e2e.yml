@@ -1,0 +1,366 @@
+name: I2P e2e
+
+# Two sim nodes on Bitcoin Cash regtest that reach each other only over I2P,
+# each through its own i2pd router on the runner, which joins the real I2P
+# network.
+#
+# Node A opens its I2P session through router 1's SAM bridge, keeps its key
+# beside its store and has the router forward inbound streams to it. Node B
+# opens its own session through router 2's with a key it does not keep,
+# dials A's /garlic32 address, and runs as its own user, so iptables counts
+# every packet it sends off the loopback interface and every DNS query it
+# makes. Both are I2P-only (onlynet = ["i2p"]); B also has a DNS seed and a
+# Nostr relay configured, which must not leak.
+#
+# Passes when:
+#   1. B connects to A over /garlic32 within 15 minutes;
+#   2. the two share chains meet;
+#   3. B sent no packet off the runner and made no DNS query;
+#   4. A keeps its I2P address across a restart, and the two connect again
+#      within 15 minutes.
+
+on:
+  pull_request:
+    branches: ["main", "alpha"]
+    paths:
+      - "p2poolv2_lib/src/node/i2p.rs"
+      - "p2poolv2_lib/src/node/i2p/**"
+      - "p2poolv2_lib/src/node/address_filter.rs"
+      - "p2poolv2_lib/src/node/dial_filter.rs"
+      - ".github/workflows/i2p-e2e.yml"
+  schedule:
+    - cron: "53 4 * * 3" # Wednesdays 04:53 UTC: the I2P network changes under us
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  A_DIR: /srv/p2pool-a
+  B_DIR: /srv/p2pool-b
+  A_API: http://127.0.0.1:7600
+  B_API: http://127.0.0.1:7601
+
+jobs:
+  i2p:
+    name: Two nodes over I2P
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: 1.99.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: i2p-e2e
+
+      - name: Install i2pd and BCHN
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends i2pd netcat-openbsd jq
+          # The package starts an i2pd on 7656; this run starts its own two.
+          sudo systemctl disable --now i2pd.service 2> /dev/null || true
+          i2pd --version | head -n 1
+          dockerfile=docker/bchn/Dockerfile
+          version=$(sed -n 's/^ARG BCHN_VERSION=//p' "$dockerfile" | head -n 1)
+          sum=$(sed -n 's/^ARG BCHN_SHA256_AMD64=//p' "$dockerfile" | head -n 1)
+          tarball="bitcoin-cash-node-${version}-x86_64-linux-gnu.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/v${version}/${tarball}"
+          echo "${sum}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bchn"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/bchn" --strip-components=1
+          sudo install -m 0755 "$RUNNER_TEMP/bchn/bin/bitcoind" "$RUNNER_TEMP/bchn/bin/bitcoin-cli" /usr/local/bin/
+          if ! ldconfig -p | grep 'libatomic\.so\.1' > /dev/null; then
+            sudo apt-get install -y --no-install-recommends libatomic1
+          fi
+          bitcoind --version | head -n 1
+
+      - name: Build the harness and the sim node
+        run: |
+          cargo build --release --locked -p p2poolv2_tools --bin sim_harness
+          cargo build --release --locked -p p2poolv2_sim --features sim
+          sudo install -m 0755 target/release/p2poolv2_sim /usr/local/bin/
+
+      # Each router gets its own data directory, SAM port and transport
+      # port, and no HTTP console or proxies. A router joins the network
+      # through the reseed servers, then builds its first tunnels.
+      - name: Start two i2pd routers
+        run: |
+          set -euo pipefail
+          i2p_dir="$RUNNER_TEMP/i2p"
+          for n in 1 2; do
+            mkdir -p "$i2p_dir/r$n"
+            i2pd --datadir="$i2p_dir/r$n" --daemon \
+              --log=file --logfile="$i2p_dir/i2pd$n.log" --loglevel=info \
+              --http.enabled=false --httpproxy.enabled=false --socksproxy.enabled=false \
+              --sam.enabled=true --sam.address=127.0.0.1 --sam.port=$((7646 + 10 * n)) \
+              --port=$((24000 + n)) --bandwidth=P --pidfile="$i2p_dir/r$n.pid"
+          done
+          for n in 1 2; do
+            for attempt in $(seq 1 60); do
+              nc -z 127.0.0.1 $((7646 + 10 * n)) && break
+              sleep 2
+            done
+            nc -z 127.0.0.1 $((7646 + 10 * n)) || { tail -n 40 "$i2p_dir/i2pd$n.log"; exit 1; }
+            echo "Router $n's SAM bridge is up on $((7646 + 10 * n))"
+          done
+
+      - name: Start BCHN regtest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bchn-data"
+          bitcoind -regtest -daemon -datadir="$RUNNER_TEMP/bchn-data" \
+            -rpcport=19981 -port=18981 -listen=0 \
+            -rpcuser=p2pool -rpcpassword=p2pool \
+            -zmqpubhashblock=tcp://127.0.0.1:28981 \
+            -fallbackfee=0.00001 -allowunconnectedmining
+          cli="bitcoin-cli -regtest -rpcport=19981 -rpcuser=p2pool -rpcpassword=p2pool"
+          for i in $(seq 1 30); do $cli getblockcount > /dev/null 2>&1 && break; sleep 2; done
+          $cli createwallet p2pool > /dev/null
+          address=$($cli -rpcwallet=p2pool getnewaddress)
+          for n in 1 2 3 4 5 6; do $cli -rpcwallet=p2pool generatetoaddress 300 "$address" > /dev/null; done
+          $cli getblockcount
+
+      # The harness writes two complete sim configs (share addresses, payout
+      # addresses, ports) and starts the nodes; they are stopped at once and
+      # only the configs are kept.
+      - name: Write the two configs
+        env:
+          RUN_DIR: ${{ runner.temp }}/gen/
+          RPC_URL: http://127.0.0.1:19981
+          ZMQ: tcp://127.0.0.1:28981
+          PROFILE: release
+          IDEAL_BLOCK_TIME: "10"
+          SHARES_PER_BLOCK: "20"
+          HASHRATE: "1e15"
+          HASHRATE_DIST: equal
+          LOG_LEVEL: "info,p2poolv2_lib::node=debug"
+        run: |
+          set -euo pipefail
+          target/release/sim_harness run-swarm 2
+          target/release/sim_harness stop-swarm || true
+          pkill -9 -f p2poolv2_sim || true
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 "$A_DIR"
+          # Each node keeps its store, node key and I2P key in its own
+          # directory; A keeps its peer ID and I2P key across a restart.
+          sed -e "s|^path = .*|path = \"$A_DIR/store.db\"|" \
+              -e "s|^stats_dir = .*|stats_dir = \"$A_DIR/stats\"|" \
+              -e 's|^dial_peers = .*|dial_peers = []|' \
+              -e 's|^ephemeral_node_key = .*|ephemeral_node_key = false|' \
+              -e 's|^dial_timeout_secs = .*|dial_timeout_secs = 120|' \
+              "${RUN_DIR}node-0.toml" > "$A_DIR/node.toml"
+          cat > "$RUNNER_TEMP/a-network.toml" << 'EOF'
+          i2p_sam = "127.0.0.1:7656"
+          onlynet = ["i2p"]
+          EOF
+          sed -i 's/^ *//' "$RUNNER_TEMP/a-network.toml"
+          sed -i "/^\[network\]\$/r $RUNNER_TEMP/a-network.toml" "$A_DIR/node.toml"
+          cp "${RUN_DIR}node-1.toml" "$RUNNER_TEMP/b-template.toml"
+          sed -n '/^\[network\]/,/^\[store\]/p' "$A_DIR/node.toml"
+
+      - name: Start node A and wait for its I2P session
+        run: |
+          set -euo pipefail
+          # The I2P address a node logs once its router has opened the session.
+          service_i2p() { grep -oE 'reachable over I2P at /garlic32/[a-z2-7]{52}' | head -n 1 | sed -E 's|.*/garlic32/||'; }
+          setsid /usr/local/bin/p2poolv2_sim --config "$A_DIR/node.toml" \
+            >> "$A_DIR/node.log" 2>&1 < /dev/null &
+          echo $! > "$A_DIR/pid"
+          i2p=""
+          start=$(date +%s)
+          for attempt in $(seq 1 300); do
+            i2p=$(sed -E 's/\x1b\[[0-9;]*m//g' "$A_DIR/node.log" | service_i2p || true)
+            [ -n "$i2p" ] && break
+            kill -0 "$(cat "$A_DIR/pid")" || { tail -n 50 "$A_DIR/node.log"; exit 1; }
+            sleep 2
+          done
+          if [ -z "$i2p" ]; then
+            echo "Node A logged no I2P address in 10 minutes" >&2
+            tail -n 80 "$A_DIR/node.log"
+            tail -n 40 "$RUNNER_TEMP/i2p/i2pd1.log"
+            exit 1
+          fi
+          echo "A_I2P=$i2p" >> "$GITHUB_ENV"
+          echo "Node A's I2P address: $i2p.b32.i2p, after $(( $(date +%s) - start )) s"
+          key="$A_DIR/i2p_private_key"
+          [ -f "$key" ] || { echo "Node A kept no I2P key" >&2; exit 1; }
+          [ "$(stat -c %a "$key")" = "600" ] || { echo "Node A's I2P key is $(stat -c %a "$key"), not 600" >&2; exit 1; }
+
+      # B runs as its own user. iptables counts its packets off the loopback
+      # interface and its DNS queries, which must both stay at 0; a third
+      # rule counts its packets to router 2's SAM port, which must not. glibc
+      # is set to ask DNS over the network (the systemd-resolved stub on
+      # 127.0.0.53), so a lookup shows up in the DNS counter.
+      - name: Start node B as its own user, with packet counters
+        run: |
+          set -euo pipefail
+          sudo sed -i 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin p2poolb
+          sudo install -d -o p2poolb -g p2poolb -m 0700 "$B_DIR"
+          for table in iptables ip6tables; do
+            sudo "$table" -I OUTPUT -m owner --uid-owner p2poolb ! -o lo -m comment --comment b-off-host
+            sudo "$table" -I OUTPUT -m owner --uid-owner p2poolb -p udp --dport 53 -m comment --comment b-dns
+            sudo "$table" -I OUTPUT -m owner --uid-owner p2poolb -p tcp --dport 53 -m comment --comment b-dns
+          done
+          sudo iptables -I OUTPUT -m owner --uid-owner p2poolb -o lo -p tcp --dport 7666 -m comment --comment b-sam
+          # The counters see this user's lookups and off-host packets ...
+          sudo -u p2poolb getent ahosts counter-check.invalid > /dev/null || true
+          sudo -u p2poolb nc -z -w 2 192.0.2.1 6884 || true
+          counters() {
+            sudo "$1" -nvxL OUTPUT | awk -v c="$2" '$0 ~ c { s += $1 } END { print s + 0 }'
+          }
+          [ "$(counters iptables b-dns)" -gt 0 ] || { echo "The DNS counter missed a lookup" >&2; exit 1; }
+          [ "$(counters iptables b-off-host)" -gt 0 ] || { echo "The off-host counter missed a packet" >&2; exit 1; }
+          # ... and start from 0 for B.
+          sudo iptables -Z OUTPUT
+          sudo ip6tables -Z OUTPUT
+          sed -e "s|^path = .*|path = \"$B_DIR/store.db\"|" \
+              -e "s|^stats_dir = .*|stats_dir = \"$B_DIR/stats\"|" \
+              -e "s|^dial_peers = .*|dial_peers = [\"/garlic32/$A_I2P\"]|" \
+              -e 's|^ephemeral_node_key = .*|ephemeral_node_key = true|' \
+              -e 's|^dial_timeout_secs = .*|dial_timeout_secs = 120|' \
+              -e 's|^nostr_relays = .*|nostr_relays = ["wss://relay.invalid"]|' \
+              "$RUNNER_TEMP/b-template.toml" > "$RUNNER_TEMP/b.toml"
+          {
+            echo 'i2p_sam = "127.0.0.1:7666"'
+            echo 'onlynet = ["i2p"]'
+            echo 'dns_seed_hosts = ["seed.invalid"]'
+          } > "$RUNNER_TEMP/b-network.toml"
+          sed -i "/^\[network\]\$/r $RUNNER_TEMP/b-network.toml" "$RUNNER_TEMP/b.toml"
+          sudo install -o p2poolb -g p2poolb -m 0600 "$RUNNER_TEMP/b.toml" "$B_DIR/node.toml"
+          rm "$RUNNER_TEMP/b.toml" "$RUNNER_TEMP/b-network.toml"
+          sudo -u p2poolb setsid sh -c "exec /usr/local/bin/p2poolv2_sim --config '$B_DIR/node.toml' >> '$B_DIR/node.log' 2>&1" \
+            < /dev/null > /dev/null 2>&1 &
+          sleep 5
+          pgrep -u p2poolb p2poolv2_sim
+
+      - name: B connects to A over I2P
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          for attempt in $(seq 1 450); do
+            if curl -s -m 2 "$B_API/peers" | jq -e '[.[]? | select((.address // "") | test("/garlic32/"))] | length > 0' > /dev/null; then
+              echo "B connected to A over /garlic32 after $(( $(date +%s) - start )) s"
+              curl -s -m 2 "$B_API/peers" | jq .
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "B did not connect to A over /garlic32 in 15 minutes" >&2
+          sudo sed -E 's/\x1b\[[0-9;]*m//g' "$B_DIR/node.log" | grep -iE 'i2p|garlic|dial' | tail -n 40
+          exit 1
+
+      - name: The share chains meet
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 300); do
+            a=$(curl -s -m 2 "$A_API/chain_info" || true)
+            b=$(curl -s -m 2 "$B_API/chain_info" || true)
+            a_tip=$(echo "$a" | jq -r '.chain_tip_blockhash // empty' 2> /dev/null || true)
+            b_tip=$(echo "$b" | jq -r '.chain_tip_blockhash // empty' 2> /dev/null || true)
+            height=$(echo "$a" | jq -r '.chain_tip_height // 0' 2> /dev/null || echo 0)
+            if [ -n "$a_tip" ] && [ "$a_tip" = "$b_tip" ] && [ "$height" -ge 5 ]; then
+              echo "A and B share tip $a_tip at height $height"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "A and B never had the same tip at height 5 or more" >&2
+          echo "$a"; echo "$b"
+          exit 1
+
+      - name: A keeps its I2P address across a restart
+        run: |
+          set -euo pipefail
+          # The I2P address a node logs once its router has opened the session.
+          service_i2p() { grep -oE 'reachable over I2P at /garlic32/[a-z2-7]{52}' | head -n 1 | sed -E 's|.*/garlic32/||'; }
+          kill -TERM "$(cat "$A_DIR/pid")"
+          for attempt in $(seq 1 30); do
+            kill -0 "$(cat "$A_DIR/pid")" 2> /dev/null || break
+            sleep 1
+          done
+          kill -9 "$(cat "$A_DIR/pid")" 2> /dev/null || true
+          lines=$(wc -l < "$A_DIR/node.log")
+          restarted=$(date +%s)
+          setsid /usr/local/bin/p2poolv2_sim --config "$A_DIR/node.toml" \
+            >> "$A_DIR/node.log" 2>&1 < /dev/null &
+          echo $! > "$A_DIR/pid"
+          i2p=""
+          for attempt in $(seq 1 300); do
+            i2p=$(tail -n +"$((lines + 1))" "$A_DIR/node.log" | sed -E 's/\x1b\[[0-9;]*m//g' \
+              | service_i2p || true)
+            [ -n "$i2p" ] && break
+            sleep 2
+          done
+          echo "before: $A_I2P"
+          echo "after:  $i2p"
+          [ "$i2p" = "$A_I2P" ] || { echo "A came back with another I2P address" >&2; exit 1; }
+          # B's redials back off; its router may first try A's old lease set.
+          for attempt in $(seq 1 450); do
+            if [ "$(curl -s -m 2 "$A_API/peers" | jq '[.[]?] | length' 2> /dev/null || echo 0)" -gt 0 ]; then
+              echo "A and B connected again $(( $(date +%s) - restarted )) s after the restart"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "A and B did not connect again in 15 minutes" >&2
+          exit 1
+
+      - name: B kept no I2P key, opened its own session, and leaked nothing
+        run: |
+          set -euo pipefail
+          # The I2P address a node logs once its router has opened the session.
+          service_i2p() { grep -oE 'reachable over I2P at /garlic32/[a-z2-7]{52}' | head -n 1 | sed -E 's|.*/garlic32/||'; }
+          sudo sed -E 's/\x1b\[[0-9;]*m//g' "$B_DIR/node.log" > "$RUNNER_TEMP/b.log"
+          if [ -n "$(sudo find "$B_DIR" -name 'i2p_private_key*')" ]; then
+            echo "B kept an I2P key though its node key is ephemeral" >&2
+            exit 1
+          fi
+          b_i2p=$(service_i2p < "$RUNNER_TEMP/b.log" || true)
+          [ -n "$b_i2p" ] || { echo "B opened no session that accepts peers through router 2" >&2; exit 1; }
+          echo "B's I2P address: $b_i2p.b32.i2p"
+          counters() {
+            sudo "$1" -nvxL OUTPUT | awk -v c="$2" '$0 ~ c { s += $1 } END { print s + 0 }'
+          }
+          sudo iptables -nvxL OUTPUT
+          sudo ip6tables -nvxL OUTPUT
+          off_host=$(( $(counters iptables b-off-host) + $(counters ip6tables b-off-host) ))
+          dns=$(( $(counters iptables b-dns) + $(counters ip6tables b-dns) ))
+          sam=$(counters iptables b-sam)
+          echo "B: $off_host packets off the runner, $dns DNS packets, $sam packets to router 2's SAM port"
+          [ "$sam" -gt 0 ] || { echo "B never used router 2" >&2; exit 1; }
+          [ "$off_host" -eq 0 ] || { echo "B sent packets off the runner" >&2; exit 1; }
+          [ "$dns" -eq 0 ] || { echo "B made DNS queries" >&2; exit 1; }
+
+      - name: Stop
+        if: always()
+        run: |
+          kill "$(cat "$A_DIR/pid" 2> /dev/null)" 2> /dev/null || true
+          sudo pkill -u p2poolb p2poolv2_sim || true
+          pkill -9 i2pd || true
+          bitcoin-cli -regtest -rpcport=19981 -rpcuser=p2pool -rpcpassword=p2pool stop || true
+          mkdir -p "$RUNNER_TEMP/logs"
+          cp "$A_DIR/node.log" "$RUNNER_TEMP/logs/a.log" 2> /dev/null || true
+          sudo cp "$B_DIR/node.log" "$RUNNER_TEMP/logs/b.log" 2> /dev/null || true
+          sudo chown "$(id -u)" "$RUNNER_TEMP/logs/b.log" 2> /dev/null || true
+          cp "$RUNNER_TEMP"/i2p/i2pd*.log "$RUNNER_TEMP/logs/" 2> /dev/null || true
+          cp "$A_DIR/node.toml" "$RUNNER_TEMP/logs/a.toml" 2> /dev/null || true
+          sudo cp "$B_DIR/node.toml" "$RUNNER_TEMP/logs/b.toml" 2> /dev/null || true
+          sudo chown "$(id -u)" "$RUNNER_TEMP/logs/b.toml" 2> /dev/null || true
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: i2p-e2e-logs
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn
