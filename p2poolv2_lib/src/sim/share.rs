@@ -7,10 +7,10 @@
 //! Builds an [`Emission`] that is structurally identical to one a real stratum
 //! miner would produce, except the header nonce satisfies no target (PoW is
 //! stubbed under the `sim` feature). It reuses the real work-building path:
-//! [`build_notify_with_job_id`] inserts a per-miner job (commitment +
-//! coinbase + merkle branches + nsecs), and the bitcoin header is assembled
-//! from the job exactly as `validate_bitcoin_difficulty` does, so the bitcoin
-//! header merkle root matches what the receive-side `validate_bitcoin_payout`
+//! [`insert_miner_job`] inserts a per-miner job (commitment + coinbase +
+//! merkle branches + nsecs), and the bitcoin header is assembled from the job
+//! exactly as a Stratum V2 share's is, so the bitcoin header merkle root
+//! matches what the receive-side `validate_bitcoin_payout`
 //! reconstructs. See `docs/simulation/load-test-plan.md`.
 
 use crate::address::share_owner::ShareOwner;
@@ -21,7 +21,7 @@ use crate::shares::weak::WeakShare;
 use crate::stratum::emission::Emission;
 use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
 use crate::stratum::work::gbt::compute_merkle_root_from_branches;
-use crate::stratum::work::prepared_notify::{PreparedNotifyParams, build_notify_with_job_id};
+use crate::stratum::work::prepared_notify::{PreparedNotifyParams, insert_miner_job};
 use crate::stratum::work::tracker::JobTracker;
 use bitcoin::block::Header;
 use bitcoin::{BlockHash, CompactTarget};
@@ -83,24 +83,21 @@ pub struct SimShareParams<'a> {
 /// normal pipeline — `handle_stratum_share` → store → broadcast — takes over).
 pub fn build_sim_emission(params: SimShareParams<'_>) -> Result<BuiltShare, SimShareError> {
     // Insert a per-miner job: commitment, per-miner coinbase2, nsecs, branches.
-    build_notify_with_job_id(
+    let (job_id, _coinbase2) = insert_miner_job(
         params.prepared,
         Some(params.miner_address),
         Some(params.share_owner),
         params.job_band,
         None,
         params.tracker,
-    )
-    .map_err(|e| SimShareError(format!("build notify: {e}")))?;
-
-    let job_id = params.tracker.get_latest_job_id();
+    );
     let job = params
         .tracker
         .get_job(job_id)
         .ok_or_else(|| SimShareError("job missing from tracker after insert".into()))?;
 
-    // Assemble the bitcoin coinbase + merkle root exactly as
-    // validate_bitcoin_difficulty does, so the receive-side merkle check passes.
+    // Assemble the bitcoin coinbase + merkle root exactly as a Stratum V2
+    // share's are, so the receive-side merkle check passes.
     let coinbase = build_coinbase_from_components(
         &job.coinbase1,
         params.enonce1_hex,

@@ -37,14 +37,12 @@ use p2poolv2_lib::shares::transaction_pool::ShareTransactionPool;
 use p2poolv2_lib::shares::weak_pool::WeakPool;
 use p2poolv2_lib::store::Store;
 use p2poolv2_lib::store::writer::{StoreHandle, StoreWriter, write_channel};
-use p2poolv2_lib::stratum::client_connections::start_connections_handler;
 use p2poolv2_lib::stratum::emission::Emission;
 use p2poolv2_lib::stratum::node_p2p_listener::{
     NodeP2pListener, NodeP2pListenerTrait, network_magic,
 };
 use p2poolv2_lib::stratum::server::{StratumServerBuilder, Sv2Listener};
 use p2poolv2_lib::stratum::sv2::start_template_provider;
-use p2poolv2_lib::stratum::tls::StratumTlsConfig;
 use p2poolv2_lib::stratum::work::coinbase_tag::{ShareChainId, coinbase_tag_for_node};
 use p2poolv2_lib::stratum::work::gbt::start_gbt;
 use p2poolv2_lib::stratum::work::notify::start_notify;
@@ -475,8 +473,6 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         }
     });
 
-    let connections_handle = start_connections_handler().await;
-
     let (template_tx, template_rx) = watch::channel(None);
 
     let chain_store_handle_for_notify = chain_store_handle.clone();
@@ -625,31 +621,9 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         anchor_weights,
         takes_coinbase_only,
     });
-    let stratum_tls_config = match (
-        stratum_config.tls_port,
-        stratum_config.tls_cert_path.as_deref(),
-        stratum_config.tls_key_path.as_deref(),
-    ) {
-        (Some(port), Some(cert_path), Some(key_path)) => {
-            match StratumTlsConfig::load(port, PathBuf::from(cert_path), PathBuf::from(key_path)) {
-                Ok(tls_config) => Some(tls_config),
-                Err(error) => {
-                    error!("Failed to load the stratum TLS certificate: {error}");
-                    return Err(ExitCode::FAILURE);
-                }
-            }
-        }
-        (None, None, None) => None,
-        _ => {
-            error!("TLS listener needs tls_port, tls_cert_path and tls_key_path");
-            return Err(ExitCode::FAILURE);
-        }
-    };
-
     tokio::spawn(async move {
         let stratum_server_builder = StratumServerBuilder::default()
             .shutdown_rx(stratum_shutdown_rx)
-            .connections_handle(connections_handle.clone())
             .emissions_tx(emissions_tx)
             .pplns_shares_tx(pplns_shares_tx)
             .hostname(stratum_config.hostname)
@@ -678,13 +652,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             )
             .sv2(sv2_listener)
             .extra_submit_nodes(extra_submit_nodes)
-            .weak_share_tx(stratum_weak_share_tx)
-            .tls(stratum_tls_config);
-        // Stratum V1 is optional: without a port the node serves SV2 alone.
-        let stratum_server_builder = match stratum_config.port {
-            Some(port) => stratum_server_builder.port(port),
-            None => stratum_server_builder,
-        };
+            .weak_share_tx(stratum_weak_share_tx);
         let mut stratum_server = match template_refresh_tx {
             Some(template_refresh_tx) => {
                 stratum_server_builder.template_refresh_tx(template_refresh_tx)

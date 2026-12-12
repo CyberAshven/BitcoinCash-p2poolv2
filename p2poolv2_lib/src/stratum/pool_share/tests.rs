@@ -1,11 +1,14 @@
 use super::*;
 use crate::stratum::work::prepared_notify::insert_miner_job;
+#[cfg(not(feature = "sim"))]
+use crate::test_utils::setup_test_chain_store_handle;
 use crate::test_utils::{
-    setup_test_chain_store_handle, solve_job, test_bch_prepared_with_tree_payees,
-    test_bch_stratum_context, test_weak_share_on,
+    solve_job, test_bch_prepared_with_tree_payees, test_bch_stratum_context, test_weak_share_on,
 };
 use bitcoin::{Address, BlockHash, Network, PubkeyHash};
+#[cfg(not(feature = "sim"))]
 use bitcoindrpc::BitcoindRpcClient;
+#[cfg(not(feature = "sim"))]
 use bitcoindrpc::test_utils::{mock_submit_block_with_any_body, setup_mock_bitcoin_rpc};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;

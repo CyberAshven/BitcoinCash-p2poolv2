@@ -13,21 +13,28 @@ use crate::stratum::messages::SetDifficultyNotification;
 use crate::stratum::session::Session;
 use crate::stratum::work::block_template::BlockTemplate;
 use crate::stratum::work::gbt::build_merkle_branches_for_template;
+#[cfg(not(feature = "sim"))]
 use crate::stratum::work::prepared_notify::insert_miner_job;
 use crate::stratum::work::tracker::start_tracker_actor;
-#[cfg(not(feature = "sim"))]
-use crate::test_utils::test_bch_prepared_for_template;
 use crate::test_utils::{
     TEST_COINBASE_NSECS, build_pool_job_submit, build_token_win_submit, create_test_commitment,
-    load_valid_stratum_work_components, setup_test_chain_store_handle, solve_job_submit,
-    test_bch_prepared_with_tree_payees, test_bch_stratum_context,
+    load_valid_stratum_work_components, setup_test_chain_store_handle,
 };
+#[cfg(not(feature = "sim"))]
+use crate::test_utils::{
+    solve_job_submit, test_bch_prepared_for_template, test_bch_prepared_with_tree_payees,
+    test_bch_stratum_context,
+};
+#[cfg(not(feature = "sim"))]
 use bitcoin::hashes::Hash;
+#[cfg(not(feature = "sim"))]
 use bitcoin::{Address, Network, PubkeyHash};
 use bitcoindrpc::BitcoindRpcClient;
 use bitcoindrpc::test_utils::{mock_submit_block_with_any_body, setup_mock_bitcoin_rpc};
 use p2poolv2_config::DEFAULT_VERSION_MASK;
+#[cfg(not(feature = "sim"))]
 use p2poolv2_wallet::payout_address::PayoutAddress;
+#[cfg(not(feature = "sim"))]
 use p2poolv2_wallet::share_owner::ShareOwner;
 use std::sync::Arc;
 use tokio::sync::mpsc;

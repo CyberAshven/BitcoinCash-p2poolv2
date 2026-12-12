@@ -80,7 +80,7 @@ use crate::shares::witness_commitment::WitnessCommitment;
 use crate::sim_overrides;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 use crate::stratum;
 #[cfg(test)]
 use crate::stratum::block_submit::FoundBlockSubmitter;
@@ -91,11 +91,11 @@ use crate::stratum::merge_disclosure::{
     EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS, REQUEST_EXTENSIONS_SUCCESS, extensions_payload,
     requested_extensions,
 };
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 use crate::stratum::messages::Notify;
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 use crate::stratum::messages::Response;
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 use crate::stratum::messages::SimpleRequest;
 #[cfg(test)]
 use crate::stratum::server::StratumContext;
@@ -121,7 +121,7 @@ use crate::stratum::work::coinbase::build_bitcoin_coinbase_transaction;
 use crate::stratum::work::coinbase::{EXTRANONCE_SEPARATOR, build_declared_coinbase};
 #[cfg(any(test, feature = "test-utils"))]
 use crate::stratum::work::coinbase_tag::ShareChainId;
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 use crate::stratum::work::difficulty::validate::validate_bitcoin_difficulty;
 #[cfg(test)]
 use crate::stratum::work::gbt::build_merkle_branches_for_template;
@@ -131,18 +131,24 @@ use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::stratum::work::merge_tokens::MinerTokenJob;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::stratum::work::merge_tokens::{MergeMinedToken, TokenSet};
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 use crate::stratum::work::prepared_notify::build_notify_from_prepared;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::stratum::work::prepared_notify::{PreparedNotifyParams, PreparedNotifyParamsBuilder};
 #[cfg(test)]
+use crate::stratum::work::tracker::JobDetails;
+#[cfg(all(test, feature = "stratum-v1"))]
+use crate::stratum::work::tracker::JobId;
+#[cfg(all(test, feature = "stratum-v1"))]
 use crate::stratum::work::tracker::JobTracker;
 #[cfg(test)]
 use crate::stratum::work::tracker::start_tracker_actor;
 #[cfg(test)]
-use crate::stratum::work::tracker::{JobDetails, JobId};
-#[cfg(test)]
 use binary_sv2::{B064K, B0255, Deserialize, GetSize, Seq0255, Serialize, Str0255, U256};
+#[cfg(all(test, feature = "stratum-v1"))]
+use bitcoin::Amount;
+#[cfg(test)]
+use bitcoin::Target;
 #[cfg(any(test, feature = "test-utils"))]
 use bitcoin::TxMerkleNode;
 #[cfg(test)]
@@ -152,8 +158,6 @@ use bitcoin::script::Builder;
 #[cfg(any(test, feature = "test-utils"))]
 use bitcoin::script::PushBytesBuf;
 use bitcoin::secp256k1::Secp256k1;
-#[cfg(test)]
-use bitcoin::{Amount, Target};
 #[cfg(test)]
 use bitcoindrpc::BitcoindRpcClient;
 #[cfg(test)]
@@ -172,7 +176,7 @@ use mining_sv2::{
 };
 #[cfg(test)]
 use noise_sv2::{INITIATOR_EXPECTED_HANDSHAKE_MESSAGE_SIZE, Initiator};
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 use p2poolv2_config::DEFAULT_VERSION_MASK;
 #[cfg(test)]
 use p2poolv2_wallet::bch_share::BchShareNetwork;
@@ -2495,7 +2499,7 @@ pub fn solve_job_submit(
 /// bitcoin address, and has pool target `EASY_POOL_BITS`. Extranonce2 and
 /// ntime are fixed; the nonce is ground until the share meets the pool target.
 /// `enonce1_hex` must be the submitting session's extranonce1.
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 pub fn build_pool_job_submit(tracker: &JobTracker, enonce1_hex: &str) -> SimpleRequest<'static> {
     let template: BlockTemplate = serde_json::from_str(include_str!(
         "../../p2poolv2_tests/test_data/gbt/regtest/ckpool/one-txn/gbt.json"
@@ -2553,7 +2557,7 @@ pub fn build_pool_job_submit(tracker: &JobTracker, enonce1_hex: &str) -> SimpleR
 /// ground until the share's hash meets token A's target (about half of all
 /// hashes). Returns the submit and the job's id. `enonce1_hex` must be the
 /// submitting session's extranonce1.
-#[cfg(test)]
+#[cfg(all(test, feature = "stratum-v1"))]
 pub fn build_token_win_submit(
     tracker: &JobTracker,
     enonce1_hex: &str,
@@ -2605,7 +2609,49 @@ pub fn build_token_win_submit(
     (submit, job_id)
 }
 
+/// The work in a captured fixture directory: the block template, the job's
+/// coinbase parts, the extranonces, and the nTime and nonce of the share the
+/// miner found on it. The fixtures were captured from a pool speaking Stratum
+/// V1, so the job and share are read from its `notify.json`, `submit.json`
+/// and `authorize_response.json`, as plain JSON.
 #[cfg(test)]
+pub struct StratumWorkFixture {
+    pub template: BlockTemplate,
+    pub coinbase1: String,
+    pub coinbase2: String,
+    pub enonce1: String,
+    pub enonce2: String,
+    pub ntime: u32,
+    pub nonce: u32,
+}
+
+#[cfg(test)]
+pub fn load_stratum_work_fixture(path: &str) -> StratumWorkFixture {
+    let read = |name: &str| -> serde_json::Value {
+        let file = std::fs::File::open(format!("{path}/{name}")).unwrap();
+        serde_json::from_reader(file).unwrap()
+    };
+    let template: BlockTemplate = serde_json::from_value(read("template.json")).unwrap();
+    let notify = read("notify.json");
+    let submit = read("submit.json");
+    let authorize_response = read("authorize_response.json");
+    let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
+    let hex_u32 =
+        |value: &serde_json::Value| u32::from_str_radix(value.as_str().unwrap(), 16).unwrap();
+    StratumWorkFixture {
+        template,
+        coinbase1: text(&notify["params"][2]),
+        coinbase2: text(&notify["params"][3]),
+        enonce1: text(&authorize_response["result"][1]),
+        enonce2: text(&submit["params"][2]),
+        ntime: hex_u32(&submit["params"][3]),
+        nonce: hex_u32(&submit["params"][4]),
+    }
+}
+
+/// A captured Stratum V1 work fixture as its messages: the template, the
+/// notify, the share's submit and the authorize response.
+#[cfg(all(test, feature = "stratum-v1"))]
 pub fn load_valid_stratum_work_components(
     path: &str,
 ) -> (
@@ -2653,7 +2699,8 @@ pub fn load_valid_stratum_work_components(
 
 #[cfg(test)]
 pub fn build_block_from_work_components(path: &str, nsecs: u64) -> ShareBlock {
-    let (template, _notify, submit, _authorize) = load_valid_stratum_work_components(path);
+    let fixture = load_stratum_work_fixture(path);
+    let template = fixture.template;
 
     let share_coinbase = test_coinbase_transaction(1);
 
@@ -2726,9 +2773,9 @@ pub fn build_block_from_work_components(path: &str, nsecs: u64) -> ShareBlock {
         version: bitcoin::block::Version::from_consensus(template.version),
         prev_blockhash: BlockHash::from_str(&template.previousblockhash).unwrap(),
         merkle_root,
-        time: u32::from_str_radix(submit.params[3].as_ref().unwrap(), 16).unwrap(),
+        time: fixture.ntime,
         bits: CompactTarget::from_unprefixed_hex(&template.bits).unwrap(),
-        nonce: u32::from_str_radix(submit.params[4].as_ref().unwrap(), 16).unwrap(),
+        nonce: fixture.nonce,
     };
 
     let share_header = ShareHeader {
