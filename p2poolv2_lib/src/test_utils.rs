@@ -2427,33 +2427,62 @@ pub fn random_hex_string(length: usize, leading_zeroes: usize) -> String {
 #[cfg(test)]
 pub const EASY_POOL_BITS: u32 = 0x207fffff;
 
-/// Solve a tracked regtest job to its template's network target, using the
-/// submitting session's extranonces.
+/// A block on a tracked job: its header and coinbase.
 #[cfg(test)]
+pub struct SolvedJob {
+    pub header: bitcoin::block::Header,
+    pub coinbase: bitcoin::Transaction,
+}
+
+/// Solve a tracked regtest job to its template's network target, using the
+/// miner's extranonces: the job's coinbase with them, at the template's
+/// version and `curtime`, with the first nonce that meets the target.
+#[cfg(test)]
+pub fn solve_job(job: &JobDetails, enonce1_hex: &str, enonce2_hex: &str) -> SolvedJob {
+    let coinbase = crate::stratum::work::difficulty::validate::build_coinbase_from_components(
+        &job.coinbase1,
+        enonce1_hex,
+        enonce2_hex,
+        &job.coinbase2,
+    )
+    .unwrap();
+    let merkle_root = crate::stratum::work::gbt::compute_merkle_root_from_branches(
+        coinbase.compute_txid(),
+        &job.template_merkle_branches,
+    );
+    let bits = bitcoin::CompactTarget::from_unprefixed_hex(&job.blocktemplate.bits).unwrap();
+    let target = bitcoin::Target::from_compact(bits);
+    let mut header = bitcoin::block::Header {
+        version: bitcoin::block::Version::from_consensus(job.blocktemplate.version),
+        prev_blockhash: job.blocktemplate.previousblockhash.parse().unwrap(),
+        merkle_root,
+        time: job.blocktemplate.curtime,
+        bits,
+        nonce: 0,
+    };
+    while header.validate_pow(target).is_err() {
+        header.nonce += 1;
+    }
+    SolvedJob { header, coinbase }
+}
+
+/// [`solve_job`] as the Stratum V1 `mining.submit` a session sends.
+#[cfg(all(test, feature = "stratum-v1"))]
 pub fn solve_job_submit(
     job_id: JobId,
     job: &JobDetails,
     enonce1_hex: &str,
     enonce2_hex: &str,
 ) -> SimpleRequest<'static> {
-    let job_id_hex = format!("{:016x}", job_id.0);
-    let ntime_hex = format!("{:08x}", job.blocktemplate.curtime);
-    (0u32..)
-        .map(|nonce| {
-            SimpleRequest::new_submit(
-                4,
-                "worker".to_string(),
-                job_id_hex.clone(),
-                enonce2_hex.to_string(),
-                ntime_hex.clone(),
-                format!("{nonce:08x}"),
-            )
-        })
-        .find(|submit| {
-            validate_bitcoin_difficulty(job, submit, enonce1_hex, DEFAULT_VERSION_MASK)
-                .is_ok_and(|result| result.meets_bitcoin_difficulty)
-        })
-        .unwrap()
+    let solved = solve_job(job, enonce1_hex, enonce2_hex);
+    SimpleRequest::new_submit(
+        4,
+        "worker".to_string(),
+        format!("{:016x}", job_id.0),
+        enonce2_hex.to_string(),
+        format!("{:08x}", solved.header.time),
+        format!("{:08x}", solved.header.nonce),
+    )
 }
 
 /// Insert a job built by the pool's own notify path into `tracker` and return
