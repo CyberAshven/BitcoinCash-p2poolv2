@@ -108,7 +108,7 @@ pub(crate) fn grind(
     step: u64,
     end: u64,
 ) -> (u64, Option<Candidate>) {
-    let mut header = work.header(ntime, 0);
+    let mut header = work.header(ntime, first as u32);
     let mut nonce = first;
     let mut tried = 0;
     while nonce < end {
