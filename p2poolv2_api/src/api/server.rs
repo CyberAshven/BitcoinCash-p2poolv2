@@ -58,9 +58,6 @@ pub(crate) struct AppState {
     pub(crate) monitoring_event_sender: MonitoringEventSender,
     pub(crate) auth_user: Option<String>,
     pub(crate) auth_token: Option<String>,
-    /// The port the stratum server listens on, which the help page tells a
-    /// miner to connect to.
-    pub(crate) stratum_port: Option<u16>,
     /// The port the stratum V2 endpoint listens on, or `None` when the node
     /// runs without SV2.
     pub(crate) sv2_port: Option<u16>,
@@ -302,10 +299,10 @@ pub(crate) fn build_router_with_history(
 /// on (or dropping) the returned channel stops every listener.
 ///
 /// `pplns_window` is the node's share chain PPLNS window, or `None` when the
-/// node does not pay from it; `/miner` reads it. `stratum_port` and
-/// `sv2_port` are the ports the node's stratum endpoints listen on; the
-/// help page tells a miner to connect there. `stratum_port` is `None` when
-/// the node serves no Stratum V1, and `sv2_port` when it runs without SV2.
+/// node does not pay from it; `/miner` reads it. `sv2_port` is the port the
+/// node's Stratum V2 endpoint listens on, the only one miners connect to;
+/// the help page tells a miner to connect there. It is `None` for a node
+/// without SV2.
 /// `sv2_pubkey` is the authority public key the
 /// SV2 endpoint pins, or `None` without Noise keys; the help page prints
 /// `Not configured` then.
@@ -324,7 +321,6 @@ pub async fn start_api_server(
     network: bitcoin::Network,
     cash_network: Option<BchShareNetwork>,
     pplns_window: Option<Arc<RwLock<PplnsWindow>>>,
-    stratum_port: Option<u16>,
     sv2_port: Option<u16>,
     sv2_pubkey: Option<String>,
 ) -> Result<(oneshot::Sender<()>, u16), std::io::Error> {
@@ -343,7 +339,6 @@ pub async fn start_api_server(
         monitoring_event_sender,
         auth_user: config.auth_user.clone(),
         auth_token: config.auth_token.clone(),
-        stratum_port,
         sv2_port,
         sv2_pubkey,
         pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),

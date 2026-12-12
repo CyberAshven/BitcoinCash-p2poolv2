@@ -225,17 +225,10 @@ set to `<payout CashAddr>.<worker>,p2p=<share address>` and pin the
 node's authority public key (set the authority keys on the node for
 Noise).
 
-Stratum V1 devices mine through a translator on the miner's side, such
-as [Pickaxe](https://github.com/CyberAshven/pickaxe-miner). A node can
-also serve Stratum V1 itself, off unless `[stratum] port` is set and
-plain text, so only on the miners' own network:
-
-    url:      stratum+tcp://<node>:<port>
-    user:     <payout CashAddr>.<worker>        (the bitcoincash: prefix is optional)
-    password: p2p=<share address>               (leave out if the node sets miner_address)
-
-Add `d=<difficulty>` or `th=<TH/s>` to the password to choose the
-starting difficulty, for example `p2p=tp2pool:qq...,d=65536`.
+Miners connect over Stratum V2 only, on every network: Stratum V1 is
+plain text and leaves the miner no say in the block, so the node has no
+Stratum V1 port. Stratum V1 devices mine through a translator on the
+miner's side, such as [Pickaxe](https://github.com/CyberAshven/pickaxe-miner).
 
 How often a small miner finds shares and gets paid on the share chain
 is in [docs/small-miners.md](docs/small-miners.md).

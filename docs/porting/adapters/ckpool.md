@@ -356,10 +356,9 @@ toward it:
   mode, `ckpool.c:1706`), CKPool opens one upstream Stratum V1 connection
   per user with that user's name and password (`check_global_user`,
   `stratifier.c:5466`; `parse_globaluser`, `generator.c:3169`), so each
-  miner keeps its own payout address. A node serves Stratum V1 only on a
-  test network and only when its operator turns it on; a mainnet node
-  serves Stratum V2 alone ([../../miner-options.md](../../miner-options.md#stratum-v1)).
-  So this works at most on chipnet, and has not been tested.
+  miner keeps its own payout address. A node serves no Stratum V1, on any
+  network ([../../miner-options.md](../../miner-options.md)), so proxy mode
+  has nothing upstream to connect to.
 
 ## 9. Checklist
 

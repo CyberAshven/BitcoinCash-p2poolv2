@@ -112,7 +112,7 @@ const TEMPLATE_SOURCES: &[&str] = &["rpc", "rpc_light", "sv2"];
 const LOG_LEVELS: &[&str] = &["error", "warn", "info", "debug", "trace"];
 
 /// The settings listed, in order.
-pub const FIELDS: [FieldSpec; 45] = [
+pub const FIELDS: [FieldSpec; 44] = [
     // The network switch and the chain come first: they decide the rest.
     optional(
         "stratum",
@@ -131,18 +131,10 @@ pub const FIELDS: [FieldSpec; 45] = [
     required(
         "stratum",
         "hostname",
-        "Stratum listen address, for SV2 and for SV1 when it is on",
+        "Stratum V2 listen address",
         ValueKind::Text,
     ),
     required("stratum", "sv2_port", "Stratum V2 port", ValueKind::Integer),
-    optional(
-        "stratum",
-        "port",
-        "Stratum V1 port (unset: no SV1), test networks only: mainnet refuses it. \
-         Plain text: keep it on the miners' own network",
-        ValueKind::Integer,
-        None,
-    ),
     optional(
         "stratum",
         "miner_address",
@@ -673,8 +665,8 @@ mod tests {
             ""
         );
         assert_eq!(
-            editor.value_for_edit(field_index("stratum", "port").unwrap()),
-            "3333"
+            editor.value_for_edit(field_index("stratum", "sv2_port").unwrap()),
+            "3336"
         );
     }
 
@@ -684,7 +676,7 @@ mod tests {
         let path = write_config(dir.path(), BCH_CHIPNET_CONFIG);
         let mut editor = ConfigEditor::open(&path).unwrap();
         editor
-            .set(field_index("stratum", "port").unwrap(), "3334")
+            .set(field_index("stratum", "sv2_port").unwrap(), "3337")
             .unwrap();
         editor
             .set(field_index("api", "public_dashboard").unwrap(), "true")
@@ -694,7 +686,10 @@ mod tests {
         assert!(!editor.dirty);
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("# A chipnet node, for tests."), "{text}");
-        assert!(text.contains("port = 3334 # the SV1 port"), "{text}");
+        assert!(
+            text.contains("sv2_port = 3337 # the miners' port"),
+            "{text}"
+        );
         assert!(text.contains("public_dashboard = true"), "{text}");
     }
 

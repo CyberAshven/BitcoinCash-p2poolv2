@@ -31,9 +31,6 @@ pplns_ttl_days = {{ p2poolv2_pplns_ttl_days }}
 [stratum]
 hostname = "{{ p2poolv2_stratum_hostname }}"
 sv2_port = {{ p2poolv2_sv2_port }}
-{% if p2poolv2_stratum_port | default('') | string | length > 0 %}
-port = {{ p2poolv2_stratum_port }}
-{% endif %}
 start_difficulty = {{ p2poolv2_start_difficulty }}
 minimum_difficulty = {{ p2poolv2_minimum_difficulty }}
 {% if p2poolv2_maximum_difficulty | default('') | string | length > 0 %}

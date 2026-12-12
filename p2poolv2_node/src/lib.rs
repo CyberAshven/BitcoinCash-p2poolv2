@@ -715,7 +715,6 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         stratum_config.network,
         bch_share_network,
         api_pplns_window,
-        stratum_config.port,
         stratum_config.sv2_port,
         stratum_config.sv2_authority_public_key,
     )

@@ -449,8 +449,9 @@ impl StratumServer {
         #[cfg(feature = "stratum-v1")]
         let stratum_v1 = self.bind_stratum_v1().await?;
 
-        // SV1 and SV2 connections share one limit, so opening the SV2 port
-        // does not raise the number of sockets and jobs a node may carry.
+        // Every Stratum connection counts against one limit: the SV2 port's,
+        // and in a stratum-v1 test build the SV1 ports' too, so opening more
+        // ports never raises the sockets and jobs a node may carry.
         let max_connections = self.max_connections.unwrap_or_else(default_max_connections);
         info!("Stratum server max connections: {}", max_connections);
         let connection_semaphore = Arc::new(Semaphore::new(max_connections as usize));

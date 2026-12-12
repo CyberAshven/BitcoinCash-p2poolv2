@@ -74,10 +74,15 @@ values below are what the P2Poolv2 node uses, for comparison.
 | Bounds | At least `minimum_difficulty` and at least 1, at most `maximum_difficulty` (default 2^32) and at most the job's share difficulty | `apply_difficulty_constraints` in the same file |
 | Ceiling below the operator floor | When the tip's share difficulty is below the operator's `minimum_difficulty`, that floor is ignored for jobs at the tip's own bits and the session ceiling becomes the weak target's difficulty, so a miner submits every hash a weak share needs. `minimum_difficulty` is stratum policy; the chain's own easiest target is `0x1c384bd7` (section 04) | `session_ceiling_difficulty`, `lib/stratum/work/prepared_notify.rs` |
 | Duplicates | Rejected per job, by block hash | `submit.rs`, `tracker_handle.add_share` |
-| Line length (Stratum V1) | 8 KiB | `lib/stratum/server.rs`, `MAX_LINE_LENGTH` |
-| Connections | `max_connections`, default 90% of the file descriptor limit, shared by Stratum V1 and V2 | `lib/stratum/server.rs` |
-| Timeouts | 900 s from connecting to the first share; 900 s between shares | `lib/stratum/session_timeout.rs` |
+| Connections | `max_connections`, default 90% of the file descriptor limit, shared by every Stratum V2 connection | `lib/stratum/server.rs` |
 | Stratum V2 | At most 32 channels per connection, 32 jobs per channel, 10 s Noise handshake | `lib/stratum/sv2/mining.rs`, `lib/stratum/sv2/noise.rs` |
+
+The reference node takes miners over Stratum V2 only. Its Stratum V1 code
+(8 KiB line limit, `lib/stratum/server/sv1.rs`; 900 s to the first share and
+between shares, `lib/stratum/session_timeout.rs`) is built only with the
+`stratum-v1` feature, for tests, and no release enables it. Another
+implementation that serves Stratum V1 to its own miners sets its own limits
+there.
 | Submit rate limit, miner bans | None | Not implemented |
 
 Operator note: while the share chain is small and sits at its floor, a
@@ -199,9 +204,9 @@ and worth doing better in a new implementation:
 - The stratum server has no per-address or per-miner submission limit and
   never bans a miner. `StratumErrorCode` mentions disconnecting misbehaving
   miners (`lib/stratum/error.rs`), but no code does it.
-- On Stratum V1, a submission below the session difficulty gets
-  `result: false` rather than error 23 (`LowDifficultyShare`), which is
-  defined but unused.
+- A Stratum V2 connection has no idle timeout: only the 10 s Noise
+  handshake. A plaintext connection, or one that never opens a channel or
+  submits, keeps its place under `max_connections` until it closes.
 
 ## Open questions
 

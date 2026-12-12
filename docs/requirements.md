@@ -74,8 +74,6 @@ most 120,960) and RocksDB's caches in memory.
 | Port | Service | Who connects | Open to |
 |---|---|---|---|
 | 3336 | Stratum V2 (`sv2_port`, required) | miners, SV1 translators such as Pickaxe, proxies, Job Declaration clients | LAN without authority keys; with Noise keys, as you choose |
-| 3333 | Stratum V1 (`[stratum] port`, off unless set) | older firmware | the miners' own network only: Stratum V1 is plain text |
-| 3334 | Stratum V1 over TLS (`[stratum] tls_port`, off unless set; test networks only) | older firmware that speaks `stratum+ssl://` | as you choose: the session is encrypted |
 | 6884 / 6886 | Share chain P2P (`[network] listen_address`): mainnet / chipnet | other P2Poolv2 nodes | the internet, so others can dial you; set `external_address` behind NAT |
 | 46884 | API and dashboard (`[api] port`) | you, Prometheus, a reverse proxy | localhost or a reverse proxy; `public_dashboard` for a public node |
 | 8332 / 48332 / 18443 | BCHN RPC: mainnet / chipnet / regtest | the P2Poolv2 node | localhost only |

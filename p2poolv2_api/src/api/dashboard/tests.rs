@@ -51,7 +51,6 @@ async fn build_state(
         monitoring_event_sender: create_monitoring_event_channel(),
         auth_user,
         auth_token,
-        stratum_port: Some(3333),
         sv2_port: Some(3336),
         sv2_pubkey: Some("9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8".to_string()),
         pplns_window: None,
@@ -513,7 +512,7 @@ async fn every_page_has_the_menu_and_no_script() {
 }
 
 #[tokio::test]
-async fn the_help_page_builds_the_stratum_url_from_the_hosts_header() {
+async fn the_help_page_builds_the_stratum_v2_host_from_the_hosts_header() {
     let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
     let (status, body, _) = get_with_headers(
         &state,
@@ -523,13 +522,12 @@ async fn the_help_page_builds_the_stratum_url_from_the_hosts_header() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("stratum+tcp://pool.example.org:3333"));
     assert!(body.contains("Host: <code>pool.example.org:3336</code>"));
     // Without a Host header the page keeps its placeholder.
     let (status, body, _) =
         get_with_headers(&state, "/dashboard/help", WebOptions::default(), &[]).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("stratum+tcp://&lt;this node&gt;:3333"));
+    assert!(body.contains("Host: <code>&lt;this node&gt;:3336</code>"));
 }
 
 #[tokio::test]
@@ -615,7 +613,7 @@ async fn the_network_is_named_as_the_header_names_it() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
-        r#"{"network":"Bitcoin Cash chipnet","badge":"chipnet","auth":false,"stratum_port":3333,"sv2_port":3336,"sv2_pubkey":"9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8"}"#
+        r#"{"network":"Bitcoin Cash chipnet","badge":"chipnet","auth":false,"sv2_port":3336,"sv2_pubkey":"9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8"}"#
     );
 }
 

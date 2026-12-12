@@ -130,11 +130,6 @@ pub struct Site {
     pub network: String,
     /// For the header badge, e.g. `chipnet`.
     pub badge: String,
-    /// The node's Stratum V1 port, which the help page prints in the URL a
-    /// miner points at, or absent when the node serves no Stratum V1; the
-    /// help page then leaves the Stratum V1 lines out.
-    #[serde(default)]
-    pub stratum_port: Option<u16>,
     /// The port the node's stratum V2 endpoint listens on, or absent when
     /// the node runs without SV2; the help page then prints a placeholder.
     #[serde(default)]

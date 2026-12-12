@@ -371,7 +371,6 @@ fn site() -> Site {
         network: "Bitcoin Cash chipnet".to_string(),
         badge: "chipnet".to_string(),
         auth: true,
-        stratum_port: Some(3333),
         sv2_port: Some(3336),
         sv2_pubkey: None,
     }

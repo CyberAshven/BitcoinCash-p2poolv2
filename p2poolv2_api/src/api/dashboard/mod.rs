@@ -133,7 +133,6 @@ pub(crate) fn site(state: &AppState) -> Site {
         network,
         badge: badge.to_string(),
         auth: state.auth_user.is_some(),
-        stratum_port: state.stratum_port,
         sv2_port: state.sv2_port,
         sv2_pubkey: state.sv2_pubkey.clone(),
     }

@@ -24,13 +24,15 @@ move most BCH hashrate to the share chain.
    [BitcoinCash1/p2poolBCH](https://github.com/BitcoinCash1/p2poolBCH));
    their licence is settled in decision 13. What v1 taught is in
    [p2pool-v1-bch-lessons.md](p2pool-v1-bch-lessons.md).
-2. **Miner protocol: Stratum V2 first.** Encryption with an authenticated
+2. **Miner protocol: Stratum V2 only.** Encryption with an authenticated
    server key, binary framing, standard and extended channels and Job
-   Declaration, beside SV1 as ckpool added it. SV1 stays for firmware that
-   cannot speak SV2 (Pickaxe already translates SV1 devices). Prior art:
+   Declaration. Firmware that cannot speak SV2 goes through a translator
+   (Pickaxe already translates SV1 devices). Prior art:
    [average-gary/sv2-p2pool](https://github.com/average-gary/sv2-p2pool).
-   Since 2026-12-03 a Bitcoin Cash node requires `sv2_port` and serves SV1
-   only when `[stratum] port` is set, with a warning while it is on.
+   Since 2026-12-03 a Bitcoin Cash node requires `sv2_port`; since
+   2026-12-12 every node serves SV2 only and refuses the SV1 settings, and
+   SV1 devices mine through a translator. The SV1 server code builds only
+   with the `stratum-v1` test feature.
 3. **Job Declaration: both modes**, Full-Template and Coinbase-Only. On BCH,
    declared jobs must keep canonical transaction order (CTOR), or they
    declare invalid blocks.
