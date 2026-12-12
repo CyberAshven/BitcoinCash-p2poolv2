@@ -30,11 +30,14 @@ Mainnet and chipnet run the same rules; only the network setting differs.
 
 Nodes only talk to nodes on the same chain and rules. Every libp2p protocol
 string carries the network, the share chain's genesis, a tag for each
-share-chain rule and last a tag for the P2P messages,
-`weak-by-hash/without-payouts/headers-resume` today (`network_prologue` in
+share-chain rule and last the fixed message tag `messages-by-handshake`
+(`network_prologue` in
 `p2poolv2_lib/src/node/behaviour/request_response.rs`). A node on other
-rules or messages fails the handshake instead of exchanging shares or
-messages the other side cannot use.
+rules fails the handshake instead of exchanging shares the other side
+cannot use. P2P messages are agreed per peer instead: each node gives its
+message version in its handshake (`BCH_MESSAGE_VERSION`), and a newer node
+sends a peer only the messages that peer reads, so a message change does
+not split the network.
 
 ## Gossip
 

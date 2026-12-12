@@ -14,6 +14,9 @@ alpha each change has shipped with a new segment and a fresh store instead.
 Dates are when the rule was made; the PR column names the pull request that
 brought it to `alpha`.
 
+Other pool software follows these changes through the versions of the
+porting specification: [Porting spec versions](#porting-spec-versions).
+
 ## The protocol string
 
 A Bitcoin Cash node's libp2p protocol string is
@@ -28,8 +31,33 @@ tag is the first eight hex characters of the genesis share's hash. The rule
 tag joins one segment per share-chain rule (`share_chain_rule_tag` in
 `p2poolv2_lib/src/node/behaviour/request_response.rs`), each built from the
 rule's own constants, so changing a rule changes the string. The message tag
-(`BCH_MESSAGES_TAG`) names the P2P messages beyond upstream's. Nodes whose
-strings differ fail the handshake instead of rejecting each other's shares.
+(`BCH_MESSAGES_TAG`) is fixed at `messages-by-handshake`: nodes agree on
+their P2P messages through the message version in their handshake
+(`BCH_MESSAGE_VERSION`), so a message change no longer changes the string.
+Nodes whose strings differ fail the handshake instead of rejecting each
+other's shares.
+
+## How a change reaches the network
+
+| Change | How | Old and new nodes |
+| --- | --- | --- |
+| A share-chain rule, by flag day | A new rule tag segment; usually a new store format | Stop peering at once; every node upgrades together |
+| A share-chain rule, by share-version vote | `MAX_SUPPORTED_SHARE_VERSION` rises; the rule tag stays (a test pins the tag for each share version) | Keep peering while the vote runs; shares switch at 60% of the vote span's work, nodes produce the new version at 95%, and nodes still on the old version then fall behind. The upgrade watch (`node::upgrade_watch`, `/share_version`, the dashboard banner) tells their operators in stages. |
+| A P2P message | `BCH_MESSAGE_VERSION` rises; the new message goes only to peers whose handshake gave that version | Keep peering for good |
+| Retiring old messages | `BCH_MIN_MESSAGE_VERSION` rises | Peers below it are disconnected |
+
+Either kind of share-chain rule change gives the porting specification a
+new version ([Porting spec versions](#porting-spec-versions)); a message
+version does too.
+
+Upstream P2Poolv2's process (`docs/C4.md` section 2.8 in
+[p2poolv2/p2poolv2](https://github.com/p2poolv2/p2poolv2)) asks the same
+after its first mainnet release: a consensus change merges disabled on
+mainnet with an activation mechanism such as miner signalling, after at
+least 30 days active on a test network. Before mainnet it allows a share
+chain reset instead, which is what the flag days here have been. On Bitcoin
+Cash the share-version vote is that signalling, and its header fields
+(`version`, `desired_version`) are already in every share.
 
 The rule tag's segments today, in order:
 
@@ -59,7 +87,7 @@ The rule tag's segments today, in order:
 | `own-work` | chain work counts each share's own work only | `BCH_OWN_WORK_RULE_TAG` |
 | `found-block-on-chain` | a share that found a block is paid only on a chain holding the block | `BCH_FOUND_BLOCK_RULE_TAG` |
 
-The message tag today is `weak-by-hash/without-payouts/headers-resume`.
+The message tag today is `messages-by-handshake`, with message version 1.
 
 ## Rule segments
 
@@ -108,6 +136,7 @@ but nodes that cannot read each other's messages must not peer.
 | 2026-11-15 | `weak-by-hash` | A new share lists the weak shares it carries by hash (`ShareWithWeakHashes`), and a peer asks for the ones it lacks (`GetCarriedWeakShares`, `CarriedWeakShares`). | #121 |
 | 2026-11-16 | `without-payouts` | A new share with large coinbase outputs is relayed without them (`ShareWithoutPayouts`). | #131 |
 | 2026-11-18 | `headers-resume` | Upstream's request-response protocol 1.1.0: a header request carries the last header the requester got (`resume_after`), and the answer serves every share at a height, paging inside a height, where 1.0.0 cuts each height at 20 shares. The segment keeps Bitcoin Cash nodes on 1.1.0 with each other. | #152 |
+| 2026-12-12 | `messages-by-handshake` | The last message flag day. The tag stops naming the messages: each node gives its message version in its handshake (message type 17, `HANDSHAKE_WITH_MESSAGE_VERSION`), and version 1 is the set `weak-by-hash/without-payouts/headers-resume` named. Later message changes raise the version and keep old and new nodes peering. | #303 |
 
 ## Store format
 
@@ -169,3 +198,19 @@ The pinned hashes (`bch_genesis` tests) changed with these flag days:
 | 3 | The band cap follows the share version. | 2026-11-09 | #82 |
 | 4 | The payout level follows the band cap. | 2026-11-09 | #83 |
 | 5 | The weak ratio follows the payout level. | 2026-11-09 | #84 |
+
+## Porting spec versions
+
+Other pool software implements the share chain from
+[docs/porting/](../porting/README.md). Each change a port must follow gives
+that specification a new version: a git tag `sharechain-spec-N` on the
+`alpha` commit where the specification, its vectors and the code agree. That
+is a change to the protocol string (a flag day), a new share version (a
+rule the vote activates, which keeps the string), or a new message version
+(which keeps it too). The last column says what a port changes to move to the
+version from the one before
+([Keeping up with rule changes](../porting/README.md#keeping-up-with-rule-changes)).
+
+| Version | Date | Protocol string and store | What a port changes |
+| --- | --- | --- | --- |
+| `sharechain-spec-1` | 2026-12-12 | The rule tag segments listed above; message tag `messages-by-handshake`; message version 1; share version 1; store format 14; job token layout 5 | First version: sections 01 to 09, `bch-sv2-extensions.md` and every vector. |

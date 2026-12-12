@@ -17,6 +17,14 @@ format and genesis re-pin.
 
 ### Breaking
 
+- Bitcoin Cash P2P messages are agreed through the handshake. The message
+  tag of the protocol string is now the fixed `messages-by-handshake`, and
+  each node gives its message version in its handshake (message type 17,
+  version 1: the messages `weak-by-hash/without-payouts/headers-resume`
+  named). This is the last message flag day: nodes before it and after it do
+  not peer, so every node upgrades together. Shares and stores are
+  unchanged; no resync. Later message changes raise the message version and
+  keep old and new nodes peering.
 - A Bitcoin Cash share whose hash meets the nBits Bitcoin Cash requires
   after its BCH prev found a block, and a coinbase pays it, as a share or an
   uncle, only when the paying chain holds that block. A withheld, invalid or
@@ -114,6 +122,24 @@ format and genesis re-pin.
 
 ### Added
 
+- An upgrade watch on Bitcoin Cash nodes. Upgrading the node is its vote in
+  the share-version vote; the watch tells operators who have not upgraded,
+  in stages (`available`, `expected`, `imminent`, `behind`), as a banner at
+  the top of every dashboard page, one log line per change, and the new
+  `/share_version` endpoint for status pages and package health checks. It
+  reads the store only and changes nothing the node validates or mines.
+- A test pins the rule tag for each share version, so a rule the vote
+  activates cannot change the protocol string and split the nodes mid-vote.
+- Porting docs are easier to navigate and say how a port keeps up with rule
+  changes. `docs/porting/README.md` gains "Find your page" (by pool:
+  Miningcore, CKPool, C or C++, closed or modified forks) and "Keeping up
+  with rule changes": what a flag day means beside a node and for a native
+  peer, how to notice a pool is behind, spec version tags
+  (`sharechain-spec-N`), and private and modified forks.
+  `docs/sharechain/rule-history.md` lists the spec versions and what a port
+  changes for each. Every spec, adapter and checklist page says which route
+  it is for, and the book's sidebar puts the native peer specification in
+  its own part.
 - An optional Stratum V1 listener over TLS (`stratum+ssl://`):
   `[stratum] tls_port`, `tls_cert_path` and `tls_key_path`, all three or
   none. The certificate pair is checked at start, read again every minute

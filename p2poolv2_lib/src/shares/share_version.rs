@@ -150,6 +150,22 @@ impl VersionTally {
         (supporting >> shift) * U256::from(100u8)
             >= (self.total >> shift) * U256::from(percent.min(100))
     }
+
+    /// The whole percent (rounded down, 0 to 100) of the tallied work that
+    /// desires `version` or a newer one; 0 for an empty tally. For display
+    /// only: the rule compares with [`Self::supports`].
+    pub fn percent_desiring(&self, version: u32) -> u32 {
+        (0..=100u32)
+            .rev()
+            .find(|percent| *percent == 0 || self.supports(version, *percent))
+            .unwrap_or(0)
+    }
+
+    /// The newest version any tallied share desires, if the tally counted any
+    /// share.
+    pub fn newest_desired(&self) -> Option<u32> {
+        self.by_desired_version.keys().next_back().copied()
+    }
 }
 
 /// Why a share's version breaks the vote rule.

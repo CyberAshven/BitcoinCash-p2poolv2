@@ -54,8 +54,8 @@ use crate::shares::share_block::{
 };
 use crate::shares::share_commitment::ShareCommitment;
 use crate::shares::share_version::{
-    SHARE_VERSION_VOTE_DEPTH, SHARE_VERSION_VOTE_SPAN, VersionTally, check_share_version,
-    check_share_version_alone,
+    SHARE_VERSION_VOTE_DEPTH, SHARE_VERSION_VOTE_SPAN, ShareVersionError, VersionTally,
+    check_share_version, check_share_version_alone,
 };
 use crate::shares::transactions::coinbase::{
     build_sharechain_coinbase_for_witness_root, compute_witness_root,
@@ -420,17 +420,36 @@ pub(crate) fn tally_share_version_votes(
 /// when validation's other unit tests replace the handle with a mock.
 fn tally_share_version_votes_from_headers(
     parent_hash: BlockHash,
+    get_share_header: impl FnMut(&BlockHash) -> Result<ShareHeader, StoreError>,
+) -> Result<VersionTally, StoreError> {
+    tally_share_version_votes_between(
+        parent_hash,
+        SHARE_VERSION_VOTE_DEPTH - SHARE_VERSION_VOTE_SPAN,
+        SHARE_VERSION_VOTE_SPAN,
+        get_share_header,
+    )
+}
+
+/// Tally the votes of `count` shares, starting `skip` shares below `start`
+/// (0 starts at `start` itself) and following parents, stopping at genesis.
+/// The vote span is `skip = 23,328, count = 2,592` below a parent; the
+/// upgrade watch (`node::upgrade_watch`) also reads the newest shares with
+/// `skip = 0`.
+pub(crate) fn tally_share_version_votes_between(
+    start: BlockHash,
+    skip: u32,
+    count: u32,
     mut get_share_header: impl FnMut(&BlockHash) -> Result<ShareHeader, StoreError>,
 ) -> Result<VersionTally, StoreError> {
-    let mut current = parent_hash;
-    for _ in 0..SHARE_VERSION_VOTE_DEPTH - SHARE_VERSION_VOTE_SPAN {
+    let mut current = start;
+    for _ in 0..skip {
         if is_terminal_blockhash(&current) {
             return Ok(VersionTally::default());
         }
         current = get_share_header(&current)?.prev_share_blockhash;
     }
     let mut tally = VersionTally::default();
-    for _ in 0..SHARE_VERSION_VOTE_SPAN {
+    for _ in 0..count {
         if is_terminal_blockhash(&current) {
             break;
         }
@@ -2189,6 +2208,11 @@ impl ShareValidator for DefaultShareValidator {
 
         if self.chain == Chain::BitcoinCash {
             check_share_version_alone(share_header.share_version).map_err(|error| {
+                //* After the proof-of-work check, so only a share with real
+                //* work behind it can tell the operator to upgrade.
+                if let ShareVersionError::Unsupported { version } = error {
+                    crate::node::upgrade_watch::note_unsupported_version(version);
+                }
                 ValidationError::consensus(format!("Invalid share version: {error}"))
             })?;
         }

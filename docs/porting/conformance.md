@@ -1,8 +1,14 @@
 # Conformance checklist
 
+> Native peer: every milestone, in order. Beside a node: only
+> [BCH SV2 extensions](#bch-sv2-extensions).
+> [Find your page](README.md#find-your-page).
+
 What an implementation of this specification checks at each milestone of
 [README.md](README.md#milestones). Run every check against a reference
-P2Poolv2 node on chipnet, built from the commit the specification names.
+P2Poolv2 node on chipnet, built from the spec version you implement
+(`sharechain-spec-N`, [README.md](README.md#spec-versions)). None of the
+checks needs your source code: a closed-source port runs them the same way.
 
 There is no automated conformance suite that drives a foreign node yet.
 Reproduce the vectors in [vectors/](vectors/README.md) first: the reference
@@ -15,7 +21,12 @@ way to find an encoding or arithmetic bug.
       handshake with the protocol string of
       [01](spec/01-transport-and-handshake.md). A deliberately wrong rule
       tag or genesis prefix fails the handshake.
-- [ ] Sends and answers the application `Handshake` message.
+- [ ] Sends and answers the application `Handshake` message. On Bitcoin
+      Cash it sends `HandshakeWithMessageVersion` (17) with its message
+      version, reproduces the `handshake_message_version_1_height_42_tip_h5`
+      vector, sends each peer only the messages of that peer's version, and
+      keeps peering with a peer that gives a newer version
+      ([02](spec/02-wire-messages.md) section 6.9a).
 - [ ] Encodes and decodes every message of [02](spec/02-wire-messages.md),
       and reproduces the test vectors of its section 11. Every message it
       sends is in canonical form (02 section 9); re-encoding a canonical

@@ -158,4 +158,6 @@ transactions accept only P2PKH spends and that contract. See
 
 Every Bitcoin Cash share-chain rule change, with its protocol string
 segment, store format and genesis re-pin, is listed in
-[Rule history](rule-history.md).
+[Rule history](rule-history.md). Other pool software follows the same
+changes through the versions of the porting specification
+([Porting spec versions](rule-history.md#porting-spec-versions)).

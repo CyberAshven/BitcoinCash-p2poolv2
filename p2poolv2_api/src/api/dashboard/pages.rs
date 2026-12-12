@@ -22,6 +22,7 @@ use bitcoin::{BlockHash, CompactTarget, Target};
 use maud::{DOCTYPE, Markup, html};
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
+use p2poolv2_lib::node::upgrade_watch::{UpgradeStage, UpgradeStatus};
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
 use p2poolv2_lib::store::found_block::EffortSnapshot;
 use serde::Serialize;
@@ -1165,6 +1166,9 @@ pub(crate) fn layout(
                     }
                 }
                 main.container {
+                    @if let Some(banner) = upgrade_banner(&p2poolv2_lib::node::upgrade_watch::current()) {
+                        (banner)
+                    }
                     @if !trail.is_empty() {
                         nav aria-label="breadcrumb" {
                             ul {
@@ -1191,6 +1195,23 @@ pub(crate) fn layout(
             }
         }
     }
+}
+
+/// The upgrade notice at the top of every page, when the pool is moving to
+/// a share version this node does not implement
+/// (`p2poolv2_lib::node::upgrade_watch`); `None` while there is nothing to
+/// do. `available` is a quiet notice, the later stages an urgent one.
+pub(crate) fn upgrade_banner(status: &UpgradeStatus) -> Option<Markup> {
+    let message = status.message.as_deref()?;
+    let urgent = status.stage >= UpgradeStage::Expected;
+    Some(html! {
+        div.upgrade-banner.urgent[urgent].notice[!urgent] role=(if urgent { "alert" } else { "status" }) {
+            strong { (if urgent { "Upgrade needed. " } else { "Upgrade available. " }) }
+            (message)
+            " "
+            a href="/share_version" { "Details" }
+        }
+    })
 }
 
 fn dashboard_crumb() -> Crumb {
@@ -3280,6 +3301,49 @@ mod tests {
         let page = help(&site(), "[::1]").into_string();
         assert!(page.contains("stratum+tcp://[::1]:3333"));
         assert!(page.contains("Host: <code>[::1]:3336</code>"));
+    }
+
+    fn upgrade_status(stage: UpgradeStage) -> UpgradeStatus {
+        UpgradeStatus {
+            stage,
+            newer_version: Some(2),
+            recent_support_percent: 72,
+            message: p2poolv2_lib::node::upgrade_watch::message_of(stage, 2, 72),
+            ..UpgradeStatus::default()
+        }
+    }
+
+    #[test]
+    fn no_upgrade_banner_while_there_is_nothing_to_do() {
+        assert!(upgrade_banner(&UpgradeStatus::default()).is_none());
+    }
+
+    #[test]
+    fn an_available_upgrade_is_a_quiet_notice() {
+        let banner = upgrade_banner(&upgrade_status(UpgradeStage::Available))
+            .unwrap()
+            .into_string();
+        assert!(banner.contains("upgrade-banner notice"));
+        assert!(banner.contains(r#"role="status""#));
+        assert!(banner.contains("Upgrade available."));
+        assert!(banner.contains("72%"));
+        assert!(banner.contains(r#"href="/share_version""#));
+    }
+
+    #[test]
+    fn an_expected_switch_and_later_stages_are_urgent() {
+        for stage in [
+            UpgradeStage::Expected,
+            UpgradeStage::Imminent,
+            UpgradeStage::Behind,
+        ] {
+            let banner = upgrade_banner(&upgrade_status(stage))
+                .unwrap()
+                .into_string();
+            assert!(banner.contains("upgrade-banner urgent"), "{stage:?}");
+            assert!(banner.contains(r#"role="alert""#), "{stage:?}");
+            assert!(banner.contains("Upgrade needed."), "{stage:?}");
+        }
     }
 
     #[test]

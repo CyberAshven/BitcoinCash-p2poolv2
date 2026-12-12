@@ -482,6 +482,33 @@ table.table td {
   font-size: 0.85rem;
 }
 
+/* Upgrade notice at the top of every page (pages::upgrade_banner): amber
+   while an upgrade is only available, red once the share chain is about to
+   switch or has switched without this node. */
+.upgrade-banner {
+  border-radius: 0.45rem;
+  padding: 0.55rem 0.9rem;
+  margin-bottom: 0.9rem;
+  font-size: 0.85rem;
+}
+
+.upgrade-banner.notice {
+  border: 1px solid rgba(224, 180, 90, 0.4);
+  background: rgba(224, 180, 90, 0.12);
+  color: #e0b45a;
+}
+
+.upgrade-banner.urgent {
+  border: 1px solid rgba(224, 90, 90, 0.5);
+  background: rgba(224, 90, 90, 0.12);
+  color: #f0b6b6;
+}
+
+.upgrade-banner a {
+  color: inherit;
+  text-decoration: underline;
+}
+
 .search-row {
   display: flex;
   gap: 0.6rem;

@@ -56,15 +56,20 @@ ways to switch:
 1. **The share-version vote**, the default (`shares/share_version.rs`). The
    new rules become share version `n + 1`, `MAX_SUPPORTED_SHARE_VERSION`
    rises, and the old rules stay for shares of the old version. Nodes on
-   both versions keep peering while the vote runs. A share switches only
-   when 60% of the work in the vote span, about three days below its
-   parent, desires the new version; a node produces it at 95%.
+   both versions keep peering while the vote runs, so the rule tag does not
+   change (`RULE_TAG_BY_SHARE_VERSION` pins it per version). A share
+   switches only when 60% of the work in the vote span, about three days
+   below its parent, desires the new version; a node produces it at 95%.
+   Operators vote by upgrading; the upgrade watch (`node/upgrade_watch.rs`,
+   `/share_version`, the dashboard banner) tells the ones who have not.
 2. **A flag day**, an exception the maintainer approves case by case: a new
    rule tag segment in the protocol string, so old and new nodes no longer
    negotiate, and every node upgrades together. It fits a change the vote
-   cannot carry, such as share messages old nodes cannot read, or a rule
+   cannot carry, such as a share encoding old nodes cannot read, or a rule
    that matters only in a new chain's first hours (the vote cannot switch
-   before three days).
+   before three days). A new P2P message is neither: it raises
+   `BCH_MESSAGE_VERSION` (`node/messages.rs`) and goes only to peers whose
+   handshake gave that version.
 
 For a flag day:
 
@@ -97,6 +102,14 @@ For a flag day:
   rule their nodes break. "Share-chain docs stay current" in AGENTS.md has
   the checklist; the `Share-chain docs` workflow enforces it per pull
   request.
+- A change to the protocol string, a new share version or a new message
+  version adds a row to "Porting spec versions" in `rule-history.md` (the
+  next `sharechain-spec-N` and what a port changes), and the merge commit
+  is tagged with that name. A share version the vote activates keeps the
+  rule tag: add its row to `RULE_TAG_BY_SHARE_VERSION` in
+  `node/behaviour/request_response.rs` with the same tag. Pools that run their own
+  software pin a spec version; without the row they cannot tell what to
+  change.
 - This holds for changes that are not rule changes too, whenever they
   change what a compatible peer must match: a message limit, a disconnect,
   sync or relay behaviour a peer relies on.

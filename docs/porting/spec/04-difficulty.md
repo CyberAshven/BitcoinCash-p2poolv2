@@ -1,5 +1,11 @@
 # 04 Difficulty
 
+> Native peer only: section 04 of 09.
+> Previous: [03 Share format](03-share-format.md).
+> Next: [05 Validation](05-validation.md).
+> Running a node beside your pool? You do not need this page:
+> [Find your page](../README.md#find-your-page).
+
 Scope: the share target on the Bitcoin Cash share chain. This covers
 targets, the compact nBits form and work; the share-target ASERT anchored at
 each share's parent, with its clamp; the difficulty band that lets a share be

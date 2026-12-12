@@ -1,5 +1,11 @@
 # 06 Coinbase and commitments
 
+> Native peer only: section 06 of 09.
+> Previous: [05 Validation](05-validation.md).
+> Next: [07 PPLNS accounting](07-pplns-accounting.md).
+> Running a node beside your pool? You do not need this page:
+> [Find your page](../README.md#find-your-page).
+
 Scope: the byte-exact Bitcoin Cash coinbase that pays a share's PPLNS
 window, the share commitment it ends with, the coinbase proof and merkle
 branch that tie a share header to the Bitcoin Cash block header, and how a
