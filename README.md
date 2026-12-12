@@ -76,7 +76,13 @@ hardware, disk and ports are in
     rpcuser=p2pool
     rpcpassword=<a long random password>
     zmqpubhashblock=tcp://127.0.0.1:28332
+    percentblockmaxsize=100
     ```
+
+    `percentblockmaxsize=100` lets BCHN fill blocks to the limit (its
+    mainnet default is 50%): when the mempool holds more than half a
+    block, your blocks carry more fees, and the node drops the cheapest
+    transactions to fit its coinbase.
 
     On regtest add `allowunconnectedmining=1`: BCHN serves no templates
     without peers otherwise.

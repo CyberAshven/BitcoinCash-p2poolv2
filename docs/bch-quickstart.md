@@ -15,6 +15,7 @@ server=1
 rpcuser=p2pool
 rpcpassword=<your password>
 zmqpubhashblock=tcp://127.0.0.1:28332
+percentblockmaxsize=100
 ```
 
 - BCHN answers `getblocktemplate` with "Bitcoin is not connected!" until it
@@ -24,11 +25,18 @@ zmqpubhashblock=tcp://127.0.0.1:28332
   `initialblockdownload` and P2Poolv2 waits (`Bitcoin node still syncing,
   checking again in 300s`). Mine one block first:
   `bitcoin-cli -regtest generatetoaddress 1 <bchreg: address>`.
-- BCHN fills templates only to `-percentblockmaxsize` of the block size limit
-  (50% on mainnet by default). 100% is fine: the pool adds a coinbase with
-  one output per miner in the PPLNS window, and when a full template leaves
-  too little room for it, the node drops BCHN's cheapest transactions. Light
-  templates are the exception, below.
+- `percentblockmaxsize=100` is recommended. BCHN fills templates only to
+  `-percentblockmaxsize` of the block size limit: 50% on mainnet by
+  default, the whole limit on the chipnet preview. When the mempool holds
+  more than that, the rest waits for a later block, and at 100% your
+  blocks take the fees of the rest. Measured on regtest (BCHN 29.2.0, 32 MB
+  limit, 40 MB mempool at 1 to 10 sat/B): 15.93 MB and 1.2515 BCH of fees
+  at 50%, 31.95 MB and 1.7828 BCH at 100%. The pool adds a coinbase with
+  one output per miner in the PPLNS window; when a full template leaves
+  too little room for it, the node drops BCHN's cheapest transactions,
+  which stay in the mempool for a later block. Do not also set
+  `blockmaxsize`: BCHN refuses both. Light templates are the exception,
+  below.
 
 ### Or run BCHD
 
