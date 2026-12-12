@@ -361,6 +361,10 @@ format and genesis re-pin.
   less the dropped fees. BCHN may now run with `-percentblockmaxsize=100`.
   Template Provider and light templates are not trimmed. No share-chain
   rule change (#300).
+- The README, quickstart and requirements recommend
+  `percentblockmaxsize=100` for BCHN, with regtest measurements of a full
+  mempool at 50% and 100%; the Docker stack's mainnet and chipnet BCHN
+  configs set it.
 - A P2P frame whose payload has bytes left over after its message is
   refused, by the request-response codec and by `RawMessage`, so each
   message has one accepted encoding. Nodes never sent such bytes, and the

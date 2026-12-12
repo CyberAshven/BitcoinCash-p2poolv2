@@ -28,11 +28,13 @@ for development.
   with a long random `rpcpassword`. P2Poolv2 logs in with a user and
   password; it cannot read BCHN's `.cookie` file yet.
 - No wallet (`disablewallet=1` is fine) and no `txindex`. Pruning is fine.
-- Any `-percentblockmaxsize`, 100% included. When BCHN's template leaves
-  too little room for the pool's coinbase, the node drops BCHN's cheapest
-  transactions until it fits. Light templates
+- `percentblockmaxsize=100` recommended (the mainnet default is 50%), so
+  full mempools fill your blocks and pay their fees
+  ([why](bch-quickstart.md#1-run-bitcoin-cash-node)). When BCHN's template
+  leaves too little room for the pool's coinbase, the node drops BCHN's
+  cheapest transactions until it fits. Light templates
   (`template_source = "rpc_light"`) cannot be trimmed, as BCHN keeps their
-  transactions: they still need room left by `-blockmaxsize`
+  transactions: with them, leave room with `-blockmaxsize` instead
   ([Light templates](bch-quickstart.md#light-templates)).
 
 ### The P2Poolv2 node
