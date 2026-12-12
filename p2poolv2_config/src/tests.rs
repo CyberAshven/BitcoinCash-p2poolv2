@@ -68,7 +68,7 @@ fn tor_settings_without_a_tor_proxy_are_refused() {
         .unwrap();
     assert_eq!(onlynet, vec![PeerNetwork::Onion]);
     let mut config = Config::load("../config.sample.toml").unwrap();
-    assert!(!config.network.announces_only_onion());
+    assert!(!config.network.announces_no_clearnet());
     config.network.onlynet = Some(onlynet);
     config.network.listen_onion = false;
     assert_err!(config.validate_tor_proxy());
@@ -84,9 +84,9 @@ fn tor_settings_without_a_tor_proxy_are_refused() {
     assert!(config.network.dials(PeerNetwork::Onion));
     assert!(!config.network.dials(PeerNetwork::Ipv4));
     assert!(!config.network.dials_clearnet_directly());
-    assert!(config.network.announces_only_onion());
+    assert!(config.network.announces_no_clearnet());
     config.network.onlynet = Some(vec![PeerNetwork::Onion, PeerNetwork::Ipv6]);
-    assert!(!config.network.announces_only_onion());
+    assert!(!config.network.announces_no_clearnet());
 }
 
 /// The sample config keeps the node's identity by default.

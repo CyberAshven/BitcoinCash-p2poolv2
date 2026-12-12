@@ -38,6 +38,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
+# The test Nostr relay (nostr_relay), as the node connects to relays.
+tokio-tungstenite = "0.30"
+futures = { workspace = true }
 toml = "1"
 
 [dev-dependencies]

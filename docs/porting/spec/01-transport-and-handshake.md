@@ -50,8 +50,8 @@ A node SHOULD use an ed25519 identity key. The reference node only creates
 ed25519 keys; whether it verifies other key types in the Noise payload
 depends on the libp2p features it is built with (see Open questions).
 
-Dialing through Tor, DNS names in `dial_peers`, `onlynet`, `blocked_ips` and
-the outgoing peer target are local policy: they decide whom a node dials,
+Dialing through Tor or I2P, DNS names in `dial_peers`, `onlynet`,
+`blocked_ips` and the outgoing peer target are local policy: they decide whom a node dials,
 not what crosses the wire, and a compatible peer MAY implement any of them
 or none ([p2p-network.md](../../p2p-network.md) describes them).
 
@@ -228,7 +228,11 @@ Kademlia string the same with `/kad/1.0.0`
 any port; the default is what seeds, the sample configuration
 (`config.sample.toml:10`) and onion services use. Peers are written as
 libp2p multiaddresses, for example `/ip4/203.0.113.1/tcp/6886`,
-`/dns4/pool.example.com/tcp/6886` or `/onion3/<address>:6886`.
+`/dns4/pool.example.com/tcp/6886`, `/onion3/<address>:6886` or
+`/garlic32/<address>`. An I2P address has no port: the reference node
+speaks SAM 3.1, as Bitcoin Core does, and the 52 base32 characters are the
+SHA-256 of the destination (`lib/node/i2p.rs`). Over an onion or I2P
+connection the libp2p stack of section 1 runs unchanged.
 
 ### 3.2 DNS seeds
 

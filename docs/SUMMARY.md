@@ -18,6 +18,7 @@
 - [Why P2Poolv2](why-p2poolv2.md)
 - [Comparison with SV2 and DATUM](compare-datum-sv2.md)
 - [P2P network of miners](p2p-network.md)
+  - [Private networking: Tor, I2P and Nostr](private-networking.md)
 - [Node components](node-components.md)
 - [Stratum server and vardiff](stratum.md)
 - [Share chain](sharechain/README.md)

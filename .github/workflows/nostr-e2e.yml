@@ -1,0 +1,258 @@
+name: Nostr discovery e2e
+
+# Two sim nodes on Bitcoin Cash regtest that know nothing of each other: no
+# dial_peers and no DNS seeds. Node A announces its address on a Nostr relay;
+# node B, short of peers, reads the relay, checks A's signed announcement
+# (signature, proof of work, tag, age) and dials A.
+#
+# Pull requests use a relay on the runner (p2poolv2_tools' nostr_relay). The
+# weekly run, and a manual run with relays = public, use the node's default
+# public relays instead, so a relay that stops taking the announcements is
+# noticed. On regtest a node dials loopback addresses it reads, so A can
+# announce 127.0.0.1 even there.
+#
+# Passes when:
+#   1. A announces itself on the relays;
+#   2. B dials the peer it read there, and A is that peer;
+#   3. the two share chains meet.
+
+on:
+  pull_request:
+    branches: ["main", "alpha"]
+    paths:
+      - "p2poolv2_lib/src/node/nostr_seeds.rs"
+      - "p2poolv2_lib/src/node/nostr_seeds/**"
+      - "p2poolv2_tools/src/nostr_relay.rs"
+      - "p2poolv2_tools/src/bin/nostr_relay.rs"
+      - ".github/workflows/nostr-e2e.yml"
+  schedule:
+    - cron: "17 5 * * 2" # Tuesdays 05:17 UTC: public relays change under us
+  workflow_dispatch:
+    inputs:
+      relays:
+        description: "local: a relay on the runner; public: the default public relays"
+        type: choice
+        options: ["local", "public"]
+        default: "local"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  A_DIR: /srv/p2pool-a
+  B_DIR: /srv/p2pool-b
+  A_API: http://127.0.0.1:7600
+  B_API: http://127.0.0.1:7601
+  RELAY: ws://127.0.0.1:7777
+
+jobs:
+  nostr:
+    name: Two nodes that meet through Nostr
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: 1.99.0
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: nostr-e2e
+
+      - name: Pick the relays
+        env:
+          INPUT_RELAYS: ${{ inputs.relays }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] || [ "${INPUT_RELAYS:-local}" = "public" ]; then
+            echo "RELAYS=public" >> "$GITHUB_ENV"
+          else
+            echo "RELAYS=local" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install BCHN
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends jq
+          dockerfile=docker/bchn/Dockerfile
+          version=$(sed -n 's/^ARG BCHN_VERSION=//p' "$dockerfile" | head -n 1)
+          sum=$(sed -n 's/^ARG BCHN_SHA256_AMD64=//p' "$dockerfile" | head -n 1)
+          tarball="bitcoin-cash-node-${version}-x86_64-linux-gnu.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/v${version}/${tarball}"
+          echo "${sum}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bchn"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/bchn" --strip-components=1
+          sudo install -m 0755 "$RUNNER_TEMP/bchn/bin/bitcoind" "$RUNNER_TEMP/bchn/bin/bitcoin-cli" /usr/local/bin/
+          if ! ldconfig -p | grep 'libatomic\.so\.1' > /dev/null; then
+            sudo apt-get install -y --no-install-recommends libatomic1
+          fi
+          bitcoind --version | head -n 1
+
+      - name: Build the harness, the relay and the sim node
+        run: |
+          cargo build --release --locked -p p2poolv2_tools --bin sim_harness --bin nostr_relay
+          cargo build --release --locked -p p2poolv2_sim --features sim
+          sudo install -m 0755 target/release/p2poolv2_sim /usr/local/bin/
+
+      - name: Start the relay
+        if: env.RELAYS == 'local'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/logs"
+          setsid target/release/nostr_relay --listen 127.0.0.1:7777 \
+            >> "$RUNNER_TEMP/logs/relay.log" 2>&1 < /dev/null &
+          for attempt in $(seq 1 30); do
+            grep -q 'listening on' "$RUNNER_TEMP/logs/relay.log" && exit 0
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/logs/relay.log"
+          exit 1
+
+      - name: Start BCHN regtest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bchn-data"
+          bitcoind -regtest -daemon -datadir="$RUNNER_TEMP/bchn-data" \
+            -rpcport=19981 -port=18981 -listen=0 \
+            -rpcuser=p2pool -rpcpassword=p2pool \
+            -zmqpubhashblock=tcp://127.0.0.1:28981 \
+            -fallbackfee=0.00001 -allowunconnectedmining
+          cli="bitcoin-cli -regtest -rpcport=19981 -rpcuser=p2pool -rpcpassword=p2pool"
+          for i in $(seq 1 30); do $cli getblockcount > /dev/null 2>&1 && break; sleep 2; done
+          $cli createwallet p2pool > /dev/null
+          address=$($cli -rpcwallet=p2pool getnewaddress)
+          for n in 1 2 3 4 5 6; do $cli -rpcwallet=p2pool generatetoaddress 300 "$address" > /dev/null; done
+          $cli getblockcount
+
+      # The harness writes two complete sim configs and starts the nodes;
+      # they are stopped at once and only the configs are kept. Neither node
+      # gets a peer to dial: A announces its listen address, B only looks.
+      - name: Write the two configs
+        env:
+          RUN_DIR: ${{ runner.temp }}/gen/
+          RPC_URL: http://127.0.0.1:19981
+          ZMQ: tcp://127.0.0.1:28981
+          PROFILE: release
+          IDEAL_BLOCK_TIME: "10"
+          SHARES_PER_BLOCK: "20"
+          HASHRATE: "1e15"
+          HASHRATE_DIST: equal
+          LOG_LEVEL: "info,p2poolv2_lib::node=debug"
+        run: |
+          set -euo pipefail
+          target/release/sim_harness run-swarm 2
+          target/release/sim_harness stop-swarm || true
+          pkill -9 -f p2poolv2_sim || true
+          if [ "$RELAYS" = "local" ]; then
+            relays="nostr_relays = [\"$RELAY\"]"
+          else
+            relays=""
+          fi
+          for node in a b; do
+            dir=$([ "$node" = a ] && echo "$A_DIR" || echo "$B_DIR")
+            index=$([ "$node" = a ] && echo 0 || echo 1)
+            sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 "$dir"
+            sed -e "s|^path = .*|path = \"$dir/store.db\"|" \
+                -e "s|^stats_dir = .*|stats_dir = \"$dir/stats\"|" \
+                -e 's|^dial_peers = .*|dial_peers = []|' \
+                -e "s|^nostr_relays = .*|$relays|" \
+                "${RUN_DIR}node-$index.toml" > "$dir/node.toml"
+          done
+          listen=$(sed -n 's/^listen_address = "\(.*\)"$/\1/p' "$A_DIR/node.toml" | head -n 1)
+          echo "A_LISTEN=$listen" >> "$GITHUB_ENV"
+          sed -i "/^\[network\]\$/a external_address = \"$listen\"" "$A_DIR/node.toml"
+          sed -n '/^\[network\]/,/^\[store\]/p' "$A_DIR/node.toml"
+          sed -n '/^\[network\]/,/^\[store\]/p' "$B_DIR/node.toml"
+
+      - name: A announces itself
+        run: |
+          set -euo pipefail
+          setsid /usr/local/bin/p2poolv2_sim --config "$A_DIR/node.toml" \
+            >> "$A_DIR/node.log" 2>&1 < /dev/null &
+          echo $! > "$A_DIR/pid"
+          for attempt in $(seq 1 120); do
+            line=$(sed -E 's/\x1b\[[0-9;]*m//g' "$A_DIR/node.log" | grep -m 1 -E 'Announced this node on [1-9][0-9]* of [0-9]+ Nostr relays' || true)
+            if [ -n "$line" ]; then
+              echo "$line"
+              exit 0
+            fi
+            kill -0 "$(cat "$A_DIR/pid")" || { tail -n 50 "$A_DIR/node.log"; exit 1; }
+            sleep 2
+          done
+          echo "A announced on no relay in 4 minutes" >&2
+          sed -E 's/\x1b\[[0-9;]*m//g' "$A_DIR/node.log" | grep -i nostr | tail -n 20
+          exit 1
+
+      - name: B finds A through Nostr
+        run: |
+          set -euo pipefail
+          setsid /usr/local/bin/p2poolv2_sim --config "$B_DIR/node.toml" \
+            >> "$B_DIR/node.log" 2>&1 < /dev/null &
+          echo $! > "$B_DIR/pid"
+          a_port=${A_LISTEN##*/}
+          start=$(date +%s)
+          for attempt in $(seq 1 150); do
+            if curl -s -m 2 "$B_API/peers" | jq -e --arg port "/tcp/$a_port" \
+                '[.[]? | select((.address // "") | contains($port))] | length > 0' > /dev/null; then
+              echo "B connected to A after $(( $(date +%s) - start )) s"
+              curl -s -m 2 "$B_API/peers" | jq .
+              log=$(sed -E 's/\x1b\[[0-9;]*m//g' "$B_DIR/node.log")
+              echo "$log" | grep -E 'Nostr' | head -n 5
+              echo "$log" | grep -q 'peers announced on Nostr' || { echo "B did not dial through Nostr" >&2; exit 1; }
+              exit 0
+            fi
+            kill -0 "$(cat "$B_DIR/pid")" || { tail -n 50 "$B_DIR/node.log"; exit 1; }
+            sleep 2
+          done
+          echo "B did not connect to A in 5 minutes" >&2
+          sed -E 's/\x1b\[[0-9;]*m//g' "$B_DIR/node.log" | grep -i nostr | tail -n 20
+          exit 1
+
+      - name: The share chains meet
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 300); do
+            a=$(curl -s -m 2 "$A_API/chain_info" || true)
+            b=$(curl -s -m 2 "$B_API/chain_info" || true)
+            a_tip=$(echo "$a" | jq -r '.chain_tip_blockhash // empty' 2> /dev/null || true)
+            b_tip=$(echo "$b" | jq -r '.chain_tip_blockhash // empty' 2> /dev/null || true)
+            height=$(echo "$a" | jq -r '.chain_tip_height // 0' 2> /dev/null || echo 0)
+            if [ -n "$a_tip" ] && [ "$a_tip" = "$b_tip" ] && [ "$height" -ge 5 ]; then
+              echo "A and B share tip $a_tip at height $height"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "A and B never had the same tip at height 5 or more" >&2
+          echo "$a"; echo "$b"
+          exit 1
+
+      - name: Stop
+        if: always()
+        run: |
+          kill "$(cat "$A_DIR/pid" 2> /dev/null)" 2> /dev/null || true
+          kill "$(cat "$B_DIR/pid" 2> /dev/null)" 2> /dev/null || true
+          pkill nostr_relay || true
+          bitcoin-cli -regtest -rpcport=19981 -rpcuser=p2pool -rpcpassword=p2pool stop || true
+          mkdir -p "$RUNNER_TEMP/logs"
+          for node in a b; do
+            dir=$([ "$node" = a ] && echo "$A_DIR" || echo "$B_DIR")
+            cp "$dir/node.log" "$RUNNER_TEMP/logs/$node.log" 2> /dev/null || true
+            cp "$dir/node.toml" "$RUNNER_TEMP/logs/$node.toml" 2> /dev/null || true
+          done
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: nostr-e2e-logs
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn

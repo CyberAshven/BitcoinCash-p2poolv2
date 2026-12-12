@@ -87,7 +87,7 @@ pub(crate) fn clearnet_target(address: &Multiaddr) -> Option<(String, u16)> {
 
 /// RFC 4648 base32 in lowercase without padding: 35 bytes give the 56
 /// characters of an onion host name.
-fn base32_lower(bytes: &[u8]) -> String {
+pub(crate) fn base32_lower(bytes: &[u8]) -> String {
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
     let mut encoded = String::with_capacity(bytes.len().div_ceil(5) * 8);
     let mut buffer: u32 = 0;

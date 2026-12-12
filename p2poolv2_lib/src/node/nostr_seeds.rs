@@ -352,9 +352,10 @@ fn address_peer(address: &Multiaddr) -> Option<PeerId> {
 }
 
 /// The addresses of a valid announcement that a node may dial: IPv4 or IPv6
-/// TCP addresses, and onion addresses, ending in one peer ID, which `accept`
-/// allows. A node lets onion addresses through only when it dials through
-/// Tor (`NostrSeeds::accepts`).
+/// TCP addresses, onion addresses and I2P addresses, ending in one peer ID,
+/// which `accept` allows. A node lets onion addresses through only when it
+/// dials through Tor, and I2P addresses only when it has an I2P SAM bridge
+/// (`NostrSeeds::accepts`).
 pub(crate) fn dialable_addresses(
     event: &Event,
     accept: impl Fn(&Multiaddr) -> bool,
@@ -372,19 +373,23 @@ pub(crate) fn dialable_addresses(
             ) && address
                 .iter()
                 .any(|protocol| matches!(protocol, Protocol::Tcp(_)));
-            (ip_with_tcp || is_onion_with_peer(address)) && accept(address)
+            (ip_with_tcp || is_overlay_with_peer(address)) && accept(address)
         })
         .filter_map(|address| Some((address_peer(&address)?, address)))
         .collect()
 }
 
-/// Whether `address` is an onion address followed by a peer ID and nothing
-/// else, as an onion node announces itself.
-fn is_onion_with_peer(address: &Multiaddr) -> bool {
+/// Whether `address` is an onion or I2P address followed by a peer ID and
+/// nothing else, as an onion or I2P node announces itself.
+fn is_overlay_with_peer(address: &Multiaddr) -> bool {
     let mut protocols = address.iter();
     matches!(
         (protocols.next(), protocols.next(), protocols.next()),
-        (Some(Protocol::Onion3(_)), Some(Protocol::P2p(_)), None)
+        (
+            Some(Protocol::Onion3(_) | Protocol::Garlic32(_)),
+            Some(Protocol::P2p(_)),
+            None
+        )
     )
 }
 
@@ -717,10 +722,10 @@ pub(crate) fn from_config(
             config.stratum.network == bitcoin::Network::Regtest,
         ),
     };
-    let onion_only = config.network.announces_only_onion();
+    let onion_only = config.network.announces_no_clearnet();
     if config.network.nostr_announce && onion_only && relay_proxy.is_none() {
         info!(
-            "Not announcing on Nostr: an onion-only node that reaches the relays directly would show them its IP beside its onion address"
+            "Not announcing on Nostr: an onion-only node that reaches the relays directly would show them its IP beside its onion or I2P address"
         );
     }
     let announces = config.network.nostr_announce && (!onion_only || relay_proxy.is_some());

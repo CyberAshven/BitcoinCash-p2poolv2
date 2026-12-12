@@ -987,6 +987,7 @@ impl NodeActor {
 
         // Tor: ask the control port to make this node an onion service.
         self.node.start_onion_service();
+        self.node.start_i2p_session();
 
         // Nostr: announce this node, and look peers up while short of them,
         // first when DNS seeds would be asked, then every few minutes.
@@ -1237,6 +1238,8 @@ impl NodeActor {
             SwarmSend::Dial(address) => self.node.dial_seed(address),
             SwarmSend::OnionServiceUp(address) => self.node.onion_service_up(address),
             SwarmSend::OnionServiceDown(address) => self.node.onion_service_down(&address),
+            SwarmSend::I2pServiceUp(address) => self.node.i2p_service_up(address),
+            SwarmSend::I2pServiceDown(address) => self.node.i2p_service_down(&address),
         }
     }
 

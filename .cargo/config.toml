@@ -8,6 +8,7 @@ share-latency = "run --release --package p2poolv2_tools --bin share_latency --"
 share-lifecycle = "run --release --package p2poolv2_tools --bin share_lifecycle --"
 jmeter-bench = "run --release --package p2poolv2_tools --bin jmeter_bench --"
 tcp-monitor = "run --release --package p2poolv2_tools --bin tcp_monitor --"
+nostr-relay = "run --release --package p2poolv2_tools --bin nostr_relay --"
 pool-diagnose = "run --release --package p2poolv2_tools --bin pool_diagnose --"
 netsim = "run --release --package p2poolv2_netsim --bin netsim --"
 # A one-shot generator, so a debug build is enough.

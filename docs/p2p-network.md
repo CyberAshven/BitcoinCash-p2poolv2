@@ -104,7 +104,9 @@ the chain from 9.69% to 12.37%.
 
 A new node finds its first peers in `[network] dial_peers`, through Nostr,
 from DNS seeds once its network has some, and after a restart from the peers
-it saved. A `dial_peers` entry is an IP
+it saved. It reaches them over IPv4 and IPv6, Tor ([Onion peers](#onion-peers))
+and I2P ([I2P peers](#i2p-peers)). [Private networking](private-networking.md)
+has ready-made settings for each case. A `dial_peers` entry is an IP
 address (`/ip4/`, `/ip6/`) or host name (`/dns4/`, `/dns6/`, `/dns/`), port
 6884 by default, 6886 on chipnet ([Requirements](requirements.md#ports)). A
 host name is
@@ -248,6 +250,8 @@ observe, as `-proxy` sets `-discover=0` in Bitcoin Cash Node. Listen on
 | `onion_only` | `-discover=0` with an onion `-externalip` | announcing only the onion address |
 | `onlynet` | `-onlynet` | the networks the node dials, and so the ones it announces |
 | `proxy_clearnet` | `-proxy` | IPv4, IPv6 and host names dialed through Tor, and no address from what peers observe |
+| `i2p_sam` | `-i2psam` (Bitcoin Core) | the I2P router's SAM bridge I2P peers are dialed through ([I2P peers](#i2p-peers)) |
+| `listen_i2p` | `-i2pacceptincoming` (Bitcoin Core) | accepting I2P peers at the node's own I2P address |
 
 - `onlynet` without `"ipv4"` and `"ipv6"` turns `onion_only` on: Bitcoin
   Cash Node advertises no address on a network it does not reach (`AddLocal`
@@ -265,6 +269,63 @@ observe, as `-proxy` sets `-discover=0` in Bitcoin Cash Node. Listen on
 - With `-proxy`, Bitcoin Cash Node also stops listening, and so makes no
   onion service, unless `-listen=1` is given. `proxy_clearnet` keeps the
   node listening on `listen_address` and making its onion service.
+
+Tor slows share relay: a circuit adds hundreds of milliseconds to every
+message, so a share found on an onion-only node reaches the network later
+and is more often an uncle. An uncle's miner is still paid 90% of its work,
+so an onion-only node can earn a little less than one on clearnet. I2P adds
+more delay than Tor.
+
+### I2P peers
+
+With `[network] i2p_sam` set to an I2P router's SAM bridge (i2pd and Java
+I2P listen on `127.0.0.1:7656`), the node dials I2P peers through it and,
+with `listen_i2p` (on by default), is one, as Bitcoin Core's `-i2psam` and
+`-i2pacceptincoming` (`node/i2p.rs`; Bitcoin Cash Node has no I2P). It
+speaks SAM 3.1, as Bitcoin Core:
+
+1. It opens a session (`SESSION CREATE STYLE=STREAM`) with its key, or a new
+   one the first time, which it saves in `i2p_private_key` beside the store,
+   readable by its owner only, and sends again on every later start, so the
+   I2P address stays. With `ephemeral_node_key` it saves none and the address
+   is new on every start.
+2. With `listen_i2p` it asks the router to forward inbound streams to its
+   `listen_address` (`STREAM FORWARD ... SILENT=true`, `127.0.0.1` for
+   `0.0.0.0`), as Tor forwards an onion service's. While the session is up,
+   Identify sends `/garlic32/<address>`, pushed to connected peers at once,
+   and the node announces it on Nostr.
+3. Each dial opens its own SAM connection, looks the peer's `.b32.i2p` name
+   up and connects on the session.
+
+An I2P address is the SHA-256 of the node's destination, 52 base32
+characters, and has no port: `/garlic32/<address>`, alone or followed by
+`/p2p/<peer ID>`, as a `dial_peers` entry or announced. A node without
+`i2p_sam` neither keeps nor dials one. The network group of an I2P address is
+the first 4 bits of its hash, as in Bitcoin Core. When the router closes the
+session, the node stops advertising the address and opens a new session
+after the same backoff as the Tor control port; with no router running it
+logs each try at debug only. A dial the router answers with `INVALID_ID`
+ends the session the same way, as in Bitcoin Core: the router no longer
+knows it. A session with a saved key is opened 6 seconds late, on every
+start and every reopening: i2pd keeps a closed session's destination for 5
+seconds, and a session opened with the same key within them joins that
+destination, which i2pd then stops, so the node would look reachable and
+receive no stream. Without `listen_i2p`, or when the node does not listen,
+the session only dials and is a new, unsaved one each time.
+
+i2pd runs its SAM bridge by default, on `127.0.0.1:7656` (`[sam]` in
+`i2pd.conf`); Java I2P has it in its client configuration ("SAM application
+bridge"), off by default. Opening a stream to an I2P peer takes tunnel building and a lease
+set lookup, often tens of seconds, so raise `dial_timeout_secs` to 60 or
+more; the node warns at start when it is lower. A new router needs a few
+minutes to join the I2P network before its first session opens.
+
+`onlynet = ["i2p"]` makes an I2P-only node: it dials I2P peers alone, opens
+no clearnet connection, skips DNS seeds, and announces only its I2P address,
+as `onion_only` does. Such a node reaches Nostr relays only through Tor
+(`tor_proxy`), so without Tor it finds peers through `dial_peers` and the
+peers it saved. `onlynet = ["onion", "i2p"]` dials both. `onion_only`
+announces onion and I2P addresses alike, never an IP.
 
 ### DNS seeds
 
@@ -305,13 +366,14 @@ of peers asks those relays. No single party holds the list: the relays have
 different operators, a node asks all of its relays, and a relay can drop an
 announcement but not forge one.
 
-- **Who announces:** a node with an `external_address`, or an onion service
-  made through the Tor control port, and `nostr_announce` on (the default).
+- **Who announces:** a node with an `external_address`, an onion service
+  made through the Tor control port or an I2P session that accepts peers,
+  and `nostr_announce` on (the default).
   An onion-only node announces only when it reaches the relays through Tor,
   as a node that opens no clearnet connection of its own does. It publishes
   those addresses, each ending in its peer ID, every hour, and again, at
-  most once a minute, when its onion service comes up, or goes away while
-  it has another address to announce.
+  most once a minute, when its onion service or I2P address comes up, or
+  goes away while it has another address to announce.
 - **What:** one NIP-78 app-data event (kind 30078) per node and network,
   signed with a key derived from the node key. Its `d` tag is
   `p2poolv2/<chain>-<network>/<hash>`, the hash of the node's protocol
@@ -324,7 +386,8 @@ announcement but not forge one.
 - **What a reader checks:** each event's id, signature, proof of work, tag
   and age. It keeps the newest per author, skips itself and peers it has,
   and dials at most 8 routable addresses (on regtest, loopback and private
-  ones too). The noise handshake with the protocol prologue still decides
+  ones too): IP addresses, onion addresses on a node with Tor, I2P
+  addresses on a node with `i2p_sam`. The noise handshake with the protocol prologue still decides
   whether a peer is on our network.
 - **Relays:** `[network] nostr_relays`, by default six public relays with
   different operators. An empty list keeps the node off Nostr. A node that
@@ -380,9 +443,9 @@ target, or a DNS or Nostr seed. While short, it dials one more peer a second
   each failure (a failed dial, or a connection closed within 60 seconds). A
   lasting connection resets it; five failures in a row drop the peer.
 
-The share chain's P2P network runs on TCP over IPv4 and IPv6, and through
-Tor to onion addresses ([Onion peers](#onion-peers)); there are no I2P
-addresses. The target sets how many connections a node keeps, not how
+The share chain's P2P network runs on TCP over IPv4 and IPv6, through
+Tor to onion addresses ([Onion peers](#onion-peers)) and through I2P to
+`/garlic32` addresses ([I2P peers](#i2p-peers)). The target sets how many connections a node keeps, not how
 shares are relayed. `/metrics` reports `p2p_outgoing_peers`,
 `p2p_incoming_peers` and `p2p_outgoing_target_dials_total`
 ([Metrics](architecture/metrics.md)).
