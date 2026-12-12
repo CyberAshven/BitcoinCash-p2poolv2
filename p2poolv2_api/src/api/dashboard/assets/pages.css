@@ -544,6 +544,143 @@ tr.uncle-row {
   margin: 0;
 }
 
+/* The Blocks tab's distribution donut (chart.donut), its leader-line
+   labels and the method note. Same no-script contract as the line chart:
+   text and strokes only, one native <title> tooltip per slice. */
+.chart-wrap .slice {
+  stroke: var(--pico-background-color, #101315);
+  stroke-width: 1;
+}
+.chart-wrap .donut-leader {
+  fill: none;
+  stroke: var(--pico-muted-color);
+  stroke-width: 1;
+}
+.chart-wrap .donut-label {
+  fill: #ffffff;
+  font-size: 9.5px;
+}
+/* The count and share: a muted run inside the label's own line, so it
+   takes the name's size and only keeps its colour, its mono figures and
+   the hover flip below. */
+.chart-wrap .donut-count {
+  fill: var(--pico-muted-color);
+  font-family: var(--pico-font-family-monospace);
+  font-variant-numeric: tabular-nums;
+}
+.chart-wrap .donut-total {
+  fill: #ffffff;
+  font-size: 28px;
+  font-family: var(--pico-font-family-monospace);
+  font-variant-numeric: tabular-nums;
+}
+.chart-wrap .donut-unit {
+  fill: var(--pico-muted-color);
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+/* The nested node ring (figure class donut-nest): the node software ring
+   sits inside the donut's hole (band 46-64 units), and the hole states
+   both rings' totals -- the window's blocks over the operators the nest
+   ring counts, four lines deep.
+   Four lines need the type to step down: the total 28 -> 20 (at 28 a
+   five-digit monospace corner reaches ~50 units and would touch the
+   inner arc; at 20 it clears by ~3), the unit 11 -> 10, and the
+   operators pair takes 14 / 8 -- all still ~35 / 18 / 25 / 14 CSS px
+   at the operator donut's ~1.765 scale. The figure also centres on
+   the card: with the row 120px wider than the figure, margin-inline: auto
+   puts the figure's middle on the card's axis, and the nest ring's cx 360
+   puts it at the canvas' middle, so the ring lands dead centre. The ring
+   itself takes the generic .slice rules: 1-unit strokes (~1.8px), the
+   hover highlight and one native <title> tooltip per slice, no labels. */
+.chart-wrap.donut-row > .donut-nest {
+  margin-inline: auto;
+}
+.chart-wrap .donut-nest .donut-total {
+  font-size: 20px;
+}
+.chart-wrap .donut-nest .donut-unit {
+  font-size: 10px;
+}
+.chart-wrap .donut-nest .donut-nest-total {
+  fill: #ffffff;
+  font-size: 14px;
+  font-family: var(--pico-font-family-monospace);
+  font-variant-numeric: tabular-nums;
+}
+.chart-wrap .donut-nest .donut-nest-unit {
+  fill: var(--pico-muted-color);
+  font-size: 8px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* Hover highlight: a slice's arc, leader and label share one <g>, so the
+   segment under the cursor stands out -- its seam outline bolded, white
+   leader and count -- while the other segments step back. Pure CSS
+   (:has + :hover), keeping the card's no-script contract; browsers without
+   :has still get the light-up, only the dimming of the rest is lost. The
+   arc's fill is never touched: brightness() clips the network purple's
+   blue channel and reads as a different shade, a white stroke reads as a
+   border, and a glow was a third variation on the same miss -- only the
+   outline thickens. */
+.chart-wrap .slice,
+.chart-wrap .slice-group {
+  transition: stroke-width 120ms ease, opacity 120ms ease;
+}
+.chart-wrap .slice-group:hover .slice {
+  stroke-width: 2;
+}
+.chart-wrap .slice-group:hover .donut-leader {
+  stroke: #ffffff;
+}
+.chart-wrap .slice-group:hover .donut-count {
+  fill: #ffffff;
+}
+.chart-wrap svg:has(.slice-group:hover) .slice-group:not(:hover) {
+  opacity: 0.4;
+}
+
+/* The note under the blocks donut. Its block height is exact, not
+   natural: the donut row is (rowW - 120) / 3 tall, so row + note must
+   equal rowW / 3 -- the other tabs' figure height -- for the card to
+   keep its size when the tabs switch, and that needs the note to
+   contribute exactly 40px. Natural it would not: margin 0.5rem + padding
+   0.4rem + the line box (1.5 x 0.72rem) = 1.98rem, and the root font
+   size steps with the viewport (pico's breakpoints: 39.6px at root 20,
+   37.6 at 19, 41.6 at 21), so the card would jump between tabs by up to
+   2.4px either way. The margin goes, line-height is stated for the
+   sum's sake, and the padding takes 40px minus the line box: the gap
+   above the text stays ~18px at every breakpoint, the block is 40px,
+   and row + note is the other tabs' card height exactly. */
+.donut-note {
+  font-size: 0.72rem;
+  line-height: 1.5;
+  color: var(--pico-muted-color);
+  padding-top: calc(40px - 1.08rem);
+  margin: 0;
+}
+
+/* Blocks card row: the operator donut with the node software ring nested
+   in its hole (figure class donut-nest, centred), closed out by the
+   method note (.donut-note, above) so the card keeps the other tabs'
+   height. The row is a query container (container-type: inline-size), so
+   the figure sizes off the row's width in cqw: the operator donut takes
+   the row minus 120px -- the slot the replica's beside-the-card
+   miniature holds when it is there, even margins either side of the
+   centred donut-nest figure when it is not -- and since its svg keeps
+   height:auto from pages.css the row's height is that width over 3 (the
+   720x240 viewBox), so switching tabs never resizes the card. Scoped to
+   .donut-row: the other tabs wrap a single figure in a plain .chart-wrap
+   and stay block-level. */
+.chart-wrap.donut-row {
+  container-type: inline-size;
+}
+.chart-wrap.donut-row > .chart:first-child {
+  width: calc(100cqw - 120px);
+}
+
 /* The hashrate chart: zoomable via SVG, and the node's own pages (plus the
    WASM dashboard) use .chart-hit strips with .chart-tip on hover -- CSS only,
    no script anywhere. */

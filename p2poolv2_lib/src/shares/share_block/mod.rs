@@ -721,6 +721,16 @@ pub(crate) fn empty_bitcoin_coinbase() -> Transaction {
     }
 }
 
+/// The coinbase tag a share's bitcoin coinbase carries, its lines joined by
+/// ` | `, as [`ShareBlock::coinbase_tag`] reads it. Taking the coinbase
+/// alone lets a reader that holds only the stored coinbase
+/// (`ChainStoreHandle::get_share_coinbase_tag`) skip loading the rest of
+/// the share body.
+pub fn coinbase_tag_of(coinbase: &Transaction) -> Option<String> {
+    let fields = parse_bitcoin_coinbase_fields(coinbase).ok()?;
+    (!fields.pool_signature.is_empty()).then(|| tag_text(&fields.pool_signature))
+}
+
 impl ShareBlock {
     /// Get difficulty for share header with given bitcoin network
     pub fn get_difficulty(&self, network: bitcoin::Network) -> u128 {
@@ -772,8 +782,7 @@ impl ShareBlock {
     /// parse, or whose signature push is empty (a pre-tag block), has no
     /// tag to show: `None`.
     pub fn coinbase_tag(&self) -> Option<String> {
-        let fields = parse_bitcoin_coinbase_fields(&self.bitcoin_coinbase).ok()?;
-        (!fields.pool_signature.is_empty()).then(|| tag_text(&fields.pool_signature))
+        coinbase_tag_of(&self.bitcoin_coinbase)
     }
 
     /// Build a genesis share block for a given network

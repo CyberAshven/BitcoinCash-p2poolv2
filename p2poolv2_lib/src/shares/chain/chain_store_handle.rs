@@ -15,7 +15,7 @@ use crate::pool_difficulty::AsertParent;
 use crate::shares::bch_carried_headers;
 use crate::shares::bch_headers::{BchHeaderRules, KnownBchHeader};
 use crate::shares::share_block::{
-    ShareBlock, ShareHeader, ShareTransaction, is_terminal_blockhash,
+    ShareBlock, ShareHeader, ShareTransaction, coinbase_tag_of, is_terminal_blockhash,
 };
 use crate::shares::weak::{WeakShare, WeakSummary};
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
@@ -325,6 +325,19 @@ impl ChainStoreHandle {
     /// Get a share from the chain.
     pub fn get_share(&self, share_hash: &BlockHash) -> Option<ShareBlock> {
         self.store_handle.get_share(share_hash)
+    }
+
+    /// The coinbase tag of a stored share's bitcoin coinbase, read from the
+    /// coinbase alone: unlike [`Self::get_share`] it does not load the
+    /// share transactions, merkle branches or weak shares. `Ok(None)` when
+    /// no coinbase is stored (a header synced without its body, or a pruned
+    /// body) or the coinbase carries no tag.
+    pub fn get_share_coinbase_tag(
+        &self,
+        share_hash: &BlockHash,
+    ) -> Result<Option<String>, StoreError> {
+        let coinbase = self.store_handle.store().get_bitcoin_coinbase(share_hash)?;
+        Ok(coinbase.as_ref().and_then(coinbase_tag_of))
     }
 
     /// The share transactions of a stored share block, coinbase first.
@@ -1540,6 +1553,7 @@ mockall::mock! {
         pub fn share_block_exists(&self, blockhash: &BlockHash) -> bool;
         pub fn first_existing_share_header(&self, blockhashes: &[BlockHash]) -> Option<BlockHash>;
         pub fn get_share(&self, share_hash: &BlockHash) -> Option<ShareBlock>;
+        pub fn get_share_coinbase_tag(&self, share_hash: &BlockHash) -> Result<Option<String>, StoreError>;
         pub fn get_shares_at_height(&self, height: u32) -> Result<HashMap<BlockHash, ShareBlock>, StoreError>;
         pub fn get_weak_summaries(&self, share_hashes: &[BlockHash]) -> Result<HashMap<BlockHash, WeakSummary>, StoreError>;
         pub fn get_share_headers(&self, share_hashes: &[BlockHash]) -> Result<Vec<(BlockHash, ShareHeader)>, StoreError>;

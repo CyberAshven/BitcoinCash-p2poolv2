@@ -8,6 +8,7 @@ use axum::{
     Json,
     extract::{Query, State},
 };
+use bitcoin::BlockHash;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::address_display::payout_address_string;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -42,6 +43,12 @@ pub struct FoundBlockResponse {
     /// minimum-difficulty blocks can read far too high. Blocks accepted
     /// before snapshots were kept have no effort.
     pub effort: Option<EffortSnapshot>,
+    /// The coinbase tag of the bitcoin block this find's share carries, its
+    /// lines joined by ` | ` (`docs/stratum.md`, "The coinbase tag"), read
+    /// live from the stored share body: it names whichever node on this
+    /// sharechain built it. `None` (JSON `null`) when the body was pruned or
+    /// the coinbase carries no tag.
+    pub coinbase_tag: Option<String>,
 }
 
 impl FoundBlockResponse {
@@ -74,12 +81,41 @@ impl FoundBlockResponse {
                 Err(_) => block.miner_bitcoin_address.clone(),
             },
             effort,
+            // Filled in per response by `attach_coinbase_tags`, which reads
+            // each share body from the chain store after `new`.
+            coinbase_tag: None,
         }
     }
 }
 
+/// Reads the coinbase tag each response row's share body carries, straight
+/// from the chain store: one lookup per row, no cache, so a tag that arrives
+/// with a body synced later shows on the next request. Each lookup reads the
+/// stored bitcoin coinbase alone, not the whole share body, so a request
+/// costs one coinbase read per row. A `share_blockhash` that does not parse
+/// back (the response carries it as display text), or a store read that
+/// fails, leaves the tag `None`, the same answer a pruned body gives, rather
+/// than failing the whole list.
+fn attach_coinbase_tags(response: &mut [FoundBlockResponse], state: &AppState) {
+    for block in response.iter_mut() {
+        block.coinbase_tag = block
+            .share_blockhash
+            .parse::<BlockHash>()
+            .ok()
+            .and_then(|hash| {
+                state
+                    .chain_store_handle
+                    .get_share_coinbase_tag(&hash)
+                    .ok()
+                    .flatten()
+            });
+    }
+}
+
 /// Returns the bitcoin blocks found by the pool, newest first. The same data
-/// `/metrics` exposes as `found_block_time_seconds`, as JSON.
+/// `/metrics` exposes as `found_block_time_seconds`, as JSON, plus each
+/// find's coinbase tag read from its stored share body (`coinbase_tag`,
+/// `null` once that body was pruned).
 ///
 /// With `num`, only the `num` most recent blocks are read from the store,
 /// so the cost of a request stays bounded as the list grows. Without it,
@@ -102,6 +138,7 @@ pub(crate) async fn found_blocks(
             .map(|block| FoundBlockResponse::new(block, cash_network, &state.chain_store_handle))
             .collect();
         response.sort_by_key(|block| std::cmp::Reverse(block.bitcoin_height));
+        attach_coinbase_tags(&mut response, &state);
         return Ok(Json(response));
     };
 
@@ -117,11 +154,12 @@ pub(crate) async fn found_blocks(
         .chain_store_handle
         .get_latest_found_blocks(num as usize, num as usize)
         .map_err(|error| ApiError::ServerError(format!("Failed to read found blocks: {error}")))?;
-    let response: Vec<FoundBlockResponse> = latest_found_blocks
+    let mut response: Vec<FoundBlockResponse> = latest_found_blocks
         .found_blocks
         .iter()
         .map(|block| FoundBlockResponse::new(block, cash_network, &state.chain_store_handle))
         .collect();
+    attach_coinbase_tags(&mut response, &state);
     Ok(Json(response))
 }
 
@@ -144,5 +182,117 @@ pub(crate) async fn orphaned_blocks(
         .map(|block| FoundBlockResponse::new(block, cash_network, &state.chain_store_handle))
         .collect();
     response.sort_by_key(|block| std::cmp::Reverse(block.bitcoin_height));
+    attach_coinbase_tags(&mut response, &state);
     Ok(Json(response))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use bitcoin::BlockHash;
+    use p2poolv2_lib::accounting::stats::metrics;
+    use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
+    use p2poolv2_lib::node::actor::NodeHandle;
+    use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
+    use p2poolv2_lib::test_utils::{build_confirmed_test_chain, setup_test_chain_store_handle};
+
+    use crate::api::server::AppConfig;
+
+    /// `/found_blocks` carries the tag read from a find's stored share body.
+    /// The test chain's coinbases carry a plain `P2Poolv2` signature.
+    #[tokio::test]
+    async fn found_blocks_carries_the_coinbase_tag_read_from_the_stored_body() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        let found = FoundBlock {
+            bitcoin_height: 4,
+            bitcoin_blockhash: "aa".repeat(32).parse::<BlockHash>().unwrap(),
+            share_blockhash: blocks[3].block_hash(),
+            bitcoin_time: 1_700_000_000,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        chain_store_handle
+            .record_accepted_found_block(found)
+            .await
+            .unwrap();
+        let metrics_temp = tempfile::tempdir().unwrap();
+        let metrics_dir = metrics_temp.path().to_str().unwrap().to_string();
+        let state = Arc::new(AppState {
+            app_config: AppConfig {
+                network: bitcoin::Network::Signet,
+                cash_network: None,
+                cors_allowed: false,
+            },
+            chain_store_handle,
+            metrics_handle: metrics::start_metrics(metrics_dir).await.unwrap(),
+            tracker_handle: start_tracker_actor(),
+            node_handle: NodeHandle::new_for_test(),
+            monitoring_event_sender: create_monitoring_event_channel(),
+            auth_user: None,
+            auth_token: None,
+            stratum_port: Some(3333),
+            sv2_port: None,
+            sv2_pubkey: None,
+            pplns_window: None,
+        });
+
+        let Json(response) = found_blocks(State(state), Query(FoundBlocksQuery { num: None }))
+            .await
+            .unwrap();
+
+        assert_eq!(response.len(), 1);
+        assert_eq!(response[0].coinbase_tag.as_deref(), Some("P2Poolv2"));
+    }
+
+    /// A pruned share body takes its tag with it: the header alone does not
+    /// carry the coinbase the tag would be read from, so the row reports
+    /// `null`.
+    #[tokio::test]
+    async fn found_blocks_reports_a_null_tag_for_a_pruned_share_body() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        let blocks = build_confirmed_test_chain(&chain_store_handle, 4).await;
+        let found = FoundBlock {
+            bitcoin_height: 1,
+            bitcoin_blockhash: "aa".repeat(32).parse::<BlockHash>().unwrap(),
+            share_blockhash: blocks[1].block_hash(),
+            bitcoin_time: 1_700_000_000,
+            miner_bitcoin_address: "miner".to_string(),
+            effort: None,
+        };
+        chain_store_handle
+            .record_accepted_found_block(found)
+            .await
+            .unwrap();
+        chain_store_handle.prune_block_bodies(1, 3).await.unwrap();
+        let metrics_temp = tempfile::tempdir().unwrap();
+        let metrics_dir = metrics_temp.path().to_str().unwrap().to_string();
+        let state = Arc::new(AppState {
+            app_config: AppConfig {
+                network: bitcoin::Network::Signet,
+                cash_network: None,
+                cors_allowed: false,
+            },
+            chain_store_handle,
+            metrics_handle: metrics::start_metrics(metrics_dir).await.unwrap(),
+            tracker_handle: start_tracker_actor(),
+            node_handle: NodeHandle::new_for_test(),
+            monitoring_event_sender: create_monitoring_event_channel(),
+            auth_user: None,
+            auth_token: None,
+            stratum_port: Some(3333),
+            sv2_port: None,
+            sv2_pubkey: None,
+            pplns_window: None,
+        });
+
+        let Json(response) = found_blocks(State(state), Query(FoundBlocksQuery { num: None }))
+            .await
+            .unwrap();
+
+        assert_eq!(response.len(), 1);
+        let body = serde_json::to_value(&response[0]).unwrap();
+        assert!(body["coinbase_tag"].is_null());
+    }
 }
