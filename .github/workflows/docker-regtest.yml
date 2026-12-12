@@ -1,9 +1,10 @@
 name: Docker regtest stack
 
 # Brings up docker/docker-compose.yml on Bitcoin Cash regtest (BCHN, the
-# P2Poolv2 node built from this tree, and the regtest CPU miner), checks that
-# blocks are mined through the pool, then starts a second node from
-# docker-compose.node.yml and checks that it finds the first.
+# P2Poolv2 node built from this tree, and the Stratum V2 CPU miner built from
+# this tree), checks that blocks are mined through the pool over Stratum V2,
+# then starts a second node from docker-compose.node.yml and checks that it
+# finds the first.
 
 on:
   pull_request:
@@ -11,6 +12,10 @@ on:
     paths:
       - "docker/**"
       - "config-docker.sample.toml"
+      - "p2poolv2_tools/src/sv2_cpu_miner.rs"
+      - "p2poolv2_tools/src/sv2_cpu_miner/**"
+      - "p2poolv2_tools/src/bin/sv2_cpu_miner.rs"
+      - "p2poolv2_lib/src/stratum/**"
       - ".github/workflows/docker-regtest.yml"
   workflow_dispatch:
 
@@ -39,6 +44,16 @@ jobs:
           cache-from: type=gha,scope=docker-regtest
           cache-to: type=gha,scope=docker-regtest,mode=max
 
+      - name: Build the Stratum V2 CPU miner image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: docker/sv2-cpu-miner/Dockerfile
+          tags: p2poolv2/sv2-cpu-miner:latest
+          load: true
+          cache-from: type=gha,scope=docker-regtest-miner
+          cache-to: type=gha,scope=docker-regtest-miner,mode=max
+
       - name: Start the regtest stack
         working-directory: docker
         run: |
@@ -66,6 +81,10 @@ jobs:
         working-directory: docker
         run: |
           docker compose logs p2poolv2 | grep -E 'Node [^ ]+ accepted block '
+          # Mined over Stratum V2: the miner opened a standard channel and
+          # submitted headers on it.
+          docker compose logs miner | grep -E 'sv2_cpu_miner: channel [0-9]+ open'
+          docker compose logs miner | grep -E 'sv2_cpu_miner: submitted job'
           # The coinbase carries the pool signature, "P2Poolv2" in
           # config-docker.sample.toml. It is not checked for the 1% donation:
           # each share's donation comes off its own weight (cuts-per-share),

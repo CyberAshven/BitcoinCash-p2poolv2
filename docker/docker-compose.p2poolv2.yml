@@ -42,9 +42,6 @@ services:
       - P2POOL_STORE__PATH=/p2poolv2/data/${NETWORK}
       - P2POOL_CONFIG=/etc/p2poolv2/config.toml
       - P2POOL_STRATUM__SV2_PORT=${P2POOL_STRATUM_SV2_PORT:-3336}
-      # Stratum V1 is off unless .env sets P2POOL_STRATUM__PORT: passed
-      # through only when set, since an empty value would not parse.
-      - P2POOL_STRATUM__PORT
       - P2POOL_API__PORT=${P2POOL_API_PORT:-46884}
       - P2POOL_NETWORK__LISTEN_ADDRESS=/ip4/${P2POOL_P2P_HOST:-0.0.0.0}/tcp/${P2POOL_P2P_PORT:-6884}
       # Passed through only when set, so platforms that inject the BCHN

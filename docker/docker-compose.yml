@@ -4,9 +4,11 @@ name: p2poolv2
 # network NETWORK names in .env (regtest, chipnet or mainnet). See README.adoc.
 #
 # With COMPOSE_PROFILES=regtest (the sample's default) the stack also mines:
-# a one-shot gives a CPU miner a Stratum identity from BCHN's dev wallet, and
-# the miner (mujina, written in Rust) mines through the node. On regtest every
-# hash the miner submits is also a block, so blocks arrive within seconds.
+# a one-shot gives a CPU miner a Stratum V2 identity from BCHN's dev wallet,
+# and the miner (sv2_cpu_miner from p2poolv2_tools) mines through the node
+# over Stratum V2, the only protocol the node takes from miners. On regtest
+# every hash the miner submits is also a block, so blocks arrive within
+# seconds.
 #
 # p2poolv2 and the miner use host networking (Linux only), see
 # docker-compose.p2poolv2.yml. BCHN publishes its RPC and ZMQ ports on the
@@ -77,7 +79,7 @@ services:
         condition: service_healthy
 
   # Regtest profile: takes a payout address and a share-owner key from BCHN's
-  # wallet "miner" and writes the miner's Stratum user and password. It runs
+  # wallet "miner" and writes the miner's Stratum V2 user identity. It runs
   # as root: it writes to the new regtest_miner volume, whose directory is
   # root's, and then exits. The node itself runs as p2pool.
   miner-setup:
@@ -101,30 +103,31 @@ services:
     networks:
       - p2poolv2_network
 
-  # Regtest profile: mujina's CPU backend, a Stratum V1 miner written in Rust,
-  # pinned by digest (amd64 only). MUJINA_POOL_FORCED_RATE makes it submit that
-  # many candidates a minute below the pool's difficulty; the node rejects them
-  # as shares, but on regtest each one meets the block target and the node
-  # submits it to BCHN as a block. A share on the share chain still needs its
-  # full share difficulty, which takes a CPU hours on the share chain.
+  # Regtest profile: the Stratum V2 CPU miner, built from this tree by
+  # docker/sv2-cpu-miner/Dockerfile. It submits every header that meets the
+  # channel target or the network target, at most
+  # SV2_MINER_MAX_SUBMITS_PER_MINUTE a minute. On regtest nearly every hash
+  # meets the block target, so each submission is a block the node sends to
+  # BCHN; the node refuses those below the channel target as shares. A share
+  # on the share chain still needs its full share difficulty, which takes a
+  # CPU hours. Plain text: the node is on this computer's loopback.
   miner:
     profiles: [regtest]
-    image: ghcr.io/256foundation/mujina-minerd:main@sha256:7448991e4cb419cd428f74d3db58b95a2359eb52c898c1bd69d52b06c3b04e5a
+    image: p2poolv2/sv2-cpu-miner:latest
+    build:
+      context: ..
+      dockerfile: docker/sv2-cpu-miner/Dockerfile
     depends_on:
       p2poolv2:
         condition: service_healthy
       miner-setup:
         condition: service_completed_successfully
     network_mode: host
-    entrypoint: ["/bin/sh", "-c", "set -a && . /shared/miner.env && exec mujina-minerd"]
+    entrypoint: ["/bin/sh", "-c", "set -a && . /shared/miner.env && exec sv2_cpu_miner"]
     environment:
-      - MUJINA_POOL_URL=stratum+tcp://127.0.0.1:${P2POOL_STRATUM__PORT:-3333}
-      - MUJINA_CPUMINER_THREADS=${MUJINA_CPUMINER_THREADS:-1}
-      - MUJINA_CPUMINER_DUTY=${MUJINA_CPUMINER_DUTY:-50}
-      - MUJINA_POOL_FORCED_RATE=${MUJINA_POOL_FORCED_RATE:-6}
-      - MUJINA_USB_DISABLE=1
-      - MUJINA_API_LISTEN=127.0.0.1:${MUJINA_API_PORT:-7785}
-      - MUJINA_LOG=${MUJINA_LOG:-info}
+      - SV2_MINER_POOL=127.0.0.1:${P2POOL_STRATUM_SV2_PORT:-3336}
+      - SV2_MINER_THREADS=${SV2_MINER_THREADS:-1}
+      - SV2_MINER_MAX_SUBMITS_PER_MINUTE=${SV2_MINER_MAX_SUBMITS_PER_MINUTE:-6}
     volumes:
       - regtest_miner:/shared:ro
     restart: unless-stopped

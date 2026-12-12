@@ -26,12 +26,12 @@ and mainnet; only the network switch differs.
 
 | `miner-setup` (profile `regtest`)
 | Takes a payout address and a share-owner key from BCHN's dev wallet and
-  writes the miner's Stratum user (`bchreg:...`) and password
-  (`p2p=rp2pool:...`).
+  writes the miner's Stratum V2 user identity
+  (`bchreg:...<worker>,p2p=rp2pool:...`).
 
 | `miner` (profile `regtest`)
-| mujina, a Stratum V1 miner written in Rust, on its CPU backend. Image pinned
-  by digest; amd64 only.
+| `sv2_cpu_miner` from `p2poolv2_tools`, a Stratum V2 CPU miner, built from
+  this repository (`sv2-cpu-miner/Dockerfile`). Host networking (Linux).
 |===
 
 == Quick start: mine on regtest
@@ -43,8 +43,8 @@ cd docker
 docker compose up -d --build
 ----
 
-The first build compiles P2Poolv2, which takes a while. To use the published
-image instead, pull and tag it before `up`:
+The first build compiles P2Poolv2 and the miner, which takes a while. To use
+the published node image instead, pull and tag it before `up`:
 
 [,shell]
 ----
@@ -59,12 +59,13 @@ What happens:
   serves block templates without peers.
 . `bchn-bootstrap` mines 101 blocks; `bchn` turns healthy.
 . `p2poolv2` starts a regtest node on the share chain.
-. `miner-setup` writes the miner's identity; `miner` connects to the node's
-  Stratum port.
-. The miner submits a few candidates a minute (`MUJINA_POOL_FORCED_RATE`).
-  They are far below the pool's share difficulty, so the node rejects them as
-  shares, but on regtest every hash meets the block target: the node submits
-  each one to BCHN as a block whose coinbase pays the PPLNS window. While the
+. `miner-setup` writes the miner's identity; `miner` opens a standard
+  channel on the node's Stratum V2 port, in plain text over loopback.
+. The miner submits at most `SV2_MINER_MAX_SUBMITS_PER_MINUTE` (6) headers a
+  minute. They are far below the pool's share difficulty, so the node refuses
+  them as shares, but on regtest nearly every hash meets the block target: the
+  node submits each one to BCHN as a block whose coinbase pays the PPLNS
+  window. While the
   window holds only the genesis share, the whole block pays the genesis key,
   with no donation: each share's donation comes off its own weight.
 
@@ -87,10 +88,11 @@ stack.
 A share on the share chain needs at least about 2e10 hashes (difficulty about
 4.5), which takes a CPU miner hours, so the share chain stays at its genesis
 share and the blocks pay the genesis share's window. Point a Stratum V2 miner
-at `<host>:3336`, or an ASIC or a Bitaxe at `stratum+tcp://<host>:3333`, with a
-`bchreg:` username and `p2p=<rp2pool: address>` as password to see shares (see
-link:../docs/miner-options.md[miner options]). The sample `.env` turns
-Stratum V1 on for the CPU miner; the node serves only Stratum V2 without it.
+at `<host>:3336` with the user identity
+`bchreg:<payout address>.<worker>,p2p=<rp2pool: address>` to see shares (see
+link:../docs/miner-options.md[miner options]). The node takes no Stratum V1:
+an ASIC or a Bitaxe that speaks only Stratum V1 mines through a Stratum V2
+translator.
 
 Stop the stack with `docker compose down`; add `-v` to delete the chains and
 start over.
@@ -106,11 +108,10 @@ start over.
   `http://127.0.0.1:8332` on mainnet.
 . In `.env`, set `NETWORK=chipnet` (or `mainnet`), `COMPOSE_PROFILES=` (empty),
   `BCHN_RPC_PORT=48332` (or `8332`), on chipnet `P2POOL_P2P_PORT=6886`, the
-  port chipnet's peers dial, and `P2POOL_CONFIG=config.toml`. Delete
-  `P2POOL_STRATUM__PORT`: it turns on Stratum V1, which is plain text and
-  only for the miners' own network, and which a mainnet node refuses. Miners
-  connect over Stratum V2 on
-  `P2POOL_STRATUM_SV2_PORT` (3336).
+  port chipnet's peers dial, and `P2POOL_CONFIG=config.toml`. Miners connect
+  over Stratum V2 on `P2POOL_STRATUM_SV2_PORT` (3336). An `.env` from an
+  older sample that still sets `P2POOL_STRATUM__PORT` stops the node: delete
+  that line, as the node refuses Stratum V1 on every network.
 . On chipnet, uncomment the four `BCHN_*` lines under "Chipnet node" in
   `.env` and build the node image from BCHN's chipnet preview:
   `docker compose build bchn`. The released BCHN 29.2.0 cannot follow
