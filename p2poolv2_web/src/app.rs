@@ -106,6 +106,22 @@ pub fn stored_opt_in_flag(key: &str) -> bool {
     stored(local_storage(), key).as_deref() == Some("1")
 }
 
+/// The click handler that flips a stored boolean signal: write `signal`
+/// and the `"1"`/`"0"` it reads back from `key`, so the next visit keeps
+/// the choice. `"1"`/`"0"` suits both flags: [stored_flag] reads only `"0"`
+/// as off, and [stored_opt_in_flag] reads only `"1"` as on.
+pub fn flip(
+    signal: RwSignal<bool>,
+    key: &'static str,
+) -> impl FnMut(web_sys::MouseEvent) + 'static {
+    move |_| {
+        let next = !signal.get_untracked();
+        signal.set(next);
+        let stored_value = if next { "1" } else { "0" };
+        store(local_storage(), key, stored_value);
+    }
+}
+
 /// Initial connection: `?api=` in the page URL, then the saved base, then the
 /// page's own origin (the node serving the app from `web_root`). The
 /// password lives only in session storage, so it is gone when the tab closes;

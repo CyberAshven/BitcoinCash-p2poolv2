@@ -247,6 +247,75 @@ tr.uncle-row {
   color: var(--pico-primary-color);
 }
 
+/* The shares page's live view switch: a pill with a sliding thumb, in the
+   card heading's range group (the same right-aligned slot as the
+   chart controls). The wasm app renders it as a button that stores
+   p2pool.live, so the declarations flatten Pico's button chrome as
+   .head-switch does. Pico's own [role=switch] rules only match
+   [type=checkbox], so the pill metrics and thumb come from here; the track
+   colors are the header status dot's err red and ok green (.status-dot in
+   dashboard.css), and the label keeps --pico-muted-color in both states,
+   the gray the header's live label sits in. */
+.live-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  appearance: none;
+  color: var(--pico-muted-color);
+  background: none;
+  border: 0;
+  margin: 0;
+  padding: 0;
+  box-shadow: none;
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 400;
+  line-height: inherit;
+  text-decoration: none;
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.live-switch:hover {
+  color: var(--pico-muted-color);
+}
+/* The reset above removes Pico's focus box-shadow, so the keyboard gets
+   its own ring back, as .legend-chip does. */
+.live-switch:focus-visible {
+  box-shadow: 0 0 0 var(--pico-outline-width) var(--pico-primary-focus);
+}
+.live-switch-track {
+  position: relative;
+  display: block;
+  box-sizing: border-box;
+  width: 2.25em;
+  height: 1.25em;
+  border: 0.1875rem solid #e05a5a;
+  border-radius: 1.25em;
+  background-color: #e05a5a;
+  box-shadow: 0 0 6px rgba(224, 90, 90, 0.8);
+  transition: background-color 0.1s ease-in-out, border-color 0.1s ease-in-out;
+}
+.live-switch-track::before {
+  content: "";
+  display: block;
+  aspect-ratio: 1;
+  height: 100%;
+  border-radius: 50%;
+  background-color: var(--pico-switch-color, #fff);
+  box-shadow: var(--pico-switch-thumb-box-shadow, 0 0 0 1px rgba(0, 0, 0, 0.1));
+  transition: margin 0.1s ease-in-out;
+}
+.live-switch[aria-checked="true"] .live-switch-track {
+  background-color: var(--ms-green);
+  border-color: var(--ms-green);
+  box-shadow: 0 0 6px rgba(10, 193, 142, 0.8);
+}
+.live-switch[aria-checked="true"] .live-switch-track::before {
+  margin-inline-start: calc(2.25em - 1.25em);
+}
+
 /* Pool/Node/Network series toggles: their own row under the hashrate heading,
    so the stateless links can flip ?pool=0/?node=0/?network=1 (server) or
    toggle the signals (wasm) without a script. The network line is opt-in. */

@@ -10,7 +10,7 @@ use super::blocks::{NO_BLOCKS_YET, blocks_table};
 use crate::api::{
     ChainInfo, FoundBlock, Hashrate, HashratePoint, Miners, Peer, Share, SharechainSeries,
 };
-use crate::app::{Ctx, ctx, polled};
+use crate::app::{Ctx, ctx, flip, polled};
 use crate::chart::{HashrateChart, SharechainChart};
 use crate::format::{
     BLOCK_INTERVAL_SECONDS, UNKNOWN, agent_version, difficulty_from_bits,
@@ -415,17 +415,6 @@ pub fn OverviewPage() -> impl IntoView {
     // they start from their own opt-in flags.
     let miners_visible = RwSignal::new(crate::app::stored_opt_in_flag("p2pool.miners-visible"));
     let workers_visible = RwSignal::new(crate::app::stored_opt_in_flag("p2pool.workers-visible"));
-    // The chips write the flip back so the next visit keeps it. `"1"`/`"0"`
-    // suits both flags: [stored_flag] reads only `"0"` as off, and
-    // [stored_opt_in_flag] reads only `"1"` as on.
-    let flip = |signal: RwSignal<bool>, key: &'static str| {
-        move |_| {
-            let next = !signal.get_untracked();
-            signal.set(next);
-            let stored = if next { "1" } else { "0" };
-            crate::app::store(crate::app::local_storage(), key, stored);
-        }
-    };
     let hashrate = polled::<Hashrate>(move || format!("/hashrate?window={}", window.get()));
     let sharechain =
         polled::<SharechainSeries>(move || format!("/sharechain?window={}", window.get()));
