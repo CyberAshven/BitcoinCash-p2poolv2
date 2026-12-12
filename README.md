@@ -5,7 +5,7 @@
 
 # P2Poolv2 for Bitcoin Cash
 
-> **Mission:** Replace pool operators with miners
+**Mission:** Replace pool operators with miners
 
 P2Poolv2 for Bitcoin Cash is a peer-to-peer Bitcoin Cash mining pool where
 miners coordinate directly and verify their rewards without a pool operator.
@@ -25,9 +25,10 @@ the node depends on what they speak and who builds the block template:
 
 - **Stratum V2 devices, no node of your own:** straight to the P2Pool node.
 - **Stratum V1 devices:** through a translator proxy on your side that takes
-  their Stratum V1 connections and opens Stratum V2 channels to the node,
-  such as the Stratum V2 reference implementation's Translator Proxy or
-  [Pickaxe](https://github.com/CyberAshven/pickaxe-miner).
+  their Stratum V1 connections and opens Stratum V2 channels to the node:
+  [Pickaxe](https://github.com/CyberAshven/pickaxe-miner), built on the
+  Stratum V2 reference implementation's crates, or the reference
+  implementation's own Translator Proxy.
 - **Your own Knuth builds the templates:** Knuth speaks Stratum V2 itself.
   It serves your Stratum V2 devices, builds their templates from your own
   mempool and declares each job to the P2Pool node with Job Declaration
@@ -40,7 +41,13 @@ the node depends on what they speak and who builds the block template:
   [bchn-sv2-bridge](https://github.com/danhaus93-ops/bchn-sv2-bridge) or
   Pickaxe (`pickaxe stratum-v2 serve --tp-listen`).
 
-Connecting to a P2Pool node, from the commands in
+The Help page of a P2Pool node's dashboard has a settings generator: pick
+what your device speaks and who builds the block template (that node, your
+Knuth, or your BCHN or BCHD), type your addresses, and it prints the
+settings with the node's host, port and authority key filled in, each with
+a Copy button. Nothing typed there leaves your browser.
+
+The same settings by hand, from
 [docs/connecting-a-miner.md](docs/connecting-a-miner.md):
 
 ```sh
