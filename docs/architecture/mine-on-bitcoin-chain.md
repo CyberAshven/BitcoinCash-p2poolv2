@@ -631,10 +631,13 @@ section lists only where the build differs from the design above.
   window was mined on: every node would refuse every new share and the share
   chain, and with it the vote, would stop. A hostile fork is paid this way
   only with more than half of the window's work.
-- **Nothing eligible** is `Invalid` (`NothingEligible`) for a checking node;
-  the job builder withdraws the work instead of stopping the node. With the
-  main chain it takes a window of nothing but unpaid finders. An
-  unknown prev while building a window, the paying share's or a window
+- **Paying no entry** (`PaysNoEntry`): when the window pays no entry at all
+  (at height 1, where genesis is alone, or when every other entry found a
+  block no paid chain holds), genesis is still left unpaid and the coinbase
+  pays the paying share itself with its own payout address and cuts
+  (`paying_share_alone_weights`). Both validation and per-miner job params
+  follow that rule, so no BCH is burned and work is never withdrawn for it.
+  An unknown prev while building a window, the paying share's or a window
   share's, is `Recoverable` (`UnknownBchPrev`).
 - **Weak shares' headers.** A share's body carries weak shares, each with
   its own bitcoin prev, which the body's check needs known. A message

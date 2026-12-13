@@ -184,7 +184,7 @@ pub(crate) fn validate_custom_job(
     check_declared_tokens(&declared, &merge_mining, &commitment)?;
     let distribution = declared
         .prepared
-        .declared_outputs(value, &merge_mining)
+        .declared_outputs_for_miner(value, &merge_mining, &commitment.miner_bitcoin_address)
         .map_err(|error| error.to_string())?;
     let coinbase = build_declared_coinbase(
         &distribution,

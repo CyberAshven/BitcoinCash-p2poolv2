@@ -301,7 +301,9 @@ impl Channel {
         if self.kind != ChannelKind::Extended {
             return None;
         }
-        let miner_prepared = prepared.for_miner_donation(self.session.donation).ok()?;
+        let miner_prepared = prepared
+            .for_miner(self.session.donation, self.session.parsed_address.as_ref())
+            .ok()?;
         let (prefix_length, suffix_length) = miner_prepared
             .as_deref()
             .unwrap_or(prepared)
@@ -1019,14 +1021,16 @@ impl MiningChannels {
         if kind == ChannelKind::Extended
             && let Some(prepared) = &current
         {
-            // The coinbase this channel mines carries its own donation.
-            let miner_prepared = match prepared.for_miner_donation(donation) {
-                Ok(miner_prepared) => miner_prepared,
-                Err(reason) => {
-                    error!("Refusing SV2 extended channel for {username}: {reason}");
-                    return open_error(request_id, "invalid-donation");
-                }
-            };
+            // The coinbase this channel mines carries its own donation and
+            // payout address (when paying the paying share alone).
+            let miner_prepared =
+                match prepared.for_miner(donation, validated.parsed_address.as_ref()) {
+                    Ok(miner_prepared) => miner_prepared,
+                    Err(reason) => {
+                        error!("Refusing SV2 extended channel for {username}: {reason}");
+                        return open_error(request_id, "invalid-donation");
+                    }
+                };
             let (prefix_length, suffix_length) = miner_prepared
                 .as_deref()
                 .unwrap_or(prepared)
@@ -1219,9 +1223,13 @@ impl MiningChannels {
             .channels
             .get_mut(&channel_id)
             .ok_or("job for an unknown channel")?;
-        // The channel's own donation, when its identity chose one.
+        // The channel's own donation, and its payout address when paying
+        // the paying share alone.
         let miner_prepared = prepared
-            .for_miner_donation(channel.session.donation)
+            .for_miner(
+                channel.session.donation,
+                channel.session.parsed_address.as_ref(),
+            )
             .map_err(|error| error.to_string())?;
         let prepared = miner_prepared.as_deref().unwrap_or(prepared);
         if channel.kind == ChannelKind::Extended {

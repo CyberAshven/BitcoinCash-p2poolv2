@@ -788,8 +788,10 @@ While that chain holds less than half of the window's work, the window also
 pays the work on its main chain, the chain most of that work is on
 (`main_chain_tip`), so a reorg that orphans every block the window was mined
 on leaves it someone to pay. Work on a BCH block not known yet is
-`Recoverable` (`UnknownBchPrev`); a window still paying no one is `Invalid`
-(`NothingEligible`).
+`Recoverable` (`UnknownBchPrev`); a window paying no entry (`PaysNoEntry`: at
+height 1 where only genesis is present, or when every other entry found a block
+no paid chain holds) pays the paying share itself with its own payout address
+and cuts (`paying_share_alone_weights`), never the genesis NUMS key.
 
 The window is anchored on the share's declared `prev_share_blockhash`, not the
 live confirmed tip, via `PplnsWindow::get_distribution_from_start_hash`. The

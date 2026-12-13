@@ -82,9 +82,14 @@ pub struct SimShareParams<'a> {
 /// returns the emission ready to be sent on the emissions channel (where the
 /// normal pipeline — `handle_stratum_share` → store → broadcast — takes over).
 pub fn build_sim_emission(params: SimShareParams<'_>) -> Result<BuiltShare, SimShareError> {
+    let miner_prepared = params
+        .prepared
+        .for_miner(None, Some(params.miner_address))
+        .map_err(|error| SimShareError(error.to_string()))?;
+    let prepared = miner_prepared.as_deref().unwrap_or(params.prepared);
     // Insert a per-miner job: commitment, per-miner coinbase2, nsecs, branches.
     let (job_id, _coinbase2) = insert_miner_job(
-        params.prepared,
+        prepared,
         Some(params.miner_address),
         Some(params.share_owner),
         params.job_band,

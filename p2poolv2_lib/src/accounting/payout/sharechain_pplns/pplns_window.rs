@@ -32,6 +32,7 @@ use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
 use bitcoin::params::Params;
 use bitcoin::{CompactTarget, PubkeyHash, ScriptBuf, Target, Txid, Work};
+use p2poolv2_config::MAX_BITCOIN_CASH_CUT;
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -737,9 +738,6 @@ struct PaidBchPrevs {
     /// Window shares and uncles whose bitcoin header found a block that is
     /// on no chain this window pays (`BCH_FOUND_BLOCK_RULE_TAG`).
     unpaid_finders: HashSet<BlockHash>,
-    /// Whether the genesis share is paid: whether nothing else in the window
-    /// is (`ResolvedWindow::pays`).
-    genesis_paid: bool,
 }
 
 impl ResolvedWindow {
@@ -766,21 +764,15 @@ impl ResolvedWindow {
     /// Whether this window pays work building on `bch_prev`. Every share is
     /// paid without the Bitcoin Cash chain rule.
     ///
-    /// The genesis share, the only one building on the all-zero hash, is the
-    /// payee of last resort (`BCH_GENESIS_LAST_RESORT_RULE_TAG`): paid only
-    /// when no other share or uncle in the window is. Its key is a NUMS key
-    /// no one can spend, so any weight it takes beside mined work is lost.
-    /// It is still paid when nothing else is, so the share built right on
-    /// genesis and a window whose work is all off the paying chain keep a
-    /// payee.
+    /// The genesis share, the only one building on the all-zero hash, is
+    /// never paid under Bitcoin Cash chain rules: `paid_bch_prevs` excludes
+    /// the all-zero hash, so genesis keeps its place and its work in the
+    /// window without earning any payout. When no window entry is paid, the
+    /// block pays the paying share itself (`WindowError::PaysNoEntry`).
     fn pays(&self, bch_prev: &BlockHash) -> bool {
-        self.paid_bch_prevs.as_ref().is_none_or(|paid_bch_prevs| {
-            if *bch_prev == BlockHash::all_zeros() {
-                paid_bch_prevs.genesis_paid
-            } else {
-                paid_bch_prevs.paid.contains(bch_prev)
-            }
-        })
+        self.paid_bch_prevs
+            .as_ref()
+            .is_none_or(|paid_bch_prevs| paid_bch_prevs.paid.contains(bch_prev))
     }
 
     /// Whether this window pays the share or uncle `blockhash`, which builds
@@ -794,9 +786,11 @@ impl ResolvedWindow {
                 .is_none_or(|paid_bch_prevs| !paid_bch_prevs.unpaid_finders.contains(blockhash))
     }
 
-    /// Refuse a window that walked `walked` shares and paid them nothing:
-    /// on Bitcoin Cash, a paying block on a chain none of the window's work
-    /// is on.
+    /// Signal `WindowError::PaysNoEntry` when the window walked `walked`
+    /// shares and paid no entry: on Bitcoin Cash, a share at height 1
+    /// (window holds genesis alone) or a window whose every other entry
+    /// found a block no paid chain holds. The coinbase then pays the paying
+    /// share alone (`paying_share_alone_weights`).
     fn require_paid(
         &self,
         anchor: BlockHash,
@@ -805,7 +799,7 @@ impl ResolvedWindow {
     ) -> Result<(), WindowError> {
         match &self.paid_bch_prevs {
             Some(paid_bch_prevs) if walked > 0 && paid_weight == 0 => {
-                Err(WindowError::NothingEligible {
+                Err(WindowError::PaysNoEntry {
                     anchor,
                     bch_prev: paid_bch_prevs.paying_prev,
                 })
@@ -961,6 +955,17 @@ impl ShareCuts {
     /// `w * f * (10^4 - d)` and the payee `w * (10^4 - d) * (10^4 - f)`,
     /// which sum to `w * SCALE`.
     fn credit(self, credit: &Credit, weights: &mut [u128]) -> Result<(), &'static str> {
+        self.split_weight(credit.weight, credit.internal_key, weights)
+    }
+
+    /// Add `weight` to `weights` at `payee_key` split by these cuts, in
+    /// units of `1 / SCALE`.
+    fn split_weight(
+        self,
+        weight: u128,
+        payee_key: usize,
+        weights: &mut [u128],
+    ) -> Result<(), &'static str> {
         let donation = self.donation.map_or(0, |(_, cut)| u128::from(cut));
         let fee = self.fee.map_or(0, |(_, cut)| u128::from(cut));
         let after_donation = Self::BASIS_POINTS
@@ -970,8 +975,7 @@ impl ShareCuts {
             .checked_sub(fee)
             .ok_or("Share fee exceeds one hundred percent")?;
         let mut add = |key: usize, factor: u128| {
-            credit
-                .weight
+            weight
                 .checked_mul(factor)
                 .and_then(|part| weights[key].checked_add(part))
                 .map(|sum| weights[key] = sum)
@@ -983,7 +987,7 @@ impl ShareCuts {
         if let Some((key, _)) = self.fee {
             add(key, fee * after_donation)?;
         }
-        add(credit.internal_key, after_donation * after_fee)
+        add(payee_key, after_donation * after_fee)
     }
 
     fn retain_keys(self, referenced: &mut [bool]) {
@@ -994,6 +998,88 @@ impl ShareCuts {
             referenced[key] = true;
         }
     }
+}
+
+/// Weights of a paying share paid alone, when its PPLNS window pays no
+/// entry (`WindowError::PaysNoEntry`): the share at height 1 whose window
+/// holds genesis alone, or a window whose every other entry found a block no
+/// paid chain holds.
+///
+/// Credits one share weight (`DIFFICULTY_SCALE`) split by `ShareCuts` between
+/// `payout_address` and the share's own `donation` and `fee`, aggregated by
+/// payout script as `collect_distribution` does, with no payout level draw
+/// (there is only one miner, so nothing is pooled). Both the job builder and
+/// share validation call this function, without needing the window state.
+pub fn paying_share_alone_weights(
+    payout_address: &PayoutAddress,
+    donation_address: Option<&PayoutAddress>,
+    donation: Option<u16>,
+    fee_address: Option<&PayoutAddress>,
+    fee: Option<u16>,
+) -> Result<PplnsWeights, &'static str> {
+    if donation.unwrap_or(0) > MAX_BITCOIN_CASH_CUT {
+        return Err("Share donation exceeds the Bitcoin Cash cap");
+    }
+    if fee.unwrap_or(0) > MAX_BITCOIN_CASH_CUT {
+        return Err("Share fee exceeds the Bitcoin Cash cap");
+    }
+    let mut addresses = Vec::with_capacity(3);
+    addresses.push(payout_address.clone());
+    let mut push_cut = |address: Option<&PayoutAddress>, basis_points: Option<u16>| {
+        let basis_points = basis_points.filter(|points| *points > 0)?;
+        let address = address?;
+        let index = addresses.len();
+        addresses.push(address.clone());
+        Some((index, basis_points))
+    };
+    let cuts = ShareCuts {
+        donation: push_cut(donation_address, donation),
+        fee: push_cut(fee_address, fee),
+    };
+    let mut weights_by_key = vec![0u128; addresses.len()];
+    cuts.split_weight(DIFFICULTY_SCALE, 0, &mut weights_by_key)?;
+    if cuts.is_empty() {
+        for weight in &mut weights_by_key {
+            *weight /= ShareCuts::SCALE;
+        }
+    }
+    let mut by_script: HashMap<ScriptBuf, (PayoutAddress, u128)> =
+        HashMap::with_capacity(addresses.len());
+    for (address, weight) in addresses.into_iter().zip(weights_by_key) {
+        if weight == 0 {
+            continue;
+        }
+        let script = address.script_pubkey();
+        let entry = by_script
+            .entry(script)
+            .or_insert_with(|| (address.clone(), 0));
+        entry.1 = entry
+            .1
+            .checked_add(weight)
+            .ok_or("Aggregated payout weights overflow")?;
+        if address.to_string() < entry.0.to_string() {
+            entry.0 = address;
+        }
+    }
+    let mut weights = HashMap::with_capacity(by_script.len());
+    for (representative, weight) in by_script.into_values() {
+        weights.insert(representative, weight);
+    }
+    Ok(PplnsWeights::without_levels(weights))
+}
+
+/// [`paying_share_alone_weights`] from a share header's own payout address,
+/// donation and fee.
+pub fn paying_share_alone_weights_for_header(
+    header: &ShareHeader,
+) -> Result<PplnsWeights, &'static str> {
+    paying_share_alone_weights(
+        &header.miner_bitcoin_address,
+        header.donation_address.as_ref(),
+        header.donation,
+        header.fee_address.as_ref(),
+        header.fee,
+    )
 }
 
 /// One weight a miner earns in a payout window.
@@ -1113,9 +1199,9 @@ pub struct WindowCredits {
 ///
 /// The cases are distinguished by the response validation needs:
 /// `InsufficientEntries` and `RightsHistoryTooShallow` are permanent for this
-/// node and drop the share without a verdict, `NothingEligible` is the
-/// share's own fault and makes it invalid, and everything else may still
-/// resolve and leaves it for a retry.
+/// node and drop the share without a verdict, `PaysNoEntry` signals that the
+/// window paid no entry so the coinbase pays the paying share alone, and
+/// everything else may still resolve and leaves it for a retry.
 #[derive(Debug)]
 pub enum WindowError {
     /// The walk ran out of cached entries before reaching either bound, and
@@ -1141,11 +1227,10 @@ pub enum WindowError {
     /// uncle, builds on is not known yet. It may become known once its header
     /// arrives.
     UnknownBchPrev { block: BlockHash },
-    /// Bitcoin Cash: no share in the window is on the paying block's BCH
-    /// chain or one block off it, so the block would pay no one. A property
-    /// of the chain: the paying block builds on a branch none of the window's
-    /// work is on.
-    NothingEligible {
+    /// Bitcoin Cash: the window walked shares and paid none, because it holds
+    /// only genesis or every other entry found a block no paid chain holds.
+    /// The caller pays the paying share alone (`paying_share_alone_weights`).
+    PaysNoEntry {
         anchor: BlockHash,
         bch_prev: BlockHash,
     },
@@ -1179,10 +1264,10 @@ impl fmt::Display for WindowError {
             WindowError::UnknownBchPrev { block } => {
                 write!(formatter, "Bitcoin Cash block {block} is not known yet")
             }
-            WindowError::NothingEligible { anchor, bch_prev } => write!(
+            WindowError::PaysNoEntry { anchor, bch_prev } => write!(
                 formatter,
-                "PPLNS window for anchor {anchor} pays no share: none is on the chain of \
-                 Bitcoin Cash block {bch_prev} or one block off it"
+                "PPLNS window for anchor {anchor} pays no entry on the chain of \
+                 Bitcoin Cash block {bch_prev}; paying the paying share alone"
             ),
             WindowError::ReadFailure(error) => write!(formatter, "{error}"),
         }
@@ -1491,7 +1576,7 @@ impl PplnsWindow {
     /// nothing, nor does an uncle off it, and a share earns an uncle's nephew
     /// bonus only when both are paid. Errors with `UnknownBchPrev` when the
     /// paying block's prev, or a window share's or uncle's, is not a known
-    /// header, and with `NothingEligible` when the window pays no one.
+    /// header, and with `PaysNoEntry` when the window pays no entry.
     ///
     /// Candidate shares count towards the skip and the window like confirmed
     /// ones. The skip, the window and the paying header are properties of the
@@ -1661,11 +1746,6 @@ impl PplnsWindow {
             });
         })?;
 
-        resolved.require_paid(
-            start_hash,
-            window_credits.window_share_count,
-            window_credits.window_weight,
-        )?;
         if self.payout_levels {
             set_payout_levels(&mut by_payout_key, &payout_levels);
             set_payout_levels(&mut by_owner_key, &owner_levels);
@@ -1858,26 +1938,10 @@ impl PplnsWindow {
             .collect();
         let unpaid_finders = self.finders_off_chain(resolved, &chains, chain_store_handle)?;
 
-        let pays_share = |blockhash: &BlockHash, prev: &BlockHash| {
-            paid.contains(prev) && !unpaid_finders.contains(blockhash)
-        };
-        let mut other_paid = false;
-        self.walk_window_entries(resolved, |_, entry| {
-            other_paid |= pays_share(&entry.blockhash, &entry.bch_prev)
-                || entry
-                    .uncle_entries
-                    .iter()
-                    .any(|uncle| pays_share(&uncle.blockhash, &uncle.bch_prev))
-                || entry
-                    .weak_entries
-                    .iter()
-                    .any(|weak| paid.contains(&weak.bch_prev));
-        });
         Ok(PaidBchPrevs {
             paying_prev: top,
             paid,
             unpaid_finders,
-            genesis_paid: !other_paid,
         })
     }
 
@@ -7042,10 +7106,12 @@ mod tests {
         );
     }
 
-    /// Genesis, the share on the all-zero hash, is the payee of last resort:
-    /// alone in the window it takes the whole payout.
+    /// Genesis, the share on the all-zero hash, is never paid: alone in the
+    /// window, `get_distribution_from_start_hash` and
+    /// `get_weights_from_start_hash` signal `WindowError::PaysNoEntry`, while
+    /// `get_window_credits_from_start_hash` returns zero weight.
     #[test]
-    fn test_bch_window_pays_genesis_only_when_nothing_else_is_paid() {
+    fn test_bch_window_with_genesis_alone_signals_pays_no_entry() {
         let tree = bch_tree();
         let store = store_knowing(tree.values().copied());
         let paying_block = PayingBlock::new(1, tree["c3"].block_hash());
@@ -7053,11 +7119,20 @@ mod tests {
         let alone = vec![share_on(BlockHash::all_zeros(), PUBKEY_5G, vec![])];
         let mut window = current_chain_window(5);
         cache_shares(&mut window, &alone);
-        let distribution = window
-            .get_distribution_from_start_hash(alone[0].block_hash(), paying_block, &store)
+        assert!(matches!(
+            window.get_distribution_from_start_hash(alone[0].block_hash(), paying_block, &store),
+            Err(WindowError::PaysNoEntry { .. })
+        ));
+        assert!(matches!(
+            window.get_weights_from_start_hash(alone[0].block_hash(), paying_block, &store),
+            Err(WindowError::PaysNoEntry { .. })
+        ));
+        let credits = window
+            .get_window_credits_from_start_hash(alone[0].block_hash(), paying_block, &store, 10)
             .unwrap();
-        assert_eq!(distribution.len(), 1);
-        assert!(distribution.contains_key(&alone[0].miner_bitcoin_address));
+        assert_eq!(credits.window_share_count, 1);
+        assert_eq!(credits.window_weight, 0);
+        assert!(credits.by_payout_address.is_empty());
     }
 
     /// A share off the chain keeps its slot: with a four-share cap the window
@@ -7251,10 +7326,11 @@ mod tests {
     }
 
     /// Beside a share whose found block is not on the chain, and nothing
-    /// else paid, genesis is still the payee of last resort: the block pays
-    /// someone.
+    /// else paid, genesis is never paid either: the window signals
+    /// `WindowError::PaysNoEntry` so the block pays the paying share itself,
+    /// and the credit view reports zero paid weight.
     #[test]
-    fn test_bch_window_pays_genesis_beside_only_unpaid_finders() {
+    fn test_bch_window_beside_only_unpaid_finders_signals_pays_no_entry() {
         let tree = bch_tree();
         let headers = vec![
             share_finding_a_block_on(tree["c1"].block_hash(), PUBKEY_3G),
@@ -7263,17 +7339,18 @@ mod tests {
         let store = store_knowing(tree.values().copied());
         let mut window = current_chain_window(5);
         cache_shares(&mut window, &headers);
+        let paying_block = PayingBlock::new(1, tree["c3"].block_hash());
 
-        let distribution = window
-            .get_distribution_from_start_hash(
-                headers[0].block_hash(),
-                PayingBlock::new(1, tree["c3"].block_hash()),
-                &store,
-            )
+        assert!(matches!(
+            window.get_distribution_from_start_hash(headers[0].block_hash(), paying_block, &store),
+            Err(WindowError::PaysNoEntry { .. })
+        ));
+        let credits = window
+            .get_window_credits_from_start_hash(headers[0].block_hash(), paying_block, &store, 10)
             .unwrap();
-
-        assert_eq!(distribution.len(), 1);
-        assert!(distribution.contains_key(&headers[1].miner_bitcoin_address));
+        assert_eq!(credits.window_share_count, 2);
+        assert_eq!(credits.window_weight, 0);
+        assert!(credits.by_payout_address.is_empty());
     }
 
     /// An uncle whose found block is not on the chain earns nothing, and its
@@ -8288,5 +8365,110 @@ mod tests {
         assert_eq!(payouts.outputs[2].address, miner_c);
         assert_eq!(payouts.outputs[3].address, miner_a);
         assert_eq!(payouts.outputs[4].address, miner_b);
+    }
+
+    #[test]
+    fn paying_share_alone_weights_without_cuts_credits_one_miner() {
+        let miner = share_on(BlockHash::all_zeros(), PUBKEY_G, vec![]).miner_bitcoin_address;
+        let weights = paying_share_alone_weights(&miner, None, None, None, None).unwrap();
+        assert_eq!(weights.weights.len(), 1);
+        assert_eq!(weights.weights[&miner], DIFFICULTY_SCALE);
+        assert!(weights.levels.is_none());
+    }
+
+    #[test]
+    fn paying_share_alone_weights_donation_only_takes_exact_share() {
+        let miner = share_on(BlockHash::all_zeros(), PUBKEY_G, vec![]).miner_bitcoin_address;
+        let donation = share_on(BlockHash::all_zeros(), PUBKEY_2G, vec![]).miner_bitcoin_address;
+        let weights =
+            paying_share_alone_weights(&miner, Some(&donation), Some(150), None, None).unwrap();
+        assert_eq!(weights.weights.len(), 2);
+        assert_eq!(
+            weights.weights[&donation],
+            DIFFICULTY_SCALE * 150 * ShareCuts::BASIS_POINTS
+        );
+        assert_eq!(
+            weights.weights[&miner],
+            DIFFICULTY_SCALE * (ShareCuts::BASIS_POINTS - 150) * ShareCuts::BASIS_POINTS
+        );
+        assert_eq!(
+            weights.weights.values().sum::<u128>(),
+            DIFFICULTY_SCALE * ShareCuts::SCALE
+        );
+    }
+
+    #[test]
+    fn paying_share_alone_weights_fee_after_donation_matches_share_cuts() {
+        let miner = share_on(BlockHash::all_zeros(), PUBKEY_G, vec![]).miner_bitcoin_address;
+        let donation = share_on(BlockHash::all_zeros(), PUBKEY_2G, vec![]).miner_bitcoin_address;
+        let fee = share_on(BlockHash::all_zeros(), PUBKEY_3G, vec![]).miner_bitcoin_address;
+        let weights =
+            paying_share_alone_weights(&miner, Some(&donation), Some(100), Some(&fee), Some(200))
+                .unwrap();
+        assert_eq!(weights.weights.len(), 3);
+        assert_eq!(
+            weights.weights[&donation],
+            DIFFICULTY_SCALE * 100 * ShareCuts::BASIS_POINTS
+        );
+        assert_eq!(
+            weights.weights[&fee],
+            DIFFICULTY_SCALE * 200 * (ShareCuts::BASIS_POINTS - 100)
+        );
+        assert_eq!(
+            weights.weights[&miner],
+            DIFFICULTY_SCALE * (ShareCuts::BASIS_POINTS - 100) * (ShareCuts::BASIS_POINTS - 200)
+        );
+        assert_eq!(
+            weights.weights.values().sum::<u128>(),
+            DIFFICULTY_SCALE * ShareCuts::SCALE
+        );
+    }
+
+    #[test]
+    fn paying_share_alone_weights_merges_cuts_to_same_script() {
+        let miner = share_on(BlockHash::all_zeros(), PUBKEY_G, vec![]).miner_bitcoin_address;
+        let weights =
+            paying_share_alone_weights(&miner, Some(&miner), Some(100), Some(&miner), Some(100))
+                .unwrap();
+        assert_eq!(weights.weights.len(), 1);
+        assert_eq!(weights.weights[&miner], DIFFICULTY_SCALE * ShareCuts::SCALE);
+    }
+
+    #[test]
+    fn paying_share_alone_weights_enforces_cut_cap_plus_minus_one_basis_point() {
+        let miner = share_on(BlockHash::all_zeros(), PUBKEY_G, vec![]).miner_bitcoin_address;
+        let donation = share_on(BlockHash::all_zeros(), PUBKEY_2G, vec![]).miner_bitcoin_address;
+        let fee = share_on(BlockHash::all_zeros(), PUBKEY_3G, vec![]).miner_bitcoin_address;
+
+        assert!(
+            paying_share_alone_weights(
+                &miner,
+                Some(&donation),
+                Some(MAX_BITCOIN_CASH_CUT),
+                Some(&fee),
+                Some(MAX_BITCOIN_CASH_CUT),
+            )
+            .is_ok()
+        );
+        assert!(
+            paying_share_alone_weights(
+                &miner,
+                Some(&donation),
+                Some(MAX_BITCOIN_CASH_CUT + 1),
+                None,
+                None,
+            )
+            .is_err()
+        );
+        assert!(
+            paying_share_alone_weights(
+                &miner,
+                None,
+                None,
+                Some(&fee),
+                Some(MAX_BITCOIN_CASH_CUT + 1),
+            )
+            .is_err()
+        );
     }
 }

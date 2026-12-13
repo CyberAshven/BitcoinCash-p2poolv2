@@ -191,7 +191,7 @@ struct PreparationSnapshot {
     anchor: BlockHash,
     bits: u32,
     previous_hash: BlockHash,
-    weights: Arc<PplnsWeights>,
+    weights: Option<Arc<PplnsWeights>>,
 }
 
 impl MinerWindowSource {
@@ -206,20 +206,22 @@ impl MinerWindowSource {
     /// Exact payout weights use the selected paying block's bits and
     /// previous block, never the dashboard's estimate from an older anchor
     /// header. Cache one snapshot; lock ordering is preparation-cache then
-    /// window, only on a blocking task.
+    /// window, only on a blocking task. Returns `Ok(None)` when the window
+    /// paid no entry (`WindowError::PaysNoEntry`) so the caller pays the
+    /// paying share alone.
     pub(crate) async fn preparation_weights(
         &self,
         anchor: BlockHash,
         bits: u32,
         previous_hash: BlockHash,
         chain_store_handle: &ChainStoreHandle,
-    ) -> Result<Arc<PplnsWeights>, ApiError> {
+    ) -> Result<Option<Arc<PplnsWeights>>, ApiError> {
         let mut cache = self.preparation.lock().await;
         if let Some(snapshot) = cache.as_ref()
             && (snapshot.anchor, snapshot.bits, snapshot.previous_hash)
                 == (anchor, bits, previous_hash)
         {
-            return Ok(Arc::clone(&snapshot.weights));
+            return Ok(snapshot.weights.clone());
         }
         let window = Arc::clone(&self.window);
         let store = chain_store_handle.clone();
@@ -229,22 +231,23 @@ impl MinerWindowSource {
                 .map_err(|_| ApiError::ServiceUnavailable("PPLNS window unavailable".into()))?;
             let difficulty =
                 bitcoin_block_difficulty(CompactTarget::from_consensus(bits), window.network());
-            window
-                .get_weights_from_start_hash(
-                    anchor,
-                    PayingBlock::new(difficulty, previous_hash),
-                    &store,
-                )
-                .map_err(window_error)
+            match window.get_weights_from_start_hash(
+                anchor,
+                PayingBlock::new(difficulty, previous_hash),
+                &store,
+            ) {
+                Ok(weights) => Ok(Some(Arc::new(weights))),
+                Err(WindowError::PaysNoEntry { .. }) => Ok(None),
+                Err(error) => Err(window_error(error)),
+            }
         })
         .await
         .map_err(|_| ApiError::ServiceUnavailable("PPLNS preparation task failed".into()))??;
-        let weights = Arc::new(weights);
         *cache = Some(PreparationSnapshot {
             anchor,
             bits,
             previous_hash,
-            weights: Arc::clone(&weights),
+            weights: weights.clone(),
         });
         Ok(weights)
     }
@@ -521,7 +524,7 @@ fn window_error(error: WindowError) -> ApiError {
         WindowError::InsufficientEntries { .. }
         | WindowError::RightsHistoryTooShallow { .. }
         | WindowError::UnknownBchPrev { .. }
-        | WindowError::NothingEligible { .. } => ApiError::ServiceUnavailable(error.to_string()),
+        | WindowError::PaysNoEntry { .. } => ApiError::ServiceUnavailable(error.to_string()),
         WindowError::ReadFailure(_) => {
             ApiError::ServerError(format!("Failed to read the PPLNS window: {error}"))
         }
@@ -964,6 +967,7 @@ mod tests {
                 &state.chain_store_handle,
             )
             .await
+            .unwrap()
             .unwrap();
         let commitment = ShareCommitment::from_mining_job_token(
             &token,

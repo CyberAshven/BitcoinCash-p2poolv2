@@ -578,8 +578,9 @@ Window errors are classified by `window_error_verdict`
 (`lib/shares/validation/mod.rs:467`): a window this node cannot resolve
 yet (missing entries, too-shallow payout-rights history) is not a
 consensus failure; a missing Bitcoin Cash header or a read failure is
-recoverable; a window that pays no one is consensus invalid. See
-[05-validation.md](05-validation.md).
+recoverable; when the window pays no entry (`PaysNoEntry`), coinbase
+reconstruction pays the paying share alone (`paying_share_alone_weights`).
+See [05-validation.md](05-validation.md) and [07-pplns-accounting.md](07-pplns-accounting.md).
 
 Payout-related header checks that run before the rebuild
 (`validate_payout_cuts`, `lib/shares/validation/mod.rs:1641`;

@@ -133,18 +133,16 @@ valid: mining on an old block earns what mining on the current one earns and
 finds no block the chain keeps. Design and numbers:
 [Payouts that survive a deep reorg](reorg-safe-payouts-design.md).
 
-A share whose window still pays no one, which takes a window of nothing but
-shares whose found blocks no paid chain holds, is invalid. When this node's
-own template would pay no one, the job builder withdraws the work, as for any
-payout it cannot build, and tries again with the next template. Only the
-share chain's first share, built from the network's first block, builds on
-the all-zero hash; any other share that does is invalid.
-
-That first share, genesis, mines nothing and pays a NUMS key no one can
-spend. A window pays it only when it pays no other share or uncle
-(`genesis-last-resort`): the payout of the share built right on it, and of a
-window with no other work on the paying chain. So no mined work's payout is
-ever burned to that key.
+That first share, genesis, builds on the all-zero hash, mines nothing, and
+names a NUMS key (`shares::bch_genesis`). Under current rules, genesis is
+never paid: it keeps its place and its work in the window, like an off-chain
+share, and earns nothing. Any other share whose `btc_prev` is the all-zero
+hash is invalid. When a window still pays no entry at all -- the share at
+height 1 whose window holds genesis alone, or a window whose every other entry
+found a block no paid chain holds -- the coinbase pays the paying share
+itself, with its own payout address and cuts, instead of burning to the
+genesis key or rejecting the share. Every miner with a distinct payout
+address then gets its own per-miner coinbase.
 
 ## A share that found a block
 

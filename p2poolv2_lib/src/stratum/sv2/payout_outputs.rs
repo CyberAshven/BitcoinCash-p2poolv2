@@ -65,7 +65,9 @@ use super::preparation::{PreparationError, PreparedCoinbase, prepare_declared_co
 use super::session::{encode_extension_frame, string_field};
 use crate::accounting::payout::payout_levels::PplnsWeights;
 use crate::accounting::payout::sharechain_pplns::payout::AnchorWeights;
-use crate::accounting::payout::sharechain_pplns::pplns_window::WindowError;
+use crate::accounting::payout::sharechain_pplns::pplns_window::{
+    WindowError, paying_share_alone_weights,
+};
 use crate::shares::bch_coinbase::BchCoinbase;
 use crate::shares::merge_mining::MergeMiningCommitment;
 use crate::shares::share_commitment::ShareCommitment;
@@ -77,6 +79,7 @@ use bitcoin::hashes::Hash;
 use bitcoin::{BlockHash, CompactTarget};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
+use std::borrow::Cow;
 use std::str::FromStr;
 use tracing::debug;
 
@@ -256,11 +259,30 @@ pub(crate) fn prepare_payout_outputs(
     {
         return Err(STALE_PAYOUT_OUTPUTS);
     }
-    let Some(weights) = prepared
-        .pplns_weights()
-        .filter(|weights| !weights.is_empty())
-    else {
-        return Err(PAYOUT_OUTPUTS_UNAVAILABLE);
+    let weights = if prepared.pays_paying_share_alone() {
+        let commitment = ShareCommitment::from_mining_job_token(
+            request.mining_job_token.as_bytes(),
+            identity.payout.clone(),
+            identity.owner,
+        )
+        .map_err(|_| INVALID_MINING_JOB_TOKEN)?;
+        Cow::Owned(
+            paying_share_alone_weights(
+                &commitment.miner_bitcoin_address,
+                commitment.donation_address.as_ref(),
+                commitment.donation,
+                commitment.fee_address.as_ref(),
+                commitment.fee,
+            )
+            .map_err(|_| INVALID_REQUEST)?,
+        )
+    } else {
+        Cow::Borrowed(
+            prepared
+                .pplns_weights()
+                .filter(|weights| !weights.is_empty())
+                .ok_or(PAYOUT_OUTPUTS_UNAVAILABLE)?,
+        )
     };
     let coinbase_prefix = answered_prefix(
         &request.coinbase_script_head,
@@ -271,7 +293,7 @@ pub(crate) fn prepare_payout_outputs(
     build_declared_payout_outputs(
         request.mining_job_token.as_bytes(),
         identity,
-        weights,
+        weights.as_ref(),
         request.available_payout_value,
         request.height,
         &coinbase_prefix,
@@ -389,12 +411,29 @@ pub(crate) fn verify_payout_outputs(
         return Err(UNKNOWN_ANCHOR);
     }
     let prev_hash = block_hash_of(&request.prev_hash)?;
-    let distribution = weights
-        .weights_at(anchor, request.nbits, prev_hash)
-        .map_err(|error| {
+    let distribution = match weights.weights_at(anchor, request.nbits, prev_hash) {
+        Ok(distribution) => distribution,
+        Err(WindowError::PaysNoEntry { .. }) => {
+            let commitment = ShareCommitment::from_mining_job_token(
+                token,
+                identity.payout.clone(),
+                identity.owner,
+            )
+            .map_err(|_| INVALID_MINING_JOB_TOKEN)?;
+            paying_share_alone_weights(
+                &commitment.miner_bitcoin_address,
+                commitment.donation_address.as_ref(),
+                commitment.donation,
+                commitment.fee_address.as_ref(),
+                commitment.fee,
+            )
+            .map_err(|_| INVALID_REQUEST)?
+        }
+        Err(error) => {
             debug!("Verify payout outputs could not use anchor {anchor}: {error}");
-            anchor_error_code(&error)
-        })?;
+            return Err(anchor_error_code(&error));
+        }
+    };
     build_declared_payout_outputs(
         token,
         identity,
@@ -427,7 +466,7 @@ fn anchor_error_code(error: &WindowError) -> &'static str {
         | WindowError::RightsHistoryTooShallow { .. }
         | WindowError::ReadFailure(_)
         | WindowError::UnknownBchPrev { .. } => UNKNOWN_ANCHOR,
-        WindowError::NothingEligible { .. } => PAYOUT_OUTPUTS_UNAVAILABLE,
+        WindowError::PaysNoEntry { .. } => PAYOUT_OUTPUTS_UNAVAILABLE,
     }
 }
 

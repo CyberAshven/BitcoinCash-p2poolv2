@@ -1283,7 +1283,7 @@ async fn a_miner_s_own_donation_changes_their_split() {
         Some(fee_address.clone()),
         Some(100),
     );
-    let opted_out = prepared.for_miner_donation(Some(0)).unwrap().unwrap();
+    let opted_out = prepared.for_miner(Some(0), None).unwrap().unwrap();
     let job = opted_out
         .miner_token_job(Some(&regtest_payout(0x12)))
         .unwrap();

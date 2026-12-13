@@ -42,9 +42,19 @@ pub trait PayoutDistribution {
         None
     }
 
+    /// Whether the last distribution paid the paying share alone because the
+    /// PPLNS window paid no entry (`WindowError::PaysNoEntry`).
+    fn pays_paying_share_alone(&self) -> bool {
+        false
+    }
+
     /// Fill distribution according to the payout mechanism. Bitcoin and
     /// Hydrapool receive the amount after the finding job's cuts; Bitcoin
     /// Cash share-chain weights already include each window share's cuts.
+    ///
+    /// `config` supplies the node's bootstrap payout address (when Hydrapool
+    /// falls back to the node or when a Bitcoin Cash window pays no entry) and
+    /// its own donation and fee settings when building a single-share coinbase.
     ///
     /// `split` is how the share chain turns weights into outputs: every
     /// payee on Bitcoin, the hybrid payout on Bitcoin Cash (see
@@ -60,7 +70,7 @@ pub trait PayoutDistribution {
         paying_block: PayingBlock,
         total_amount: bitcoin::Amount,
         remaining_total_amount: Amount,
-        bootstrap_address: PayoutAddress,
+        config: &StratumConfig<crate::config::Parsed>,
         split: PayoutSplit,
     ) -> Result<Option<PayoutTree>, Box<dyn Error + Send + Sync>>;
 
@@ -123,7 +133,7 @@ pub trait PayoutDistribution {
             paying_block,
             total_amount,
             remaining_total_amount,
-            config.bootstrap_address().clone(),
+            config,
             PayoutSplit::for_chain(config.chain, false),
         )?;
         Ok(CoinbasePayouts {

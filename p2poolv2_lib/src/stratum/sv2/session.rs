@@ -1139,7 +1139,7 @@ impl Sv2Connection {
             .clone();
         if let Some(template) = &prepared
             && let Some(miner_prepared) = template
-                .for_miner_donation(donation)
+                .for_miner(donation, identity.as_ref().map(|identity| &identity.payout))
                 .map_err(|error| error.to_string())?
         {
             prepared = Some(miner_prepared);

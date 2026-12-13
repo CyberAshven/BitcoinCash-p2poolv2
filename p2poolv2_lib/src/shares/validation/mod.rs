@@ -27,6 +27,7 @@ use crate::accounting::payout::sharechain_pplns::PplnsWindow;
 use crate::accounting::payout::sharechain_pplns::PplnsWindow;
 use crate::accounting::payout::sharechain_pplns::pplns_window::{
     ChainDepths, PayingBlock, WindowError, bitcoin_block_difficulty,
+    paying_share_alone_weights_for_header,
 };
 use crate::config::{
     BITCOIN_CASH_DONATION_PUBKEY_HASH, BitcoinCashNetwork, Chain, MAX_BASIS_POINTS,
@@ -511,10 +512,12 @@ fn window_error_verdict(error: WindowError) -> ValidationError {
                 "Failed to resolve PPLNS window from prev_share_blockhash: {error}"
             ))
         }
-        // The share builds on a BCH chain none of its window's work
-        // is on, so its coinbase can pay no one.
-        WindowError::NothingEligible { .. } => ValidationError::consensus(format!(
-            "Share pays no one on its Bitcoin Cash chain: {error}"
+        // Fallback arm if a caller outside coinbase reconstruction forwards
+        // `WindowError::PaysNoEntry` without building alone weights; coinbase
+        // reconstruction handles `PaysNoEntry` directly by paying the paying
+        // share alone.
+        WindowError::PaysNoEntry { .. } => ValidationError::recoverable(format!(
+            "PPLNS window paid no entry for prev_share_blockhash: {error}"
         )),
     }
 }
@@ -1785,13 +1788,18 @@ impl DefaultShareValidator {
             bitcoin_block_difficulty(share.header.bitcoin_header.bits, window.network()),
             share.header.bitcoin_header.prev_blockhash,
         );
-        let address_difficulty_map = window
-            .get_weights_from_start_hash(
-                share.header.prev_share_blockhash,
-                paying_block,
-                chain_store_handle,
-            )
-            .map_err(window_error_verdict)?;
+        let address_difficulty_map = match window.get_weights_from_start_hash(
+            share.header.prev_share_blockhash,
+            paying_block,
+            chain_store_handle,
+        ) {
+            Ok(weights) => weights,
+            Err(WindowError::PaysNoEntry { .. }) => {
+                paying_share_alone_weights_for_header(&share.header)
+                    .map_err(ValidationError::consensus)?
+            }
+            Err(error) => return Err(window_error_verdict(error)),
+        };
 
         // The total paid out is the bitcoin coinbase's own output total. The
         // admission gate has matched the coinbase to the proof of work, so this
@@ -8472,5 +8480,84 @@ mod tests {
             result.unwrap_err().contains("disk failure"),
             "Expected database error to propagate"
         );
+    }
+
+    #[test]
+    fn test_checked_bitcoin_payout_pays_paying_share_alone_on_pays_no_entry() {
+        let miner_payout = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x41; 20]),
+            Network::Regtest,
+        ));
+        let donation = crate::config::bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest);
+        let fee = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x42; 20]),
+            Network::Regtest,
+        ));
+        let mut base = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        base.header.miner_address = ShareOwner::CashP2pkh([0x41; 20]);
+        base.header.miner_bitcoin_address = miner_payout;
+        base.header.donation_address = Some(donation);
+        base.header.donation = Some(100);
+        base.header.fee_address = Some(fee);
+        base.header.fee = Some(100);
+        base.header.bitcoin_height = 200;
+        let alone = paying_share_alone_weights_for_header(&base.header).unwrap();
+        let share = crate::test_utils::build_test_share_paying(base, &alone, 5_000_000_000, None);
+
+        let anchor = share.header.prev_share_blockhash;
+        let bch_prev = share.header.bitcoin_header.prev_blockhash;
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Regtest);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .returning(move |_, _, _| Err(WindowError::PaysNoEntry { anchor, bch_prev }));
+
+        let result = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_bitcoin_payout(
+                &share,
+                &ChainStoreHandle::default(),
+                Arc::new(RwLock::new(mock_window)),
+            );
+        assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
+    }
+
+    #[test]
+    fn test_checked_bitcoin_payout_rejects_genesis_key_on_pays_no_entry() {
+        let miner_payout = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x41; 20]),
+            Network::Regtest,
+        ));
+        let mut base = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        base.header.miner_address = ShareOwner::CashP2pkh([0x41; 20]);
+        base.header.miner_bitcoin_address = miner_payout;
+        base.header.bitcoin_height = 200;
+        let genesis_key =
+            crate::shares::bch_genesis::build(p2poolv2_wallet::bch_share::BchShareNetwork::Regtest)
+                .unwrap()
+                .header
+                .miner_bitcoin_address;
+        let genesis_weights =
+            PplnsWeights::without_levels(HashMap::from([(genesis_key, 1_000u128)]));
+        let share =
+            crate::test_utils::build_test_share_paying(base, &genesis_weights, 5_000_000_000, None);
+
+        let anchor = share.header.prev_share_blockhash;
+        let bch_prev = share.header.bitcoin_header.prev_blockhash;
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Regtest);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .returning(move |_, _, _| Err(WindowError::PaysNoEntry { anchor, bch_prev }));
+
+        let error = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_bitcoin_payout(
+                &share,
+                &ChainStoreHandle::default(),
+                Arc::new(RwLock::new(mock_window)),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
     }
 }

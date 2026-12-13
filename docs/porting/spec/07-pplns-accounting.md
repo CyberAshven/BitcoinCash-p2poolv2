@@ -331,12 +331,11 @@ when header rules apply and the paying prev is not all zeros; otherwise
    main chain, when step 4 found one, holds that block at
    `height(prev) + 1` (`found_block`, `bch_eligibility.rs:257`;
    `finders_off_chain`, `pplns_window.rs:1922`).
-6. `pays(prev)`: prev is in the paid set; for the all-zero prev, only when
-   no other share, uncle or weak group in the window is paid
-   (`genesis_paid`; `pays`, `pplns_window.rs:776`). The only share building
-   on the all-zero prev is the genesis share.
+6. `pays(prev)`: prev is in the paid set. The genesis share (the only share
+   building on the all-zero prev) is never paid (`pays`,
+   `pplns_window.rs:772`).
 7. `pays_share(x)`: `pays(x.bch_prev)` and x is not an unpaid finder
-   (`pays_share`, `pplns_window.rs:789`). Weak groups use `pays` only.
+   (`pays_share`, `pplns_window.rs:781`). Weak groups use `pays` only.
 
 The work on each chain in step 4 can be found in one pass over the block
 tree under the collected prevs: with `w(c)` the work at block c and `s(c)`
@@ -345,10 +344,14 @@ that plus the work at its children, the work on the chain ending at c is
 Any method giving the same numbers is conforming.
 
 If the window walked at least one share and the total weight after
-section 7 is 0, the window MUST fail with `NothingEligible`
-(`require_paid`, `pplns_window.rs:800`). With step 4 that happens only
-when the window holds no genesis share and every share and uncle on a paid
-prev is an unpaid finder, with no weak group beside them.
+section 7 is 0, the window signals `PaysNoEntry` (`require_paid`,
+`pplns_window.rs:794`). With step 4 that happens only when the window holds
+genesis alone (share height 1) or when every share and uncle on a paid
+prev is an unpaid finder, with no weak group beside them. In that case,
+payouts use `paying_share_alone_weights` (`pplns_window.rs:1013`): one
+credit of weight `DIFFICULTY_SCALE` split by `ShareCuts` between `S`'s own
+payout address and its own `donation` and `fee`, aggregated by script with
+no payout level draw.
 
 ## 7. Per-share cuts
 
@@ -481,7 +484,8 @@ function pplns_payees(S, V):
             note level (p, c.place, c.level) for c.payee
             mark c.cuts recipients never_drawn
             apply_cuts(c, W)                                                     # 7, checked
-    if eligibility applies and len(window) > 0 and Σ W == 0: fail NothingEligible
+    if eligibility applies and len(window) > 0 and Σ W == 0:
+        return paying_share_alone_weights(S.payout, S.donation, S.fee)            # 6
     if not any_cut: for k in W: W[k] = W[k] / 10^8
     P = aggregate W by script (weight > 0)                                       # 9
     if P empty: fail
@@ -504,7 +508,7 @@ is an error (`build_pplns_outputs`,
 | `RightsHistoryTooShallow` | the anchor forks deeper than the payout-rights undo history | unresolvable | same |
 | `ReadFailure` | a store read failed, a parent's weak work is missing, or a cut sum overflowed | recoverable: retry later | same |
 | `UnknownBchPrev` | a Bitcoin Cash header the window needs is not known yet | recoverable | same |
-| `NothingEligible` | the window walked shares but paid none | consensus invalid | same |
+| `PaysNoEntry` | the window walked shares and paid none (genesis alone or only unpaid finders) | coinbase pays paying share alone (`paying_share_alone_weights`; fallback `recoverable`) | same |
 
 [05-validation.md](05-validation.md) defines the three verdicts.
 

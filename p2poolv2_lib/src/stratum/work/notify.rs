@@ -208,6 +208,7 @@ fn build_prepared_notify(
         //* below, so a confirmed-chain advance between reads cannot make the
         //* coinbase pay a window inconsistent with its declared prev.
         let output_distribution = build_output_distribution(&template, tip, context)?;
+        let pays_paying_share_alone = context.payout.pays_paying_share_alone();
         let weights = context.payout.pplns_weights();
         let merge_tokens = context.merge_tokens.as_mut().and_then(TokenFile::current);
         let (output_distribution, merge_tokens) = merge_token_payouts(
@@ -251,6 +252,9 @@ fn build_prepared_notify(
                 .fee_address(context.config.fee_address().cloned())
                 .fee(context.config.fee)
                 .miner_donations(miner_donation_address(&context.config))
+                .paying_share_alone(
+                    pays_paying_share_alone.then(|| context.config.bootstrap_address().clone()),
+                )
                 .share_version(share_version)
                 .band_cap(band_cap)
                 .share_rate_limit(share_rate_limit)
@@ -742,6 +746,9 @@ mod tests {
         let mut mock_payout = MockPayoutDistribution::default();
         mock_payout.expect_pplns_weights().returning(|| None);
         mock_payout
+            .expect_pays_paying_share_alone()
+            .returning(|| false);
+        mock_payout
             .expect_get_output_distribution()
             .return_once(move |_, _, _, _, _| Ok(CoinbasePayouts::direct(distribution)));
         mock_payout
@@ -915,6 +922,7 @@ mod tests {
         ));
         let mut payout = MockPayoutDistribution::default();
         payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
         payout
             .expect_get_output_distribution()
             .returning(move |_, _, _, amount, _| {
@@ -1036,6 +1044,7 @@ mod tests {
         ));
         let mut payout = MockPayoutDistribution::default();
         payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
         payout
             .expect_get_output_distribution()
             .returning(move |_, _, _, amount, _| {
@@ -1168,6 +1177,7 @@ mod tests {
         ));
         let mut payout = MockPayoutDistribution::default();
         payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
         payout
             .expect_get_output_distribution()
             .returning(move |_, _, _, amount, _| {
@@ -1290,6 +1300,7 @@ mod tests {
         ));
         let mut payout = MockPayoutDistribution::default();
         payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
         payout
             .expect_get_output_distribution()
             .returning(move |_, _, _, amount, _| {
@@ -1419,6 +1430,9 @@ mod tests {
         }];
         let mut mock_payout = MockPayoutDistribution::default();
         mock_payout.expect_pplns_weights().returning(|| None);
+        mock_payout
+            .expect_pays_paying_share_alone()
+            .returning(|| false);
         mock_payout
             .expect_get_output_distribution()
             .returning(move |_, _, _, _, _| Ok(CoinbasePayouts::direct(test_distribution.clone())));
