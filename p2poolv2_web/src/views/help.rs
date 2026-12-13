@@ -5,6 +5,7 @@
 //! Help, as `/dashboard/help` shows it, with this app's settings and the
 //! settings builder added.
 
+use crate::api::Site;
 use crate::app::ctx;
 use crate::connect::{self, Choices, Device, JdMode, Network, Node, Route, Templates};
 use crate::layout::{Crumb, dashboard_crumb};
@@ -97,6 +98,17 @@ pub fn HelpPage() -> impl IntoView {
                 }
             },
         )
+    };
+    // Both payout cuts this node reports, rendered as the last paragraph
+    // of the "Fees and donation" section. `None` while `/network` has not
+    // answered or the node sends neither cut, so the paragraph does not
+    // render at all instead of guessing 0%.
+    let site_cuts = move || {
+        site.get().as_ref().and_then(Site::cuts_line).map(|cuts| {
+            view! {
+                <p>"This node: " {cuts}</p>
+            }
+        })
     };
     view! {
         <div class="panel">
@@ -199,6 +211,43 @@ pub fn HelpPage() -> impl IntoView {
                     " in place of " <code>"pickaxe"</code> "."
                 </p>
                 <p>"Point your SV1 miner at " <code>"sv1-listen IP:port"</code></p>
+            </div>
+            <div class="help-section">
+                <h3>"Fees and donation"</h3>
+                <p>
+                    "When this pool finds a block, two small cuts come off its "
+                    "reward before the PPLNS split, in this order:"
+                </p>
+                <ul>
+                    <li>
+                        <b>"Donation"</b>
+                        ": a cut to the P2Pool project's built-in address "
+                        <code>"bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k"</code>
+                        " (the same key on every Bitcoin Cash network). It is "
+                        "consensus: a share paying any other donation address "
+                        "is rejected by peers. The node's config sets the rate "
+                        "- unset means the default " <code>"1%"</code> ", "
+                        <code>"0"</code>
+                        " turns it off - and a miner may choose their own per "
+                        "channel with " <code>"donation=<percent>"</code>
+                        " (0 to 10 in steps of 0.5); without it the node's rate "
+                        "applies."
+                    </li>
+                    <li>
+                        <b>"Fee"</b>
+                        ": the pool operator's own cut, paid to the address "
+                        "they set with " <code>"fee_address"</code> ". The rate "
+                        "comes from " <code>"fee"</code> " and defaults to "
+                        <code>"1%"</code>
+                        " when only the address is written. It is taken from "
+                        "what the donation leaves, so the two never overlap."
+                    </li>
+                </ul>
+                <p>
+                    "Each cut is capped at 10% of the reward; peers reject "
+                    "shares above that."
+                </p>
+                {site_cuts}
             </div>
             <div class="help-section">
                 <h3>"Pages"</h3>

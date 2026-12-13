@@ -199,6 +199,26 @@ pub fn percent(fraction: f64) -> String {
     format!("{:.2}%", fraction * 100.0)
 }
 
+/// Basis points as the dashboard prints a payout cut: a percent sign
+/// follows, whole percents when the basis points divide evenly
+/// (`0` prints `0%`, `100` prints `1%`), otherwise up to two decimals
+/// with trailing zeros dropped (`50` prints `0.5%`, `125` prints
+/// `1.25%`). Used for both cuts the tile shows: the fee and the
+/// donation.
+pub fn fmt_bp(basis_points: u16) -> String {
+    let whole = u32::from(basis_points) / 100;
+    let frac = u32::from(basis_points) % 100;
+    if frac == 0 {
+        return format!("{whole}%");
+    }
+    let mut rendered = format!("{whole}.{frac:02}");
+    while rendered.ends_with('0') {
+        rendered.pop();
+    }
+    rendered.push('%');
+    rendered
+}
+
 /// Percent-encode anything outside the unreserved set, for a query or path
 /// component.
 pub fn url_component(value: &str) -> String {
@@ -298,6 +318,23 @@ mod tests {
     fn test_difficulties_print_negative_zero_as_zero() {
         assert_eq!(fmt_difficulty(-0.0), "0.00");
         assert_eq!(fmt_difficulty(-0.001), "0.00");
+    }
+
+    #[test]
+    fn test_basis_points_print_whole_percents() {
+        assert_eq!(fmt_bp(0), "0%");
+        assert_eq!(fmt_bp(100), "1%");
+        assert_eq!(fmt_bp(1_000), "10%");
+        assert_eq!(fmt_bp(10_000), "100%");
+    }
+
+    #[test]
+    fn test_basis_points_print_only_the_decimals_they_need() {
+        assert_eq!(fmt_bp(5), "0.05%");
+        assert_eq!(fmt_bp(10), "0.1%");
+        assert_eq!(fmt_bp(50), "0.5%");
+        assert_eq!(fmt_bp(125), "1.25%");
+        assert_eq!(fmt_bp(150), "1.5%");
     }
 
     #[test]
