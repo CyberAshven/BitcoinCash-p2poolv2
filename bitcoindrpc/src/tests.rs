@@ -130,6 +130,36 @@ async fn test_get_difficulty() {
 }
 
 #[tokio::test]
+async fn test_get_difficulty_rejects_null_result() {
+    let mock_server = MockServer::start().await;
+
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(header("Authorization", "Basic cDJwb29sOnAycG9vbA=="))
+        .and(body_json(serde_json::json!({
+            "method": "getdifficulty",
+            "params": [],
+            "id": 0
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": null,
+            "error": null,
+            "id": 0
+        })))
+        .mount(&mock_server)
+        .await;
+
+    let client = BitcoindRpcClient::new(&mock_server.uri(), "p2pool", "p2pool").unwrap();
+    let result = client.get_difficulty().await;
+
+    assert!(matches!(
+        result,
+        Err(BitcoindRpcError::ParseError { message })
+            if message == "getdifficulty returned a non-numeric result: null"
+    ));
+}
+
+#[tokio::test]
 async fn test_getblockchaininfo() {
     let mock_server = MockServer::start().await;
 
