@@ -530,10 +530,12 @@ pub struct StratumConfig<State = Raw> {
     /// at least [`coinbase_tag::MIN_OPERATOR_ROOM`] characters, and left out
     /// when it breaks the coinbase name rules
     /// ([`coinbase_tag::fit_coinbase_tag`]). Unset, empty or `P2Poolv2`
-    /// (the old default) names no operator, and the node then writes the
-    /// name it generated on its first start and kept in
+    /// (the old default) names no operator, and a Bitcoin Cash node then
+    /// writes the name it generated on its first start and kept in
     /// [`NetworkConfig::operator_name_file`], so the tag keeps the same
-    /// operator across restarts until this setting names one.
+    /// operator across restarts until this setting names one. `Unknown`, in
+    /// any case, keeps the operator line [`coinbase_tag::UNKNOWN_OPERATOR`]
+    /// and generates no name.
     pub pool_signature: Option<String>,
     /// Written after a space at the end of the node line of the coinbase tag,
     /// after the node software and version the node reports. Cut to

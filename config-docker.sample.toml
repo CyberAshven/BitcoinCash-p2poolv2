@@ -148,6 +148,7 @@ wait_for_chain_sync = false
 # a name the rules leave out writes "Unknown". Left unset, the node
 # generates an operator name on its first start and keeps it beside the
 # store, so the tag keeps the same operator across restarts.
+# pool_signature = "Unknown" keeps the line "Unknown" and generates none.
 # pool_signature = "Example Pool"
 
 [bitcoinrpc]
