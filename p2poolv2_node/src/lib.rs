@@ -29,6 +29,7 @@ use p2poolv2_lib::config::{
 use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
 use p2poolv2_lib::node::bch_header_feeder::relay_templates_learning_prevs;
+use p2poolv2_lib::node::operator_name::resolve_operator_name;
 use p2poolv2_lib::node::weak_share_worker::{WeakShareEventSender, WeakShareNetwork};
 use p2poolv2_lib::pool_difficulty::PoolDifficulty;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -223,7 +224,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
     // A bad [stratum] setting, such as a pool signature outside the coinbase
     // name rules, stops the start here with its reason, before the store
     // opens or the node is asked anything.
-    let stratum_config = match config.stratum.clone().parse() {
+    let mut stratum_config = match config.stratum.clone().parse() {
         Ok(stratum_config) => stratum_config,
         Err(error) => {
             error!("Refusing to start: [stratum] {error}");
@@ -342,6 +343,16 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         config.stratum.chain,
         genesis.block_hash(),
     );
+    // The operator line: `pool_signature` when it names an operator, else
+    // the name generated on the first start and kept beside the store, so
+    // the tag carries the same operator across restarts until the config
+    // names one (`p2poolv2_lib::node::operator_name`).
+    let operator_name = resolve_operator_name(
+        stratum_config.pool_signature.as_deref(),
+        &config.network.operator_name_file(&config.store.path),
+        config.network.node_key_file(&config.store.path).as_deref(),
+    );
+    stratum_config.pool_signature = Some(operator_name);
     let coinbase_tag =
         coinbase_tag_for_node(&stratum_config, &config.bitcoinrpc, share_chain_id).await;
 

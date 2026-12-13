@@ -184,25 +184,28 @@ The byte 0x0F separates the lines, as DATUM separates its primary and
 secondary tags, so explorers that read DATUM tags split the push at 0x0F,
 show line 1, the operator, and group every P2Pool v2 block as one pool.
 Every line is always written, so the positions are fixed: [0] `P2Poolv2`,
-[1] operator, [2] node, [3] chain. This node always fills line 1, with
-`Unknown` when the config names no operator; line 2 may be empty; line 3 is
-always there. Later versions may add lines after the chain line, and a
-parser ignores the lines it does not know.
+[1] operator, [2] node, [3] chain. This node always fills line 1, with the
+configured `pool_signature` when it names an operator, with the name it
+generated on its first start and kept beside the store when none does, and
+with `Unknown` only when a name is left out by the rules; line 2 may be
+empty; line 3 is always there. Later versions may add lines after the
+chain line, and a parser ignores the lines it does not know.
 
 | Line | Comes from | Example |
 |---|---|---|
 | [0] | The software; never configured | `P2Poolv2` |
-| [1] operator | `[stratum] pool_signature`. Unset, empty, `P2Poolv2` (the old default) or left out by the name rules gives `Unknown`, so the node line never stands in its place | `CyberAshven` |
+| [1] operator | `[stratum] pool_signature`. Unset, empty or `P2Poolv2` (the old default) names no operator and the node writes the name it generated on its first start (see "The operator line" below); a name the rules leave out gives `Unknown`, so the node line never stands in its place | `CyberAshven` |
 | [2] node | The node software and version from the `subversion` of `getnetworkinfo` on the `[bitcoinrpc]` node, read at start, then `[stratum] node_label` after a space | `BCHN 29.2.1 node1` |
 | [3] chain | Computed from the share chain; never configured | `q7x2k8` |
 
-Three tags, with `q7x2k8` as an example chain line (each node logs its own
+Four tags, with `q7x2k8` as an example chain line (each node logs its own
 tag at start as `Coinbase tag: ...`, with ` | ` for 0x0F):
 
 | Case | Tag |
 |---|---|
 | Full | `P2Poolv2 0x0F CyberAshven 0x0F BCHN 29.2.1 node1 0x0F q7x2k8` |
-| No operator | `P2Poolv2 0x0F Unknown 0x0F BCHN 29.2.1 node1 0x0F q7x2k8` |
+| No `pool_signature` | `P2Poolv2 0x0F GoldenHarbor 0x0F BCHN 29.2.1 node1 0x0F q7x2k8` |
+| Operator name left out | `P2Poolv2 0x0F Unknown 0x0F BCHN 29.2.1 node1 0x0F q7x2k8` |
 | No node line | `P2Poolv2 0x0F CyberAshven 0x0F 0x0F q7x2k8` |
 
 **The node line.** The first user agent of the subversion (BIP 14), without
@@ -233,6 +236,19 @@ For example, `q7x2k8` could be an original chain, `q7x2m3` a rule fork of
 it and `t9dw4c` an unrelated chain. Every node on one share chain writes the
 same line. A rule change that also re-pins the genesis share, as the flag
 days of this project usually do, changes the family too.
+
+**The operator line.** `[stratum] pool_signature` sets it. Unset, empty or
+`P2Poolv2`, the old default, names no operator, and the node then generates
+a name the first time one is needed: two words joined, letters only, such as
+`GoldenHarbor`, picked by a seed from its own key file out of lists of five
+hundred words each. The name is kept in
+the file `operator_name` beside the store (where `p2p_node_key` and
+`p2p_peers.json` sit too), so the tag carries the same operator across
+restarts. A `pool_signature` that names an operator wins and the file is
+left alone; removing the setting later brings the generated name back. A
+generated name is made within the name rules below, so it is never cut and
+never left out of the tag. `Unknown` is what a configured name the rules
+refuse gives.
 
 **The name rules.** No address or email goes on chain. The node line is at
 most 23 characters and `node_label` at most 8; the node software takes what

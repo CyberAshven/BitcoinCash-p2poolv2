@@ -299,8 +299,13 @@ version_mask = "1fffe000"
 # Explorers that read DATUM tags show the operator line.
 # pool_signature is the operator line: what the node line and the chain
 # line leave of the tag, at least 24 characters, 36 beside "BCHN 29.2.1".
-# Unset, empty or "P2Poolv2" (the old default) writes "Unknown", so the node
-# line never stands in its place.
+# Unset, empty or "P2Poolv2" (the old default) names no operator, and the
+# node then generates one on its first start and keeps it in the file
+# "operator_name" beside the store, so the coinbase tag carries the same
+# operator across restarts. Setting pool_signature replaces the generated
+# name while it is set; removing it later brings the generated name back.
+# A name the rules leave out still writes "Unknown", so the node line never
+# stands in its place.
 # node_label goes on the node line after the node software and version the
 # node reports, such as "BCHN 29.2.1 node1": at most 8 characters.
 # The chain line is computed from the share chain and never configured.
