@@ -295,8 +295,8 @@ const fn words_are_disjoint(first: &str, second: &str) -> bool {
 
 /// The `pool_signature` a node on `chain` builds its coinbase tag from.
 ///
-/// On Bitcoin Cash it is [`resolve_operator_name`]: the configured name, the
-/// opt-out [`UNKNOWN_OPERATOR`], or the name generated and kept in
+/// On Bitcoin Cash it is [`resolve_operator_name`]: the configured name
+/// (`Unknown`, the opt-out, among them) or the name generated and kept in
 /// `name_file`. On the Bitcoin chain it is `configured` as it is and
 /// `name_file` is never touched.
 pub fn operator_signature(
@@ -311,28 +311,20 @@ pub fn operator_signature(
 }
 
 /// The operator line this node writes: `configured` when it names an
-/// operator, [`UNKNOWN_OPERATOR`] when it is `Unknown` in any case, else the
-/// name held in `name_file`, made there on the first start that needs one.
+/// operator, else the name held in `name_file`, made there on the first
+/// start that needs one.
 ///
-/// `Unknown` is the opt-out: it writes the same operator line as a node
-/// that names no operator and never generated a name, and it leaves
-/// `name_file` alone.
+/// A configured name is passed on as it is, for the coinbase tag rules to
+/// fit as they fit every name: this adds no rule of its own. `Unknown` is
+/// such a name, and the tag writes it as `Unknown`, the line of a node that
+/// names no operator, so it is the opt-out and leaves `name_file` alone.
 pub fn resolve_operator_name(configured: Option<&str>, name_file: &Path) -> String {
-    if let Some(configured) = configured {
-        if opts_out(configured) {
-            return UNKNOWN_OPERATOR.to_string();
-        }
-        if names_an_operator(configured) {
-            return configured.to_string();
-        }
+    if let Some(configured) = configured
+        && names_an_operator(configured)
+    {
+        return configured.to_string();
     }
     load_or_create(name_file)
-}
-
-/// Whether `pool_signature` asks for no operator name: `Unknown` in any
-/// case, with the blanks and slashes the tag drops at its ends.
-fn opts_out(configured: &str) -> bool {
-    trim_name(configured).eq_ignore_ascii_case(UNKNOWN_OPERATOR)
 }
 
 /// What `pool_signature` says counts as an operator, the same reading
@@ -672,27 +664,29 @@ mod tests {
         assert!(!name_file.exists(), "an opted-out node keeps no name");
     }
 
-    /// The opt-out is read in any case and with the blanks and slashes the
-    /// tag drops, and it always writes `Unknown` exactly, so every opted-out
-    /// node writes the same line.
+    /// A configured name is passed on as it is, so the tag rules fit it as
+    /// they fit the same name from a Job Declaration client: `unknown` in
+    /// lower case is a name like any other, not the opt-out.
     #[test]
-    fn unknown_in_another_case_writes_unknown_exactly() {
+    fn a_configured_name_is_passed_on_as_it_is() {
         let dir = tempdir().unwrap();
         let name_file = dir.path().join("operator_name");
 
-        let name = resolve_operator_name(Some(" /unknown/ "), &name_file);
+        let name = resolve_operator_name(Some("unknown"), &name_file);
 
-        assert_eq!(name, UNKNOWN_OPERATOR);
-        assert!(!name_file.exists(), "an opted-out node keeps no name");
+        assert_eq!(name, "unknown");
+        assert!(!name_file.exists(), "a named node keeps no generated name");
     }
 
     /// An opted-out node writes, byte for byte, the tag of a node that
     /// names no operator, the tag every such node wrote before names were
-    /// generated.
+    /// generated. The blanks and slashes at its ends are dropped by the tag
+    /// rules, as for any name.
     #[test]
     fn an_opted_out_tag_is_the_tag_of_a_node_with_no_operator() {
         let dir = tempdir().unwrap();
-        let opted_out = resolve_operator_name(Some("unknown"), &dir.path().join("operator_name"));
+        let opted_out =
+            resolve_operator_name(Some(" /Unknown/ "), &dir.path().join("operator_name"));
         let subversion = "/Bitcoin Cash Node:29.2.1(EB32.0)/";
         let chain_line = test_share_chain_id();
 

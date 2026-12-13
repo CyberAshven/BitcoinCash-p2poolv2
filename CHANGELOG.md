@@ -411,7 +411,7 @@ format and genesis re-pin.
   the coinbase tag instead of `Unknown`: two words joined, such as
   `GoldenHarbor`, picked at random on the first start and kept in the file
   `operator_name` beside the store, so explorers can tell the blocks of one
-  node from those of another. `pool_signature = "Unknown"` (any case) keeps the line
+  node from those of another. `pool_signature = "Unknown"` keeps the line
   `Unknown`, byte for byte as before, and generates no name. Every
   generated name is at most 19 letters, so the coinbase name rules never cut
   it or read it as an address. The tag stays within its 64 bytes and is not

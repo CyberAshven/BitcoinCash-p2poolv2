@@ -255,10 +255,10 @@ address. At 19 characters at most it also fits whole beside the longest
 node line, where the operator line has its floor of 24, so it is never cut
 or left out of the tag.
 
-To stay unattributed, set `pool_signature = "Unknown"` (any case). The
-operator line is then `Unknown`, byte for byte the line every node that
-names no operator wrote before names were generated, and no name is
-generated or kept. `Unknown` is also what a configured name the rules
+To stay unattributed, set `pool_signature = "Unknown"`. It is a name like
+any other, fitted by the same rules, and the operator line is then
+`Unknown`, byte for byte the line every node that names no operator wrote
+before names were generated, and no name is generated or kept. `Unknown` is also what a configured name the rules
 refuse gives. A node on the Bitcoin chain generates no name: its operator
 line is `pool_signature` as configured, or `Unknown`.
 
