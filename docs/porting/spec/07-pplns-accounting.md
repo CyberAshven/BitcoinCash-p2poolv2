@@ -290,42 +290,65 @@ coinbase is defined by `build_sharechain_coinbase_for_witness_root`
 
 ## 6. Bitcoin Cash chain eligibility
 
-A Bitcoin Cash block pays only the work that was done on its own chain,
-give or take one block (`paid_bch_prevs`,
-`lib/accounting/payout/sharechain_pplns/pplns_window.rs:1760`;
+A Bitcoin Cash block pays the work that was done on its own chain, give or
+take one block, and while that is less than half of the window's work, also
+the work on the window's main chain (`paid_bch_prevs`,
+`lib/accounting/payout/sharechain_pplns/pplns_window.rs:1773`;
 `lib/accounting/payout/sharechain_pplns/bch_eligibility.rs`). This applies
 when header rules apply and the paying prev is not all zeros; otherwise
-`pays` and `pays_share` are always true (`paying_bch_prev`, `:1716`).
+`pays` and `pays_share` are always true (`paying_bch_prev`, `:1718`).
 
 1. Collect the `bch_prev` of every window share, every uncle and every
-   weak group, except the all-zero hash. Each MUST be a known Bitcoin
-   Cash header; otherwise the window fails with `UnknownBchPrev`.
+   weak group, except the all-zero hash, with the work at each: the sum of
+   the base weights (section 4) of the shares and uncles on it and the
+   `work` of the weak groups on it, saturating. Each prev MUST be a known
+   Bitcoin Cash header; otherwise the window fails with `UnknownBchPrev`.
 2. Walk the paying chain from the paying prev down through parents to
-   the lowest height `min(height(prev) − 1)` over the collected prevs, or
-   to height 0 (`PayingChain::walk`, `bch_eligibility.rs:69-94`). A block
+   the lowest height `min(height(prev) - 1)` over the collected prevs, or
+   to height 0 (`PayingChain::walk`, `bch_eligibility.rs:71`). A block
    not known exactly at that lowest height ends the walk normally: its
    known child names it, so the chain still holds its hash. A block not
    known above that height leaves the chain short and fails the window
-   with `UnknownBchPrev` (`PayingChain::missing`, `bch_eligibility.rs:103`;
-   `pplns_window.rs:1803-1805`).
-3. A prev at height h with parent q is paid when the chain's block at h is
-   the prev, or the chain's block at h − 1 is q (`PayingChain::pays`,
-   `bch_eligibility.rs:121`).
-4. A share or uncle is an unpaid finder when its Bitcoin Cash header hash
+   with `UnknownBchPrev` (`PayingChain::missing`, `bch_eligibility.rs:105`;
+   `pplns_window.rs:1825`).
+3. A chain pays a prev at height h with parent q when the chain's block at
+   h is the prev, or the chain's block at h - 1 is q (`PayingChain::pays`,
+   `bch_eligibility.rs:123`). The paid set starts as the prevs the paying
+   chain pays. `own` is the work at those prevs, `total` the work at all
+   collected prevs.
+4. If `2 * own < total` (saturating), find the window's main chain
+   (`main_chain_tip`, `bch_eligibility.rs:160`; `main_chain`,
+   `pplns_window.rs:1889`). For every collected prev t, the work on the
+   chain ending at t, walked down to the same lowest height, is the work
+   at the collected prevs that chain pays (step 3). The main chain ends at
+   the t with the most work on it; on a tie, the t at the greater height;
+   then the t whose 32 hash bytes, in internal (wire) order, compare
+   smaller byte by byte. Walk it as in step 2, with the same failures, and
+   add the prevs it pays to the paid set.
+5. A share or uncle is an unpaid finder when its Bitcoin Cash header hash
    meets the nBits Bitcoin Cash requires of a block on its prev (or its own
-   bits where nBits is not checked), and the paying chain does not hold
-   that block at `height(prev) + 1` (`found_block`,
-   `bch_eligibility.rs:169`; `finders_off_chain`, `pplns_window.rs:1847`).
-5. `pays(prev)`: prev is in the paid set; for the all-zero prev, only when
+   bits where nBits is not checked), and neither the paying chain nor the
+   main chain, when step 4 found one, holds that block at
+   `height(prev) + 1` (`found_block`, `bch_eligibility.rs:257`;
+   `finders_off_chain`, `pplns_window.rs:1922`).
+6. `pays(prev)`: prev is in the paid set; for the all-zero prev, only when
    no other share, uncle or weak group in the window is paid
-   (`genesis_paid`; `pays`, `pplns_window.rs:774`). The only share building
+   (`genesis_paid`; `pays`, `pplns_window.rs:776`). The only share building
    on the all-zero prev is the genesis share.
-6. `pays_share(x)`: `pays(x.bch_prev)` and x is not an unpaid finder
-   (`pays_share`, `pplns_window.rs:787`). Weak groups use `pays` only.
+7. `pays_share(x)`: `pays(x.bch_prev)` and x is not an unpaid finder
+   (`pays_share`, `pplns_window.rs:789`). Weak groups use `pays` only.
+
+The work on each chain in step 4 can be found in one pass over the block
+tree under the collected prevs: with `w(c)` the work at block c and `s(c)`
+that plus the work at its children, the work on the chain ending at c is
+`s(c)` at the lowest height and `A(parent(c)) + s(c) - w(c)` above it.
+Any method giving the same numbers is conforming.
 
 If the window walked at least one share and the total weight after
 section 7 is 0, the window MUST fail with `NothingEligible`
-(`require_paid`, `pplns_window.rs:798`).
+(`require_paid`, `pplns_window.rs:800`). With step 4 that happens only
+when the window holds no genesis share and every share and uncle on a paid
+prev is an unpaid finder, with no weak group beside them.
 
 ## 7. Per-share cuts
 

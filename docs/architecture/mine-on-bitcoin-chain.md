@@ -622,8 +622,18 @@ section lists only where the build differs from the design above.
 - **Cache entries** hold the 32-byte bitcoin prev. The window caches each
   prev's height and parent, and the paying chain it walked last, so the
   eligible set of a new paying prev costs a walk over cached places.
+- **The window's main chain.** While the paying chain holds less than half
+  of the window's work, a block also pays the work on the chain most of the
+  window's work is on (`main_chain_tip`;
+  [Payouts that survive a deep reorg](../sharechain/reorg-safe-payouts-design.md)).
+  The design above takes an empty eligible set as dishonest, but an honest
+  share has one after a Bitcoin Cash reorg that orphans every block its
+  window was mined on: every node would refuse every new share and the share
+  chain, and with it the vote, would stop. A hostile fork is paid this way
+  only with more than half of the window's work.
 - **Nothing eligible** is `Invalid` (`NothingEligible`) for a checking node;
-  the job builder withdraws the work instead of stopping the node. An
+  the job builder withdraws the work instead of stopping the node. With the
+  main chain it takes a window of nothing but unpaid finders. An
   unknown prev while building a window, the paying share's or a window
   share's, is `Recoverable` (`UnknownBchPrev`).
 - **Weak shares' headers.** A share's body carries weak shares, each with

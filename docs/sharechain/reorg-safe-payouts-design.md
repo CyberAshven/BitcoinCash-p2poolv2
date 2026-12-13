@@ -60,8 +60,8 @@ decides today, walked down to the lowest height the window needs. The work
 the all-zero hash, the genesis share, is on no chain.
 
 A block pays the work on its own chain, the chain ending at its BCH prev, as
-today. When that is at most half of the work of the window, it also pays the
-work on the window's *main chain*: of the chains ending at the BCH prev of an
+today. When that is less than half of the work of the window, it also pays
+the work on the window's *main chain*: of the chains ending at the BCH prev of an
 entry, the one with the most work on it; on a tie, the one with the higher
 tip, then the one whose tip hash is smaller in internal byte order.
 
@@ -73,12 +73,20 @@ What it does:
 
 - In normal operation the paying block's own chain holds nearly all the
   window's work, so nothing changes, orphan races included.
-- A hostile minority fork is still not paid by honest blocks. A hostile
-  block pays its own fork and the honest main chain too, which costs honest
-  miners nothing.
+- A hostile fork is not paid by honest blocks unless it holds more than half
+  of the window's work. Miners with that majority could already rewrite the
+  share chain itself (fork choice is by work), so the rule asks nothing the
+  share chain does not already assume. A hostile block pays its own fork and
+  the honest main chain too, which costs honest miners nothing.
+- A share mined on an old block is no longer invalid for paying no one: it
+  pays the main chain. Today such a share is already valid while its window
+  holds work on its block or the block after it, up to about the window's
+  depth, so this only lifts that limit. Mining on an old block earns what
+  mining on the current one earns and finds no block the chain keeps: it is
+  sabotage, like withholding a found block, which no pool rule stops.
 - After a deep reorg, the first blocks on the new chain pay the old branch
-  and the new chain together until the new chain holds more than half of the
-  window; from then on the old branch is not paid.
+  and the new chain together until the new chain holds half of the window;
+  from then on the old branch is not paid.
 - A window with any entry off genesis always pays someone, so
   `NothingEligible` and its Consensus verdict go away, and the job builder
   never withdraws work for it.
@@ -88,7 +96,7 @@ window. For a block `c`, let `w(c)` be the work on it and `s(c)` that work
 plus the work on its children. The work on the chain ending at `t` is
 `A(t)`, with `A(c) = s(c)` for a block at the lowest height and
 `A(c) = A(parent(c)) + s(c) - w(c)` above it. It is only needed when the own
-chain holds at most half of the work.
+chain holds less than half of the work.
 
 Expected pay after a reorg that orphans every block a window was mined on
 (equal-work shares 10 s apart, one-minute blocks, 100-share skip, window of
@@ -100,10 +108,10 @@ earned with no reorg; nothing is burned in any row):
 | 10% | today | chain halts | chain halts |
 | 10% | old window until the new chain matures | 1.68 of 3.17 blocks (53%) | +1.49 blocks |
 | 10% | new-chain work pays the gap | 0 (0%) | +3.17 blocks |
-| 10% | own chain or the window's main chain | 2.80 of 3.17 (88%) | +0.37 blocks |
-| 1% | main chain | 78% | +0.37 |
-| 30% | main chain | 94% | +0.36 |
-| 100% | main chain | 98% | +0.33 |
+| 10% | own chain or the window's main chain | 2.80 of 3.17 (88%) | +0.38 blocks |
+| 1% | main chain | 1.29 of 1.67 (77%) | +0.38 |
+| 30% | main chain | 6.14 of 6.52 (94%) | +0.39 |
+| 100% | main chain | 17.83 of 18.25 (98%) | +0.42 |
 
 ## Rule 2: the genesis key is never paid
 

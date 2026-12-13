@@ -784,8 +784,12 @@ chain or one block off it (`sharechain_pplns/bch_eligibility.rs`; rules in
 [PPLNS accounting](../sharechain/pplns-accounting.md) and
 [Current chain](../sharechain/current-chain.md)). The notifier passes its
 template's bits and prev (`PayingBlock`), the validator the share header's.
-Work on a BCH block not known yet is `Recoverable` (`UnknownBchPrev`); a
-window paying no one is `Invalid` (`NothingEligible`).
+While that chain holds less than half of the window's work, the window also
+pays the work on its main chain, the chain most of that work is on
+(`main_chain_tip`), so a reorg that orphans every block the window was mined
+on leaves it someone to pay. Work on a BCH block not known yet is
+`Recoverable` (`UnknownBchPrev`); a window still paying no one is `Invalid`
+(`NothingEligible`).
 
 The window is anchored on the share's declared `prev_share_blockhash`, not the
 live confirmed tip, via `PplnsWindow::get_distribution_from_start_hash`. The

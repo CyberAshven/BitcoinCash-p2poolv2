@@ -301,7 +301,10 @@ the rule tag per share version (`RULE_TAG_BY_SHARE_VERSION`).
 
 A coinbase pays a share only if the Bitcoin Cash block the share builds on
 sits on the paying share's chain, or one block off it, and the paying share's
-BCH prev sizes the window. A share whose window pays no one, or that builds on
+BCH prev sizes the window. While the paying share's own chain holds less than
+half of the window's work, the coinbase also pays the work on the window's
+main chain, the chain most of that work is on, so a deep Bitcoin Cash reorg
+does not leave the window with no one to pay. A share whose window pays no one, or that builds on
 the all-zero hash without being the chain's first share, is invalid; a share
 whose window places work on a BCH block the node does not know yet waits,
 `Recoverable`. See [Mining on the current chain](current-chain.md).

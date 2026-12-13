@@ -118,13 +118,27 @@ was the nBits the paying share's header claims, which only a found block has
 to get right. The test networks' minimum-difficulty rule is left out, so a late
 chipnet block does not shrink the window.
 
-A share whose window pays no one, because none of its window's work is on its
-BCH chain or one block off it, is invalid: it builds on an old or foreign
-block, and anyone can make one for one share's proof of work. When this
-node's own template would pay no one, the job builder withdraws the work, as
-for any payout it cannot build, and tries again with the next template. Only
-the share chain's first share, built from the network's first block, builds
-on the all-zero hash; any other share that does is invalid.
+When the paying share's own chain holds less than half of the window's work,
+the coinbase also pays the work on the window's **main chain**: of the chains
+ending at the BCH prev of a window share, uncle or weak share, the one with
+the most of the window's work on it (on a tie the higher tip, then the tip
+whose hash is smaller in internal byte order). An entry's work is its base
+weight at its own BCH prev, before the uncle split and cuts. After a Bitcoin
+Cash reorg that orphans every block the window was mined on, the new chain's
+first blocks so pay the work done before it rather than no one, until the new
+chain holds half of the window. A hostile fork is paid this way only with
+more than half of the window's work, a majority that could rewrite the share
+chain itself. A share built on an old block pays the main chain too, and is
+valid: mining on an old block earns what mining on the current one earns and
+finds no block the chain keeps. Design and numbers:
+[Payouts that survive a deep reorg](reorg-safe-payouts-design.md).
+
+A share whose window still pays no one, which takes a window of nothing but
+shares whose found blocks no paid chain holds, is invalid. When this node's
+own template would pay no one, the job builder withdraws the work, as for any
+payout it cannot build, and tries again with the next template. Only the
+share chain's first share, built from the network's first block, builds on
+the all-zero hash; any other share that does is invalid.
 
 That first share, genesis, mines nothing and pays a NUMS key no one can
 spend. A window pays it only when it pays no other share or uncle
