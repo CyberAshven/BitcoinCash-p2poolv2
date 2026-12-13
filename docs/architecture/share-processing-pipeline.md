@@ -1015,6 +1015,17 @@ would accept the nephew while a node that had would reject it, and since
 *less* consistent, not more: the distribution is derived from chain shape, so
 nodes agree as long as they agree on which blocks are in the chain.
 
+What acceptance does check, on Bitcoin Cash in the payout zone, is the uncle's
+own coinbase (`validate_uncle_coinbases`): each uncle must pass the coinbase
+check it would face as a share, its window anchored at its own parent and paid
+by its own bitcoin header. That check is a pure function of the uncle and its
+ancestors, so every node that can run it reaches the same verdict, and the
+nephew takes the uncle's verdict kind: `Consensus` for a coinbase that does not
+match, `Recoverable` for a missing header or read, `Unresolvable` for a window
+below what the node holds. Without it, a share could name an uncle whose
+coinbase lies and the window would pay the uncle and the nephew's bonus for a
+share no node accepts (#262).
+
 **Selection** (`Store::find_uncles`) is node-local policy and carries none of
 that risk, so it is stricter: candidates must be `BlockValid`, skipping
 `HeaderValid`, `Invalid` and `Pending`. Every node validates our produced share the

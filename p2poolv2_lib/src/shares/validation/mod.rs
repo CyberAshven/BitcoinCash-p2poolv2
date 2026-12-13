@@ -176,6 +176,15 @@ impl ValidationError {
     pub fn kind(&self) -> FailureKind {
         self.kind
     }
+
+    /// The same failure, of the same kind, with `context` before its
+    /// message: a share failing a check another share it names failed.
+    pub fn with_context(self, context: impl fmt::Display) -> Self {
+        Self {
+            message: format!("{context}: {}", self.message),
+            kind: self.kind,
+        }
+    }
 }
 
 impl fmt::Display for ValidationError {
@@ -1751,6 +1760,23 @@ impl DefaultShareValidator {
         chain_store_handle: &ChainStoreHandle,
         pplns_window: Arc<RwLock<PplnsWindow>>,
     ) -> Result<(), ValidationError> {
+        let (reconstructed_coinbase, tree) =
+            self.checked_bitcoin_payout(share, chain_store_handle, pplns_window)?;
+        self.record_payout_tree(share, &reconstructed_coinbase, tree.as_ref());
+        Ok(())
+    }
+
+    /// The checks of `validate_bitcoin_payout`, without handing the payout
+    /// tree on: the rebuilt coinbase and its tree when `share`'s coinbase is
+    /// the one its PPLNS window and fields imply. A pure function of the
+    /// share and its ancestors, so it also judges an uncle
+    /// (`validate_uncle_coinbases`).
+    fn checked_bitcoin_payout(
+        &self,
+        share: &ShareBlock,
+        chain_store_handle: &ChainStoreHandle,
+        pplns_window: Arc<RwLock<PplnsWindow>>,
+    ) -> Result<(Transaction, Option<PayoutTree>), ValidationError> {
         let mut window = pplns_window
             .write()
             .expect("PPLNS window lock poisoned on write");
@@ -1811,13 +1837,47 @@ impl DefaultShareValidator {
                 "Coinbase and template merkle root don't match merkle root",
             ))
         } else {
-            self.record_payout_tree(
-                share,
-                &reconstructed_coinbase,
-                expected_payouts.tree.as_ref(),
-            );
-            Ok(())
+            Ok((reconstructed_coinbase, expected_payouts.tree))
         }
+    }
+
+    /// Validate that every uncle `share` names passes the coinbase check it
+    /// would face as a share (`checked_bitcoin_payout`): its PPLNS window
+    /// anchored at its own parent, sized and paid by its own bitcoin header,
+    /// rebuilt into the coinbase it must carry.
+    ///
+    /// The window pays an uncle and its nephew's bonus for it, so an uncle
+    /// whose coinbase lies would be paid for a share no node accepts. Stored
+    /// status cannot decide it: whether a node holds an uncle as `Invalid`
+    /// depends on that node's validation progress and confirmed branch, so
+    /// two nodes would judge the nephew differently and the chain would
+    /// split (`docs/architecture/share-processing-pipeline.md`, uncle
+    /// acceptance). The coinbase check is a pure function of the uncle and
+    /// its ancestors, and it is the whole check the uncle's pay rests on: an
+    /// uncle credits no weak shares.
+    ///
+    /// The nephew takes the uncle's verdict kind: a coinbase that does not
+    /// match is `Consensus`, a missing header or failed read `Recoverable`,
+    /// a window below what this node holds `Unresolvable`. An uncle not in
+    /// the store is `Recoverable`, as `validate_uncle_bodies_present` has it.
+    fn validate_uncle_coinbases(
+        &self,
+        share: &ShareBlock,
+        chain_store_handle: &ChainStoreHandle,
+        pplns_window: &Arc<RwLock<PplnsWindow>>,
+    ) -> Result<(), ValidationError> {
+        for uncle_hash in &share.header.uncles {
+            let uncle = chain_store_handle.get_share(uncle_hash).ok_or_else(|| {
+                ValidationError::recoverable(format!("Uncle {uncle_hash} not found in store"))
+            })?;
+            self.checked_bitcoin_payout(&uncle, chain_store_handle, Arc::clone(pplns_window))
+                .map_err(|error| {
+                    error.with_context(format!(
+                        "Uncle {uncle_hash} fails the coinbase check it faces as a share"
+                    ))
+                })?;
+        }
+        Ok(())
     }
 
     /// Rebuild the Bitcoin Cash or Bitcoin coinbase a share header implies
@@ -2359,6 +2419,7 @@ impl ShareValidator for DefaultShareValidator {
     ) -> Result<(), ValidationError> {
         self.validate_timestamp(share, chain_store_handle, self.time_provider.as_ref())?;
         self.validate_bitcoin_coinbase(share, chain_store_handle, Arc::clone(&pplns_window))?;
+        self.validate_uncle_coinbases(share, chain_store_handle, &pplns_window)?;
         self.validate_carried_weak_coinbases(share, chain_store_handle, &pplns_window)?;
         self.validate_prevouts(share, chain_store_handle)
     }
@@ -6665,6 +6726,173 @@ mod tests {
             error.to_string().contains("truncated by eviction"),
             "unexpected error: {error}"
         );
+    }
+
+    //* An uncle is judged by the coinbase check it faces as a share
+    //* (`validate_uncle_coinbases`), never by its stored status.
+
+    /// A share by `miner` whose coinbase pays `amount_a` to one address and
+    /// `amount_b` to another, with the merkle root of that coinbase.
+    fn share_paying_two(amount_a: u64, amount_b: u64, miner: &str) -> ShareBlock {
+        let mut share_block = TestShareBlockBuilder::new().miner_pubkey(miner).build();
+        share_block.header.bitcoin_height = 840_000;
+        let commitment_hash = ShareCommitment::from_share_block(&share_block).hash();
+        let coinbase_tx = build_bitcoin_coinbase_transaction(
+            Version::TWO,
+            &[
+                OutputPair {
+                    address: crate::test_utils::parse_address_from_string(
+                        "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+                    ),
+                    amount: Amount::from_sat(amount_a),
+                },
+                OutputPair {
+                    address: crate::test_utils::parse_address_from_string(
+                        "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+                    ),
+                    amount: Amount::from_sat(amount_b),
+                },
+            ],
+            share_block.header.bitcoin_height as i64,
+            PushBytesBuf::from(&[0u8]),
+            None,
+            b"P2Poolv2",
+            Some(commitment_hash),
+            TEST_COINBASE_NSECS,
+            Some(&[0u8; EXTRANONCE1_SIZE + EXTRANONCE2_SIZE]),
+        )
+        .unwrap();
+        share_block.header.bitcoin_header.merkle_root = coinbase_tx.compute_txid().into();
+        share_block.bitcoin_coinbase = coinbase_tx;
+        share_block
+    }
+
+    /// A window paying the two addresses of `share_paying_two` 60 to 40
+    /// from any anchor, or failing with `error` when one is given.
+    fn window_paying_two(error: Option<fn() -> WindowError>) -> Arc<RwLock<PplnsWindow>> {
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Bitcoin);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .returning(move |_, _, _| {
+                if let Some(error) = error {
+                    return Err(error());
+                }
+                let mut distribution = HashMap::with_capacity(2);
+                distribution.insert(
+                    crate::test_utils::parse_address_from_string(
+                        "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+                    ),
+                    600u128,
+                );
+                distribution.insert(
+                    crate::test_utils::parse_address_from_string(
+                        "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+                    ),
+                    400u128,
+                );
+                Ok(PplnsWeights::without_levels(distribution))
+            });
+        Arc::new(RwLock::new(mock_window))
+    }
+
+    /// A nephew of `uncle`, and a store that holds `uncle` and answers
+    /// nothing else: a read of any stored status would fail the test.
+    fn nephew_and_store_holding(uncle: &ShareBlock) -> (ShareBlock, ChainStoreHandle) {
+        let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        nephew.header.uncles = vec![uncle.block_hash()];
+        let mut store = ChainStoreHandle::default();
+        let held = uncle.clone();
+        store
+            .expect_get_share()
+            .with(eq(uncle.block_hash()))
+            .returning(move |_| Some(held.clone()));
+        (nephew, store)
+    }
+
+    /// An uncle whose coinbase is the one its own window and fields imply,
+    /// 60 to 40, leaves its nephew valid.
+    #[test]
+    fn test_validate_uncle_coinbases_accepts_an_uncle_paying_its_window() {
+        let uncle = share_paying_two(187_500_000, 125_000_000, PUBKEY_2G);
+        let (nephew, store) = nephew_and_store_holding(&uncle);
+
+        let result =
+            validator().validate_uncle_coinbases(&nephew, &store, &window_paying_two(None));
+
+        assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
+    }
+
+    /// An uncle whose coinbase pays 50 to 50 where its window says 60 to 40
+    /// makes its nephew invalid: the window would pay the uncle, and the
+    /// nephew its bonus, for a share no node accepts.
+    #[test]
+    fn test_validate_uncle_coinbases_refuses_an_uncle_whose_coinbase_lies() {
+        let uncle = share_paying_two(156_250_000, 156_250_000, PUBKEY_2G);
+        let (nephew, store) = nephew_and_store_holding(&uncle);
+
+        let error = validator()
+            .validate_uncle_coinbases(&nephew, &store, &window_paying_two(None))
+            .unwrap_err();
+
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error.to_string().contains(&uncle.block_hash().to_string())
+                && error
+                    .to_string()
+                    .contains("PPLNS window and share fields imply"),
+            "{error}"
+        );
+    }
+
+    /// An uncle not in the store, or whose window waits for something this
+    /// node lacks, leaves its nephew to be checked again.
+    #[test]
+    fn test_validate_uncle_coinbases_waits_for_what_the_uncle_needs() {
+        let uncle = share_paying_two(187_500_000, 125_000_000, PUBKEY_2G);
+        let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        nephew.header.uncles = vec![uncle.block_hash()];
+        let mut store = ChainStoreHandle::default();
+        store.expect_get_share().returning(|_| None);
+
+        let error = validator()
+            .validate_uncle_coinbases(&nephew, &store, &window_paying_two(None))
+            .unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Recoverable);
+
+        let (nephew, store) = nephew_and_store_holding(&uncle);
+        let error = validator()
+            .validate_uncle_coinbases(
+                &nephew,
+                &store,
+                &window_paying_two(Some(|| WindowError::UnknownBchPrev {
+                    block: BlockHash::all_zeros(),
+                })),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Recoverable);
+    }
+
+    /// An uncle whose window reaches below the entries this node holds gives
+    /// its nephew no verdict, as such a window gives a share none.
+    #[test]
+    fn test_validate_uncle_coinbases_gives_no_verdict_below_the_held_window() {
+        let uncle = share_paying_two(187_500_000, 125_000_000, PUBKEY_2G);
+        let (nephew, store) = nephew_and_store_holding(&uncle);
+
+        let error = validator()
+            .validate_uncle_coinbases(
+                &nephew,
+                &store,
+                &window_paying_two(Some(|| WindowError::InsufficientEntries {
+                    anchor: BlockHash::all_zeros(),
+                    oldest_cached_height: 5_000,
+                    max_window_shares: PPLNS_WINDOW_SHARES,
+                })),
+            )
+            .unwrap_err();
+
+        assert_eq!(error.kind(), FailureKind::Unresolvable);
     }
 
     /// The value payout validation divides is the coinbase's own output

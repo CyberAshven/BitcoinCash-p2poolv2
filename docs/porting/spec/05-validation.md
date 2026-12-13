@@ -421,6 +421,7 @@ runs first (`:729` to `:741`). Order
 | C5 | Coinbase rebuild | The rebuilt coinbase (section 06) equals the carried one byte for byte. The rebuild refuses a SegWit witness commitment, a malformed coinbase, a declared coinbase shorter than its prefix, and a malformed pool merge-mining commitment. | `mod.rs:1772`, `:1814` `rebuild_bitcoin_coinbase`, `:1044` | `Consensus` |
 | C6 | Coinbase size limit | The rebuilt coinbase fits its split's limit (1,000,000 bytes, or 3,072 and a one-byte output count for a token share). | `mod.rs:1781`, `check_bch_coinbase_limit` | `Consensus` |
 | C7 | Merkle root | The merkle root folded from the rebuilt coinbase's txid and the share's branch equals the BCH header's merkle root. | `mod.rs:1790` | `Consensus` |
+| C7b | Uncle coinbases | Each uncle the share names, read from the store, passes C2 to C7 as a share: its window anchored at its own `prev_share_blockhash`, sized and paid by its own BCH header. No stored status is read. Uncle not in the store: `Recoverable`. | `mod.rs:2422`, `:1863` `validate_uncle_coinbases`, `:1774` `checked_bitcoin_payout` | the uncle's own kind |
 | C8 | Weak share coinbases | Each carried weak share's coinbase, rebuilt from its scriptSig, value and header on the window at its own parent, folds to its header's merkle root, within its coinbase limit. | `mod.rs:2338`; `weak_shares.rs:842`, `:585` (`:603`), `:626` | as C2 to C7 |
 | C9 | Prevouts | Section 7.4.1. | `mod.rs:2339`, `:2371` `validate_prevouts` | `Consensus` |
 
@@ -657,9 +658,11 @@ that is `Invalid` or descends from one, and MUST NOT let a branch through an
   ([08](08-sync-and-relay.md) section 8), since header sync never serves an
   `Invalid` share; a peer that cannot get it finds the carrier, and every
   share whose window holds it, `Recoverable` for about the payout depth.
-- Nephews of an `Invalid` uncle keep the bonus they earn for it, because
-  invalidation does not cascade through the uncle index. A port MUST pay
-  it the same way. Changing it is a share-chain rule change ([#262](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/262)).
+- A nephew is judged by its uncles' own coinbase checks (C7b), never by
+  an uncle's stored status: whether a node holds a share as `Invalid`
+  depends on its validation progress and confirmed branch, so a status
+  rule would split nodes. Before C7b, nephews of an uncle whose coinbase
+  lied kept the bonus they earned for it ([#262](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/262)).
 
 ### Still open
 

@@ -139,8 +139,8 @@ Stored status is never read. Uncles credit no carried weak shares (an
 uncle entry has no weak entries), so the coinbase check is the whole check
 the uncle's pay rests on. Honest uncle selection (`find_uncles`) already
 picks only `BlockValid` uncles, so an honest miner never trips it. It costs
-up to 3 extra window rebuilds per share, cached by uncle hash: the result is
-a pure function of the uncle and its ancestors.
+one extra window rebuild per uncle named, up to 3 per share. No cache: an
+uncle has one nephew on a chain (`uncle-once`), so it is checked about once.
 
 ## What is not changed
 
@@ -167,9 +167,9 @@ version.
 | Step | Work | State |
 | --- | --- | --- |
 | 1 | Issue #313, this design, the draft pull request | Done |
-| 2 | Rule 1 in `pplns_window.rs` and `bch_eligibility.rs`; `NothingEligible` removed | To do |
-| 3 | Rule 2: genesis never paid; a window paying no entry pays the paying share | To do |
-| 4 | Rule 3: the uncle coinbase check, its verdicts and cache | To do |
+| 2 | Rule 1 in `pplns_window.rs` and `bch_eligibility.rs` | Done |
+| 3 | Rule 2: genesis never paid; a window paying no entry pays the paying share; `NothingEligible` removed | To do |
+| 4 | Rule 3: the uncle coinbase check and its verdicts | Done |
 | 5 | Rule tags, store format, CHANGELOG, rule pages, porting spec and vectors | To do |
 | 6 | Mainnet start after the switch: docs, and an activation height if wanted | To do |
 | 7 | Evidence: a forced deep reorg on regtest before and after; tests, clippy, fmt | To do |
