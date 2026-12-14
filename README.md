@@ -86,8 +86,9 @@ Knuth settings for Job Declaration are in
 node of your own beside BCHN, BCHD or Knuth in
 [docs/bch-quickstart.md](docs/bch-quickstart.md).
 
-Status: **alpha.** The pool runs on chipnet; mainnet has not started.
-Try it on regtest or chipnet first.
+Status: **alpha.** The pool runs on chipnet; mainnet has not started, and
+starts after the 2027-05-15 12:00 UTC one-minute block upgrade (median
+time past 1810382400). Try it on regtest or chipnet first.
 
 ## Decisions in short
 

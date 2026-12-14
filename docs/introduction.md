@@ -53,7 +53,9 @@ The decisions behind these: [Plan and decisions](bch-plan.md).
 
 ## Status
 
-Alpha. The pool runs on chipnet; mainnet has not started. Releases are on
+Alpha. The pool runs on chipnet; mainnet has not started, and starts after
+the 2027-05-15 12:00 UTC one-minute block upgrade (median time past
+1810382400). Releases are on
 the [releases page](https://github.com/CyberAshven/BitcoinCash-p2poolv2/releases)
 and the Docker image is `ghcr.io/cyberashven/bitcoincash-p2poolv2`.
 

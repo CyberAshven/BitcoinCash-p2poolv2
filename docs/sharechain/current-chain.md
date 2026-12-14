@@ -254,6 +254,13 @@ headers of a new store, the network's pinned activation block answers by
 height (chipnet's is 332,450, and the tests check that the median-time-past
 rule switches there); mainnet's has no pin yet.
 
+The Bitcoin Cash mainnet share chain starts after the 2027-05-15 12:00 UTC
+switch (`median time past 1810382400`), so no mainnet share chain crosses
+the switch: crossing it shrinks the PPLNS window 10 times in one block, a
+one-time 45% (13.5 one-minute block rewards) loss for shares in the
+pre-switch window
+([Reorg-safe payouts design](reorg-safe-payouts-design.md#what-is-not-changed)).
+
 The node's own BCHN reports `ticks`, `target_time` and `next_target_time`
 for its blocks. A new store's first walk counts ticks down from the tip's
 reported ticks; everywhere else the reports only cross-check P2Pool's own

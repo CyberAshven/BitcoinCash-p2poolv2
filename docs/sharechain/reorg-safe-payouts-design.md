@@ -156,7 +156,7 @@ one-time loss; there is no transition rule.
 ## How it ships
 
 One flag day, like every rule change during the alpha: new rule tag
-segments (working names `main-chain-half` after `bch-prev-1off-ticks`,
+segments (`main-chain-half` after `bch-prev-1off-ticks`,
 `genesis-unpaid` in place of `genesis-last-resort`, `uncle-coinbase` after
 `uncle-once`), store format 15, a fresh share-chain store, a
 [Rule history](rule-history.md) entry and the next porting specification
@@ -171,5 +171,5 @@ version.
 | 3 | Rule 2: genesis never paid; a window paying no entry pays the paying share; `NothingEligible` removed | Done |
 | 4 | Rule 3: the uncle coinbase check and its verdicts | Done |
 | 5 | Rule tags, store format, CHANGELOG, rule pages, porting spec and vectors | Done |
-| 6 | Mainnet start after the switch: docs, and an activation height if wanted | To do |
+| 6 | Mainnet start after the switch: docs, and an activation height if wanted | Done |
 | 7 | Evidence: a forced deep reorg on regtest before and after; tests, clippy, fmt | To do |
