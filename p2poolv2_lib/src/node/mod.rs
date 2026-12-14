@@ -16,6 +16,7 @@ pub use found_block_verifier::TestFoundBlockVerifier;
 mod node_key;
 pub(crate) mod nostr_seeds;
 mod onion;
+pub mod operator_name;
 pub mod organise_worker;
 mod outgoing_peer_target;
 pub mod p2p_health;
