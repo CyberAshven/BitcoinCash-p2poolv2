@@ -172,4 +172,4 @@ version.
 | 4 | Rule 3: the uncle coinbase check and its verdicts | Done |
 | 5 | Rule tags, store format, CHANGELOG, rule pages, porting spec and vectors | Done |
 | 6 | Mainnet start after the switch: docs, and an activation height if wanted | Done |
-| 7 | Evidence: a forced deep reorg on regtest before and after; tests, clippy, fmt | To do |
+| 7 | Evidence: a forced deep reorg on regtest before and after (`p2poolv2_tests/src/deep_reorg_regtest_test.rs`); tests, clippy, fmt | Done |
