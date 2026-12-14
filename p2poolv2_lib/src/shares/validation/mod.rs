@@ -212,6 +212,11 @@ pub const MAX_UNCLES: usize = 3;
 /// uncle its parent or grandparent already names, and pays that uncle twice,
 /// so the two must not peer.
 pub const BCH_UNCLE_ONCE_RULE_TAG: &str = "uncle-once";
+/// Protocol tag segment for judging each uncle by the coinbase check it
+/// faces as a share (`validate_uncle_coinbases`), never by stored status. A
+/// node without it could split the chain or accept a lying unconfirmed uncle
+/// whose payout check fails.
+pub const BCH_UNCLE_COINBASE_RULE_TAG: &str = "uncle-coinbase";
 /// Maximum number of seconds a share timestamp may be ahead of the local clock.
 pub const MAX_FUTURE_TIME_SECS: u64 = 120;
 /// Number of ancestor share headers used to compute median time past.

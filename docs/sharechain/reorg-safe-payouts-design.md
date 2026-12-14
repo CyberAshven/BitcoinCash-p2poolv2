@@ -170,6 +170,6 @@ version.
 | 2 | Rule 1 in `pplns_window.rs` and `bch_eligibility.rs` | Done |
 | 3 | Rule 2: genesis never paid; a window paying no entry pays the paying share; `NothingEligible` removed | Done |
 | 4 | Rule 3: the uncle coinbase check and its verdicts | Done |
-| 5 | Rule tags, store format, CHANGELOG, rule pages, porting spec and vectors | To do |
+| 5 | Rule tags, store format, CHANGELOG, rule pages, porting spec and vectors | Done |
 | 6 | Mainnet start after the switch: docs, and an activation height if wanted | To do |
 | 7 | Evidence: a forced deep reorg on regtest before and after; tests, clippy, fmt | To do |

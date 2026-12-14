@@ -73,6 +73,7 @@ The rule tag's segments today, in order:
 | `payout-hybrid-t3072-f500-r1to3-z8-cov1` | hybrid payouts and the payout tree | `bch_payout_rule_tag()` |
 | `cuts-per-share` | donation and fee off each share's own weight | `BCH_PER_SHARE_CUTS_RULE_TAG` |
 | `uncle-once` | an uncle has one nephew on a chain | `BCH_UNCLE_ONCE_RULE_TAG` |
+| `uncle-coinbase` | each uncle is judged by its own coinbase check, not stored status | `BCH_UNCLE_COINBASE_RULE_TAG` |
 | `body-1000000-204800` | share body limit | `BCH_SHARE_BODY_RULE_TAG` |
 | `payee-p2pkh-p2sh20-p2sh32` | payout scripts | `BCH_PAYOUT_SCRIPT_RULE_TAG` |
 | `merkle32` | coinbase merkle branch length | `bch_merkle_rule_tag()` |
@@ -83,7 +84,8 @@ The rule tag's segments today, in order:
 | `mm2-roots-asert8-ticks` | merge-mining format v2 and the token ASERT check | `BCH_MERGE_MINING_RULE_TAG` |
 | `version-vote` | the share-version vote | `BCH_SHARE_VERSION_RULE_TAG` |
 | `bch-prev-1off-ticks` | mining on the current Bitcoin Cash chain | `BCH_CURRENT_CHAIN_RULE_TAG` |
-| `genesis-last-resort` | genesis paid only when nothing else is | `BCH_GENESIS_LAST_RESORT_RULE_TAG` |
+| `main-chain-half` | pay the window's main chain when the paying chain holds less than half of window work | `BCH_MAIN_CHAIN_RULE_TAG` |
+| `genesis-unpaid` | genesis is never paid; a window paying no entry pays the paying share alone | `BCH_GENESIS_UNPAID_RULE_TAG` |
 | `band-c64` | the difficulty band | `BCH_BAND_RULE_TAG` |
 | `levels-546x2-k1` | payout levels | `BCH_PAYOUT_LEVELS_RULE_TAG` |
 | `weak4-640-100-48-256-320-64-4096-64-32-summary` | weak shares | `BCH_WEAK_SHARE_RULE_TAG` |
@@ -116,6 +118,7 @@ The weak-share segment has its own table below.
 | 2026-11-15 | `bch-prev-1off-ticks`, `mm2-roots-asert8-ticks` | Each known BCH header carries its CHIP-2025-03 ticks and next interval, worked out from its own branch; the required nBits, the window sizing and the token ASERT band follow them. Before, each node learned one-minute blocks while running, so two nodes could require different nBits of one header. | #136 |
 | 2026-12-04 | `own-work` | A share's chain work counts its own work only, not the work of the uncles it names, which upstream `604fe3ce` counts; uncles are still paid. Counting it let a private fork of light shares, naming the public chain's shares as uncles, outgrow the public chain with a fraction of a percent of the hashrate. | #234 |
 | 2026-12-05 | `found-block-on-chain` | A share whose hash meets the nBits Bitcoin Cash requires after its BCH prev found a block, and a coinbase pays it, as a share or an uncle, only when the paying chain holds that block. A withheld, invalid or orphaned block's share earns nothing, so Coinbase-Only Job Declaration is open to every miner. | #245 |
+| 2026-12-13 | `main-chain-half`, `genesis-unpaid`, `uncle-coinbase` | Main-chain fallback when the paying chain holds less than half of window work; genesis is never paid and a window paying no entry pays the paying share alone (`genesis-unpaid` replaces `genesis-last-resort`); each uncle is judged by its own coinbase check instead of stored status (#262). | #314 |
 
 ## Weak-share segment
 
@@ -164,6 +167,7 @@ needed a new store all the same, and #32 added a byte to each stored output.
 | 12 | 2026-11-16 | Known BCH headers carry their CHIP-2025-03 ticks and next interval. | #136 |
 | 13 | 2026-12-04 | Bitcoin Cash chain work counts each share's own work only. | #234 |
 | 14 | 2026-12-10 | A share that found a block is paid only on a chain holding the block (`found-block-on-chain`). The flag day itself, on 2026-12-05, kept format 13, so a store validated under the old payout rule was not refused; format 14 refuses it. | #245 |
+| 15 | 2026-12-13 | Main-chain fallback (`main-chain-half`), genesis never paid (`genesis-unpaid`), and uncle coinbase validation (`uncle-coinbase`). | #314 |
 
 ## Constants
 
@@ -217,3 +221,4 @@ version from the one before
 | Version | Date | Protocol string and store | What a port changes |
 | --- | --- | --- | --- |
 | `sharechain-spec-1` | 2026-12-12 | The rule tag segments listed above; message tag `messages-by-handshake`; message version 1; share version 1; store format 14; job token layout 5 | First version: sections 01 to 09, `bch-sv2-extensions.md` and every vector. |
+| `sharechain-spec-2` | 2026-12-13 | Adds `uncle-coinbase` and `main-chain-half`, replaces `genesis-last-resort` with `genesis-unpaid` (25 rule segments); store format 15; rest unchanged | Section 01 rule tags; section 05 C2 (`PaysNoEntry`) and C7b (`uncle-coinbase`); section 06 window error handling; section 07 step 4 main-chain fallback, step 6 `genesis-unpaid`, and `pplns.json` vectors `bch_main_chain_fallback` and `bch_paying_share_alone`. |

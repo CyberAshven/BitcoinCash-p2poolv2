@@ -18,6 +18,19 @@ format and genesis re-pin.
 
 ### Breaking
 
+- Bitcoin Cash reorg-safe payouts and uncle coinbase verification (flag day,
+  store format 15, #313):
+  - When a block's own BCH chain holds less than half of the PPLNS window's
+    work, the window also pays the window's main chain (most window work,
+    higher tip, smaller internal hash on ties), so a deep BCH reorg does not
+    stop the share chain (`main-chain-half`).
+  - The genesis share (`02ac493f...4d2d`) is never paid; a window that pays no
+    entry at all pays the paying share alone with its own payout address and
+    cuts instead of burning coins or rejecting the share (`genesis-unpaid`,
+    replacing `genesis-last-resort`).
+  - Every uncle named in a share's payout zone is judged by rebuilding the
+    coinbase check that uncle would face as a share, never by stored status
+    (`uncle-coinbase`, #262).
 - Miners connect over Stratum V2 only, on every chain and network, test
   networks included. The config refuses `port`, `tls_port`, `tls_cert_path`
   and `tls_key_path` and names the one to remove; `sv2_port` is required.

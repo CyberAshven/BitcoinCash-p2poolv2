@@ -72,10 +72,10 @@ the uncles a valid header names.
 
 Rule tags in the protocol string that name these rules: `weight-work`
 (`BCH_WORK_WEIGHT_RULE_TAG`, `pplns_window.rs:492`), `cuts-per-share`
-(`:499`), `genesis-last-resort` (`:506`), `found-block-on-chain` (`:514`),
-`levels-546x2-k1` (`BCH_PAYOUT_LEVELS_RULE_TAG`,
-`lib/accounting/payout/payout_levels.rs:50`) and `payout-holder`
-(`BCH_PAYOUT_HOLDER_RULE_TAG`,
+(`:500`), `main-chain-half` (`:508`), `genesis-unpaid` (`:514`),
+`found-block-on-chain` (`:521`), `levels-546x2-k1`
+(`BCH_PAYOUT_LEVELS_RULE_TAG`, `lib/accounting/payout/payout_levels.rs:50`)
+and `payout-holder` (`BCH_PAYOUT_HOLDER_RULE_TAG`,
 `lib/accounting/payout/sharechain_pplns/payout_rights.rs:35`).
 
 ## 3. Work and difficulty
@@ -574,7 +574,27 @@ coinbase pays, in order:
 | miner_a | `76a914751e76e8199196d454941c45d1b3a323f1433bd688ac` | 27,499 |
 | miner_b | `76a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac` | 97,023 |
 
-### 13.2 Unit tests
+### 13.2 Main-chain fallback (`bch_main_chain_fallback`)
+
+Checked by name by `test_bch_main_chain_fallback_matches_the_porting_vector`
+(`pplns_window.rs`). Five regtest shares `s0..s4` with `s0` on the all-zero
+hash (genesis), `s1..s3` on fork `f3` (`f2 -> c1 -> c0`), and `s4` on `c2`
+(`c1 -> c0`), paid by a block on `c2` of difficulty 2. The paying chain
+holds 2 of 8 non-genesis window work (less than half), so section 6 step 4
+adds main chain `f3` (work 6): `s1..s4` each earn weight `20` and `50,000`
+satoshis of a `200,000`-satoshi coinbase, while `s0` stays unpaid.
+
+### 13.3 Paying share alone (`bch_paying_share_alone`)
+
+Checked by name by `test_bch_paying_share_alone_matches_the_porting_vector`
+(`pplns_window.rs`). Height-1 share `paying_share` built on genesis `s0`,
+carrying a 100 bp donation and 200 bp fee. Because `s0` earns nothing, the
+window signals `PaysNoEntry`, and `paying_share_alone_weights` splits
+`DIFFICULTY_SCALE` (10) in `10^-8` units into donation `10,000,000`, fee
+`19,800,000`, and `miner_a` `970,200,000` with no draw (`2,000`, `3,960`, and
+`194,040` satoshis out of `200,000`).
+
+### 13.4 Unit tests
 
 From the unit tests (`pplns_window.rs` is
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs`):
