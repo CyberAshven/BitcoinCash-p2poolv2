@@ -6,7 +6,7 @@
 //! the newest found blocks and the newest few share heights. Its shares are
 //! live, from `/ws`; the shares page has the whole chain.
 
-use super::blocks::{NO_BLOCKS_YET, blocks_table};
+use super::blocks::{NO_BLOCKS_YET, blocks_table, effort_avg_note};
 use crate::api::{
     ChainInfo, FoundBlock, Hashrate, HashratePoint, Miners, Peer, Share, SharechainSeries,
 };
@@ -907,8 +907,12 @@ pub fn OverviewPage() -> impl IntoView {
         }
     };
     let blocks_note_text = move || {
-        let total = loaded(&blocks, |all| all.len().to_string());
-        format!("{} in all", total.unwrap_or_else(|| UNKNOWN.to_string()))
+        // The find count, then the effort averages over the newest
+        // 10/50/100/all finds; the suffix waits for the list to load.
+        let note = loaded(&blocks, |all| {
+            format!("{} in all{}", all.len(), effort_avg_note(all))
+        });
+        note.unwrap_or_else(|| format!("{} in all", UNKNOWN))
     };
     let shares_note = move || {
         let tip_note = tip
