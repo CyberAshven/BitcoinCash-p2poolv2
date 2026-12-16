@@ -209,11 +209,10 @@ pub fn HelpPage() -> impl IntoView {
                         " is optional and helps maintain the project. A miner can set it "
                         "with " <code>"donation=<percent>"</code>
                         " (0 to 10 in steps of 0.5) and can opt out at any time with "
-                        <code>"donation=0"</code> " in the miner user. With no choice it is "
-                        <code>"1%"</code> " by default."
+                        <code>"donation=0"</code> " in the miner user."
                         <CopyBlock block=connect::Block {
                             title: "Donation address (mainnet)".to_string(),
-                            body: "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k"
+                            body: "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq"
                                 .to_string(),
                         }/>
                     </li>
