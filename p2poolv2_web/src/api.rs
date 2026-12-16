@@ -140,31 +140,29 @@ pub struct Site {
     /// not send it.
     #[serde(default)]
     pub sv2_pubkey: Option<String>,
-    /// This p2pool v2 node's operator fee, in basis points (100 bp = 1%),
-    /// or absent when an older node does not send it. The dashboard omits
-    /// an absent fee rather than printing 0%. A node with no `fee_address`
-    /// has no operator fee.
+    /// The fee of this p2pool v2 node, in basis points (100 bp = 1%), or
+    /// absent when an older node does not send it. A remote p2pool v2 node
+    /// may set one. Your own p2pool v2 node has none (`0`). The dashboard
+    /// leaves out `0` and an absent fee.
     #[serde(default)]
     pub node_fee_bp: Option<u16>,
-    /// The software donation this p2pool v2 node cuts, in basis points,
-    /// absent like `node_fee_bp`. This is the project's cut, separate from
-    /// the operator fee.
+    /// The software donation on this p2pool v2 node, in basis points,
+    /// absent like `node_fee_bp`. Separate from the fee. `0` is left out.
     #[serde(default)]
     pub donation_bp: Option<u16>,
 }
 
 impl Site {
-    /// The lines under Pool hashrate, one per cut this p2pool v2 node
-    /// reports. The software donation comes first, then the operator fee.
-    /// A cut the node does not send is left out, never printed as 0%.
-    /// Empty when neither is present, so an older node's tile adds nothing.
+    /// Lines under Pool hashrate. The software donation comes first, then
+    /// the fee. A missing cut and a cut of 0 are both left out, so your own
+    /// p2pool v2 node shows no fee line.
     pub fn cut_notes(&self) -> Vec<String> {
         let mut notes = Vec::with_capacity(2);
-        if let Some(donation_bp) = self.donation_bp {
+        if let Some(donation_bp) = self.donation_bp.filter(|bp| *bp > 0) {
             notes.push(format!("Software donation {}", fmt_bp(donation_bp)));
         }
-        if let Some(fee_bp) = self.node_fee_bp {
-            notes.push(format!("Operator fee {}", fmt_bp(fee_bp)));
+        if let Some(fee_bp) = self.node_fee_bp.filter(|bp| *bp > 0) {
+            notes.push(format!("Fee {}", fmt_bp(fee_bp)));
         }
         notes
     }
@@ -645,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cut_notes_name_the_software_donation_before_the_operator_fee() {
+    fn test_cut_notes_name_the_software_donation_before_the_fee() {
         let site = Site {
             network: "Bitcoin Cash mainnet".to_string(),
             badge: "mainnet".to_string(),
@@ -658,13 +656,13 @@ mod tests {
             site.cut_notes(),
             vec![
                 "Software donation 0.5%".to_string(),
-                "Operator fee 1.25%".to_string(),
+                "Fee 1.25%".to_string(),
             ]
         );
     }
 
     #[test]
-    fn test_cut_notes_keep_an_operator_fee_alone() {
+    fn test_cut_notes_keep_a_fee_alone() {
         let site = Site {
             network: "Bitcoin Cash mainnet".to_string(),
             badge: "mainnet".to_string(),
@@ -673,7 +671,7 @@ mod tests {
             node_fee_bp: Some(100),
             donation_bp: None,
         };
-        assert_eq!(site.cut_notes(), vec!["Operator fee 1%".to_string()]);
+        assert_eq!(site.cut_notes(), vec!["Fee 1%".to_string()]);
     }
 
     #[test]
@@ -698,6 +696,19 @@ mod tests {
             sv2_pubkey: None,
             node_fee_bp: None,
             donation_bp: None,
+        };
+        assert!(site.cut_notes().is_empty());
+    }
+
+    #[test]
+    fn test_cut_notes_leave_out_a_zero_fee_and_a_zero_donation() {
+        let site = Site {
+            network: "Bitcoin Cash mainnet".to_string(),
+            badge: "mainnet".to_string(),
+            sv2_port: None,
+            sv2_pubkey: None,
+            node_fee_bp: Some(0),
+            donation_bp: Some(0),
         };
         assert!(site.cut_notes().is_empty());
     }

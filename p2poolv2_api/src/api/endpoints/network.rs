@@ -17,10 +17,11 @@ use std::sync::Arc;
 /// whether the node asks for a login at all, `sv2_port` is what a frontend
 /// such as `p2poolv2_web` prints in the help page's miner connection
 /// details (miners connect over Stratum V2 only), `sv2_pubkey` is the
-/// key it pins, `node_fee_bp` is this p2pool v2 node's operator fee in
-/// basis points (`0` when it set no fee address), and `donation_bp` is
-/// the software donation in basis points (`0` when this p2pool v2 node
-/// opts out). A frontend shows the two cuts separately.
+/// key it pins, `node_fee_bp` is the fee of this p2pool v2 node in
+/// basis points (`0` when no fee address is set; a remote node may set
+/// one, and your own node has no fee), and `donation_bp` is the software
+/// donation in basis points (`0` when this p2pool v2 node opts out).
+/// A frontend shows the two cuts separately and leaves out 0.
 #[derive(Serialize)]
 pub struct NetworkBadge {
     network: String,

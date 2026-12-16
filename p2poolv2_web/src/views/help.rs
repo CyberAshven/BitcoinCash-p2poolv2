@@ -99,8 +99,8 @@ pub fn HelpPage() -> impl IntoView {
         )
     };
     // The rates this p2pool v2 node reports, under the explanation.
-    // Nothing while `/network` has not answered or the node sends neither
-    // cut, so the page does not guess 0%.
+    // Nothing while `/network` has not answered, or a cut is 0, so the
+    // page does not guess a rate.
     let site_cuts = move || {
         site.get()
             .as_ref()
@@ -220,32 +220,33 @@ pub fn HelpPage() -> impl IntoView {
             <div class="help-section">
                 <h3>"Donation and fee"</h3>
                 <p>
-                    "A block this p2pool v2 node finds has two different cuts "
-                    "before the PPLNS split. The donation belongs to the software. "
-                    "The fee belongs to the operator of this p2pool v2 node."
+                    "A block this p2pool v2 node finds can have two cuts before "
+                    "the PPLNS split. The donation is the software. The fee is "
+                    "only on a remote p2pool v2 node."
                 </p>
                 <ul>
                     <li>
                         <b>"Donation"</b>
-                        ": the software's cut, paid to the project's built-in address "
+                        ": the software cut, paid to the project address "
                         <code>"bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k"</code>
                         " (the same key on mainnet, chipnet and regtest). Peers reject "
-                        "a share that pays any other donation address, so an operator "
-                        "cannot point it at themselves. Unset means " <code>"1%"</code>
+                        "a share that pays any other donation address. Unset means "
+                        <code>"1%"</code>
                         ". " <code>"donation = 0"</code>
-                        " turns it off on that p2pool v2 node. A miner may choose their "
-                        "own rate with " <code>"donation=<percent>"</code>
-                        " (0 to 10 in steps of 0.5); without it, this p2pool v2 node's rate applies."
+                        " turns it off on that p2pool v2 node. A miner may set a rate "
+                        "with " <code>"donation=<percent>"</code>
+                        " (0 to 10 in steps of 0.5). With no choice, the rate on this "
+                        "p2pool v2 node applies."
                     </li>
                     <li>
                         <b>"Fee"</b>
-                        ": the operator of this p2pool v2 node, paid to the address "
-                        "they set with " <code>"fee_address"</code>
-                        ". With no fee address, this p2pool v2 node takes no fee. "
-                        "The rate comes from " <code>"fee"</code>
+                        ": the fee on a remote p2pool v2 node, paid to the address "
+                        "set with " <code>"fee_address"</code>
+                        ". Your own p2pool v2 node has no fee. The rate comes from "
+                        <code>"fee"</code>
                         " and defaults to " <code>"1%"</code>
                         " when only the address is written. It is taken from what "
-                        "the donation leaves, so the two never overlap."
+                        "the donation leaves."
                     </li>
                 </ul>
                 <p>

@@ -614,9 +614,9 @@ pub fn OverviewPage() -> impl IntoView {
             "Est. from diff. and block time".to_string(),
         ]
     });
-    // The base note, then this p2pool v2 node's cuts once `/network`
-    // answers. The software donation and the operator fee are separate
-    // lines. A cut the node does not send is omitted, never printed as 0%.
+    // The base note, then the cuts once `/network` answers. The software
+    // donation comes first. A fee shows only when this p2pool v2 node set
+    // one, which a remote node may do. A cut of 0 is left out.
     let pool_notes = Signal::derive(move || {
         let mut notes = vec!["Confirmed shares, last hour".to_string()];
         if let Some(site) = site.get().as_ref() {
