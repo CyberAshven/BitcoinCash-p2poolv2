@@ -589,14 +589,12 @@ tr.uncle-row {
    inner arc; at 20 it clears by ~3), the unit 11 -> 10, and the
    operators pair takes 14 / 8 -- all still ~35 / 18 / 25 / 14 CSS px
    at the operator donut's ~1.765 scale. The figure also centres on
-   the card: with the row 120px wider than the figure, margin-inline: auto
-   puts the figure's middle on the card's axis, and the nest ring's cx 360
-   puts it at the canvas' middle, so the ring lands dead centre. The ring
-   itself takes the generic .slice rules: 1-unit strokes (~1.8px), the
-   hover highlight and one native <title> tooltip per slice, no labels. */
-.chart-wrap.donut-row > .donut-nest {
-  margin-inline: auto;
-}
+   the card through the row's own rule below: whenever no miniature sits
+   beside it, the 120px-shorter figure takes even margins, and the
+   ring's cx 360 puts it at the canvas' middle, so the ring lands dead
+   centre. The ring itself takes the generic .slice rules: 1-unit
+   strokes (~1.8px), the hover highlight and one native <title>
+   tooltip per slice, no labels. */
 .chart-wrap .donut-nest .donut-total {
   font-size: 20px;
 }
@@ -663,13 +661,13 @@ tr.uncle-row {
 }
 
 /* Blocks card row: the operator donut with the node software ring nested
-   in its hole (figure class donut-nest, centred), closed out by the
+   in its hole (figure class donut-nest), closed out by the
    method note (.donut-note, above) so the card keeps the other tabs'
    height. The row is a query container (container-type: inline-size), so
    the figure sizes off the row's width in cqw: the operator donut takes
    the row minus 120px -- the slot the replica's beside-the-card
    miniature holds when it is there, even margins either side of the
-   centred donut-nest figure when it is not -- and since its svg keeps
+   figure when it is not -- and since its svg keeps
    height:auto from pages.css the row's height is that width over 3 (the
    720x240 viewBox), so switching tabs never resizes the card. Scoped to
    .donut-row: the other tabs wrap a single figure in a plain .chart-wrap
@@ -679,6 +677,15 @@ tr.uncle-row {
 }
 .chart-wrap.donut-row > .chart:first-child {
   width: calc(100cqw - 120px);
+}
+/* Whether that figure centres hangs on the row's own miniature: with
+   a .node-donut beside it (the replica's /donutn) the operator donut
+   stays flush left, so the miniature owns the right margin; with none
+   (the app's Blocks tab, nest ring or not) it takes even margins, so
+   the ring holds the card's axis whichever window draws -- a window
+   with no find puts the plain donut exactly where the nested one was. */
+.chart-wrap.donut-row:not(:has(> .node-donut)) > .chart:first-child {
+  margin-inline: auto;
 }
 
 /* The hashrate chart: zoomable via SVG, and the node's own pages (plus the
