@@ -202,21 +202,27 @@ pub fn HelpPage() -> impl IntoView {
             </div>
             <div class="help-section">
                 <h3>"Donation and fee"</h3>
-                <p>
-                    "P2Pool v2 is free. The donation is optional and helps maintain the "
-                    "project. It is " <code>"1%"</code>
-                    " unless you choose otherwise. You can opt out at any time with "
-                    <code>"donation=0"</code>
-                    " in your miner user, or pick 0 to 10 in steps of 0.5."
-                </p>
-                <CopyBlock block=connect::Block {
-                    title: "Donation address (mainnet)".to_string(),
-                    body: "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k".to_string(),
-                }/>
-                <p>
-                    "A remote p2pool v2 node may take an operational fee, or none. Running "
-                    "your own p2pool v2 node is always recommended."
-                </p>
+                <p>"P2Pool v2 is free."</p>
+                <ul>
+                    <li>
+                        <b>"Donation"</b>
+                        " is optional and helps maintain the project. A miner can set it "
+                        "with " <code>"donation=<percent>"</code>
+                        " (0 to 10 in steps of 0.5) and can opt out at any time with "
+                        <code>"donation=0"</code> " in the miner user. With no choice it is "
+                        <code>"1%"</code> " by default."
+                        <CopyBlock block=connect::Block {
+                            title: "Donation address (mainnet)".to_string(),
+                            body: "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k"
+                                .to_string(),
+                        }/>
+                    </li>
+                    <li>
+                        <b>"Fee"</b>
+                        ": a remote p2pool v2 node may take an operational fee, or none. "
+                        "Running your own p2pool v2 node is always recommended."
+                    </li>
+                </ul>
             </div>
             <div class="help-section">
                 <h3>"Pages"</h3>
