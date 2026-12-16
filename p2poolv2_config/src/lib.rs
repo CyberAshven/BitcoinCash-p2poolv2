@@ -529,9 +529,12 @@ pub struct StratumConfig<State = Raw> {
     /// coinbase tag"), cut to what the node line and the chain line leave,
     /// at least [`coinbase_tag::MIN_OPERATOR_ROOM`] characters, and left out
     /// when it breaks the coinbase name rules
-    /// ([`coinbase_tag::fit_coinbase_tag`]). Unset, empty, `P2Poolv2` (the
-    /// old default) or left out, the operator line is
-    /// [`coinbase_tag::UNKNOWN_OPERATOR`].
+    /// ([`coinbase_tag::fit_coinbase_tag`]). Unset, empty or `P2Poolv2`
+    /// (the old default) names no operator, and a Bitcoin Cash node then
+    /// writes the name it generated on its first start and kept in
+    /// [`NetworkConfig::operator_name_file`], so the tag keeps the same
+    /// operator across restarts until this setting names one. `Unknown` is
+    /// written as [`coinbase_tag::UNKNOWN_OPERATOR`] and generates no name.
     pub pool_signature: Option<String>,
     /// Written after a space at the end of the node line of the coinbase tag,
     /// after the node software and version the node reports. Cut to
@@ -1696,6 +1699,10 @@ pub const DEFAULT_ONION_KEY_FILE: &str = "onion_v3_private_key";
 /// names it.
 pub const DEFAULT_I2P_KEY_FILE: &str = "i2p_private_key";
 
+/// File name of the operator name this node generated for its coinbase tag,
+/// beside the store.
+pub const DEFAULT_OPERATOR_NAME_FILE: &str = "operator_name";
+
 impl NetworkConfig {
     /// Where this node keeps its libp2p identity: `node_key_path`, else
     /// [`DEFAULT_NODE_KEY_FILE`] in the directory holding `store_path`.
@@ -1727,6 +1734,23 @@ impl NetworkConfig {
                 .unwrap_or_else(|| std::path::Path::new("."))
                 .join(DEFAULT_PEER_BOOK_FILE),
         )
+    }
+
+    /// Where this node keeps the operator name it generated because
+    /// `pool_signature` named none: [`DEFAULT_OPERATOR_NAME_FILE`] in the
+    /// directory holding `store_path`.
+    ///
+    /// The name is made on the first start that needs one and read again on
+    /// every later start, so the coinbase tag keeps the same operator across
+    /// restarts. `pool_signature` names an operator and this file is left
+    /// alone; removing it later brings the generated name back. The file
+    /// keeps no key material and no peer identity, so `ephemeral_node_key`
+    /// leaves it in place.
+    pub fn operator_name_file(&self, store_path: &str) -> std::path::PathBuf {
+        std::path::Path::new(store_path)
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."))
+            .join(DEFAULT_OPERATOR_NAME_FILE)
     }
 
     /// Where this node keeps its onion service's key (`listen_onion`):

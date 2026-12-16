@@ -773,6 +773,19 @@ fn the_shared_stylesheets_exist() {
 }
 
 #[test]
+fn the_blocks_donut_centres_whether_or_not_the_nest_ring_draws() {
+    let css = without_comments(&read(&assets_dir().join("pages.css")));
+    assert!(
+        css.contains(
+            ".chart-wrap.donut-row:not(:has(> .node-donut)) > .chart:first-child {\n  \
+             margin-inline: auto;\n}"
+        ),
+        "pages.css must centre the Blocks donut whenever no miniature sits beside it, \
+         so a window with no find puts the plain donut where the nested one was"
+    );
+}
+
+#[test]
 fn every_class_the_pages_render_has_a_selector() {
     let used = class_attribute_names(&every_page());
     assert!(used.contains("kpi-card") && used.contains("grid-row") && used.contains("line"));

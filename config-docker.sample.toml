@@ -145,8 +145,11 @@ version_mask = "1fffe000"
 wait_for_chain_sync = false
 # The operator line of the coinbase tag (docs/stratum.md); not part of
 # consensus. Cut to what the node line leaves (at least 24 characters);
-# "P2Poolv2" or a name the rules leave out writes "Unknown".
-pool_signature = "P2Poolv2"
+# a name the rules leave out writes "Unknown". Left unset, the node
+# generates an operator name on its first start and keeps it beside the
+# store, so the tag keeps the same operator across restarts.
+# pool_signature = "Unknown" keeps the line "Unknown" and generates none.
+# pool_signature = "Example Pool"
 
 [bitcoinrpc]
 # BCHN's RPC, published on the host's loopback by docker-compose.yml.

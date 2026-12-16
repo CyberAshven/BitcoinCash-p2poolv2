@@ -419,6 +419,17 @@ format and genesis re-pin.
 
 ### Changed
 
+- A Bitcoin Cash node whose `pool_signature` names no operator (unset,
+  empty or the old default `P2Poolv2`) writes a generated operator name in
+  the coinbase tag instead of `Unknown`: two words joined, such as
+  `GoldenHarbor`, picked at random on the first start and kept in the file
+  `operator_name` beside the store, so explorers can tell the blocks of one
+  node from those of another. `pool_signature = "Unknown"` keeps the line
+  `Unknown`, byte for byte as before, and generates no name. Every
+  generated name is at most 19 letters, so the coinbase name rules never cut
+  it or read it as an address. The tag stays within its 64 bytes and is not
+  a share-chain rule, so peers accept shares whatever their operator line.
+  The Bitcoin chain is unchanged (`docs/stratum.md`, "The operator line").
 - `mode = "hydrapool"` is refused at startup on every chain, Bitcoin too, not
   only on Bitcoin Cash. Hydrapool's code stays as upstream has it, but no
   configuration turns it on; nodes run the share chain only.
