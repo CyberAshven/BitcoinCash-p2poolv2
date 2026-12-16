@@ -362,12 +362,7 @@ fn first_error(errors: [Option<String>; 5]) -> Option<String> {
 pub fn OverviewPage() -> impl IntoView {
     let context = ctx();
     context.frame.set("Dashboard", Tab::Dashboard, Vec::new());
-    let Ctx {
-        clock,
-        recent,
-        site,
-        ..
-    } = context;
+    let Ctx { clock, recent, .. } = context;
 
     let stored_window = crate::app::stored(crate::app::local_storage(), "p2pool.range")
         .and_then(|stored| stored.parse::<u64>().ok())
@@ -614,16 +609,7 @@ pub fn OverviewPage() -> impl IntoView {
             "Est. from diff. and block time".to_string(),
         ]
     });
-    // The base note, then the cuts once `/network` answers. The software
-    // donation comes first. A fee shows only when this p2pool v2 node set
-    // one, which a remote node may do. A cut of 0 is left out.
-    let pool_notes = Signal::derive(move || {
-        let mut notes = vec!["Confirmed shares, last hour".to_string()];
-        if let Some(site) = site.get().as_ref() {
-            notes.extend(site.cut_notes());
-        }
-        notes
-    });
+    let pool_notes = Signal::derive(move || vec!["Confirmed shares, last hour".to_string()]);
     let share_notes = Signal::derive(move || {
         let share_difficulty = loaded(&hashrate, |hashrate| hashrate.share_difficulty).flatten();
         vec![format!(

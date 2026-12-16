@@ -98,23 +98,6 @@ pub fn HelpPage() -> impl IntoView {
             },
         )
     };
-    // The rates this p2pool v2 node reports, under the explanation.
-    // Nothing while `/network` has not answered, or a cut is 0, so the
-    // page does not guess a rate.
-    let site_cuts = move || {
-        site.get()
-            .as_ref()
-            .and_then(|site| {
-                let notes = site.cut_notes();
-                if notes.is_empty() { None } else { Some(notes) }
-            })
-            .map(|notes| {
-                view! {
-                    <p>"This p2pool v2 node"</p>
-                    {notes.into_iter().map(|note| view! { <p>{note}</p> }).collect_view()}
-                }
-            })
-    };
     view! {
         <div class="panel">
             <div class="banner-warn" role="status">
@@ -220,40 +203,20 @@ pub fn HelpPage() -> impl IntoView {
             <div class="help-section">
                 <h3>"Donation and fee"</h3>
                 <p>
-                    "A block this p2pool v2 node finds can have two cuts before "
-                    "the PPLNS split. The donation is the software. The fee is "
-                    "only on a remote p2pool v2 node."
+                    "P2Pool v2 is free. The donation is optional and helps maintain the "
+                    "project. It is " <code>"1%"</code>
+                    " unless you choose otherwise. You can opt out at any time with "
+                    <code>"donation=0"</code>
+                    " in your miner user, or pick 0 to 10 in steps of 0.5."
                 </p>
-                <ul>
-                    <li>
-                        <b>"Donation"</b>
-                        ": the software cut, paid to the project address "
-                        <code>"bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k"</code>
-                        " (the same key on mainnet, chipnet and regtest). Peers reject "
-                        "a share that pays any other donation address. Unset means "
-                        <code>"1%"</code>
-                        ". " <code>"donation = 0"</code>
-                        " turns it off on that p2pool v2 node. A miner may set a rate "
-                        "with " <code>"donation=<percent>"</code>
-                        " (0 to 10 in steps of 0.5). With no choice, the rate on this "
-                        "p2pool v2 node applies."
-                    </li>
-                    <li>
-                        <b>"Fee"</b>
-                        ": the fee on a remote p2pool v2 node, paid to the address "
-                        "set with " <code>"fee_address"</code>
-                        ". Your own p2pool v2 node has no fee. The rate comes from "
-                        <code>"fee"</code>
-                        " and defaults to " <code>"1%"</code>
-                        " when only the address is written. It is taken from what "
-                        "the donation leaves."
-                    </li>
-                </ul>
+                <CopyBlock block=connect::Block {
+                    title: "Donation address (mainnet)".to_string(),
+                    body: "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k".to_string(),
+                }/>
                 <p>
-                    "Each cut is capped at 10% of the reward; peers reject "
-                    "shares above that."
+                    "A remote p2pool v2 node may take an operational fee, or none. Running "
+                    "your own p2pool v2 node is always recommended."
                 </p>
-                {site_cuts}
             </div>
             <div class="help-section">
                 <h3>"Pages"</h3>
