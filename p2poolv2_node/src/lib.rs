@@ -729,15 +729,15 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         api_pplns_window,
         stratum_config.sv2_port,
         stratum_config.sv2_authority_public_key,
-        // The effective operator fee the parse resolved: the configured
-        // `fee` (a `fee_address` alone defaults to DEFAULT_BITCOIN_CASH_FEE),
-        // or 0 when the node charges none. The payout cuts this same value,
+        // This p2pool v2 node's operator fee: the configured `fee`
+        // (a `fee_address` alone defaults to DEFAULT_BITCOIN_CASH_FEE),
+        // or 0 when no fee address is set. The payout cuts this same value,
         // so `/network` can never disagree with what is actually paid out.
         stratum_config.fee.unwrap_or(0),
-        // The effective donation the parse resolved: an unset `donation`
-        // becomes DEFAULT_BITCOIN_CASH_DONATION, 0 opts out (`None`), so
-        // `unwrap_or(0)` reads the cut the payout actually sends before the
-        // fee. `/network` serves it beside the fee for the same reason.
+        // The software donation: an unset `donation` becomes
+        // DEFAULT_BITCOIN_CASH_DONATION, 0 opts out (`None`), so
+        // `unwrap_or(0)` reads the cut the payout sends to the project
+        // address before the operator fee.
         stratum_config.donation.unwrap_or(0),
     )
     .await

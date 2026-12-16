@@ -17,11 +17,10 @@ use std::sync::Arc;
 /// whether the node asks for a login at all, `sv2_port` is what a frontend
 /// such as `p2poolv2_web` prints in the help page's miner connection
 /// details (miners connect over Stratum V2 only), `sv2_pubkey` is the
-/// key it pins, `node_fee_bp` is the pool operator's effective fee in
-/// basis points (`0` when the node charges none), and `donation_bp` is
-/// the node's effective donation in basis points (`0` when the node opts
-/// out), which a frontend shows so the two cuts the pool actually makes
-/// are visible together.
+/// key it pins, `node_fee_bp` is this p2pool v2 node's operator fee in
+/// basis points (`0` when it set no fee address), and `donation_bp` is
+/// the software donation in basis points (`0` when this p2pool v2 node
+/// opts out). A frontend shows the two cuts separately.
 #[derive(Serialize)]
 pub struct NetworkBadge {
     network: String,
@@ -36,8 +35,8 @@ pub struct NetworkBadge {
 /// Returns `{"network": "Bitcoin Cash chipnet", "badge": "chipnet",
 /// "auth": false, "sv2_port": 3338, "sv2_pubkey":
 /// "9aw8...", "node_fee_bp": 100, "donation_bp": 100}` for a public
-/// chipnet node with Noise keys charging the default one percent fee on
-/// top of the default one percent donation.
+/// chipnet p2pool v2 node with Noise keys, a fee address set (1%), and
+/// the software donation left at its default (1%).
 pub(crate) async fn network(State(state): State<Arc<AppState>>) -> Json<NetworkBadge> {
     let site = dashboard::site(&state);
     Json(NetworkBadge {

@@ -65,14 +65,13 @@ pub(crate) struct AppState {
     /// `None` when the node runs without Noise keys; the help page then
     /// prints `Not configured`.
     pub(crate) sv2_pubkey: Option<String>,
-    /// The pool operator's effective fee in basis points: the cut the payout
-    /// takes after donation, `0` when the node charges none. `/network`
-    /// serves it so a frontend can show the fee the pool actually charges.
+    /// This p2pool v2 node's operator fee in basis points: the cut the
+    /// payout takes after the software donation, `0` when no fee address
+    /// is set. `/network` serves it so a frontend can show that fee.
     pub(crate) node_fee_bp: u16,
-    /// The node's effective donation in basis points: the cut the payout
-    /// sends to the built-in donation address before the fee, `0` when the
-    /// node opts out. `/network` serves it beside the fee so a frontend can
-    /// show both cuts the pool actually makes.
+    /// The software donation in basis points: the cut the payout sends to
+    /// the built-in project address before the operator fee, `0` when this
+    /// p2pool v2 node opts out. `/network` serves it separately from the fee.
     pub(crate) donation_bp: u16,
     /// The node's share chain PPLNS window, shared with the payout and
     /// validation code, with the snapshot `/miner` answers from. `None` when
@@ -315,11 +314,11 @@ pub(crate) fn build_router_with_history(
 /// `sv2_pubkey` is the authority public key the
 /// SV2 endpoint pins, or `None` without Noise keys; the help page prints
 /// `Not configured` then.
-/// `node_fee_bp` is the pool operator's effective fee in basis points,
-/// `0` when the node charges none; `/network` serves it. `donation_bp` is
-/// the node's effective donation in basis points (the parsed config's
-/// `donation`: unset becomes DEFAULT_BITCOIN_CASH_DONATION, 0 opts out and
-/// reads `0` here); `/network` serves it beside the fee.
+/// `node_fee_bp` is this p2pool v2 node's operator fee in basis points,
+/// `0` when no fee address is set; `/network` serves it. `donation_bp` is
+/// the software donation in basis points (the parsed config's `donation`:
+/// unset becomes DEFAULT_BITCOIN_CASH_DONATION, 0 opts out and reads `0`
+/// here); `/network` serves it separately from the operator fee.
 ///
 /// A listener that answers other computers with no login is logged as a
 /// warning off regtest (see `serves_other_hosts_without_login`); the

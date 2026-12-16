@@ -5,7 +5,6 @@
 //! Help, as `/dashboard/help` shows it, with this app's settings and the
 //! settings builder added.
 
-use crate::api::Site;
 use crate::app::ctx;
 use crate::connect::{self, Choices, Device, JdMode, Network, Node, Route, Templates};
 use crate::layout::{Crumb, dashboard_crumb};
@@ -99,16 +98,22 @@ pub fn HelpPage() -> impl IntoView {
             },
         )
     };
-    // Both payout cuts this node reports, rendered as the last paragraph
-    // of the "Fees and donation" section. `None` while `/network` has not
-    // answered or the node sends neither cut, so the paragraph does not
-    // render at all instead of guessing 0%.
+    // The rates this p2pool v2 node reports, under the explanation.
+    // Nothing while `/network` has not answered or the node sends neither
+    // cut, so the page does not guess 0%.
     let site_cuts = move || {
-        site.get().as_ref().and_then(Site::cuts_line).map(|cuts| {
-            view! {
-                <p>"This node: " {cuts}</p>
-            }
-        })
+        site.get()
+            .as_ref()
+            .and_then(|site| {
+                let notes = site.cut_notes();
+                if notes.is_empty() { None } else { Some(notes) }
+            })
+            .map(|notes| {
+                view! {
+                    <p>"This p2pool v2 node"</p>
+                    {notes.into_iter().map(|note| view! { <p>{note}</p> }).collect_view()}
+                }
+            })
     };
     view! {
         <div class="panel">
@@ -213,34 +218,34 @@ pub fn HelpPage() -> impl IntoView {
                 <p>"Point your SV1 miner at " <code>"sv1-listen IP:port"</code></p>
             </div>
             <div class="help-section">
-                <h3>"Fees and donation"</h3>
+                <h3>"Donation and fee"</h3>
                 <p>
-                    "When this pool finds a block, two small cuts come off its "
-                    "reward before the PPLNS split, in this order:"
+                    "A block this p2pool v2 node finds has two different cuts "
+                    "before the PPLNS split. The donation belongs to the software. "
+                    "The fee belongs to the operator of this p2pool v2 node."
                 </p>
                 <ul>
                     <li>
                         <b>"Donation"</b>
-                        ": a cut to the P2Pool project's built-in address "
+                        ": the software's cut, paid to the project's built-in address "
                         <code>"bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k"</code>
-                        " (the same key on every Bitcoin Cash network). It is "
-                        "consensus: a share paying any other donation address "
-                        "is rejected by peers. The node's config sets the rate "
-                        "- unset means the default " <code>"1%"</code> ", "
-                        <code>"0"</code>
-                        " turns it off - and a miner may choose their own per "
-                        "channel with " <code>"donation=<percent>"</code>
-                        " (0 to 10 in steps of 0.5); without it the node's rate "
-                        "applies."
+                        " (the same key on mainnet, chipnet and regtest). Peers reject "
+                        "a share that pays any other donation address, so an operator "
+                        "cannot point it at themselves. Unset means " <code>"1%"</code>
+                        ". " <code>"donation = 0"</code>
+                        " turns it off on that p2pool v2 node. A miner may choose their "
+                        "own rate with " <code>"donation=<percent>"</code>
+                        " (0 to 10 in steps of 0.5); without it, this p2pool v2 node's rate applies."
                     </li>
                     <li>
                         <b>"Fee"</b>
-                        ": the pool operator's own cut, paid to the address "
-                        "they set with " <code>"fee_address"</code> ". The rate "
-                        "comes from " <code>"fee"</code> " and defaults to "
-                        <code>"1%"</code>
-                        " when only the address is written. It is taken from "
-                        "what the donation leaves, so the two never overlap."
+                        ": the operator of this p2pool v2 node, paid to the address "
+                        "they set with " <code>"fee_address"</code>
+                        ". With no fee address, this p2pool v2 node takes no fee. "
+                        "The rate comes from " <code>"fee"</code>
+                        " and defaults to " <code>"1%"</code>
+                        " when only the address is written. It is taken from what "
+                        "the donation leaves, so the two never overlap."
                     </li>
                 </ul>
                 <p>

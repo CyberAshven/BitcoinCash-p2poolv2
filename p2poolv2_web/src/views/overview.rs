@@ -8,7 +8,7 @@
 
 use super::blocks::{NO_BLOCKS_YET, blocks_table};
 use crate::api::{
-    ChainInfo, FoundBlock, Hashrate, HashratePoint, Miners, Peer, Share, SharechainSeries, Site,
+    ChainInfo, FoundBlock, Hashrate, HashratePoint, Miners, Peer, Share, SharechainSeries,
 };
 use crate::app::{Ctx, ctx, flip, polled};
 use crate::chart::{HashrateChart, SharechainChart};
@@ -614,13 +614,13 @@ pub fn OverviewPage() -> impl IntoView {
             "Est. from diff. and block time".to_string(),
         ]
     });
-    // The base note, then this node's payout cuts once `/network`
-    // answers: a cut the node does not send is omitted, never printed
-    // as 0%, and neither cut means the tile carries only the base note.
+    // The base note, then this p2pool v2 node's cuts once `/network`
+    // answers. The software donation and the operator fee are separate
+    // lines. A cut the node does not send is omitted, never printed as 0%.
     let pool_notes = Signal::derive(move || {
         let mut notes = vec!["Confirmed shares, last hour".to_string()];
-        if let Some(cuts) = site.get().as_ref().and_then(Site::cuts_line) {
-            notes.push(cuts);
+        if let Some(site) = site.get().as_ref() {
+            notes.extend(site.cut_notes());
         }
         notes
     });

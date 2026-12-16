@@ -140,40 +140,33 @@ pub struct Site {
     /// not send it.
     #[serde(default)]
     pub sv2_pubkey: Option<String>,
-    /// The fee this node's config cuts on payouts, in basis points
-    /// (100 bp = 1%), or absent when an older node does not send it. The
-    /// dashboard omits an absent cut rather than printing 0%.
+    /// This p2pool v2 node's operator fee, in basis points (100 bp = 1%),
+    /// or absent when an older node does not send it. The dashboard omits
+    /// an absent fee rather than printing 0%. A node with no `fee_address`
+    /// has no operator fee.
     #[serde(default)]
     pub node_fee_bp: Option<u16>,
-    /// The donation this node's config cuts on payouts, in basis points,
-    /// absent like `node_fee_bp`.
+    /// The software donation this p2pool v2 node cuts, in basis points,
+    /// absent like `node_fee_bp`. This is the project's cut, separate from
+    /// the operator fee.
     #[serde(default)]
     pub donation_bp: Option<u16>,
 }
 
 impl Site {
-    /// The one line the dashboard prints under Pool hashrate: both cuts
-    /// labelled `Fee X%` and `Donation Y%`, fee first, joined by the
-    /// codebase's middle dot - exactly what the node's own pages print.
-    ///
-    /// `None` when neither cut is present, so an older node's tile carries
-    /// no note at all; a single present cut stands alone.
-    pub fn cuts_line(&self) -> Option<String> {
-        // The separator escapes as ASCII source; the view's text node
-        // renders the dot.
-        let separator = " \u{b7} ";
-        let mut cuts: Vec<String> = Vec::with_capacity(2);
-        if let Some(fee_bp) = self.node_fee_bp {
-            cuts.push(format!("Fee {}", fmt_bp(fee_bp)));
-        }
+    /// The lines under Pool hashrate, one per cut this p2pool v2 node
+    /// reports. The software donation comes first, then the operator fee.
+    /// A cut the node does not send is left out, never printed as 0%.
+    /// Empty when neither is present, so an older node's tile adds nothing.
+    pub fn cut_notes(&self) -> Vec<String> {
+        let mut notes = Vec::with_capacity(2);
         if let Some(donation_bp) = self.donation_bp {
-            cuts.push(format!("Donation {}", fmt_bp(donation_bp)));
+            notes.push(format!("Software donation {}", fmt_bp(donation_bp)));
         }
-        if cuts.is_empty() {
-            None
-        } else {
-            Some(cuts.join(separator))
+        if let Some(fee_bp) = self.node_fee_bp {
+            notes.push(format!("Operator fee {}", fmt_bp(fee_bp)));
         }
+        notes
     }
 }
 
@@ -652,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn test_cuts_line_prints_the_fee_before_the_donation() {
+    fn test_cut_notes_name_the_software_donation_before_the_operator_fee() {
         let site = Site {
             network: "Bitcoin Cash mainnet".to_string(),
             badge: "mainnet".to_string(),
@@ -662,13 +655,16 @@ mod tests {
             donation_bp: Some(50),
         };
         assert_eq!(
-            site.cuts_line(),
-            Some("Fee 1.25% \u{b7} Donation 0.5%".to_string())
+            site.cut_notes(),
+            vec![
+                "Software donation 0.5%".to_string(),
+                "Operator fee 1.25%".to_string(),
+            ]
         );
     }
 
     #[test]
-    fn test_cuts_line_keeps_a_fee_alone() {
+    fn test_cut_notes_keep_an_operator_fee_alone() {
         let site = Site {
             network: "Bitcoin Cash mainnet".to_string(),
             badge: "mainnet".to_string(),
@@ -677,11 +673,11 @@ mod tests {
             node_fee_bp: Some(100),
             donation_bp: None,
         };
-        assert_eq!(site.cuts_line(), Some("Fee 1%".to_string()));
+        assert_eq!(site.cut_notes(), vec!["Operator fee 1%".to_string()]);
     }
 
     #[test]
-    fn test_cuts_line_keeps_a_donation_alone() {
+    fn test_cut_notes_keep_a_software_donation_alone() {
         let site = Site {
             network: "Bitcoin Cash mainnet".to_string(),
             badge: "mainnet".to_string(),
@@ -690,11 +686,11 @@ mod tests {
             node_fee_bp: None,
             donation_bp: Some(250),
         };
-        assert_eq!(site.cuts_line(), Some("Donation 2.5%".to_string()));
+        assert_eq!(site.cut_notes(), vec!["Software donation 2.5%".to_string()]);
     }
 
     #[test]
-    fn test_cuts_line_is_absent_when_the_node_sends_neither_cut() {
+    fn test_cut_notes_are_empty_when_the_node_sends_neither_cut() {
         let site = Site {
             network: "Bitcoin Cash mainnet".to_string(),
             badge: "mainnet".to_string(),
@@ -703,7 +699,7 @@ mod tests {
             node_fee_bp: None,
             donation_bp: None,
         };
-        assert_eq!(site.cuts_line(), None);
+        assert!(site.cut_notes().is_empty());
     }
 
     #[test]
