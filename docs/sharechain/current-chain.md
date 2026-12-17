@@ -134,15 +134,16 @@ finds no block the chain keeps. Design and numbers:
 [Payouts that survive a deep reorg](reorg-safe-payouts-design.md).
 
 That first share, genesis, builds on the all-zero hash, mines nothing, and
-names a NUMS key (`shares::bch_genesis`). Under current rules, genesis is
-never paid: it keeps its place and its work in the window, like an off-chain
-share, and earns nothing. Any other share whose `btc_prev` is the all-zero
-hash is invalid. When a window still pays no entry at all -- the share at
-height 1 whose window holds genesis alone, or a window whose every other entry
-found a block no paid chain holds -- the coinbase pays the paying share
-itself, with its own payout address and cuts, instead of burning to the
-genesis key or rejecting the share. Every miner with a distinct payout
-address then gets its own per-miner coinbase.
+names a NUMS key (`shares::bch_genesis`) whose derivation is not published.
+Genesis is never paid (`genesis-unpaid`): it keeps its place and its work in
+the window, like a share off the chain, and earns nothing. Any other share
+whose BCH prev is the all-zero hash is invalid. A window that still pays no
+entry at all pays the paying share itself, with its own payout address and
+cuts. That happens for the share at height 1, whose window holds genesis
+alone, and for a window whose every other entry found a block no paid chain
+holds. Nothing is burned and no share is refused for it. Since such a block
+pays the miner of the share that carries it, the job builder gives each
+payout address its own coinbase.
 
 ## A share that found a block
 

@@ -128,31 +128,31 @@ changes the string.
 
 | # | Segment | Symbol | Source |
 |---|---|---|---|
-| 1 | `pplns-k3-m100` | `pplns-k{BCH_PPLNS_WINDOW_BLOCKS}-m{BCH_COINBASE_MATURITY}` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:84`, `:174` |
+| 1 | `pplns-k3-m100` | `pplns-k{BCH_PPLNS_WINDOW_BLOCKS}-m{BCH_COINBASE_MATURITY}` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:86`, `:176` |
 | 2 | `asert-parent` | `BCH_ASERT_ANCHOR_TAG` | `lib/pool_difficulty.rs:43` |
 | 3 | `trade-htlc` | `BCH_SHARE_TRADE_RULE_TAG` | `lib/shares/bch_script.rs:81` |
 | 4 | `payout-holder` | `BCH_PAYOUT_HOLDER_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/payout_rights.rs:35` |
 | 5 | `payout-hybrid-t3072-f500-r1to3-z8-cov1` | `bch_payout_rule_tag()` | `lib/accounting/payout/coinbase_budget.rs:102` |
-| 6 | `cuts-per-share` | `BCH_PER_SHARE_CUTS_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:499` |
+| 6 | `cuts-per-share` | `BCH_PER_SHARE_CUTS_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:501` |
 | 7 | `uncle-once` | `BCH_UNCLE_ONCE_RULE_TAG` | `lib/shares/validation/mod.rs:214` |
 | 8 | `uncle-coinbase` | `BCH_UNCLE_COINBASE_RULE_TAG` | `lib/shares/validation/mod.rs:219` |
-| 9 | `body-1000000-204800` | `BCH_SHARE_BODY_RULE_TAG` | `lib/shares/validation/mod.rs:235` |
-| 10 | `payee-p2pkh-p2sh20-p2sh32` | `BCH_PAYOUT_SCRIPT_RULE_TAG` | `lib/shares/validation/mod.rs:240` |
+| 9 | `body-1000000-204800` | `BCH_SHARE_BODY_RULE_TAG` | `lib/shares/validation/mod.rs:245` |
+| 10 | `payee-p2pkh-p2sh20-p2sh32` | `BCH_PAYOUT_SCRIPT_RULE_TAG` | `lib/shares/validation/mod.rs:250` |
 | 11 | `merkle32` | `bch_merkle_rule_tag()` | `lib/shares/coinbase_proof.rs:51` |
-| 12 | `depths-m100` | `bch_depth_rule_tag()` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:211` |
-| 13 | `sigchecks3000-1452` | `bch_sig_checks_rule_tag()` | `lib/shares/validation/mod.rs:269` |
-| 14 | `no-segwit` | `BCH_NO_SEGWIT_RULE_TAG` | `lib/shares/validation/mod.rs:278` |
-| 15 | `weight-work` | `BCH_WORK_WEIGHT_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:492` |
+| 12 | `depths-m100` | `bch_depth_rule_tag()` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:213` |
+| 13 | `sigchecks3000-1452` | `bch_sig_checks_rule_tag()` | `lib/shares/validation/mod.rs:279` |
+| 14 | `no-segwit` | `BCH_NO_SEGWIT_RULE_TAG` | `lib/shares/validation/mod.rs:288` |
+| 15 | `weight-work` | `BCH_WORK_WEIGHT_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:494` |
 | 16 | `mm2-roots-asert8-ticks` | `BCH_MERGE_MINING_RULE_TAG` | `lib/shares/merge_mining.rs:44` |
 | 17 | `version-vote` | `BCH_SHARE_VERSION_RULE_TAG` | `lib/shares/share_version.rs:66` |
 | 18 | `bch-prev-1off-ticks` | `BCH_CURRENT_CHAIN_RULE_TAG` | `lib/shares/bch_headers.rs:64` |
-| 19 | `main-chain-half` | `BCH_MAIN_CHAIN_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:508` |
-| 20 | `genesis-unpaid` | `BCH_GENESIS_UNPAID_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:514` |
+| 19 | `main-chain-half` | `BCH_MAIN_CHAIN_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:509` |
+| 20 | `genesis-unpaid` | `BCH_GENESIS_UNPAID_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:515` |
 | 21 | `band-c64` | `BCH_BAND_RULE_TAG` | `lib/shares/band.rs:59` |
 | 22 | `levels-546x2-k1` | `BCH_PAYOUT_LEVELS_RULE_TAG` | `lib/accounting/payout/payout_levels.rs:50` |
 | 23 | `weak4-640-100-48-256-320-64-4096-64-32-summary` | `BCH_WEAK_SHARE_RULE_TAG` | `lib/shares/weak.rs:149` |
 | 24 | `own-work` | `BCH_OWN_WORK_RULE_TAG` | `lib/store/organise/organise_header.rs:21` |
-| 25 | `found-block-on-chain` | `BCH_FOUND_BLOCK_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:521` |
+| 25 | `found-block-on-chain` | `BCH_FOUND_BLOCK_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:523` |
 
 The four computed segments (5, 11, 12, 13) evaluate to the values shown at
 this commit; `test_bitcoin_cash_protocol_string_carries_the_payout_rule`
@@ -191,7 +191,7 @@ A compatible peer MUST offer and accept `<prefix>/1.1.0`, and MUST use the
 1.1.0 message layouts of [02](02-wire-messages.md).
 
 The chipnet prologue at this commit, 478 bytes (genesis tag from section
-2.3, the rest from the test at `lib/node/behaviour/request_response.rs:545`):
+2.3, the rest from the test at `lib/node/behaviour/request_response.rs:564`):
 
 ```text
 /p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/messages-by-handshake/1.0.0
@@ -200,7 +200,7 @@ The chipnet prologue at this commit, 478 bytes (genesis tag from section
 The request-response string is the same with `/1.1.0` at the end, and the
 Kademlia string the same with `/kad/1.0.0`
 (`test_bitcoin_cash_kad_protocol_string_carries_the_payout_rule`,
-`lib/node/behaviour/request_response.rs:1193`).
+`lib/node/behaviour/request_response.rs:1212`).
 
 ### 2.6 Matching
 

@@ -199,14 +199,21 @@ struct MinerDonations {
     variants: [OnceLock<Arc<PreparedNotifyParams>>; MINER_DONATION_CHOICES],
 }
 
+/// The params rebuilt for each miner when a Bitcoin Cash window paid no
+/// entry, by payout script and donation ([`PayingShareAlone`]).
+type AloneVariants = HashMap<(ScriptBuf, Option<u16>), Arc<PreparedNotifyParams>>;
+
 /// Rebuilder for a Bitcoin Cash window that paid no entry
 /// (`WindowError::PaysNoEntry`): the coinbase pays only the paying share
 /// itself, so miners with different payout scripts or `donation=` choices get
 /// distinct coinbases cached by `(payout_script, donation)`. Rebuilt params
 /// keep `pays_paying_share_alone = true` and carry no `PayingShareAlone` or
 /// `MinerDonations` of their own.
-type AloneVariants = HashMap<(ScriptBuf, Option<u16>), Arc<PreparedNotifyParams>>;
-
+///
+/// `variants` is locked only to read or insert one entry, never while a
+/// variant is rebuilt, and no other lock is taken while it is held, so it
+/// cannot deadlock. Two miners asking for the same new variant at once may
+/// both build it; the first inserted is the one every miner gets.
 struct PayingShareAlone {
     base_payout_address: PayoutAddress,
     base_payout_script: ScriptBuf,
@@ -1516,7 +1523,7 @@ impl PreparedNotifyParamsBuilder {
                 pool_signature: self.pool_signature.clone(),
                 clean_jobs: self.clean_jobs,
                 include_merge_mining: self.include_merge_mining,
-                variants: Mutex::new(HashMap::new()),
+                variants: Mutex::new(HashMap::with_capacity(MINER_DONATION_CHOICES)),
             })
         });
 

@@ -7,7 +7,7 @@ use crate::accounting::payout::payout_levels::PplnsWeights;
 use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::accounting::payout::sharechain_pplns::pplns_window::PayingBlock;
 use crate::accounting::{CoinbasePayouts, OutputPair};
-use crate::config::StratumConfig;
+use crate::config::{Parsed, StratumConfig};
 #[cfg(test)]
 #[mockall_double::double]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -70,7 +70,7 @@ pub trait PayoutDistribution {
         paying_block: PayingBlock,
         total_amount: bitcoin::Amount,
         remaining_total_amount: Amount,
-        config: &StratumConfig<crate::config::Parsed>,
+        config: &StratumConfig<Parsed>,
         split: PayoutSplit,
     ) -> Result<Option<PayoutTree>, Box<dyn Error + Send + Sync>>;
 
@@ -106,7 +106,7 @@ pub trait PayoutDistribution {
         anchor: BlockHash,
         paying_block: PayingBlock,
         total_amount: bitcoin::Amount,
-        config: &StratumConfig<crate::config::Parsed>,
+        config: &StratumConfig<Parsed>,
     ) -> Result<CoinbasePayouts, Box<dyn Error + Send + Sync>> {
         let mut distribution = Vec::<OutputPair>::new();
         let remaining_total_amount = if self.has_per_share_cuts() {

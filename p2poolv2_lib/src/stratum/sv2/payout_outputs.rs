@@ -459,7 +459,8 @@ fn block_hash_of(prev_hash: &U256) -> Result<BlockHash, &'static str> {
 /// A missing anchor share, a store read that failed while looking for it,
 /// an anchor deeper than this window, and a Bitcoin Cash header the window
 /// does not have yet are `unknown-anchor`: the client retries or asks
-/// another node. A window that pays no one is `payout-outputs-unavailable`.
+/// another node. A window that pays no entry never reaches here: the caller
+/// pays the paying share alone. It maps to `payout-outputs-unavailable`.
 fn anchor_error_code(error: &WindowError) -> &'static str {
     match error {
         WindowError::InsufficientEntries { .. }

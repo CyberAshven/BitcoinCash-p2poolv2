@@ -16,7 +16,7 @@ use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::accounting::payout::sharechain_pplns::pplns_window::{
     PayingBlock, PplnsWindow, WindowError, bitcoin_block_difficulty, paying_share_alone_weights,
 };
-use crate::config::StratumConfig;
+use crate::config::{Parsed, StratumConfig};
 #[cfg(test)]
 #[mockall_double::double]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -126,7 +126,7 @@ impl PayoutDistribution for Payout {
         paying_block: PayingBlock,
         _total_amount: bitcoin::Amount,
         remaining_total_amount: Amount,
-        config: &StratumConfig<crate::config::Parsed>,
+        config: &StratumConfig<Parsed>,
         split: PayoutSplit,
     ) -> Result<Option<PayoutTree>, Box<dyn Error + Send + Sync>> {
         self.last_weights = None;

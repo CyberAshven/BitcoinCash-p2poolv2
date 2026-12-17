@@ -9,7 +9,7 @@ use crate::accounting::payout::payout_distribution::{
 };
 use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::accounting::payout::sharechain_pplns::pplns_window::PayingBlock;
-use crate::config::{BitcoinCashNetwork, StratumConfig};
+use crate::config::{BitcoinCashNetwork, Parsed, StratumConfig};
 #[cfg(test)]
 #[mockall_double::double]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -48,7 +48,7 @@ impl PayoutDistribution for Payout {
         paying_block: PayingBlock,
         total_amount: bitcoin::Amount,
         remaining_total_amount: Amount,
-        config: &StratumConfig<crate::config::Parsed>,
+        config: &StratumConfig<Parsed>,
         // Hydrapool's coinbase is not a share-chain rule and pays every
         // payee; the share chain's hybrid payout does not apply.
         _split: PayoutSplit,

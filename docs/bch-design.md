@@ -374,8 +374,9 @@ Observed:
   to the chipnet NUMS address `bchtest:qqmt9aztcrcms0aulp6v809n8fmgfx4dmgauqtmaxr`
   (hash160 `36b2f44bc0f1b83fbcf874c3bcb33a76849aadda`, which accumulated
   46.7 tBCH). Because no published derivation shows that NUMS key is
-  provably unspendable, Rule 2 removes genesis from payouts altogether: when
-  no entry in the window is paid, the coinbase pays the paying share itself.
+  provably unspendable, `genesis-unpaid` (2026-12-17) removes genesis from
+  payouts altogether: when no entry in the window is paid, the coinbase pays
+  the paying share itself.
 
 Header check. On regtest about half of all hashes meet the block target, so
 a block BCHN accepts does not by itself show that the node rebuilt the

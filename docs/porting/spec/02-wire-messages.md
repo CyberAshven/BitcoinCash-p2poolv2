@@ -578,7 +578,7 @@ refuses them (section 2, step 6).
 The frame limit is sized for the two largest legitimate messages: a Bitcoin
 Cash `ShareBlock` with a 1,000,000-byte coinbase, 200 KiB of share
 transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
-`lib/shares/validation/mod.rs:224`) and up to `WEAK_BYTES` (983,040 bytes,
+`lib/shares/validation/mod.rs:239`) and up to `WEAK_BYTES` (983,040 bytes,
 960 KiB, `lib/shares/weak.rs:112`) of weak shares; and a full
 `ShareHeaders` answer of 620 worst-case headers
 (`lib/node/messages.rs:21`-`34`). The tests
@@ -655,14 +655,14 @@ decoded as protocol version 1.1.0.
 |---|---|---|---|
 | `frame_payload_len_one_above_limit` | Frame header `01802100` + any checksum (the vector uses `00000000`) | `payload_len` 2,195,457 is one above the limit | `test_raw_message_rejects_oversized_payload_len`, `:191` |
 | `frame_ack_checksum_bit_flipped` | Any frame with one checksum bit flipped; the vector is the `Ack` frame `01000000` `2bd16b18` `09` | Checksum mismatch | `:38` |
-| `frame_ack_trailing_byte` | The `Ack` frame with one byte, `ff`, after its payload, `payload_len` and checksum covering both: `02000000` `0134fc0b` `09ff` | Bytes left over after the message (section 2, step 6) | `test_raw_message_rejects_trailing_payload_bytes`, `:57`; `test_codec_rejects_trailing_payload_bytes`, `lib/node/behaviour/request_response.rs:1377` |
+| `frame_ack_trailing_byte` | The `Ack` frame with one byte, `ff`, after its payload, `payload_len` and checksum covering both: `02000000` `0134fc0b` `09ff` | Bytes left over after the message (section 2, step 6) | `test_raw_message_rejects_trailing_payload_bytes`, `:57`; `test_codec_rejects_trailing_payload_bytes`, `lib/node/behaviour/request_response.rs:1396` |
 | `inventory_unknown_kind`, `get_data_unknown_kind` | `Inventory` body `03` (payload `0003`), or `GetData` body `03` (payload `0603`) | Unknown kind | `test_inventory_and_getdata_discriminant_3_fails_decode`, `:469` |
 | `get_share_headers_resume_presence_byte_2` | `0200` + 32 zero bytes + `02` | `GetShareHeaders` presence byte 2 | `test_get_share_headers_v1_1_rejects_invalid_resume_presence_byte`, `:331` |
-| `share_block_with_bch_no_headers`, `share_block_with_bch_129_headers` | `0b00`, or `0b81` + 129 x 80 bytes | Required BCH header list of 0 or of 129 headers | `test_carried_bch_header_count_outside_one_to_the_cap_is_rejected`, `:742` |
-| `get_carried_weak_shares_641_hashes`, `carried_weak_shares_641_weak_shares` | `0e` + hash + CompactSize 641 (`fd8102`) + 641 hashes; the same with `0f` | More than 640 weak hashes or weak shares | `test_carried_weak_shares_request_and_answer_round_trip`, `:974` |
-| `share_headers_621_branches` | `04` + CompactSize 621 (`fd6d02`) + 621 empty branches (`00` each) + header count `00` | Branch table above 620 | `test_share_header_batch_decode_rejects_branch_table_over_limit`, `:1026` (620 accepted, `:1040`) |
-| `share_headers_branch_index_outside_table` | `04` `00` `01` `0000`: 0 branches and one header naming branch 0. The decoder reads the branch index before the header, so it refuses the batch before any header byte | Branch index outside the table | `test_share_header_batch_decode_rejects_branch_index_outside_table`, `:1008` |
-| (none) | `ShareWithoutPayouts` whose coinbase has outputs, whose share carries weak shares whole, or whose header is not a Bitcoin Cash one | Section 6.15 | `test_share_without_payouts_decode_refuses_malformed_shares`, `:872` |
+| `share_block_with_bch_no_headers`, `share_block_with_bch_129_headers` | `0b00`, or `0b81` + 129 x 80 bytes | Required BCH header list of 0 or of 129 headers | `test_carried_bch_header_count_outside_one_to_the_cap_is_rejected`, `:761` |
+| `get_carried_weak_shares_641_hashes`, `carried_weak_shares_641_weak_shares` | `0e` + hash + CompactSize 641 (`fd8102`) + 641 hashes; the same with `0f` | More than 640 weak hashes or weak shares | `test_carried_weak_shares_request_and_answer_round_trip`, `:993` |
+| `share_headers_621_branches` | `04` + CompactSize 621 (`fd6d02`) + 621 empty branches (`00` each) + header count `00` | Branch table above 620 | `test_share_header_batch_decode_rejects_branch_table_over_limit`, `:1045` (620 accepted, `:1059`) |
+| `share_headers_branch_index_outside_table` | `04` `00` `01` `0000`: 0 branches and one header naming branch 0. The decoder reads the branch index before the header, so it refuses the batch before any header byte | Branch index outside the table | `test_share_header_batch_decode_rejects_branch_index_outside_table`, `:1027` |
+| (none) | `ShareWithoutPayouts` whose coinbase has outputs, whose share carries weak shares whole, or whose header is not a Bitcoin Cash one | Section 6.15 | `test_share_without_payouts_decode_refuses_malformed_shares`, `:891` |
 
 The `ShareWithoutPayouts` row has no entry in `wire.json`: its bytes contain
 a whole share built by `TestShareBlockBuilder`, as the next paragraph

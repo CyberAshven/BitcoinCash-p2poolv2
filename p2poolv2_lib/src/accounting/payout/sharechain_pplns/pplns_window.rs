@@ -39,6 +39,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::hash;
+use std::iter;
 use std::ops::Index;
 use tracing::{debug, warn};
 use weak_credit::WeakEntry;
@@ -1052,10 +1053,11 @@ pub fn paying_share_alone_weights(
     }
     let mut by_script: HashMap<ScriptBuf, (PayoutAddress, u128)> =
         HashMap::with_capacity(addresses.len());
-    for (address, weight) in addresses.into_iter().zip(weights_by_key) {
-        if weight == 0 {
-            continue;
-        }
+    for (address, weight) in addresses
+        .into_iter()
+        .zip(weights_by_key)
+        .filter(|(_, weight)| *weight > 0)
+    {
         let script = address.script_pubkey();
         let entry = by_script
             .entry(script)
@@ -1940,7 +1942,7 @@ impl PplnsWindow {
             );
         }
         let paying_chain = self.paying_chain.as_ref().expect("walked above");
-        let chains: Vec<&PayingChain> = std::iter::once(paying_chain)
+        let chains: Vec<&PayingChain> = iter::once(paying_chain)
             .chain(main_chain.as_ref())
             .collect();
         let unpaid_finders = self.finders_off_chain(resolved, &chains, chain_store_handle)?;
@@ -2599,7 +2601,7 @@ impl PplnsWindow {
             .confirmed_entries
             .iter()
             .flat_map(|entry| {
-                std::iter::once(entry.bch_prev)
+                iter::once(entry.bch_prev)
                     .chain(entry.uncle_entries.iter().map(|uncle| uncle.bch_prev))
                     .chain(entry.weak_entries.iter().map(|weak| weak.bch_prev))
             })
@@ -3360,6 +3362,7 @@ mod tests {
         PUBKEY_2G, PUBKEY_3G, PUBKEY_4G, PUBKEY_5G, PUBKEY_G, TestShareBlockBuilder,
         build_test_header, build_test_header_with_uncles,
     };
+    use bitcoin::block::{Header, Version};
     use bitcoin::consensus::{deserialize, serialize};
     use bitcoin::hashes::Hash;
     use bitcoin::hex::{DisplayHex, FromHex};
@@ -6950,8 +6953,8 @@ mod tests {
     fn bch_block(parent: BlockHash, height: u32, tag: u32) -> KnownBchHeader {
         KnownBchHeader {
             height,
-            header: bitcoin::block::Header {
-                version: bitcoin::block::Version::from_consensus(0x2000_0000),
+            header: Header {
+                version: Version::from_consensus(0x2000_0000),
                 prev_blockhash: parent,
                 merkle_root: bitcoin::TxMerkleNode::all_zeros(),
                 time: 1_700_000_000 + height * 600,
@@ -8508,8 +8511,8 @@ mod tests {
         let share_bits = CompactTarget::from_consensus(TREE_BITS);
         let make_block = |parent: BlockHash, height: u32, nonce: u32| KnownBchHeader {
             height,
-            header: bitcoin::block::Header {
-                version: bitcoin::block::Version::from_consensus(0x2000_0000),
+            header: Header {
+                version: Version::from_consensus(0x2000_0000),
                 prev_blockhash: parent,
                 merkle_root: bitcoin::TxMerkleNode::all_zeros(),
                 time: 1_700_000_000 + height * 600,

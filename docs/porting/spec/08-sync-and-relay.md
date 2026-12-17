@@ -300,7 +300,7 @@ candidate tip, plus any uncle those headers name that lacks a body
 `:348`, `missing_data_scan_start`). The prune floor is
 `candidate tip height - prune depth` (`lib/store/prune_blocks.rs:52`,
 `prune_height_for_tip`; `BCH_PRUNE_DEPTH`,
-`lib/accounting/payout/sharechain_pplns/pplns_window.rs:380`): bodies
+`lib/accounting/payout/sharechain_pplns/pplns_window.rs:382`): bodies
 below it are never fetched, and a peer MUST NOT require them.
 
 Separately, when a body is stored, the parents of its carried weak shares
@@ -668,10 +668,10 @@ travel. The receiver
    handles it as a plain body (section 6).
 2. Rebuilds the outputs from the PPLNS window anchored at the share's
    parent, the header and the carried total, and keeps the coinbase input
-   as sent (`lib/shares/validation/mod.rs:2071`,
+   as sent (`lib/shares/validation/mod.rs:2144`,
    `rebuild_coinbase_without_payouts`).
 3. **Protocol:** goes on only if the rebuilt coinbase's txid equals the
-   txid the header's coinbase proof gives (`validation/mod.rs:2100`). The
+   txid the header's coinbase proof gives (`validation/mod.rs:2173`). The
    proof of work commits to that txid, so the rebuilt coinbase is the
    coinbase the miner hashed.
 4. On success, continues with the weak hash list as in section 9.

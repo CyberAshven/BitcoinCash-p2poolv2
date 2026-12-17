@@ -5,11 +5,11 @@
 //! A Bitcoin Cash miner's own donation, chosen with `donation=` at login.
 
 use super::*;
-use crate::config::{BitcoinCashNetwork, bitcoin_cash_donation_address};
+use crate::config::{BitcoinCashNetwork, Chain, bitcoin_cash_donation_address};
 use crate::stratum::work::coinbase::parse_bitcoin_coinbase_fields;
 use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
 use crate::stratum::work::tracker::start_tracker_actor;
-use crate::test_utils::{test_bch_prepared, test_bch_prepared_with_cuts};
+use crate::test_utils::{test_bch_prepared, test_bch_prepared_with_cuts, test_share_chain_id};
 use bitcoin::Address;
 use bitcoin::{Amount, Network, PubkeyHash, Transaction};
 use p2poolv2_wallet::payout_address::PayoutAddress;
@@ -316,7 +316,7 @@ fn node_paying_share_alone(base_payout: &PayoutAddress) -> Arc<PreparedNotifyPar
         Some(100),
     )
     .unwrap();
-    let payout_split = PayoutSplit::for_chain(crate::config::Chain::BitcoinCash, false);
+    let payout_split = PayoutSplit::for_chain(Chain::BitcoinCash, false);
     let payouts = build_pplns_outputs(
         template.coinbasevalue,
         &weights,
@@ -329,7 +329,7 @@ fn node_paying_share_alone(base_payout: &PayoutAddress) -> Arc<PreparedNotifyPar
     .unwrap();
     Arc::new(
         PreparedNotifyParamsBuilder::new(Arc::new(template), payouts, b"P2Poolv2", true)
-            .share_chain_id(Some(crate::test_utils::test_share_chain_id()))
+            .share_chain_id(Some(test_share_chain_id()))
             .pplns_weights(Some(weights))
             .payout_split(payout_split)
             .bits(CompactTarget::from_consensus(0x2100_ffff))

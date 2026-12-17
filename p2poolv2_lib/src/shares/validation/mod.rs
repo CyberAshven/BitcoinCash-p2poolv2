@@ -2619,7 +2619,9 @@ mod tests {
         BCH_COINBASE_MATURITY, BCH_PAYOUT_DEPTH, COINBASE_MATURITY, PAYOUT_DEPTH,
         PPLNS_WINDOW_SHARES,
     };
+    use crate::config::bitcoin_cash_donation_address;
     use crate::shares::bch_coinbase::BchCoinbase;
+    use crate::shares::bch_genesis;
     use crate::shares::bch_htlc::{HtlcContract, secret_hash};
     use crate::shares::bch_trade::{
         Coin, TradeKey, build_claim_transaction, build_lock_transaction, build_refund_transaction,
@@ -2639,9 +2641,10 @@ mod tests {
         BCH_TRANSFER_ECDSA_ALL_WITHOUT_FORK_ID, BCH_TRANSFER_SCHNORR_ALL,
         BCH_TRANSFER_SCRIPT_PUBKEY, PUBKEY_2G, PUBKEY_3G, PUBKEY_4G, PUBKEY_5G, PUBKEY_G,
         TEST_COINBASE_NSECS, TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY,
-        TestShareBlockBuilder, build_block_from_work_components, genesis_for_tests,
-        load_share_headers_test_data, make_test_address, setup_pool_difficulty_mocks,
-        test_coinbase_transaction, test_weak_share_on,
+        TestShareBlockBuilder, build_block_from_work_components, build_test_share_paying,
+        genesis_for_tests, load_share_headers_test_data, make_test_address,
+        parse_address_from_string, setup_pool_difficulty_mocks, test_coinbase_transaction,
+        test_weak_share_on,
     };
     use crate::utils::time_provider::TestTimeProvider;
     use bitcoin::Address;
@@ -2651,6 +2654,7 @@ mod tests {
     use bitcoin::transaction::Version;
     use bitcoin::{BlockHash, Network, ScriptBuf, TxOut, WitnessMerkleNode, hashes::Hash};
     use mockall::predicate::*;
+    use p2poolv2_wallet::bch_share::BchShareNetwork;
     use p2poolv2_wallet::payout_address::PayoutAddress;
     use p2poolv2_wallet::share_owner::ShareOwner;
     use std::collections::HashMap;
@@ -6393,12 +6397,8 @@ mod tests {
             .build()
             .header;
 
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
-        let address_b = crate::test_utils::parse_address_from_string(
-            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        let address_b = parse_address_from_string("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
 
         let mut difficulty_map = HashMap::with_capacity(2);
         difficulty_map.insert(address_a.clone(), 600u128);
@@ -6430,15 +6430,10 @@ mod tests {
 
     #[test]
     fn test_build_expected_outputs_with_donation_and_fee() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
-        let donation_address = crate::test_utils::parse_address_from_string(
-            "bc1q34aq5drpuwy3wgl9lhup9892qp6svr8ldzyy7c",
-        );
-        let fee_address = crate::test_utils::parse_address_from_string(
-            "bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        let donation_address =
+            parse_address_from_string("bc1q34aq5drpuwy3wgl9lhup9892qp6svr8ldzyy7c");
+        let fee_address = parse_address_from_string("bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h");
 
         let mut header = TestShareBlockBuilder::new()
             .miner_pubkey("020202020202020202020202020202020202020202020202020202020202020202")
@@ -6484,12 +6479,8 @@ mod tests {
 
     #[test]
     fn test_validate_bitcoin_payout_with_matching_distribution() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
-        let address_b = crate::test_utils::parse_address_from_string(
-            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        let address_b = parse_address_from_string("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
 
         // Build share block first to get header fields for commitment
         let mut share_block = TestShareBlockBuilder::new()
@@ -6555,12 +6546,8 @@ mod tests {
 
     #[test]
     fn test_validate_bitcoin_payout_with_wrong_amounts() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
-        let address_b = crate::test_utils::parse_address_from_string(
-            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        let address_b = parse_address_from_string("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
 
         // Build share block first to get header fields for commitment
         let mut share_block = TestShareBlockBuilder::new()
@@ -6651,9 +6638,7 @@ mod tests {
 
     #[test]
     fn test_validate_bitcoin_payout_fails_when_prev_share_blockhash_not_in_window() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
 
         let coinbase_tx = build_bitcoin_coinbase_transaction(
             Version(2),
@@ -6754,13 +6739,13 @@ mod tests {
             Version::TWO,
             &[
                 OutputPair {
-                    address: crate::test_utils::parse_address_from_string(
+                    address: parse_address_from_string(
                         "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
                     ),
                     amount: Amount::from_sat(amount_a),
                 },
                 OutputPair {
-                    address: crate::test_utils::parse_address_from_string(
+                    address: parse_address_from_string(
                         "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
                     ),
                     amount: Amount::from_sat(amount_b),
@@ -6793,15 +6778,11 @@ mod tests {
                 }
                 let mut distribution = HashMap::with_capacity(2);
                 distribution.insert(
-                    crate::test_utils::parse_address_from_string(
-                        "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-                    ),
+                    parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"),
                     600u128,
                 );
                 distribution.insert(
-                    crate::test_utils::parse_address_from_string(
-                        "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
-                    ),
+                    parse_address_from_string("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"),
                     400u128,
                 );
                 Ok(PplnsWeights::without_levels(distribution))
@@ -6953,9 +6934,7 @@ mod tests {
     /// valid here too, or nodes with different configs would split.
     #[test]
     fn test_validate_bitcoin_payout_accepts_another_pools_signature() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
         let mut share_block = TestShareBlockBuilder::new()
             .miner_pubkey("020202020202020202020202020202020202020202020202020202020202020202")
             .build();
@@ -7008,9 +6987,7 @@ mod tests {
     /// blocks are valid everywhere.
     #[test]
     fn test_validate_bitcoin_payout_accepts_empty_signature() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
         let mut share_block = TestShareBlockBuilder::new()
             .miner_pubkey("020202020202020202020202020202020202020202020202020202020202020202")
             .build();
@@ -7061,9 +7038,7 @@ mod tests {
 
     #[test]
     fn test_validate_bitcoin_payout_with_one_satoshi_coinbase() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
 
         let mut share_block = TestShareBlockBuilder::new()
             .miner_pubkey("020202020202020202020202020202020202020202020202020202020202020202")
@@ -7122,21 +7097,12 @@ mod tests {
 
     #[test]
     fn test_validate_bitcoin_payout_with_transactions_donation_and_fees() {
-        let miner_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
-        let miner_b = crate::test_utils::parse_address_from_string(
-            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
-        );
-        let miner_c = crate::test_utils::parse_address_from_string(
-            "bc1q34aq5drpuwy3wgl9lhup9892qp6svr8ldzyy7c",
-        );
-        let donation_address = crate::test_utils::parse_address_from_string(
-            "bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h",
-        );
-        let fee_address = crate::test_utils::parse_address_from_string(
-            "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
-        );
+        let miner_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        let miner_b = parse_address_from_string("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+        let miner_c = parse_address_from_string("bc1q34aq5drpuwy3wgl9lhup9892qp6svr8ldzyy7c");
+        let donation_address =
+            parse_address_from_string("bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h");
+        let fee_address = parse_address_from_string("bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu");
 
         // At height 840000 the subsidy is 3.125 BTC = 312_500_000 sats.
         // Two regular transactions contribute 100_000 sats total in fees.
@@ -8493,7 +8459,7 @@ mod tests {
             PubkeyHash::from_byte_array([0x41; 20]),
             Network::Regtest,
         ));
-        let donation = crate::config::bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest);
+        let donation = bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest);
         let fee = PayoutAddress::from(Address::p2pkh(
             PubkeyHash::from_byte_array([0x42; 20]),
             Network::Regtest,
@@ -8507,7 +8473,7 @@ mod tests {
         base.header.fee = Some(100);
         base.header.bitcoin_height = 200;
         let alone = paying_share_alone_weights_for_header(&base.header).unwrap();
-        let share = crate::test_utils::build_test_share_paying(base, &alone, 5_000_000_000, None);
+        let share = build_test_share_paying(base, &alone, 5_000_000_000, None);
 
         let anchor = share.header.prev_share_blockhash;
         let bch_prev = share.header.bitcoin_header.prev_blockhash;
@@ -8537,15 +8503,13 @@ mod tests {
         base.header.miner_address = ShareOwner::CashP2pkh([0x41; 20]);
         base.header.miner_bitcoin_address = miner_payout;
         base.header.bitcoin_height = 200;
-        let genesis_key =
-            crate::shares::bch_genesis::build(p2poolv2_wallet::bch_share::BchShareNetwork::Regtest)
-                .unwrap()
-                .header
-                .miner_bitcoin_address;
+        let genesis_key = bch_genesis::build(BchShareNetwork::Regtest)
+            .unwrap()
+            .header
+            .miner_bitcoin_address;
         let genesis_weights =
             PplnsWeights::without_levels(HashMap::from([(genesis_key, 1_000u128)]));
-        let share =
-            crate::test_utils::build_test_share_paying(base, &genesis_weights, 5_000_000_000, None);
+        let share = build_test_share_paying(base, &genesis_weights, 5_000_000_000, None);
 
         let anchor = share.header.prev_share_blockhash;
         let bch_prev = share.header.bitcoin_header.prev_blockhash;

@@ -1021,8 +1021,7 @@ impl MiningChannels {
         if kind == ChannelKind::Extended
             && let Some(prepared) = &current
         {
-            // The coinbase this channel mines carries its own donation and
-            // payout address (when paying the paying share alone).
+            // The coinbase this channel mines carries its own donation.
             let miner_prepared =
                 match prepared.for_miner(donation, validated.parsed_address.as_ref()) {
                     Ok(miner_prepared) => miner_prepared,
@@ -1223,8 +1222,7 @@ impl MiningChannels {
             .channels
             .get_mut(&channel_id)
             .ok_or("job for an unknown channel")?;
-        // The channel's own donation, and its payout address when paying
-        // the paying share alone.
+        // The channel's own donation, when its identity chose one.
         let miner_prepared = prepared
             .for_miner(
                 channel.session.donation,

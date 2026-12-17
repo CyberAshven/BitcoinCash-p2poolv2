@@ -11,14 +11,16 @@ use crate::pool_difficulty::{AsertParent, MockPoolDifficulty};
 use crate::shares::bch_carried_headers::accept_carried;
 use crate::shares::bch_headers::KnownBchHeader;
 use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
+use crate::shares::coinbase_proof::CoinbaseProof;
 use crate::shares::validation::{FailureKind, ShareValidator};
 use crate::shares::weak::{
     GENESIS_WEAK_RATIO, WEAK_DEPTH, WEAK_RATIO_MAX, WEAK_RATIO_UNIT, WeakSummary, next_weak_ratio,
 };
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::test_utils::{
-    TestShareBlockBuilder, TestWeakShare, build_test_weak_share, build_test_weak_share_paying,
-    build_test_weak_share_wanting, confirm_test_block, setup_test_chain_store_handle,
+    TestShareBlockBuilder, TestWeakShare, build_test_share_paying, build_test_weak_share,
+    build_test_weak_share_paying, build_test_weak_share_wanting, confirm_test_block,
+    setup_test_chain_store_handle,
 };
 use crate::utils::time_provider::TestTimeProvider;
 use bitcoin::block::{self, Header};
@@ -1489,8 +1491,8 @@ fn weak_share_paying_weights(
     base.header.weak_ratio = GENESIS_WEAK_RATIO;
     base.header.time = WEAK_TIME;
     base.header.bitcoin_height = 1;
-    base.header.coinbase_proof = crate::shares::coinbase_proof::CoinbaseProof::default();
-    let built = crate::test_utils::build_test_share_paying(base, weights, 5_000_000_000, None);
+    base.header.coinbase_proof = CoinbaseProof::default();
+    let built = build_test_share_paying(base, weights, 5_000_000_000, None);
     WeakShare {
         header: built.header,
         coinbase_script_sig: built.bitcoin_coinbase.input[0].script_sig.clone(),
