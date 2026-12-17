@@ -227,5 +227,185 @@
         "value": 97023
       }
     ]
+  },
+  "bch_main_chain_fallback": {
+    "description": "Bitcoin Cash main-chain fallback (main-chain-half) on regtest: anchor s4 builds on BCH block c2, while s3, s2 and s1 build on competing fork f3 (parent f2 -> c1 -> c0). The paying chain c2 holds 2 of 8 non-genesis window work (less than half), so the window also pays main chain f3 (work 6) and all four non-genesis shares earn equal weight 20, while genesis s0 remains unpaid.",
+    "network": "regtest",
+    "coinbase_value": 200000,
+    "bch_blocks_note": "Accounting fixtures, not a header chain that passes the header rules: c1, c2, f2 and f3 do not meet their bits. A port stores them as known headers for this vector. Each header is version 0x20000000 with an all-zero merkle root and the time, bits and nonce given; hash_hex is the double SHA-256 of those 80 bytes in internal byte order.",
+    "bch_blocks": {
+      "c0": {
+        "hash_hex": "463e12d1ff5a5bb487ddd7a71251999475a7e228853a3682a7f5a68abd54673b",
+        "prev_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+        "height": 0,
+        "time": 1700000000,
+        "bits_compact_hex": "203fffff",
+        "nonce": 0,
+        "ticks": 0,
+        "next_interval": 600
+      },
+      "c1": {
+        "hash_hex": "3ea273ddb054e8938c1712ca5ca8b8f157476dd429389ef854f77f0b4462e3e2",
+        "prev_hex": "463e12d1ff5a5bb487ddd7a71251999475a7e228853a3682a7f5a68abd54673b",
+        "height": 1,
+        "time": 1700000600,
+        "bits_compact_hex": "203fffff",
+        "nonce": 1,
+        "ticks": 600,
+        "next_interval": 600
+      },
+      "c2": {
+        "hash_hex": "eaa92286039d7b23e4a5ffa6403573c3da40e80bca0e00789eadcf0c3e87ee89",
+        "prev_hex": "3ea273ddb054e8938c1712ca5ca8b8f157476dd429389ef854f77f0b4462e3e2",
+        "height": 2,
+        "time": 1700001200,
+        "bits_compact_hex": "203fffff",
+        "nonce": 2,
+        "ticks": 1200,
+        "next_interval": 600
+      },
+      "f2": {
+        "hash_hex": "4764abeda57013986bcb84e2e1d898e0e34d82f3fc70dfa36a42b44ce8a0f57d",
+        "prev_hex": "3ea273ddb054e8938c1712ca5ca8b8f157476dd429389ef854f77f0b4462e3e2",
+        "height": 2,
+        "time": 1700001200,
+        "bits_compact_hex": "203fffff",
+        "nonce": 22,
+        "ticks": 1200,
+        "next_interval": 600
+      },
+      "f3": {
+        "hash_hex": "5461efdfbbc094c589710d52bf7efe4f8e988f7bc7bbada406020aa354214bad",
+        "prev_hex": "4764abeda57013986bcb84e2e1d898e0e34d82f3fc70dfa36a42b44ce8a0f57d",
+        "height": 3,
+        "time": 1700001800,
+        "bits_compact_hex": "203fffff",
+        "nonce": 23,
+        "ticks": 1800,
+        "next_interval": 600
+      }
+    },
+    "shares": {
+      "s0": {
+        "height": 0,
+        "prev": null,
+        "bch_prev": null,
+        "payee": "miner_e",
+        "bch_nonce": 3915995025,
+        "header_hex": "000000000000000000000000000000000000000000000000000000000000000000011976a9144747e8746cddb33b0f7f95a90f89f89fb387cbb688ac20144747e8746cddb33b0f7f95a90f89f89fb387cbb60100000001000000ffff7f2000040000ffff7f20010000040000000000000000000000000000000000000000000000000000000000000000000000000002000000000000000000000000000000000000000000000000000000000000000000000026948fd76b4ec30bb59e2fb9b78c88a3436e58e9645ce4d9d3c4f19b22d65e55ae77031effff3f20915769e9ffff7f2000f153650000000000000100000000000000acff7f49d4c8bc1fbef8cbc8ca5485192d8c221042e45b7ce3f5f70ee534501e800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "0d73824dc43fb8154d03bc9e4c203793281aae848cc4c05a2d72e87d9cf24f3a"
+      },
+      "s1": {
+        "height": 1,
+        "prev": "s0",
+        "bch_prev": "f3",
+        "payee": "miner_d",
+        "bch_nonce": 3915995026,
+        "header_hex": "0d73824dc43fb8154d03bc9e4c203793281aae848cc4c05a2d72e87d9cf24f3a00011976a914c42e7ef92fdb603af844d064faad95db9bcdfd3d88ac2014c42e7ef92fdb603af844d064faad95db9bcdfd3d0100000001000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000005461efdfbbc094c589710d52bf7efe4f8e988f7bc7bbada406020aa354214bad9770212680c0014621491377374b4ac1a1ff0b2372b1e4955771c0cece776173ae77031effff3f20925769e9ffff7f2000f1536500000000000001000000000000004d466a1ffa2b8bec2c26e597698ed2885fe8365cdbdeb1a888b20ab2765866d6800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "c9d2d014c039f849ce27f15484d2b66dc80ef4a4df484f0f070ced9e61606577"
+      },
+      "s2": {
+        "height": 2,
+        "prev": "s1",
+        "bch_prev": "f3",
+        "payee": "miner_c",
+        "bch_nonce": 3915995025,
+        "header_hex": "c9d2d014c039f849ce27f15484d2b66dc80ef4a4df484f0f070ced9e6160657700011976a9147dd65592d0ab2fe0d0257d571abf032cd9db93dc88ac20147dd65592d0ab2fe0d0257d571abf032cd9db93dc0100000001000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000005461efdfbbc094c589710d52bf7efe4f8e988f7bc7bbada406020aa354214bad7b879df50ad36c70ec9f26a1efeffae2202ea7ed11c86ac545e8d336d2f9e910ae77031effff3f20915769e9ffff7f2000f153650000000000000100000000000000fd9a5d8a8acfcb9fc0cba337d0d7dea89cf2373e5b2d3d288fe996956c91257f800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "6ce4de7f16043c88aff3623e3ac5a542a20112e9248278d9a6f29a5fa2060a7a"
+      },
+      "s3": {
+        "height": 3,
+        "prev": "s2",
+        "bch_prev": "f3",
+        "payee": "miner_b",
+        "bch_nonce": 3915995025,
+        "header_hex": "6ce4de7f16043c88aff3623e3ac5a542a20112e9248278d9a6f29a5fa2060a7a00011976a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac201406afd46bcdfd22ef94ac122aa11f241244a37ecc0100000001000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000005461efdfbbc094c589710d52bf7efe4f8e988f7bc7bbada406020aa354214bad4337563800590e91642771b77b6a89000c0f40f401cf1691c1ffe5f1cc452c6bae77031effff3f20915769e9ffff7f2000f153650000000000000100000000000000de01faca2269d87833d0c370eabab5853765af53d116ed5f8ad061b5aceea401800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "1f3d4f5b76015ae10a77ade3cb936c167e658fcc15b6178002a34dedc2bd44aa"
+      },
+      "s4": {
+        "height": 4,
+        "prev": "s3",
+        "bch_prev": "c2",
+        "payee": "miner_a",
+        "bch_nonce": 3915995025,
+        "header_hex": "1f3d4f5b76015ae10a77ade3cb936c167e658fcc15b6178002a34dedc2bd44aa00011976a914751e76e8199196d454941c45d1b3a323f1433bd688ac2014751e76e8199196d454941c45d1b3a323f1433bd60100000001000000ffff7f2000040000ffff7f20010000040000000000000000000000000000000000000000000000000000000000000000000000000002000000eaa92286039d7b23e4a5ffa6403573c3da40e80bca0e00789eadcf0c3e87ee89f8c6834bf6e4453b569c2e0a4b264d22c7d163518c338134f390c0b32f5eaa39ae77031effff3f20915769e9ffff7f2000f1536500000000000001000000000000008cecf218a46f30c464aea4e7cc2a683733af38b3fbc7bb8348d1c90b589f12bb800000000000000000000000000000000000000000000000000000000000000000000000",
+        "blockhash_hex": "fbef492981972ea59b2117a669287e29fa6a48bb7ffa01c8cb9d9ef80a862e42"
+      }
+    },
+    "paying_block": {
+      "bits_compact_hex": "203fffff",
+      "bch_prev": "c2",
+      "difficulty": 2
+    },
+    "window": {
+      "anchor": "s4",
+      "maturity_skip": 0,
+      "max_window_shares": 10
+    },
+    "weights": {
+      "miner_a": "20",
+      "miner_b": "20",
+      "miner_c": "20",
+      "miner_d": "20"
+    },
+    "outputs": [
+      {
+        "payee": "miner_b",
+        "script_hex": "76a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac",
+        "value": 50000
+      },
+      {
+        "payee": "miner_a",
+        "script_hex": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+        "value": 50000
+      },
+      {
+        "payee": "miner_c",
+        "script_hex": "76a9147dd65592d0ab2fe0d0257d571abf032cd9db93dc88ac",
+        "value": 50000
+      },
+      {
+        "payee": "miner_d",
+        "script_hex": "76a914c42e7ef92fdb603af844d064faad95db9bcdfd3d88ac",
+        "value": 50000
+      }
+    ]
+  },
+  "bch_paying_share_alone": {
+    "description": "Genesis unpaid and paying share alone fallback (genesis-unpaid): a share at height 1 builds on genesis (all-zero BCH prev). The window signals PaysNoEntry and paying_share_alone_weights splits DIFFICULTY_SCALE (10) by the paying share's own 100 bp donation and 200 bp fee (after donation), with no payout level draw.",
+    "network": "regtest",
+    "coinbase_value": 200000,
+    "paying_share": {
+      "prev": "s0",
+      "bch_prev": "c1",
+      "payee": "miner_a",
+      "donation_basis_points": 100,
+      "fee_basis_points": 200,
+      "header_hex": "0d73824dc43fb8154d03bc9e4c203793281aae848cc4c05a2d72e87d9cf24f3a00011976a914751e76e8199196d454941c45d1b3a323f1433bd688ac2014751e76e8199196d454941c45d1b3a323f1433bd60100000001000000ffff7f2000040000ffff7f200100000400000000000000000000000000000000000000000000000000000000000000000000000000020000003ea273ddb054e8938c1712ca5ca8b8f157476dd429389ef854f77f0b4462e3e26248bb4181d5d6a86bf60786aab9fc311e0d4f43e813f03cc3d9f0277d6ce69eae77031effff3f20915769e9ffff7f2000f1536501011976a914b25a2f0a68073fad864f684bf26e350b4526354b88ac640001011976a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88acc80001000000000000008cecf218a46f30c464aea4e7cc2a683733af38b3fbc7bb8348d1c90b589f12bb800000000000000000000000000000000000000000000000000000000000000000000000",
+      "blockhash_hex": "15c193ce0f677df20f4f8abd138208b6fe3087e1e25db3bb409ac50f93d717f8"
+    },
+    "weights": {
+      "donation": "10000000",
+      "fee": "19800000",
+      "miner_a": "970200000",
+      "total": "1000000000"
+    },
+    "outputs": [
+      {
+        "payee": "donation",
+        "script_hex": "76a914b25a2f0a68073fad864f684bf26e350b4526354b88ac",
+        "value": 2000
+      },
+      {
+        "payee": "fee",
+        "script_hex": "76a91406afd46bcdfd22ef94ac122aa11f241244a37ecc88ac",
+        "value": 3960
+      },
+      {
+        "payee": "miner_a",
+        "script_hex": "76a914751e76e8199196d454941c45d1b3a323f1433bd688ac",
+        "value": 194040
+      }
+    ]
   }
 }

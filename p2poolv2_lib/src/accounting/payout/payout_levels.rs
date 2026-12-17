@@ -50,11 +50,10 @@ pub const PAYOUT_LEVEL_FLOOR: u64 = 546;
 pub const BCH_PAYOUT_LEVELS_RULE_TAG: &str = "levels-546x2-k1";
 
 /// The genesis share's payout level: the lowest a share may carry. Genesis
-/// is paid only when nothing else in the window is
-/// (`BCH_GENESIS_LAST_RESORT_RULE_TAG`), and then it is paid the whole
-/// coinbase, so its level never draws. A stored genesis is read by the same
-/// decode as any other header, which refuses a level below
-/// [`MIN_PAYOUT_LEVEL`].
+/// is never paid (`BCH_GENESIS_UNPAID_RULE_TAG`), and a window that pays no
+/// entry pays the paying share alone with no draw, so genesis's level never
+/// draws. A stored genesis is read by the same decode as any other header,
+/// which refuses a level below [`MIN_PAYOUT_LEVEL`].
 pub const GENESIS_PAYOUT_LEVEL: u8 = MIN_PAYOUT_LEVEL;
 
 /// The bytes the draw's seed hashes before the parent share hash.

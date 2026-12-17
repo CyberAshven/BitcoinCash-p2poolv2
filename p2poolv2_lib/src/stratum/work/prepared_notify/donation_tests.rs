@@ -5,11 +5,11 @@
 //! A Bitcoin Cash miner's own donation, chosen with `donation=` at login.
 
 use super::*;
-use crate::config::{BitcoinCashNetwork, example_donation_address};
+use crate::config::{BitcoinCashNetwork, Chain, example_donation_address};
 use crate::stratum::work::coinbase::parse_bitcoin_coinbase_fields;
 use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
 use crate::stratum::work::tracker::start_tracker_actor;
-use crate::test_utils::{test_bch_prepared, test_bch_prepared_with_cuts};
+use crate::test_utils::{test_bch_prepared, test_bch_prepared_with_cuts, test_share_chain_id};
 use bitcoin::Address;
 use bitcoin::{Amount, Network, PubkeyHash, Transaction};
 use p2poolv2_wallet::payout_address::PayoutAddress;
@@ -31,14 +31,25 @@ fn node_at_the_defaults() -> Arc<PreparedNotifyParams> {
 /// Insert one miner's job on `prepared` and return its commitment and the
 /// coinbase the miner hashes.
 fn mine(prepared: &PreparedNotifyParams) -> (ShareCommitment, Transaction) {
+    mine_as(
+        prepared,
+        &PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([1; 20]),
+            Network::Regtest,
+        )),
+    )
+}
+
+/// [`mine`] for the miner paid to `payout`, as a session with that payout
+/// address inserts its job.
+fn mine_as(
+    prepared: &PreparedNotifyParams,
+    payout: &PayoutAddress,
+) -> (ShareCommitment, Transaction) {
     let tracker = start_tracker_actor();
-    let payout = PayoutAddress::from(Address::p2pkh(
-        PubkeyHash::from_byte_array([1; 20]),
-        Network::Regtest,
-    ));
     let (job_id, _) = insert_miner_job(
         prepared,
-        Some(&payout),
+        Some(payout),
         Some(ShareOwner::CashP2pkh([0x22; 20])),
         None,
         None,
@@ -98,8 +109,8 @@ fn rebuilt_by_a_peer(
 #[test]
 fn no_choice_and_the_nodes_own_donation_use_the_nodes_params() {
     let prepared = node_at_the_defaults();
-    assert!(prepared.for_miner_donation(None).unwrap().is_none());
-    assert!(prepared.for_miner_donation(Some(100)).unwrap().is_none());
+    assert!(prepared.for_miner(None, None).unwrap().is_none());
+    assert!(prepared.for_miner(Some(100), None).unwrap().is_none());
 }
 
 /// A coinbase's outputs but the last, the share commitment, which commits to
@@ -124,7 +135,7 @@ fn pays_a_cut_output(coinbase: &Transaction) -> bool {
 #[tokio::test]
 async fn opting_out_commits_no_donation_and_keeps_the_fee() {
     let prepared = node_at_the_defaults();
-    let opted_out = prepared.for_miner_donation(Some(0)).unwrap().unwrap();
+    let opted_out = prepared.for_miner(Some(0), None).unwrap().unwrap();
     let (commitment, coinbase) = mine(&opted_out);
     let (_, node_coinbase) = mine(&prepared);
 
@@ -158,7 +169,7 @@ async fn opting_out_commits_no_donation_and_keeps_the_fee() {
 #[tokio::test]
 async fn a_half_percent_donation_is_committed_in_the_share() {
     let prepared = node_at_the_defaults();
-    let chosen = prepared.for_miner_donation(Some(50)).unwrap().unwrap();
+    let chosen = prepared.for_miner(Some(50), None).unwrap().unwrap();
     let (commitment, coinbase) = mine(&chosen);
     let (_, node_coinbase) = mine(&prepared);
 
@@ -184,7 +195,7 @@ async fn a_half_percent_donation_is_committed_in_the_share() {
 #[tokio::test]
 async fn the_node_cannot_override_the_miners_choice() {
     let generous_node = test_bch_prepared_with_cuts(Some(1_000), None, None);
-    let opted_out = generous_node.for_miner_donation(Some(0)).unwrap().unwrap();
+    let opted_out = generous_node.for_miner(Some(0), None).unwrap().unwrap();
     let (commitment, coinbase) = mine(&opted_out);
     assert_eq!(commitment.donation, None);
     assert_eq!(
@@ -194,7 +205,7 @@ async fn the_node_cannot_override_the_miners_choice() {
 
     let node_without_donation = test_bch_prepared();
     let chosen = node_without_donation
-        .for_miner_donation(Some(200))
+        .for_miner(Some(200), None)
         .unwrap()
         .unwrap();
     let (commitment, coinbase) = mine(&chosen);
@@ -211,7 +222,7 @@ async fn the_node_cannot_override_the_miners_choice() {
 #[tokio::test]
 async fn a_ten_percent_donation_beside_a_ten_percent_fee() {
     let prepared = test_bch_prepared_with_cuts(Some(100), Some(fee_address()), Some(1_000));
-    let chosen = prepared.for_miner_donation(Some(1_000)).unwrap().unwrap();
+    let chosen = prepared.for_miner(Some(1_000), None).unwrap().unwrap();
     let (commitment, coinbase) = mine(&chosen);
 
     assert_eq!(commitment.donation, Some(1_000));
@@ -228,7 +239,7 @@ fn choices_off_the_half_percent_steps_or_above_the_cap_are_refused() {
     let prepared = node_at_the_defaults();
     for basis_points in [25, 101, 1_050, u16::MAX] {
         assert!(
-            prepared.for_miner_donation(Some(basis_points)).is_err(),
+            prepared.for_miner(Some(basis_points), None).is_err(),
             "{basis_points}"
         );
     }
@@ -239,9 +250,9 @@ fn choices_off_the_half_percent_steps_or_above_the_cap_are_refused() {
 #[test]
 fn one_rebuild_per_choice_is_shared() {
     let prepared = node_at_the_defaults();
-    let first = prepared.for_miner_donation(Some(0)).unwrap().unwrap();
-    let second = prepared.for_miner_donation(Some(0)).unwrap().unwrap();
-    let other = prepared.for_miner_donation(Some(50)).unwrap().unwrap();
+    let first = prepared.for_miner(Some(0), None).unwrap().unwrap();
+    let second = prepared.for_miner(Some(0), None).unwrap().unwrap();
+    let other = prepared.for_miner(Some(50), None).unwrap().unwrap();
 
     assert!(Arc::ptr_eq(&first, &second));
     assert!(!Arc::ptr_eq(&first, &other));
@@ -262,9 +273,9 @@ fn one_rebuild_per_choice_is_shared() {
 #[test]
 fn a_rebuild_is_not_rebuilt() {
     let prepared = node_at_the_defaults();
-    let opted_out = prepared.for_miner_donation(Some(0)).unwrap().unwrap();
-    assert!(opted_out.for_miner_donation(Some(0)).unwrap().is_none());
-    assert!(opted_out.for_miner_donation(Some(50)).is_err());
+    let opted_out = prepared.for_miner(Some(0), None).unwrap().unwrap();
+    assert!(opted_out.for_miner(Some(0), None).unwrap().is_none());
+    assert!(opted_out.for_miner(Some(50), None).is_err());
 }
 
 /// Params built without `miner_donations`, as on Bitcoin, in Hydrapool mode
@@ -295,14 +306,252 @@ fn params_without_miner_donations_refuse_a_choice() {
     .build()
     .unwrap();
 
-    assert!(prepared.for_miner_donation(None).unwrap().is_none());
-    assert!(prepared.for_miner_donation(Some(0)).unwrap().is_none());
-    let Err(error) = prepared.for_miner_donation(Some(50)) else {
+    assert!(prepared.for_miner(None, None).unwrap().is_none());
+    assert!(prepared.for_miner(Some(0), None).unwrap().is_none());
+    let Err(error) = prepared.for_miner(Some(50), None) else {
         panic!("a choice was accepted without miner donations");
     };
     assert!(
         error.message.contains("donation_address set"),
         "{}",
         error.message
+    );
+}
+
+fn node_paying_share_alone(base_payout: &PayoutAddress) -> Arc<PreparedNotifyParams> {
+    let template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let donation_address = example_donation_address(BitcoinCashNetwork::Regtest);
+    let fee = fee_address();
+    let weights = paying_share_alone_weights(
+        base_payout,
+        Some(&donation_address),
+        Some(100),
+        Some(&fee),
+        Some(100),
+    )
+    .unwrap();
+    let payout_split = PayoutSplit::for_chain(Chain::BitcoinCash, false);
+    let payouts = build_pplns_outputs(
+        template.coinbasevalue,
+        &weights,
+        &Some(donation_address.clone()),
+        Some(100),
+        &Some(fee.clone()),
+        Some(100),
+        payout_split,
+    )
+    .unwrap();
+    Arc::new(
+        PreparedNotifyParamsBuilder::new(Arc::new(template), payouts, b"P2Poolv2", true)
+            .share_chain_id(Some(test_share_chain_id()))
+            .pplns_weights(Some(weights))
+            .payout_split(payout_split)
+            .bits(CompactTarget::from_consensus(0x2100_ffff))
+            .donation_address(Some(donation_address.clone()))
+            .donation(Some(100))
+            .fee_address(Some(fee))
+            .fee(Some(100))
+            .include_merge_mining(true)
+            .miner_donations(Some(donation_address))
+            .paying_share_alone(Some(base_payout.clone()))
+            .build()
+            .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn paying_share_alone_rebuilds_per_miner_payout_and_caches() {
+    let node_payout = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x10; 20]),
+        Network::Regtest,
+    ));
+    let miner_a = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x21; 20]),
+        Network::Regtest,
+    ));
+    let miner_b = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let prepared = node_paying_share_alone(&node_payout);
+
+    assert!(prepared.pays_paying_share_alone());
+    assert!(prepared.for_miner(None, None).unwrap().is_none());
+    assert!(
+        prepared
+            .for_miner(None, Some(&node_payout))
+            .unwrap()
+            .is_none()
+    );
+
+    let for_a = prepared.for_miner(None, Some(&miner_a)).unwrap().unwrap();
+    let for_a_again = prepared.for_miner(None, Some(&miner_a)).unwrap().unwrap();
+    let for_b = prepared.for_miner(None, Some(&miner_b)).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&for_a, &for_a_again));
+    assert!(!Arc::ptr_eq(&for_a, &for_b));
+    assert!(for_a.pays_paying_share_alone());
+    assert!(for_b.pays_paying_share_alone());
+
+    let (commitment_a, coinbase_a) = mine_as(&for_a, &miner_a);
+    let (commitment_b, coinbase_b) = mine_as(&for_b, &miner_b);
+    assert_eq!(commitment_a.miner_bitcoin_address, miner_a);
+    assert_eq!(commitment_b.miner_bitcoin_address, miner_b);
+    // A peer pays the share alone from its committed payout and cuts.
+    let weights_a = paying_share_alone_weights(
+        &commitment_a.miner_bitcoin_address,
+        commitment_a.donation_address.as_ref(),
+        commitment_a.donation,
+        commitment_a.fee_address.as_ref(),
+        commitment_a.fee,
+    )
+    .unwrap();
+    assert_eq!(for_a.pplns_weights.as_deref(), Some(&weights_a));
+    assert_eq!(
+        rebuilt_by_a_peer(&for_a, &commitment_a, &coinbase_a),
+        coinbase_a
+    );
+    assert_eq!(
+        rebuilt_by_a_peer(&for_b, &commitment_b, &coinbase_b),
+        coinbase_b
+    );
+    assert!(
+        coinbase_a
+            .output
+            .iter()
+            .any(|output| output.script_pubkey == miner_a.script_pubkey())
+    );
+    assert!(
+        !coinbase_a
+            .output
+            .iter()
+            .any(|output| output.script_pubkey == miner_b.script_pubkey())
+    );
+    assert!(
+        coinbase_b
+            .output
+            .iter()
+            .any(|output| output.script_pubkey == miner_b.script_pubkey())
+    );
+
+    let custom_donation_a = prepared
+        .for_miner(Some(50), Some(&miner_a))
+        .unwrap()
+        .unwrap();
+    let (commitment_custom, coinbase_custom) = mine_as(&custom_donation_a, &miner_a);
+    assert_eq!(commitment_custom.donation, Some(50));
+    assert_eq!(
+        rebuilt_by_a_peer(&custom_donation_a, &commitment_custom, &coinbase_custom),
+        coinbase_custom
+    );
+    assert!(
+        coinbase_custom
+            .output
+            .iter()
+            .any(|output| output.script_pubkey == miner_a.script_pubkey())
+    );
+
+    let declared_b = prepared
+        .declared_outputs_for_miner(
+            prepared.template.coinbasevalue,
+            &MergeMiningCommitment::empty(),
+            &miner_b,
+        )
+        .unwrap();
+    assert!(
+        declared_b
+            .outputs
+            .iter()
+            .any(|pair| pair.address.script_pubkey() == miner_b.script_pubkey())
+    );
+    assert!(
+        !declared_b
+            .outputs
+            .iter()
+            .any(|pair| pair.address.script_pubkey() == node_payout.script_pubkey())
+    );
+}
+
+/// Below the cap, a new miner's params are kept for the next miner with the
+/// same payout: the template then holds exactly the cap.
+#[test]
+fn paying_share_alone_keeps_a_new_variant_below_the_cap() {
+    let node_payout = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x10; 20]),
+        Network::Regtest,
+    ));
+    let miner = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x21; 20]),
+        Network::Regtest,
+    ));
+    let prepared = node_paying_share_alone(&node_payout);
+    let alone = prepared.paying_share_alone.as_deref().unwrap();
+    alone
+        .variants
+        .lock()
+        .unwrap()
+        .extend((0..MAX_PAYING_SHARE_ALONE_VARIANTS - 1).map(|index| {
+            (
+                (ScriptBuf::from_bytes(vec![index as u8]), None),
+                Arc::clone(&prepared),
+            )
+        }));
+
+    let first = prepared.for_miner(None, Some(&miner)).unwrap().unwrap();
+    let again = prepared.for_miner(None, Some(&miner)).unwrap().unwrap();
+
+    assert_eq!(
+        alone.variants.lock().unwrap().len(),
+        MAX_PAYING_SHARE_ALONE_VARIANTS
+    );
+    assert!(Arc::ptr_eq(&first, &again));
+    assert!(
+        first
+            .pplns_weights
+            .as_deref()
+            .is_some_and(|weights| weights.weights.contains_key(&miner))
+    );
+}
+
+/// At the cap, a new miner still gets params paying it alone, rebuilt for
+/// each call and not kept, so the template holds no more.
+#[test]
+fn paying_share_alone_keeps_no_variant_at_the_cap() {
+    let node_payout = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x10; 20]),
+        Network::Regtest,
+    ));
+    let miner = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x21; 20]),
+        Network::Regtest,
+    ));
+    let prepared = node_paying_share_alone(&node_payout);
+    let alone = prepared.paying_share_alone.as_deref().unwrap();
+    alone
+        .variants
+        .lock()
+        .unwrap()
+        .extend((0..MAX_PAYING_SHARE_ALONE_VARIANTS).map(|index| {
+            (
+                (ScriptBuf::from_bytes(vec![index as u8]), None),
+                Arc::clone(&prepared),
+            )
+        }));
+
+    let first = prepared.for_miner(None, Some(&miner)).unwrap().unwrap();
+    let again = prepared.for_miner(None, Some(&miner)).unwrap().unwrap();
+
+    assert_eq!(
+        alone.variants.lock().unwrap().len(),
+        MAX_PAYING_SHARE_ALONE_VARIANTS
+    );
+    assert!(!Arc::ptr_eq(&first, &again));
+    assert!(
+        first
+            .pplns_weights
+            .as_deref()
+            .is_some_and(|weights| weights.weights.contains_key(&miner))
     );
 }

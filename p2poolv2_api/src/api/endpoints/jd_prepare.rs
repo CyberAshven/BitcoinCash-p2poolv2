@@ -10,6 +10,7 @@
 
 use crate::api::{error::ApiError, server::AppState};
 use axum::{Json, extract::State};
+use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::paying_share_alone_weights;
 use p2poolv2_lib::address::{bch_share, share_owner::ShareOwner};
 use p2poolv2_lib::config::{BitcoinCashNetwork, Chain, parse_payout_address};
 use p2poolv2_lib::shares::{
@@ -122,14 +123,27 @@ pub(crate) async fn prepare(
         .previous_hash
         .parse()
         .map_err(|_| ApiError::BadRequest("invalid previous block hash".into()))?;
-    let weights = window
+    let weights = match window
         .preparation_weights(
             anchor,
             request.nbits,
             previous_hash,
             &state.chain_store_handle,
         )
-        .await?;
+        .await?
+    {
+        Some(weights) => weights,
+        None => Arc::new(
+            paying_share_alone_weights(
+                &commitment.miner_bitcoin_address,
+                commitment.donation_address.as_ref(),
+                commitment.donation,
+                commitment.fee_address.as_ref(),
+                commitment.fee,
+            )
+            .map_err(|error| ApiError::BadRequest(error.into()))?,
+        ),
+    };
     let script_head = hex::decode(&request.script_head)
         .map_err(|_| ApiError::BadRequest("invalid script head".into()))?;
     let descriptor = BchCoinbase {

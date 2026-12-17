@@ -17,7 +17,7 @@ share and share transaction inside these messages are in
 [03](03-share-format.md); when each message is sent is in
 [08](08-sync-and-relay.md).
 
-Source of truth: commit `c1ac39f9` (branch `alpha`). All paths are relative
+Source of truth: commit `1224d8ac` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding
@@ -26,7 +26,7 @@ Messages use Bitcoin consensus encoding, as implemented by rust-bitcoin
 0.32 (`Encodable` and `Decodable`; `lib/node/messages.rs:96`, "P2P network
 messages, encoded using bitcoin consensus_encode"). It is not bincode,
 protobuf or JSON. The `serde` derive on `GetData`
-(`lib/node/messages.rs:1173`) is for the local API and never reaches the
+(`lib/node/messages.rs:1216`) is for the local API and never reaches the
 wire.
 
 | Type in this section | Encoding |
@@ -60,7 +60,7 @@ There is no network magic and no command string; the first payload byte is
 the message discriminant. Built by `RawMessage::new_with_version` and its
 encoder (`lib/node/messages.rs:276`-`294`, `:1061`-`1071`); read by
 `ConsensusCodec::read_message`
-(`lib/node/behaviour/request_response.rs:317`-`374`).
+(`lib/node/behaviour/request_response.rs:318`-`374`).
 
 A receiver MUST, in this order:
 
@@ -68,18 +68,18 @@ A receiver MUST, in this order:
 2. Refuse the frame if `payload_len` exceeds `MAX_P2P_MESSAGE_SIZE`,
    2,195,456 bytes (2,144 KiB), before allocating or reading the payload
    (`lib/node/messages.rs:35`; check at
-   `lib/node/behaviour/request_response.rs:341`-`347`).
+   `lib/node/behaviour/request_response.rs:342`-`347`).
 3. Read exactly `payload_len` bytes.
 4. Refuse the frame if the checksum does not match
-   (`lib/node/behaviour/request_response.rs:353`-`361`).
+   (`lib/node/behaviour/request_response.rs:354`-`361`).
 5. Decode the payload as in this section, refusing it on any decoding error
-   or failed decoding check (`:363`-`365`).
+   or failed decoding check (`:364`-`365`).
 6. Refuse the frame if any payload byte is left over after the message
-   (`:366`-`371`).
+   (`:367`-`371`).
 
 A sender MUST NOT send a frame whose payload is larger than
 `MAX_P2P_MESSAGE_SIZE`. The reference encoder does not check this on send
-(`ConsensusCodec::write_message`, `:378`-`393`); its messages stay under
+(`ConsensusCodec::write_message`, `:379`-`393`); its messages stay under
 the limit by construction (section 10).
 
 A sender MUST NOT add bytes after the message. A receiver MUST refuse a
@@ -182,7 +182,7 @@ The count is checked before any header is read. 128 is
 `MAX_CARRIED_BCH_HEADERS` (`lib/shares/bch_carried_headers.rs:58`). A
 reference sender also keeps a share's message within the payload size
 (section 10): the largest Bitcoin Cash share carries at most 88 headers
-(`carried_header_room`, `lib/node/messages.rs:1217`).
+(`carried_header_room`, `lib/node/messages.rs:1266`).
 
 ### 5.4 Share block, share header, weak share
 
@@ -580,7 +580,7 @@ refuses them (section 2, step 6).
 The frame limit is sized for the two largest legitimate messages: a Bitcoin
 Cash `ShareBlock` with a 1,000,000-byte coinbase, 200 KiB of share
 transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
-`lib/shares/validation/mod.rs:224`) and up to `WEAK_BYTES` (983,040 bytes,
+`lib/shares/validation/mod.rs:228`) and up to `WEAK_BYTES` (983,040 bytes,
 960 KiB, `lib/shares/weak.rs:112`) of weak shares; and a full
 `ShareHeaders` answer of 620 worst-case headers
 (`lib/node/messages.rs:21`-`34`). The tests
@@ -589,7 +589,7 @@ transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
 (`lib/node/messages/tests.rs:131`, `:86`) guard the margin. Carried
 Bitcoin Cash headers take what the share leaves:
 `test_largest_bch_share_block_with_its_carried_header_room_fits_max_message_size`
-(`:1657`).
+(`:1686`).
 
 Lists without a count limit of their own (locators, `Inventory` hashes,
 share transactions in a share block) are bounded only by the frame size.
@@ -611,7 +611,7 @@ decoder refuses the bytes for the reason given. Hashes in the inputs are in
 display order, as the tests write them; on the wire they are reversed.
 
 A Bitcoin Cash node offers protocol version 1.1.0 alone (`protocol_versions`,
-`lib/node/behaviour/request_response.rs:178`-`182`), so on Bitcoin Cash the
+`lib/node/behaviour/request_response.rs:179`-`182`), so on Bitcoin Cash the
 `GetShareHeaders` resume presence byte is always on the wire. The 1.0.0
 vector below is Bitcoin only.
 
@@ -657,14 +657,14 @@ decoded as protocol version 1.1.0.
 |---|---|---|---|
 | `frame_payload_len_one_above_limit` | Frame header `01802100` + any checksum (the vector uses `00000000`) | `payload_len` 2,195,457 is one above the limit | `test_raw_message_rejects_oversized_payload_len`, `:191` |
 | `frame_ack_checksum_bit_flipped` | Any frame with one checksum bit flipped; the vector is the `Ack` frame `01000000` `2bd16b18` `09` | Checksum mismatch | `:38` |
-| `frame_ack_trailing_byte` | The `Ack` frame with one byte, `ff`, after its payload, `payload_len` and checksum covering both: `02000000` `0134fc0b` `09ff` | Bytes left over after the message (section 2, step 6) | `test_raw_message_rejects_trailing_payload_bytes`, `:57`; `test_codec_rejects_trailing_payload_bytes`, `lib/node/behaviour/request_response.rs:1377` |
-| `inventory_unknown_kind`, `get_data_unknown_kind` | `Inventory` body `03` (payload `0003`), or `GetData` body `03` (payload `0603`) | Unknown kind | `test_inventory_and_getdata_discriminant_3_fails_decode`, `:469` |
-| `get_share_headers_resume_presence_byte_2` | `0200` + 32 zero bytes + `02` | `GetShareHeaders` presence byte 2 | `test_get_share_headers_v1_1_rejects_invalid_resume_presence_byte`, `:331` |
-| `share_block_with_bch_no_headers`, `share_block_with_bch_129_headers` | `0b00`, or `0b81` + 129 x 80 bytes | Required BCH header list of 0 or of 129 headers | `test_carried_bch_header_count_outside_one_to_the_cap_is_rejected`, `:742` |
-| `get_carried_weak_shares_641_hashes`, `carried_weak_shares_641_weak_shares` | `0e` + hash + CompactSize 641 (`fd8102`) + 641 hashes; the same with `0f` | More than 640 weak hashes or weak shares | `test_carried_weak_shares_request_and_answer_round_trip`, `:974` |
-| `share_headers_621_branches` | `04` + CompactSize 621 (`fd6d02`) + 621 empty branches (`00` each) + header count `00` | Branch table above 620 | `test_share_header_batch_decode_rejects_branch_table_over_limit`, `:1026` (620 accepted, `:1040`) |
-| `share_headers_branch_index_outside_table` | `04` `00` `01` `0000`: 0 branches and one header naming branch 0. The decoder reads the branch index before the header, so it refuses the batch before any header byte | Branch index outside the table | `test_share_header_batch_decode_rejects_branch_index_outside_table`, `:1008` |
-| (none) | `ShareWithoutPayouts` whose coinbase has outputs, whose share carries weak shares whole, or whose header is not a Bitcoin Cash one | Section 6.15 | `test_share_without_payouts_decode_refuses_malformed_shares`, `:872` |
+| `frame_ack_trailing_byte` | The `Ack` frame with one byte, `ff`, after its payload, `payload_len` and checksum covering both: `02000000` `0134fc0b` `09ff` | Bytes left over after the message (section 2, step 6) | `test_raw_message_rejects_trailing_payload_bytes`, `:57`; `test_codec_rejects_trailing_payload_bytes`, `lib/node/behaviour/request_response.rs:1384` |
+| `inventory_unknown_kind`, `get_data_unknown_kind` | `Inventory` body `03` (payload `0003`), or `GetData` body `03` (payload `0603`) | Unknown kind | `test_inventory_and_getdata_discriminant_3_fails_decode`, `:470` |
+| `get_share_headers_resume_presence_byte_2` | `0200` + 32 zero bytes + `02` | `GetShareHeaders` presence byte 2 | `test_get_share_headers_v1_1_rejects_invalid_resume_presence_byte`, `:332` |
+| `share_block_with_bch_no_headers`, `share_block_with_bch_129_headers` | `0b00`, or `0b81` + 129 x 80 bytes | Required BCH header list of 0 or of 129 headers | `test_carried_bch_header_count_outside_one_to_the_cap_is_rejected`, `:764` |
+| `get_carried_weak_shares_641_hashes`, `carried_weak_shares_641_weak_shares` | `0e` + hash + CompactSize 641 (`fd8102`) + 641 hashes; the same with `0f` | More than 640 weak hashes or weak shares | `test_carried_weak_shares_request_and_answer_round_trip`, `:1029` |
+| `share_headers_621_branches` | `04` + CompactSize 621 (`fd6d02`) + 621 empty branches (`00` each) + header count `00` | Branch table above 620 | `test_share_header_batch_decode_rejects_branch_table_over_limit`, `:1081` (620 accepted, `:1095`) |
+| `share_headers_branch_index_outside_table` | `04` `00` `01` `0000`: 0 branches and one header naming branch 0. The decoder reads the branch index before the header, so it refuses the batch before any header byte | Branch index outside the table | `test_share_header_batch_decode_rejects_branch_index_outside_table`, `:1063` |
+| (none) | `ShareWithoutPayouts` whose coinbase has outputs, whose share carries weak shares whole, or whose header is not a Bitcoin Cash one | Section 6.15 | `test_share_without_payouts_decode_refuses_malformed_shares`, `:927` |
 
 The `ShareWithoutPayouts` row has no entry in `wire.json`: its bytes contain
 a whole share built by `TestShareBlockBuilder`, as the next paragraph

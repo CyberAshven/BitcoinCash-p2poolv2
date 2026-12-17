@@ -2956,7 +2956,7 @@ async fn a_custom_job_must_carry_the_channels_donation() {
     assert_eq!(error.error_code.as_utf8_or_hex(), "donation-mismatch");
     assert!(channels.channels[&1].jobs.is_empty());
 
-    let opted_out = node.for_miner_donation(Some(0)).unwrap().unwrap();
+    let opted_out = node.for_miner(Some(0), None).unwrap().unwrap();
     let token = opted_out
         .mining_job_token([2; 32], opted_out.template().curtime)
         .unwrap();
