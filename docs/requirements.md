@@ -42,7 +42,7 @@ for development.
 - Linux (x64 or ARM64), macOS (Apple Silicon) or Windows x64, from the
   [releases](https://github.com/CyberAshven/BitcoinCash-p2poolv2/releases),
   the Docker image `ghcr.io/cyberashven/bitcoincash-p2poolv2`, or built with
-  Rust 1.88 or later.
+  Rust 1.89 or later.
 - A stable clock (NTP): shares more than 120 seconds in the future are
   rejected, and share difficulty follows share timestamps.
 - An always-on connection. A share is about 1 KB, one every 10 seconds;

@@ -852,16 +852,27 @@ impl Store {
 
     /// Take `reorged_out_chain` off the candidate chain: drop each candidate
     /// index entry and clear the chain membership of each block that is only
-    /// a candidate. A confirmed block keeps its membership, since the
-    /// candidate chain coexists with the confirmed chain.
+    /// a candidate.
+    ///
+    /// The candidate index also covers confirmed heights, so an entry may
+    /// hold a confirmed block. Such an entry is left in place with its
+    /// Confirmed membership: a promoted block keeps its candidate index
+    /// entry, and when an invalidation leaves no candidate above the
+    /// confirmed tip, [`Self::set_top_candidate_height_after_rebuild`] makes
+    /// the confirmed tip's entry the top candidate. Callers rewind before
+    /// writing the new branch, so an index key the branch rewrites ends with
+    /// the branch's value in the batch.
     fn rewind_candidate_entries(
         &self,
         reorged_out_chain: &Chain,
         batch: &mut rocksdb::WriteBatch,
     ) -> Result<(), StoreError> {
         for (height, uncandidate) in reorged_out_chain {
-            self.delete_candidate_entry(*height, batch);
             let mut metadata = self.get_block_metadata(uncandidate)?;
+            if metadata.chain == ChainMembership::Confirmed {
+                continue;
+            }
+            self.delete_candidate_entry(*height, batch);
             if metadata.chain == ChainMembership::Candidate {
                 metadata.chain = ChainMembership::None;
                 self.update_block_metadata(uncandidate, &metadata, batch)?;
