@@ -406,6 +406,12 @@ format and genesis re-pin.
 
 ### Changed
 
+- The CLI `gen-auth` command refuses a user name containing a colon, which
+  basic authentication cannot carry, before it writes any file. From
+  upstream p2poolv2.
+- The minimum supported Rust version is 1.89, which `aes` 0.9.4, pulled in
+  by `snow`, already needed.
+
 - The config refuses stratum difficulties that cannot work together: a
   zero `start_difficulty`, `minimum_difficulty` or `maximum_difficulty`, a
   minimum above the maximum, and a start below the minimum or above the
@@ -934,6 +940,8 @@ format and genesis re-pin.
 
 ### Security
 
+- Updated `snow` to 0.10.3 for RUSTSEC-2026-0626, in the workspace and the
+  fuzz crate lockfiles. From upstream p2poolv2.
 - The Docker sample serves the API on `127.0.0.1` instead of every address
   of the host, and the node warns at start when its API answers other
   computers with no login, on every network but regtest. With no login every

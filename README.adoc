@@ -217,7 +217,7 @@ sudo systemctl enable --now p2poolv2@chipnet
 
 === Build from source
 
-MSRV 1.88, Rust 2024 edition.
+MSRV 1.89, Rust 2024 edition.
 
 . Install Rust from link:https://rustup.rs/[rustup] and
   link:https://github.com/casey/just?tab=readme-ov-file#installation[just].
