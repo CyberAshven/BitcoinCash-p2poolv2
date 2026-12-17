@@ -93,6 +93,17 @@ pub fn fmt_effort(work_since_last_block: Option<f64>, network_difficulty: Option
     }
 }
 
+/// The mean of several blocks' per-block efforts as a whole percent, or
+/// the dash. Same print rule as `fmt_effort`: whole percents over 100%
+/// allowed (an overdue window), and a window in which no block carries
+/// an effort snapshot reads as the dash, never a zero.
+pub fn fmt_effort_avg(ratio: Option<f64>) -> String {
+    ratio.map_or_else(
+        || UNKNOWN.to_string(),
+        |ratio| format!("{:.0}%", ratio * 100.0),
+    )
+}
+
 /// Days since 1970-01-01 to a civil (year, month, day), Howard Hinnant's
 /// algorithm.
 fn civil_from_days(days: i64) -> (i64, usize, u32) {
@@ -335,6 +346,18 @@ mod tests {
         assert_eq!(fmt_bp(50), "0.5%");
         assert_eq!(fmt_bp(125), "1.25%");
         assert_eq!(fmt_bp(150), "1.5%");
+    }
+
+    #[test]
+    fn test_effort_averages_are_whole_percents() {
+        assert_eq!(fmt_effort_avg(Some(0.1356)), "14%");
+        assert_eq!(fmt_effort_avg(Some(0.5)), "50%");
+        assert_eq!(fmt_effort_avg(Some(1.234)), "123%");
+    }
+
+    #[test]
+    fn test_a_window_without_snapshots_reads_as_the_dash() {
+        assert_eq!(fmt_effort_avg(None), UNKNOWN);
     }
 
     #[test]
