@@ -295,7 +295,11 @@ as millions of percent. So `effort.network_difficulty` is the **chain
 difficulty in force**: the required nBits of the found block's bitcoin prev
 under `BchHeaderRules::sizing_bits` (ASERT without the minimum-difficulty
 allowance), computed from the share header's `bitcoin_header.prev_blockhash`
-and this node's BCH header store. Where the chain cannot be determined
+and this node's BCH header store. A find whose share never entered the
+share chain (a below-pool-difficulty share) has no share header, so the
+denominator then comes from the found block's own header's bitcoin prev --
+the header feeder keeps near-tip headers independently of shares. Where
+the chain still cannot be determined
 (Bitcoin node, scalenet, unknown prev header) it falls back to the block's
 own nBits, the value as stored.
 
