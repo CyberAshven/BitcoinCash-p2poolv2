@@ -406,6 +406,13 @@ format and genesis re-pin.
 
 ### Changed
 
+- The config refuses stratum difficulties that cannot work together: a
+  zero `start_difficulty`, `minimum_difficulty` or `maximum_difficulty`, a
+  minimum above the maximum, and a start below the minimum or above the
+  maximum. An unset `maximum_difficulty` is checked as its default, 2^32.
+  The node and the sim stop at start with a message naming the setting.
+  Taken from upstream p2poolv2, with the default maximum added here.
+
 - A Bitcoin Cash node whose `pool_signature` names no operator (unset,
   empty or the old default `P2Poolv2`) writes a generated operator name in
   the coinbase tag instead of `Unknown`: two words joined, such as
@@ -706,6 +713,24 @@ format and genesis re-pin.
 - The `[sim] coinbase_maturity` option (#19).
 
 ### Fixed
+
+- A `getdifficulty` reply that is not a number returns an error instead of
+  panicking, which stopped the node at start. From upstream p2poolv2.
+- An address listed more than once in `dial_peers` gets one reconnect and
+  one backoff instead of one for each entry, which started duplicate dials.
+  From upstream p2poolv2.
+- `best_share_ever` in the pool stats is kept across restarts; it was
+  saved but reset to zero on load. Same change as upstream p2poolv2 pull
+  request 925.
+- The sim prints a config load error on stderr; before, it exited with
+  nothing printed, because logging was not set up yet. From upstream
+  p2poolv2.
+- A candidate chain reorg from the confirmed chain removed the candidate
+  index entries of the confirmed blocks it passed. When an invalid share
+  then left no candidate above the confirmed tip, the top candidate pointed
+  at an empty height and reading it failed. Confirmed blocks now keep
+  their entries. Tests from upstream p2poolv2 pull request 944, which our
+  earlier fix for stale candidate marks already covered in part.
 
 - Stratum V1, Stratum TLS, Stratum V2 and Electrum listen on every address
   their configured hostname resolves to, on one port, as the API already
