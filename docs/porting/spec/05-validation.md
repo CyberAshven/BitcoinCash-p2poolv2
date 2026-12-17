@@ -17,7 +17,7 @@ window in [07-pplns-accounting.md](07-pplns-accounting.md), message flows in
 [08-sync-and-relay.md](08-sync-and-relay.md), and buffer and rate limits in
 [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
 
-Source of truth: commit `6423bcbb` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
+Source of truth: commit `1224d8ac` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Outcomes and states
 

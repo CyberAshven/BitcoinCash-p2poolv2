@@ -16,7 +16,7 @@ of difference makes the share invalid. How the weights and amounts are
 computed is in [07-pplns-accounting.md](07-pplns-accounting.md); this
 section takes the canonical payee list as input.
 
-Source of truth: commit `6423bcbb` (branch `alpha`). All paths are relative
+Source of truth: commit `1224d8ac` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Overview

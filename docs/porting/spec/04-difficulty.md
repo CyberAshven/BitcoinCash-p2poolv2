@@ -16,7 +16,7 @@ of a token share. The field layouts these rules read are in
 [05](05-validation.md). How work is summed for fork choice and PPLNS credit
 is in [05](05-validation.md) and [07](07-pplns-accounting.md).
 
-Source of truth: commit `6423bcbb` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
+Source of truth: commit `1224d8ac` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 All arithmetic in this section is integer arithmetic. A port MUST NOT use
 floating point in any rule below. The only floating-point code in this area
