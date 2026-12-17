@@ -1,0 +1,336 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The out-of-band watcher against a real regtest node.
+//!
+//! The node refuses a transaction with a 1,000-byte data output from its
+//! mempool, as on mainnet. Handed to the watcher, the same transaction is
+//! looked up, checked by a block proposal, priced and put in the template,
+//! and the block built on that template is accepted. A held transaction
+//! whose coin the node's mempool then sees spent is dropped with clean jobs.
+//!
+//! The node must refuse non-standard transactions (BCHN's
+//! `-acceptnonstdtxn=0`). The tests need a regtest node and are ignored by
+//! default; run them as the payout tree tests are run:
+//!
+//! ```text
+//! P2POOL_TEST_NODE_RPC_URL=http://127.0.0.1:18443 \
+//! P2POOL_TEST_NODE_RPC_USER=user P2POOL_TEST_NODE_RPC_PASSWORD=password \
+//! cargo nextest run -p p2poolv2_tests --run-ignored only -E 'test(node_regtest)' -j 1
+//! ```
+
+use crate::payout_tree_regtest_test::{
+    NextBlock, burn_script, call, coinbase, mine, next_block, regtest_node, submit_block,
+};
+use bitcoin::absolute::LockTime;
+use bitcoin::blockdata::opcodes::OP_TRUE;
+use bitcoin::blockdata::opcodes::all::{OP_DROP, OP_RETURN};
+use bitcoin::consensus::encode::{serialize, serialize_hex};
+use bitcoin::script::{Builder, PushBytesBuf};
+use bitcoin::transaction::Version;
+use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness};
+use bitcoindrpc::BitcoinRpcConfig;
+use p2poolv2_lib::config::BitcoinCashNetwork;
+use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
+use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
+use p2poolv2_lib::out_of_band::node::RpcWatcherNode;
+use p2poolv2_lib::out_of_band::rules::DEFAULT_MAX_INPUTS;
+use p2poolv2_lib::out_of_band::template::Room;
+use p2poolv2_lib::out_of_band::watcher::{WatcherHandle, WatcherSettings, run_watcher};
+use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
+use p2poolv2_lib::stratum::work::notify::NotifyCmd;
+use serde_json::json;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+
+const BCHN_TEMPLATE: &str = include_str!("../../bitcoindrpc/test_data/bchn-regtest-template.json");
+
+/// Bytes in the data output: over the 223 bytes default relay allows, so
+/// the node refuses the transaction from its mempool.
+const DATA_BYTES: usize = 1_000;
+
+/// The fee each refused transaction pays, well over the bar.
+const FEE: u64 = 100_000_000;
+
+/// The script a test coin's P2SH hash commits to. Anyone can spend it with
+/// no signature: `OP_1 OP_1 OP_DROP` leaves one true item, and its push is
+/// three bytes, so the unlocking script is minimal.
+fn redeem_script() -> ScriptBuf {
+    Builder::new()
+        .push_opcode(OP_TRUE)
+        .push_opcode(OP_TRUE)
+        .push_opcode(OP_DROP)
+        .into_script()
+}
+
+fn anyone_can_spend() -> ScriptBuf {
+    ScriptBuf::new_p2sh(&redeem_script().script_hash())
+}
+
+fn unlock() -> ScriptBuf {
+    let redeem = PushBytesBuf::try_from(redeem_script().into_bytes()).unwrap();
+    Builder::new().push_slice(redeem).into_script()
+}
+
+fn spend(coin: OutPoint, output: Vec<TxOut>) -> Transaction {
+    Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: coin,
+            script_sig: unlock(),
+            sequence: Sequence::MAX,
+            witness: Witness::new(),
+        }],
+        output,
+    }
+}
+
+/// A spend of `coin`, worth `value`, with a 1,000-byte data output that
+/// default relay refuses, paying [`FEE`].
+fn refused_spend(coin: OutPoint, value: u64) -> Transaction {
+    let data = PushBytesBuf::try_from(vec![0x6f; DATA_BYTES]).unwrap();
+    spend(
+        coin,
+        vec![
+            TxOut {
+                value: Amount::ZERO,
+                script_pubkey: Builder::new()
+                    .push_opcode(OP_RETURN)
+                    .push_slice(data)
+                    .into_script(),
+            },
+            TxOut {
+                value: Amount::from_sat(value - FEE),
+                script_pubkey: anyone_can_spend(),
+            },
+        ],
+    )
+}
+
+/// The template the node would serve on its tip, with no transactions.
+fn template_on(next: &NextBlock) -> BlockTemplate {
+    let mut template: BlockTemplate = serde_json::from_str(BCHN_TEMPLATE).unwrap();
+    template.previousblockhash = next.previous.to_string();
+    template.height = u32::try_from(next.height).unwrap();
+    template.curtime = next.time;
+    template.mintime = next.time;
+    template.bits = format!("{:08x}", next.bits.to_consensus());
+    template.coinbasevalue = next.coinbase_value;
+    template.transactions.clear();
+    template
+}
+
+/// Mine a block whose coinbase pays two coins anyone can spend, and mature
+/// it. Returns the two coins and their value.
+async fn two_coins(node: &bitcoindrpc::BitcoindRpcClient) -> (OutPoint, OutPoint, u64) {
+    let next = next_block(node).await;
+    let value = next.coinbase_value / 2;
+    let output = TxOut {
+        value: Amount::from_sat(value),
+        script_pubkey: anyone_can_spend(),
+    };
+    let paying = coinbase(next.height, vec![output.clone(), output]);
+    submit_block(node, &next, paying.clone(), Vec::new()).await;
+    mine(node, 100).await;
+    let txid = paying.compute_txid();
+    (OutPoint::new(txid, 0), OutPoint::new(txid, 1), value)
+}
+
+async fn received(output: &mut mpsc::Receiver<NotifyCmd>) -> NotifyCmd {
+    tokio::time::timeout(Duration::from_secs(30), output.recv())
+        .await
+        .expect("the watcher sent nothing")
+        .expect("the watcher stopped")
+}
+
+fn txids(template: &BlockTemplate) -> Vec<String> {
+    template
+        .transactions
+        .iter()
+        .map(|transaction| transaction.txid.clone())
+        .collect()
+}
+
+/// A refused transaction goes from the watcher into a template, and a block
+/// built on that template is accepted. A second one, held, is dropped with
+/// clean jobs once the node's mempool takes a standard spend of its coin.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_watcher_mines_a_refused_transaction() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let (first_coin, second_coin, value) = two_coins(&node).await;
+
+    // Default relay refuses the transaction.
+    let first = refused_spend(first_coin, value);
+    assert!(serialize(&first).len() > DATA_BYTES);
+    let refused = node
+        .request::<serde_json::Value>("sendrawtransaction", vec![json!(serialize_hex(&first))])
+        .await;
+    assert!(refused.is_err(), "the node took a non-standard transaction");
+
+    let rpc = BitcoinRpcConfig {
+        url: std::env::var("P2POOL_TEST_NODE_RPC_URL").unwrap(),
+        username: std::env::var("P2POOL_TEST_NODE_RPC_USER").unwrap_or_default(),
+        password: std::env::var("P2POOL_TEST_NODE_RPC_PASSWORD").unwrap_or_default(),
+    };
+    let settings = WatcherSettings {
+        bar: BarSettings::default(),
+        room: Room::default(),
+        max_inputs: DEFAULT_MAX_INPUTS,
+        max_held_bytes: DEFAULT_MAX_HELD_BYTES,
+        network: BitcoinCashNetwork::Regtest,
+    };
+    let (handle, commands) = WatcherHandle::new();
+    let (input, watcher_input) = mpsc::channel(16);
+    let (watcher_output, mut output) = mpsc::channel(16);
+    tokio::spawn(run_watcher(
+        Arc::new(RpcWatcherNode::new(&rpc, &rpc).unwrap()),
+        settings,
+        watcher_input,
+        watcher_output,
+        commands,
+    ));
+
+    // The plain template passes through at once.
+    let next = next_block(&node).await;
+    let plain = Arc::new(template_on(&next));
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::clone(&plain),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(received(&mut output).await, NotifyCmd::SendToAll { template } if template.transactions.is_empty())
+    );
+
+    // Handed to the watcher, it is checked, priced and held.
+    let accepted = handle
+        .submit(vec![serialize(&first)], Route::Local)
+        .await
+        .unwrap();
+    assert_eq!(accepted.id, first.compute_txid());
+    assert_eq!(accepted.fee, FEE);
+    assert!(
+        accepted.bar <= accepted.fee,
+        "bar {} over fee {}",
+        accepted.bar,
+        accepted.fee
+    );
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected the filled template");
+    };
+    assert_eq!(txids(&filled), vec![first.compute_txid().to_string()]);
+    assert_eq!(filled.coinbasevalue, plain.coinbasevalue + FEE);
+    assert!(filled.provided.is_none());
+
+    // A block on the filled template claiming its whole coinbase value is
+    // accepted, and the refused transaction is mined.
+    let output_value = TxOut {
+        value: Amount::from_sat(filled.coinbasevalue),
+        script_pubkey: burn_script(),
+    };
+    let block = submit_block(
+        &node,
+        &next,
+        coinbase(next.height, vec![output_value]),
+        filled.decode_transactions().unwrap(),
+    )
+    .await;
+    assert!(
+        block
+            .txdata
+            .iter()
+            .any(|transaction| transaction.compute_txid() == first.compute_txid())
+    );
+    let change = call(
+        &node,
+        "gettxout",
+        vec![
+            json!(first.compute_txid().to_string()),
+            json!(1),
+            json!(false),
+        ],
+    )
+    .await;
+    assert_eq!(change["confirmations"], 1);
+
+    // On the next tip the mined transaction is no longer held.
+    let next = next_block(&node).await;
+    let plain = Arc::new(template_on(&next));
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::clone(&plain),
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(received(&mut output).await, NotifyCmd::SendToAll { template } if template.transactions.is_empty())
+    );
+    assert_eq!(handle.status().await.unwrap().held, 0);
+
+    // A second refused transaction is held and put in work.
+    let second = refused_spend(second_coin, value);
+    handle
+        .submit(vec![serialize(&second)], Route::Local)
+        .await
+        .unwrap();
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected the filled template");
+    };
+    assert_eq!(txids(&filled), vec![second.compute_txid().to_string()]);
+
+    // The node's mempool takes a standard spend of the same coin. On the
+    // next template the watcher finds the coin spent and drops the held
+    // transaction from live jobs.
+    let public = spend(
+        second_coin,
+        vec![TxOut {
+            value: Amount::from_sat(value - 10_000),
+            script_pubkey: anyone_can_spend(),
+        }],
+    );
+    let taken = call(
+        &node,
+        "sendrawtransaction",
+        vec![json!(serialize_hex(&public))],
+    )
+    .await;
+    assert_eq!(
+        Txid::from_str(taken.as_str().unwrap()).unwrap(),
+        public.compute_txid()
+    );
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::clone(&plain),
+        })
+        .await
+        .unwrap();
+    let NotifyCmd::Drop { template, dropped } = received(&mut output).await else {
+        panic!("expected the held transaction dropped");
+    };
+    assert_eq!(dropped, vec![second.compute_txid()]);
+    assert!(template.transactions.is_empty());
+    let status = handle.status().await.unwrap();
+    assert_eq!((status.held, status.in_work), (0, 0));
+
+    // The same payload is now a lost race.
+    let refused = handle
+        .submit(vec![serialize(&second)], Route::Local)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            p2poolv2_lib::out_of_band::watcher::Refused::LostRace(_)
+        ),
+        "{refused:?}"
+    );
+}

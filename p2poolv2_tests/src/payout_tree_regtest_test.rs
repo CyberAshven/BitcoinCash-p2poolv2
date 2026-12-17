@@ -70,13 +70,13 @@ pub(crate) async fn call(node: &BitcoindRpcClient, method: &str, params: Vec<Val
 
 /// A locking script no test spends from, for blocks mined only to move the
 /// tip.
-fn burn_script() -> ScriptBuf {
+pub(crate) fn burn_script() -> ScriptBuf {
     Address::p2pkh(PubkeyHash::from_byte_array([0xee; 20]), Network::Regtest).script_pubkey()
 }
 
 /// Mine `blocks` blocks on the node's tip, each paying the subsidy to
 /// [`burn_script`] and carrying every transaction in the node's mempool.
-async fn mine(node: &BitcoindRpcClient, blocks: u64) {
+pub(crate) async fn mine(node: &BitcoindRpcClient, blocks: u64) {
     for _ in 0..blocks {
         let next = next_block(node).await;
         let mempool = call(node, "getrawmempool", Vec::new()).await;
@@ -141,7 +141,7 @@ pub(crate) async fn next_block(node: &BitcoindRpcClient) -> NextBlock {
 }
 
 /// A coinbase for a block at `height` paying `output`.
-fn coinbase(height: u64, output: Vec<TxOut>) -> Transaction {
+pub(crate) fn coinbase(height: u64, output: Vec<TxOut>) -> Transaction {
     Transaction {
         version: Version::TWO,
         lock_time: LockTime::ZERO,
@@ -162,7 +162,7 @@ fn coinbase(height: u64, output: Vec<TxOut>) -> Transaction {
 /// submit it. The transactions follow the coinbase in canonical order,
 /// ascending txid compared as a number, as Bitcoin Cash has required since
 /// November 2018. Asserts the node accepts the block.
-async fn submit_block(
+pub(crate) async fn submit_block(
     node: &BitcoindRpcClient,
     next: &NextBlock,
     coinbase: Transaction,
