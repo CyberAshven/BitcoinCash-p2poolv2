@@ -707,6 +707,15 @@ format and genesis re-pin.
 
 ### Fixed
 
+- A Stratum V2 connection that sends no work for 900 s is closed, counted
+  from connecting and then from its last work message: a share submission,
+  a custom job, a Job Declaration message, or a payout outputs or large
+  templates extension message. Before, a client that connected and stayed
+  silent, or only set up and opened channels, held its place under
+  `max_connections` until it closed, and enough of them refused every new
+  miner. The Stratum V1 code built for tests (`stratum-v1`) now times out
+  an authorized session that never submits a share 900 s after it
+  connected, as upstream's #873 asks.
 - Stratum V1, Stratum TLS, Stratum V2 and Electrum listen on every address
   their configured hostname resolves to, on one port, as the API already
   did. A hostname such as `localhost` that resolves to both `::1` and
