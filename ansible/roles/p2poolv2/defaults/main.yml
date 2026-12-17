@@ -95,13 +95,14 @@ p2poolv2_bootstrap_address: ""
 # Payout address for solo mining, a CashAddr. Leave unset otherwise.
 # p2poolv2_solo_address: ""
 
-# Every Bitcoin Cash node donates 100 basis points (1%) of each block it
-# finds to the project address unless donation is set; 0 opts out. A
-# miner's login may choose its own with donation=<percent>, which this
-# setting never overrides. Setting donation_address is optional, and it must
-# be the project address.
+# The donation is optional and helps maintain the project: 100 basis points
+# (1%) of each block this node finds once donation_address is set, any
+# address of the network; without it the node donates nothing. A miner
+# login may choose its own with donation=<percent>, which this setting
+# never overrides. The project donation address is bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq
+# on mainnet and bchtest:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5e32l2lfu on chipnet.
 # p2poolv2_donation: 100
-# p2poolv2_donation_address: "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k"
+# p2poolv2_donation_address: "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq"
 # A public pool's own cut, in basis points, taken after the donation: 100
 # (1%) when fee_address is set and fee is not. The donation and the fee may
 # each be at most 1000 (10%): peers reject shares above that.

@@ -4,8 +4,8 @@
 
 //! The donation QR codes on the landing page.
 //!
-//! `website/index.html` asks for donations to the P2Pool donation address,
-//! [`BITCOIN_CASH_DONATION_ADDRESS`], in two forms: the plain CashAddr, and
+//! `website/index.html` asks for donations to the project donation address,
+//! [`PROJECT_DONATION_ADDRESS`], in two forms: the plain CashAddr, and
 //! its CashTokens token-aware form, which names the same key and tells a
 //! wallet it may send tokens too. Each has a QR code in a static SVG beside
 //! the page, so the page needs no script. This module draws them, the
@@ -13,7 +13,6 @@
 //! longer encodes its address.
 
 use crate::{ToolError, ToolResult, repo};
-use p2poolv2_config::{BITCOIN_CASH_DONATION_ADDRESS, BITCOIN_CASH_DONATION_PUBKEY_HASH};
 use p2poolv2_wallet::bch_share::{CashAddrType, encode_token_aware_cashaddr};
 use qrcode::{Color, EcLevel, QrCode};
 use std::fmt::Write as _;
@@ -26,6 +25,18 @@ const QUIET_ZONE: usize = 4;
 /// The CashAddr prefix of Bitcoin Cash mainnet, where donations are sent.
 const MAINNET_PREFIX: &str = "bitcoincash";
 
+/// The project donation address the landing page, the README and the sample
+/// configs publish. It is not a share-chain rule: each node pays the
+/// `donation_address` in its own settings, so changing this changes only
+/// what the project asks for.
+pub const PROJECT_DONATION_ADDRESS: &str = "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq";
+
+/// The 20-byte public key hash [`PROJECT_DONATION_ADDRESS`] encodes.
+pub const PROJECT_DONATION_PUBKEY_HASH: [u8; 20] = [
+    0x3c, 0x26, 0x56, 0xf3, 0x58, 0x4e, 0x34, 0x9a, 0x94, 0xc8, 0xc8, 0xc5, 0xbb, 0x8a, 0x14, 0xef,
+    0x33, 0xca, 0x31, 0xc5,
+];
+
 /// One QR code on the landing page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DonateCode {
@@ -36,13 +47,13 @@ pub struct DonateCode {
     pub address: String,
 }
 
-/// [`BITCOIN_CASH_DONATION_ADDRESS`] in its token-aware form (`z...`): the
+/// [`PROJECT_DONATION_ADDRESS`] in its token-aware form (`z...`): the
 /// same public key hash, CashAddr type 2.
 pub fn token_aware_donation_address() -> String {
     encode_token_aware_cashaddr(
         MAINNET_PREFIX,
         CashAddrType::PayToPublicKeyHash,
-        &BITCOIN_CASH_DONATION_PUBKEY_HASH,
+        &PROJECT_DONATION_PUBKEY_HASH,
     )
 }
 
@@ -51,7 +62,7 @@ pub fn donate_codes() -> [DonateCode; 2] {
     [
         DonateCode {
             file_name: "donate-bch.svg",
-            address: BITCOIN_CASH_DONATION_ADDRESS.to_string(),
+            address: PROJECT_DONATION_ADDRESS.to_string(),
         },
         DonateCode {
             file_name: "donate-tokens.svg",

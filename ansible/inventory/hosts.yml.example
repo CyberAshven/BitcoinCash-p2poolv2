@@ -67,6 +67,9 @@ all:
               start_difficulty: 10000
               minimum_difficulty: 100
               bootstrap_address: "bitcoincash:YOUR_MAINNET_ADDRESS"
+              # Optional donation, 1% unless donation is set; leave it out to
+              # donate nothing. This is the project donation address:
+              donation_address: "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq"
               # Share address owning every share, or leave it out and let each
               # miner send p2p=<share address>:
               # miner_address: "p2pool:YOUR_SHARE_ADDRESS"
@@ -98,6 +101,9 @@ all:
               start_difficulty: 10000
               minimum_difficulty: 100
               bootstrap_address: "bchtest:YOUR_CHIPNET_ADDRESS"
+              # Optional donation, 1% unless donation is set; leave it out to
+              # donate nothing. This is the project donation address:
+              donation_address: "bchtest:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5e32l2lfu"
               # miner_address: "tp2pool:YOUR_SHARE_ADDRESS"
               bitcoin_rpc_url: "http://127.0.0.1:48332"
               bitcoin_rpc_user: "{{ vault_bchn_rpc_user }}"

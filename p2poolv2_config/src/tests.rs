@@ -625,14 +625,17 @@ fn docker_sample_config_is_a_bitcoin_cash_regtest_node() {
     assert!(config.network.dns_seed);
 }
 
-/// Its CashAddr bootstrap address and the default donation parse on
-/// regtest, so the node starts from the sample unedited.
+/// Its CashAddr bootstrap address parses on regtest, so the node starts
+/// from the sample unedited. It sets no donation_address, so it donates
+/// nothing.
 #[test]
 fn docker_sample_config_parses() {
     let config = Config::load("../config-docker.sample.toml").unwrap();
     let parsed = config.stratum.parse().unwrap();
     assert_eq!(parsed.network, Network::Regtest);
     assert_eq!(parsed.version_mask, DEFAULT_VERSION_MASK);
+    assert_eq!(parsed.donation, None);
+    assert!(parsed.miner_donation_address().is_none());
 }
 
 /// The compose stack runs the node on the host's network and the sample
@@ -1358,7 +1361,7 @@ fn listener_config(network: Option<BitcoinCashNetwork>) -> StratumConfig<Raw> {
     if let Some(network) = network {
         config.chain = Chain::BitcoinCash;
         config.bitcoin_cash_network = Some(network);
-        config.bootstrap_address = bitcoin_cash_donation_cashaddr(network).to_string();
+        config.bootstrap_address = example_donation_cashaddr(network).to_string();
     }
     assert_eq!(config.port, None);
     assert_eq!(config.sv2_port, Some(3336));

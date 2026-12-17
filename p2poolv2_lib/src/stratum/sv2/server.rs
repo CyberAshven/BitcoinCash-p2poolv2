@@ -32,20 +32,34 @@ use crate::stratum::work::prepared_notify::PreparedNotifyParams;
 use crate::utils::tcp_listener::TcpListenerSet;
 use binary_sv2::Deserialize;
 use job_declaration_sv2::{
-    AllocateMiningJobToken, MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN, MESSAGE_TYPE_PUSH_SOLUTION,
+    AllocateMiningJobToken, MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
+    MESSAGE_TYPE_DECLARE_MINING_JOB, MESSAGE_TYPE_PROVIDE_MISSING_TRANSACTIONS_SUCCESS,
+    MESSAGE_TYPE_PUSH_SOLUTION,
 };
-use mining_sv2::{MESSAGE_TYPE_SET_CUSTOM_MINING_JOB, SetCustomMiningJob};
+use mining_sv2::{
+    MESSAGE_TYPE_SET_CUSTOM_MINING_JOB, MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED,
+    MESSAGE_TYPE_SUBMIT_SHARES_STANDARD, SetCustomMiningJob,
+};
 use std::future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-use tokio::time::timeout;
+use tokio::time::{Instant, sleep_until, timeout};
 use tracing::{debug, error, warn};
 
 /// Time a client has to complete the Noise handshake after connecting.
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Time a connection may go without work before it is closed: from
+/// connecting to its first work message, and between two work messages
+/// ([`is_work`]). The same 900 s the Stratum V1 server gives a session to
+/// submit its first share and between two shares. Without it a client that
+/// connects and stays silent, or only sets up, held its permit under the
+/// shared connection cap until it closed, and enough of them refused every
+/// new miner.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Watch channel the SV1 notifier publishes prepared templates on.
 pub(crate) type TemplateReceiver = watch::Receiver<Option<Arc<PreparedNotifyParams>>>;
@@ -142,7 +156,10 @@ pub(crate) async fn serve<ShutdownSignal>(
 /// `_permit` is the connection's place under the shared cap, released when
 /// this returns. A Noise handshake that does not finish within
 /// [`HANDSHAKE_TIMEOUT`] closes the connection, so an idle socket cannot
-/// hold a permit before it has proven it speaks SV2.
+/// hold a permit before it has proven it speaks SV2. After that a connection
+/// that sends no work message ([`is_work`]) for [`IDLE_TIMEOUT`], counted
+/// from connecting and then from its last work message, is closed too:
+/// setting up, opening channels or updating them keeps no connection open.
 #[allow(clippy::too_many_arguments)]
 async fn handle_connection<ShutdownSignal>(
     mut stream: TcpStream,
@@ -153,6 +170,7 @@ async fn handle_connection<ShutdownSignal>(
     anchor_weights: Option<Arc<dyn AnchorWeights>>,
     mut shutdown: watch::Receiver<ShutdownSignal>,
 ) {
+    let mut idle_deadline = Instant::now() + IDLE_TIMEOUT;
     let mut noise = match authority {
         Some(authority) => {
             match timeout(
@@ -197,14 +215,21 @@ async fn handle_connection<ShutdownSignal>(
                 };
                 let handled = match messages {
                     Ok(messages) => {
-                        handle_messages(
+                        let worked = messages
+                            .iter()
+                            .any(|message| is_work(message.extension_type, message.message_type));
+                        let handled = handle_messages(
                             &mut connection,
                             channels.as_mut(),
                             template_rx.as_ref(),
                             anchor_weights.as_deref(),
                             messages,
                         )
-                        .await
+                        .await;
+                        if worked && handled.is_ok() {
+                            idle_deadline = Instant::now() + IDLE_TIMEOUT;
+                        }
+                        handled
                     }
                     Err(decode_error) => Err(decode_error),
                 };
@@ -228,6 +253,10 @@ async fn handle_connection<ShutdownSignal>(
                 }
             }
             _ = shutdown.changed() => break,
+            () = sleep_until(idle_deadline) => {
+                debug!("Closing a Stratum V2 connection with no work for {IDLE_TIMEOUT:?}");
+                break;
+            }
         };
         for frame in frames {
             let wire = match noise.as_mut() {
@@ -244,6 +273,31 @@ async fn handle_connection<ShutdownSignal>(
     }
     if let Some(channels) = channels.as_mut() {
         channels.close_all().await;
+    }
+}
+
+/// Whether a message is work, which keeps its connection open for another
+/// [`IDLE_TIMEOUT`]: a share submission or a custom job on a Mining
+/// connection, and on a Job Declaration connection a token allocation, a job
+/// declaration, the transactions it was missing, a pushed solution, or a
+/// message of the requested payout outputs (`0x5052`) or large templates
+/// (`0x4C54`) extension. Setting up, the extensions negotiation, opening,
+/// updating and closing channels are not work: a client that only does them
+/// mines nothing.
+fn is_work(extension_type: u16, message_type: u8) -> bool {
+    match extension_type {
+        0 => matches!(
+            message_type,
+            MESSAGE_TYPE_SUBMIT_SHARES_STANDARD
+                | MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED
+                | MESSAGE_TYPE_SET_CUSTOM_MINING_JOB
+                | MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN
+                | MESSAGE_TYPE_DECLARE_MINING_JOB
+                | MESSAGE_TYPE_PROVIDE_MISSING_TRANSACTIONS_SUCCESS
+                | MESSAGE_TYPE_PUSH_SOLUTION
+        ),
+        PAYOUT_OUTPUTS_EXTENSION | LARGE_TEMPLATES_EXTENSION => true,
+        _ => false,
     }
 }
 
