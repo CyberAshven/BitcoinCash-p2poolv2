@@ -748,6 +748,14 @@ pub trait ShareValidator {
     fn validate_header_on_arrival(&self, share_header: &ShareHeader)
     -> Result<(), ValidationError>;
 
+    /// The rules of `validate_header_on_arrival` other than the future-time
+    /// limit. None reads the local clock, so a share refused on arrival only
+    /// for its time passes them: `handle_share_block` keeps its sender.
+    fn validate_header_on_arrival_ignoring_clock(
+        &self,
+        share_header: &ShareHeader,
+    ) -> Result<(), ValidationError>;
+
     /// Validate that the header's share commitment ends the coinbase of its
     /// bitcoin block, using the header's `CoinbaseProof` and `branch`, the
     /// coinbase merkle branch.
@@ -2168,6 +2176,13 @@ impl ShareValidator for DefaultShareValidator {
         share_header: &ShareHeader,
     ) -> Result<(), ValidationError> {
         check_not_too_far_in_future(share_header.time, self.time_provider.as_ref())?;
+        self.validate_header_on_arrival_ignoring_clock(share_header)
+    }
+
+    fn validate_header_on_arrival_ignoring_clock(
+        &self,
+        share_header: &ShareHeader,
+    ) -> Result<(), ValidationError> {
         self.validate_miner_address(share_header)?;
         self.validate_payout_cuts(share_header)?;
         self.validate_payout_scripts(share_header)?;
@@ -2487,6 +2502,11 @@ mockall::mock! {
         ) -> Result<(), ValidationError>;
 
         fn validate_header_on_arrival(
+            &self,
+            share_header: &ShareHeader,
+        ) -> Result<(), ValidationError>;
+
+        fn validate_header_on_arrival_ignoring_clock(
             &self,
             share_header: &ShareHeader,
         ) -> Result<(), ValidationError>;
@@ -3762,6 +3782,73 @@ mod tests {
         assert_eq!(error.kind(), FailureKind::Recoverable);
         assert!(
             error.to_string().contains("seconds ahead of local time"),
+            "unexpected error: {error}"
+        );
+    }
+
+    /// A sound Bitcoin Cash header 121 s ahead fails the arrival gate only for
+    /// its time: the gate without the clock passes it, which is what lets
+    /// `handle_share_block` keep the peer that sent it.
+    #[test]
+    fn test_validate_header_on_arrival_ignoring_clock_passes_a_sound_header_ahead_of_the_clock() {
+        let header = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x2100_ffff))
+            .build()
+            .header;
+        let mut time_provider = TestTimeProvider::new(SystemTime::now());
+        time_provider.set_since_epoch(u64::from(header.time) - (MAX_FUTURE_TIME_SECS + 1));
+        let validator = DefaultShareValidator::with_time_provider(
+            PoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+
+        let error = validator.validate_header_on_arrival(&header).unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Recoverable);
+
+        validator
+            .validate_header_on_arrival_ignoring_clock(&header)
+            .expect("only the clock refuses this header");
+    }
+
+    /// The gate without the clock still runs every other arrival rule: a
+    /// header 121 s ahead whose hash misses its own target fails it with
+    /// `Consensus`, so its time cannot spare its sender.
+    // Asserts PoW rejection, which the `sim` feature deliberately disables.
+    #[cfg(not(feature = "sim"))]
+    #[test]
+    fn test_validate_header_on_arrival_ignoring_clock_refuses_a_header_without_proof_of_work() {
+        let header = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x1d00_ffff))
+            .build()
+            .header;
+        let mut time_provider = TestTimeProvider::new(SystemTime::now());
+        time_provider.set_since_epoch(u64::from(header.time) - (MAX_FUTURE_TIME_SECS + 1));
+        let validator = DefaultShareValidator::with_time_provider(
+            PoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+
+        let error = validator
+            .validate_header_on_arrival_ignoring_clock(&header)
+            .unwrap_err();
+
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error.to_string().contains("does not meet declared target"),
             "unexpected error: {error}"
         );
     }

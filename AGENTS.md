@@ -38,6 +38,22 @@ This fork, `CyberAshven/BitcoinCash-p2poolv2`, has two branches:
   2. Move the annotated `v0.0.1-alpha` tag to that `main` commit.
   3. Force-push the tag. CI then rebuilds and replaces every release
      file: Linux, macOS, Windows and the Docker image.
+  4. After the tag push, "Release Sign" signs the release once both
+     release workflows succeed. The previous `SHA256SUMS.txt.sigstore.json`
+     stays on the release after a tag move, so finding it there proves
+     nothing. Confirm that the Release Sign run for the new commit uploaded
+     it: the `updated_at` of that asset is later than the start of the
+     Release run for the new commit. Or run the `cosign verify-blob` and
+     `sha256sum -c --ignore-missing` checks from the README against the
+     files on the release now.
+  5. If "Release Windows" fails, re-run the failed jobs of that push run
+     (`gh run rerun <run-id> --failed`), then dispatch Release Sign
+     (`gh workflow run release-sign.yml --ref main -f tag=v0.0.1-alpha`).
+     A new `workflow_dispatch` run of "Release Windows" does not help: the
+     signer counts only push runs.
+
+Raise `.github/release/min-pickaxe.txt` when a change needs a newer
+Pickaxe (config keys or CLI flags Pickaxe writes).
 
 Both branches keep version `0.0.1-alpha` and the fork's `homepage` and
 `repository` links. Don't cut new versions before the beta. If new

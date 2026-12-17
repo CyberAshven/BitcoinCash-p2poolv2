@@ -16,13 +16,15 @@ use crate::node::request_response_handler::block_fetcher::{
 use crate::node::validation_worker::{self, ValidationReceiver};
 use crate::pool_difficulty::MockPoolDifficulty;
 use crate::shares::share_block::ShareBlock;
-use crate::shares::validation::DefaultShareValidator;
+use crate::shares::validation::{DefaultShareValidator, MAX_FUTURE_TIME_SECS};
 use crate::test_utils::{TestShareBlockBuilder, build_test_share_paying};
+use crate::utils::time_provider::{TestTimeProvider, TimeProvider};
 use bitcoin::hashes::Hash;
 use bitcoin::{Address, BlockHash, CompactTarget, Network, PubkeyHash};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 /// The regtest P2PKH address of key hash `byte` x 20.
 fn payee(byte: u8) -> PayoutAddress {
@@ -323,6 +325,54 @@ async fn a_share_with_a_tampered_header_is_refused() {
         "nothing fetched"
     );
     assert!(receiver.block_receiver_rx.try_recv().is_err());
+    assert_eq!(
+        receiver.coinbase_rebuilder.counts(),
+        RebuildCounts::default()
+    );
+}
+
+/// A share relayed without its payouts and dated 121 s ahead of this node's
+/// clock is dropped and its sender kept: it goes to `handle_share_block` as
+/// it came, which drops a share refused only for its time once its header
+/// and coinbase proof check out. Nothing is rebuilt, fetched or asked of the
+/// sender for it.
+#[tokio::test]
+async fn a_share_without_payouts_121_seconds_ahead_is_dropped_and_its_sender_kept() {
+    let weights = weights_from(1);
+    let honest = honest_share(&weights);
+    let mut receiver = Receiver::with_window(window_giving(weights, 0));
+    let mut time_provider = TestTimeProvider::new(SystemTime::now());
+    time_provider.set_since_epoch(u64::from(honest.header.time) - (MAX_FUTURE_TIME_SECS + 1));
+    receiver.share_validator = Arc::new(
+        DefaultShareValidator::with_time_provider(
+            MockPoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff)),
+    );
+
+    let result = receiver
+        .relay(without_payouts(&honest), PeerId::random())
+        .await;
+
+    assert!(result.is_ok(), "{}", result.unwrap_err());
+    assert!(matches!(
+        receiver.block_fetcher_rx.try_recv(),
+        Ok(BlockFetcherEvent::BlockRequestCompleted(_))
+    ));
+    assert!(
+        receiver.block_fetcher_rx.try_recv().is_err(),
+        "nothing fetched"
+    );
+    assert!(
+        receiver.block_receiver_rx.try_recv().is_err(),
+        "a share ahead of the clock is never buffered or stored"
+    );
+    assert!(
+        receiver.swarm_rx.try_recv().is_err(),
+        "nothing is asked of the sender"
+    );
     assert_eq!(
         receiver.coinbase_rebuilder.counts(),
         RebuildCounts::default()

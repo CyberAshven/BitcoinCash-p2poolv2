@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::Chain;
 use crate::node::SwarmSend;
 use crate::node::messages::{GetShareHeaders, InventoryMessage};
 use crate::node::organise_worker::create_candidate_changed_signal;
@@ -15,16 +16,20 @@ use crate::pool_difficulty::PoolDifficulty;
 #[mockall_double::double]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_block::Txids;
-use crate::shares::validation::{MockDefaultShareValidator, ValidationError};
+use crate::shares::validation::{
+    DefaultShareValidator, MAX_FUTURE_TIME_SECS, MockDefaultShareValidator, ValidationError,
+};
 use crate::test_utils::setup_header_chain_validation_mocks;
 use crate::test_utils::share_header_batch_with_empty_branches;
 use crate::test_utils::{
     TestShareBlockBuilder, test_coinbase_transaction, valid_share_block_from_fixture,
 };
-use crate::utils::time_provider::TestTimeProvider;
+use crate::utils::time_provider::{TestTimeProvider, TimeProvider};
 use bitcoin::hashes::Hash as _;
-use bitcoin::{BlockHash, CompactTarget, Txid};
+use bitcoin::{Address, BlockHash, CompactTarget, Network, PubkeyHash, Txid};
 use mockall::predicate::*;
+use p2poolv2_wallet::payout_address::PayoutAddress;
+use p2poolv2_wallet::share_owner::ShareOwner;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc;
@@ -848,6 +853,70 @@ async fn test_a_peer_relaying_a_share_whose_header_checks_out_is_kept_one_failin
         swarm_rx.recv().await,
         Some(SwarmSend::Response(2u32, Message::Ack))
     ));
+}
+
+/// A peer that pushes a sound share dated 121 s ahead of this node's clock
+/// is kept, as its clock may only run a little fast: the share is
+/// acknowledged and dropped without reaching the block receiver, and the
+/// request succeeds, so the peer's service does not disconnect it.
+#[tokio::test]
+async fn test_a_peer_pushing_a_sound_share_121_seconds_ahead_is_kept() {
+    let share_block = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .payout_address(PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        )))
+        .bits(CompactTarget::from_consensus(0x2100_ffff))
+        .build();
+    let (swarm_tx, mut swarm_rx) = mpsc::channel(32);
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle
+        .expect_share_block_exists()
+        .returning(|_| false);
+    //* Chain not current, so request_headers_for_missing_blocks is a no-op
+    chain_store_handle.expect_is_current().returning(|| false);
+    let mut time_provider = TestTimeProvider::new(SystemTime::now());
+    time_provider.set_since_epoch(u64::from(share_block.header.time) - (MAX_FUTURE_TIME_SECS + 1));
+    let share_validator = DefaultShareValidator::with_time_provider(
+        PoolDifficulty::default(),
+        Arc::new(time_provider.clone()),
+    )
+    .for_chain(Chain::BitcoinCash)
+    .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+    let (block_fetcher_handle, validation_tx, _) = test_handles();
+    let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
+
+    let result = handle_request(RequestContext {
+        peer: libp2p::PeerId::random(),
+        request: Message::ShareBlock(share_block, Vec::new()),
+        chain_store_handle,
+        response_channel: 1u32,
+        swarm_tx,
+        time_provider,
+        block_fetcher_handle,
+        validation_tx,
+        block_receiver_handle,
+        share_validator: Arc::new(share_validator),
+        share_transaction_pool: None,
+        weak_share_tx: None,
+        coinbase_rebuilder: None,
+    })
+    .await;
+
+    assert!(result.is_ok(), "{}", result.unwrap_err());
+    assert!(matches!(
+        swarm_rx.recv().await,
+        Some(SwarmSend::Response(1u32, Message::Ack))
+    ));
+    assert!(
+        swarm_rx.recv().await.is_none(),
+        "the peer must not be disconnected"
+    );
+    assert!(
+        block_receiver_rx.try_recv().is_err(),
+        "a share ahead of the clock is never buffered or stored"
+    );
 }
 
 #[tokio::test]
