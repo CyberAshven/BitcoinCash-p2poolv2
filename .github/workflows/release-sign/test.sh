@@ -93,11 +93,18 @@ EOF
   chmod +x "$s/bin/gh"; echo "$s"; }
 # stub_api STUB PATH: stdin becomes the answer to `gh api PATH`.
 stub_api() { cat >"$1/api/$(printf '%s' "$2" | tr '/?&=' '____')"; }
-SHA_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-# stub_base STUB: the tag v0.0.1-alpha resolves to SHA_A, which is on main.
+SHA_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa SHA_B=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+SHA_T=7777777777777777777777777777777777777777
+# stub_base STUB: the annotated tag v0.0.1-alpha points at SHA_A, which is on main.
 stub_base() {
-  echo "{\"sha\":\"$SHA_A\"}" | stub_api "$1" repos/o/r/commits/v0.0.1-alpha
+  echo "{\"ref\":\"refs/tags/v0.0.1-alpha\",\"object\":{\"type\":\"tag\",\"sha\":\"$SHA_T\"}}" |
+    stub_api "$1" repos/o/r/git/ref/tags/v0.0.1-alpha
+  echo "{\"tag\":\"v0.0.1-alpha\",\"object\":{\"type\":\"commit\",\"sha\":\"$SHA_A\"}}" |
+    stub_api "$1" "repos/o/r/git/tags/$SHA_T"
   echo '{"status":"ahead"}' | stub_api "$1" "repos/o/r/compare/$SHA_A...main"; }
+stub_no_runs() {
+  echo '{"total_count":0,"workflow_runs":[]}' | stub_api "$1" "$(runs_path release.yml)"
+  echo '{"total_count":0,"workflow_runs":[]}' | stub_api "$1" "$(runs_path release-windows.yml)"; }
 runs_path() { echo "repos/o/r/actions/workflows/$1/runs?head_sha=$SHA_A&event=push&status=success"; }
 # run_prepare STUB EVENT TAG HEAD_SHA: run prepare.sh against the stub.
 run_prepare() { ( PATH="$1/bin:$PATH" EVENT="$2" TAG="$3" HEAD_SHA="$4" REPO=o/r WORK="$1/work" \
@@ -111,10 +118,17 @@ test_prepare_fails_when_runs_list_is_not_json() { s=$(mkstub); stub_base "$s"
   echo '<html>busy</html>' | stub_api "$s" "$(runs_path release.yml)"
   echo '<html>busy</html>' | stub_api "$s" "$(runs_path release-windows.yml)"
   ! run_prepare "$s" push v0.0.1-alpha "$SHA_A" && not_ready_out "$s"; }
-test_prepare_waits_when_no_runs_yet() { s=$(mkstub); stub_base "$s"
-  echo '{"total_count":0,"workflow_runs":[]}' | stub_api "$s" "$(runs_path release.yml)"
-  echo '{"total_count":0,"workflow_runs":[]}' | stub_api "$s" "$(runs_path release-windows.yml)"
+test_prepare_waits_when_no_runs_yet() { s=$(mkstub); stub_base "$s"; stub_no_runs "$s"
   run_prepare "$s" push v0.0.1-alpha "$SHA_A" && grep -qx 'ready=false' "$s/out" && grep -qx 'wait Release' "$s/stderr"; }
+test_prepare_resolves_tag_not_branch() { s=$(mkstub); stub_base "$s"; stub_no_runs "$s"
+  echo "{\"sha\":\"$SHA_B\"}" | stub_api "$s" repos/o/r/commits/v0.0.1-alpha
+  run_prepare "$s" push v0.0.1-alpha "$SHA_A" && grep -qx 'wait Release' "$s/stderr"; }
+test_prepare_resolves_lightweight_tag() { s=$(mkstub); stub_base "$s"; stub_no_runs "$s"
+  echo "{\"ref\":\"refs/tags/v0.0.1-alpha\",\"object\":{\"type\":\"commit\",\"sha\":\"$SHA_A\"}}" |
+    stub_api "$s" repos/o/r/git/ref/tags/v0.0.1-alpha
+  run_prepare "$s" push v0.0.1-alpha "$SHA_A" && grep -qx 'wait Release' "$s/stderr"; }
+test_prepare_fails_without_tag() { s=$(mkstub); stub_base "$s"; stub_no_runs "$s"; rm "$s/api/repos_o_r_git_ref_tags_v0.0.1-alpha"
+  ! run_prepare "$s" workflow_dispatch v0.0.1-alpha '' && not_ready_out "$s"; }
 
 pass=0 fail=0
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do

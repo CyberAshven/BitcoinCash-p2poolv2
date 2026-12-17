@@ -25,8 +25,24 @@ case "$pre" in
   refuse*) echo "$pre" >&2; exit 1 ;;
 esac
 
-TAG_SHA=$(gh api "repos/$REPO/commits/$TAG" -q .sha)
-if [ -z "$TAG_SHA" ]; then
+# Look the tag up under refs/tags only, so a branch with the same name is
+# never picked, and peel an annotated tag to its commit.
+resolve_tag() {
+  local obj type sha _
+  obj=$(gh api "repos/$REPO/git/ref/tags/$TAG") || return 1
+  for _ in 1 2 3 4 5; do
+    type=$(jq -r '.object.type' <<<"$obj") || return 1
+    sha=$(jq -r '.object.sha' <<<"$obj") || return 1
+    [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+    case "$type" in
+      commit) echo "$sha"; return 0 ;;
+      tag) obj=$(gh api "repos/$REPO/git/tags/$sha") || return 1 ;;
+      *) return 1 ;;
+    esac
+  done
+  return 1
+}
+if ! TAG_SHA=$(resolve_tag); then
   echo "could not resolve $TAG to a commit" >&2
   exit 1
 fi
