@@ -236,7 +236,9 @@ significant first, in two parts:
 For example, `q7x2k8` could be an original chain, `q7x2m3` a rule fork of
 it and `t9dw4c` an unrelated chain. Every node on one share chain writes the
 same line. A rule change that also re-pins the genesis share, as the flag
-days of this project usually do, changes the family too.
+days of this project usually do, changes the family too. The node logs its
+own line at start as `Share chain line: ...`, so an operator can check that
+a node runs the chain a release announcement names.
 
 **The operator line.** `[stratum] pool_signature` sets it. Unset, empty or
 `P2Poolv2`, the old default, names no operator, and a Bitcoin Cash node then

@@ -437,6 +437,17 @@ genesis re-pin.
 
 ### Changed
 
+- The node's version names the commit it was built from:
+  `0.0.1-alpha+0123456789ab`, from `p2poolv2_lib/build.rs` (`git rev-parse`,
+  or `P2POOL_GIT_COMMIT` where `.git` is absent, as in the Docker image,
+  whose CI builds pass the commit). Peers see it in Identify's agent
+  version and the dashboard's peer list, Electrum clients in
+  `server.version`, a Template Provider in `SetupConnection.firmware`, and
+  the node logs it at start with its share chain line. Every build of a
+  release refreshed on one tag had called itself `0.0.1-alpha`.
+- A connection that fails with a Noise `decrypt error`, the only sign that
+  two nodes hash different P2P protocol strings into the handshake, is
+  logged with a hint that the peer may run other share-chain rules.
 - The CLI `gen-auth` command refuses a user name containing a colon, which
   basic authentication cannot carry, before it writes any file. From
   upstream p2poolv2.

@@ -39,6 +39,8 @@ jobs:
         with:
           context: .
           file: docker/p2poolv2/Dockerfile
+          build-args: |
+            P2POOL_GIT_COMMIT=${{ github.sha }}
           tags: p2poolv2:latest
           load: true
           cache-from: type=gha,scope=docker-regtest

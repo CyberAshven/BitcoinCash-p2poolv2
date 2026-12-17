@@ -131,7 +131,7 @@ pub(crate) fn server_features(chain_store_handle: &ChainStoreHandle) -> Result<V
 }
 
 fn software_version() -> String {
-    format!("P2Poolv2 {}", env!("CARGO_PKG_VERSION"))
+    format!("P2Poolv2 {}", p2poolv2_lib::VERSION)
 }
 
 #[cfg(test)]

@@ -78,7 +78,7 @@ without waiting (section 13).
 
 On every new connection that is not a Kademlia lookup, each side sends
 `Handshake` with its confirmed tip height and hash
-(`lib/node/mod.rs:998`; `lib/node/p2p_message_handlers/senders/handshake.rs:20`,
+(`lib/node/mod.rs:1119`; `lib/node/p2p_message_handlers/senders/handshake.rs:20`,
 `build_handshake_message`; layout in [01-transport-and-handshake.md](01-transport-and-handshake.md)).
 A node whose store has no confirmed tip sends no `Handshake` at all
 (`get_chain_tip` fails and the error is only logged); every reference node

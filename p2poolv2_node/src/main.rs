@@ -38,9 +38,9 @@ async fn main() -> ExitCode {
     };
 
     info!(
-        "Running on {} network (git: {})",
-        &config.stratum.network,
-        env!("GIT_VERSION")
+        "P2Poolv2 {} running on {} network",
+        p2poolv2_lib::VERSION,
+        &config.stratum.network
     );
 
     let (_handles, runner) = match p2poolv2_node::build_node(config).await {

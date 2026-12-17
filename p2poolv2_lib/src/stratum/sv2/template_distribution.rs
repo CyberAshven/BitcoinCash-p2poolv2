@@ -1016,7 +1016,7 @@ fn setup_connection_frame(provider: &TemplateProvider) -> Result<Vec<u8>, String
             hardware_version: ""
                 .try_into()
                 .map_err(|error| format!("hardware version: {error:?}"))?,
-            firmware: env!("CARGO_PKG_VERSION")
+            firmware: crate::VERSION
                 .try_into()
                 .map_err(|error| format!("firmware: {error:?}"))?,
             device_id: ""

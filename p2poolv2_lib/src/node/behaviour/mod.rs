@@ -183,11 +183,12 @@ impl P2PoolBehaviour {
 }
 
 /// The Identify configuration: `protocol_version` is the network prologue,
-/// the agent version names this crate, listen address changes are pushed,
-/// and the interval and cache size are set explicitly.
+/// the agent version names this crate and the commit it was built from,
+/// listen address changes are pushed, and the interval and cache size are
+/// set explicitly.
 fn identify_config(protocol_version: String, local_public_key: PublicKey) -> identify::Config {
     identify::Config::new(protocol_version, local_public_key)
-        .with_agent_version(format!("p2poolv2/{}", env!("CARGO_PKG_VERSION")))
+        .with_agent_version(format!("p2poolv2/{}", crate::VERSION))
         .with_push_listen_addr_updates(true)
         .with_interval(Duration::from_secs(IDENTIFY_INTERVAL_SECS))
         .with_cache_size(IDENTIFY_CACHE_SIZE)
@@ -286,7 +287,7 @@ mod tests {
         assert_eq!(config.protocol_version(), "/p2pool/test/1.0.0");
         assert_eq!(
             config.agent_version(),
-            format!("p2poolv2/{}", env!("CARGO_PKG_VERSION"))
+            format!("p2poolv2/{}", crate::VERSION)
         );
         assert_eq!(config.interval(), Duration::from_secs(300));
         assert_eq!(config.cache_size(), 100);
