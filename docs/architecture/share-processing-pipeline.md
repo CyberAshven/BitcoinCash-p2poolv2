@@ -926,6 +926,18 @@ pool target. `validate_timestamp` still applies the bound at organise, also as
 `Recoverable` (the block is re-buffered); that is reachable only if the local
 clock moves backwards after arrival.
 
+At the admission gate the share is dropped and its sender kept
+(`drop_share_ahead_of_clock`), since an honest peer whose clock runs a
+little fast relays such shares. The sender is kept only when the share
+passes every other arrival header rule
+(`ShareValidator::validate_header_on_arrival_ignoring_clock`) and its
+coinbase proof; otherwise it is refused, and a pushing peer disconnected,
+as for any other bad share, so being ahead never spares a share without
+proof of work. The body checks are skipped: the body is not kept, and a
+share relayed by hash or without its payouts reaches the gate unfilled.
+Nothing is stored or marked for the dropped share, so once its time has
+come it is fetched and accepted like any new share.
+
 ### Header sync paging and protocol versions
 
 The request-response protocol is versioned (`ProtocolVersion` in
