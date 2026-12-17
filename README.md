@@ -196,6 +196,38 @@ The installer puts `p2poolv2` and `p2poolv2_cli` in your PATH and prints
 where. The `v0.0.1-alpha` release is refreshed in place until the beta,
 so download it again to update.
 
+Every release also carries `SHA256SUMS.txt`, which lists the checksum of
+each release file, and `SHA256SUMS.txt.sigstore.json`, its signature. The
+`release-sign.yml` workflow on `main` signs it without a stored key, so
+the signature proves which workflow made it. To check the signature, run
+this next to the downloaded files:
+
+```shell
+cosign verify-blob SHA256SUMS.txt --bundle SHA256SUMS.txt.sigstore.json --certificate-identity https://github.com/CyberAshven/BitcoinCash-p2poolv2/.github/workflows/release-sign.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Then check your archive against the signed list:
+
+```shell
+sha256sum -c --ignore-missing SHA256SUMS.txt
+```
+
+As an alternative to cosign, check the GitHub attestation of your
+archive. The attestation covers each file listed in `SHA256SUMS.txt`, not
+the list itself, so name the archive you downloaded in place of
+`<archive>`:
+
+```shell
+gh attestation verify <archive> --repo CyberAshven/BitcoinCash-p2poolv2 --cert-identity https://github.com/CyberAshven/BitcoinCash-p2poolv2/.github/workflows/release-sign.yml@refs/heads/main --deny-self-hosted-runners
+```
+
+`--cert-identity` accepts only the signing workflow on `main`, and
+`--deny-self-hosted-runners` rejects an attestation made outside a
+GitHub-hosted runner.
+
+The release also carries `release.json`, which names the share-chain
+store format of the release.
+
 ## Docker
 
 The image is `ghcr.io/cyberashven/bitcoincash-p2poolv2` (`latest` or a
