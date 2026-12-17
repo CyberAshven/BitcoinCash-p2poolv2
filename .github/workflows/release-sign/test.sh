@@ -111,7 +111,8 @@ test_unlisted_assets_empty_when_all_listed() { d=$(mktemp -d); touch "$d/source.
 
 # mkstub: a directory holding a stand-in gh in bin/. `gh api PATH` prints
 # api/<PATH with / ? & = as _>, or fails like a 404 when that file is absent.
-# `gh release download` copies release/*. Every call is logged to calls.
+# `gh release download` copies release/*; `gh release upload` fails for a
+# file whose name is in fail-upload/. Every call is logged to calls.
 mkstub() { local s; s=$(mktemp -d); mkdir -p "$s/bin" "$s/api" "$s/release"
   cat >"$s/bin/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -139,7 +140,9 @@ elif [ "${1:-} ${2:-}" = "release download" ]; then
   done
   cp "$s"/release/* "$dir"/
 elif [ "${1:-} ${2:-}" = "release upload" ]; then
-  exit 0
+  for a in "$@"; do
+    if [ -e "$s/fail-upload/$(basename -- "$a")" ]; then echo "upload failed: $a" >&2; exit 1; fi
+  done
 else
   echo "stub gh: unexpected call: $*" >&2; exit 1
 fi
@@ -226,6 +229,16 @@ test_prepare_refuses_download_missing_from_release() { s=$(mkstub); stub_base "$
   ! run_prepare "$s" push v0.0.1-alpha "$SHA_A" && not_ready_out "$s" && grep -q 'config.sample.toml' "$s/stderr"; }
 test_prepare_fails_when_release_lookup_fails() { s=$(mkstub); stub_base "$s"; stub_release "$s"
   rm "$s/api/repos_o_r_releases_tags_v0.0.1-alpha"; ! run_prepare "$s" push v0.0.1-alpha "$SHA_A" && not_ready_out "$s"; }
+
+# run_upload STUB: run upload.sh against the stub with a signed set in STUB/sign.
+run_upload() { mkdir -p "$1/sign"; for f in release.json SHA256SUMS.txt SHA256SUMS.txt.sigstore.json; do echo "$f" >"$1/sign/$f"; done
+  ( PATH="$1/bin:$PATH" TAG=v0.0.1-alpha REPO=o/r DIR="$1/sign" bash "$HERE/upload.sh" ) >"$1/stdout" 2>"$1/stderr"; }
+test_upload_one_file_per_call_bundle_first() { s=$(mkstub); run_upload "$s" || return 1
+  [ "$(grep '^release upload' "$s/calls")" = "release upload v0.0.1-alpha -R o/r --clobber $s/sign/SHA256SUMS.txt.sigstore.json
+release upload v0.0.1-alpha -R o/r --clobber $s/sign/SHA256SUMS.txt
+release upload v0.0.1-alpha -R o/r --clobber $s/sign/release.json" ]; }
+test_upload_stops_at_first_failure() { s=$(mkstub); mkdir -p "$s/fail-upload"; touch "$s/fail-upload/SHA256SUMS.txt"
+  ! run_upload "$s" && [ "$(grep -c '^release upload' "$s/calls")" -eq 2 ] && ! grep -q 'release\.json$' "$s/calls"; }
 
 pass=0 fail=0
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
