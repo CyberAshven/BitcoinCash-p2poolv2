@@ -79,8 +79,10 @@ later than the median of its 11 ancestors' times (`MTP_WINDOW`) and at most
 120 seconds ahead of the node's clock (`MAX_FUTURE_TIME_SECS`). Header sync
 applies the same limits. A share too far ahead is refused for now, never
 marked invalid: the verdict depends on the clock of the node, so the share is
-accepted when offered again once its time has come. Keep the node's clock
-synced ([Requirements](../requirements.md#the-p2poolv2-node)).
+accepted when offered again once its time has come. The peer that sent it
+stays connected, since its clock may only run a little fast, unless the
+share also fails another header check or its proof-of-work binding. Keep
+the node's clock synced ([Requirements](../requirements.md#the-p2poolv2-node)).
 
 ## One proof of work, one share
 

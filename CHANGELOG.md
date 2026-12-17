@@ -718,6 +718,14 @@ format and genesis re-pin.
 
 ### Fixed
 
+- A peer that pushes a share dated more than 120 seconds ahead of this
+  node's clock is no longer disconnected. The share is dropped, as before,
+  and accepted when offered again once its time has come; an honest peer
+  whose clock runs a little fast keeps its connection. A share that is
+  ahead and also fails another header check, its proof of work or its
+  coinbase proof still disconnects its sender. This holds for a share sent
+  whole, by hash or without its payouts. No share-chain rule change: the
+  share's verdict stays `Recoverable` (#265).
 - Stratum V1, Stratum TLS, Stratum V2 and Electrum listen on every address
   their configured hostname resolves to, on one port, as the API already
   did. A hostname such as `localhost` that resolves to both `::1` and

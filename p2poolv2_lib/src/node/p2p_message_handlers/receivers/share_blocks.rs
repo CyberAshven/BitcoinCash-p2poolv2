@@ -13,7 +13,9 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 #[cfg(not(test))]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_block::ShareBlock;
-use crate::shares::validation::{ShareValidator, validate_coinbase_only_at_index_zero};
+use crate::shares::validation::{
+    FailureKind, ShareValidator, ValidationError, validate_coinbase_only_at_index_zero,
+};
 use std::error::Error;
 use tokio::sync::oneshot;
 use tracing::{debug, error, warn};
@@ -29,6 +31,10 @@ use tracing::{debug, error, warn};
 /// BlockReceiver actor which buffers them until their dependency DAG is
 /// complete, validates ASERT difficulty, stores them, and sends them to
 /// the validation worker.
+///
+/// An error makes a pushing peer's service disconnect it. A share refused
+/// only because its time is ahead of the local clock is dropped with `Ok`
+/// instead, keeping its sender (`drop_share_ahead_of_clock`).
 pub async fn handle_share_block(
     share_block: ShareBlock,
     chain_store_handle: &ChainStoreHandle,
@@ -70,6 +76,9 @@ pub async fn handle_share_block(
 
     // If new block not in store, run minimal PoW check for dos prevention
     if let Err(validation_error) = share_validator.validate_header_on_arrival(&share_block.header) {
+        if validation_error.kind() == FailureKind::Recoverable {
+            return drop_share_ahead_of_clock(&share_block, share_validator, validation_error);
+        }
         warn!("Rejecting share block {block_hash} with invalid header: {validation_error}");
         return Err(format!("Invalid share header: {validation_error}").into());
     }
@@ -139,6 +148,43 @@ pub async fn handle_share_block(
     }
 }
 
+/// Drop a share refused on arrival only because its time is ahead of the
+/// local clock (`validate_header_on_arrival`'s one `Recoverable` rule),
+/// keeping its sender.
+///
+/// An honest peer whose clock runs fast relays such shares, so the share is
+/// dropped without disconnecting the sender: it is not buffered, stored or
+/// relayed, and is accepted when offered again once its time has come. The
+/// sender is kept only when the share passes every other header rule and
+/// its coinbase proof binds the header to its proof of work, so a time ahead
+/// never spares a share without proof of work the disconnect any other bad
+/// share gets. The body checks are skipped: a dropped body is never buffered
+/// or stored, and a share relayed by hash arrives here without its weak
+/// shares or payouts.
+fn drop_share_ahead_of_clock(
+    share_block: &ShareBlock,
+    share_validator: &(dyn ShareValidator + Send + Sync),
+    clock_error: ValidationError,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    let block_hash = share_block.block_hash();
+    if let Err(validation_error) =
+        share_validator.validate_header_on_arrival_ignoring_clock(&share_block.header)
+    {
+        warn!("Rejecting share block {block_hash} with invalid header: {validation_error}");
+        return Err(format!("Invalid share header: {validation_error}").into());
+    }
+    if let Err(validation_error) = share_validator
+        .validate_coinbase_proof(&share_block.header, &share_block.template_merkle_branches)
+    {
+        warn!("Rejecting share block {block_hash} with invalid coinbase proof: {validation_error}");
+        return Err(format!("Invalid coinbase proof: {validation_error}").into());
+    }
+    warn!(
+        "Dropping share block {block_hash} dated ahead of the local clock, sender kept (check this node's clock): {clock_error}"
+    );
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,18 +198,21 @@ mod tests {
     use crate::pool_difficulty::MockPoolDifficulty;
     use crate::shares::share_block::ShareHeader;
     use crate::shares::validation::{
-        DefaultShareValidator, MockDefaultShareValidator, ValidationError,
+        DefaultShareValidator, MAX_FUTURE_TIME_SECS, MockDefaultShareValidator, ValidationError,
     };
     use crate::shares::weak::WeakShare;
     use crate::test_utils::{
         TestShareBlockBuilder, empty_share_block_from_header, load_share_headers_test_data,
         test_coinbase_transaction,
     };
+    use crate::utils::time_provider::{TestTimeProvider, TimeProvider};
     use bitcoin::hashes::Hash;
     use bitcoin::{Address, CompactTarget, Network, PubkeyHash, ScriptBuf, TxMerkleNode};
     use mockall::predicate::*;
     use p2poolv2_wallet::payout_address::PayoutAddress;
     use p2poolv2_wallet::share_owner::ShareOwner;
+    use std::sync::Arc;
+    use std::time::SystemTime;
 
     /// Create test validation, block receiver, and block fetcher handles.
     fn test_handles() -> (
@@ -1121,6 +1170,303 @@ mod tests {
         assert!(refused.is_err());
         assert!(accepted.is_ok(), "{}", accepted.unwrap_err());
         receiver.await.unwrap();
+        assert!(validation_rx.try_recv().is_err());
+    }
+
+    //* A share dated ahead of the local clock (rule A3, `Recoverable`). An
+    //* honest peer whose clock runs fast relays such shares, so a share that
+    //* is otherwise sound is dropped and its sender kept: the handler
+    //* returns Ok, and only an Err makes the peer's service disconnect it.
+    //* Being dated ahead must not shield a share that fails another rule.
+
+    /// A share exactly `MAX_FUTURE_TIME_SECS` (120 s) ahead passes the gate
+    /// and goes on to the BlockReceiver.
+    #[tokio::test]
+    async fn a_share_120_seconds_ahead_goes_on_to_the_block_receiver() {
+        let share_block = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x2100_ffff))
+            .build();
+        let block_hash = share_block.block_hash();
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_share_block_exists()
+            .with(eq(block_hash))
+            .returning(|_| false);
+        let mut time_provider = TestTimeProvider::new(SystemTime::now());
+        time_provider.set_since_epoch(u64::from(share_block.header.time) - MAX_FUTURE_TIME_SECS);
+        let validator = DefaultShareValidator::with_time_provider(
+            MockPoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+        let (validation_tx, _validation_rx) = validation_worker::create_validation_channel();
+        let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
+        let (block_fetcher_handle, _block_fetcher_rx) = create_block_fetcher_channel();
+        let receiver = tokio::spawn(async move {
+            match block_receiver_rx.recv().await {
+                Some(BlockReceiverEvent::ShareBlockReceived {
+                    share_block,
+                    result_tx,
+                }) => {
+                    let _ = result_tx.send(Ok(()));
+                    share_block.block_hash()
+                }
+                _ => panic!("Expected the share at the BlockReceiver"),
+            }
+        });
+
+        let result = handle_share_block(
+            share_block,
+            &chain_store_handle,
+            validation_tx,
+            &block_receiver_handle,
+            &block_fetcher_handle,
+            &validator,
+        )
+        .await;
+
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+        assert_eq!(receiver.await.unwrap(), block_hash);
+    }
+
+    /// A sound share 121 s ahead is dropped, never buffered or validated,
+    /// and the handler returns Ok, so the sender is not disconnected.
+    #[tokio::test]
+    async fn a_share_121_seconds_ahead_is_dropped_and_its_sender_kept() {
+        let share_block = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x2100_ffff))
+            .build();
+        let block_hash = share_block.block_hash();
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_share_block_exists()
+            .with(eq(block_hash))
+            .returning(|_| false);
+        let mut time_provider = TestTimeProvider::new(SystemTime::now());
+        time_provider
+            .set_since_epoch(u64::from(share_block.header.time) - (MAX_FUTURE_TIME_SECS + 1));
+        let validator = DefaultShareValidator::with_time_provider(
+            MockPoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+        let (validation_tx, mut validation_rx) = validation_worker::create_validation_channel();
+        let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
+        let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
+
+        let result = handle_share_block(
+            share_block,
+            &chain_store_handle,
+            validation_tx,
+            &block_receiver_handle,
+            &block_fetcher_handle,
+            &validator,
+        )
+        .await;
+
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+        assert!(
+            block_receiver_rx.try_recv().is_err(),
+            "a share ahead of the clock must never be buffered or stored"
+        );
+        assert!(
+            validation_rx.try_recv().is_err(),
+            "a share ahead of the clock must never be validated, so never marked Invalid"
+        );
+        match block_fetcher_rx
+            .try_recv()
+            .expect("Expected BlockRequestCompleted for a share ahead of the clock")
+        {
+            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
+            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+        }
+    }
+
+    /// A share dropped 121 s ahead is accepted when offered again one second
+    /// later, now 120 s ahead: dropping it stored nothing and left no mark
+    /// against it, so it goes on to the BlockReceiver like any new share.
+    #[tokio::test]
+    async fn a_share_dropped_121_seconds_ahead_is_accepted_when_offered_again_a_second_later() {
+        let share_block = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x2100_ffff))
+            .build();
+        let block_hash = share_block.block_hash();
+        let share_time = u64::from(share_block.header.time);
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_share_block_exists()
+            .with(eq(block_hash))
+            .times(2)
+            .returning(|_| false);
+        let time_provider = TestTimeProvider::new(SystemTime::now());
+        let mut clock = time_provider.clone();
+        clock.set_since_epoch(share_time - (MAX_FUTURE_TIME_SECS + 1));
+        let validator = DefaultShareValidator::with_time_provider(
+            MockPoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+        let (validation_tx, mut validation_rx) = validation_worker::create_validation_channel();
+        let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
+        let (block_fetcher_handle, _block_fetcher_rx) = create_block_fetcher_channel();
+
+        let dropped = handle_share_block(
+            share_block.clone(),
+            &chain_store_handle,
+            validation_tx.clone(),
+            &block_receiver_handle,
+            &block_fetcher_handle,
+            &validator,
+        )
+        .await;
+
+        assert!(dropped.is_ok(), "{}", dropped.unwrap_err());
+        assert!(block_receiver_rx.try_recv().is_err());
+        assert!(validation_rx.try_recv().is_err());
+
+        clock.set_since_epoch(share_time - MAX_FUTURE_TIME_SECS);
+        let receiver = tokio::spawn(async move {
+            match block_receiver_rx.recv().await {
+                Some(BlockReceiverEvent::ShareBlockReceived {
+                    share_block,
+                    result_tx,
+                }) => {
+                    let _ = result_tx.send(Ok(()));
+                    share_block.block_hash()
+                }
+                _ => panic!("Expected the share at the BlockReceiver"),
+            }
+        });
+
+        let accepted = handle_share_block(
+            share_block,
+            &chain_store_handle,
+            validation_tx,
+            &block_receiver_handle,
+            &block_fetcher_handle,
+            &validator,
+        )
+        .await;
+
+        assert!(accepted.is_ok(), "{}", accepted.unwrap_err());
+        assert_eq!(receiver.await.unwrap(), block_hash);
+    }
+
+    /// A share 121 s ahead whose hash misses its own target is refused as
+    /// before, so the sender is disconnected: the time cannot shield a share
+    /// without proof of work.
+    #[tokio::test]
+    async fn a_share_121_seconds_ahead_without_proof_of_work_is_refused() {
+        let share_block = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x1d00_ffff))
+            .build();
+        let block_hash = share_block.block_hash();
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_share_block_exists()
+            .with(eq(block_hash))
+            .returning(|_| false);
+        let mut time_provider = TestTimeProvider::new(SystemTime::now());
+        time_provider
+            .set_since_epoch(u64::from(share_block.header.time) - (MAX_FUTURE_TIME_SECS + 1));
+        let validator = DefaultShareValidator::with_time_provider(
+            MockPoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+        let (validation_tx, mut validation_rx) = validation_worker::create_validation_channel();
+        let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
+        let (block_fetcher_handle, _block_fetcher_rx) = create_block_fetcher_channel();
+
+        let result = handle_share_block(
+            share_block,
+            &chain_store_handle,
+            validation_tx,
+            &block_receiver_handle,
+            &block_fetcher_handle,
+            &validator,
+        )
+        .await;
+
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Invalid share header"), "{error}");
+        assert!(error.contains("does not meet declared target"), "{error}");
+        assert!(block_receiver_rx.try_recv().is_err());
+        assert!(validation_rx.try_recv().is_err());
+    }
+
+    /// A share 121 s ahead whose coinbase proof does not bind its header to
+    /// its proof of work is refused as before, so the sender is
+    /// disconnected.
+    #[tokio::test]
+    async fn a_share_121_seconds_ahead_with_a_bad_coinbase_proof_is_refused() {
+        let mut share_block = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x2100_ffff))
+            .build();
+        share_block
+            .template_merkle_branches
+            .push(TxMerkleNode::from_byte_array([0x44; 32]));
+        let block_hash = share_block.block_hash();
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_share_block_exists()
+            .with(eq(block_hash))
+            .returning(|_| false);
+        let mut time_provider = TestTimeProvider::new(SystemTime::now());
+        time_provider
+            .set_since_epoch(u64::from(share_block.header.time) - (MAX_FUTURE_TIME_SECS + 1));
+        let validator = DefaultShareValidator::with_time_provider(
+            MockPoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+        let (validation_tx, mut validation_rx) = validation_worker::create_validation_channel();
+        let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
+        let (block_fetcher_handle, _block_fetcher_rx) = create_block_fetcher_channel();
+
+        let result = handle_share_block(
+            share_block,
+            &chain_store_handle,
+            validation_tx,
+            &block_receiver_handle,
+            &block_fetcher_handle,
+            &validator,
+        )
+        .await;
+
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("Invalid coinbase proof"), "{error}");
+        assert!(block_receiver_rx.try_recv().is_err());
         assert!(validation_rx.try_recv().is_err());
     }
 }

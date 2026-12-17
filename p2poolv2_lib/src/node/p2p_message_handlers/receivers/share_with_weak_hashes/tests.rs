@@ -15,15 +15,16 @@ use crate::node::validation_worker::{self, ValidationReceiver};
 use crate::node::weak_share_worker::WeakShareNetwork;
 use crate::pool_difficulty::MockPoolDifficulty;
 use crate::shares::share_block::ShareBlock;
-use crate::shares::validation::DefaultShareValidator;
+use crate::shares::validation::{DefaultShareValidator, MAX_FUTURE_TIME_SECS};
 use crate::shares::weak_pool::WeakShareSource;
 use crate::test_utils::{TestShareBlockBuilder, setup_test_chain_store_handle};
+use crate::utils::time_provider::{TestTimeProvider, TimeProvider};
 use bitcoin::hashes::Hash;
 use bitcoin::{Address, CompactTarget, Network, PubkeyHash, ScriptBuf, TxMerkleNode};
 use mockall::predicate::eq;
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// A weak share carried by the test share, told apart by `nonce`.
 fn carried_weak_share(nonce: u32) -> WeakShare {
@@ -201,6 +202,42 @@ async fn a_share_relayed_by_hash_is_rebuilt_from_the_pool_and_handed_on_whole() 
     assert_eq!(counts.filled_from_pool, 2);
     assert_eq!(counts.fetched_for_shares, 0);
     assert_eq!(counts.fills_fetched_whole, 0);
+}
+
+/// A share relayed by hash and dated 121 s ahead of the receiver's clock is
+/// dropped without filling anything and its sender kept: it reaches
+/// `handle_share_block` unfilled, which drops a share refused only for its
+/// time once its header and coinbase proof check out.
+#[tokio::test]
+async fn a_share_relayed_by_hash_121_seconds_ahead_is_dropped_and_its_sender_kept() {
+    let honest = honest_share();
+    let mut receiver = Receiver::with_pooled(&honest.weak_shares).await;
+    let mut time_provider = TestTimeProvider::new(SystemTime::now());
+    time_provider.set_since_epoch(u64::from(honest.header.time) - (MAX_FUTURE_TIME_SECS + 1));
+    receiver.share_validator = Arc::new(
+        DefaultShareValidator::with_time_provider(
+            MockPoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff)),
+    );
+
+    let result = receiver
+        .relay(ShareWithWeakHashes::new(honest), PeerId::random())
+        .await;
+
+    assert!(result.is_ok(), "{}", result.unwrap_err());
+    assert!(
+        receiver.block_receiver_rx.try_recv().is_err(),
+        "a share ahead of the clock is never buffered or stored"
+    );
+    assert!(receiver.validation_rx.try_recv().is_err());
+    assert!(
+        receiver.swarm_rx.try_recv().is_err(),
+        "nothing is asked of the sender"
+    );
+    assert_eq!(receiver.pool.counts().filled_from_pool, 0);
 }
 
 /// A weak share the pool lacks is asked from the sender by hash, and the

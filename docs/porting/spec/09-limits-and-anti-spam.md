@@ -133,9 +133,11 @@ pushed to us as a request that fails any of these is an error from the
 sending peer, which is disconnected (`run_peer_service`,
 `lib/service/mod.rs`). A share that fails them after we fetched it with
 `GetData` is only logged and dropped (`lib/node/response_worker.rs`). A
-share more than 120 s in the future is not invalid, but a pushed one still
-disconnects its sender. A share that names an unknown parent or uncle is dropped, not
-buffered without bound (section 08).
+share more than 120 s in the future is not invalid: it is dropped and its
+sender kept, unless it also fails checks 3 to 6, which disconnect as above
+(`drop_share_ahead_of_clock`, `lib/node/p2p_message_handlers/receivers/share_blocks.rs`).
+A share that names an unknown parent or uncle is dropped, not buffered
+without bound (section 08).
 
 A share is relayed once, when its body is first stored, its parent is not
 invalid and the local chain is current. Relay happens before full
