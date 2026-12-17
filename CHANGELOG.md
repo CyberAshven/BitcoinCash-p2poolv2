@@ -737,6 +737,17 @@ format and genesis re-pin.
   miner. The Stratum V1 code built for tests (`stratum-v1`) now times out
   an authorized session that never submits a share 900 s after it
   connected, as upstream's #873 asks.
+- A share body a peer answered `NotFound` for, or had in flight when it
+  disconnected, is asked of the node's other peers at once. It used to wait
+  for the next missing-body scan, which runs only when a header sync ends,
+  so a node that was current and heard no new headers never fetched it. A
+  body every peer has failed is asked of every peer again a minute later,
+  with at most 1,000 waiting. The block fetcher also spreads requests over
+  every share-chain peer from its handshake on, not only over peers whose
+  header sync had ended. A `GetData` for a transaction id is answered with
+  `NotFound`, and a `NotFound` sent as a request with `Ack`, so the sender
+  no longer waits for its request timeout. Node policy only: no share-chain
+  rule or wire change (#263).
 - A peer that pushes a share dated more than 120 seconds ahead of this
   node's clock is no longer disconnected. The share is dropped, as before,
   and accepted when offered again once its time has come; an honest peer

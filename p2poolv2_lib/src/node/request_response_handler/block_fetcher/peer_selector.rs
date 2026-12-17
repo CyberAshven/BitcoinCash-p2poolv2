@@ -68,7 +68,17 @@ impl PeerSelector {
     /// Select a peer using round-robin, skipping peers at capacity.
     ///
     /// Returns None if all peers are at capacity or no peers are known.
+    #[cfg(test)]
     pub(super) fn select_peer(&mut self) -> Option<PeerId> {
+        self.select_peer_excluding(&[])
+    }
+
+    /// Select a peer using round-robin, skipping peers at capacity and
+    /// peers in `excluded`.
+    ///
+    /// Returns None if every peer outside `excluded` is at capacity, or no
+    /// such peer is known.
+    pub(super) fn select_peer_excluding(&mut self, excluded: &[PeerId]) -> Option<PeerId> {
         let peer_count = self.peers.len();
         if peer_count == 0 {
             return None;
@@ -79,11 +89,35 @@ impl PeerSelector {
             self.next_peer_index = (self.next_peer_index + 1) % peer_count;
 
             let (&peer_id, &count) = self.peers.iter().nth(index).unwrap();
-            if count < MAX_IN_FLIGHT_PER_PEER {
+            if count < MAX_IN_FLIGHT_PER_PEER && !excluded.contains(&peer_id) {
                 return Some(peer_id);
             }
         }
         None
+    }
+
+    /// Select a peer for a block request. Uses the preferred peer if it is
+    /// known, has capacity and is not in `excluded`, otherwise falls back to
+    /// round robin over the peers not in `excluded`. Returns None if all
+    /// those peers are at capacity.
+    pub(super) fn select_peer_for_block(
+        &mut self,
+        preferred_peer: Option<PeerId>,
+        excluded: &[PeerId],
+    ) -> Option<PeerId> {
+        match preferred_peer {
+            Some(preferred)
+                if self.peer_has_capacity(&preferred) && !excluded.contains(&preferred) =>
+            {
+                Some(preferred)
+            }
+            _ => self.select_peer_excluding(excluded),
+        }
+    }
+
+    /// Returns true if a known peer is not in `excluded`, at capacity or not.
+    pub(super) fn has_peer_outside(&self, excluded: &[PeerId]) -> bool {
+        self.peers.keys().any(|peer_id| !excluded.contains(peer_id))
     }
 
     /// Record that a request was dispatched to a peer (increments count).
@@ -295,5 +329,72 @@ mod tests {
 
         // Peer should still be selectable
         assert_eq!(selector.select_peer().unwrap(), peer_a);
+    }
+
+    /// Round robin skips a peer that failed the block, every time.
+    #[test]
+    fn test_peer_selector_skips_excluded_peer() {
+        let mut selector = PeerSelector::new();
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        selector.update_peers(vec![peer_a, peer_b]);
+
+        assert_eq!(selector.select_peer_excluding(&[peer_a]), Some(peer_b));
+        assert_eq!(selector.select_peer_excluding(&[peer_a]), Some(peer_b));
+    }
+
+    #[test]
+    fn test_peer_selector_every_peer_excluded_returns_none() {
+        let mut selector = PeerSelector::new();
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        selector.update_peers(vec![peer_a, peer_b]);
+
+        assert!(selector.select_peer_excluding(&[peer_a, peer_b]).is_none());
+    }
+
+    /// One peer outside the excluded ones is enough, even at capacity: it
+    /// can be asked once a slot frees.
+    #[test]
+    fn test_peer_selector_has_a_peer_outside_one_excluded() {
+        let mut selector = PeerSelector::new();
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        selector.update_peers(vec![peer_a, peer_b]);
+        for _ in 0..MAX_IN_FLIGHT_PER_PEER {
+            selector.record_dispatch(peer_b);
+        }
+
+        assert!(selector.has_peer_outside(&[peer_a]));
+    }
+
+    #[test]
+    fn test_peer_selector_has_no_peer_outside_when_every_peer_is_excluded() {
+        let mut selector = PeerSelector::new();
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        selector.update_peers(vec![peer_a, peer_b]);
+
+        assert!(!selector.has_peer_outside(&[peer_a, peer_b]));
+        assert!(!PeerSelector::new().has_peer_outside(&[]));
+    }
+
+    /// A preferred peer that failed the block is not asked again; round
+    /// robin picks a peer that has not failed it.
+    #[test]
+    fn test_peer_selector_block_skips_an_excluded_preferred_peer() {
+        let mut selector = PeerSelector::new();
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        selector.update_peers(vec![peer_a, peer_b]);
+
+        assert_eq!(
+            selector.select_peer_for_block(Some(peer_a), &[peer_a]),
+            Some(peer_b)
+        );
+        assert_eq!(
+            selector.select_peer_for_block(Some(peer_a), &[peer_b]),
+            Some(peer_a)
+        );
     }
 }

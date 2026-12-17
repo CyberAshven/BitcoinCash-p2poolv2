@@ -31,11 +31,11 @@ specific to P2Poolv2 except the protocol strings of section 2.
 | Multiplexer | `/yamux/1.0.0` | At most 512 streams per connection; a 1 GiB receive window per connection, reading after close, and data frames split at 16 KiB | `lib/node/mod.rs:405`; `yamux_config` and `YAMUX_MAX_STREAMS` in `lib/node/behaviour/mod.rs` |
 | Connection timeout | | Dial, security and multiplexer upgrade together within `dial_timeout_secs` (default and sample value 10 s), for outbound and inbound connections | `lib/node/mod.rs:422`, `SwarmBuilder::with_connection_timeout(..)`; `config.sample.toml:94` |
 | Identity | libp2p peer ID | ed25519 key pair, kept across restarts unless `ephemeral_node_key` | `lib/node/node_key.rs:7`, `:38`, `Keypair::generate_ed25519` |
-| Connection limits | (no wire protocol) | Section 8 | `lib/node/behaviour/mod.rs:99`, `connection_limits` |
-| Kademlia | `<prefix>/kad/1.0.0` (section 2.5) | Server mode, in-memory store, 60 s query timeout; used only to find peers | `lib/node/behaviour/mod.rs:76`-`85`, `KADEMLIA_QUERY_TIMEOUT_SECS` |
-| Identify | `/ipfs/id/1.0.0`, `/ipfs/id/push/1.0.0` | Protocol version is the network prologue; agent version `p2poolv2/<crate version>`; listen address changes pushed; an exchange every 5 min; answers of 100 peers cached | `lib/node/behaviour/mod.rs:87`-`97`; `identify_config`, `IDENTIFY_INTERVAL_SECS` and `IDENTIFY_CACHE_SIZE` there |
-| Ping | `/ipfs/ping/1.0.0` | Every 30 s, 20 s timeout | `lib/node/behaviour/mod.rs:27`, `PING_INTERVAL_SECS`; `ping_config` and `PING_TIMEOUT_SECS` there |
-| Request-response | `<prefix>/1.1.0` (section 2.5) | One request and one response per stream; 10 s timeout; 100 concurrent streams per connection | `lib/node/behaviour/mod.rs:115`-`131`; `request_response_config`, `REQUEST_TIMEOUT_SECS` and `MAX_CONCURRENT_REQUEST_STREAMS` there |
+| Connection limits | (no wire protocol) | Section 8 | `lib/node/behaviour/mod.rs:136`-`142`, `connection_limits` |
+| Kademlia | `<prefix>/kad/1.0.0` (section 2.5) | Server mode, in-memory store, 60 s query timeout; used only to find peers | `lib/node/behaviour/mod.rs:115`-`124`, `KADEMLIA_QUERY_TIMEOUT_SECS` |
+| Identify | `/ipfs/id/1.0.0`, `/ipfs/id/push/1.0.0` | Protocol version is the network prologue; agent version `p2poolv2/<crate version>`; listen address changes pushed; an exchange every 5 min; answers of 100 peers cached | `lib/node/behaviour/mod.rs:126`-`134`; `identify_config`, `IDENTIFY_INTERVAL_SECS` and `IDENTIFY_CACHE_SIZE` there |
+| Ping | `/ipfs/ping/1.0.0` | Every 30 s, 20 s timeout | `lib/node/behaviour/mod.rs:28`, `PING_INTERVAL_SECS`; `ping_config` and `PING_TIMEOUT_SECS` there |
+| Request-response | `<prefix>/1.1.0` (section 2.5) | One request and one response per stream; 10 s timeout; 100 concurrent streams per connection | `lib/node/behaviour/mod.rs:150`-`166`; `request_response_config`, `REQUEST_TIMEOUT_SECS` and `MAX_CONCURRENT_REQUEST_STREAMS` there |
 
 There is no gossip protocol: no gossipsub and no floodsub. A node relays a
 share, a weak share or a share transaction by sending a request-response
@@ -202,7 +202,7 @@ constant is only safe when the constant and the format are copied exactly.
 | Use | String | Source |
 |---|---|---|
 | Noise prologue | `<prefix>/1.0.0` | `network_prologue`, `lib/node/behaviour/request_response.rs:220`; `lib/node/mod.rs:332`, `:371` |
-| Identify protocol version | `<prefix>/1.0.0` (the prologue) | `lib/node/behaviour/mod.rs:88` |
+| Identify protocol version | `<prefix>/1.0.0` (the prologue) | `lib/node/behaviour/mod.rs:127` |
 | Request-response | `<prefix>/1.1.0` | `request_response_protocol_string`, `:244`; `protocol_versions`, `:178` |
 | Kademlia | `<prefix>/kad/1.0.0` | `kad_protocol_string`, `:263` |
 
@@ -327,7 +327,7 @@ and MAY support Kademlia.
    reference node with the sample configuration).
 4. The connection is established. The libp2p `connection_limits`
    behaviour enforces the connection limits (section 8;
-   `lib/node/behaviour/mod.rs:40`), and the reference node checks its
+   `lib/node/behaviour/mod.rs:82`), and the reference node checks its
    `blocked_ips` list (`ConnectionTracker::handle_established`,
    `lib/node/connection_tracker.rs:175`); a refused or blocked connection is
    closed.
@@ -386,7 +386,7 @@ its `Handshake` (`:976`-`985`). It also sends
 none on an outbound connection opened by its own Kademlia lookup while its
 outgoing peer target is on, and answers a `Handshake` on such a connection
 with `Ack` without starting a sync (`lib/node/mod.rs:990`-`996`;
-`dispatch_request`, `lib/node/request_response_handler/mod.rs:403`-`417`).
+`dispatch_request`, `lib/node/request_response_handler/mod.rs:431`-`445`).
 An inbound connection is never a lookup, so a peer that dials a reference
 node always receives its `Handshake`.
 
@@ -396,7 +396,7 @@ A compatible peer:
   once per peer, after the connection is established. The reference node
   relays shares, weak shares and share transactions only to peers that have
   sent it a `Handshake` and are not lookup-only (`is_share_chain_peer`,
-  `lib/node/request_response_handler/mod.rs:274`; `share_chain_peers`,
+  `lib/node/request_response_handler/mod.rs:301`; `share_chain_peers`,
   `lib/node/mod.rs:722`).
 - MUST answer a received `Handshake` with `Ack` within the request timeout.
 - On Bitcoin Cash, MUST send the handshake with its message version (17),
@@ -429,7 +429,7 @@ Any `tip_hash` is accepted, including an unknown hash or all zeros.
 The reference node does not require a `Handshake` before it serves other
 requests: `GetShareHeaders`, `GetData` and the other requests of
 [02](02-wire-messages.md) are answered whether or not the peer has sent one
-(`dispatch_request`, `lib/node/request_response_handler/mod.rs:393`). Only
+(`dispatch_request`, `lib/node/request_response_handler/mod.rs:421`). Only
 outbound relay depends on it.
 
 ### 6.3 What makes joining fail
@@ -451,7 +451,7 @@ outbound relay depends on it.
 
 | Item | Value | Source |
 |---|---|---|
-| Ping interval | 30 s | `PING_INTERVAL_SECS`, `lib/node/behaviour/mod.rs:27` |
+| Ping interval | 30 s | `PING_INTERVAL_SECS`, `lib/node/behaviour/mod.rs:28` |
 | Ping timeout | 20 s | `PING_TIMEOUT_SECS`, `lib/node/behaviour/mod.rs` |
 | Connection closed after | 3 reported ping failures | `PING_FAILURE_THRESHOLD`, `lib/node/connection_tracker.rs:22`; `handle_ping_event`, `lib/node/mod.rs:1222`-`1261` |
 | Ping not supported | Logged; not counted, connection kept | `lib/node/mod.rs:1233`-`1238` |
@@ -467,7 +467,7 @@ keep a quiet but healthy connection open.
 
 The reference node applies libp2p's connection limits before any other
 behaviour sees a connection (`P2PoolBehaviour`, `limits` field first,
-`lib/node/behaviour/mod.rs:32`-`48`, `:99`-`105`). These are configuration
+`lib/node/behaviour/mod.rs:71`-`87`, `:136`-`142`). These are configuration
 values; the table gives the sample configuration, which equals
 `NetworkConfig::default` (`p2poolv2_config/src/lib.rs:1737`-`1756`).
 

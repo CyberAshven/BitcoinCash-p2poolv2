@@ -130,9 +130,9 @@ disconnect (section 1.1). A compatible peer MUST refuse to decode:
 ## 4. On arrival, before buffering
 
 Entry points: the request dispatcher for pushed shares
-(`lib/node/p2p_message_handlers/mod.rs:161`, `Message::ShareBlock`; `:199`
-and `:241` for the two compact forms) and `handle_response` for fetched ones
-(`lib/node/p2p_message_handlers/mod.rs:408`). Both reach
+(`lib/node/p2p_message_handlers/mod.rs:159`, `Message::ShareBlock`; `:197`
+and `:239` for the two compact forms) and `handle_response` for fetched ones
+(`lib/node/p2p_message_handlers/mod.rs:426`). Both reach
 `handle_share_block` (`lib/node/p2p_message_handlers/receivers/share_blocks.rs:32`).
 A pushed share is acknowledged with `Ack` before any check.
 
@@ -175,7 +175,7 @@ stores or relays the share.
 
 After A15 the share goes to the block receiver (section 5). Afterwards, for
 a pushed share, the node asks the sender for the headers of any named parent
-or uncle it does not hold (`lib/node/p2p_message_handlers/mod.rs:191`,
+or uncle it does not hold (`lib/node/p2p_message_handlers/mod.rs:189`,
 `request_headers_for_missing_blocks`). A share that A3 drops never reaches
 the block receiver, but its request succeeds, so for a pushed one the node
 still asks for those headers.
