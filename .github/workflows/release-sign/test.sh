@@ -30,6 +30,8 @@ test_decide_skips_when_tag_moved()    { [ "$(decide push v0.0.1-alpha abc def ye
 test_decide_refuses_off_main()        { [ "$(decide push v0.0.1-alpha abc abc no yes yes)" = "refuse not on main" ]; }
 test_decide_waits_for_windows()       { [ "$(decide push v0.0.1-alpha abc abc yes yes no)" = "wait Release Windows" ]; }
 test_decide_waits_for_release()       { [ "$(decide push v0.0.1-alpha abc abc yes no yes)" = "wait Release" ]; }
+test_decide_refuses_bad_tag()         { [ "$(decide push 'v0.0.1-alpha;rm' abc abc yes yes yes)" = "refuse bad tag" ] &&
+  [ "$(decide workflow_dispatch main abc abc yes yes yes)" = "refuse bad tag" ]; }
 
 mkrel() { d=$(mktemp -d); for n in p2poolv2_node-x86_64-unknown-linux-gnu.tar.xz source.tar.gz; do
   echo "$n" >"$d/$n"; sha256sum "$d/$n" | awk -v n="$n" '{print $1"  "n}' >"$d/$n.sha256"; done
@@ -49,6 +51,10 @@ test_build_sums_refuses_malformed_sha256() { d=$(mkrel); echo 0123456789 >"$d/so
 test_build_sums_accepts_uppercase_sha256() { d=$(mkrel); h=$(sha256sum "$d/source.tar.gz" | cut -c1-64)
   echo "${h^^}  source.tar.gz" >"$d/source.tar.gz.sha256"; s=$(build_sums "$d") || return 1
   echo "$s" | grep -qx "$h  source.tar.gz"; }
+test_build_sums_refuses_failed_hash() { d=$(mkrel)
+  # config.sample.toml has no .sha256 file, so only the hash check can catch this.
+  ( sha256sum() { case "$1" in */config.sample.toml) return 1 ;; *) command sha256sum "$@" ;; esac; }
+    ! build_sums "$d" 2>"$TMPDIR/sums.err" ) && grep -q 'config.sample.toml' "$TMPDIR/sums.err"; }
 test_already_signed_when_sums_and_json_match() { n=$(mktemp -d); p=$(mktemp -d); echo s >"$n/SHA256SUMS.txt"; echo j >"$n/release.json"
   cp "$n"/* "$p"/; echo b >"$p/SHA256SUMS.txt.sigstore.json"; already_signed "$n" "$p" || return 1
   echo j2 >"$n/release.json"; ! already_signed "$n" "$p"; }

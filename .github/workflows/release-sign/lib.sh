@@ -83,6 +83,11 @@ build_sums() {
   local dir="$1" name want got
   while IFS= read -r name; do
     got=$(sha256sum "$dir/$name" | cut -c1-64)
+    # Callers run this under `if !`, where set -e is off, so check the hash.
+    if ! [[ "$got" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "could not hash $name" >&2
+      return 1
+    fi
     if [ -f "$dir/$name.sha256" ]; then
       want=$(awk 'NR==1{print $1}' "$dir/$name.sha256" | tr 'A-F' 'a-f')
       if ! [[ "$want" =~ ^[0-9a-f]{64}$ ]]; then
