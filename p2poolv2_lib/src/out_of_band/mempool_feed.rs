@@ -4,10 +4,10 @@
 
 //! The node's transaction feed (BCHN `-zmqpubrawtx`): every transaction the
 //! node takes, into its mempool or in a block, as raw bytes. The coins each
-//! one spends go to the watcher, which drops a held payload spending one of
+//! one spends go to the out-of-band service, which drops a held payload spending one of
 //! them at once, rather than at the next template.
 
-use crate::out_of_band::watcher::WatcherHandle;
+use crate::out_of_band::service::OutOfBandHandle;
 use bitcoin::{OutPoint, Transaction};
 use tracing::{debug, error, info};
 
@@ -31,10 +31,10 @@ pub fn spent_coins(bytes: &[u8]) -> Option<Vec<OutPoint>> {
 }
 
 /// Subscribe to the raw transaction feed at `address` and pass the coins
-/// every transaction spends to `watcher`, on a thread of its own. Returns an
+/// every transaction spends to `service`, on a thread of its own. Returns an
 /// error only when the socket cannot be set up; a feed that goes quiet
-/// leaves the watcher's lookup on every template.
-pub fn start_mempool_feed(address: &str, watcher: WatcherHandle) -> Result<(), String> {
+/// leaves the service's lookup on every template.
+pub fn start_mempool_feed(address: &str, service: OutOfBandHandle) -> Result<(), String> {
     let context = zmq::Context::new();
     let socket = context
         .socket(zmq::SUB)
@@ -45,7 +45,7 @@ pub fn start_mempool_feed(address: &str, watcher: WatcherHandle) -> Result<(), S
     socket
         .connect(address)
         .map_err(|error| format!("Failed to connect to {address}: {error}"))?;
-    info!("Following the node's transactions at {address} for the out-of-band watcher");
+    info!("Following the node's transactions at {address} for the out-of-band service");
     std::thread::spawn(move || {
         loop {
             match socket.recv_multipart(0) {
@@ -57,7 +57,7 @@ pub fn start_mempool_feed(address: &str, watcher: WatcherHandle) -> Result<(), S
                         continue;
                     }
                     match spent_coins(body) {
-                        Some(coins) if !coins.is_empty() => watcher.public_spends(coins),
+                        Some(coins) if !coins.is_empty() => service.public_spends(coins),
                         Some(_) => {}
                         None => debug!("The raw transaction feed sent bytes that are not one"),
                     }
@@ -96,12 +96,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_published_transaction_reaches_the_watcher() {
+    async fn a_published_transaction_reaches_the_service() {
         let address = "tcp://127.0.0.1:28398";
         let context = zmq::Context::new();
         let publisher = context.socket(zmq::PUB).unwrap();
         publisher.bind(address).unwrap();
-        let (handle, mut commands) = WatcherHandle::new();
+        let (handle, mut commands) = OutOfBandHandle::new();
         start_mempool_feed(address, handle).unwrap();
         let transaction = tx(&[coin(7, 1)], &[1_000]);
         let bytes = serialize(&transaction);
@@ -122,7 +122,7 @@ mod tests {
         .expect("the feed must pass the coins on");
         assert!(matches!(
             received,
-            crate::out_of_band::watcher::WatcherCmd::PublicSpends(coins) if coins == vec![coin(7, 1)]
+            crate::out_of_band::service::OutOfBandCmd::PublicSpends(coins) if coins == vec![coin(7, 1)]
         ));
     }
 }

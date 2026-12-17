@@ -10,10 +10,11 @@ Words used here:
   policy. Examples: an `OP_RETURN` over the relay limit, a dust output, a
   transaction over 100 kB, a script that policy refuses because it is slow to
   check.
-- **Watcher** (or sidecar): the code beside a mining node that finds refused
-  transactions, checks them and adds them to the node's templates.
-- **Bar:** the least fee a watcher asks for a transaction. It covers what
-  including the transaction costs the miner.
+- **Out-of-band service** (or sidecar; the watcher in toorik2's lab): the code
+  beside a mining node that finds refused transactions, checks them and adds
+  them to the node's templates.
+- **Bar:** the least fee an out-of-band service asks for a transaction. It
+  covers what including the transaction costs the miner.
 - **Payload:** a refused transaction carried in an envelope.
 
 ## Goal and limits
@@ -126,8 +127,8 @@ pool node.
   bytes with 0 or with 100,000 sat burned; the burned output never enters the
   coin set ([Lab results](lab.md#the-commit-and-sighash_utxos-11-december)).
   Each node sets the least it asks from the claimed size; the check cost is
-  not known until the bytes arrive. Watchers fetch in order of the amount
-  burned, with a cap on the claimed bytes they fetch per block.
+  not known until the bytes arrive. Out-of-band services fetch in order of the
+  amount burned, with a cap on the claimed bytes they fetch per block.
 - Once the commit confirms, the sender's wallet sends the transaction's bytes
   to a few pool nodes at once, and they pass them on. Tor, where the wallet
   has it, hides where they came from; without it the envelope still works.
@@ -154,13 +155,13 @@ envelope, in chunk transactions after the commit. That stores it twice: once
 in the chunks, once when it is mined. The chunks were not there to prove that
 the sender paid (the commit's outputs did that). They put the bytes where
 every node already relays them, so nothing had to be handed over, the sender
-could go offline at once, and every watcher, even one started later, read the
-same payloads from the chain. Storing it twice is the price of that. Today it
-looks small, at about 1 sat per byte, but fees in fiat terms can rise and
-these transactions will grow (post-quantum signatures are often kilobytes
-each, and covenants that carry proofs can be larger). So the design keeps the
-commit and drops the chunks. The lab's chunked envelope remains the evidence
-that the watcher, packages and double-spend proofs work.
+could go offline at once, and every out-of-band service, even one started
+later, read the same payloads from the chain. Storing it twice is the price of
+that. Today it looks small, at about 1 sat per byte, but fees in fiat terms can
+rise and these transactions will grow (post-quantum signatures are often
+kilobytes each, and covenants that carry proofs can be larger). So the design
+keeps the commit and drops the chunks. The lab's chunked envelope remains the
+evidence that the out-of-band service, packages and double-spend proofs work.
 
 ### 3. Your own block
 
@@ -218,11 +219,12 @@ own fee stays the only payment to the pool.
    channel. The node has a "Relay for others" switch and a price, and the
    "Get a tx mined" page lists relayers' prices next to the envelope's. A
    paid relayer sees the transaction, and a relayer that passes on junk loses
-   Fast for a week, so he checks first; his node's watcher does that anyway.
-   This is not a payment to the block builder: the relayer carries no orphan
-   risk and is paid for his note whoever finds the block. A non-miner who uses
-   a relayer pays neither the commit price nor the envelope's higher bar, so
-   a relayer can ask up to about what the envelope would cost him extra.
+   Fast for a week, so he checks first; his node's out-of-band service does
+   that anyway. This is not a payment to the block builder: the relayer carries
+   no orphan risk and is paid for his note whoever finds the block. A non-miner
+   who uses a relayer pays neither the commit price nor the envelope's higher
+   bar, so a relayer can ask up to about what the envelope would cost him
+   extra.
 3. **Miner discount.** A transaction that came in an envelope must clear twice
    the bar of one that came with a note (a 100% surcharge by default, set by
    each node). The extra is part of the transaction's own fee, so it goes to
@@ -251,8 +253,8 @@ So a miner gets free, fast and private notes, priority, a lower bar, pool
 payouts, the occasional block of his own, and relay income. A non-miner pays
 the envelope's fee and twice the bar, or pays a miner to relay; either way
 miners are paid. A node that sets the surcharge too high sends non-miners to
-watchers outside the pool, so each node finds the level. As fees and
-transactions grow, so does the gap, and the reason to mine grows with it.
+out-of-band services outside the pool, so each node finds the level. As fees
+and transactions grow, so does the gap, and the reason to mine grows with it.
 
 #### Relay swap
 
@@ -360,7 +362,7 @@ txid.
 | A relayer takes swaps and never announces | The asker sees no note, tries another and drops it |
 | A big miner splits his work across many keys | The allowance and relayer picks follow work and there is no floor per key, so he gains nothing |
 | A miner names an envelope transaction in a note to lower its bar | Nothing changes: a transaction keeps the route by which a node first saw it |
-| A reorg undoes the block that mined his transaction | Watchers hold it again at once; payees wait a few more blocks |
+| A reorg undoes the block that mined his transaction | Out-of-band services hold it again at once; payees wait a few more blocks |
 | A non-miner tries to ask for a swap | Refused: a swap request needs a share key with work in the last week |
 
 ### Dropped ideas
@@ -428,7 +430,7 @@ pay the pool.
 - Announcements between pool peers are a new message. They need a message tag
   or a protocol-version bump, not a share-chain rule change.
 
-## What a watcher does
+## What the out-of-band service does
 
 Whatever way a transaction came in:
 
@@ -479,32 +481,32 @@ Whatever way a transaction came in:
 ### Template sources
 
 - `template_source = "rpc"` and `"sv2"`: the node holds the template's
-  transactions, so the watcher can insert and check.
+  transactions, so the out-of-band service can insert and check.
 - `template_source = "rpc_light"`: off. The node holds no transactions, so the
   whole block cannot be checked, and BCHN does not check the scripts of
   `additional_txs`.
 - Coinbase-Only Job Declaration miners build their own blocks and do not carry
-  these transactions. Full-Template Job Declaration clients need the watcher on
-  their side.
+  these transactions. Full-Template Job Declaration clients need the
+  out-of-band service on their side.
 - Publish the plain template at once and the one with held transactions when
   its checks are back, so miners never wait on a check.
 
 ### Unusual scripts
 
-The watcher never asks why relay refused a transaction, only whether it is
-valid and whether it pays. Price by size and measured check time; no cap per
-transaction. BCH's VM limits already bound a valid transaction's script work
-by its size, and the lab's near-worst 974,144-byte transaction checked in 137
-to 140 ms. A heavy transaction pays more, and if a block's room is full it
-waits for the next one. Covenants and large contracts are customers, not a
-risk to refuse.
+The out-of-band service never asks why relay refused a transaction, only
+whether it is valid and whether it pays. Price by size and measured check time;
+no cap per transaction. BCH's VM limits already bound a valid transaction's
+script work by its size, and the lab's near-worst 974,144-byte transaction
+checked in 137 to 140 ms. A heavy transaction pays more, and if a block's room
+is full it waits for the next one. Covenants and large contracts are customers,
+not a risk to refuse.
 
 ## Protecting 0-conf
 
 These are on in every preset and are shown to operators as "Protects 0-conf",
-not as settings. Nothing outside a watcher can enforce them: a greedy watcher
-earns more by ignoring them. That is why they ship on, and why no preset turns
-them off.
+not as settings. Nothing outside an out-of-band service can enforce them: a
+greedy one earns more by ignoring them. That is why they ship on, and why no
+preset turns them off.
 
 - **The public mempool always wins** a conflict, whichever arrived first. A
   held transaction is dropped as soon as a conflicting one appears there.
@@ -520,20 +522,22 @@ them off.
   draw: the one with the lowest hash of the confirming block's hash and its
   txid holds. A rival counts only if its bytes arrived in time and it passed
   every check, the bar included. No fee enters, so it is not an auction, and
-  every watcher reaches the same answer. Not txid order: senders can grind
-  txids. A griefer who commits a rival every block wins only some draws and
-  pays the full price each time.
+  every out-of-band service reaches the same answer. Not txid order: senders
+  can grind txids. A griefer who commits a rival every block wins only some
+  draws and pays the full price each time.
 - **Clean jobs.** Dropping a held transaction is not enough, because a block
   found on a job handed out earlier still carries it (shown in the lab). When a
-  held transaction is dropped, the watcher replaces its live jobs at once with
-  `clean_jobs`, and removes the jobs that carry it from the job tracker. Today
-  the tracker keeps a job 15 to 30 minutes and takes a share for any job it
-  still holds, submitting it as a block if it meets the network target
-  (`stratum/work/tracker/mod.rs`, `stratum/message_handlers/submit.rs`), so a
-  rig that ignores `clean_jobs` could still get a dropped transaction mined.
+  held transaction is dropped, the out-of-band service replaces its live jobs
+  at once with `clean_jobs`, and removes the jobs that carry it from the job
+  tracker. Today the tracker keeps a job 15 to 30 minutes and takes a share for
+  any job it still holds, submitting it as a block if it meets the network
+  target (`stratum/work/tracker/mod.rs`, `stratum/message_handlers/submit.rs`),
+  so a rig that ignores `clean_jobs` could still get a dropped transaction
+  mined.
 - **Reorgs.** A reorg can undo a block that mined a held transaction, and then
-  a public spend could win again. Watchers hold such a transaction again at
-  once, and payees of these transactions should wait a few more blocks.
+  a public spend could win again. Out-of-band services hold such a transaction
+  again at once, and payees of these transactions should wait a few more
+  blocks.
 - **Follow the mempool live.** The node hears only `hashblock` over ZMQ today,
   and its P2P listener asks for no transactions. A public spend must be seen
   when it arrives, not at the next template: subscribe to the node's
@@ -566,16 +570,17 @@ them off.
   cheats. Blacklisting is the penalty.
 - A sender may still pay one miner directly through an output of the
   transaction. That is allowed but invisible to the window, and only that
-  miner will include the transaction. Watchers rank by in-band fee only.
+  miner will include the transaction. Out-of-band services rank by in-band fee
+  only.
 - A relay fee to the miner who announces is the same kind of output, but that
-  miner is paid whoever finds the block, because every watcher includes the
-  transaction on its in-band fee.
+  miner is paid whoever finds the block, because every out-of-band service
+  includes the transaction on its in-band fee.
 
 ### Two fees
 
 | Fee | Who pays | What it buys | Who gets it |
 |---|---|---|---|
-| The transaction's own fee | Everyone, on both routes | Inclusion: more watchers whose bar it clears, and a place ahead when caps are reached | The pool, through PPLNS |
+| The transaction's own fee | Everyone, on both routes | Inclusion: more out-of-band services whose bar it clears, and a place ahead when caps are reached | The pool, through PPLNS |
 | The commit's price | Envelope users | Entry: the anti-spam ticket | Nobody: it is burned |
 | A relay fee, if any | A sender who uses a relayer | The relayer's note | The relayer, through an output of the transaction |
 
@@ -596,8 +601,9 @@ transactions, and no share-level cap or fee floor is needed.
 
 The one cost others carry: a block stuffed with slow transactions spreads more
 slowly and is more likely to be orphaned, and an orphan costs the whole
-window. The bar and the block's room for check time are how a watcher
-protects its own blocks. It is the same freedom any solo miner has today.
+window. The bar and the block's room for check time are how an out-of-band
+service protects its own blocks. It is the same freedom any solo miner has
+today.
 
 ## Operator experience
 
@@ -655,14 +661,14 @@ what the pool earns together.
   [k-nuth/kth#1169](https://github.com/k-nuth/kth/pull/1169). Knuth accepts
   transactions of 63 and 64 bytes, which BCHN refuses
   ([k-nuth/kth#1128](https://github.com/k-nuth/kth/issues/1128)). Until that is
-  fixed, a watcher on Knuth alone refuses transactions under 65 bytes itself.
-  Knuth's own mempool takes what BCHN refuses, so a miner on Knuth can also be
-  handed such a transaction directly.
+  fixed, an out-of-band service on Knuth alone refuses transactions under 65
+  bytes itself. Knuth's own mempool takes what BCHN refuses, so a miner on
+  Knuth can also be handed such a transaction directly.
 - **BCHD and Flowee:** not tested.
-- **A watcher inside BCHN or Knuth** is not planned. The issue suggests it,
-  and the lab's `unwrap.patch` helped because stock nodes had relayed the
-  chunks. With the envelope only a commit, nodes outside the pool never see
-  the bytes, so the bar keeps its hops term either way.
+- **An out-of-band service inside BCHN or Knuth** is not planned. The issue
+  suggests it, and the lab's `unwrap.patch` helped because stock nodes had
+  relayed the chunks. With the envelope only a commit, nodes outside the pool
+  never see the bytes, so the bar keeps its hops term either way.
 
 ## Open questions
 
@@ -696,12 +702,12 @@ what the pool earns together.
 - **How long** a held transaction may sit in templates, and how many odd
   transactions one node checks per template.
 - **A cost that does not move with load.** The lab times each check on the
-  wall clock. A real watcher should price by the VM's operation cost and
-  SigChecks instead; a proposal returns only yes or a reason today.
-- **What would prove the design wrong:** operators turn the watcher off rather
-  than run it; honest announcements cannot beat spam without a ticket that
-  costs more than the fee; fetches become the denial-of-service path; included
-  transactions produce blocks other nodes are slow to accept.
+  wall clock. A real out-of-band service should price by the VM's operation
+  cost and SigChecks instead; a proposal returns only yes or a reason today.
+- **What would prove the design wrong:** operators turn the out-of-band service
+  off rather than run it; honest announcements cannot beat spam without a
+  ticket that costs more than the fee; fetches become the denial-of-service
+  path; included transactions produce blocks other nodes are slow to accept.
 
 ## Decision log
 
@@ -730,3 +736,5 @@ what the pool earns together.
 | 11 Dec 2026 | Maintainer | Miners have the privilege: any number of notes whose transactions are mined; only lost races use an allowance, about two per weak share in the last week; note numbers dropped; the week stays, as four weeks is too long if something goes wrong |
 | 17 Dec 2026 | Maintainer | P2PKH payloads by default: the watcher takes P2PKH coins and sends double-spend proofs, refusing only P2PKH inputs signed with `SIGHASH_UTXOS`; toorik2's lab default of refusing every P2PKH input is not taken |
 | 17 Dec 2026 | Watcher build, PR #297 | The bar's block reward is the template's coinbase value, subsidy and fees; a proposal's subsidy is that value less the listed fees; a package is named by double SHA-256 over its txids, parent first, in internal byte order |
+| 17 Dec 2026 | Maintainer | Named the out-of-band service in code and docs (`out_of_band::service`, `OutOfBand`), the same name as the `[out_of_band]` settings and the `/out_of_band` API; "watcher" stays only for toorik2's lab and the rows above |
+| 17 Dec 2026 | Build, PR #297 | Reorgs: mined payloads are kept for 10 blocks, BCHN's default `-maxreorgdepth`, because BCHN finalizes a block with 10 on top and refuses a reorg that would replace it |

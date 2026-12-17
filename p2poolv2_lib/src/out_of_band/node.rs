@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The Bitcoin Cash node calls the watcher makes. A trait so tests can
+//! The Bitcoin Cash node calls the service makes. A trait so tests can
 //! stand in for the node.
 
 use crate::out_of_band::rules::Coin;
@@ -12,7 +12,7 @@ use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-/// The most a proposal check may take before the watcher gives up on it.
+/// The most a proposal check may take before the service gives up on it.
 /// A megabyte of the slowest scripts checked in under four seconds in the
 /// lab; a node that takes longer is not answering.
 pub const PROPOSAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -29,29 +29,43 @@ pub enum Verdict {
     NoVerdict(String),
 }
 
-/// The node calls the watcher makes.
+/// A block as the node sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainBlock {
+    /// Its txids, coinbase included.
+    pub txids: Vec<Txid>,
+    /// The block it builds on; `None` for the genesis block.
+    pub previous: Option<BlockHash>,
+    /// Its height.
+    pub height: u32,
+    /// Whether it is on the node's active chain. A reorg takes a block
+    /// off it.
+    pub active: bool,
+}
+
+/// The node calls the service makes.
 #[async_trait]
-pub trait WatcherNode: Send + Sync {
+pub trait OutOfBandNode: Send + Sync {
     /// `outpoint` as the node sees it, counting its mempool: `None` when it
     /// is spent or never existed.
     async fn coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String>;
     /// Check `block` as a proposal, timing the check.
     async fn propose(&self, block: &Block) -> Verdict;
-    /// The txids of the block `hash`, coinbase included.
-    async fn block_txids(&self, hash: BlockHash) -> Result<Vec<Txid>, String>;
+    /// The block `hash`.
+    async fn block(&self, hash: BlockHash) -> Result<ChainBlock, String>;
 }
 
-/// The node behind the watcher: coin and block lookups on the node in
+/// The node behind the service: coin and block lookups on the node in
 /// `[bitcoinrpc]`, proposals on `checks`, a second node where the operator
 /// has one. A proposal holds BCHN's main lock while it runs, so a megabyte
 /// of slow scripts there would hold back the node the pool's templates
 /// come from.
-pub struct RpcWatcherNode {
+pub struct RpcOutOfBandNode {
     lookups: BitcoindRpcClient,
     checks: BitcoindRpcClient,
 }
 
-impl RpcWatcherNode {
+impl RpcOutOfBandNode {
     /// Look up on `lookups` and check proposals on `checks`.
     pub fn new(
         lookups: &BitcoinRpcConfig,
@@ -100,8 +114,51 @@ pub fn coin_from_gettxout(answer: &serde_json::Value) -> Result<Option<Coin>, St
     }))
 }
 
+/// Read `getblock`'s answer at verbosity 1 for the block `hash`. The node
+/// gives `confirmations` -1 for a block off its active chain.
+pub fn chain_block_from_getblock(
+    hash: BlockHash,
+    answer: &serde_json::Value,
+) -> Result<ChainBlock, String> {
+    let txids = answer
+        .get("tx")
+        .and_then(|txids| txids.as_array())
+        .ok_or_else(|| format!("getblock {hash} gave no transactions"))?
+        .iter()
+        .map(|txid| {
+            txid.as_str()
+                .and_then(|txid| Txid::from_str(txid).ok())
+                .ok_or_else(|| format!("getblock {hash} gave a bad txid: {txid}"))
+        })
+        .collect::<Result<Vec<Txid>, String>>()?;
+    let previous = match answer.get("previousblockhash") {
+        None => None,
+        Some(previous) => Some(
+            previous
+                .as_str()
+                .and_then(|previous| BlockHash::from_str(previous).ok())
+                .ok_or_else(|| format!("getblock {hash} gave a bad previous block: {previous}"))?,
+        ),
+    };
+    let height = answer
+        .get("height")
+        .and_then(|height| height.as_u64())
+        .and_then(|height| u32::try_from(height).ok())
+        .ok_or_else(|| format!("getblock {hash} gave no height"))?;
+    let confirmations = answer
+        .get("confirmations")
+        .and_then(|confirmations| confirmations.as_i64())
+        .ok_or_else(|| format!("getblock {hash} gave no confirmations"))?;
+    Ok(ChainBlock {
+        txids,
+        previous,
+        height,
+        active: confirmations >= 0,
+    })
+}
+
 #[async_trait]
-impl WatcherNode for RpcWatcherNode {
+impl OutOfBandNode for RpcOutOfBandNode {
     async fn coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String> {
         let answer: serde_json::Value = self
             .lookups
@@ -144,8 +201,8 @@ impl WatcherNode for RpcWatcherNode {
         }
     }
 
-    async fn block_txids(&self, hash: BlockHash) -> Result<Vec<Txid>, String> {
-        let block: serde_json::Value = self
+    async fn block(&self, hash: BlockHash) -> Result<ChainBlock, String> {
+        let answer: serde_json::Value = self
             .lookups
             .request(
                 "getblock",
@@ -156,17 +213,7 @@ impl WatcherNode for RpcWatcherNode {
             )
             .await
             .map_err(|error| error.to_string())?;
-        block
-            .get("tx")
-            .and_then(|txids| txids.as_array())
-            .ok_or_else(|| format!("getblock {hash} gave no transactions"))?
-            .iter()
-            .map(|txid| {
-                txid.as_str()
-                    .and_then(|txid| Txid::from_str(txid).ok())
-                    .ok_or_else(|| format!("getblock {hash} gave a bad txid: {txid}"))
-            })
-            .collect()
+        chain_block_from_getblock(hash, &answer)
     }
 }
 

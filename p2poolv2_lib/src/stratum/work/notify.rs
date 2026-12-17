@@ -538,7 +538,7 @@ pub enum NotifyCmd {
     /// Send `template` with clean jobs, and forget every job whose template
     /// holds one of `dropped`.
     ///
-    /// Sent by the out-of-band watcher (`out_of_band::watcher`) when a
+    /// Sent by the out-of-band service (`out_of_band::service`) when a
     /// transaction in work it published must leave: a coin it spends was
     /// spent in public, and the public mempool wins. A block found on a job
     /// handed out earlier would still carry it.
@@ -1417,7 +1417,7 @@ mod tests {
         task_handle.await.unwrap();
     }
 
-    /// The out-of-band watcher's drop republishes work with clean jobs and
+    /// The out-of-band service's drop republishes work with clean jobs and
     /// forgets every job holding the dropped transaction, so no block found
     /// on one is submitted.
     #[tokio::test]

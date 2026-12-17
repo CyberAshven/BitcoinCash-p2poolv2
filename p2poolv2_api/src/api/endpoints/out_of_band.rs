@@ -3,12 +3,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! `POST /out_of_band`: hand this node a transaction, or a package of them,
-//! that consensus allows but default relay refuses. The node's watcher
-//! checks it, prices it and mines it in this node's templates for its own
-//! fee (`p2poolv2_lib::out_of_band`, `docs/out-of-band/`). `GET
-//! /out_of_band` reports what the watcher holds.
+//! that consensus allows but default relay refuses. The node's out-of-band
+//! service checks it, prices it and mines it in this node's templates for
+//! its own fee (`p2poolv2_lib::out_of_band`, `docs/out-of-band/`). `GET
+//! /out_of_band` reports what the service holds.
 //!
-//! The answer to a submission is the watcher's: held, with the fee and the
+//! The answer to a submission is the service's: held, with the fee and the
 //! bar it cleared, or refused with the reason. A refusal that is no
 //! verdict (no template yet, the node did not answer) is a 503: send it
 //! again.
@@ -18,7 +18,7 @@ use crate::api::server::AppState;
 use axum::{Json, extract::State};
 use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
-use p2poolv2_lib::out_of_band::watcher::{Accepted, Refused, WatcherHandle, WatcherStatus};
+use p2poolv2_lib::out_of_band::service::{Accepted, OutOfBandHandle, OutOfBandStatus, Refused};
 use serde::Deserialize;
 use std::sync::Arc;
 
@@ -33,9 +33,9 @@ pub(crate) struct OutOfBandRequest {
     transactions: Vec<String>,
 }
 
-fn watcher(state: &AppState) -> Result<&WatcherHandle, ApiError> {
+fn service(state: &AppState) -> Result<&OutOfBandHandle, ApiError> {
     state.out_of_band.as_ref().ok_or_else(|| {
-        ApiError::ServiceUnavailable("the out-of-band watcher is off on this node".to_string())
+        ApiError::ServiceUnavailable("the out-of-band service is off on this node".to_string())
     })
 }
 
@@ -43,7 +43,7 @@ pub(crate) async fn submit(
     State(state): State<Arc<AppState>>,
     Json(request): Json<OutOfBandRequest>,
 ) -> Result<Json<Accepted>, ApiError> {
-    let watcher = watcher(&state)?;
+    let service = service(&state)?;
     let raw = request
         .transactions
         .iter()
@@ -54,7 +54,7 @@ pub(crate) async fn submit(
             })
         })
         .collect::<Result<Vec<Vec<u8>>, ApiError>>()?;
-    match watcher.submit(raw, Route::Local).await {
+    match service.submit(raw, Route::Local).await {
         Ok(accepted) => Ok(Json(accepted)),
         Err(refused @ Refused::NoVerdict(_)) => {
             Err(ApiError::ServiceUnavailable(refused.to_string()))
@@ -65,10 +65,8 @@ pub(crate) async fn submit(
 
 pub(crate) async fn status(
     State(state): State<Arc<AppState>>,
-) -> Result<Json<WatcherStatus>, ApiError> {
-    watcher(&state)?
-        .status()
-        .await
-        .map(Json)
-        .ok_or_else(|| ApiError::ServiceUnavailable("the watcher has stopped".to_string()))
+) -> Result<Json<OutOfBandStatus>, ApiError> {
+    service(&state)?.status().await.map(Json).ok_or_else(|| {
+        ApiError::ServiceUnavailable("the out-of-band service has stopped".to_string())
+    })
 }

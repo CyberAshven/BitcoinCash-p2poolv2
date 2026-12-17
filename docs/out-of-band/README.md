@@ -10,9 +10,9 @@ splits it across the window like any other fee.
 
 This is design and code, tracked in
 [issue #194](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194).
-The watcher is built into the node: a transaction handed to it is checked,
-priced and mined. Notes and envelopes between pool nodes are not built yet,
-and getting P2Pool running on mainnet stays first. Nothing here is a
+The out-of-band service is built into the node: a transaction handed to it is
+checked, priced and mined. Notes and envelopes between pool nodes are not built
+yet, and getting P2Pool running on mainnet stays first. Nothing here is a
 consensus change or a share-chain rule.
 
 ## Who does what, in plain words
@@ -67,9 +67,9 @@ counted in Bitcoin Cash blocks (from [Lab results](lab.md#who-includes)):
 
 With one-minute blocks, 14 blocks is about a quarter of an hour.
 
-**How the fees grow the pool.** Only blocks from miners who run the watcher
-can carry these transactions, so their fees are extra income other pools do
-not get. That feeds itself:
+**How the fees grow the pool.** Only blocks from miners who run the out-of-band
+service can carry these transactions, so their fees are extra income other
+pools do not get. That feeds itself:
 
 1. These fees make the pool pay more than other pools.
 2. More hashrate joins the pool.
@@ -177,10 +177,10 @@ not be seen before it is mined is exposed for that long.
 
 **Why the envelope is only a commit.** toorik2's lab put a whole second copy
 of the transaction on chain, so that nothing had to be handed over and every
-watcher read the same payloads from the chain. That stores it twice, so the
-envelope here is just a small commit, about 240 bytes, and the transaction
-itself goes to a pool node. Of those bytes, 44 are data: what ties the price
-to one transaction. This matters more over time: fees can rise, and
+out-of-band service read the same payloads from the chain. That stores it
+twice, so the envelope here is just a small commit, about 240 bytes, and the
+transaction itself goes to a pool node. Of those bytes, 44 are data: what ties
+the price to one transaction. This matters more over time: fees can rise, and
 transactions will grow (post-quantum signatures are often kilobytes each).
 
 ### Miners in the pool
@@ -224,15 +224,16 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   [reply of 10 December](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7615998354).
   [Design](design.md) carries all of it, plus the rules the lab added on
   10 December.
-- toorik2's lab proves the watcher on regtest, with a chunked envelope: on
-  BCHN, on Knuth beside BCHN, and on Knuth alone. It covers packages of refused transactions, a
-  conflict with a public payment (the sidecar publishes the double-spend
-  proof), and one-minute blocks. See [Lab results](lab.md).
+- toorik2's lab proves the out-of-band service on regtest, with a chunked
+  envelope: on BCHN, on Knuth beside BCHN, and on Knuth alone. It covers
+  packages of refused transactions, a conflict with a public payment (the
+  sidecar publishes the double-spend proof), and one-minute blocks. See
+  [Lab results](lab.md).
 - Knuth can check block proposals in draft
   [k-nuth/kth#1169](https://github.com/k-nuth/kth/pull/1169), so the sidecar
   can run beside Knuth with no BCHN.
-- The watcher is in `p2poolv2_lib/src/out_of_band/`, on by default with
-  `template_source = "rpc"` or `"sv2"` and set under `[out_of_band]`
+- The out-of-band service is in `p2poolv2_lib/src/out_of_band/`, on by default
+  with `template_source = "rpc"` or `"sv2"` and set under `[out_of_band]`
   (`config.sample.toml`). The operator hands it a transaction at
   `POST /out_of_band` on the API. It checks the rules that need no script,
   proves the transaction by a block proposal, prices it by the bar, holds it
@@ -240,10 +241,13 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   mempool spends one of its coins (BCHN's `rawtx` feed and a coin lookup on
   every template). A BCHN regtest test mines a refused transaction this way
   (`p2poolv2_tests/src/out_of_band_regtest_test.rs`).
+- A reorg that undoes a block that mined a held transaction holds it again at
+  once, for blocks the node has not finalized (10 deep, BCHN's default
+  `-maxreorgdepth`).
 - P2PKH coins are taken by default, with double-spend proofs; only inputs
   signed with `SIGHASH_UTXOS` are refused (maintainer, 17 December).
-- Not built yet: holding again after a reorg, sending double-spend proofs,
-  notes and envelopes between pool nodes, and the operator pages. The order
+- Not built yet: sending double-spend proofs, notes and envelopes between pool
+  nodes, and the operator pages. The order
   is in [Build plan](build-plan.md).
 
 ## Picking up this work
@@ -268,8 +272,8 @@ directory alone, without the conversations that produced it.
 
 The repository allows only Rust (see `AGENTS.md`), so the Python lab stays in
 toorik2's repository and is pinned here by commit. Its port to Rust belongs in
-`p2poolv2_tools` and in the integration tests (see the watcher in the build
-plan).
+`p2poolv2_tools` and in the integration tests (see the out-of-band service in
+the build plan).
 
 ## Where the source material lives
 
@@ -287,6 +291,6 @@ plan).
 ## Credits
 
 - The design and its rules: CyberAshven, on #194.
-- The envelope carrier, the watcher, the lab, the cost model and the Knuth
-  runs: toorik2.
+- The envelope carrier, the out-of-band service, the lab, the cost model and
+  the Knuth runs: toorik2.
 - Knuth proposal mode: k-nuth/kth#1169, in review with the Knuth maintainer.

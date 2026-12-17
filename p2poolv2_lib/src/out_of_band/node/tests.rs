@@ -54,3 +54,75 @@ fn gettxout_without_a_field_is_an_error() {
         .is_err()
     );
 }
+
+fn hash(byte: u8) -> BlockHash {
+    BlockHash::from_str(&format!("{byte:02x}").repeat(32)).unwrap()
+}
+
+#[test]
+fn getblock_gives_the_txids_previous_block_height_and_whether_it_is_active() {
+    let txid = "03".repeat(32);
+    let answer = json!({
+        "tx": [txid],
+        "previousblockhash": "01".repeat(32),
+        "height": 103,
+        "confirmations": 1,
+    });
+    let block = chain_block_from_getblock(hash(2), &answer).unwrap();
+    assert_eq!(block.txids, vec![Txid::from_str(&txid).unwrap()]);
+    assert_eq!(block.previous, Some(hash(1)));
+    assert_eq!(block.height, 103);
+    assert!(block.active);
+}
+
+#[test]
+fn a_block_off_the_active_chain_has_confirmations_minus_one() {
+    for (confirmations, active) in [(-1, false), (0, true), (1, true)] {
+        let answer = json!({
+            "tx": [],
+            "previousblockhash": "01".repeat(32),
+            "height": 7,
+            "confirmations": confirmations,
+        });
+        assert_eq!(
+            chain_block_from_getblock(hash(2), &answer).unwrap().active,
+            active,
+            "{confirmations}"
+        );
+    }
+}
+
+#[test]
+fn the_genesis_block_has_no_previous_block() {
+    let answer = json!({"tx": [], "height": 0, "confirmations": 9});
+    assert_eq!(
+        chain_block_from_getblock(hash(2), &answer)
+            .unwrap()
+            .previous,
+        None
+    );
+}
+
+#[test]
+fn getblock_without_a_field_or_with_a_bad_one_is_an_error() {
+    let good = json!({
+        "tx": [],
+        "previousblockhash": "01".repeat(32),
+        "height": 7,
+        "confirmations": 1,
+    });
+    for field in ["tx", "height", "confirmations"] {
+        let mut answer = good.clone();
+        answer.as_object_mut().unwrap().remove(field);
+        assert!(
+            chain_block_from_getblock(hash(2), &answer).is_err(),
+            "{field}"
+        );
+    }
+    let mut answer = good.clone();
+    answer["previousblockhash"] = json!("zz");
+    assert!(chain_block_from_getblock(hash(2), &answer).is_err());
+    let mut answer = good;
+    answer["tx"] = json!(["zz"]);
+    assert!(chain_block_from_getblock(hash(2), &answer).is_err());
+}

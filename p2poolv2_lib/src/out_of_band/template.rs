@@ -69,7 +69,7 @@ pub struct Filled {
 }
 
 /// `template` with as many of `held` (in priority order) as fit `room`, or
-/// `None` for a template the watcher does not change: a light template,
+/// `None` for a template the service does not change: a light template,
 /// whose transactions the node keeps, or one where no payload fits.
 ///
 /// A Template Provider's template with payloads goes to the node over RPC

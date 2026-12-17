@@ -16,7 +16,7 @@ pub const MAX_PACKAGE_TRANSACTIONS: usize = 25;
 
 /// The smallest transaction Bitcoin Cash consensus allows since Upgrade 9
 /// (BCHN refuses 63 and 64 bytes). Knuth still takes them
-/// (k-nuth/kth#1128), so a watcher on Knuth alone would otherwise mine a
+/// (k-nuth/kth#1128), so a service on Knuth alone would otherwise mine a
 /// block every BCHN node refuses; the check is the same on every node.
 pub const MIN_TRANSACTION_SIZE: usize = 65;
 

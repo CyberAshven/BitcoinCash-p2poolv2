@@ -2100,7 +2100,7 @@ impl Default for ElectrumConfig {
     }
 }
 
-/// The out-of-band watcher (`[out_of_band]`): it checks transactions that
+/// The out-of-band service (`[out_of_band]`): it checks transactions that
 /// consensus allows but default relay refuses, prices them, and mines them
 /// in this node's templates for their own fee, which PPLNS splits like any
 /// other. See `docs/out-of-band/`.
@@ -2117,7 +2117,7 @@ pub struct OutOfBandConfig {
     pub enabled: bool,
     /// The node's raw transaction feed (BCHN `-zmqpubrawtx`), so a public
     /// spend of a held transaction's coin drops it at once. Without it the
-    /// watcher finds such a spend on the next template, up to a poll
+    /// service finds such a spend on the next template, up to a poll
     /// later.
     #[serde(default)]
     pub zmqpubrawtx: Option<String>,

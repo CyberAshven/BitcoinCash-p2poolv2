@@ -2,10 +2,10 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The out-of-band watcher against a real regtest node.
+//! The out-of-band service against a real regtest node.
 //!
 //! The node refuses a transaction with a 1,000-byte data output from its
-//! mempool, as on mainnet. Handed to the watcher, the same transaction is
+//! mempool, as on mainnet. Handed to the out-of-band service, the same transaction is
 //! looked up, checked by a block proposal, priced and put in the template,
 //! and the block built on that template is accepted. A held transaction
 //! whose coin the node's mempool then sees spent is dropped with clean jobs.
@@ -34,10 +34,10 @@ use bitcoindrpc::BitcoinRpcConfig;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
-use p2poolv2_lib::out_of_band::node::RpcWatcherNode;
+use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
 use p2poolv2_lib::out_of_band::rules::DEFAULT_MAX_INPUTS;
+use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandSettings, run_out_of_band};
 use p2poolv2_lib::out_of_band::template::Room;
-use p2poolv2_lib::out_of_band::watcher::{WatcherHandle, WatcherSettings, run_watcher};
 use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
 use serde_json::json;
@@ -143,8 +143,8 @@ async fn two_coins(node: &bitcoindrpc::BitcoindRpcClient) -> (OutPoint, OutPoint
 async fn received(output: &mut mpsc::Receiver<NotifyCmd>) -> NotifyCmd {
     tokio::time::timeout(Duration::from_secs(30), output.recv())
         .await
-        .expect("the watcher sent nothing")
-        .expect("the watcher stopped")
+        .expect("the service sent nothing")
+        .expect("the service stopped")
 }
 
 fn txids(template: &BlockTemplate) -> Vec<String> {
@@ -155,12 +155,12 @@ fn txids(template: &BlockTemplate) -> Vec<String> {
         .collect()
 }
 
-/// A refused transaction goes from the watcher into a template, and a block
+/// A refused transaction goes from the service into a template, and a block
 /// built on that template is accepted. A second one, held, is dropped with
 /// clean jobs once the node's mempool takes a standard spend of its coin.
 #[tokio::test]
 #[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
-async fn node_regtest_out_of_band_watcher_mines_a_refused_transaction() {
+async fn node_regtest_out_of_band_mines_a_refused_transaction() {
     let node = regtest_node();
     let info = call(&node, "getblockchaininfo", Vec::new()).await;
     assert_eq!(info["chain"], "regtest");
@@ -180,21 +180,21 @@ async fn node_regtest_out_of_band_watcher_mines_a_refused_transaction() {
         username: std::env::var("P2POOL_TEST_NODE_RPC_USER").unwrap_or_default(),
         password: std::env::var("P2POOL_TEST_NODE_RPC_PASSWORD").unwrap_or_default(),
     };
-    let settings = WatcherSettings {
+    let settings = OutOfBandSettings {
         bar: BarSettings::default(),
         room: Room::default(),
         max_inputs: DEFAULT_MAX_INPUTS,
         max_held_bytes: DEFAULT_MAX_HELD_BYTES,
         network: BitcoinCashNetwork::Regtest,
     };
-    let (handle, commands) = WatcherHandle::new();
-    let (input, watcher_input) = mpsc::channel(16);
-    let (watcher_output, mut output) = mpsc::channel(16);
-    tokio::spawn(run_watcher(
-        Arc::new(RpcWatcherNode::new(&rpc, &rpc).unwrap()),
+    let (handle, commands) = OutOfBandHandle::new();
+    let (input, out_of_band_input) = mpsc::channel(16);
+    let (out_of_band_output, mut output) = mpsc::channel(16);
+    tokio::spawn(run_out_of_band(
+        Arc::new(RpcOutOfBandNode::new(&rpc, &rpc).unwrap()),
         settings,
-        watcher_input,
-        watcher_output,
+        out_of_band_input,
+        out_of_band_output,
         commands,
     ));
 
@@ -211,7 +211,7 @@ async fn node_regtest_out_of_band_watcher_mines_a_refused_transaction() {
         matches!(received(&mut output).await, NotifyCmd::SendToAll { template } if template.transactions.is_empty())
     );
 
-    // Handed to the watcher, it is checked, priced and held.
+    // Handed to the service, it is checked, priced and held.
     let accepted = handle
         .submit(vec![serialize(&first)], Route::Local)
         .await
@@ -288,7 +288,7 @@ async fn node_regtest_out_of_band_watcher_mines_a_refused_transaction() {
     assert_eq!(txids(&filled), vec![second.compute_txid().to_string()]);
 
     // The node's mempool takes a standard spend of the same coin. On the
-    // next template the watcher finds the coin spent and drops the held
+    // next template the service finds the coin spent and drops the held
     // transaction from live jobs.
     let public = spend(
         second_coin,
@@ -329,7 +329,7 @@ async fn node_regtest_out_of_band_watcher_mines_a_refused_transaction() {
     assert!(
         matches!(
             refused,
-            p2poolv2_lib::out_of_band::watcher::Refused::LostRace(_)
+            p2poolv2_lib::out_of_band::service::Refused::LostRace(_)
         ),
         "{refused:?}"
     );

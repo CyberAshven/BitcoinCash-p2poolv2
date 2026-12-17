@@ -32,9 +32,9 @@ use p2poolv2_lib::node::operator_name::operator_signature;
 use p2poolv2_lib::node::weak_share_worker::{WeakShareEventSender, WeakShareNetwork};
 use p2poolv2_lib::out_of_band::bar::BarSettings;
 use p2poolv2_lib::out_of_band::mempool_feed::start_mempool_feed;
-use p2poolv2_lib::out_of_band::node::RpcWatcherNode;
+use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
+use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandSettings, run_out_of_band};
 use p2poolv2_lib::out_of_band::template::Room;
-use p2poolv2_lib::out_of_band::watcher::{WatcherHandle, WatcherSettings, run_watcher};
 use p2poolv2_lib::pool_difficulty::PoolDifficulty;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use p2poolv2_lib::shares::merge_mining::MergeMiningCommitment;
@@ -409,9 +409,9 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         },
     };
 
-    // The out-of-band watcher, on a Bitcoin Cash P2Pool node whose templates
+    // The out-of-band service, on a Bitcoin Cash P2Pool node whose templates
     // hold their transactions: between the template relay and the notifier.
-    let out_of_band = match start_out_of_band_watcher(
+    let out_of_band = match start_out_of_band(
         &config,
         &stratum_config,
         bitcoin_cash_network,
@@ -419,7 +419,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
     ) {
         Ok(out_of_band) => out_of_band,
         Err(error) => {
-            error!("Failed to start the out-of-band watcher: {error}");
+            error!("Failed to start the out-of-band service: {error}");
             return Err(ExitCode::FAILURE);
         }
     };
@@ -442,10 +442,10 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             }
         };
         let (learning_tx, learning_rx) = mpsc::channel(NOTIFY_CHANNEL_CAPACITY);
-        // The out-of-band watcher sits after the relay, so it fills
+        // The out-of-band service sits after the relay, so it fills
         // templates whose parent is learned and whose times are bound.
         let relay_output = match &out_of_band {
-            Some((watcher_input, _)) => watcher_input.clone(),
+            Some((out_of_band_input, _)) => out_of_band_input.clone(),
             None => notify_tx.clone(),
         };
         tokio::spawn(relay_templates_learning_prevs(
@@ -833,7 +833,7 @@ fn bch_share_network(network: BitcoinCashNetwork) -> BchShareNetwork {
     network.share_network()
 }
 
-/// Start the out-of-band watcher (`[out_of_band]`) on a Bitcoin Cash P2Pool
+/// Start the out-of-band service (`[out_of_band]`) on a Bitcoin Cash P2Pool
 /// node whose templates hold their transactions, sending to the notifier
 /// on `notify_tx`. Returns the sender the template relay sends to instead,
 /// and the handle the API hands transactions to; `None` when it is off.
@@ -841,7 +841,7 @@ fn bch_share_network(network: BitcoinCashNetwork) -> BchShareNetwork {
 /// Proposals are checked on the first `[[submit_nodes]]` node when there is
 /// one and `check_on_submit_node` is set: a proposal holds BCHN's main lock
 /// while it runs.
-fn start_out_of_band_watcher(
+fn start_out_of_band(
     config: &Config,
     stratum_config: &p2poolv2_lib::config::StratumConfig<p2poolv2_lib::config::Parsed>,
     bitcoin_cash_network: Option<BitcoinCashNetwork>,
@@ -849,7 +849,7 @@ fn start_out_of_band_watcher(
 ) -> Result<
     Option<(
         mpsc::Sender<p2poolv2_lib::stratum::work::notify::NotifyCmd>,
-        WatcherHandle,
+        OutOfBandHandle,
     )>,
     String,
 > {
@@ -865,7 +865,7 @@ fn start_out_of_band_watcher(
     }
     if stratum_config.template_source == TemplateSource::RpcLight {
         info!(
-            "The out-of-band watcher is off: with template_source = \"rpc_light\" the node keeps the template's transactions, so a block with held ones cannot be checked"
+            "The out-of-band service is off: with template_source = \"rpc_light\" the node keeps the template's transactions, so a block with held ones cannot be checked"
         );
         return Ok(None);
     }
@@ -873,9 +873,9 @@ fn start_out_of_band_watcher(
         Some(submit_node) if settings.check_on_submit_node => submit_node,
         _ => &config.bitcoinrpc,
     };
-    let node = RpcWatcherNode::new(&config.bitcoinrpc, checks)
+    let node = RpcOutOfBandNode::new(&config.bitcoinrpc, checks)
         .map_err(|error| format!("cannot create its RPC clients: {error}"))?;
-    let watcher_settings = WatcherSettings {
+    let out_of_band_settings = OutOfBandSettings {
         bar: BarSettings {
             ordinary_fee_per_kb: settings.ordinary_fee_per_kb,
             round_trip: Duration::from_millis(settings.round_trip_ms),
@@ -892,24 +892,24 @@ fn start_out_of_band_watcher(
         max_held_bytes: settings.max_held_bytes,
         network,
     };
-    let (handle, commands) = WatcherHandle::new();
+    let (handle, commands) = OutOfBandHandle::new();
     if let Some(address) = settings.zmqpubrawtx.as_deref() {
         start_mempool_feed(address, handle.clone())?;
     } else {
         info!(
-            "The out-of-band watcher has no zmqpubrawtx: a public spend of a held transaction's coin is found on the next template"
+            "The out-of-band service has no zmqpubrawtx: a public spend of a held transaction's coin is found on the next template"
         );
     }
     let (input_tx, input_rx) = mpsc::channel(NOTIFY_CHANNEL_CAPACITY);
-    tokio::spawn(run_watcher(
+    tokio::spawn(run_out_of_band(
         Arc::new(node),
-        watcher_settings,
+        out_of_band_settings,
         input_rx,
         notify_tx,
         commands,
     ));
     info!(
-        "Out-of-band watcher on: proposals checked on {}",
+        "Out-of-band service on: proposals checked on {}",
         if std::ptr::eq(checks, &config.bitcoinrpc) {
             "[bitcoinrpc]"
         } else {

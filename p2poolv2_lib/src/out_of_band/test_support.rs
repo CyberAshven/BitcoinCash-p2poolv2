@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Transactions and templates for the watcher's tests.
+//! Transactions and templates for the service's tests.
 
 use crate::out_of_band::bar::Route;
 use crate::out_of_band::held::HeldPayload;

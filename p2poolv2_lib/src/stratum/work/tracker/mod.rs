@@ -300,7 +300,7 @@ impl JobTracker {
     }
 
     /// Forget every job whose template holds one of `txids`, and return how
-    /// many were forgotten. The watcher drops a held out-of-band
+    /// many were forgotten. The service drops a held out-of-band
     /// transaction once a coin it spends is spent in public; clean jobs
     /// replace the work, but a rig that ignores them could still find a
     /// block on an old job, and a block found on any job this tracker

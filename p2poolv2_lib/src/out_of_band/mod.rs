@@ -2,13 +2,14 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Out-of-band submission of non-standard transactions: the watcher.
+//! Out-of-band submission of non-standard transactions: the out-of-band
+//! service.
 //!
 //! A refused transaction is valid under consensus but refused by default
 //! relay policy: an oversized `OP_RETURN`, a dust output, a transaction over
 //! 100 kB, a script policy finds slow to check. The pool's Bitcoin Cash
 //! node never takes one into its mempool, so it never reaches a template.
-//! The watcher takes such a transaction (or a package of them, parent
+//! The service takes such a transaction (or a package of them, parent
 //! first), checks it, prices it, and puts it into this node's templates for
 //! its own fee, which PPLNS then splits across the window like any other
 //! fee.
@@ -42,8 +43,8 @@ pub mod node;
 pub mod payload;
 pub mod proposal;
 pub mod rules;
+pub mod service;
 pub mod template;
-pub mod watcher;
 
 #[cfg(test)]
 mod test_support;

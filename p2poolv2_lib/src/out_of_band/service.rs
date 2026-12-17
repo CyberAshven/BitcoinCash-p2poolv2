@@ -2,32 +2,38 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! The watcher task: between the template relay and the notifier.
+//! The out-of-band service: a task between the template relay and the notifier.
 //!
 //! Every template passes through at once, unchanged, so miners never wait
 //! on a check: a template that comes while the node checks a proposal is
 //! passed on plain at once and filled once the check ends. When payloads
-//! are held, the watcher then sends the same template with them in, once a
+//! are held, the service then sends the same template with them in, once a
 //! proposal of the whole block has passed; it checks again only when the
 //! tip or the payloads in it change.
 //!
-//! A payload is taken from [`WatcherCmd::Submit`]: it must be a payload,
+//! A payload is taken from [`OutOfBandCmd::Submit`]: it must be a payload,
 //! spend no coin a held one spends, pass the checks that need no script,
 //! pass a proposal of a coinbase plus itself on the latest template's
 //! parent, and pay at least the bar for its size and measured check time.
 //!
 //! The public mempool wins. A held payload is dropped as soon as a coin it
 //! spends is spent elsewhere: from the node's transaction feed
-//! ([`WatcherCmd::PublicSpends`]), from a template that holds the public
+//! ([`OutOfBandCmd::PublicSpends`]), from a template that holds the public
 //! spend, or from a coin lookup on every template. A block found on a job
 //! handed out earlier would still carry the payload, so when a payload that
 //! may be in live work is dropped, the template goes out as
 //! [`NotifyCmd::Drop`]: clean jobs, and the jobs holding it forgotten.
+//!
+//! A payload leaves the store when a block on the active chain mines it.
+//! The service reads every block since the last one it saw, not only the
+//! tip, and keeps what the last [`REORG_DEPTH`] blocks mined: when a reorg
+//! takes one of them off the active chain, its payloads are held again at
+//! once, and then dropped as usual if the new chain spends their coins.
 
 use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::bar::{BarSettings, Route};
 use crate::out_of_band::held::{HeldPayload, HeldSet};
-use crate::out_of_band::node::{Verdict, WatcherNode};
+use crate::out_of_band::node::{ChainBlock, OutOfBandNode, Verdict};
 use crate::out_of_band::payload::Payload;
 use crate::out_of_band::proposal::proposal_block;
 use crate::out_of_band::rules::{self, Coin};
@@ -37,7 +43,7 @@ use crate::stratum::work::block_template::BlockTemplate;
 use crate::stratum::work::notify::{NotifyCmd, NotifyReceiver, NotifySender};
 use bitcoin::{Block, BlockHash, OutPoint, Txid};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -45,16 +51,16 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, info, warn};
 
-/// Commands the watcher's handle can queue.
+/// Commands the service's handle can queue.
 const COMMAND_CAPACITY: usize = 1_024;
 
 /// How many times one template is filled again after a payload in it is
 /// found to fail, before the plain template is left to stand.
 const MAX_REFILLS: usize = 3;
 
-/// The watcher's settings.
+/// The service's settings.
 #[derive(Debug, Clone)]
-pub struct WatcherSettings {
+pub struct OutOfBandSettings {
     /// The bar's settings.
     pub bar: BarSettings,
     /// One block's room for payloads.
@@ -67,7 +73,7 @@ pub struct WatcherSettings {
     pub network: BitcoinCashNetwork,
 }
 
-/// A payload the watcher holds.
+/// A payload the service holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Accepted {
     /// The payload's id: its txid, or the package hash.
@@ -84,7 +90,7 @@ pub struct Accepted {
     pub check_ms: u64,
 }
 
-/// Why the watcher did not take a payload.
+/// Why the service did not take a payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "refused", content = "reason", rename_all = "snake_case")]
 pub enum Refused {
@@ -123,9 +129,9 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// What the watcher holds, for the API and the dashboard.
+/// What the service holds, for the API and the dashboard.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-pub struct WatcherStatus {
+pub struct OutOfBandStatus {
     /// Payloads held.
     pub held: usize,
     /// Their bytes.
@@ -138,9 +144,9 @@ pub struct WatcherStatus {
     pub in_work: usize,
 }
 
-/// A command for the watcher.
+/// A command for the service.
 #[derive(Debug)]
-pub enum WatcherCmd {
+pub enum OutOfBandCmd {
     /// Check and hold a payload: one serialized transaction each, parent
     /// first.
     Submit {
@@ -152,19 +158,19 @@ pub enum WatcherCmd {
     PublicSpends(Vec<OutPoint>),
     /// Report what is held.
     Status {
-        reply: oneshot::Sender<WatcherStatus>,
+        reply: oneshot::Sender<OutOfBandStatus>,
     },
 }
 
-/// A handle to the watcher.
+/// A handle to the service.
 #[derive(Debug, Clone)]
-pub struct WatcherHandle {
-    commands: mpsc::Sender<WatcherCmd>,
+pub struct OutOfBandHandle {
+    commands: mpsc::Sender<OutOfBandCmd>,
 }
 
-impl WatcherHandle {
-    /// A handle and the receiver [`run_watcher`] reads.
-    pub fn new() -> (Self, mpsc::Receiver<WatcherCmd>) {
+impl OutOfBandHandle {
+    /// A handle and the receiver [`run_out_of_band`] reads.
+    pub fn new() -> (Self, mpsc::Receiver<OutOfBandCmd>) {
         let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
         (Self { commands }, receiver)
     }
@@ -173,38 +179,53 @@ impl WatcherHandle {
     pub async fn submit(&self, raw: Vec<Vec<u8>>, route: Route) -> Result<Accepted, Refused> {
         let (reply, answer) = oneshot::channel();
         self.commands
-            .send(WatcherCmd::Submit { raw, route, reply })
+            .send(OutOfBandCmd::Submit { raw, route, reply })
             .await
-            .map_err(|_| Refused::NoVerdict("the watcher has stopped".to_string()))?;
+            .map_err(|_| Refused::NoVerdict("the out-of-band service has stopped".to_string()))?;
         answer
             .await
-            .map_err(|_| Refused::NoVerdict("the watcher has stopped".to_string()))?
+            .map_err(|_| Refused::NoVerdict("the out-of-band service has stopped".to_string()))?
     }
 
-    /// Tell the watcher the node's mempool has seen `coins` spent. Drops
-    /// the news when the watcher is busy: the next template's coin lookup
+    /// Tell the service the node's mempool has seen `coins` spent. Drops
+    /// the news when the service is busy: the next template's coin lookup
     /// finds the spends too.
     pub fn public_spends(&self, coins: Vec<OutPoint>) {
-        if let Err(error) = self.commands.try_send(WatcherCmd::PublicSpends(coins)) {
-            debug!("Watcher busy, a public spend waits for the next template: {error}");
+        if let Err(error) = self.commands.try_send(OutOfBandCmd::PublicSpends(coins)) {
+            debug!("OutOfBand busy, a public spend waits for the next template: {error}");
         }
     }
 
-    /// What the watcher holds; `None` once it has stopped.
-    pub async fn status(&self) -> Option<WatcherStatus> {
+    /// What the service holds; `None` once it has stopped.
+    pub async fn status(&self) -> Option<OutOfBandStatus> {
         let (reply, answer) = oneshot::channel();
         self.commands
-            .send(WatcherCmd::Status { reply })
+            .send(OutOfBandCmd::Status { reply })
             .await
             .ok()?;
         answer.await.ok()
     }
 }
 
-/// The watcher's state.
-pub struct Watcher {
-    node: Arc<dyn WatcherNode>,
-    settings: WatcherSettings,
+/// How many blocks deep a reorg can undo a mined payload: BCHN's default
+/// `-maxreorgdepth`. BCHN finalizes a block once this many blocks are on
+/// top of it and refuses a reorg that would replace it, so what it mined
+/// is not held again.
+pub const REORG_DEPTH: u32 = 10;
+
+/// A payload a block on the active chain mined, kept while a reorg could
+/// still undo it.
+#[derive(Debug, Clone)]
+struct Mined {
+    block: BlockHash,
+    height: u32,
+    payload: HeldPayload,
+}
+
+/// The service's state.
+pub struct OutOfBand {
+    node: Arc<dyn OutOfBandNode>,
+    settings: OutOfBandSettings,
     held: HeldSet,
     /// The latest template as it came, without payloads.
     latest: Option<Arc<BlockTemplate>>,
@@ -216,20 +237,25 @@ pub struct Watcher {
     checked: Option<(String, Vec<Txid>)>,
     output: NotifySender,
     /// The relay's templates, read while a proposal runs so that a template
-    /// is passed on at once even then. Set by [`run_watcher`].
+    /// is passed on at once even then. Set by [`run_out_of_band`].
     input: Option<NotifyReceiver>,
     /// The newest template passed on plain while a proposal ran, to be
     /// filled once the proposal ends.
     waiting: Option<Arc<BlockTemplate>>,
     /// Whether the relay or the notifier has stopped.
     stopped: bool,
+    /// The blocks of the active chain read so far, oldest first, at most
+    /// [`REORG_DEPTH`].
+    chain: VecDeque<BlockHash>,
+    /// What those blocks mined.
+    mined: Vec<Mined>,
 }
 
-impl Watcher {
-    /// A watcher asking `node`, sending templates to `output`.
+impl OutOfBand {
+    /// A service asking `node`, sending templates to `output`.
     pub fn new(
-        node: Arc<dyn WatcherNode>,
-        settings: WatcherSettings,
+        node: Arc<dyn OutOfBandNode>,
+        settings: OutOfBandSettings,
         output: NotifySender,
     ) -> Self {
         let held = HeldSet::new(settings.max_held_bytes);
@@ -244,13 +270,15 @@ impl Watcher {
             input: None,
             waiting: None,
             stopped: false,
+            chain: VecDeque::new(),
+            mined: Vec::new(),
         }
     }
 
     /// Handle `command`. Returns false once the notifier has stopped.
-    pub async fn on_command(&mut self, command: WatcherCmd) -> bool {
+    pub async fn on_command(&mut self, command: OutOfBandCmd) -> bool {
         match command {
-            WatcherCmd::Submit { raw, route, reply } => {
+            OutOfBandCmd::Submit { raw, route, reply } => {
                 let outcome = self.submit(&raw, route).await;
                 let listening = match &outcome {
                     Ok(_) => self.fill_and_publish().await,
@@ -259,7 +287,7 @@ impl Watcher {
                 let _ = reply.send(outcome);
                 listening
             }
-            WatcherCmd::PublicSpends(coins) => {
+            OutOfBandCmd::PublicSpends(coins) => {
                 let removed = self.held.remove_spending(&coins);
                 if removed.is_empty() {
                     return true;
@@ -272,7 +300,7 @@ impl Watcher {
                 }
                 self.after_removal(&removed).await && self.fill_and_publish().await
             }
-            WatcherCmd::Status { reply } => {
+            OutOfBandCmd::Status { reply } => {
                 let _ = reply.send(self.status());
                 true
             }
@@ -294,9 +322,9 @@ impl Watcher {
         }
     }
 
-    fn status(&self) -> WatcherStatus {
+    fn status(&self) -> OutOfBandStatus {
         let payloads = self.held.by_priority();
-        WatcherStatus {
+        OutOfBandStatus {
             held: payloads.len(),
             held_bytes: self.held.bytes(),
             held_fees: payloads.iter().map(|held| held.fee).sum(),
@@ -314,16 +342,9 @@ impl Watcher {
             .as_ref()
             .is_none_or(|latest| latest.previousblockhash != template.previousblockhash);
         let mut removed = Vec::new();
-        if new_tip && !self.held.is_empty() {
+        if new_tip {
             match BlockHash::from_str(&template.previousblockhash) {
-                Ok(tip) => match self.node.block_txids(tip).await {
-                    Ok(txids) => {
-                        for mined in self.held.remove_holding(&txids) {
-                            info!("Held payload {} was mined in {tip}", mined.payload.id());
-                        }
-                    }
-                    Err(error) => warn!("Cannot read block {tip} for mined payloads: {error}"),
-                },
+                Ok(tip) => removed.extend(self.follow_chain(tip).await),
                 Err(error) => warn!("Template parent is not a block hash: {error}"),
             }
         }
@@ -348,6 +369,116 @@ impl Watcher {
             return false;
         }
         self.fill_and_publish().await
+    }
+
+    /// Follow the active chain to `tip`: hold again what blocks a reorg
+    /// took off it had mined, then stop holding what the new blocks mined.
+    /// Returns the payloads pushed out of a full store to make room.
+    async fn follow_chain(&mut self, tip: BlockHash) -> Vec<HeldPayload> {
+        if self.held.is_empty() && self.mined.is_empty() {
+            // Nothing to find in the blocks: only remember where the chain is.
+            self.chain.clear();
+            self.chain.push_back(tip);
+            return Vec::new();
+        }
+        // The new blocks, newest first, back to one already read.
+        let mut new_blocks: Vec<(BlockHash, ChainBlock)> = Vec::new();
+        let mut fork = None;
+        let mut next = Some(tip);
+        while let Some(hash) = next {
+            if self.chain.contains(&hash) {
+                fork = Some(hash);
+                break;
+            }
+            if new_blocks.len() >= REORG_DEPTH as usize {
+                break;
+            }
+            match self.node.block(hash).await {
+                Ok(block) => {
+                    next = block.previous;
+                    new_blocks.push((hash, block));
+                }
+                Err(error) => {
+                    warn!("Cannot read block {hash} for mined payloads: {error}");
+                    break;
+                }
+            }
+        }
+        let undone = self.undone_blocks(fork).await;
+        let pushed = self.hold_again(&undone);
+        let tip_height = new_blocks.first().map(|(_, block)| block.height);
+        for (hash, block) in new_blocks.into_iter().rev() {
+            for payload in self.held.remove_holding(&block.txids) {
+                info!("Held payload {} was mined in {hash}", payload.payload.id());
+                self.mined.push(Mined {
+                    block: hash,
+                    height: block.height,
+                    payload,
+                });
+            }
+            self.chain.push_back(hash);
+        }
+        while self.chain.len() > REORG_DEPTH as usize {
+            self.chain.pop_front();
+        }
+        if let Some(tip_height) = tip_height {
+            self.mined
+                .retain(|mined| tip_height.saturating_sub(mined.height) < REORG_DEPTH);
+        }
+        pushed
+    }
+
+    /// The blocks read earlier that are no longer on the active chain.
+    /// With `fork`, the last block read that the new tip builds on, they
+    /// are the ones read after it. Without one the new blocks reach back
+    /// past every block read, so the node is asked about each block that
+    /// mined a payload.
+    async fn undone_blocks(&mut self, fork: Option<BlockHash>) -> HashSet<BlockHash> {
+        if let Some(fork) = fork {
+            let after = self
+                .chain
+                .iter()
+                .position(|hash| *hash == fork)
+                .map_or(self.chain.len(), |at| at + 1);
+            return self.chain.split_off(after).into_iter().collect();
+        }
+        self.chain.clear();
+        let mut undone = HashSet::new();
+        let blocks: HashSet<BlockHash> = self.mined.iter().map(|mined| mined.block).collect();
+        for hash in blocks {
+            match self.node.block(hash).await {
+                Ok(block) if !block.active => {
+                    undone.insert(hash);
+                }
+                Ok(_) => {}
+                Err(error) => warn!("Cannot read block {hash} for a reorg: {error}"),
+            }
+        }
+        undone
+    }
+
+    /// Hold again the payloads the `undone` blocks had mined. Returns the
+    /// payloads pushed out of a full store to make room.
+    fn hold_again(&mut self, undone: &HashSet<BlockHash>) -> Vec<HeldPayload> {
+        let mut pushed = Vec::new();
+        let (again, kept): (Vec<Mined>, Vec<Mined>) = std::mem::take(&mut self.mined)
+            .into_iter()
+            .partition(|mined| undone.contains(&mined.block));
+        self.mined = kept;
+        for mined in again {
+            let id = mined.payload.payload.id();
+            match self.held.hold(mined.payload) {
+                Ok(out) => {
+                    info!(
+                        "Holding payload {id} again: a reorg undid block {}",
+                        mined.block
+                    );
+                    pushed.extend(out);
+                }
+                Err(error) => warn!("Cannot hold payload {id} again after a reorg: {error}"),
+            }
+        }
+        pushed
     }
 
     /// Drop every held payload a coin of which the node no longer has
@@ -661,36 +792,36 @@ fn block_interval(network: BitcoinCashNetwork, height: u32) -> Duration {
     Duration::from_secs(u64::try_from(ticks).unwrap_or(600).max(1))
 }
 
-/// Run the watcher between `input`, the relay's templates, and `output`,
+/// Run the service between `input`, the relay's templates, and `output`,
 /// the notifier, taking `commands` from its handles, until the relay or
 /// the notifier stops.
-pub async fn run_watcher(
-    node: Arc<dyn WatcherNode>,
-    settings: WatcherSettings,
+pub async fn run_out_of_band(
+    node: Arc<dyn OutOfBandNode>,
+    settings: OutOfBandSettings,
     input: NotifyReceiver,
     output: NotifySender,
-    mut commands: mpsc::Receiver<WatcherCmd>,
+    mut commands: mpsc::Receiver<OutOfBandCmd>,
 ) {
-    /// What the watcher's loop waits for.
+    /// What the service's loop waits for.
     enum Event {
         Template(Option<NotifyCmd>),
-        Command(Option<WatcherCmd>),
+        Command(Option<OutOfBandCmd>),
     }
 
-    let mut watcher = Watcher::new(node, settings, output);
-    watcher.input = Some(input);
+    let mut service = OutOfBand::new(node, settings, output);
+    service.input = Some(input);
     let mut taking_commands = true;
     loop {
-        if watcher.stopped {
+        if service.stopped {
             return;
         }
-        if let Some(template) = watcher.waiting.take() {
-            if !watcher.on_template(template, true).await {
+        if let Some(template) = service.waiting.take() {
+            if !service.on_template(template, true).await {
                 return;
             }
             continue;
         }
-        let Some(input) = watcher.input.as_mut() else {
+        let Some(input) = service.input.as_mut() else {
             return;
         };
         let event = tokio::select! {
@@ -698,9 +829,9 @@ pub async fn run_watcher(
             command = commands.recv(), if taking_commands => Event::Command(command),
         };
         let listening = match event {
-            Event::Template(Some(command)) => watcher.on_template_command(command).await,
+            Event::Template(Some(command)) => service.on_template_command(command).await,
             Event::Template(None) => false,
-            Event::Command(Some(command)) => watcher.on_command(command).await,
+            Event::Command(Some(command)) => service.on_command(command).await,
             Event::Command(None) => {
                 taking_commands = false;
                 true

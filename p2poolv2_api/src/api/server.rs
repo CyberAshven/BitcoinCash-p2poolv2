@@ -22,7 +22,7 @@ use p2poolv2_lib::accounting::stats::prom::escape_label_value;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::monitoring_events::MonitoringEventSender;
 use p2poolv2_lib::node::actor::NodeHandle;
-use p2poolv2_lib::out_of_band::watcher::WatcherHandle;
+use p2poolv2_lib::out_of_band::service::OutOfBandHandle;
 use p2poolv2_lib::shares::band::BAND_CAP_UNIT;
 use p2poolv2_lib::shares::share_block::ShareHeader;
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
@@ -80,9 +80,9 @@ pub(crate) struct AppState {
     /// the node does not pay from it (Hydrapool mode), which turns `/miner`
     /// off.
     pub(crate) pplns_window: Option<Arc<MinerWindowSource>>,
-    /// The out-of-band watcher `POST /out_of_band` hands transactions to,
+    /// The out-of-band service `POST /out_of_band` hands transactions to,
     /// or `None` when it is off.
-    pub(crate) out_of_band: Option<WatcherHandle>,
+    pub(crate) out_of_band: Option<OutOfBandHandle>,
 }
 
 /// Stores application config values that don't change across requests
@@ -350,7 +350,7 @@ pub async fn start_api_server(
     sv2_pubkey: Option<String>,
     node_fee_bp: u16,
     donation_bp: u16,
-    out_of_band: Option<WatcherHandle>,
+    out_of_band: Option<OutOfBandHandle>,
 ) -> Result<(oneshot::Sender<()>, u16), std::io::Error> {
     let app_config = AppConfig {
         network,

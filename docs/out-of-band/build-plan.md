@@ -6,8 +6,9 @@ have. Tick an item in the same pull request that does it, and link the PR,
 commit or evidence. No step changes a share-chain rule, so none needs a
 share-chain restart.
 
-Rough size, an estimate and not a measurement: the watcher is about three to
-four weeks for one focused developer; everything is about two to three months.
+Rough size, an estimate and not a measurement: the out-of-band service is about
+three to four weeks for one focused developer; everything is about two to three
+months.
 
 ## Before you write code
 
@@ -31,8 +32,9 @@ four weeks for one focused developer; everything is about two to three months.
       [reply](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7615998354))
 - [x] Checked in code that `ShareBlock` carries no template transactions, so no
       share-chain rule is needed. (`p2poolv2_lib/src/shares/share_block/mod.rs`)
-- [x] Envelope carrier and watcher proven on BCHN regtest: 21 experiments, 186
-      offline cases, 600 fuzz runs, 157 faults caught. (toorik2, `25b38b6`)
+- [x] Envelope carrier and out-of-band service proven on BCHN regtest: 21
+      experiments, 186 offline cases, 600 fuzz runs, 157 faults caught.
+      (toorik2, `25b38b6`)
 - [x] Knuth beside BCHN relays envelopes and accepts their blocks. (`26bf448`)
 - [x] Knuth alone on k-nuth/kth#1169: 1,454 blocks and 54 of 54 proposals agree
       with a BCHN referee. (`e4e1ed7`)
@@ -48,8 +50,8 @@ four weeks for one focused developer; everything is about two to three months.
 - [x] Knuth-alone lab run again on Knuth 1.11.0 or later: the operation-cost
       difference is gone; the 63- and 64-byte one (#1128) remains. (`dddc9e9`)
 - [x] Lab: a P2PKH input signed with `SIGHASH_UTXOS` (expected: no proof is
-      possible, so the watcher must refuse it). Confirmed: a double spend signed
-      that way makes no proof and leaves the payment at score 1.
+      possible, so the out-of-band service must refuse it). Confirmed: a double
+      spend signed that way makes no proof and leaves the payment at score 1.
       (`commit_probe.py`, `dddc9e9`)
 - [x] toorik2's review of the design at `c42bb8a1`: burned commit price,
       bytes deadline, same-block draw, one commit per transaction, package
@@ -60,8 +62,9 @@ four weeks for one focused developer; everything is about two to three months.
       ways in (share-key ticket and envelope, no coin bond), packages allowed,
       no fee ranking inside a block. Marked superseded, pointing here.
       (`dddc9e9`)
-- [x] P2PKH by default: the watcher takes P2PKH coins and sends proofs,
-      refusing only inputs signed with `SIGHASH_UTXOS` (maintainer, 17 December).
+- [x] P2PKH by default: the out-of-band service takes P2PKH coins and sends
+      proofs, refusing only inputs signed with `SIGHASH_UTXOS` (maintainer, 17
+      December).
 - [ ] Settle the other [open questions](design.md#open-questions): lost races
       per weak share, the deadline for a blind note's bytes.
 - [ ] Simulator: lost races per weak share over a one-week lookback (starting
@@ -84,7 +87,7 @@ is fine where coins are worthless.
       record the P2Pool block that includes it.
 - [ ] Post the txid and block on #194.
 
-## The watcher
+## The out-of-band service
 
 Checks a refused transaction, prices it and puts it in this node's templates.
 It can be built and tested with transactions handed straight to the node
@@ -93,9 +96,10 @@ nodes. The repository is Rust only, so this is a port of the lab, not a copy.
 
 Taking transactions in:
 
-- [x] A watcher module in `p2poolv2_lib`, fed by block notifications (ZMQ
-      `hashblock`, `p2poolv2_lib/src/stratum/zmq_listener.rs`, or the node P2P
-      listener, `p2poolv2_lib/src/stratum/node_p2p_listener.rs`).
+- [x] An out-of-band service module in `p2poolv2_lib`, fed by block
+      notifications (ZMQ `hashblock`,
+      `p2poolv2_lib/src/stratum/zmq_listener.rs`, or the node P2P listener,
+      `p2poolv2_lib/src/stratum/node_p2p_listener.rs`).
       (`p2poolv2_lib/src/out_of_band/`, PR #297: it takes the templates the
       relay makes on each block notification.)
 - [x] Take a transaction handed to this node; match its txid. (`POST
@@ -105,8 +109,10 @@ Taking transactions in:
       them to the bytes handed in. The price is the value burned in the data
       output; fetch in order of the amount burned, with a cap on claimed bytes
       per block; a commit whose bytes miss the next block is void.
-- [ ] Reorgs: forget what a removed block brought, and hold again at once the
-      payloads it had mined.
+- [x] Reorgs: forget what a removed block brought, and hold again at once the
+      payloads it had mined. The service reads every block since the last one
+      it saw and keeps what the last 10 blocks mined (BCHN's default
+      `-maxreorgdepth`). (PR #297)
 - [x] The held store with a cap (8 MB by default), ordered by fee per byte;
       a full store pushes out only payloads paying less per byte. (PR #297)
 - [ ] Stores with caps for payloads waiting and without a verdict.
