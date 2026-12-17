@@ -18,48 +18,33 @@ pub const MONITOR_INTERVAL: u64 = 1;
 
 /// Checks for session timeouts based on initialization and inactivity periods
 ///
-/// This function evaluates the session's state to determine if it has exceeded
-/// the allowed time for completing the initialization (if not yet subscribed or
-/// authorized) or for remaining inactive after submitting a share.
-/// `client_address` is the remote stratum client, included in timeout logs.
+/// A session that has not submitted a share times out
+/// [`FIRST_SHARE_TIMEOUT`] after it connected, whether or not it subscribed
+/// and authorized; one that has times out [`INACTIVITY_TIMEOUT`] after its
+/// last share. Before, an authorized session that never submitted a share
+/// never timed out, and held its place under the connection cap until it
+/// closed. `client_address` is the remote stratum client, included in
+/// timeout logs.
 pub fn check_session_timeouts<T: TimeProvider>(
     session: &Session<DifficultyAdjuster>,
     time_provider: &T,
     client_address: SocketAddr,
 ) -> Result<(), Error> {
-    let now = time_provider.now();
-    if !session.subscribed || session.username.is_none() {
-        let time_since_connected = match now.duration_since(session.connected_at) {
-            Ok(since_connect) => since_connect,
-            Err(_) => {
-                error!("Error retrieving the duration since the connection");
-                return Err(Error::TimeoutError);
-            }
-        };
-        if time_since_connected >= tokio::time::Duration::from_secs(FIRST_SHARE_TIMEOUT) {
-            error!("First share timeout for {client_address}");
+    let (since, timeout, kind) = match session.last_share_time {
+        Some(last_share_received_at) => (last_share_received_at, INACTIVITY_TIMEOUT, "Inactivity"),
+        None => (session.connected_at, FIRST_SHARE_TIMEOUT, "First share"),
+    };
+    let elapsed = match time_provider.now().duration_since(since) {
+        Ok(elapsed) => elapsed,
+        Err(_) => {
+            error!("Error retrieving the duration since the session's last activity");
             return Err(Error::TimeoutError);
         }
-    } else {
-        let last_share_received_at = match session.last_share_time {
-            Some(val) => val,
-            None => {
-                return Ok(());
-            }
-        };
-        let time_since_last_share = match now.duration_since(last_share_received_at) {
-            Ok(since_last_share) => since_last_share,
-            Err(_) => {
-                error!("Error retrieving the duration since the last share sent");
-                return Err(Error::TimeoutError);
-            }
-        };
-        if time_since_last_share >= tokio::time::Duration::from_secs(INACTIVITY_TIMEOUT) {
-            error!("Inactivity timeout for {client_address}");
-            return Err(Error::TimeoutError);
-        }
+    };
+    if elapsed >= tokio::time::Duration::from_secs(timeout) {
+        error!("{kind} timeout for {client_address}");
+        return Err(Error::TimeoutError);
     }
-
     Ok(())
 }
 
@@ -70,7 +55,7 @@ mod timeout_test {
     use crate::stratum::error::Error;
     use crate::utils::time_provider::TestTimeProvider;
     use std::net::{IpAddr, Ipv4Addr};
-    use std::time::SystemTime;
+    use std::time::{Duration, SystemTime};
 
     const TEST_CLIENT_ADDRESS: SocketAddr =
         SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 3333);
@@ -124,5 +109,63 @@ mod timeout_test {
         let result = check_session_timeouts(&session, &test_time_provider, TEST_CLIENT_ADDRESS);
 
         assert!(matches!(result, Err(Error::TimeoutError)));
+    }
+
+    /// A session set up at `connected_at`, subscribed and authorized, that
+    /// last shared at `last_share`.
+    fn authorized_session(
+        connected_at: SystemTime,
+        last_share: Option<SystemTime>,
+    ) -> Session<DifficultyAdjuster> {
+        let mut session = Session::<DifficultyAdjuster>::new(1, 1, None, 0);
+        session.subscribed = true;
+        session.username = Some("miner".to_string());
+        session.connected_at = connected_at;
+        session.last_share_time = last_share;
+        session
+    }
+
+    /// An authorized session that never submits a share times out
+    /// `FIRST_SHARE_TIMEOUT` after it connected: kept one second before,
+    /// closed at the deadline.
+    #[test]
+    fn an_authorized_session_without_shares_times_out_at_the_first_share_timeout() {
+        // A whole second, so the deadlines fall on whole seconds.
+        let mut time_provider =
+            TestTimeProvider::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+        let session = authorized_session(time_provider.now(), None);
+        let start = time_provider.seconds_since_epoch();
+
+        time_provider.set_since_epoch(start + FIRST_SHARE_TIMEOUT - 1);
+        assert!(check_session_timeouts(&session, &time_provider, TEST_CLIENT_ADDRESS).is_ok());
+
+        time_provider.set_since_epoch(start + FIRST_SHARE_TIMEOUT);
+        assert!(matches!(
+            check_session_timeouts(&session, &time_provider, TEST_CLIENT_ADDRESS),
+            Err(Error::TimeoutError)
+        ));
+    }
+
+    /// After a share the deadline is `INACTIVITY_TIMEOUT` after that share,
+    /// not after connecting: a share 600 s in keeps the session one second
+    /// before 600 s plus the timeout, and closes it then.
+    #[test]
+    fn a_share_moves_the_deadline_to_the_inactivity_timeout_after_it() {
+        // A whole second, so the deadlines fall on whole seconds.
+        let mut time_provider =
+            TestTimeProvider::new(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000));
+        let connected_at = time_provider.now();
+        let start = time_provider.seconds_since_epoch();
+        time_provider.set_since_epoch(start + 600);
+        let session = authorized_session(connected_at, Some(time_provider.now()));
+
+        time_provider.set_since_epoch(start + 600 + INACTIVITY_TIMEOUT - 1);
+        assert!(check_session_timeouts(&session, &time_provider, TEST_CLIENT_ADDRESS).is_ok());
+
+        time_provider.set_since_epoch(start + 600 + INACTIVITY_TIMEOUT);
+        assert!(matches!(
+            check_session_timeouts(&session, &time_provider, TEST_CLIENT_ADDRESS),
+            Err(Error::TimeoutError)
+        ));
     }
 }
