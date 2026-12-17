@@ -67,6 +67,9 @@ except the per-peer services and the StoreWriter thread:
 - **BlockReceiver** -- persists received share blocks, resolves dependencies,
   queues validation.
 - **BlockFetcher** -- distributes `GetData` requests across peers with timeouts.
+  A block a peer answers `NotFound` for, or had in flight when it
+  disconnected, is asked of another peer; one every peer failed is asked
+  again a minute later.
 - **ValidationWorker** -- context-free validation, one spawned task per block,
   concurrency capped by a semaphore sized to the CPU count. Each block is
   checked once at a time: the loop keeps the blocks it has received and not
@@ -98,7 +101,7 @@ Every channel is bounded, and every edge has an explicit policy:
 |---|---|---|
 | Actor -> per-peer service | max(rps, 16) | `try_send`; disconnect the peer |
 | Actor -> ResponseWorker | 1024 | `try_send`; warn and drop (header sync re-requests, fetcher times out) |
-| Actor -> BlockFetcher (`PeerRemoved`) | 8192 | `try_send`; warn (in-flight requests time out) |
+| Actor -> BlockFetcher (`PeerRemoved`, `PeersUpdated`) | 8192 | `try_send`; warn (in-flight requests time out; the next handshake sends the peers again) |
 | Workers / services -> Actor (`swarm_tx`) | 100 | awaited send; bounded because the actor always drains |
 | ResponseWorker -> BlockReceiver | 8192 | awaited send |
 | BlockReceiver -> ValidationWorker | 8192 | awaited send |
