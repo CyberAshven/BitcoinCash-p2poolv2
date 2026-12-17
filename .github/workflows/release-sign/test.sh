@@ -26,6 +26,25 @@ test_decide_refuses_off_main()        { [ "$(decide push v0.0.1-alpha abc abc no
 test_decide_waits_for_windows()       { [ "$(decide push v0.0.1-alpha abc abc yes yes no)" = "wait Release Windows" ]; }
 test_decide_waits_for_release()       { [ "$(decide push v0.0.1-alpha abc abc yes no yes)" = "wait Release" ]; }
 
+mkrel() { d=$(mktemp -d); for n in p2poolv2_node-x86_64-unknown-linux-gnu.tar.xz source.tar.gz; do
+  echo "$n" >"$d/$n"; sha256sum "$d/$n" | awk -v n="$n" '{print $1"  "n}' >"$d/$n.sha256"; done
+  echo cfg >"$d/config.sample.toml"; echo '{}' >"$d/release.json"; echo old >"$d/sha256.sum"; echo "$d"; }
+test_expected_assets_from_manifest() { e=$(expected_assets "$FIXTURES/dist-manifest.json")
+  echo "$e" | grep -qx p2poolv2_node-x86_64-pc-windows-msvc.zip && echo "$e" | grep -qx p2poolv2_node-installer.sh &&
+  ! echo "$e" | grep -q '\.sha256$' && ! echo "$e" | grep -qx sha256.sum && [ "$(echo "$e" | wc -l)" -eq 8 ]; }
+test_missing_assets_lists_windows_zip() { d=$(mktemp -d); for n in $(expected_assets "$FIXTURES/dist-manifest.json"); do touch "$d/$n"; done
+  rm "$d/p2poolv2_node-x86_64-pc-windows-msvc.zip"; [ "$(missing_assets "$FIXTURES/dist-manifest.json" "$d")" = p2poolv2_node-x86_64-pc-windows-msvc.zip ]; }
+test_missing_assets_without_manifest() { d=$(mktemp -d); [ "$(missing_assets "$d/dist-manifest.json" "$d")" = dist-manifest.json ]; }
+test_build_sums_format_and_order() { d=$(mkrel); s=$(build_sums "$d") || return 1
+  [ "$(echo "$s" | awk '{print $2}' | tr '\n' ' ')" = "config.sample.toml p2poolv2_node-x86_64-unknown-linux-gnu.tar.xz release.json source.tar.gz " ] &&
+  echo "$s" | grep -qE '^[0-9a-f]{64}  source\.tar\.gz$'; }
+test_build_sums_refuses_mismatch() { d=$(mkrel); echo tampered >"$d/source.tar.gz"; ! build_sums "$d" 2>/dev/null; }
+test_already_signed_when_sums_and_json_match() { n=$(mktemp -d); p=$(mktemp -d); echo s >"$n/SHA256SUMS.txt"; echo j >"$n/release.json"
+  cp "$n"/* "$p"/; echo b >"$p/SHA256SUMS.txt.sigstore.json"; already_signed "$n" "$p" || return 1
+  echo j2 >"$n/release.json"; ! already_signed "$n" "$p"; }
+test_not_signed_without_bundle() { n=$(mktemp -d); p=$(mktemp -d); echo s | tee "$n/SHA256SUMS.txt" >"$p/SHA256SUMS.txt"
+  echo j | tee "$n/release.json" >"$p/release.json"; ! already_signed "$n" "$p"; }
+
 pass=0 fail=0
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
   if "$t"; then echo "ok $t"; pass=$((pass + 1)); else echo "FAIL $t"; fail=$((fail + 1)); fi

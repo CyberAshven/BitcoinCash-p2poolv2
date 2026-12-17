@@ -57,3 +57,49 @@ decide() {
     echo sign
   fi
 }
+
+expected_assets() {
+  local manifest="$1"
+  {
+    jq -r '.releases[] | select(.app_name=="p2poolv2_node") | .artifacts[]' "$manifest" |
+      grep -v -e '\.sha256$' -e '^sha256\.sum$'
+    echo p2poolv2_node-x86_64-pc-windows-msvc.zip
+    echo dist-manifest.json
+  } | LC_ALL=C sort -u
+}
+
+missing_assets() {
+  local manifest="$1" dir="$2" name
+  if [ ! -f "$manifest" ]; then
+    echo dist-manifest.json
+    return 0
+  fi
+  expected_assets "$manifest" | while IFS= read -r name; do
+    [ -e "$dir/$name" ] || echo "$name"
+  done
+}
+
+build_sums() {
+  local dir="$1" name want got
+  while IFS= read -r name; do
+    got=$(sha256sum "$dir/$name" | cut -c1-64)
+    if [ -f "$dir/$name.sha256" ]; then
+      want=$(head -c 64 "$dir/$name.sha256")
+      if [ "$want" != "$got" ]; then
+        echo "checksum mismatch for $name" >&2
+        return 1
+      fi
+    fi
+    printf '%s  %s\n' "$got" "$name"
+  done < <(find "$dir" -maxdepth 1 -type f -printf '%f\n' |
+    grep -v -e '\.sha256$' -e '^sha256\.sum$' -e '^SHA256SUMS\.txt$' -e '^SHA256SUMS\.txt\.sigstore\.json$' |
+    LC_ALL=C sort)
+}
+
+already_signed() {
+  local new="$1" prev="$2"
+  [ -f "$prev/SHA256SUMS.txt" ] && [ -f "$prev/SHA256SUMS.txt.sigstore.json" ] && [ -f "$prev/release.json" ] &&
+    [ -f "$new/SHA256SUMS.txt" ] && [ -f "$new/release.json" ] &&
+    cmp -s "$new/SHA256SUMS.txt" "$prev/SHA256SUMS.txt" &&
+    cmp -s "$new/release.json" "$prev/release.json"
+}
