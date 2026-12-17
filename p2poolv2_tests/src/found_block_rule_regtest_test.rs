@@ -68,7 +68,7 @@ use std::str::FromStr;
 /// use, `BitcoinCashNetwork::Regtest.legacy_network()`.
 const NETWORK: bitcoin::Network = bitcoin::Network::Regtest;
 
-fn miner(seed: u8) -> PayoutAddress {
+pub(crate) fn miner(seed: u8) -> PayoutAddress {
     Address::p2pkh(PubkeyHash::from_byte_array([seed; 20]), NETWORK).into()
 }
 
@@ -81,7 +81,7 @@ fn burn_script() -> ScriptBuf {
 /// differ, and claims `overpay` satoshis more than the block earns. With
 /// `finds` the nonce is ground until the hash meets the block's nBits, a
 /// block; without it, until the hash misses them, a share that found none.
-fn block_on(next: &NextBlock, tag: &str, overpay: u64, finds: bool) -> Block {
+pub(crate) fn block_on(next: &NextBlock, tag: &str, overpay: u64, finds: bool) -> Block {
     let coinbase = Transaction {
         version: Version::TWO,
         lock_time: LockTime::ZERO,
@@ -120,7 +120,7 @@ fn block_on(next: &NextBlock, tag: &str, overpay: u64, finds: bool) -> Block {
 }
 
 /// What the next block on `parent` at `height` needs.
-fn next_on(parent: &Block, height: u64) -> NextBlock {
+pub(crate) fn next_on(parent: &Block, height: u64) -> NextBlock {
     NextBlock {
         height,
         previous: parent.block_hash(),
@@ -133,12 +133,12 @@ fn next_on(parent: &Block, height: u64) -> NextBlock {
 /// Submit `block` and return the node's answer: null for a block it
 /// accepted, a reason for one it refused. A node may answer `inconclusive`
 /// for a valid block it keeps off its best chain, as BCHN does.
-async fn submit(node: &BitcoindRpcClient, block: &Block) -> serde_json::Value {
+pub(crate) async fn submit(node: &BitcoindRpcClient, block: &Block) -> serde_json::Value {
     call(node, "submitblock", vec![json!(serialize_hex(block))]).await
 }
 
 /// The block on the node's best chain at `height`.
-async fn best_at(node: &BitcoindRpcClient, height: u64) -> BlockHash {
+pub(crate) async fn best_at(node: &BitcoindRpcClient, height: u64) -> BlockHash {
     let hash = call(node, "getblockhash", vec![json!(height)]).await;
     BlockHash::from_str(hash.as_str().unwrap()).unwrap()
 }

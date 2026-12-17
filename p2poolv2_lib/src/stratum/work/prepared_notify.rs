@@ -18,6 +18,7 @@ use crate::accounting::payout::coinbase_budget::{PayoutSplit, bch_split_for_comm
 use crate::accounting::payout::payout_distribution::build_pplns_outputs;
 use crate::accounting::payout::payout_levels::PplnsWeights;
 use crate::accounting::payout::payout_tree::PayoutTree;
+use crate::accounting::payout::sharechain_pplns::pplns_window::paying_share_alone_weights;
 use crate::pool_difficulty::target_to_u512;
 use crate::shares::auxpow::{SplitSlot, TokenSplit};
 use crate::shares::band::{BAND_CAP_UNIT, JobBand, compact_at_or_above};
@@ -44,10 +45,12 @@ use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
 use bitcoin::consensus::Encodable;
 use bitcoin::hashes::{self, Hash, sha256d};
 use bitcoin::transaction::Version;
-use bitcoin::{BlockHash, CompactTarget, Target, WitnessMerkleNode};
+use bitcoin::{BlockHash, CompactTarget, ScriptBuf, Target, WitnessMerkleNode};
 use p2poolv2_config::{DEFAULT_PAYOUT_LEVEL, DEFAULT_SPEND_COST, MAX_BITCOIN_CASH_CUT};
 use p2poolv2_wallet::payout_address::PayoutAddress;
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// Hex characters per byte.
 const HEX_PER_BYTE: usize = 2;
@@ -197,6 +200,37 @@ struct MinerDonations {
     variants: [OnceLock<Arc<PreparedNotifyParams>>; MINER_DONATION_CHOICES],
 }
 
+/// The params rebuilt for each miner when a Bitcoin Cash window paid no
+/// entry, by payout script and donation ([`PayingShareAlone`]).
+type AloneVariants = HashMap<(ScriptBuf, Option<u16>), Arc<PreparedNotifyParams>>;
+
+/// Most rebuilt params one template keeps for miners when its window paid
+/// no entry. A miner past it gets params rebuilt for its job and not kept,
+/// so the payout scripts clients choose cannot grow a live template
+/// without bound: the token and channel limits bound tokens, not these.
+const MAX_PAYING_SHARE_ALONE_VARIANTS: usize = 64;
+
+/// Rebuilder for a Bitcoin Cash window that paid no entry
+/// (`WindowError::PaysNoEntry`): the coinbase pays only the paying share
+/// itself, so miners with different payout scripts or `donation=` choices get
+/// distinct coinbases cached by `(payout_script, donation)`. Rebuilt params
+/// keep `pays_paying_share_alone = true` and carry no `PayingShareAlone` or
+/// `MinerDonations` of their own.
+///
+/// `variants` keeps at most [`MAX_PAYING_SHARE_ALONE_VARIANTS`]. It is
+/// locked only to read or insert one entry, never while a variant is
+/// rebuilt, and no other lock is taken while it is held, so it cannot
+/// deadlock. Two miners asking for the same new variant at once may both
+/// build it; the first inserted is the one every miner gets.
+struct PayingShareAlone {
+    base_payout_address: PayoutAddress,
+    base_payout_script: ScriptBuf,
+    pool_signature: Vec<u8>,
+    clean_jobs: bool,
+    include_merge_mining: bool,
+    variants: Mutex<AloneVariants>,
+}
+
 /// Pre-serialized notify message with placeholders for per-miner fields.
 ///
 /// coinbase1 is static (same for all miners): [height][aux_flags][EXTRANONCE_SEPARATOR]
@@ -213,15 +247,22 @@ struct MinerDonations {
 /// timestamp between them without rebuilding the whole commitment.
 ///
 /// A Bitcoin Cash miner who chose their own donation with `donation=` mines
-/// params rebuilt at that donation instead ([`Self::for_miner_donation`]),
-/// shared by every miner who chose the same.
+/// params rebuilt at that donation instead ([`Self::for_miner`]),
+/// shared by every miner who chose the same; when the window pays no entry
+/// (`WindowError::PaysNoEntry`), params are rebuilt per payout script as well.
 pub struct PreparedNotifyParams {
     /// Exact difficulty weights at this job's share-chain anchor, and on
     /// Bitcoin Cash the payout level each payee is drawn at.
     pplns_weights: Option<Arc<PplnsWeights>>,
     /// Set on a Bitcoin Cash P2Pool node's own params: how to rebuild them
-    /// for a miner's own donation ([`Self::for_miner_donation`]).
+    /// for a miner's own donation ([`Self::for_miner`]).
     miner_donations: Option<Box<MinerDonations>>,
+    /// Set when the PPLNS window paid no entry (`WindowError::PaysNoEntry`):
+    /// how to rebuild params paying each miner's own payout script.
+    paying_share_alone: Option<Box<PayingShareAlone>>,
+    /// Whether this template (or its rebuilt variant) pays only the paying
+    /// share alone (`WindowError::PaysNoEntry`).
+    pays_paying_share_alone: bool,
     /// How those weights become outputs: the chain's split, anchored at
     /// `prev_share_blockhash`.
     payout_split: PayoutSplit,
@@ -382,6 +423,11 @@ impl PreparedNotifyParams {
         self.pplns_weights.as_deref()
     }
 
+    /// Whether these params pay the paying share alone (`WindowError::PaysNoEntry`).
+    pub(crate) fn pays_paying_share_alone(&self) -> bool {
+        self.pays_paying_share_alone
+    }
+
     /// The payout level of a job whose miner chose none: the node's own.
     pub(crate) fn payout_level(&self) -> u8 {
         self.payout_level
@@ -399,29 +445,29 @@ impl PreparedNotifyParams {
     }
 
     /// The params a miner mines when their login chose a donation of
-    /// `donation` basis points, a step of 0.5% from 0 to 10%.
+    /// `donation` basis points (a step of 0.5% from 0 to 10%) or when a
+    /// Bitcoin Cash window paid no entry (`WindowError::PaysNoEntry`) so the
+    /// coinbase must pay `payout_address` alone.
     ///
-    /// `Ok(None)` means these params: no choice (`None`), or the donation
-    /// they already commit to. Any other choice gets these params rebuilt at
-    /// that donation to the node's donation address: the same template,
-    /// share chain anchor, PPLNS weights, payout split, operator fee and
-    /// share transactions, so only the committed donation differs. The
-    /// coinbase is the same: on Bitcoin Cash each window share's own
-    /// donation and fee are payees in the weights (`ShareCuts`), so the
-    /// miner's choice comes off its own shares' weight in the windows that
-    /// pay them, the fee after it. The node's own donation never replaces
-    /// the miner's choice.
+    /// `Ok(None)` means these params already match both the miner's donation
+    /// and (when paying the paying share alone) payout script. Any other
+    /// choice gets rebuilt params shared by every miner with the same choice
+    /// and payout script. When the window paid no entry, a template shares
+    /// at most [`MAX_PAYING_SHARE_ALONE_VARIANTS`] of them; past that, each
+    /// call rebuilds params for its caller alone.
     ///
-    /// Only a Bitcoin Cash P2Pool node's params can be rebuilt; others, and
-    /// params that are themselves a rebuild, refuse any other choice.
-    pub(crate) fn for_miner_donation(
+    /// A miner's donation pays the node's `donation_address`. Only the params
+    /// of a Bitcoin Cash P2Pool node with that address set can be rebuilt for
+    /// it; others, and params that are themselves a rebuild, refuse any other
+    /// choice.
+    pub(crate) fn for_miner(
         &self,
         donation: Option<u16>,
+        payout_address: Option<&PayoutAddress>,
     ) -> Result<Option<Arc<PreparedNotifyParams>>, WorkError> {
-        let Some(basis_points) = donation else {
-            return Ok(None);
-        };
-        if basis_points > MAX_BITCOIN_CASH_CUT || !basis_points.is_multiple_of(MINER_DONATION_STEP)
+        if let Some(basis_points) = donation
+            && (basis_points > MAX_BITCOIN_CASH_CUT
+                || !basis_points.is_multiple_of(MINER_DONATION_STEP))
         {
             return Err(WorkError {
                 message: format!(
@@ -429,31 +475,95 @@ impl PreparedNotifyParams {
                 ),
             });
         }
-        if basis_points == self.donation.unwrap_or(0) {
+        let donation_differs =
+            donation.is_some_and(|basis_points| basis_points != self.donation.unwrap_or(0));
+        if donation_differs && self.miner_donations.is_none() {
+            return Err(WorkError {
+                message: "This node cannot pay a miner's own donation: that needs a Bitcoin Cash \
+                          node in P2Pool mode with donation_address set"
+                    .to_string(),
+            });
+        }
+
+        if let Some(alone) = self.paying_share_alone.as_deref() {
+            let payout_differs = payout_address
+                .is_some_and(|address| address.script_pubkey() != alone.base_payout_script);
+            if !donation_differs && !payout_differs {
+                return Ok(None);
+            }
+            let effective_payout = payout_address.unwrap_or(&alone.base_payout_address);
+            let (donation_address, effective_donation) = if donation_differs {
+                let basis_points = donation.expect("checked above");
+                match basis_points {
+                    0 => (None, None),
+                    basis_points => (
+                        Some(
+                            self.miner_donations
+                                .as_deref()
+                                .expect("checked above")
+                                .address
+                                .clone(),
+                        ),
+                        Some(basis_points),
+                    ),
+                }
+            } else {
+                (self.donation_address.clone(), self.donation)
+            };
+            let cache_key = (effective_payout.script_pubkey(), effective_donation);
+            if let Some(cached) = alone
+                .variants
+                .lock()
+                .expect("paying share alone variants lock")
+                .get(&cache_key)
+                .cloned()
+            {
+                return Ok(Some(cached));
+            }
+            let weights = Arc::new(
+                paying_share_alone_weights(
+                    effective_payout,
+                    donation_address.as_ref(),
+                    effective_donation,
+                    self.fee_address.as_ref(),
+                    self.fee,
+                )
+                .map_err(|message| WorkError {
+                    message: message.to_string(),
+                })?,
+            );
+            let rebuilt = Arc::new(self.rebuild_variant(
+                &alone.pool_signature,
+                alone.clean_jobs,
+                alone.include_merge_mining,
+                weights,
+                donation_address,
+                effective_donation,
+            )?);
+            let mut variants = alone
+                .variants
+                .lock()
+                .expect("paying share alone variants lock");
+            let kept = variants.len();
+            let variant = match variants.entry(cache_key) {
+                Entry::Occupied(cached) => Arc::clone(cached.get()),
+                Entry::Vacant(slot) if kept < MAX_PAYING_SHARE_ALONE_VARIANTS => {
+                    Arc::clone(slot.insert(rebuilt))
+                }
+                Entry::Vacant(_) => rebuilt,
+            };
+            return Ok(Some(variant));
+        }
+
+        if !donation_differs {
             return Ok(None);
         }
-        let miner_donations = self.miner_donations.as_deref().ok_or_else(|| WorkError {
-            message: "This node cannot pay a miner's own donation: that needs a Bitcoin Cash \
-                      node in P2Pool mode with donation_address set"
-                .to_string(),
-        })?;
+        let basis_points = donation.expect("checked above");
+        let miner_donations = self.miner_donations.as_deref().expect("checked above");
         let slot = &miner_donations.variants[usize::from(basis_points / MINER_DONATION_STEP)];
         if let Some(rebuilt) = slot.get() {
             return Ok(Some(Arc::clone(rebuilt)));
         }
-        // Two miners choosing a new donation at once may both build; the
-        // first stored is the one every miner gets.
-        let rebuilt = Arc::new(self.rebuild_with_donation(miner_donations, basis_points)?);
-        Ok(Some(Arc::clone(slot.get_or_init(|| rebuilt))))
-    }
-
-    /// These params built again with `basis_points` donated to the node's
-    /// donation address (none at 0), through the same builder as the node's own.
-    fn rebuild_with_donation(
-        &self,
-        miner_donations: &MinerDonations,
-        basis_points: u16,
-    ) -> Result<PreparedNotifyParams, WorkError> {
         let weights = self.pplns_weights.as_ref().ok_or_else(|| WorkError {
             message: "PPLNS snapshot is unavailable for a miner's donation".into(),
         })?;
@@ -461,9 +571,33 @@ impl PreparedNotifyParams {
             0 => (None, None),
             basis_points => (Some(miner_donations.address.clone()), Some(basis_points)),
         };
+        // Two miners choosing a new donation at once may both build; the
+        // first stored is the one every miner gets.
+        let rebuilt = Arc::new(self.rebuild_variant(
+            &miner_donations.pool_signature,
+            miner_donations.clean_jobs,
+            miner_donations.include_merge_mining,
+            Arc::clone(weights),
+            donation_address,
+            donation,
+        )?);
+        Ok(Some(Arc::clone(slot.get_or_init(|| rebuilt))))
+    }
+
+    /// These params built again with `weights`, `donation_address` and
+    /// `donation`, through the same builder as the node's own.
+    fn rebuild_variant(
+        &self,
+        pool_signature: &[u8],
+        clean_jobs: bool,
+        include_merge_mining: bool,
+        weights: Arc<PplnsWeights>,
+        donation_address: Option<PayoutAddress>,
+        donation: Option<u16>,
+    ) -> Result<PreparedNotifyParams, WorkError> {
         let payouts = build_pplns_outputs(
             self.template.coinbasevalue,
-            weights,
+            &weights,
             &donation_address,
             donation,
             &self.fee_address,
@@ -476,8 +610,8 @@ impl PreparedNotifyParams {
         let mut builder = PreparedNotifyParamsBuilder::new(
             Arc::clone(&self.template),
             payouts,
-            &miner_donations.pool_signature,
-            miner_donations.clean_jobs,
+            pool_signature,
+            clean_jobs,
         )
         .payout_split(self.payout_split)
         .prev_share_blockhash(self.prev_share_blockhash)
@@ -487,7 +621,7 @@ impl PreparedNotifyParams {
         .donation(donation)
         .fee_address(self.fee_address.clone())
         .fee(self.fee)
-        .include_merge_mining(miner_donations.include_merge_mining)
+        .include_merge_mining(include_merge_mining)
         .merge_tokens(self.merge_tokens.clone())
         .share_version(self.share_version)
         .band_cap(self.band_cap)
@@ -501,7 +635,8 @@ impl PreparedNotifyParams {
         .share_chain_id(self.share_chain_id)
         .share_transactions(self.share_transactions.to_vec())
         .chain_share_bits(self.chain_share_bits);
-        builder.pplns_weights = Some(Arc::clone(weights));
+        builder.pplns_weights = Some(weights);
+        builder.pays_paying_share_alone = self.pays_paying_share_alone;
         builder.build()
     }
 
@@ -591,6 +726,43 @@ impl PreparedNotifyParams {
         build_pplns_outputs(
             value,
             weights,
+            &self.donation_address,
+            self.donation,
+            &self.fee_address,
+            self.fee,
+            self.declared_split(merge_mining),
+        )
+        .map_err(|error| WorkError {
+            message: error.to_string(),
+        })
+    }
+
+    /// Recompute payouts for a declared transaction set for `miner_address`.
+    /// When the template pays the paying share alone (`WindowError::PaysNoEntry`),
+    /// uses `miner_address` with these params' donation and fee cuts instead of
+    /// the cached node-address snapshot.
+    pub(crate) fn declared_outputs_for_miner(
+        &self,
+        value: u64,
+        merge_mining: &MergeMiningCommitment,
+        miner_address: &PayoutAddress,
+    ) -> Result<CoinbasePayouts, WorkError> {
+        if !self.pays_paying_share_alone {
+            return self.declared_outputs(value, merge_mining);
+        }
+        let weights = paying_share_alone_weights(
+            miner_address,
+            self.donation_address.as_ref(),
+            self.donation,
+            self.fee_address.as_ref(),
+            self.fee,
+        )
+        .map_err(|message| WorkError {
+            message: message.to_string(),
+        })?;
+        build_pplns_outputs(
+            value,
+            &weights,
             &self.donation_address,
             self.donation,
             &self.fee_address,
@@ -899,6 +1071,8 @@ fn build_json_template(
 pub(crate) struct PreparedNotifyParamsBuilder {
     pplns_weights: Option<Arc<PplnsWeights>>,
     miner_donation_address: Option<PayoutAddress>,
+    paying_share_alone: Option<PayoutAddress>,
+    pays_paying_share_alone: bool,
     payout_split: PayoutSplit,
     template: Arc<BlockTemplate>,
     payouts: CoinbasePayouts,
@@ -940,6 +1114,8 @@ impl PreparedNotifyParamsBuilder {
         Self {
             pplns_weights: None,
             miner_donation_address: None,
+            paying_share_alone: None,
+            pays_paying_share_alone: false,
             payout_split: PayoutSplit::EveryPayee,
             template,
             payouts: payouts.into(),
@@ -1152,11 +1328,20 @@ impl PreparedNotifyParamsBuilder {
     }
 
     /// Let each miner choose their own donation to the node's
-    /// `donation_address` (`PreparedNotifyParams::for_miner_donation`).
+    /// `donation_address` (`PreparedNotifyParams::for_miner`).
     /// Only a Bitcoin Cash P2Pool node sets this, with the PPLNS weights the
     /// rebuilds split; `None`, the default, refuses a miner's choice.
     pub fn miner_donations(mut self, donation_address: Option<PayoutAddress>) -> Self {
         self.miner_donation_address = donation_address;
+        self
+    }
+
+    /// Rebuild params per miner payout address when the Bitcoin Cash PPLNS
+    /// window paid no entry (`WindowError::PaysNoEntry`), seeded from the
+    /// node's own `base_payout_address`.
+    pub fn paying_share_alone(mut self, base_payout_address: Option<PayoutAddress>) -> Self {
+        self.pays_paying_share_alone = base_payout_address.is_some();
+        self.paying_share_alone = base_payout_address;
         self
     }
 
@@ -1349,6 +1534,17 @@ impl PreparedNotifyParamsBuilder {
             band_offset
         });
 
+        let paying_share_alone = self.paying_share_alone.map(|base_payout_address| {
+            Box::new(PayingShareAlone {
+                base_payout_script: base_payout_address.script_pubkey(),
+                base_payout_address,
+                pool_signature: self.pool_signature.clone(),
+                clean_jobs: self.clean_jobs,
+                include_merge_mining: self.include_merge_mining,
+                variants: Mutex::new(HashMap::with_capacity(MINER_DONATION_CHOICES)),
+            })
+        });
+
         let miner_donations = self.miner_donation_address.map(|address| {
             Box::new(MinerDonations {
                 address,
@@ -1362,6 +1558,8 @@ impl PreparedNotifyParamsBuilder {
         Ok(PreparedNotifyParams {
             pplns_weights: self.pplns_weights,
             miner_donations,
+            paying_share_alone,
+            pays_paying_share_alone: self.pays_paying_share_alone,
             payout_split: self.payout_split,
             #[cfg(feature = "stratum-v1")]
             json_template,

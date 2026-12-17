@@ -621,7 +621,10 @@ fn session_hashrate<D: DifficultyAdjusterTrait>(
 /// Hydrapool mode has no share chain and clears the ceiling.
 ///
 /// A miner whose login chose their own `donation=` gets the job at that
-/// donation (`PreparedNotifyParams::for_miner_donation`).
+/// The share commitment fields and coinbase outputs built from the miner's
+/// `donation=` choice (`PreparedNotifyParams::for_miner`).
+/// Only `nonce` (`u64::from(ntime)` zero-padded to 8 bytes) and the extranonce
+/// inside the coinbase differ per share.
 ///
 /// A miner who asked for `pickaxe-merge` in `mining.configure` gets each
 /// job's token leaves after its notify (`pickaxe.merge_leaves`), when the
@@ -650,7 +653,7 @@ fn job_lines<D: DifficultyAdjusterTrait>(
     miner_hashrate: Option<f64>,
     tracker_handle: &JobTracker,
 ) -> Result<String, WorkError> {
-    let miner_prepared = prepared.for_miner_donation(session.donation)?;
+    let miner_prepared = prepared.for_miner(session.donation, session.parsed_address.as_ref())?;
     let prepared = miner_prepared.as_deref().unwrap_or(prepared);
     let (job_band, payout_level) = if is_hydrapool {
         (None, None)

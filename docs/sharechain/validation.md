@@ -150,7 +150,16 @@ Uncles are paid, so they pass the same checks as every share, plus:
 - an uncle may have only one nephew on a chain: a share may not name an
   uncle that one of its ancestors already names. Without this, an uncle
   named twice would be paid twice. On Bitcoin Cash this rule is tagged
-  `uncle-once` in the protocol strings.
+  `uncle-once` in the protocol strings;
+- on Bitcoin Cash, in the payout zone, each uncle passes the coinbase check
+  it would face as a share: its window anchored at its own parent and paid
+  by its own bitcoin header, rebuilt into the coinbase it carries. A share
+  naming an uncle whose coinbase does not match is invalid. A node never
+  reads the uncle's stored status for this, since when a node marks a share
+  `Invalid` depends on that node, and two nodes would judge the nephew
+  differently. The check reads the uncle's header, coinbase and merkle
+  branch, not its share transactions: the commitment takes their root from
+  the uncle's coinbase proof. This rule is tagged `uncle-coinbase`.
 
 How uncles are paid is on [PPLNS accounting](pplns-accounting.md#uncles).
 
@@ -306,10 +315,14 @@ the rule tag per share version (`RULE_TAG_BY_SHARE_VERSION`).
 
 A coinbase pays a share only if the Bitcoin Cash block the share builds on
 sits on the paying share's chain, or one block off it, and the paying share's
-BCH prev sizes the window. A share whose window pays no one, or that builds on
-the all-zero hash without being the chain's first share, is invalid; a share
-whose window places work on a BCH block the node does not know yet waits,
-`Recoverable`. See [Mining on the current chain](current-chain.md).
+BCH prev sizes the window. While the paying share's own chain holds less than
+half of the window's work, the coinbase also pays the work on the window's
+main chain, the chain most of that work is on. Genesis is never paid; when a
+window pays no entry at all, the block pays the paying share itself with its
+own address and cuts. A share that builds on the all-zero hash without being
+the chain's first share is invalid; a share whose window places work on a
+BCH block the node does not know yet waits, `Recoverable`. See
+[Mining on the current chain](current-chain.md).
 
 ## Bitcoin Cash blocks are not validated
 

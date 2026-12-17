@@ -39,7 +39,7 @@ use crate::accounting::CoinbasePayouts;
 use crate::accounting::payout::coinbase_budget::split_for_share;
 use crate::accounting::payout::payout_levels::PplnsWeights;
 use crate::accounting::payout::sharechain_pplns::pplns_window::{
-    PayingBlock, bitcoin_block_difficulty,
+    PayingBlock, WindowError, bitcoin_block_difficulty, paying_share_alone_weights_for_header,
 };
 use crate::config::Chain;
 use crate::shares::band::{ParentBand, check_share_band};
@@ -152,13 +152,19 @@ struct WeakWeightsKey {
     bch_prev: BlockHash,
 }
 
+#[derive(Clone)]
+enum CachedWindowWeights {
+    Window(Arc<PplnsWeights>),
+    PaysNoEntry,
+}
+
 /// The PPLNS window's weights for weak shares by parent and paid block
 /// ([`WeakWeightsKey`]), and the expected payouts built from them by
 /// template ([`WeakPayoutKey`]): weak shares on many templates of one block
 /// cost one walk of the window, and each weak share one coinbase rebuild and
 /// hash.
 pub struct WeakPayoutCache {
-    weights: HashMap<WeakWeightsKey, Arc<PplnsWeights>>,
+    weights: HashMap<WeakWeightsKey, CachedWindowWeights>,
     payouts: HashMap<WeakPayoutKey, Arc<CoinbasePayouts>>,
     /// The weights keys in the order they were cached, oldest first.
     weights_order: VecDeque<WeakWeightsKey>,
@@ -196,49 +202,74 @@ impl WeakPayoutCache {
 
     /// The cached payouts for `key`, or `build_outputs`' from the window's
     /// weights, cached by [`WeakPayoutKey::weights_key`] or else
-    /// `walk_window`'s; both kept for the next weak share. A full cache
-    /// drops its oldest entry: only node memory, never a verdict, depends on
-    /// what it keeps.
+    /// `walk_window`'s; both kept for the next weak share. When the window
+    /// pays no entry (`CachedWindowWeights::PaysNoEntry`), payouts are built
+    /// with `alone_weights` for this weak share's own miner without caching
+    /// into `self.payouts`, because `WeakPayoutKey` omits the payout address.
     fn get_or_build(
         &mut self,
         key: WeakPayoutKey,
-        walk_window: impl FnOnce() -> Result<PplnsWeights, ValidationError>,
+        walk_window: impl FnOnce() -> Result<Option<PplnsWeights>, ValidationError>,
+        alone_weights: impl FnOnce() -> Result<PplnsWeights, ValidationError>,
         build_outputs: impl FnOnce(&PplnsWeights) -> Result<CoinbasePayouts, ValidationError>,
     ) -> Result<Arc<CoinbasePayouts>, ValidationError> {
         if let Some(payouts) = self.payouts.get(&key) {
             return Ok(Arc::clone(payouts));
         }
-        let weights = self.weights_or_walk(key.weights_key(), walk_window)?;
-        let payouts = Arc::new(build_outputs(&weights)?);
-        if self.payouts.len() >= self.payouts_capacity
-            && let Some(oldest) = self.payouts_order.pop_front()
-        {
-            self.payouts.remove(&oldest);
+        match self.weights_or_walk_optional(key.weights_key(), walk_window)? {
+            CachedWindowWeights::Window(weights) => {
+                let payouts = Arc::new(build_outputs(&weights)?);
+                if self.payouts.len() >= self.payouts_capacity
+                    && let Some(oldest) = self.payouts_order.pop_front()
+                {
+                    self.payouts.remove(&oldest);
+                }
+                self.payouts_order.push_back(key.clone());
+                self.payouts.insert(key, Arc::clone(&payouts));
+                Ok(payouts)
+            }
+            CachedWindowWeights::PaysNoEntry => {
+                let weights = alone_weights()?;
+                Ok(Arc::new(build_outputs(&weights)?))
+            }
         }
-        self.payouts_order.push_back(key.clone());
-        self.payouts.insert(key, Arc::clone(&payouts));
-        Ok(payouts)
     }
 
-    /// The cached window weights for `key`, or `walk_window`'s, kept for the
-    /// next weak share.
-    fn weights_or_walk(
+    /// The cached window weights for `key`, or `walk_window`'s (`None` when
+    /// the window pays no entry), kept for the next weak share.
+    fn weights_or_walk_optional(
         &mut self,
         key: WeakWeightsKey,
-        walk_window: impl FnOnce() -> Result<PplnsWeights, ValidationError>,
-    ) -> Result<Arc<PplnsWeights>, ValidationError> {
-        if let Some(weights) = self.weights.get(&key) {
-            return Ok(Arc::clone(weights));
+        walk_window: impl FnOnce() -> Result<Option<PplnsWeights>, ValidationError>,
+    ) -> Result<CachedWindowWeights, ValidationError> {
+        if let Some(cached) = self.weights.get(&key) {
+            return Ok(cached.clone());
         }
-        let weights = Arc::new(walk_window()?);
+        let cached = match walk_window()? {
+            Some(weights) => CachedWindowWeights::Window(Arc::new(weights)),
+            None => CachedWindowWeights::PaysNoEntry,
+        };
         if self.weights.len() >= self.weights_capacity
             && let Some(oldest) = self.weights_order.pop_front()
         {
             self.weights.remove(&oldest);
         }
         self.weights_order.push_back(key);
-        self.weights.insert(key, Arc::clone(&weights));
-        Ok(weights)
+        self.weights.insert(key, cached.clone());
+        Ok(cached)
+    }
+
+    /// Test helper: cached window weights for `key`, or `walk_window`'s.
+    #[cfg(test)]
+    fn weights_or_walk(
+        &mut self,
+        key: WeakWeightsKey,
+        walk_window: impl FnOnce() -> Result<PplnsWeights, ValidationError>,
+    ) -> Result<Arc<PplnsWeights>, ValidationError> {
+        match self.weights_or_walk_optional(key, || walk_window().map(Some))? {
+            CachedWindowWeights::Window(weights) => Ok(weights),
+            CachedWindowWeights::PaysNoEntry => unreachable!("test walk always returns Some"),
+        }
     }
 }
 
@@ -640,14 +671,17 @@ impl DefaultShareValidator {
                     bitcoin_block_difficulty(header.bitcoin_header.bits, window.network()),
                     header.bitcoin_header.prev_blockhash,
                 );
-                window
-                    .get_weights_from_start_hash(
-                        header.prev_share_blockhash,
-                        paying_block,
-                        chain_store_handle,
-                    )
-                    .map_err(window_error_verdict)
+                match window.get_weights_from_start_hash(
+                    header.prev_share_blockhash,
+                    paying_block,
+                    chain_store_handle,
+                ) {
+                    Ok(weights) => Ok(Some(weights)),
+                    Err(WindowError::PaysNoEntry { .. }) => Ok(None),
+                    Err(error) => Err(window_error_verdict(error)),
+                }
             },
+            || paying_share_alone_weights_for_header(header).map_err(ValidationError::consensus),
             |weights| Self::build_expected_outputs(header, weights, coinbase_value, split),
         )?;
         let commitment_hash = ShareCommitment::from_share_header_and_root(

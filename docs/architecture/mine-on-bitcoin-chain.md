@@ -622,9 +622,24 @@ section lists only where the build differs from the design above.
 - **Cache entries** hold the 32-byte bitcoin prev. The window caches each
   prev's height and parent, and the paying chain it walked last, so the
   eligible set of a new paying prev costs a walk over cached places.
-- **Nothing eligible** is `Invalid` (`NothingEligible`) for a checking node;
-  the job builder withdraws the work instead of stopping the node. An
-  unknown prev while building a window, the paying share's or a window
+- **The window's main chain.** While the paying chain holds less than half
+  of the window's work, a block also pays the work on the chain with the
+  most of the window's work on it (`main_chain_tip`;
+  [Payouts that survive a deep reorg](../sharechain/reorg-safe-payouts-design.md)).
+  The design above takes an empty eligible set as dishonest, but an honest
+  share has one after a Bitcoin Cash reorg that orphans every block its
+  window was mined on: every node would refuse every new share and the share
+  chain, and with it the vote, would stop. With the window's work on two
+  chains, a hostile fork is paid this way only with more than half of it;
+  with the work split over three or more chains, the fork with the most work
+  is paid below half.
+- **Paying no entry** (`PaysNoEntry`): when the window pays no entry at all
+  (at height 1, where genesis is alone, or when every other entry found a
+  block no paid chain holds), genesis is still left unpaid and the coinbase
+  pays the paying share itself with its own payout address and cuts
+  (`paying_share_alone_weights`). Both validation and per-miner job params
+  follow that rule, so no BCH is burned and work is never withdrawn for it.
+  An unknown prev while building a window, the paying share's or a window
   share's, is `Recoverable` (`UnknownBchPrev`).
 - **Weak shares' headers.** A share's body carries weak shares, each with
   its own bitcoin prev, which the body's check needs known. A message
