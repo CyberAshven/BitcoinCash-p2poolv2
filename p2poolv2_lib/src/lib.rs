@@ -25,4 +25,25 @@ pub mod utils;
 #[cfg(any(test, feature = "test-utils"))]
 pub mod test_utils;
 
+/// This build's version: the crate version and, after a `+`, the commit it
+/// was built from (`build.rs`), such as `0.0.1-alpha+0123456789ab`. Peers
+/// see it in Identify's agent version, Electrum clients in
+/// `server.version`, and the node logs it at start, so two builds of one
+/// tag can be told apart.
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "+", env!("P2POOL_GIT_COMMIT"));
+
 pub use service::spawn_peer_service;
+
+#[cfg(test)]
+mod version_tests {
+    /// The version is the crate version, a `+` and a commit that is not
+    /// empty.
+    #[test]
+    fn the_version_names_the_crate_version_and_the_commit() {
+        let commit = super::VERSION
+            .strip_prefix(concat!(env!("CARGO_PKG_VERSION"), "+"))
+            .expect("the crate version and a plus first");
+        assert!(!commit.is_empty());
+        assert!(!commit.contains('+'));
+    }
+}

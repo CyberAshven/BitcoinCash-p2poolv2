@@ -33,7 +33,7 @@ specific to P2Poolv2 except the protocol strings of section 2.
 | Identity | libp2p peer ID | ed25519 key pair, kept across restarts unless `ephemeral_node_key` | `lib/node/node_key.rs:7`, `:38`, `Keypair::generate_ed25519` |
 | Connection limits | (no wire protocol) | Section 8 | `lib/node/behaviour/mod.rs:99`, `connection_limits` |
 | Kademlia | `<prefix>/kad/1.0.0` (section 2.5) | Server mode, in-memory store, 60 s query timeout; used only to find peers | `lib/node/behaviour/mod.rs:76`-`85`, `KADEMLIA_QUERY_TIMEOUT_SECS` |
-| Identify | `/ipfs/id/1.0.0`, `/ipfs/id/push/1.0.0` | Protocol version is the network prologue; agent version `p2poolv2/<crate version>`; listen address changes pushed | `lib/node/behaviour/mod.rs:87`-`97` |
+| Identify | `/ipfs/id/1.0.0`, `/ipfs/id/push/1.0.0` | Protocol version is the network prologue; agent version `p2poolv2/<crate version>+<commit>` (`VERSION`, `lib/lib.rs`); listen address changes pushed | `lib/node/behaviour/mod.rs:87`-`97` |
 | Ping | `/ipfs/ping/1.0.0` | Every 30 s, 20 s timeout (library default) | `lib/node/behaviour/mod.rs:27`, `PING_INTERVAL_SECS` |
 | Request-response | `<prefix>/1.1.0` (section 2.5) | One request and one response per stream; 10 s timeout; 100 concurrent streams per connection (library defaults) | `lib/node/behaviour/mod.rs:115`-`131`, `request_response::Config::default()` |
 

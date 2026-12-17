@@ -88,7 +88,7 @@ impl P2PoolBehaviour {
             network_prologue(config.stratum.network, config.stratum.chain, genesis_hash),
             local_key.public(),
         )
-        .with_agent_version(format!("p2poolv2/{}", env!("CARGO_PKG_VERSION")))
+        .with_agent_version(format!("p2poolv2/{}", crate::VERSION))
         .with_push_listen_addr_updates(true)
         // An onion-only node (`onion_only`, or an `onlynet` without IPv4 and
         // IPv6) sends only its external, onion, address: a listen address

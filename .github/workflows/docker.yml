@@ -37,6 +37,8 @@ jobs:
         with:
           context: .
           file: docker/p2poolv2/Dockerfile
+          build-args: |
+            P2POOL_GIT_COMMIT=${{ github.sha }}
           tags: |
             ${{ env.IMAGE_NAME }}:${{ env.IMAGE_TAG }}
             docker.io/${{ env.IMAGE_REPOSITORY }}:${{ env.IMAGE_TAG }}
@@ -99,6 +101,8 @@ jobs:
         with:
           context: .
           file: docker/p2poolv2/Dockerfile
+          build-args: |
+            P2POOL_GIT_COMMIT=${{ github.sha }}
           platforms: ${{ matrix.platform }}
           push: true
           tags: ghcr.io/${{ env.IMAGE_REPOSITORY }}:${{ env.IMAGE_TAG }}-${{ matrix.arch }}

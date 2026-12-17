@@ -194,7 +194,11 @@ curl --proto '=https' --tlsv1.2 -LsSf -o config.toml https://github.com/CyberAsh
 
 The installer puts `p2poolv2` and `p2poolv2_cli` in your PATH and prints
 where. The `v0.0.1-alpha` release is refreshed in place until the beta,
-so download it again to update.
+so download it again to update. The node logs its version with the commit
+it was built from, such as `P2Poolv2 0.0.1-alpha+0123456789ab`, and its
+share chain line, at start; peers on the same share chain log the same
+line. A peer whose dial fails with a Noise `decrypt error` most likely runs
+other share-chain rules: compare those two lines.
 
 ## Docker
 

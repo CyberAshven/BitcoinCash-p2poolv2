@@ -45,6 +45,12 @@ COPY --parents p2poolv2_node/ .
 
 ENV RUST_LOG=info
 
+# The commit the image is built from, for the version the node reports
+# (`p2poolv2_lib/build.rs`): `.git` is not copied into the build. CI passes
+# `--build-arg P2POOL_GIT_COMMIT=<sha>`; a local build without it reports
+# `unknown`.
+ARG P2POOL_GIT_COMMIT=unknown
+
 # Fetch and install together: exported layers do not preserve cache mounts,
 # so a cached fetch step alone cannot supply a fresh runner's offline build.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
