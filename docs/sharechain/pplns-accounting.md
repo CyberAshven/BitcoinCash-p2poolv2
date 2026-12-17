@@ -90,10 +90,11 @@ when the block is found: the miner, or a buyer
 ([Trading shares for BCH](../atomic-swap/bch-share-trading.md#payout-rights)).
 
 A share in the window can still earn nothing. Its weight is kept for
-sizing the window, but it is paid only when its BCH prev is on the paying
-chain or one block off it (`bch-prev-1off-ticks`), and a share that found a
-block is paid only when the paying chain holds that block
-(`found-block-on-chain`); see
+sizing the window, but it is paid only when its BCH prev is on a paid chain
+or one block off it: the paying chain (`bch-prev-1off-ticks`), and, while
+the paying chain holds less than half of the window's work, also the
+window's main chain (`main-chain-half`). A share that found a block is paid
+only when a paid chain holds that block (`found-block-on-chain`); see
 [Mining on the current chain](current-chain.md). The genesis share keeps its place in the window for sizing and work, but is
 never paid; if no entry in the window is paid at all, the block pays the
 paying share itself with its own address and cuts ([rule history](rule-history.md)).

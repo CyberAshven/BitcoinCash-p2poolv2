@@ -27,7 +27,7 @@ to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 | Candidate chain | The most-work chain of headers the node knows, bodies or not. Header sync extends it. |
 | Confirmed chain | The candidate chain as far as every body is stored and fully validated ([05-validation.md](05-validation.md)). The handshake and "current" read its tip. |
 | Servable | A share the node knows whose status is not `Pending` and not `Invalid` (`lib/store/block_tx_metadata.rs:65`, `Status`). |
-| Share-chain peer | A connected peer that sent this node a `Handshake` and is not connected only through a Kademlia lookup (`lib/request_response_handler`: `lib/node/request_response_handler/mod.rs:274`, `is_share_chain_peer`). Shares, weak shares, share transactions and announcements go only to these (`lib/node/mod.rs:722`, `share_chain_peers`). |
+| Share-chain peer | A connected peer that sent this node a `Handshake` and is not connected only through a Kademlia lookup (`lib/request_response_handler`: `lib/node/request_response_handler/mod.rs:274`, `is_share_chain_peer`). Shares, weak shares, share transactions and announcements go only to these (`lib/node/mod.rs:840`, `share_chain_peers`). |
 | Push | Sending a share, weak share or transaction whole, as a request the receiver answers with `Ack`. |
 | Announce | Sending only hashes in an `Inventory`; the receiver fetches what it lacks. |
 
@@ -48,7 +48,7 @@ tuned against each other.
 
 A node is **current** when the `time` field of its confirmed tip header is
 at most 300 seconds behind its local wall clock (`lib/shares/chain/chain_store_handle.rs:48`,
-`MAX_TIP_AGE_SECS`; `:54`, `is_tip_current`; `:496`, `is_current`). A tip
+`MAX_TIP_AGE_SECS`; `:54`, `is_tip_current`; `:511`, `is_current`). A tip
 time in the future counts as current. A node with no confirmed chain, or a
 store read failure, is not current. The confirmed tip is used, not the
 candidate tip, so a node whose headers are synced but whose bodies are not
@@ -84,7 +84,7 @@ A node whose store has no confirmed tip sends no `Handshake` at all
 (`get_chain_tip` fails and the error is only logged); every reference node
 holds the genesis share, so in practice this does not arise.
 
-On receiving a `Handshake` (`lib/node/p2p_message_handlers/receivers/handshake.rs:40`,
+On receiving a `Handshake` (`lib/node/p2p_message_handlers/receivers/handshake.rs:45`,
 `handle_handshake`), a node:
 
 1. Answers `Ack`.
@@ -136,7 +136,7 @@ New node N                                              Peer P
 ### 4.1 Locator
 
 A locator is a list of share hashes, newest first, that tells the server
-what the requester already has (`lib/shares/chain/chain_store_handle.rs:883`,
+what the requester already has (`lib/shares/chain/chain_store_handle.rs:935`,
 `build_locator`). The reference node builds it as follows (reference
 policy; any list of known hashes, newest first, works with a reference
 server):
@@ -268,7 +268,7 @@ The requester processes each page in order
   the missing bodies (section 5), scanning from the height of the last
   confirmed ancestor of the page's first header, so fork shares at or
   below the confirmed tip are included (`share_headers.rs:695`,
-  `trigger_or_request`; `lib/shares/chain/chain_store_handle.rs:1056`,
+  `trigger_or_request`; `lib/shares/chain/chain_store_handle.rs:1108`,
   `find_fork_point_height`).
 
 Protocol: a requester MUST keep asking while pages are full and MUST
@@ -279,12 +279,12 @@ the share target, so a flood of siblings only slows sync in proportion.
 
 While the node is not current, every 60 seconds it sends a depth-0
 `GetShareHeaders` to one share-chain peer, chosen as
-`peers[unix_seconds mod peer_count]` (`lib/node/actor.rs:942`,
-`SYNC_RETRY_INTERVAL`; `:1341`, `on_sync_retry_tick`). The timer restarts
+`peers[unix_seconds mod peer_count]` (`lib/node/actor.rs:964`,
+`SYNC_RETRY_INTERVAL`; `:1366`, `on_sync_retry_tick`). The timer restarts
 whenever a `GetShareHeaders` is sent through the swarm channel
 (`SwarmSend::Request`, `:996`); the requests the handshake handler and the
 retry tick itself send directly do not restart it, and a tick is skipped if
-the confirmed tip changed since the previous tick (`:1374`,
+the confirmed tip changed since the previous tick (`:1395`,
 `confirmed_tip_progressed`). This rescues a dropped page, a peer that went
 away, a rejected page or a dropped body. Reference policy.
 
@@ -494,7 +494,7 @@ The table goes oldest first, by (height, hash) (`merge_for_message`,
 for `MAX_CARRIED_BCH_HEADERS` (128). A share's body has room for 128 too,
 or fewer when more would take its `ShareBlock` message over
 `MAX_P2P_MESSAGE_SIZE` (`carried_header_room`,
-`lib/node/messages.rs:1217`): the largest Bitcoin Cash share has room for
+`lib/node/messages.rs:1266`): the largest Bitcoin Cash share has room for
 88. A relay takes the room of the whole share for every form; a compact
 form of a share that large leaves its coinbase outputs out and is smaller.
 This is reference policy; a receiver checks only rule A1 of
@@ -668,10 +668,10 @@ travel. The receiver
    handles it as a plain body (section 6).
 2. Rebuilds the outputs from the PPLNS window anchored at the share's
    parent, the header and the carried total, and keeps the coinbase input
-   as sent (`lib/shares/validation/mod.rs:2144`,
+   as sent (`lib/shares/validation/mod.rs:2169`,
    `rebuild_coinbase_without_payouts`).
 3. **Protocol:** goes on only if the rebuilt coinbase's txid equals the
-   txid the header's coinbase proof gives (`validation/mod.rs:2173`). The
+   txid the header's coinbase proof gives (`validation/mod.rs:2198`). The
    proof of work commits to that txid, so the rebuilt coinbase is the
    coinbase the miner hashed.
 4. On success, continues with the weak hash list as in section 9.
@@ -705,7 +705,7 @@ receiver's weak pool.
 
 A weak share this node's miners found is checked like any other, pooled,
 and pushed whole as `WeakShare` to every share-chain peer
-(`lib/node/actor.rs:557`, `plan_weak_share_relay`; `:1132`,
+(`lib/node/actor.rs:557`, `plan_weak_share_relay`; `:1155`,
 `send_local_weak_share`). Each peer answers `Ack`.
 
 ### 11.2 Weak shares from peers: announce
@@ -715,7 +715,7 @@ hash, not pushed again (`lib/node/actor.rs:557`). Every 200 ms the node
 sends each share-chain peer one `Inventory(WeakShareHashes)` with up to
 640 queued hashes, leaving out the hashes that peer itself sent this node,
 and sends nothing to a peer left with an empty list (`actor.rs:462`,
-`WEAK_ANNOUNCE_INTERVAL`; `:522`, `flush`; `:1150`,
+`WEAK_ANNOUNCE_INTERVAL`; `:522`, `flush`; `:1173`,
 `flush_weak_announcements`). At most 122,880 hashes wait; the oldest is
 dropped past that (`:455`, `MAX_PENDING_WEAK_ANNOUNCEMENTS`). With no
 share-chain peer, hashes wait for the next interval. Interval and batch
@@ -833,7 +833,7 @@ Share transactions ([03-share-format.md](03-share-format.md),
 
 - A transaction the local pool accepts, from the node's API or a peer, is
   sent as `Transaction` to every share-chain peer except the one it came
-  from (`lib/node/actor.rs:1105`, `on_relay_transaction`). Each peer answers
+  from (`lib/node/actor.rs:1128`, `on_relay_transaction`). Each peer answers
   `Ack` (`lib/node/p2p_message_handlers/mod.rs:306`,
   `handle_share_transaction`).
 - The receiver offers it to its pool (`lib/shares/transaction_pool.rs:515`,
@@ -856,7 +856,7 @@ not fetch them separately.
 ## 13. Stratum: waiting for sync
 
 With `[stratum] wait_for_chain_sync = true`, the default
-(`p2poolv2_config/src/lib.rs:1792`, `default_wait_for_chain_sync`), the
+(`p2poolv2_config/src/lib.rs:1911`, `default_wait_for_chain_sync`), the
 stratum server does not open its ports until the node is current, checking
 once a second (`lib/stratum/server.rs:384`, `wait_for_chain_sync`; `:389`,
 `CHAIN_CURRENT_TIMEOUT`). It checks only at start: if the node later stops

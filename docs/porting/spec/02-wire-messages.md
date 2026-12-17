@@ -26,7 +26,7 @@ Messages use Bitcoin consensus encoding, as implemented by rust-bitcoin
 0.32 (`Encodable` and `Decodable`; `lib/node/messages.rs:96`, "P2P network
 messages, encoded using bitcoin consensus_encode"). It is not bincode,
 protobuf or JSON. The `serde` derive on `GetData`
-(`lib/node/messages.rs:1173`) is for the local API and never reaches the
+(`lib/node/messages.rs:1216`) is for the local API and never reaches the
 wire.
 
 | Type in this section | Encoding |
@@ -182,7 +182,7 @@ The count is checked before any header is read. 128 is
 `MAX_CARRIED_BCH_HEADERS` (`lib/shares/bch_carried_headers.rs:58`). A
 reference sender also keeps a share's message within the payload size
 (section 10): the largest Bitcoin Cash share carries at most 88 headers
-(`carried_header_room`, `lib/node/messages.rs:1217`).
+(`carried_header_room`, `lib/node/messages.rs:1266`).
 
 ### 5.4 Share block, share header, weak share
 
@@ -587,7 +587,7 @@ transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
 (`lib/node/messages/tests.rs:131`, `:86`) guard the margin. Carried
 Bitcoin Cash headers take what the share leaves:
 `test_largest_bch_share_block_with_its_carried_header_room_fits_max_message_size`
-(`:1657`).
+(`:1686`).
 
 Lists without a count limit of their own (locators, `Inventory` hashes,
 share transactions in a share block) are bounded only by the frame size.
@@ -655,7 +655,7 @@ decoded as protocol version 1.1.0.
 |---|---|---|---|
 | `frame_payload_len_one_above_limit` | Frame header `01802100` + any checksum (the vector uses `00000000`) | `payload_len` 2,195,457 is one above the limit | `test_raw_message_rejects_oversized_payload_len`, `:191` |
 | `frame_ack_checksum_bit_flipped` | Any frame with one checksum bit flipped; the vector is the `Ack` frame `01000000` `2bd16b18` `09` | Checksum mismatch | `:38` |
-| `frame_ack_trailing_byte` | The `Ack` frame with one byte, `ff`, after its payload, `payload_len` and checksum covering both: `02000000` `0134fc0b` `09ff` | Bytes left over after the message (section 2, step 6) | `test_raw_message_rejects_trailing_payload_bytes`, `:57`; `test_codec_rejects_trailing_payload_bytes`, `lib/node/behaviour/request_response.rs:1396` |
+| `frame_ack_trailing_byte` | The `Ack` frame with one byte, `ff`, after its payload, `payload_len` and checksum covering both: `02000000` `0134fc0b` `09ff` | Bytes left over after the message (section 2, step 6) | `test_raw_message_rejects_trailing_payload_bytes`, `:57`; `test_codec_rejects_trailing_payload_bytes`, `lib/node/behaviour/request_response.rs:1348` |
 | `inventory_unknown_kind`, `get_data_unknown_kind` | `Inventory` body `03` (payload `0003`), or `GetData` body `03` (payload `0603`) | Unknown kind | `test_inventory_and_getdata_discriminant_3_fails_decode`, `:469` |
 | `get_share_headers_resume_presence_byte_2` | `0200` + 32 zero bytes + `02` | `GetShareHeaders` presence byte 2 | `test_get_share_headers_v1_1_rejects_invalid_resume_presence_byte`, `:331` |
 | `share_block_with_bch_no_headers`, `share_block_with_bch_129_headers` | `0b00`, or `0b81` + 129 x 80 bytes | Required BCH header list of 0 or of 129 headers | `test_carried_bch_header_count_outside_one_to_the_cap_is_rejected`, `:761` |

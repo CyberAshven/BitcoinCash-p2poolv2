@@ -232,6 +232,7 @@
     "description": "Bitcoin Cash main-chain fallback (main-chain-half) on regtest: anchor s4 builds on BCH block c2, while s3, s2 and s1 build on competing fork f3 (parent f2 -> c1 -> c0). The paying chain c2 holds 2 of 8 non-genesis window work (less than half), so the window also pays main chain f3 (work 6) and all four non-genesis shares earn equal weight 20, while genesis s0 remains unpaid.",
     "network": "regtest",
     "coinbase_value": 200000,
+    "bch_blocks_note": "Accounting fixtures, not a header chain that passes the header rules: c1, c2, f2 and f3 do not meet their bits. A port stores them as known headers for this vector. Each header is version 0x20000000 with an all-zero merkle root and the time, bits and nonce given; hash_hex is the double SHA-256 of those 80 bytes in internal byte order.",
     "bch_blocks": {
       "c0": {
         "hash_hex": "463e12d1ff5a5bb487ddd7a71251999475a7e228853a3682a7f5a68abd54673b",

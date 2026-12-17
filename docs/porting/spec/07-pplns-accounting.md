@@ -28,7 +28,7 @@ means overflow is an error. Divisions round down unless stated.
 
 A window is computed for one paying share S, the share whose coinbase it
 pays. Its inputs (`validate_bitcoin_payout`,
-`lib/shares/validation/mod.rs:1746`; `PayingBlock`,
+`lib/shares/validation/mod.rs:1765`; `PayingBlock`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:114`):
 
 | Input | Source |
@@ -41,7 +41,7 @@ pays. Its inputs (`validate_bitcoin_payout`,
 The window walks the share chain backwards from A along
 `prev_share_blockhash` links. The walk follows the chain shape only, not
 any node's local validation state
-(`collect_candidate_headers`, `lib/accounting/payout/sharechain_pplns/pplns_window.rs:2282`).
+(`collect_candidate_headers`, `lib/accounting/payout/sharechain_pplns/pplns_window.rs:2286`).
 
 ## 2. Constants
 
@@ -91,7 +91,7 @@ for every target that is not 0, 1 or the maximum.
 
 A Bitcoin Cash share's base weight is the exact work of its own `bits`
 (`WeightUnit::ExactWork`, `base_weight`,
-`lib/accounting/payout/sharechain_pplns/pplns_window.rs:2194`). Integer
+`lib/accounting/payout/sharechain_pplns/pplns_window.rs:2198`). Integer
 difficulty is NOT used for weights: on the mini chain, a `0x1c384bd7`
 share (integer difficulty 4) and a `0x1c333300` share (integer difficulty
 5) weigh about 0.91 to 1, not 4 to 5.
@@ -123,23 +123,23 @@ work_target = NONE                                if D <= 1
 ```
 
 Citations: `sizing_difficulty`,
-`lib/accounting/payout/sharechain_pplns/pplns_window.rs:1832`;
-`paying_bch_prev`, `:1807`; `work_target`, `:2168`;
+`lib/accounting/payout/sharechain_pplns/pplns_window.rs:1835`;
+`paying_bch_prev`, `:1810`; `work_target`, `:2172`;
 `BchHeaderRules::sizing_bits`, `lib/shares/bch_headers.rs:350`. A network
 whose header rules do not check nBits (scalenet) has no sizing bits and
 uses the claimed difficulty. With `work_target` NONE only the share cap
 bounds the window. "Header rules apply" means the node runs with its
 network's Bitcoin Cash header rules, which every Bitcoin Cash node MUST do
-(`with_bch_header_rules`, `:1351`).
+(`with_bch_header_rules`, `pplns_window.rs:1447`).
 
 ### 4.2 Which shares are in the window
 
 Index the walk from the anchor: entry 0 is A itself, entry 1 its parent,
 and so on. With H the height of A, the paying height is `P_h = H + 1`
-(`paying_height`, `lib/accounting/payout/sharechain_pplns/pplns_window.rs:2385`).
+(`paying_height`, `lib/accounting/payout/sharechain_pplns/pplns_window.rs:2389`).
 
 ```text
-skip = min(100 - 1, max(0, P_h - 100))          # immature_share_count, :2250
+skip = min(100 - 1, max(0, P_h - 100))          # immature_share_count, :2405
 window = []
 work = 0
 i = skip
@@ -152,7 +152,7 @@ while (work_target is NONE or work < work_target)
 ```
 
 (`walk_window_entries`,
-`lib/accounting/payout/sharechain_pplns/pplns_window.rs:2421`.)
+`lib/accounting/payout/sharechain_pplns/pplns_window.rs:2425`.)
 
 - The anchor is included in the walk and counts towards the skip.
 - The first window share has height `P_h − 1 − skip`. At `P_h` ≥ 199
@@ -164,7 +164,7 @@ while (work_target is NONE or work < work_target)
 - If the walk runs out of shares because it reached the chain's first
   share (height 0), the window is what was collected. If it runs out
   because the implementation no longer has older shares, the window MUST
-  NOT be computed (`InsufficientEntries`; `walk_window`, `:2207`).
+  NOT be computed (`InsufficientEntries`; `walk_window`, `:2211`).
 
 `entry_work(e)` is the sum, saturating, of e's credited weight, every
 uncle's credited weight (paid or not), and the work of every weak credit
@@ -207,7 +207,7 @@ the chain has no parent and is credited at its own work.
 ## 5. Credits
 
 Each window share e, in walk order, produces credits
-(`for_each_credit`, `lib/accounting/payout/sharechain_pplns/pplns_window.rs:2493`;
+(`for_each_credit`, `lib/accounting/payout/sharechain_pplns/pplns_window.rs:2497`;
 `credit_weak_entries`, `weak_credit.rs:264`). `pays` and `pays_share` are
 defined in section 6.
 
@@ -245,10 +245,10 @@ forbids that shape ([05-validation.md](05-validation.md)).
 
 An uncle whose header the store does not hold is skipped: it earns no
 credit and gives no nephew bonus (`resolve_uncle_entries`,
-`lib/accounting/payout/sharechain_pplns/pplns_window.rs:3226-3228`). On a
+`lib/accounting/payout/sharechain_pplns/pplns_window.rs:3230-3232`). On a
 validated chain this does not happen, because validation requires every
 uncle's metadata to be stored before it accepts the nephew
-(`validate_uncle_positions`, `lib/shares/validation/mod.rs:1239-1246`,
+(`validate_uncle_positions`, `lib/shares/validation/mod.rs:1259-1265`,
 a recoverable error otherwise).
 
 ### 5.2 Weak shares
@@ -273,7 +273,7 @@ themselves are paid whether or not the carrying share is.
 not e's own owner, as the P2PKH script of the holder's key hash; otherwise
 e's `miner_bitcoin_address` (`share_payee`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:762`;
-`transferred_payees`, `:2109`).
+`transferred_payees`, `:2113`).
 
 Payout rights (`lib/accounting/payout/sharechain_pplns/payout_rights.rs`,
 module doc): each share's right starts on output 0 of its share-chain
@@ -293,10 +293,10 @@ coinbase is defined by `build_sharechain_coinbase_for_witness_root`
 A Bitcoin Cash block pays the work that was done on its own chain, give or
 take one block, and while that is less than half of the window's work, also
 the work on the window's main chain (`paid_bch_prevs`,
-`lib/accounting/payout/sharechain_pplns/pplns_window.rs:1862`;
+`lib/accounting/payout/sharechain_pplns/pplns_window.rs:1866`;
 `lib/accounting/payout/sharechain_pplns/bch_eligibility.rs`). This applies
 when header rules apply and the paying prev is not all zeros; otherwise
-`pays` and `pays_share` are always true (`paying_bch_prev`, `pplns_window.rs:1807`).
+`pays` and `pays_share` are always true (`paying_bch_prev`, `pplns_window.rs:1810`).
 
 1. Collect the `bch_prev` of every window share, every uncle and every
    weak group, except the all-zero hash, with the work at each: the sum of
@@ -304,13 +304,15 @@ when header rules apply and the paying prev is not all zeros; otherwise
    `work` of the weak groups on it, saturating. Each prev MUST be a known
    Bitcoin Cash header; otherwise the window fails with `UnknownBchPrev`.
 2. Walk the paying chain from the paying prev down through parents to
-   the lowest height `min(height(prev) - 1)` over the collected prevs, or
-   to height 0 (`PayingChain::walk`, `bch_eligibility.rs:71`). A block
+   the lowest height `min(height(prev) - 1)` over the collected prevs,
+   saturating at 0, or to the paying prev's own height when no prev was
+   collected, as when the window holds genesis alone
+   (`PayingChain::walk`, `bch_eligibility.rs:71`). A block
    not known exactly at that lowest height ends the walk normally: its
    known child names it, so the chain still holds its hash. A block not
    known above that height leaves the chain short and fails the window
    with `UnknownBchPrev` (`PayingChain::missing`, `bch_eligibility.rs:105`;
-   `pplns_window.rs:1913`).
+   `pplns_window.rs:1917`).
 3. A chain pays a prev at height h with parent q when the chain's block at
    h is the prev, or the chain's block at h - 1 is q (`PayingChain::pays`,
    `bch_eligibility.rs:123`). The paid set starts as the prevs the paying
@@ -318,7 +320,7 @@ when header rules apply and the paying prev is not all zeros; otherwise
    collected prevs.
 4. If `2 * own < total` (saturating), find the window's main chain
    (`main_chain_tip`, `bch_eligibility.rs:160`; `main_chain`,
-   `pplns_window.rs:1962`). For every collected prev t, the work on the
+   `pplns_window.rs:1966`). For every collected prev t, the work on the
    chain ending at t, walked down to the same lowest height, is the work
    at the collected prevs that chain pays (step 3). The main chain ends at
    the t with the most work on it; on a tie, the t at the greater height;
@@ -330,7 +332,7 @@ when header rules apply and the paying prev is not all zeros; otherwise
    bits where nBits is not checked), and neither the paying chain nor the
    main chain, when step 4 found one, holds that block at
    `height(prev) + 1` (`found_block`, `bch_eligibility.rs:258`;
-   `finders_off_chain`, `pplns_window.rs:1995`).
+   `finders_off_chain`, `pplns_window.rs:1999`).
 6. `pays(prev)`: prev is in the paid set. The genesis share (the only share
    building on the all-zero prev) is never paid (`pays`,
    `pplns_window.rs:780`).
@@ -374,7 +376,7 @@ if fee cut exists:      W[fee address]      += w * f * (10000 - d)
 The three parts sum to `w × 10^8`, so nothing is rounded before the
 coinbase split. The fee comes off what the donation leaves. d and f MUST
 each be at most 1,000 (`validate_payout_cuts`,
-`lib/shares/validation/mod.rs:1658`; there is no combined cap), and a
+`lib/shares/validation/mod.rs:1677`; there is no combined cap), and a
 Bitcoin Cash donation with d > 0 MUST pay
 `BITCOIN_CASH_DONATION_PUBKEY_HASH` (`p2poolv2_config/src/lib.rs:52`).
 
@@ -403,7 +405,7 @@ The recipient of any donation or fee cut in the window is never drawn
 
 Sum the weights of all payee keys with weight > 0 that lock to the same
 script, checked (`collect_distribution`,
-`lib/accounting/payout/sharechain_pplns/pplns_window.rs:2622`). For each
+`lib/accounting/payout/sharechain_pplns/pplns_window.rs:2626`). For each
 script:
 
 - weight: the sum;
@@ -485,7 +487,8 @@ function pplns_payees(S, V):
             mark c.cuts recipients never_drawn
             apply_cuts(c, W)                                                     # 7, checked
     if eligibility applies and len(window) > 0 and Σ W == 0:
-        return paying_share_alone_weights(S.payout, S.donation, S.fee)            # 6
+        P = paying_share_alone_weights(S.payout, S.donation, S.fee)               # 6, by script
+        return pro_rata(P, V) in canonical order                                 # 10.1, no draw
     if not any_cut: for k in W: W[k] = W[k] / 10^8
     P = aggregate W by script (weight > 0)                                       # 9
     if P empty: fail
@@ -504,7 +507,7 @@ is an error (`build_pplns_outputs`,
 
 | Error | Meaning | Verdict on the share | Citation |
 |---|---|---|---|
-| `InsufficientEntries` | the walk ran past the shares this node keeps, short of the chain start | unresolvable: dropped without a verdict | `window_error_verdict`, `lib/shares/validation/mod.rs:482` |
+| `InsufficientEntries` | the walk ran past the shares this node keeps, short of the chain start | unresolvable: dropped without a verdict | `window_error_verdict`, `lib/shares/validation/mod.rs:501` |
 | `RightsHistoryTooShallow` | the anchor forks deeper than the payout-rights undo history | unresolvable | same |
 | `ReadFailure` | a store read failed, a parent's weak work is missing, or a cut sum overflowed | recoverable: retry later | same |
 | `UnknownBchPrev` | a Bitcoin Cash header the window needs is not known yet | recoverable | same |
@@ -521,7 +524,7 @@ runs one Bitcoin Cash mainnet window through the calls a validator makes:
 `PplnsWindow::update` loads the headers, `get_weights_from_start_hash`
 walks the window, and `build_pplns_outputs` splits the coinbase. It is
 checked by name by `test_bch_window_end_to_end_matches_the_porting_vector`
-(`lib/accounting/payout/sharechain_pplns/pplns_window.rs:7785`). The JSON
+(`lib/accounting/payout/sharechain_pplns/pplns_window.rs:7789`). The JSON
 holds every header's full encoding and hash, so a port can feed the
 headers through its own decoder ([03-share-format.md](03-share-format.md))
 and compare each step.
@@ -601,15 +604,15 @@ From the unit tests (`pplns_window.rs` is
 
 | Test | Input | Expected | Citation |
 |---|---|---|---|
-| maturity skip | paying height 1,000 | skip 99 | `test_bch_window_matures_shares_after_one_hundred_shares`, `pplns_window.rs:6497` |
-| maturity skip | paying height 150 | skip 50 | `test_bch_window_keeps_the_first_hundred_shares_mature`, `pplns_window.rs:6510` |
-| skip across candidates | maturity 3, cap 2, anchor at height 5 | pays heights 3 and 2 | `test_distribution_skip_spans_candidate_and_confirmed_entries`, `pplns_window.rs:5331` |
-| one-difficulty work | main, test; regtest | `0x1_0001_0001`; 2 | `test_difficulty_one_work_per_network`, `pplns_window.rs:6354` |
-| work target | D = 1,000; D = 1 | `3000 × 0x1_0001_0001`; NONE | `test_bch_work_target_is_in_units_of_work`, `pplns_window.rs:6363` |
-| exact work | bits `0x1c384bd7` and `0x1c333300` | integer difficulty 4 and 5; work ratio in 0.90..0.92 | `test_bch_window_weighs_shares_by_exact_work`, `pplns_window.rs:6322` |
-| uncle weighting | nephew d_n, uncle d_u | uncle `9·d_u`; nephew `10·d_n + d_u` | `test_uncle_weighting`, `pplns_window.rs:3941` |
-| cuts | share cw 2 (donation 1,000, fee 1,000, right sold to a buyer), uncle cw 3 (fee 500) | donation 230,000,000; share fee 207,000,000; buyer 1,863,000,000; uncle fee 135,000,000; uncle payee 2,565,000,000; total 50 × 10^8 | `test_bch_transferred_share_and_uncle_keep_their_own_cuts`, `pplns_window.rs:6524` |
-| aggregation | keys [81, 19] with one script | one payee of weight 100 | `test_bch_cut_payees_aggregate_by_script`, `pplns_window.rs:6595` |
+| maturity skip | paying height 1,000 | skip 99 | `test_bch_window_matures_shares_after_one_hundred_shares`, `pplns_window.rs:6501` |
+| maturity skip | paying height 150 | skip 50 | `test_bch_window_keeps_the_first_hundred_shares_mature`, `pplns_window.rs:6514` |
+| skip across candidates | maturity 3, cap 2, anchor at height 5 | pays heights 3 and 2 | `test_distribution_skip_spans_candidate_and_confirmed_entries`, `pplns_window.rs:5335` |
+| one-difficulty work | main, test; regtest | `0x1_0001_0001`; 2 | `test_difficulty_one_work_per_network`, `pplns_window.rs:6358` |
+| work target | D = 1,000; D = 1 | `3000 × 0x1_0001_0001`; NONE | `test_bch_work_target_is_in_units_of_work`, `pplns_window.rs:6367` |
+| exact work | bits `0x1c384bd7` and `0x1c333300` | integer difficulty 4 and 5; work ratio in 0.90..0.92 | `test_bch_window_weighs_shares_by_exact_work`, `pplns_window.rs:6326` |
+| uncle weighting | nephew d_n, uncle d_u | uncle `9·d_u`; nephew `10·d_n + d_u` | `test_uncle_weighting`, `pplns_window.rs:3945` |
+| cuts | share cw 2 (donation 1,000, fee 1,000, right sold to a buyer), uncle cw 3 (fee 500) | donation 230,000,000; share fee 207,000,000; buyer 1,863,000,000; uncle fee 135,000,000; uncle payee 2,565,000,000; total 50 × 10^8 | `test_bch_transferred_share_and_uncle_keep_their_own_cuts`, `pplns_window.rs:6528` |
+| aggregation | keys [81, 19] with one script | one payee of weight 100 | `test_bch_cut_payees_aggregate_by_script`, `pplns_window.rs:6599` |
 | weak work | minimum `0x1c400000`, ratio 4 × 1,024, ceiling `0x1e00ffff` | `weak_work = (minimum_work + 1) / 4 − 1`; a share at the minimum is credited `weak_work × 10` | `lib/accounting/payout/sharechain_pplns/pplns_window/weak_credit/tests.rs:33-103` |
 | includer cut | one carried weak share, scaled credit s | weak payee `s − s/100`; carrier `s + s/100` | `weak_credit/tests.rs:173-256` |
 | levels | k = 0, 1, 5, 7, 8 | 546; 1,092; 17,472; 69,888; 69,888 | `lib/accounting/payout/payout_levels.rs:236-247` |

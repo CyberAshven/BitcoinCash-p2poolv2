@@ -126,9 +126,11 @@ whose hash is smaller in internal byte order). An entry's work is its base
 weight at its own BCH prev, before the uncle split and cuts. After a Bitcoin
 Cash reorg that orphans every block the window was mined on, the new chain's
 first blocks so pay the work done before it rather than no one, until the new
-chain holds half of the window. A hostile fork is paid this way only with
-more than half of the window's work, a majority that could rewrite the share
-chain itself. A share built on an old block pays the main chain too, and is
+chain holds half of the window. The main chain is the one with the most
+work, not necessarily more than half: with the window's work on two chains a
+hostile fork is paid this way only with a majority that could rewrite the
+share chain itself, but with the work split over three or more chains the
+fork with the most work is paid below half. A share built on an old block pays the main chain too, and is
 valid: mining on an old block earns what mining on the current one earns and
 finds no block the chain keeps. Design and numbers:
 [Payouts that survive a deep reorg](reorg-safe-payouts-design.md).
@@ -255,11 +257,13 @@ headers of a new store, the network's pinned activation block answers by
 height (chipnet's is 332,450, and the tests check that the median-time-past
 rule switches there); mainnet's has no pin yet.
 
-The Bitcoin Cash mainnet share chain starts after the 2027-05-15 12:00 UTC
-switch (`median time past 1810382400`), so no mainnet share chain crosses
-the switch: crossing it shrinks the PPLNS window 10 times in one block, a
-one-time 45% (13.5 one-minute block rewards) loss for shares in the
-pre-switch window
+The Bitcoin Cash mainnet share chain is planned to start after the
+2027-05-15 12:00 UTC switch (`median time past 1810382400`), so that no
+mainnet share chain crosses it. This is a launch plan; no code checks the
+date. Crossing the switch cuts the work that sizes the PPLNS window 10 times
+in one block. For equal-work shares, a steady pool and a window bounded by
+that work rather than its share cap, the shares in the pre-switch window
+lose about 45% of what it owed them (13.5 one-minute block rewards)
 ([Reorg-safe payouts design](reorg-safe-payouts-design.md#what-is-not-changed)).
 
 The node's own BCHN reports `ticks`, `target_time` and `next_target_time`

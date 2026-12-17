@@ -17,7 +17,7 @@
 use crate::found_block_rule_regtest_test::{best_at, block_on, miner, next_on, submit};
 use crate::payout_tree_regtest_test::{NextBlock, call, mine_coinbase, next_block, regtest_node};
 use bitcoin::consensus::encode::deserialize_hex;
-use bitcoin::{Block, BlockHash, CompactTarget, ScriptBuf, Transaction};
+use bitcoin::{Block, BlockHash, CompactTarget, Network, ScriptBuf, Transaction};
 use bitcoindrpc::BitcoindRpcClient;
 use p2poolv2_lib::accounting::payout::coinbase_budget::PayoutSplit;
 use p2poolv2_lib::accounting::payout::payout_distribution::build_pplns_outputs;
@@ -37,7 +37,7 @@ use std::collections::HashMap;
 
 /// The legacy network Bitcoin Cash regtest payout addresses and difficulty
 /// use, `BitcoinCashNetwork::Regtest.legacy_network()`.
-const NETWORK: bitcoin::Network = bitcoin::Network::Regtest;
+const NETWORK: Network = Network::Regtest;
 
 async fn read_mined_block(node: &BitcoindRpcClient, hash: BlockHash) -> Block {
     let raw = call(node, "getblock", vec![json!(hash.to_string()), json!(0)]).await;

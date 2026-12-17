@@ -623,14 +623,16 @@ section lists only where the build differs from the design above.
   prev's height and parent, and the paying chain it walked last, so the
   eligible set of a new paying prev costs a walk over cached places.
 - **The window's main chain.** While the paying chain holds less than half
-  of the window's work, a block also pays the work on the chain most of the
-  window's work is on (`main_chain_tip`;
+  of the window's work, a block also pays the work on the chain with the
+  most of the window's work on it (`main_chain_tip`;
   [Payouts that survive a deep reorg](../sharechain/reorg-safe-payouts-design.md)).
   The design above takes an empty eligible set as dishonest, but an honest
   share has one after a Bitcoin Cash reorg that orphans every block its
   window was mined on: every node would refuse every new share and the share
-  chain, and with it the vote, would stop. A hostile fork is paid this way
-  only with more than half of the window's work.
+  chain, and with it the vote, would stop. With the window's work on two
+  chains, a hostile fork is paid this way only with more than half of it;
+  with the work split over three or more chains, the fork with the most work
+  is paid below half.
 - **Paying no entry** (`PaysNoEntry`): when the window pays no entry at all
   (at height 1, where genesis is alone, or when every other entry found a
   block no paid chain holds), genesis is still left unpaid and the coinbase

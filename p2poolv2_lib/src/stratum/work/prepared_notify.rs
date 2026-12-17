@@ -49,6 +49,7 @@ use bitcoin::{BlockHash, CompactTarget, ScriptBuf, Target, WitnessMerkleNode};
 use p2poolv2_config::{DEFAULT_PAYOUT_LEVEL, DEFAULT_SPEND_COST, MAX_BITCOIN_CASH_CUT};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// Hex characters per byte.
@@ -203,6 +204,12 @@ struct MinerDonations {
 /// entry, by payout script and donation ([`PayingShareAlone`]).
 type AloneVariants = HashMap<(ScriptBuf, Option<u16>), Arc<PreparedNotifyParams>>;
 
+/// Most rebuilt params one template keeps for miners when its window paid
+/// no entry. A miner past it gets params rebuilt for its job and not kept,
+/// so the payout scripts clients choose cannot grow a live template
+/// without bound: the token and channel limits bound tokens, not these.
+const MAX_PAYING_SHARE_ALONE_VARIANTS: usize = 64;
+
 /// Rebuilder for a Bitcoin Cash window that paid no entry
 /// (`WindowError::PaysNoEntry`): the coinbase pays only the paying share
 /// itself, so miners with different payout scripts or `donation=` choices get
@@ -210,10 +217,11 @@ type AloneVariants = HashMap<(ScriptBuf, Option<u16>), Arc<PreparedNotifyParams>
 /// keep `pays_paying_share_alone = true` and carry no `PayingShareAlone` or
 /// `MinerDonations` of their own.
 ///
-/// `variants` is locked only to read or insert one entry, never while a
-/// variant is rebuilt, and no other lock is taken while it is held, so it
-/// cannot deadlock. Two miners asking for the same new variant at once may
-/// both build it; the first inserted is the one every miner gets.
+/// `variants` keeps at most [`MAX_PAYING_SHARE_ALONE_VARIANTS`]. It is
+/// locked only to read or insert one entry, never while a variant is
+/// rebuilt, and no other lock is taken while it is held, so it cannot
+/// deadlock. Two miners asking for the same new variant at once may both
+/// build it; the first inserted is the one every miner gets.
 struct PayingShareAlone {
     base_payout_address: PayoutAddress,
     base_payout_script: ScriptBuf,
@@ -444,7 +452,9 @@ impl PreparedNotifyParams {
     /// `Ok(None)` means these params already match both the miner's donation
     /// and (when paying the paying share alone) payout script. Any other
     /// choice gets rebuilt params shared by every miner with the same choice
-    /// and payout script.
+    /// and payout script. When the window paid no entry, a template shares
+    /// at most [`MAX_PAYING_SHARE_ALONE_VARIANTS`] of them; past that, each
+    /// call rebuilds params for its caller alone.
     ///
     /// Only a Bitcoin Cash P2Pool node's params can be rebuilt for a miner's
     /// donation; others, and params that are themselves a rebuild, refuse any
@@ -531,8 +541,15 @@ impl PreparedNotifyParams {
                 .variants
                 .lock()
                 .expect("paying share alone variants lock");
-            let cached = variants.entry(cache_key).or_insert_with(|| rebuilt);
-            return Ok(Some(Arc::clone(cached)));
+            let kept = variants.len();
+            let variant = match variants.entry(cache_key) {
+                Entry::Occupied(cached) => Arc::clone(cached.get()),
+                Entry::Vacant(slot) if kept < MAX_PAYING_SHARE_ALONE_VARIANTS => {
+                    Arc::clone(slot.insert(rebuilt))
+                }
+                Entry::Vacant(_) => rebuilt,
+            };
+            return Ok(Some(variant));
         }
 
         if !donation_differs {

@@ -455,7 +455,7 @@ mod tests {
     use crate::test_utils::TestShareBlockBuilder;
     use bitcoin::consensus::{Decodable, Encodable};
     use bitcoin::hashes::{Hash, sha256d};
-    use bitcoin::{BlockHash, TxMerkleNode};
+    use bitcoin::{BlockHash, Network, TxMerkleNode};
     use libp2p::futures::io::Cursor;
     use libp2p::request_response::Codec;
     use p2poolv2_wallet::bch_share::BchShareNetwork;
@@ -549,7 +549,7 @@ mod tests {
         let genesis_hash = bch_genesis::build(BchShareNetwork::Chipnet)
             .unwrap()
             .block_hash();
-        let current = network_prologue(bitcoin::Network::Testnet, Chain::BitcoinCash, genesis_hash);
+        let current = network_prologue(Network::Testnet, Chain::BitcoinCash, genesis_hash);
         let before = current
             .replace("/uncle-once/uncle-coinbase/", "/uncle-once/")
             .replace(

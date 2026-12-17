@@ -31,14 +31,25 @@ fn node_at_the_defaults() -> Arc<PreparedNotifyParams> {
 /// Insert one miner's job on `prepared` and return its commitment and the
 /// coinbase the miner hashes.
 fn mine(prepared: &PreparedNotifyParams) -> (ShareCommitment, Transaction) {
+    mine_as(
+        prepared,
+        &PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([1; 20]),
+            Network::Regtest,
+        )),
+    )
+}
+
+/// [`mine`] for the miner paid to `payout`, as a session with that payout
+/// address inserts its job.
+fn mine_as(
+    prepared: &PreparedNotifyParams,
+    payout: &PayoutAddress,
+) -> (ShareCommitment, Transaction) {
     let tracker = start_tracker_actor();
-    let payout = PayoutAddress::from(Address::p2pkh(
-        PubkeyHash::from_byte_array([1; 20]),
-        Network::Regtest,
-    ));
     let (job_id, _) = insert_miner_job(
         prepared,
-        Some(&payout),
+        Some(payout),
         Some(ShareOwner::CashP2pkh([0x22; 20])),
         None,
         None,
@@ -378,8 +389,28 @@ async fn paying_share_alone_rebuilds_per_miner_payout_and_caches() {
     assert!(for_a.pays_paying_share_alone());
     assert!(for_b.pays_paying_share_alone());
 
-    let (_, coinbase_a) = mine(&for_a);
-    let (_, coinbase_b) = mine(&for_b);
+    let (commitment_a, coinbase_a) = mine_as(&for_a, &miner_a);
+    let (commitment_b, coinbase_b) = mine_as(&for_b, &miner_b);
+    assert_eq!(commitment_a.miner_bitcoin_address, miner_a);
+    assert_eq!(commitment_b.miner_bitcoin_address, miner_b);
+    // A peer pays the share alone from its committed payout and cuts.
+    let weights_a = paying_share_alone_weights(
+        &commitment_a.miner_bitcoin_address,
+        commitment_a.donation_address.as_ref(),
+        commitment_a.donation,
+        commitment_a.fee_address.as_ref(),
+        commitment_a.fee,
+    )
+    .unwrap();
+    assert_eq!(for_a.pplns_weights.as_deref(), Some(&weights_a));
+    assert_eq!(
+        rebuilt_by_a_peer(&for_a, &commitment_a, &coinbase_a),
+        coinbase_a
+    );
+    assert_eq!(
+        rebuilt_by_a_peer(&for_b, &commitment_b, &coinbase_b),
+        coinbase_b
+    );
     assert!(
         coinbase_a
             .output
@@ -403,8 +434,12 @@ async fn paying_share_alone_rebuilds_per_miner_payout_and_caches() {
         .for_miner(Some(50), Some(&miner_a))
         .unwrap()
         .unwrap();
-    let (commitment_custom, coinbase_custom) = mine(&custom_donation_a);
+    let (commitment_custom, coinbase_custom) = mine_as(&custom_donation_a, &miner_a);
     assert_eq!(commitment_custom.donation, Some(50));
+    assert_eq!(
+        rebuilt_by_a_peer(&custom_donation_a, &commitment_custom, &coinbase_custom),
+        coinbase_custom
+    );
     assert!(
         coinbase_custom
             .output
@@ -430,5 +465,87 @@ async fn paying_share_alone_rebuilds_per_miner_payout_and_caches() {
             .outputs
             .iter()
             .any(|pair| pair.address.script_pubkey() == node_payout.script_pubkey())
+    );
+}
+
+/// Below the cap, a new miner's params are kept for the next miner with the
+/// same payout: the template then holds exactly the cap.
+#[test]
+fn paying_share_alone_keeps_a_new_variant_below_the_cap() {
+    let node_payout = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x10; 20]),
+        Network::Regtest,
+    ));
+    let miner = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x21; 20]),
+        Network::Regtest,
+    ));
+    let prepared = node_paying_share_alone(&node_payout);
+    let alone = prepared.paying_share_alone.as_deref().unwrap();
+    alone
+        .variants
+        .lock()
+        .unwrap()
+        .extend((0..MAX_PAYING_SHARE_ALONE_VARIANTS - 1).map(|index| {
+            (
+                (ScriptBuf::from_bytes(vec![index as u8]), None),
+                Arc::clone(&prepared),
+            )
+        }));
+
+    let first = prepared.for_miner(None, Some(&miner)).unwrap().unwrap();
+    let again = prepared.for_miner(None, Some(&miner)).unwrap().unwrap();
+
+    assert_eq!(
+        alone.variants.lock().unwrap().len(),
+        MAX_PAYING_SHARE_ALONE_VARIANTS
+    );
+    assert!(Arc::ptr_eq(&first, &again));
+    assert!(
+        first
+            .pplns_weights
+            .as_deref()
+            .is_some_and(|weights| weights.weights.contains_key(&miner))
+    );
+}
+
+/// At the cap, a new miner still gets params paying it alone, rebuilt for
+/// each call and not kept, so the template holds no more.
+#[test]
+fn paying_share_alone_keeps_no_variant_at_the_cap() {
+    let node_payout = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x10; 20]),
+        Network::Regtest,
+    ));
+    let miner = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x21; 20]),
+        Network::Regtest,
+    ));
+    let prepared = node_paying_share_alone(&node_payout);
+    let alone = prepared.paying_share_alone.as_deref().unwrap();
+    alone
+        .variants
+        .lock()
+        .unwrap()
+        .extend((0..MAX_PAYING_SHARE_ALONE_VARIANTS).map(|index| {
+            (
+                (ScriptBuf::from_bytes(vec![index as u8]), None),
+                Arc::clone(&prepared),
+            )
+        }));
+
+    let first = prepared.for_miner(None, Some(&miner)).unwrap().unwrap();
+    let again = prepared.for_miner(None, Some(&miner)).unwrap().unwrap();
+
+    assert_eq!(
+        alone.variants.lock().unwrap().len(),
+        MAX_PAYING_SHARE_ALONE_VARIANTS
+    );
+    assert!(!Arc::ptr_eq(&first, &again));
+    assert!(
+        first
+            .pplns_weights
+            .as_deref()
+            .is_some_and(|weights| weights.weights.contains_key(&miner))
     );
 }

@@ -77,9 +77,9 @@ All parts are ASCII. There is no trailing newline or terminator; the Noise
 prologue is exactly these bytes (`lib/node/mod.rs:371`,
 `network_protocol.as_bytes()`).
 
-Built by `network_prologue` (`lib/node/behaviour/request_response.rs:220`),
-`request_response_protocol_string` (`:244`) and `kad_protocol_string`
-(`:263`), all through `share_chain_segment` (`:120`).
+Built by `network_prologue` (`lib/node/behaviour/request_response.rs:200`),
+`request_response_protocol_string` (`:224`) and `kad_protocol_string`
+(`:243`), all through `share_chain_segment` (`:100`).
 
 ### 2.2 Network segment
 
@@ -87,7 +87,7 @@ The network segment is the Bitcoin network name of the Bitcoin Cash
 network's legacy class (`BitcoinCashNetwork::legacy_network`,
 `p2poolv2_config/src/lib.rs:332`; `Network::to_core_arg` in rust-bitcoin
 0.32), whatever the `[stratum] network` key says
-(`StratumConfig::effective_network`, `p2poolv2_config/src/lib.rs:605`).
+(`StratumConfig::effective_network`, `p2poolv2_config/src/lib.rs:617`).
 
 | `bitcoin_cash_network` | Network segment | Default P2P port |
 |---|---|---|
@@ -103,7 +103,7 @@ Chipnet and scalenet share the segment `test`; their genesis tags differ.
 The genesis tag is the first 8 characters of the share chain's genesis
 share hash written in display order (byte-reversed, lowercase hex, as
 explorers show hashes): `GENESIS_TAG_LEN = 8` and `genesis_tag`
-(`lib/node/behaviour/request_response.rs:40`, `:47`). The genesis share is
+(`lib/node/behaviour/request_response.rs:47`, `:47`). The genesis share is
 `bch_genesis::build` for the network (`lib/shares/bch_genesis.rs:65`;
 [03](03-share-format.md)). It is the share genesis, not the Bitcoin Cash
 genesis block.
@@ -121,7 +121,7 @@ all four hashes and tags); it MUST NOT use the Bitcoin Cash genesis block hash.
 
 ### 2.4 Rule tag and message tag
 
-The rule tag is 23 segments joined by `/`, in this order
+The rule tag is 25 segments joined by `/`, in this order
 (`share_chain_rule_tag`, `lib/node/behaviour/request_response.rs:68`-`79`).
 Each segment is built from the constants of its rule, so a rule change
 changes the string.
@@ -174,7 +174,7 @@ constant is only safe when the constant and the format are copied exactly.
 
 | Use | String | Source |
 |---|---|---|
-| Noise prologue | `<prefix>/1.0.0` | `network_prologue`, `lib/node/behaviour/request_response.rs:220`; `lib/node/mod.rs:332`, `:371` |
+| Noise prologue | `<prefix>/1.0.0` | `network_prologue`, `lib/node/behaviour/request_response.rs:200`; `lib/node/mod.rs:332`, `:371` |
 | Identify protocol version | `<prefix>/1.0.0` (the prologue) | `lib/node/behaviour/mod.rs:88` |
 | Request-response | `<prefix>/1.1.0` | `request_response_protocol_string`, `:244`; `protocol_versions`, `:178` |
 | Kademlia | `<prefix>/kad/1.0.0` | `kad_protocol_string`, `:263` |
@@ -185,7 +185,7 @@ stop old and new nodes from connecting at all
 (`lib/node/behaviour/request_response.rs:214`-`219`).
 
 A Bitcoin Cash node offers request-response version 1.1.0 only
-(`protocol_versions`, `lib/node/behaviour/request_response.rs:181`). It
+(`protocol_versions`, `lib/node/behaviour/request_response.rs:158`). It
 neither offers nor accepts `<prefix>/1.0.0` as a request-response protocol.
 A compatible peer MUST offer and accept `<prefix>/1.1.0`, and MUST use the
 1.1.0 message layouts of [02](02-wire-messages.md).
@@ -200,7 +200,7 @@ The chipnet prologue at this commit, 478 bytes (genesis tag from section
 The request-response string is the same with `/1.1.0` at the end, and the
 Kademlia string the same with `/kad/1.0.0`
 (`test_bitcoin_cash_kad_protocol_string_carries_the_payout_rule`,
-`lib/node/behaviour/request_response.rs:1212`).
+`lib/node/behaviour/request_response.rs:1176`).
 
 ### 2.6 Matching
 
@@ -271,7 +271,7 @@ is not needed to connect.
 | Proof of work | 16 bits (NIP-13) | `MIN_POW_BITS`, `:70` |
 | Lifetime | 3 hours (NIP-40 `expiration`), republished every hour | `ANNOUNCEMENT_LIFETIME`, `:74`; `ANNOUNCE_EVERY`, `:77` |
 | Signing key | Derived from the node's ed25519 key | `NOSTR_KEY_TAG`, `:112`; `nostr_keys` |
-| Default relays | `wss://nos.lol`, `wss://relay.primal.net`, `wss://nostr.mom`, `wss://offchain.pub`, `wss://nostr.oxtr.dev`, `wss://relay.nostr.net` | `DEFAULT_NOSTR_RELAYS`, `p2poolv2_config/src/lib.rs:1614` |
+| Default relays | `wss://nos.lol`, `wss://relay.primal.net`, `wss://nostr.mom`, `wss://offchain.pub`, `wss://nostr.oxtr.dev`, `wss://relay.nostr.net` | `DEFAULT_NOSTR_RELAYS`, `p2poolv2_config/src/lib.rs:1668` |
 
 For the chipnet prologue of section 2.5 the `d` tag works out to
 `p2poolv2/bch-chipnet/6d8b20f42915854a`. Each announced address ends in
@@ -281,7 +281,7 @@ the same network and rules.
 ### 3.4 Kademlia and Identify
 
 After the first Identify exchange, the reference node starts a Kademlia
-bootstrap (`attempt_kademlia_bootstrap`, `lib/node/mod.rs:1182`). It adds
+bootstrap (`attempt_kademlia_bootstrap`, `lib/node/mod.rs:1311`). It adds
 each peer's reachable Identify listen addresses to Kademlia and to its book
 of candidate peers (`lib/node/mod.rs:1151`-`1168`). Kademlia is used for
 routing only; the node stores no records in it. A compatible peer SHOULD
@@ -370,7 +370,7 @@ A compatible peer:
   relays shares, weak shares and share transactions only to peers that have
   sent it a `Handshake` and are not lookup-only (`is_share_chain_peer`,
   `lib/node/request_response_handler/mod.rs:274`; `share_chain_peers`,
-  `lib/node/mod.rs:722`).
+  `lib/node/mod.rs:840`).
 - MUST answer a received `Handshake` with `Ack` within the request timeout.
 - On Bitcoin Cash, MUST send the handshake with its message version (17),
   and MUST follow the message version rules of [02](02-wire-messages.md)
@@ -387,7 +387,7 @@ A compatible peer:
 ### 6.2 What the receiver does
 
 The reference node, on a `Handshake` (`handle_handshake`,
-`lib/node/p2p_message_handlers/receivers/handshake.rs:40`):
+`lib/node/p2p_message_handlers/receivers/handshake.rs:45`):
 
 1. Answers `Ack`.
 2. If `tip_hash` equals its own confirmed tip hash, does nothing more.
@@ -428,7 +428,7 @@ outbound relay depends on it.
 | Ping timeout | 20 s | libp2p-ping 0.48.0 `Config::new` |
 | Connection closed after | 3 reported ping failures | `PING_FAILURE_THRESHOLD`, `lib/node/connection_tracker.rs:22`; `handle_ping_event`, `lib/node/mod.rs:1222`-`1261` |
 | Ping not supported | Logged; not counted, connection kept | `lib/node/mod.rs:1233`-`1238` |
-| Idle connection closed after | 600 s with no stream in use | `IDLE_CONNECTION_TIMEOUT_SECS`, `lib/node/mod.rs:140` |
+| Idle connection closed after | 600 s with no stream in use | `IDLE_CONNECTION_TIMEOUT_SECS`, `lib/node/mod.rs:149` |
 | Identify interval | 5 min (library default) | libp2p-identify 0.48.0 `Config::new` |
 
 A compatible peer SHOULD answer Ping and SHOULD support Identify. A peer

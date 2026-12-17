@@ -1711,7 +1711,10 @@ impl PplnsWindow {
     /// found has no paying header, so a caller passes its best estimate, such
     /// as the anchor's own header.
     ///
-    /// Errors exactly when `get_distribution_from_start_hash` does.
+    /// Errors when `get_distribution_from_start_hash` does, except for
+    /// `WindowError::PaysNoEntry`: a window that pays no entry, such as
+    /// genesis alone, returns its walked shares with zero weight and no
+    /// payout address or share owner credited.
     pub fn get_window_credits_from_start_hash(
         &mut self,
         start_hash: BlockHash,
@@ -1850,8 +1853,9 @@ impl PplnsWindow {
     /// less than half of the window's work, it also pays the work on the
     /// window's main chain (`main_chain_tip`), so a reorg that orphans every
     /// block the window was mined on still leaves the window someone to pay.
-    /// A hostile fork is paid this way only with more than half of the
-    /// window's work, a majority that could rewrite the share chain anyway.
+    /// The main chain is the one with the most work, not a majority: with
+    /// the work split over three or more chains, a hostile fork with the
+    /// most work is paid this way below half of the window's work.
     /// An entry's work is its base weight (`WeightUnit`) at its own prev,
     /// before the uncle split and cuts; the genesis share, on the all-zero
     /// hash, is on no chain.
@@ -3366,7 +3370,7 @@ mod tests {
     use bitcoin::consensus::{deserialize, serialize};
     use bitcoin::hashes::Hash;
     use bitcoin::hex::{DisplayHex, FromHex};
-    use bitcoin::{Network, PublicKey, Work};
+    use bitcoin::{Network, PublicKey, TxMerkleNode, Work};
     use p2poolv2_config::BITCOIN_CASH_DONATION_PUBKEY_HASH;
     use std::str::FromStr;
 
@@ -6956,7 +6960,7 @@ mod tests {
             header: Header {
                 version: Version::from_consensus(0x2000_0000),
                 prev_blockhash: parent,
-                merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+                merkle_root: TxMerkleNode::all_zeros(),
                 time: 1_700_000_000 + height * 600,
                 bits: CompactTarget::from_consensus(TREE_BITS),
                 nonce: tag,
@@ -8514,7 +8518,7 @@ mod tests {
             header: Header {
                 version: Version::from_consensus(0x2000_0000),
                 prev_blockhash: parent,
-                merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+                merkle_root: TxMerkleNode::all_zeros(),
                 time: 1_700_000_000 + height * 600,
                 bits: paying_tree_bits,
                 nonce,

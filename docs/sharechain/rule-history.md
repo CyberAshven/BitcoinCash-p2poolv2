@@ -220,5 +220,5 @@ version from the one before
 
 | Version | Date | Protocol string and store | What a port changes |
 | --- | --- | --- | --- |
-| `sharechain-spec-1` | 2026-12-12 | The rule tag segments listed above; message tag `messages-by-handshake`; message version 1; share version 1; store format 14; job token layout 5 | First version: sections 01 to 09, `bch-sv2-extensions.md` and every vector. |
+| `sharechain-spec-1` | 2026-12-12 | 23 rule tag segments: the list above without `uncle-coinbase` and `main-chain-half`, and with `genesis-last-resort` in place of `genesis-unpaid`; message tag `messages-by-handshake`; message version 1; share version 1; store format 14; job token layout 5 | First version: sections 01 to 09, `bch-sv2-extensions.md` and every vector. |
 | `sharechain-spec-2` | 2026-12-17 | Adds `uncle-coinbase` and `main-chain-half`, replaces `genesis-last-resort` with `genesis-unpaid` (25 rule segments); store format 15; rest unchanged | Section 01 rule tags; section 05 C2 (`PaysNoEntry`) and C7b (`uncle-coinbase`); section 06 window error handling; section 07 step 4 main-chain fallback, step 6 `genesis-unpaid`, and `pplns.json` vectors `bch_main_chain_fallback` and `bch_paying_share_alone`. |

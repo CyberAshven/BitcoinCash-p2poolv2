@@ -75,11 +75,16 @@ What it does:
 
 - In normal operation the paying block's own chain holds nearly all the
   window's work, so nothing changes, orphan races included.
-- A hostile fork is not paid by honest blocks unless it holds more than half
-  of the window's work. Miners with that majority could already rewrite the
-  share chain itself (fork choice is by work), so the rule asks nothing the
-  share chain does not already assume. A hostile block pays its own fork and
-  the honest main chain too, which costs honest miners nothing.
+- A hostile fork is paid by honest blocks only when the paying chain holds
+  less than half of the window's work and the fork holds more of it than any
+  other chain. With the window's work on two chains that takes more than
+  half: miners with that majority could already rewrite the share chain
+  itself (fork choice is by work), so the rule asks nothing the share chain
+  does not already assume. The main chain is a plurality, not a majority:
+  with the work split over three or more chains, as when a reorg splits
+  honest work and a hostile fork sits beside it, the fork with the most work
+  is paid below half. A hostile block pays its own fork and the honest main
+  chain too, which costs honest miners nothing.
 - A share mined on an old block is no longer invalid for paying no one: it
   pays the main chain. Today such a share is already valid while its window
   holds work on its block or the block after it, up to about the window's
@@ -89,9 +94,11 @@ What it does:
 - After a deep reorg, the first blocks on the new chain pay the old branch
   and the new chain together until the new chain holds half of the window;
   from then on the old branch is not paid.
-- A window with any entry off genesis always pays someone, so
-  `NothingEligible` and its Consensus verdict go away, and the job builder
-  never withdraws work for it.
+- A window with any entry off genesis always has a chain to pay, so
+  `NothingEligible` and its Consensus verdict go away. Rule 1 picks the BCH
+  prevs a block pays; an entry on one of them can still go unpaid when it
+  found a block no paid chain holds. When no entry is left to pay, Rule 2
+  pays the paying share alone, so the job builder never withdraws work.
 
 Finding the main chain takes one walk of the BCH block tree under the
 window. For a block `c`, let `w(c)` be the work on it and `s(c)` that work
@@ -149,11 +156,14 @@ uncle has one nephew on a chain (`uncle-once`), so it is checked about once.
 The one-minute switch. The window is sized from the nBits Bitcoin Cash
 requires after the paying share's BCH prev, so at the first one-minute block
 it shrinks 10 times, and the shares in it lose (30 - 3) / 2 = 13.5
-one-minute block rewards, 45% of what the old window owed them. The chain is
-built for one-minute blocks, chipnet started its chain after its switch, and
-the mainnet pool starts after the mainnet switch (2027-05-15 12:00 UTC,
-median time past 1810382400). A chain started before that accepts the
-one-time loss; there is no transition rule.
+one-minute block rewards, 45% of what the old window owed them. That
+figure assumes equal-work shares, a steady pool hashrate and a window bounded
+by its work target; a window its share cap (120,960 shares) already bounds
+shrinks less. The chain is built for one-minute blocks, and chipnet started
+its chain after its switch. Starting the mainnet pool after the mainnet
+switch (2027-05-15 12:00 UTC, median time past 1810382400) is a launch plan,
+not a rule: no code checks the date, and a chain started before it accepts
+the one-time loss. There is no transition rule.
 
 ## How it ships
 

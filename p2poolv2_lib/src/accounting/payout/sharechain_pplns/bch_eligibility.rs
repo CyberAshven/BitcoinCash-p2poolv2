@@ -392,6 +392,45 @@ mod tests {
         assert_eq!(main_tip(&tree, &[(13, 5), (4, 5)], 1), Ok(Some(hash(4))));
     }
 
+    /// Two tips with equal work at one height, whose first and last bytes
+    /// sort opposite ways: the tip smaller in internal byte order wins,
+    /// though it is the larger one as displayed (bytes reversed).
+    #[test]
+    fn the_hash_tie_break_reads_internal_byte_order() {
+        let mut low_first = [0x80; 32];
+        low_first[0] = 0x01;
+        low_first[31] = 0xff;
+        let mut high_first = [0x80; 32];
+        high_first[0] = 0xff;
+        high_first[31] = 0x01;
+        let low_first = BlockHash::from_byte_array(low_first);
+        let high_first = BlockHash::from_byte_array(high_first);
+        let tree = HashMap::from([
+            (
+                low_first,
+                BchPlace {
+                    height: 1,
+                    parent: hash(1),
+                },
+            ),
+            (
+                high_first,
+                BchPlace {
+                    height: 1,
+                    parent: hash(1),
+                },
+            ),
+        ]);
+        let work = HashMap::from([(low_first, 5), (high_first, 5)]);
+
+        let tip = main_chain_tip(&work, 0, |block| {
+            tree.get(block).copied().ok_or("not known")
+        });
+
+        assert!(high_first.to_string() < low_first.to_string());
+        assert_eq!(tip, Ok(Some(low_first)));
+    }
+
     /// Work one block off a chain counts towards it: the chain ending at 16
     /// holds 16, 15 on it and 12 beside 3, 7 in all, as does the chain
     /// ending at 15, which holds 16 as its child; the higher tip, 16, wins.
