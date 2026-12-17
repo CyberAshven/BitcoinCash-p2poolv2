@@ -535,6 +535,19 @@ pub enum NotifyCmd {
     /// is allocated, rather than miners hashing work that cannot pay. The
     /// next template publishes work again, with clean jobs.
     Withdraw,
+    /// Send `template` with clean jobs, and forget every job whose template
+    /// holds one of `dropped`.
+    ///
+    /// Sent by the out-of-band watcher (`out_of_band::watcher`) when a
+    /// transaction in work it published must leave: a coin it spends was
+    /// spent in public, and the public mempool wins. A block found on a job
+    /// handed out earlier would still carry it.
+    Drop {
+        /// The template to send, without the dropped transactions.
+        template: Arc<BlockTemplate>,
+        /// The txids that must leave every job.
+        dropped: Vec<bitcoin::Txid>,
+    },
 }
 
 /// Sender half of the notify command channel.
@@ -671,6 +684,21 @@ pub async fn start_notify(
                     &mut notify_context,
                     &template_tx,
                 ) {
+                    Ok(published) => work_available = published,
+                    Err(error) => {
+                        error!("Failed to publish notify, shutting down: {error}");
+                        return;
+                    }
+                }
+            }
+            NotifyCmd::Drop { template, dropped } => {
+                let forgotten = notify_context.tracker.forget_jobs_holding(&dropped);
+                info!(
+                    "Replacing work without {} dropped out-of-band transaction(s); forgot {forgotten} job(s) holding them",
+                    dropped.len()
+                );
+                latest_template = Some(Arc::clone(&template));
+                match publish_prepared_notify(&template, true, &mut notify_context, &template_tx) {
                     Ok(published) => work_available = published,
                     Err(error) => {
                         error!("Failed to publish notify, shutting down: {error}");
@@ -1385,6 +1413,131 @@ mod tests {
             .unwrap();
             assert!(notify.params.clean_jobs);
         }
+        drop(notify_tx);
+        task_handle.await.unwrap();
+    }
+
+    /// The out-of-band watcher's drop republishes work with clean jobs and
+    /// forgets every job holding the dropped transaction, so no block found
+    /// on one is submitted.
+    #[tokio::test]
+    async fn a_drop_republishes_with_clean_jobs_and_forgets_the_jobs_holding_it() {
+        let (template_tx, mut template_rx) = watch::channel(None);
+        let (notify_tx, notify_rx) = mpsc::channel(10);
+        let mut chain_store_handle = ChainStoreHandle::default();
+        let genesis = genesis_for_tests();
+        let genesis_hash = genesis.block_hash();
+        let genesis_header = genesis.header.clone();
+        chain_store_handle
+            .expect_get_mining_base_and_uncles()
+            .returning(move || Ok((genesis_hash, vec![])));
+        chain_store_handle.expect_get_asert_parent().returning(|_| {
+            let header = genesis_for_tests().header;
+            Ok(AsertParent::from_header(&header, 0, header.time))
+        });
+        chain_store_handle
+            .expect_get_share_header()
+            .returning(|_| Ok(genesis_for_tests().header));
+        chain_store_handle
+            .expect_get_confirmed_headers_in_range()
+            .returning(|_, _| Ok(vec![]));
+        let pool_difficulty =
+            pool_difficulty::PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+        let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+        config.chain = crate::config::Chain::BitcoinCash;
+        config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        let address = PayoutAddress::from(Address::p2pkh(
+            bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        ));
+        let mut payout = MockPayoutDistribution::default();
+        payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
+        payout
+            .expect_get_output_distribution()
+            .returning(move |_, _, _, amount, _| {
+                Ok(CoinbasePayouts::direct(vec![OutputPair {
+                    address: address.clone(),
+                    amount,
+                }]))
+            });
+        let tracker = start_tracker_actor();
+        let notify_tracker = Arc::clone(&tracker);
+        let task_handle = tokio::spawn(async move {
+            start_notify(
+                notify_rx,
+                template_tx,
+                chain_store_handle,
+                &config,
+                NodeCoinbaseTag::new("", "", test_share_chain_id()),
+                Box::new(payout),
+                pool_difficulty,
+                PoolTransactionCache::new(),
+                None,
+                None,
+                notify_tracker,
+            )
+            .await;
+        });
+        let template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap();
+        let dropped: bitcoin::Txid =
+            "0303030303030303030303030303030303030303030303030303030303030303"
+                .parse()
+                .unwrap();
+        let mut holding = template.clone();
+        holding.transactions.push(TemplateTransaction {
+            data: String::new(),
+            txid: dropped.to_string(),
+            hash: dropped.to_string(),
+            depends: Vec::new(),
+            fee: 0,
+            sigops: 0,
+            weight: 0,
+        });
+        let old_job = tracker.insert_job(
+            Arc::new(holding),
+            String::new(),
+            String::new(),
+            None,
+            0,
+            vec![],
+            tracker.get_next_job_id(),
+        );
+
+        let wait = std::time::Duration::from_secs(5);
+        notify_tx
+            .send(NotifyCmd::SendToAll {
+                template: Arc::new(template.clone()),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(wait, template_rx.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        template_rx.borrow_and_update();
+        assert!(tracker.get_job(old_job).is_some());
+
+        notify_tx
+            .send(NotifyCmd::Drop {
+                template: Arc::new(template.clone()),
+                dropped: vec![dropped],
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(wait, template_rx.changed())
+            .await
+            .expect("the drop must republish work")
+            .unwrap();
+        let prepared = template_rx.borrow_and_update().clone().unwrap();
+        assert_eq!(
+            prepared.template().previousblockhash,
+            template.previousblockhash
+        );
+        assert!(tracker.get_job(old_job).is_none());
         drop(notify_tx);
         task_handle.await.unwrap();
     }

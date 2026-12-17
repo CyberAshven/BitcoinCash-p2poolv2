@@ -1,0 +1,153 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Transactions and templates for the watcher's tests.
+
+use crate::out_of_band::bar::Route;
+use crate::out_of_band::held::HeldPayload;
+use crate::out_of_band::payload::Payload;
+use crate::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
+use bitcoin::absolute::LockTime;
+use bitcoin::consensus::encode::serialize_hex;
+use bitcoin::hashes::Hash;
+use bitcoin::script::{Builder, PushBytesBuf};
+use bitcoin::transaction::Version;
+use bitcoin::{
+    Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, WPubkeyHash, Witness,
+};
+use std::collections::HashMap;
+use std::time::Duration;
+
+/// A coin of a confirmed transaction made up from `seed`.
+pub fn coin(seed: u8, vout: u32) -> OutPoint {
+    OutPoint::new(Txid::from_byte_array([seed; 32]), vout)
+}
+
+/// A P2PKH locking script.
+pub fn p2pkh_script() -> ScriptBuf {
+    ScriptBuf::new_p2pkh(&bitcoin::PubkeyHash::from_byte_array([7; 20]))
+}
+
+/// A locking script that is not P2PKH.
+pub fn other_script() -> ScriptBuf {
+    ScriptBuf::new_p2wpkh(&WPubkeyHash::from_byte_array([9; 20]))
+}
+
+/// A P2PKH unlocking script whose signature ends in `hash_type`.
+pub fn p2pkh_unlock(hash_type: u8) -> ScriptBuf {
+    let mut signature = vec![0x30; 64];
+    signature.push(hash_type);
+    Builder::new()
+        .push_slice(PushBytesBuf::try_from(signature).unwrap())
+        .push_slice([0x02; 33])
+        .into_script()
+}
+
+/// A transaction spending `inputs` with `unlock`, paying `outputs`, with
+/// `pad` bytes of data in a last, zero-value output.
+pub fn tx_with(
+    inputs: &[OutPoint],
+    unlock: &ScriptBuf,
+    outputs: &[u64],
+    pad: usize,
+) -> Transaction {
+    let mut output: Vec<TxOut> = outputs
+        .iter()
+        .map(|&value| TxOut {
+            value: Amount::from_sat(value),
+            script_pubkey: p2pkh_script(),
+        })
+        .collect();
+    if pad > 0 {
+        output.push(TxOut {
+            value: Amount::ZERO,
+            script_pubkey: ScriptBuf::new_op_return(
+                PushBytesBuf::try_from(vec![0xab; pad]).unwrap(),
+            ),
+        });
+    }
+    Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: inputs
+            .iter()
+            .map(|&previous_output| TxIn {
+                previous_output,
+                script_sig: unlock.clone(),
+                sequence: Sequence::MAX,
+                witness: Witness::new(),
+            })
+            .collect(),
+        output,
+    }
+}
+
+/// A transaction spending `inputs` with a SIGHASH_ALL|FORKID P2PKH unlock.
+pub fn tx(inputs: &[OutPoint], outputs: &[u64]) -> Transaction {
+    tx_with(inputs, &p2pkh_unlock(0x41), outputs, 0)
+}
+
+/// A held payload of `transactions` paying `fee`, first seen at `seen`.
+pub fn held(transactions: Vec<Transaction>, fee: u64, route: Route, seen: u64) -> HeldPayload {
+    HeldPayload {
+        payload: Payload::from_transactions(transactions).unwrap(),
+        fee,
+        route,
+        check_time: Duration::from_millis(1),
+        seen,
+    }
+}
+
+/// A template entry for `transaction`, in the node's form.
+pub fn template_transaction(transaction: &Transaction, fee: u64) -> TemplateTransaction {
+    let txid = transaction.compute_txid().to_string();
+    TemplateTransaction {
+        data: serialize_hex(transaction),
+        txid: txid.clone(),
+        hash: txid,
+        depends: Vec::new(),
+        fee,
+        sigops: 1,
+        weight: 0,
+    }
+}
+
+/// A regtest-like template on a made-up parent holding `transactions` in
+/// canonical order.
+pub fn template(transactions: &[(Transaction, u64)]) -> BlockTemplate {
+    let mut entries: Vec<TemplateTransaction> = transactions
+        .iter()
+        .map(|(transaction, fee)| template_transaction(transaction, *fee))
+        .collect();
+    entries.sort_by_cached_key(|entry| {
+        crate::out_of_band::proposal::ctor_key(&entry.txid.parse().unwrap())
+    });
+    let fees: u64 = transactions.iter().map(|(_, fee)| fee).sum();
+    BlockTemplate {
+        version: 0x2000_0000,
+        rules: Vec::new(),
+        vbavailable: HashMap::new(),
+        vbrequired: 0,
+        previousblockhash: "000000000000000000000000000000000000000000000000000000000000abcd"
+            .to_string(),
+        transactions: entries,
+        coinbaseaux: HashMap::new(),
+        coinbasevalue: 312_500_000 + fees,
+        longpollid: String::new(),
+        target: "7fffff0000000000000000000000000000000000000000000000000000000000".to_string(),
+        mintime: 1_700_000_000,
+        mutable: Vec::new(),
+        noncerange: "00000000ffffffff".to_string(),
+        sigoplimit: 226_950,
+        sizelimit: 32_000_000,
+        weightlimit: 0,
+        curtime: 1_700_000_100,
+        bits: "207fffff".to_string(),
+        height: 200,
+        default_witness_commitment: None,
+        provided: None,
+        light: None,
+        min_difficulty_mark: None,
+    }
+}

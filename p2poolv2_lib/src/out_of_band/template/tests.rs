@@ -1,0 +1,207 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use crate::out_of_band::bar::Route;
+use crate::out_of_band::test_support::{coin, held, template, tx, tx_with};
+use crate::stratum::work::block_template::LightJob;
+use bitcoin::ScriptBuf;
+
+fn txids(template: &BlockTemplate) -> Vec<String> {
+    template
+        .transactions
+        .iter()
+        .map(|transaction| transaction.txid.clone())
+        .collect()
+}
+
+#[test]
+fn payloads_go_in_canonical_order_and_raise_the_coinbase_value() {
+    let mempool = vec![
+        (tx(&[coin(1, 0)], &[1_000]), 500),
+        (tx(&[coin(2, 0)], &[1_000]), 700),
+    ];
+    let base = template(&mempool);
+    let first = held(vec![tx(&[coin(3, 0)], &[1_000])], 40_000, Route::Note, 0);
+    let second = held(
+        vec![tx(&[coin(4, 0)], &[1_000])],
+        30_000,
+        Route::Envelope,
+        1,
+    );
+    let filled = with_payloads(&base, &[&first, &second], Room::default()).unwrap();
+
+    assert_eq!(
+        filled.included,
+        vec![first.payload.id(), second.payload.id()]
+    );
+    assert!(filled.conflicting.is_empty());
+    assert_eq!(filled.template.coinbasevalue, base.coinbasevalue + 70_000);
+    assert_eq!(filled.template.transactions.len(), 4);
+    assert!(filled.template.validate_bch().is_ok());
+    let order = txids(&filled.template);
+    let mut sorted = order.clone();
+    sorted.sort();
+    assert_eq!(order, sorted);
+}
+
+#[test]
+fn a_package_fee_rides_on_its_last_transaction() {
+    let parent = tx(&[coin(1, 0)], &[9_000]);
+    let child = tx(
+        &[bitcoin::OutPoint::new(parent.compute_txid(), 0)],
+        &[6_000],
+    );
+    let package = held(vec![parent.clone(), child.clone()], 4_000, Route::Note, 0);
+    let filled = with_payloads(&template(&[]), &[&package], Room::default()).unwrap();
+    let fee_of = |txid: bitcoin::Txid| {
+        filled
+            .template
+            .transactions
+            .iter()
+            .find(|entry| entry.txid == txid.to_string())
+            .unwrap()
+            .fee
+    };
+    assert_eq!(fee_of(parent.compute_txid()), 0);
+    assert_eq!(fee_of(child.compute_txid()), 4_000);
+}
+
+#[test]
+fn a_payload_spending_a_template_coin_conflicts_and_stays_out() {
+    let public = tx(&[coin(1, 0)], &[1_000]);
+    let base = template(&[(public, 500)]);
+    let rival = held(vec![tx(&[coin(1, 0)], &[900])], 90_000, Route::Note, 0);
+    let other = held(vec![tx(&[coin(2, 0)], &[900])], 1_000, Route::Note, 1);
+    let filled = with_payloads(&base, &[&rival, &other], Room::default()).unwrap();
+    assert_eq!(filled.conflicting, vec![rival.payload.id()]);
+    assert_eq!(filled.included, vec![other.payload.id()]);
+    assert_eq!(filled.template.coinbasevalue, base.coinbasevalue + 1_000);
+}
+
+#[test]
+fn a_payload_the_template_already_holds_conflicts() {
+    let mined = tx(&[coin(1, 0)], &[1_000]);
+    let base = template(&[(mined.clone(), 500)]);
+    let again = held(vec![mined], 500, Route::Note, 0);
+    let filled = with_payloads(&base, &[&again], Room::default()).unwrap();
+    assert_eq!(filled.conflicting, vec![again.payload.id()]);
+    assert!(filled.included.is_empty());
+    assert_eq!(filled.template.transactions.len(), 1);
+    assert_eq!(filled.template.coinbasevalue, base.coinbasevalue);
+}
+
+#[test]
+fn the_payload_count_takes_its_cap_and_leaves_one_more_waiting() {
+    let payloads: Vec<HeldPayload> = (1..=3)
+        .map(|seed| {
+            held(
+                vec![tx(&[coin(seed, 0)], &[1_000])],
+                1_000,
+                Route::Note,
+                seed.into(),
+            )
+        })
+        .collect();
+    let refs: Vec<&HeldPayload> = payloads.iter().collect();
+    let room = Room {
+        max_payloads: 2,
+        ..Room::default()
+    };
+    let filled = with_payloads(&template(&[]), &refs, room).unwrap();
+    assert_eq!(filled.included.len(), 2);
+    let room = Room {
+        max_payloads: 3,
+        ..Room::default()
+    };
+    assert_eq!(
+        with_payloads(&template(&[]), &refs, room)
+            .unwrap()
+            .included
+            .len(),
+        3
+    );
+}
+
+#[test]
+fn check_time_takes_its_room_and_one_more_waits() {
+    let mut first = held(vec![tx(&[coin(1, 0)], &[1_000])], 1_000, Route::Note, 0);
+    let mut second = held(vec![tx(&[coin(2, 0)], &[1_000])], 900, Route::Note, 1);
+    first.check_time = Duration::from_millis(600);
+    second.check_time = Duration::from_millis(400);
+    let room = Room {
+        max_check_time: Duration::from_millis(1_000),
+        ..Room::default()
+    };
+    assert_eq!(
+        with_payloads(&template(&[]), &[&first, &second], room)
+            .unwrap()
+            .included
+            .len(),
+        2
+    );
+    second.check_time = Duration::from_millis(401);
+    assert_eq!(
+        with_payloads(&template(&[]), &[&first, &second], room)
+            .unwrap()
+            .included,
+        vec![first.payload.id()]
+    );
+}
+
+#[test]
+fn the_block_size_limit_takes_a_payload_that_fits_exactly_and_not_one_byte_more() {
+    let payload = held(
+        vec![tx_with(
+            &[coin(1, 0)],
+            &ScriptBuf::from_bytes(vec![0x51; 40]),
+            &[1_000],
+            200,
+        )],
+        1_000,
+        Route::Note,
+        0,
+    );
+    let mut base = template(&[]);
+    // Header, the coinbase's room, a one-byte transaction count and the
+    // payload: exactly the limit.
+    let exact = Header::SIZE as u64 + COINBASE_RESERVE + 1 + payload.payload.size();
+    base.sizelimit = exact;
+    assert_eq!(
+        with_payloads(&base, &[&payload], Room::default())
+            .unwrap()
+            .included
+            .len(),
+        1
+    );
+    base.sizelimit = exact - 1;
+    assert!(with_payloads(&base, &[&payload], Room::default()).is_none());
+}
+
+#[test]
+fn sigchecks_count_each_payload_transaction_at_the_consensus_bound() {
+    let payload = held(vec![tx(&[coin(1, 0)], &[1_000])], 1_000, Route::Note, 0);
+    let mut base = template(&[]);
+    base.sigoplimit = MAX_TRANSACTION_SIGCHECKS;
+    assert!(with_payloads(&base, &[&payload], Room::default()).is_some());
+    base.sigoplimit = MAX_TRANSACTION_SIGCHECKS - 1;
+    assert!(with_payloads(&base, &[&payload], Room::default()).is_none());
+}
+
+#[test]
+fn a_light_template_is_left_alone() {
+    let mut base = template(&[]);
+    base.light = Some(LightJob {
+        job_id: "job".to_string(),
+        merkle_branch: Vec::new(),
+        mining_block_size_limit: 32_000_000,
+    });
+    let payload = held(vec![tx(&[coin(1, 0)], &[1_000])], 1_000, Route::Note, 0);
+    assert!(with_payloads(&base, &[&payload], Room::default()).is_none());
+}
+
+#[test]
+fn nothing_held_leaves_the_template_alone() {
+    assert!(with_payloads(&template(&[]), &[], Room::default()).is_none());
+}

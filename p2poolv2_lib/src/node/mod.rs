@@ -1614,6 +1614,7 @@ mod tests {
                 web_root: None,
             },
             electrum: ElectrumConfig::default(),
+            out_of_band: Default::default(),
         };
         config.network = network_config;
 
@@ -1792,6 +1793,7 @@ mod tests {
                 web_root: None,
             },
             electrum: ElectrumConfig::default(),
+            out_of_band: Default::default(),
         }
     }
 

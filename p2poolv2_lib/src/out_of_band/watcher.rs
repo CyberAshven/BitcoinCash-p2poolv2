@@ -1,0 +1,716 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! The watcher task: between the template relay and the notifier.
+//!
+//! Every template passes through at once, unchanged, so miners never wait
+//! on a check: a template that comes while the node checks a proposal is
+//! passed on plain at once and filled once the check ends. When payloads
+//! are held, the watcher then sends the same template with them in, once a
+//! proposal of the whole block has passed; it checks again only when the
+//! tip or the payloads in it change.
+//!
+//! A payload is taken from [`WatcherCmd::Submit`]: it must be a payload,
+//! spend no coin a held one spends, pass the checks that need no script,
+//! pass a proposal of a coinbase plus itself on the latest template's
+//! parent, and pay at least the bar for its size and measured check time.
+//!
+//! The public mempool wins. A held payload is dropped as soon as a coin it
+//! spends is spent elsewhere: from the node's transaction feed
+//! ([`WatcherCmd::PublicSpends`]), from a template that holds the public
+//! spend, or from a coin lookup on every template. A block found on a job
+//! handed out earlier would still carry the payload, so when a payload that
+//! may be in live work is dropped, the template goes out as
+//! [`NotifyCmd::Drop`]: clean jobs, and the jobs holding it forgotten.
+
+use crate::config::BitcoinCashNetwork;
+use crate::out_of_band::bar::{BarSettings, Route};
+use crate::out_of_band::held::{HeldPayload, HeldSet};
+use crate::out_of_band::node::{Verdict, WatcherNode};
+use crate::out_of_band::payload::Payload;
+use crate::out_of_band::proposal::proposal_block;
+use crate::out_of_band::rules::{self, Coin};
+use crate::out_of_band::template::{Room, with_payloads};
+use crate::shares::bch_asert::TickSchedule;
+use crate::stratum::work::block_template::BlockTemplate;
+use crate::stratum::work::notify::{NotifyCmd, NotifyReceiver, NotifySender};
+use bitcoin::{Block, BlockHash, OutPoint, Txid};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::str::FromStr;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use tracing::{debug, info, warn};
+
+/// Commands the watcher's handle can queue.
+const COMMAND_CAPACITY: usize = 1_024;
+
+/// How many times one template is filled again after a payload in it is
+/// found to fail, before the plain template is left to stand.
+const MAX_REFILLS: usize = 3;
+
+/// The watcher's settings.
+#[derive(Debug, Clone)]
+pub struct WatcherSettings {
+    /// The bar's settings.
+    pub bar: BarSettings,
+    /// One block's room for payloads.
+    pub room: Room,
+    /// The most inputs a payload may have.
+    pub max_inputs: usize,
+    /// Bytes of payloads held at most.
+    pub max_held_bytes: u64,
+    /// The chain, for the block interval the bar is worked out over.
+    pub network: BitcoinCashNetwork,
+}
+
+/// A payload the watcher holds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Accepted {
+    /// The payload's id: its txid, or the package hash.
+    pub id: Txid,
+    /// Its transactions' txids, parent first.
+    pub txids: Vec<Txid>,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Its fee in satoshis.
+    pub fee: u64,
+    /// The bar it cleared, in satoshis.
+    pub bar: u64,
+    /// How long its proposal took, in milliseconds.
+    pub check_ms: u64,
+}
+
+/// Why the watcher did not take a payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "refused", content = "reason", rename_all = "snake_case")]
+pub enum Refused {
+    /// The bytes are not a payload.
+    NotAPayload(String),
+    /// It, or a coin it spends, is held already.
+    Held(String),
+    /// Refused before its proposal ([`rules::Refusal`]).
+    Rules(String),
+    /// A coin it spends is spent first: a lost race.
+    LostRace(String),
+    /// The node found it invalid.
+    Invalid(String),
+    /// Its fee is under the bar.
+    UnderBar { fee: u64, bar: u64 },
+    /// No verdict yet: no template, or the node did not answer. Send it
+    /// again.
+    NoVerdict(String),
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAPayload(reason) => write!(f, "not a payload: {reason}"),
+            Self::Held(reason) => write!(f, "held already: {reason}"),
+            Self::Rules(reason) => write!(f, "refused: {reason}"),
+            Self::LostRace(reason) => write!(f, "lost race: {reason}"),
+            Self::Invalid(reason) => write!(f, "invalid: {reason}"),
+            Self::UnderBar { fee, bar } => {
+                write!(f, "fee {fee} sat is under the bar of {bar} sat")
+            }
+            Self::NoVerdict(reason) => write!(f, "no verdict, try again: {reason}"),
+        }
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// What the watcher holds, for the API and the dashboard.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct WatcherStatus {
+    /// Payloads held.
+    pub held: usize,
+    /// Their bytes.
+    pub held_bytes: u64,
+    /// Their fees in all, in satoshis.
+    pub held_fees: u64,
+    /// The largest fee among them.
+    pub largest_fee: u64,
+    /// Payloads in the work miners have now.
+    pub in_work: usize,
+}
+
+/// A command for the watcher.
+#[derive(Debug)]
+pub enum WatcherCmd {
+    /// Check and hold a payload: one serialized transaction each, parent
+    /// first.
+    Submit {
+        raw: Vec<Vec<u8>>,
+        route: Route,
+        reply: oneshot::Sender<Result<Accepted, Refused>>,
+    },
+    /// Coins the node's mempool has just seen spent.
+    PublicSpends(Vec<OutPoint>),
+    /// Report what is held.
+    Status {
+        reply: oneshot::Sender<WatcherStatus>,
+    },
+}
+
+/// A handle to the watcher.
+#[derive(Debug, Clone)]
+pub struct WatcherHandle {
+    commands: mpsc::Sender<WatcherCmd>,
+}
+
+impl WatcherHandle {
+    /// A handle and the receiver [`run_watcher`] reads.
+    pub fn new() -> (Self, mpsc::Receiver<WatcherCmd>) {
+        let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
+        (Self { commands }, receiver)
+    }
+
+    /// Check and hold `raw`, one serialized transaction each, parent first.
+    pub async fn submit(&self, raw: Vec<Vec<u8>>, route: Route) -> Result<Accepted, Refused> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(WatcherCmd::Submit { raw, route, reply })
+            .await
+            .map_err(|_| Refused::NoVerdict("the watcher has stopped".to_string()))?;
+        answer
+            .await
+            .map_err(|_| Refused::NoVerdict("the watcher has stopped".to_string()))?
+    }
+
+    /// Tell the watcher the node's mempool has seen `coins` spent. Drops
+    /// the news when the watcher is busy: the next template's coin lookup
+    /// finds the spends too.
+    pub fn public_spends(&self, coins: Vec<OutPoint>) {
+        if let Err(error) = self.commands.try_send(WatcherCmd::PublicSpends(coins)) {
+            debug!("Watcher busy, a public spend waits for the next template: {error}");
+        }
+    }
+
+    /// What the watcher holds; `None` once it has stopped.
+    pub async fn status(&self) -> Option<WatcherStatus> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(WatcherCmd::Status { reply })
+            .await
+            .ok()?;
+        answer.await.ok()
+    }
+}
+
+/// The watcher's state.
+pub struct Watcher {
+    node: Arc<dyn WatcherNode>,
+    settings: WatcherSettings,
+    held: HeldSet,
+    /// The latest template as it came, without payloads.
+    latest: Option<Arc<BlockTemplate>>,
+    /// The payloads that may be in live jobs: every one sent in work since
+    /// the jobs were last cleaned. A template on the same parent does not
+    /// clean jobs, so the earlier jobs, and their payloads, stay live.
+    in_work: HashSet<Txid>,
+    /// The parent and payloads of the last whole block found valid.
+    checked: Option<(String, Vec<Txid>)>,
+    output: NotifySender,
+    /// The relay's templates, read while a proposal runs so that a template
+    /// is passed on at once even then. Set by [`run_watcher`].
+    input: Option<NotifyReceiver>,
+    /// The newest template passed on plain while a proposal ran, to be
+    /// filled once the proposal ends.
+    waiting: Option<Arc<BlockTemplate>>,
+    /// Whether the relay or the notifier has stopped.
+    stopped: bool,
+}
+
+impl Watcher {
+    /// A watcher asking `node`, sending templates to `output`.
+    pub fn new(
+        node: Arc<dyn WatcherNode>,
+        settings: WatcherSettings,
+        output: NotifySender,
+    ) -> Self {
+        let held = HeldSet::new(settings.max_held_bytes);
+        Self {
+            node,
+            settings,
+            held,
+            latest: None,
+            in_work: HashSet::new(),
+            checked: None,
+            output,
+            input: None,
+            waiting: None,
+            stopped: false,
+        }
+    }
+
+    /// Handle `command`. Returns false once the notifier has stopped.
+    pub async fn on_command(&mut self, command: WatcherCmd) -> bool {
+        match command {
+            WatcherCmd::Submit { raw, route, reply } => {
+                let outcome = self.submit(&raw, route).await;
+                let listening = match &outcome {
+                    Ok(_) => self.fill_and_publish().await,
+                    Err(_) => true,
+                };
+                let _ = reply.send(outcome);
+                listening
+            }
+            WatcherCmd::PublicSpends(coins) => {
+                let removed = self.held.remove_spending(&coins);
+                if removed.is_empty() {
+                    return true;
+                }
+                for payload in &removed {
+                    info!(
+                        "Dropped held payload {}: a coin it spends was spent in public",
+                        payload.payload.id()
+                    );
+                }
+                self.after_removal(&removed).await && self.fill_and_publish().await
+            }
+            WatcherCmd::Status { reply } => {
+                let _ = reply.send(self.status());
+                true
+            }
+        }
+    }
+
+    /// Pass on `command` from the relay, then fill a new template. Returns
+    /// false once the notifier has stopped.
+    pub async fn on_template_command(&mut self, command: NotifyCmd) -> bool {
+        match command {
+            NotifyCmd::SendToAll { template } => self.on_template(template, false).await,
+            NotifyCmd::Withdraw => {
+                self.latest = None;
+                self.in_work.clear();
+                self.checked = None;
+                self.output.send(NotifyCmd::Withdraw).await.is_ok()
+            }
+            other => self.output.send(other).await.is_ok(),
+        }
+    }
+
+    fn status(&self) -> WatcherStatus {
+        let payloads = self.held.by_priority();
+        WatcherStatus {
+            held: payloads.len(),
+            held_bytes: self.held.bytes(),
+            held_fees: payloads.iter().map(|held| held.fee).sum(),
+            largest_fee: payloads.iter().map(|held| held.fee).max().unwrap_or(0),
+            in_work: self.in_work.len(),
+        }
+    }
+
+    /// Take `template`, the relay's newest. `passed_on` says it already
+    /// went out plain while a proposal ran, so it goes out again only to
+    /// drop payloads from live jobs.
+    async fn on_template(&mut self, template: Arc<BlockTemplate>, passed_on: bool) -> bool {
+        let new_tip = self
+            .latest
+            .as_ref()
+            .is_none_or(|latest| latest.previousblockhash != template.previousblockhash);
+        let mut removed = Vec::new();
+        if new_tip && !self.held.is_empty() {
+            match BlockHash::from_str(&template.previousblockhash) {
+                Ok(tip) => match self.node.block_txids(tip).await {
+                    Ok(txids) => {
+                        for mined in self.held.remove_holding(&txids) {
+                            info!("Held payload {} was mined in {tip}", mined.payload.id());
+                        }
+                    }
+                    Err(error) => warn!("Cannot read block {tip} for mined payloads: {error}"),
+                },
+                Err(error) => warn!("Template parent is not a block hash: {error}"),
+            }
+        }
+        // Jobs on another parent can no longer make a block on the tip.
+        if new_tip {
+            self.in_work.clear();
+            self.checked = None;
+        }
+        removed.extend(self.drop_spent().await);
+        self.latest = Some(Arc::clone(&template));
+        let dropped = self.dropped_from_work(&removed);
+        let sent = if !dropped.is_empty() {
+            Some(NotifyCmd::Drop { template, dropped })
+        } else if passed_on {
+            None
+        } else {
+            Some(NotifyCmd::SendToAll { template })
+        };
+        if let Some(sent) = sent
+            && self.output.send(sent).await.is_err()
+        {
+            return false;
+        }
+        self.fill_and_publish().await
+    }
+
+    /// Drop every held payload a coin of which the node no longer has
+    /// unspent, counting its mempool. Returns them.
+    async fn drop_spent(&mut self) -> Vec<HeldPayload> {
+        let mut spent = Vec::new();
+        for held in self.held.by_priority() {
+            for coin in held.payload.external_inputs() {
+                match self.node.coin(coin).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        spent.push(coin);
+                        break;
+                    }
+                    Err(error) => {
+                        warn!("Cannot look up {coin} for a held payload: {error}");
+                        break;
+                    }
+                }
+            }
+        }
+        let removed = self.held.remove_spending(&spent);
+        for payload in &removed {
+            info!(
+                "Dropped held payload {}: a coin it spends is spent",
+                payload.payload.id()
+            );
+        }
+        removed
+    }
+
+    /// The txids of `removed` payloads that may be in live jobs, which
+    /// then no longer count as in work: the jobs holding them are about to
+    /// be forgotten.
+    fn dropped_from_work(&mut self, removed: &[HeldPayload]) -> Vec<Txid> {
+        let mut dropped = Vec::new();
+        for payload in removed {
+            if self.in_work.remove(&payload.payload.id()) {
+                dropped.extend(payload.payload.txids().iter().copied());
+            }
+        }
+        dropped
+    }
+
+    /// After `removed` left the store: if any may be in live jobs, send
+    /// the plain template with clean jobs. Returns false once the notifier
+    /// has stopped.
+    async fn after_removal(&mut self, removed: &[HeldPayload]) -> bool {
+        let dropped = self.dropped_from_work(removed);
+        if dropped.is_empty() {
+            return true;
+        }
+        let Some(template) = self.latest.clone() else {
+            return true;
+        };
+        self.checked = None;
+        self.output
+            .send(NotifyCmd::Drop { template, dropped })
+            .await
+            .is_ok()
+    }
+
+    /// Check and hold `raw`.
+    async fn submit(&mut self, raw: &[Vec<u8>], route: Route) -> Result<Accepted, Refused> {
+        let payload =
+            Payload::from_raw(raw).map_err(|error| Refused::NotAPayload(error.to_string()))?;
+        self.held
+            .check(&payload)
+            .map_err(|error| Refused::Held(error.to_string()))?;
+        let seen = self.held.next_seen();
+        let template = self
+            .latest
+            .clone()
+            .ok_or_else(|| Refused::NoVerdict("no template yet".to_string()))?;
+        let mut coins: HashMap<OutPoint, Option<Coin>> = HashMap::new();
+        for coin in payload.external_inputs() {
+            let found =
+                self.node.coin(coin).await.map_err(|error| {
+                    Refused::NoVerdict(format!("cannot look up {coin}: {error}"))
+                })?;
+            coins.insert(coin, found);
+        }
+        let fee = rules::judge(&payload, &coins, self.settings.max_inputs).map_err(|refusal| {
+            if refusal.is_lost_race() {
+                Refused::LostRace(refusal.to_string())
+            } else {
+                Refused::Rules(refusal.to_string())
+            }
+        })?;
+        let claim = template.subsidy().saturating_add(fee);
+        let block = proposal_block(&template, payload.transactions().to_vec(), claim)
+            .map_err(|error| Refused::NoVerdict(error.to_string()))?;
+        let check_time = match self.propose(&block).await {
+            Verdict::Valid(check_time) => check_time,
+            Verdict::Invalid(reason) if reason.contains("inputs-missingorspent") => {
+                return Err(Refused::LostRace(reason));
+            }
+            Verdict::Invalid(reason) => return Err(Refused::Invalid(reason)),
+            Verdict::NoVerdict(reason) => return Err(Refused::NoVerdict(reason)),
+        };
+        let bar = self.settings.bar.bar(
+            payload.size(),
+            check_time,
+            template.coinbasevalue,
+            block_interval(self.settings.network, template.height),
+            route,
+        );
+        if fee < bar {
+            return Err(Refused::UnderBar { fee, bar });
+        }
+        let accepted = Accepted {
+            id: payload.id(),
+            txids: payload.txids().to_vec(),
+            size: payload.size(),
+            fee,
+            bar,
+            check_ms: check_time.as_millis() as u64,
+        };
+        let pushed = self
+            .held
+            .hold(HeldPayload {
+                payload,
+                fee,
+                route,
+                check_time,
+                seen,
+            })
+            .map_err(|error| Refused::Held(error.to_string()))?;
+        info!(
+            "Holding payload {} ({} bytes, fee {fee} sat, bar {bar} sat, checked in {} ms)",
+            accepted.id, accepted.size, accepted.check_ms
+        );
+        for payload in &pushed {
+            info!(
+                "Payload {} pushed out of the full store by one paying more per byte",
+                payload.payload.id()
+            );
+        }
+        self.after_removal(&pushed).await;
+        Ok(accepted)
+    }
+
+    /// Send the latest template with the held payloads in it, once a
+    /// proposal of the whole block passes. A payload the template's own
+    /// transactions conflict with is dropped; a payload that fails is found
+    /// by checking each alone, and dropped. Returns false once the notifier
+    /// has stopped.
+    async fn fill_and_publish(&mut self) -> bool {
+        for _ in 0..MAX_REFILLS {
+            // A newer template came while the node checked: fill that one.
+            if self.waiting.is_some() {
+                return !self.stopped;
+            }
+            let Some(plain) = self.latest.clone() else {
+                return true;
+            };
+            if self.held.is_empty() {
+                return true;
+            }
+            let priority = self.held.by_priority();
+            let Some(filled) = with_payloads(&plain, &priority, self.settings.room) else {
+                return true;
+            };
+            if !filled.conflicting.is_empty() {
+                let mut removed = Vec::new();
+                for id in &filled.conflicting {
+                    if let Some(payload) = self.held.remove(id) {
+                        info!(
+                            "Dropped held payload {id}: the node's template holds a public spend of its coins"
+                        );
+                        removed.push(payload);
+                    }
+                }
+                if !self.after_removal(&removed).await {
+                    return false;
+                }
+                continue;
+            }
+            if filled.included.is_empty() {
+                return true;
+            }
+            let key = (plain.previousblockhash.clone(), filled.included.clone());
+            if self.checked.as_ref() != Some(&key) {
+                match self.check_whole_block(&filled.template).await {
+                    Verdict::Valid(_) => self.checked = Some(key),
+                    Verdict::Invalid(reason) => {
+                        warn!("A template with held payloads is invalid: {reason}");
+                        if !self.drop_failing(&plain, &filled.included).await {
+                            return true;
+                        }
+                        continue;
+                    }
+                    Verdict::NoVerdict(reason) => {
+                        debug!("No verdict on a template with held payloads: {reason}");
+                        return true;
+                    }
+                }
+            }
+            let still_latest = self
+                .latest
+                .as_ref()
+                .is_some_and(|latest| Arc::ptr_eq(latest, &plain));
+            if self.waiting.is_some() || !still_latest {
+                return !self.stopped;
+            }
+            self.in_work.extend(filled.included.iter().copied());
+            return self
+                .output
+                .send(NotifyCmd::SendToAll {
+                    template: Arc::new(filled.template),
+                })
+                .await
+                .is_ok();
+        }
+        true
+    }
+
+    /// Ask the node to check `block`. Every template the relay sends
+    /// meanwhile is passed on plain at once, so miners never wait on a
+    /// check; the newest is filled once the check ends.
+    async fn propose(&mut self, block: &Block) -> Verdict {
+        let node = Arc::clone(&self.node);
+        let check = node.propose(block);
+        tokio::pin!(check);
+        loop {
+            let Some(input) = self.input.as_mut() else {
+                return check.await;
+            };
+            let command = tokio::select! {
+                verdict = &mut check => return verdict,
+                command = input.recv() => command,
+            };
+            match command {
+                Some(command) => self.pass_on(command).await,
+                None => {
+                    self.input = None;
+                    self.stopped = true;
+                }
+            }
+        }
+    }
+
+    /// Pass on `command`, which came from the relay while a proposal ran.
+    async fn pass_on(&mut self, command: NotifyCmd) {
+        let sent = match command {
+            NotifyCmd::SendToAll { template } => {
+                self.waiting = Some(Arc::clone(&template));
+                NotifyCmd::SendToAll { template }
+            }
+            NotifyCmd::Withdraw => {
+                self.waiting = None;
+                self.latest = None;
+                self.in_work.clear();
+                self.checked = None;
+                NotifyCmd::Withdraw
+            }
+            other => other,
+        };
+        if self.output.send(sent).await.is_err() {
+            self.stopped = true;
+        }
+    }
+
+    /// A proposal of `template` as a whole, its coinbase claiming the
+    /// template's whole coinbase value: the subsidy and every fee it lists.
+    async fn check_whole_block(&mut self, template: &BlockTemplate) -> Verdict {
+        let transactions = match template.decode_transactions() {
+            Ok(transactions) => transactions,
+            Err(error) => return Verdict::NoVerdict(error.to_string()),
+        };
+        match proposal_block(template, transactions, template.coinbasevalue) {
+            Ok(block) => self.propose(&block).await,
+            Err(error) => Verdict::NoVerdict(error.to_string()),
+        }
+    }
+
+    /// Check each of `included` alone on `plain`'s parent and drop those
+    /// the node finds invalid. Returns whether one was dropped.
+    async fn drop_failing(&mut self, plain: &BlockTemplate, included: &[Txid]) -> bool {
+        let mut removed = Vec::new();
+        for id in included {
+            let Some(held) = self
+                .held
+                .by_priority()
+                .into_iter()
+                .find(|held| held.payload.id() == *id)
+            else {
+                continue;
+            };
+            let claim = plain.subsidy().saturating_add(held.fee);
+            let Ok(block) = proposal_block(plain, held.payload.transactions().to_vec(), claim)
+            else {
+                continue;
+            };
+            if let Verdict::Invalid(reason) = self.propose(&block).await
+                && let Some(payload) = self.held.remove(id)
+            {
+                info!("Dropped held payload {id}: {reason}");
+                removed.push(payload);
+            }
+        }
+        let dropped_one = !removed.is_empty();
+        self.after_removal(&removed).await;
+        dropped_one
+    }
+}
+
+/// How long a block at `height` takes on `network`.
+fn block_interval(network: BitcoinCashNetwork, height: u32) -> Duration {
+    let ticks = TickSchedule::for_network(network).interval_after(height.saturating_sub(1));
+    Duration::from_secs(u64::try_from(ticks).unwrap_or(600).max(1))
+}
+
+/// Run the watcher between `input`, the relay's templates, and `output`,
+/// the notifier, taking `commands` from its handles, until the relay or
+/// the notifier stops.
+pub async fn run_watcher(
+    node: Arc<dyn WatcherNode>,
+    settings: WatcherSettings,
+    input: NotifyReceiver,
+    output: NotifySender,
+    mut commands: mpsc::Receiver<WatcherCmd>,
+) {
+    /// What the watcher's loop waits for.
+    enum Event {
+        Template(Option<NotifyCmd>),
+        Command(Option<WatcherCmd>),
+    }
+
+    let mut watcher = Watcher::new(node, settings, output);
+    watcher.input = Some(input);
+    let mut taking_commands = true;
+    loop {
+        if watcher.stopped {
+            return;
+        }
+        if let Some(template) = watcher.waiting.take() {
+            if !watcher.on_template(template, true).await {
+                return;
+            }
+            continue;
+        }
+        let Some(input) = watcher.input.as_mut() else {
+            return;
+        };
+        let event = tokio::select! {
+            command = input.recv() => Event::Template(command),
+            command = commands.recv(), if taking_commands => Event::Command(command),
+        };
+        let listening = match event {
+            Event::Template(Some(command)) => watcher.on_template_command(command).await,
+            Event::Template(None) => false,
+            Event::Command(Some(command)) => watcher.on_command(command).await,
+            Event::Command(None) => {
+                taking_commands = false;
+                true
+            }
+        };
+        if !listening {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

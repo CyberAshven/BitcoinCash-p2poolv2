@@ -2100,6 +2100,136 @@ impl Default for ElectrumConfig {
     }
 }
 
+/// The out-of-band watcher (`[out_of_band]`): it checks transactions that
+/// consensus allows but default relay refuses, prices them, and mines them
+/// in this node's templates for their own fee, which PPLNS splits like any
+/// other. See `docs/out-of-band/`.
+///
+/// On by default on a Bitcoin Cash P2Pool node whose templates hold their
+/// transactions (`template_source = "rpc"` or `"sv2"`); off with
+/// `"rpc_light"`, whose node keeps the transactions. The protections for
+/// 0-conf (the public mempool wins, no replacement, clean jobs) have no
+/// setting. Every other value has a default worked out in the lab.
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+pub struct OutOfBandConfig {
+    /// "Earn extra fees from special transactions".
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// The node's raw transaction feed (BCHN `-zmqpubrawtx`), so a public
+    /// spend of a held transaction's coin drops it at once. Without it the
+    /// watcher finds such a spend on the next template, up to a poll
+    /// later.
+    #[serde(default)]
+    pub zmqpubrawtx: Option<String>,
+    /// Check proposals on the first `[[submit_nodes]]` node rather than on
+    /// `[bitcoinrpc]`'s. A proposal holds BCHN's main lock while it runs.
+    #[serde(default = "default_true")]
+    pub check_on_submit_node: bool,
+    /// Bytes of held transactions at most.
+    #[serde(default = "default_out_of_band_max_held_bytes")]
+    pub max_held_bytes: u64,
+    /// Held payloads one template takes at most.
+    #[serde(default = "default_out_of_band_max_payloads")]
+    pub max_payloads: usize,
+    /// Check time, in milliseconds, the payloads of one template may take
+    /// in all.
+    #[serde(default = "default_out_of_band_max_check_ms")]
+    pub max_check_ms: u64,
+    /// Inputs one payload may have at most.
+    #[serde(default = "default_out_of_band_max_inputs")]
+    pub max_inputs: usize,
+    /// The ordinary fee, in satoshis per 1,000 bytes.
+    #[serde(default = "default_out_of_band_ordinary_fee_per_kb")]
+    pub ordinary_fee_per_kb: u64,
+    /// One round trip between pool nodes, in milliseconds.
+    #[serde(default = "default_out_of_band_round_trip_ms")]
+    pub round_trip_ms: u64,
+    /// The bandwidth a block travels at, in megabits per second.
+    #[serde(default = "default_out_of_band_bandwidth_mbit")]
+    pub bandwidth_mbit: u64,
+    /// Hops a block crosses before most of the network has it.
+    #[serde(default = "default_out_of_band_hops")]
+    pub hops: u32,
+    /// How many times the expected orphan loss the bar asks for.
+    #[serde(default = "default_out_of_band_margin")]
+    pub margin: f64,
+    /// How much more, in percent of the bar, a transaction that came in an
+    /// envelope pays: 100 is twice the bar.
+    #[serde(default = "default_out_of_band_envelope_surcharge_percent")]
+    pub envelope_surcharge_percent: u32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// The lab's cap on held payloads.
+fn default_out_of_band_max_held_bytes() -> u64 {
+    8_000_000
+}
+
+/// The lab's cap on payloads per template.
+fn default_out_of_band_max_payloads() -> usize {
+    20
+}
+
+/// The lab's one second of check time per template: with one-minute blocks
+/// about a 2% orphan chance per hop.
+fn default_out_of_band_max_check_ms() -> u64 {
+    1_000
+}
+
+/// The lab's input cap.
+fn default_out_of_band_max_inputs() -> usize {
+    500
+}
+
+/// 1 sat per byte.
+fn default_out_of_band_ordinary_fee_per_kb() -> u64 {
+    1_000
+}
+
+/// 0xB10C's Bitcoin figure, not a BCH measurement.
+fn default_out_of_band_round_trip_ms() -> u64 {
+    115
+}
+
+fn default_out_of_band_bandwidth_mbit() -> u64 {
+    100
+}
+
+fn default_out_of_band_hops() -> u32 {
+    2
+}
+
+fn default_out_of_band_margin() -> f64 {
+    3.0
+}
+
+fn default_out_of_band_envelope_surcharge_percent() -> u32 {
+    100
+}
+
+impl Default for OutOfBandConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            zmqpubrawtx: None,
+            check_on_submit_node: true,
+            max_held_bytes: default_out_of_band_max_held_bytes(),
+            max_payloads: default_out_of_band_max_payloads(),
+            max_check_ms: default_out_of_band_max_check_ms(),
+            max_inputs: default_out_of_band_max_inputs(),
+            ordinary_fee_per_kb: default_out_of_band_ordinary_fee_per_kb(),
+            round_trip_ms: default_out_of_band_round_trip_ms(),
+            bandwidth_mbit: default_out_of_band_bandwidth_mbit(),
+            hops: default_out_of_band_hops(),
+            margin: default_out_of_band_margin(),
+            envelope_surcharge_percent: default_out_of_band_envelope_surcharge_percent(),
+        }
+    }
+}
+
 /// Configuration for the no-PoW load-test simulation.
 ///
 /// Only acted upon when a binary is built with the `sim` cargo feature; the
@@ -2226,6 +2356,8 @@ pub struct Config {
     pub api: ApiConfig,
     #[serde(default)]
     pub electrum: ElectrumConfig,
+    #[serde(default)]
+    pub out_of_band: OutOfBandConfig,
 }
 
 #[allow(dead_code)]

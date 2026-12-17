@@ -369,6 +369,59 @@ fn electrum_section_values_are_parsed() {
 }
 
 #[test]
+fn out_of_band_is_on_with_the_lab_defaults_when_the_section_is_absent() {
+    let config = Config::load("../config.sample.toml").unwrap();
+    assert_eq!(config.out_of_band, OutOfBandConfig::default());
+    assert!(config.out_of_band.enabled);
+    assert!(config.out_of_band.check_on_submit_node);
+    assert_eq!(config.out_of_band.zmqpubrawtx, None);
+    assert_eq!(config.out_of_band.max_held_bytes, 8_000_000);
+    assert_eq!(config.out_of_band.max_payloads, 20);
+    assert_eq!(config.out_of_band.max_check_ms, 1_000);
+    assert_eq!(config.out_of_band.max_inputs, 500);
+    assert_eq!(config.out_of_band.ordinary_fee_per_kb, 1_000);
+    assert_eq!(config.out_of_band.round_trip_ms, 115);
+    assert_eq!(config.out_of_band.bandwidth_mbit, 100);
+    assert_eq!(config.out_of_band.hops, 2);
+    assert_eq!(config.out_of_band.margin, 3.0);
+    assert_eq!(config.out_of_band.envelope_surcharge_percent, 100);
+}
+
+#[test]
+fn out_of_band_section_values_are_parsed() {
+    let out_of_band: OutOfBandConfig = config::Config::builder()
+        .add_source(config::File::from_str(
+            "enabled = false\nzmqpubrawtx = \"tcp://127.0.0.1:28332\"\ncheck_on_submit_node = false\n\
+             max_held_bytes = 1000\nmax_payloads = 2\nmax_check_ms = 50\nmax_inputs = 9\n\
+             ordinary_fee_per_kb = 2000\nround_trip_ms = 50\nbandwidth_mbit = 1000\nhops = 3\n\
+             margin = 1.5\nenvelope_surcharge_percent = 50\n",
+            config::FileFormat::Toml,
+        ))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    assert_eq!(
+        out_of_band,
+        OutOfBandConfig {
+            enabled: false,
+            zmqpubrawtx: Some("tcp://127.0.0.1:28332".to_string()),
+            check_on_submit_node: false,
+            max_held_bytes: 1_000,
+            max_payloads: 2,
+            max_check_ms: 50,
+            max_inputs: 9,
+            ordinary_fee_per_kb: 2_000,
+            round_trip_ms: 50,
+            bandwidth_mbit: 1_000,
+            hops: 3,
+            margin: 1.5,
+            envelope_surcharge_percent: 50,
+        }
+    );
+}
+
+#[test]
 fn env_override_sets_electrum_port() {
     with_var("P2POOL_ELECTRUM__PORT", Some("50999"), || {
         let config = Config::load("../config.sample.toml").unwrap();

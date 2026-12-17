@@ -78,6 +78,7 @@ async fn build_test_state_on(
         node_fee_bp: 0,
         donation_bp: 0,
         pplns_window: None,
+        out_of_band: None,
     })
 }
 
@@ -454,6 +455,7 @@ async fn test_metrics_endpoint_exposes_coinbase_split() {
         node_fee_bp: 0,
         donation_bp: 0,
         pplns_window: None,
+        out_of_band: None,
     });
 
     let response_body = metrics(State(state)).await;
@@ -566,6 +568,7 @@ async fn build_auth_test_state() -> (Arc<AppState>, tempfile::TempDir, String) {
         node_fee_bp: 0,
         donation_bp: 0,
         pplns_window: None,
+        out_of_band: None,
     });
     (state, temp_dir, base64_credentials)
 }
@@ -897,6 +900,7 @@ async fn test_cors_headers_present_when_enabled() {
         node_fee_bp: 0,
         donation_bp: 0,
         pplns_window: None,
+        out_of_band: None,
     });
 
     let app = build_router(state.clone(), state.app_config.clone());

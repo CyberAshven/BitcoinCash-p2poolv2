@@ -12,6 +12,7 @@ pub mod logging;
 pub mod middleware;
 pub mod monitoring_events;
 pub mod node;
+pub mod out_of_band;
 pub mod pool_difficulty;
 pub mod service;
 pub mod shares;

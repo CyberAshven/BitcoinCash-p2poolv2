@@ -1,0 +1,74 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! `POST /out_of_band`: hand this node a transaction, or a package of them,
+//! that consensus allows but default relay refuses. The node's watcher
+//! checks it, prices it and mines it in this node's templates for its own
+//! fee (`p2poolv2_lib::out_of_band`, `docs/out-of-band/`). `GET
+//! /out_of_band` reports what the watcher holds.
+//!
+//! The answer to a submission is the watcher's: held, with the fee and the
+//! bar it cleared, or refused with the reason. A refusal that is no
+//! verdict (no template yet, the node did not answer) is a 503: send it
+//! again.
+
+use crate::api::error::ApiError;
+use crate::api::server::AppState;
+use axum::{Json, extract::State};
+use p2poolv2_lib::out_of_band::bar::Route;
+use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
+use p2poolv2_lib::out_of_band::watcher::{Accepted, Refused, WatcherHandle, WatcherStatus};
+use serde::Deserialize;
+use std::sync::Arc;
+
+/// Largest request body the route reads: the held store's default size in
+/// hex, and room for the JSON around it.
+pub(crate) const MAX_OUT_OF_BAND_REQUEST_BYTES: usize = 2 * DEFAULT_MAX_HELD_BYTES as usize + 4096;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OutOfBandRequest {
+    /// The signed transactions, consensus serialized, in hex, parent first.
+    transactions: Vec<String>,
+}
+
+fn watcher(state: &AppState) -> Result<&WatcherHandle, ApiError> {
+    state.out_of_band.as_ref().ok_or_else(|| {
+        ApiError::ServiceUnavailable("the out-of-band watcher is off on this node".to_string())
+    })
+}
+
+pub(crate) async fn submit(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<OutOfBandRequest>,
+) -> Result<Json<Accepted>, ApiError> {
+    let watcher = watcher(&state)?;
+    let raw = request
+        .transactions
+        .iter()
+        .enumerate()
+        .map(|(index, hex)| {
+            hex::decode(hex.trim()).map_err(|error| {
+                ApiError::BadRequest(format!("Transaction {index} is not hex: {error}"))
+            })
+        })
+        .collect::<Result<Vec<Vec<u8>>, ApiError>>()?;
+    match watcher.submit(raw, Route::Local).await {
+        Ok(accepted) => Ok(Json(accepted)),
+        Err(refused @ Refused::NoVerdict(_)) => {
+            Err(ApiError::ServiceUnavailable(refused.to_string()))
+        }
+        Err(refused) => Err(ApiError::BadRequest(refused.to_string())),
+    }
+}
+
+pub(crate) async fn status(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<WatcherStatus>, ApiError> {
+    watcher(&state)?
+        .status()
+        .await
+        .map(Json)
+        .ok_or_else(|| ApiError::ServiceUnavailable("the watcher has stopped".to_string()))
+}
