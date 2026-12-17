@@ -14,8 +14,10 @@ Operators delete only the store directory: `payout_trees/` beside it keeps a
 copy of every payout tree still waiting, which the node puts back into the
 fresh store (`node/payout_tree_folder.rs`). Before deleting the store, check
 that the folder holds a `<coinbase txid>.tree` file for every tree the old
-node lists at `/payout_trees` as not executed; a copy that failed is only
-logged, so keep the old store until such a tree is executed.
+node lists at `/payout_trees` as not executed, then stop the node and check
+that its log shows no `Failed to save the payout tree` line after that check.
+A copy that failed is only logged, so keep the old store until such a tree
+is executed.
 
 Dates are when the rule was made; the PR column names the pull request that
 brought it to `alpha`.

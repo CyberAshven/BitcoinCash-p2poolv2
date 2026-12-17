@@ -118,24 +118,23 @@ was the nBits the paying share's header claims, which only a found block has
 to get right. The test networks' minimum-difficulty rule is left out, so a late
 chipnet block does not shrink the window.
 
-When the paying share's own chain holds less than half of the window's work,
-the coinbase also pays the work on the window's **main chain**: of the chains
-ending at the BCH prev of a window share, uncle or weak share, the one with
-the most of the window's work on it (on a tie the higher tip, then the tip
-whose hash is smaller in internal byte order). An entry's work is its base
-weight at its own BCH prev, before the uncle split and cuts. After a Bitcoin
-Cash reorg that orphans every block the window was mined on, the new chain's
-first blocks so pay the work done before it rather than no one, until the new
-chain holds half of the window. The main chain is the one with the most
-work, not necessarily more than half: with the window's work on two chains a
-hostile fork is paid this way only with a majority that could rewrite the
-share chain itself, but with the work split over three or more chains the
-fork with the most work is paid below half. A share built on an old block pays the main chain too, and is
+When the work the paying share's own chain pays (on that chain or one block
+off it) is less than half of the window's work, the coinbase also pays the
+work on the window's **main chain**: of the chains ending at the BCH prev of
+a window share, uncle or weak share, the one with the most of the window's
+work on it (on a tie the higher tip, then the tip whose hash is smaller in
+internal byte order). An entry's work is its base weight at its own BCH prev,
+before the uncle split and cuts. After a Bitcoin Cash reorg that orphans
+every block the window was mined on, the new chain's first blocks so pay the
+work done before it rather than no one, until the new chain holds half of the
+window. The main chain is the one with the most work, not necessarily more
+than half: with the window's work on two chains a hostile fork is paid this
+way only with a majority that could rewrite the share chain itself, but with
+the work split over three or more chains the fork with the most work is paid
+below half. A share built on an old block pays the main chain too, and is
 valid: mining on an old block earns what mining on the current one earns and
-finds no block the chain keeps. Design and numbers:
-[Payouts that survive a deep reorg](reorg-safe-payouts-design.md).
-
-That first share, genesis, builds on the all-zero hash, mines nothing, and
+finds no block the chain keeps. Design and numbers: [Payouts that survive a
+deep reorg](reorg-safe-payouts-design.md).That first share, genesis, builds on the all-zero hash, mines nothing, and
 names a NUMS key (`shares::bch_genesis`) whose derivation is not published.
 Genesis is never paid (`genesis-unpaid`): it keeps its place and its work in
 the window, like a share off the chain, and earns nothing. Any other share
