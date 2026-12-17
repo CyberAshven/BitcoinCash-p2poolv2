@@ -1675,8 +1675,11 @@ async fn test_effort_inputs_reads_the_chain_difficulty_for_a_block_without_a_sna
     );
 }
 
-/// A found block whose share header is gone (pruned away) names no bitcoin
-/// prev to look up, so it has no denominator, but its work still reads.
+/// A found block this node holds no header for at all -- its share
+/// header is gone (pruned away, or never written for a below-pool-
+/// difficulty share) and its own bitcoin header was never learned --
+/// names no bitcoin prev, so it has no denominator, but its work still
+/// reads.
 #[tokio::test]
 async fn test_effort_inputs_without_a_share_header_has_no_chain_difficulty() {
     let (chain_store_handle, _temp_dir) =
@@ -1697,6 +1700,73 @@ async fn test_effort_inputs_without_a_share_header_has_no_chain_difficulty() {
 
     assert_eq!(inputs.work, Some(4_200.0));
     assert_eq!(inputs.chain_difficulty, None);
+}
+
+/// A find whose share never entered the share chain (a below-pool-
+/// difficulty share) has no share header to name the bitcoin prev, but
+/// its own header is in the header feeder's store like any near-tip
+/// header, and its prev names the same chain difficulty. The stored
+/// snapshot of 1.0 (the min-difficulty block's own nBits) is ignored.
+#[tokio::test]
+async fn test_effort_inputs_falls_back_to_the_blocks_own_header_without_a_share_header() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let prev = KnownBchHeader {
+        height: 20_000,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            // On schedule after the chipnet anchor: a hundred days in,
+            // a thousand ten-minute blocks (tick delta 1,893,600).
+            time: 1_605_451_779 + 1_893_600,
+            bits: CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 0,
+        },
+        ticks: 12_000_000,
+        next_interval: 600,
+    };
+    let own = KnownBchHeader {
+        height: 20_001,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: prev.block_hash(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: prev.header.time + 600,
+            bits: CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 1,
+        },
+        ticks: prev.ticks + prev.next_interval,
+        next_interval: 600,
+    };
+    chain_store_handle
+        .add_bch_headers(vec![prev, own])
+        .await
+        .unwrap();
+    let block = FoundBlock {
+        bitcoin_height: 20_001,
+        bitcoin_blockhash: own.block_hash(),
+        share_blockhash: BlockHash::from_byte_array([7; 32]),
+        bitcoin_time: own.header.time,
+        miner_bitcoin_address: "miner".to_string(),
+        effort: Some(EffortSnapshot {
+            work: 4_200.0,
+            network_difficulty: Some(1.0),
+        }),
+    };
+
+    let inputs = chain_store_handle.effort_inputs(&block);
+
+    let required = BchAsert::CHIPNET
+        .next_bits(prev.tick_info(), prev.header.time)
+        .expect("ASERT governs chipnet above its anchor");
+    let chain_difficulty = Target::from_compact(required).difficulty_float();
+    assert_eq!(inputs.work, Some(4_200.0));
+    assert_eq!(inputs.chain_difficulty, Some(chain_difficulty));
+    assert!(
+        chain_difficulty > 1.0,
+        "the fixture must sit above difficulty 1 to tell the fallback apart from the stored snapshot, got {chain_difficulty}"
+    );
 }
 
 /// A Bitcoin node has no Bitcoin Cash rules, so nothing can say what a

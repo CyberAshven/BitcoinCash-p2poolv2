@@ -3215,7 +3215,7 @@ mod tests {
     use bitcoin::hashes::Hash;
     use bitcoin::hex::DisplayHex;
     use bitcoin::{Network, PublicKey, Work};
-    use p2poolv2_config::BITCOIN_CASH_DONATION_PUBKEY_HASH;
+    use p2poolv2_config::EXAMPLE_DONATION_PUBKEY_HASH;
     use std::str::FromStr;
 
     /// Network used for test difficulty calculations.
@@ -7590,7 +7590,7 @@ mod tests {
         let miner_d = PayoutAddress::from(Address::p2pkh(miner_d_hash, Network::Bitcoin));
         let miner_e = PayoutAddress::from(Address::p2pkh(miner_e_hash, Network::Bitcoin));
         let donation = PayoutAddress::from(Address::p2pkh(
-            PubkeyHash::from_byte_array(BITCOIN_CASH_DONATION_PUBKEY_HASH),
+            PubkeyHash::from_byte_array(EXAMPLE_DONATION_PUBKEY_HASH),
             Network::Bitcoin,
         ));
         let fee = PayoutAddress::p2sh32([0x33; 32], Network::Bitcoin);
@@ -7746,7 +7746,7 @@ mod tests {
         );
         assert_eq!(
             payees["donation"]["pubkey_hash_hex"],
-            BITCOIN_CASH_DONATION_PUBKEY_HASH.to_lower_hex_string()
+            EXAMPLE_DONATION_PUBKEY_HASH.to_lower_hex_string()
         );
         assert_eq!(
             payees["fee"]["p2sh32_hash_hex"],

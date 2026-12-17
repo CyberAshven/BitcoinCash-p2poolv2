@@ -289,7 +289,7 @@ fn validate_declared_leaves(
 /// The node's 1% donation and 1% fee, each to the script the coinbase pays.
 fn node_cuts_split(fee_address: &PayoutAddress) -> TokenSplit {
     let donation =
-        crate::config::bitcoin_cash_donation_address(crate::config::BitcoinCashNetwork::Regtest);
+        crate::config::example_donation_address(crate::config::BitcoinCashNetwork::Regtest);
     TokenSplit {
         donation: SplitSlot::new(100, donation.script_pubkey().as_bytes()).unwrap(),
         fee: SplitSlot::new(100, fee_address.script_pubkey().as_bytes()).unwrap(),

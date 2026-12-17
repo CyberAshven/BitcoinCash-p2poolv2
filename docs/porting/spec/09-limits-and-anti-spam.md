@@ -76,10 +76,12 @@ values below are what the P2Poolv2 node uses, for comparison.
 | Duplicates | Rejected per job, by block hash | `submit.rs`, `tracker_handle.add_share` |
 | Connections | `max_connections`, default 90% of the file descriptor limit, shared by every Stratum V2 connection | `lib/stratum/server.rs` |
 | Stratum V2 | At most 32 channels per connection, 32 jobs per channel, 10 s Noise handshake | `lib/stratum/sv2/mining.rs`, `lib/stratum/sv2/noise.rs` |
+| Stratum V2 idle connections | Closed after 900 s without work, counted from connecting and then from the last work message: a share submission, a custom job, a Job Declaration message, or a message of the `0x5052` or `0x4C54` extension. Setting up, the extensions negotiation and opening, updating or closing channels are not work | `IDLE_TIMEOUT` and `is_work`, `lib/stratum/sv2/server.rs` |
 
 The reference node takes miners over Stratum V2 only. Its Stratum V1 code
-(8 KiB line limit, `lib/stratum/server/sv1.rs`; 900 s to the first share and
-between shares, `lib/stratum/session_timeout.rs`) is built only with the
+(8 KiB line limit, `lib/stratum/server/sv1.rs`; 900 s from connecting to the
+first share, authorized or not, and between shares,
+`lib/stratum/session_timeout.rs`) is built only with the
 `stratum-v1` feature, for tests, and no release enables it. Another
 implementation that serves Stratum V1 to its own miners sets its own limits
 there.
@@ -204,9 +206,6 @@ and worth doing better in a new implementation:
 - The stratum server has no per-address or per-miner submission limit and
   never bans a miner. `StratumErrorCode` mentions disconnecting misbehaving
   miners (`lib/stratum/error.rs`), but no code does it.
-- A Stratum V2 connection has no idle timeout: only the 10 s Noise
-  handshake. A plaintext connection, or one that never opens a channel or
-  submits, keeps its place under `max_connections` until it closes.
 
 ## Open questions
 

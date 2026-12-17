@@ -201,6 +201,29 @@ pub fn HelpPage() -> impl IntoView {
                 <p>"Point your SV1 miner at " <code>"sv1-listen IP:port"</code></p>
             </div>
             <div class="help-section">
+                <h3>"Donation and fee"</h3>
+                <p>"P2Pool v2 is free."</p>
+                <ul>
+                    <li>
+                        <b>"Donation"</b>
+                        " is optional and helps maintain the project. A miner can set it "
+                        "with " <code>"donation=<percent>"</code>
+                        " (0 to 10 in steps of 0.5) and can opt out at any time with "
+                        <code>"donation=0"</code> " in the miner user."
+                        <CopyBlock block=connect::Block {
+                            title: "Donation address (mainnet)".to_string(),
+                            body: "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq"
+                                .to_string(),
+                        }/>
+                    </li>
+                    <li>
+                        <b>"Fee"</b>
+                        ": a remote p2pool v2 node may take an operational fee, or none. "
+                        "Running your own p2pool v2 node is always recommended."
+                    </li>
+                </ul>
+            </div>
+            <div class="help-section">
                 <h3>"Pages"</h3>
                 <ul>
                     <li>

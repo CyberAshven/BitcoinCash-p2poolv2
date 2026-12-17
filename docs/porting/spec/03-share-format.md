@@ -135,11 +135,15 @@ satisfy (`validate_payout_cuts`, `lib/shares/validation/mod.rs:1641`):
 - each of `donation` and `fee` at most `MAX_BASIS_POINTS = 10000`
   (`p2poolv2_config/src/lib.rs:37`) and at most
   `MAX_BITCOIN_CASH_CUT = 1000` (`p2poolv2_config/src/lib.rs:76`), each on
-  its own;
-- when `donation > 0` and a donation address is present, that address's
-  script MUST be the P2PKH of `BITCOIN_CASH_DONATION_PUBKEY_HASH =
-  b25a2f0a68073fad864f684bf26e350b4526354b`
-  (`p2poolv2_config/src/lib.rs:52`).
+  its own.
+
+The donation address may be any payout script the share's payout rules
+allow ([05](05-validation.md) A6); only its rate is checked. Each node sets
+it in its own `donation_address`, as on upstream P2Poolv2. Before the
+`donation-any-address` rule tag segment (2026-12-17) a donation above 0 had
+to pay the P2PKH of one built-in key,
+`b25a2f0a68073fad864f684bf26e350b4526354b`; the vectors still use that key
+as their example donation address.
 
 How the cuts are applied to a coinbase is in [07](07-pplns-accounting.md).
 

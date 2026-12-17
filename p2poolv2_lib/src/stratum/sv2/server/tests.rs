@@ -2166,3 +2166,150 @@ async fn an_extended_client_hears_why_its_channel_closes_when_the_coinbase_outgr
     shutdown_sender.send(()).unwrap();
     server.await.unwrap();
 }
+
+/// Share submissions, custom jobs and every Job Declaration message are
+/// work, and so are the payout outputs and large templates extensions'
+/// messages. Setting up, the extensions negotiation, opening, updating and
+/// closing channels, and the other extensions' messages are not.
+#[test]
+fn only_work_messages_count_as_work() {
+    use mining_sv2::{MESSAGE_TYPE_SUBMIT_SHARES_STANDARD, MESSAGE_TYPE_UPDATE_CHANNEL};
+    for message_type in [
+        MESSAGE_TYPE_SUBMIT_SHARES_STANDARD,
+        MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED,
+        MESSAGE_TYPE_SET_CUSTOM_MINING_JOB,
+        MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
+        MESSAGE_TYPE_DECLARE_MINING_JOB,
+        MESSAGE_TYPE_PROVIDE_MISSING_TRANSACTIONS_SUCCESS,
+        MESSAGE_TYPE_PUSH_SOLUTION,
+    ] {
+        assert!(is_work(0, message_type), "{message_type:#04x}");
+    }
+    for message_type in [
+        MESSAGE_TYPE_SETUP_CONNECTION,
+        MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL,
+        MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+        MESSAGE_TYPE_UPDATE_CHANNEL,
+        MESSAGE_TYPE_CLOSE_CHANNEL,
+    ] {
+        assert!(!is_work(0, message_type), "{message_type:#04x}");
+    }
+    assert!(is_work(PAYOUT_OUTPUTS_EXTENSION, REQUEST_PAYOUT_OUTPUTS));
+    assert!(is_work(PAYOUT_OUTPUTS_EXTENSION, VERIFY_PAYOUT_OUTPUTS));
+    assert!(is_work(LARGE_TEMPLATES_EXTENSION, 0x00));
+    assert!(!is_work(EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS));
+    assert!(!is_work(MERGE_DISCLOSURE_EXTENSION, 0x00));
+    assert!(!is_work(WORKER_TRACKING_EXTENSION, 0x00));
+}
+
+/// A plaintext Job Declaration connection of a node without merge mining,
+/// served by `handle_connection`, its client, and the shared limit its
+/// permit came from.
+async fn idle_test_connection() -> (
+    TcpStream,
+    tokio::task::JoinHandle<()>,
+    Arc<Semaphore>,
+    watch::Sender<()>,
+) {
+    let mut listener = bind("127.0.0.1", 0).await.unwrap();
+    let client = TcpStream::connect(listener.first_local_addr().unwrap())
+        .await
+        .unwrap();
+    let (stream, _) = listener.accept().await.unwrap();
+    let permits = Arc::new(Semaphore::new(1));
+    let permit = Arc::clone(&permits).acquire_owned().await.unwrap();
+    // Without merge mining a token needs no template, so allocating one is
+    // work the connection can do with nothing else set up.
+    let registry = Arc::new(Mutex::new(JobRegistry::new(
+        PoolTransactionCache::new(),
+        None,
+    )));
+    let (shutdown_sender, shutdown) = watch::channel(());
+    let connection = tokio::spawn(handle_connection(
+        stream, permit, registry, None, None, None, shutdown,
+    ));
+    // Let the connection start, so its idle deadline counts from now.
+    tokio::task::yield_now().await;
+    (client, connection, permits, shutdown_sender)
+}
+
+/// Send one message and return the type of the one frame answering it.
+async fn exchange(client: &mut TcpStream, message: Vec<u8>) -> u8 {
+    client.write_all(&message).await.unwrap();
+    let mut response = vec![0u8; 512];
+    let read = client.read(&mut response).await.unwrap();
+    assert_ne!(read, 0, "the connection closed instead of answering");
+    response.truncate(read);
+    SerializedFrame::<Vec<u8>>::from_bytes(response)
+        .unwrap()
+        .header()
+        .msg_type()
+}
+
+/// Whether the connection is still open, after letting it run.
+async fn still_open(connection: &tokio::task::JoinHandle<()>, permits: &Semaphore) -> bool {
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    let open = !connection.is_finished();
+    assert_eq!(permits.available_permits(), usize::from(!open));
+    open
+}
+
+/// A connection that sends no work is closed `IDLE_TIMEOUT` after it
+/// connected, and its permit freed: open one second before, closed at the
+/// deadline. Setting up 600 s in does not move the deadline.
+#[tokio::test(start_paused = true)]
+async fn a_connection_without_work_is_closed_at_the_idle_timeout() {
+    let (mut client, connection, permits, _shutdown) = idle_test_connection().await;
+    tokio::time::advance(Duration::from_secs(600)).await;
+    let setup = encode_message(
+        test_sv2_setup(Protocol::JobDeclarationProtocol, 0),
+        MESSAGE_TYPE_SETUP_CONNECTION,
+    )
+    .unwrap();
+    assert_eq!(
+        exchange(&mut client, setup).await,
+        MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS
+    );
+    tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(601)).await;
+    assert!(still_open(&connection, &permits).await);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!still_open(&connection, &permits).await);
+    connection.await.unwrap();
+}
+
+/// A work message keeps the connection open for another `IDLE_TIMEOUT`,
+/// counted from the message: a token allocated 600 s in moves the deadline
+/// to 600 s plus the timeout.
+#[tokio::test(start_paused = true)]
+async fn work_keeps_a_connection_open_for_another_idle_timeout() {
+    let (mut client, connection, permits, _shutdown) = idle_test_connection().await;
+    let setup = encode_message(
+        test_sv2_setup(Protocol::JobDeclarationProtocol, 0),
+        MESSAGE_TYPE_SETUP_CONNECTION,
+    )
+    .unwrap();
+    assert_eq!(
+        exchange(&mut client, setup).await,
+        MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS
+    );
+    tokio::time::advance(Duration::from_secs(600)).await;
+    let allocate = encode_message(
+        AllocateMiningJobToken {
+            request_id: 1,
+            user_identifier: "miner".try_into().unwrap(),
+        },
+        MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
+    )
+    .unwrap();
+    assert_eq!(
+        exchange(&mut client, allocate).await,
+        MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN_SUCCESS
+    );
+    tokio::time::advance(IDLE_TIMEOUT - Duration::from_secs(1)).await;
+    assert!(still_open(&connection, &permits).await);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert!(!still_open(&connection, &permits).await);
+    connection.await.unwrap();
+}

@@ -8,9 +8,8 @@ mod cashaddr;
 pub use p2poolv2_coinbase_tag as coinbase_tag;
 
 use bitcoin::base58;
-use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::{Keypair, Secp256k1, SecretKey};
-use bitcoin::{Address, Network, PubkeyHash};
+use bitcoin::{Address, Network};
 use bitcoindrpc::BitcoinRpcConfig;
 use p2poolv2_wallet::Address as ShareAddress;
 use p2poolv2_wallet::bch_share::{self, BchShareAddress, BchShareNetwork};
@@ -36,28 +35,48 @@ pub const DEFAULT_MAXIMUM_DIFFICULTY: u64 = 1 << 32;
 /// One hundred percent, in basis points.
 pub const MAX_BASIS_POINTS: u16 = 10_000;
 
-/// P2Poolv2 Bitcoin Cash donation address, as shown on mainnet.
+/// Donation a Bitcoin Cash node makes when `donation_address` is set and
+/// `donation` is not: 100 basis points, 1%. An operator may raise it, lower
+/// it, or set 0 so miners who choose nothing donate nothing. Each miner may
+/// still choose their own at login (`donation=`).
 ///
-/// A Bitcoin Cash node pays its donation here. The address is fixed: the
-/// share chain rejects a Bitcoin Cash share whose donation output pays any
-/// other script, so an operator who wants a cut of their own uses
-/// `fee_address` and `fee` instead.
-pub const BITCOIN_CASH_DONATION_ADDRESS: &str =
-    "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k";
+/// The donation address is an ordinary setting, as on upstream P2Poolv2:
+/// the share chain checks the rate, not the address. A node without
+/// `donation_address` donates nothing.
+pub const DEFAULT_BITCOIN_CASH_DONATION: u16 = 100;
 
-/// The 20-byte public key hash [`BITCOIN_CASH_DONATION_ADDRESS`] encodes.
-///
-/// The same key is paid on chipnet (`bchtest:`) and regtest (`bchreg:`), so
-/// the donation path is exercised on test networks too.
-pub const BITCOIN_CASH_DONATION_PUBKEY_HASH: [u8; 20] = [
+/// An example Bitcoin Cash donation key, for tests and the porting vectors
+/// only. Any payout address is a valid donation address; the node has no
+/// built-in one.
+#[cfg(any(test, feature = "test-utils"))]
+pub const EXAMPLE_DONATION_PUBKEY_HASH: [u8; 20] = [
     0xb2, 0x5a, 0x2f, 0x0a, 0x68, 0x07, 0x3f, 0xad, 0x86, 0x4f, 0x68, 0x4b, 0xf2, 0x6e, 0x35, 0x0b,
     0x45, 0x26, 0x35, 0x4b,
 ];
 
-/// Donation a Bitcoin Cash node makes when `donation` is not configured:
-/// 100 basis points, 1%. An operator may raise it, lower it, or set 0 to opt
-/// out. Each miner may still choose their own at login (`donation=`).
-pub const DEFAULT_BITCOIN_CASH_DONATION: u16 = 100;
+/// [`EXAMPLE_DONATION_PUBKEY_HASH`] as a P2PKH payout address of `network`.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn example_donation_address(network: BitcoinCashNetwork) -> PayoutAddress {
+    use bitcoin::PubkeyHash;
+    use bitcoin::hashes::Hash;
+    Address::p2pkh(
+        PubkeyHash::from_byte_array(EXAMPLE_DONATION_PUBKEY_HASH),
+        network.legacy_network(),
+    )
+    .into()
+}
+
+/// [`example_donation_address`] as the CashAddr a config file writes.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn example_donation_cashaddr(network: BitcoinCashNetwork) -> &'static str {
+    match network {
+        BitcoinCashNetwork::Mainnet => "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k",
+        BitcoinCashNetwork::Chipnet | BitcoinCashNetwork::Scalenet => {
+            "bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2"
+        }
+        BitcoinCashNetwork::Regtest => "bchreg:qze95tc2dqrnltvxfa5yhunwx5952f34fvsm6us7sv",
+    }
+}
 
 /// Operator fee a Bitcoin Cash node takes when `fee_address` is set and `fee`
 /// is not: 100 basis points, 1%, of what the donation leaves. An operator may
@@ -109,29 +128,6 @@ pub const DEFAULT_PAYOUT_LEVEL: u8 = 5;
 /// set: a P2PKH input of 148 bytes at 1 sat/byte. A miner's
 /// `fee-tolerance=` option is a share of a payment this cost may take.
 pub const DEFAULT_SPEND_COST: u64 = 148;
-
-/// [`BITCOIN_CASH_DONATION_ADDRESS`] under a network's CashAddr prefix, for
-/// logs and documentation. Each string decodes to
-/// [`bitcoin_cash_donation_address`] for that network.
-pub fn bitcoin_cash_donation_cashaddr(network: BitcoinCashNetwork) -> &'static str {
-    match network {
-        BitcoinCashNetwork::Mainnet => BITCOIN_CASH_DONATION_ADDRESS,
-        BitcoinCashNetwork::Chipnet | BitcoinCashNetwork::Scalenet => {
-            "bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2"
-        }
-        BitcoinCashNetwork::Regtest => "bchreg:qze95tc2dqrnltvxfa5yhunwx5952f34fvsm6us7sv",
-    }
-}
-
-/// Donation output for a Bitcoin Cash network: P2PKH to
-/// [`BITCOIN_CASH_DONATION_PUBKEY_HASH`].
-pub fn bitcoin_cash_donation_address(network: BitcoinCashNetwork) -> PayoutAddress {
-    Address::p2pkh(
-        PubkeyHash::from_byte_array(BITCOIN_CASH_DONATION_PUBKEY_HASH),
-        network.legacy_network(),
-    )
-    .into()
-}
 
 /// Error type for configuration parsing and validation.
 #[derive(Debug, Clone)]
@@ -418,17 +414,20 @@ pub struct StratumConfig<State = Raw> {
     pub bootstrap_address: String,
     /// The donation address for developers (string in Raw state).
     ///
-    /// On Bitcoin it is required whenever `donation` is set. On Bitcoin Cash
-    /// it may be omitted; if given it must be [`BITCOIN_CASH_DONATION_ADDRESS`]
-    /// under the prefix for `bitcoin_cash_network`.
+    /// Any payout address of the node's network, as on upstream P2Poolv2:
+    /// peers check the donation rate, not this address. On Bitcoin it is
+    /// required whenever `donation` is set. On Bitcoin Cash it is optional;
+    /// without it the node donates nothing and refuses a miner's own
+    /// `donation=` above 0.
     pub donation_address: Option<String>,
     /// The donation basis points.
     ///
     /// In the Raw state this is what the operator wrote. After parsing it is
-    /// the node's donation: on Bitcoin Cash an unset value becomes
-    /// [`DEFAULT_BITCOIN_CASH_DONATION`], and 0 becomes `None` (no donation).
-    /// On a Bitcoin Cash P2Pool node it is the default for miners whose login
-    /// does not choose their own `donation=`, never an override of one.
+    /// the node's donation: on Bitcoin Cash an unset value with
+    /// `donation_address` set becomes [`DEFAULT_BITCOIN_CASH_DONATION`], and 0
+    /// becomes `None` (no donation). On a Bitcoin Cash P2Pool node it is the
+    /// default for miners whose login does not choose their own `donation=`,
+    /// never an override of one.
     pub donation: Option<u16>,
     /// The fee address (string in Raw state). A pool operator's own cut.
     pub fee_address: Option<String>,
@@ -587,6 +586,15 @@ pub struct StratumConfig<State = Raw> {
     pub bootstrap_address_parsed: Option<PayoutAddress>,
     #[serde(skip)]
     pub donation_address_parsed: Option<PayoutAddress>,
+    /// The address a miner's own `donation=` pays: the configured
+    /// `donation_address` on a Bitcoin Cash node, even when the node's own
+    /// `donation` is 0. `None` on Bitcoin and without `donation_address`.
+    #[serde(skip)]
+    pub miner_donation_address_parsed: Option<PayoutAddress>,
+    /// A Bitcoin Cash `donation` above 0 set without `donation_address`.
+    /// The node donates nothing and says so at start; `None` otherwise.
+    #[serde(skip)]
+    pub ignored_donation: Option<u16>,
     #[serde(skip)]
     pub fee_address_parsed: Option<PayoutAddress>,
     #[serde(skip)]
@@ -638,8 +646,9 @@ impl StratumConfig<Raw> {
             self.sv2_port,
         )?;
 
-        // Bitcoin Cash has a built-in donation address, so `donation` alone is
-        // enough there. Bitcoin has none.
+        // A Bitcoin Cash donation_address alone takes the default donation,
+        // and a donation with nowhere to pay it is ignored with a warning
+        // (`resolve_donation`). Bitcoin keeps upstream's both-or-neither rule.
         if self.chain == Chain::Bitcoin
             && self.donation_address.is_some() != self.donation.is_some()
         {
@@ -765,7 +774,12 @@ impl StratumConfig<Raw> {
             }
         };
 
-        let (donation_address_parsed, donation) = resolve_donation(
+        let ResolvedDonation {
+            address: donation_address_parsed,
+            basis_points: donation,
+            miner_address: miner_donation_address_parsed,
+            ignored_basis_points: ignored_donation,
+        } = resolve_donation(
             self.chain,
             self.network,
             self.bitcoin_cash_network,
@@ -786,7 +800,9 @@ impl StratumConfig<Raw> {
             (_, _, fee) => fee,
         };
 
-        validate_cuts(self.chain, donation, fee)?;
+        // An ignored donation is still held to the cap: a rate no node
+        // could pay is a typo, not a setting to keep.
+        validate_cuts(self.chain, donation.or(ignored_donation), fee)?;
         validate_light_templates(self.chain, self.template_source)?;
         let payout_level = self.payout_level.unwrap_or(DEFAULT_PAYOUT_LEVEL);
         if payout_level < MIN_PAYOUT_LEVEL {
@@ -862,6 +878,8 @@ impl StratumConfig<Raw> {
             spend_cost: Some(self.spend_cost.unwrap_or(DEFAULT_SPEND_COST)),
             bootstrap_address_parsed: Some(bootstrap_address_parsed),
             donation_address_parsed,
+            miner_donation_address_parsed,
+            ignored_donation,
             fee_address_parsed,
             miner_address_parsed,
             bch_miner_address,
@@ -883,6 +901,12 @@ impl StratumConfig<Parsed> {
     /// Get the parsed and validated donation address, if any
     pub fn donation_address(&self) -> Option<&PayoutAddress> {
         self.donation_address_parsed.as_ref()
+    }
+
+    /// The address a miner's own `donation=` pays, if the node has one: its
+    /// configured `donation_address` on Bitcoin Cash, whatever its own rate.
+    pub fn miner_donation_address(&self) -> Option<&PayoutAddress> {
+        self.miner_donation_address_parsed.as_ref()
     }
 
     /// Get the parsed and validated fee address, if any
@@ -1302,47 +1326,76 @@ fn parse_sv2_authority(
     }))
 }
 
-/// Donation output and basis points this node puts in the shares it mines.
+/// The donation this node puts in the shares it mines, and the address a
+/// miner's own `donation=` pays.
+#[derive(Debug, Default)]
+struct ResolvedDonation {
+    /// The address the node's own donation pays; `None` when it donates
+    /// nothing.
+    address: Option<PayoutAddress>,
+    /// The node's donation in basis points; `None` when it donates nothing.
+    basis_points: Option<u16>,
+    /// The address a miner's `donation=` pays; `None` refuses a miner's
+    /// donation above 0.
+    miner_address: Option<PayoutAddress>,
+    /// A Bitcoin Cash `donation` above 0 set without `donation_address`,
+    /// which the node ignores.
+    ignored_basis_points: Option<u16>,
+}
+
+/// Works out [`ResolvedDonation`] from the `donation_address` and `donation`
+/// settings.
 ///
-/// Bitcoin keeps the upstream rule: both fields or neither, and any address.
-/// Bitcoin Cash pays [`bitcoin_cash_donation_address`]: `donation` defaults
-/// to [`DEFAULT_BITCOIN_CASH_DONATION`], 0 opts out, and a configured
-/// `donation_address` must name that same key.
+/// Bitcoin keeps the upstream rule: both fields or neither, any address, and
+/// no miner choice. On Bitcoin Cash `donation_address` is any payout address
+/// of the network, as on upstream P2Poolv2: `donation` defaults to
+/// [`DEFAULT_BITCOIN_CASH_DONATION`] once the address is set, 0 leaves the
+/// node donating nothing while miners may still choose to, and a donation
+/// above 0 without an address is an error.
 fn resolve_donation(
     chain: Chain,
     network: Network,
     bitcoin_cash_network: Option<BitcoinCashNetwork>,
     donation_address: Option<&str>,
     donation: Option<u16>,
-) -> Result<(Option<PayoutAddress>, Option<u16>), ConfigError> {
+) -> Result<ResolvedDonation, ConfigError> {
     match chain {
         Chain::Bitcoin => {
             let parsed = donation_address
                 .map(|address| parse_payout_address(address, chain, network, None))
                 .transpose()?;
-            Ok((parsed, donation))
+            Ok(ResolvedDonation {
+                address: parsed,
+                basis_points: donation,
+                ..ResolvedDonation::default()
+            })
         }
         Chain::BitcoinCash => {
             let bitcoin_cash_network = bitcoin_cash_network.ok_or_else(|| ConfigError {
                 message: "bitcoin_cash_network is required when chain is bitcoin-cash".to_string(),
             })?;
-            let built_in = bitcoin_cash_donation_address(bitcoin_cash_network);
-            if let Some(address) = donation_address {
-                let configured =
-                    parse_payout_address(address, chain, network, Some(bitcoin_cash_network))?;
-                if configured.script_pubkey() != built_in.script_pubkey() {
-                    return Err(ConfigError {
-                        message: format!(
-                            "donation_address on bitcoin-cash is fixed to {BITCOIN_CASH_DONATION_ADDRESS} \
-                             (this network's prefix). Remove donation_address, set donation = 0 to \
-                             opt out, or use fee_address and fee for your own pool fee"
-                        ),
-                    });
-                }
-            }
+            let Some(address) = donation_address else {
+                // A donation with nowhere to pay it is ignored, not refused:
+                // configs written before donation_address existed set only
+                // donation, and the node must still start with them.
+                return Ok(ResolvedDonation {
+                    ignored_basis_points: donation.filter(|basis_points| *basis_points > 0),
+                    ..ResolvedDonation::default()
+                });
+            };
+            let configured =
+                parse_payout_address(address, chain, network, Some(bitcoin_cash_network))?;
             match donation.unwrap_or(DEFAULT_BITCOIN_CASH_DONATION) {
-                0 => Ok((None, None)),
-                basis_points => Ok((Some(built_in), Some(basis_points))),
+                0 => Ok(ResolvedDonation {
+                    miner_address: Some(configured),
+                    ..ResolvedDonation::default()
+                }),
+                basis_points => Ok(ResolvedDonation {
+                    address: Some(configured.clone()),
+                    basis_points: Some(basis_points),
+                    miner_address: Some(configured),
+                    ignored_basis_points: None,
+                }),
             }
         }
     }
@@ -1423,6 +1476,8 @@ impl StratumConfig<Raw> {
             spend_cost: None,
             bootstrap_address_parsed: None,
             donation_address_parsed: None,
+            miner_donation_address_parsed: None,
+            ignored_donation: None,
             fee_address_parsed: None,
             miner_address_parsed: None,
             bch_miner_address: None,
