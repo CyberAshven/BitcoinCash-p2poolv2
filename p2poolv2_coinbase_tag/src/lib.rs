@@ -105,8 +105,8 @@ pub const UNKNOWN_NODE: &str = "Unknown";
 
 /// A word this long or longer made only of base58, hex or CashAddr
 /// characters breaks the name rules: it may be an address pasted without its
-/// prefix.
-const ADDRESS_LIKE_WORD_LENGTH: usize = 20;
+/// prefix. A program that makes names keeps every word shorter than this.
+pub const ADDRESS_LIKE_WORD_LENGTH: usize = 20;
 
 /// The base58 alphabet of legacy addresses and keys: no `0`, `O`, `I` or
 /// `l`.
@@ -196,8 +196,10 @@ pub fn fit_coinbase_name(name: &str, max_length: usize) -> CoinbaseName {
     }
 }
 
-/// `name` without the blanks and slashes at its ends.
-fn trim_name(name: &str) -> &str {
+/// `name` without the blanks and slashes at its ends, as every line of the
+/// tag is read: a program that decides what a name means before it is
+/// fitted trims it the same way.
+pub fn trim_name(name: &str) -> &str {
     name.trim_matches(|character: char| character == '/' || is_blank(character))
 }
 

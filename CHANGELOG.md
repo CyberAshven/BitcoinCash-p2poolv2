@@ -406,6 +406,17 @@ format and genesis re-pin.
 
 ### Changed
 
+- A Bitcoin Cash node whose `pool_signature` names no operator (unset,
+  empty or the old default `P2Poolv2`) writes a generated operator name in
+  the coinbase tag instead of `Unknown`: two words joined, such as
+  `GoldenHarbor`, picked at random on the first start and kept in the file
+  `operator_name` beside the store, so explorers can tell the blocks of one
+  node from those of another. `pool_signature = "Unknown"` keeps the line
+  `Unknown`, byte for byte as before, and generates no name. Every
+  generated name is at most 19 letters, so the coinbase name rules never cut
+  it or read it as an address. The tag stays within its 64 bytes and is not
+  a share-chain rule, so peers accept shares whatever their operator line.
+  The Bitcoin chain is unchanged (`docs/stratum.md`, "The operator line").
 - `mode = "hydrapool"` is refused at startup on every chain, Bitcoin too, not
   only on Bitcoin Cash. Hydrapool's code stays as upstream has it, but no
   configuration turns it on; nodes run the share chain only.
@@ -696,6 +707,15 @@ format and genesis re-pin.
 
 ### Fixed
 
+- A Stratum V2 connection that sends no work for 900 s is closed, counted
+  from connecting and then from its last work message: a share submission,
+  a custom job, a Job Declaration message, or a payout outputs or large
+  templates extension message. Before, a client that connected and stayed
+  silent, or only set up and opened channels, held its place under
+  `max_connections` until it closed, and enough of them refused every new
+  miner. The Stratum V1 code built for tests (`stratum-v1`) now times out
+  an authorized session that never submits a share 900 s after it
+  connected, as upstream's #873 asks.
 - Stratum V1, Stratum TLS, Stratum V2 and Electrum listen on every address
   their configured hostname resolves to, on one port, as the API already
   did. A hostname such as `localhost` that resolves to both `::1` and

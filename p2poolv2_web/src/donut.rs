@@ -25,12 +25,14 @@ use crate::distribution::{
 /// Canvas the donut and its two label columns share.
 const WIDTH: f64 = 720.0;
 const HEIGHT: f64 = 240.0;
-/// The ring's centre: left of centre on the plain donut so the right
-/// column (where "Rest of network" sits with its count and share) gets
-/// the wide side; dead centre under the nest so both columns split the
-/// width evenly.
-const CX_PLAIN: f64 = 300.0;
-const CX_NEST: f64 = 360.0;
+/// The ring's centre, on the canvas' middle with or without the nest
+/// ring: both label columns then split the width evenly, and the row
+/// gives the figure the same place on the card either way, so a window
+/// with no find puts the plain donut exactly where the nested one was.
+/// The replica's off-centre plain cx belongs to its /donutn
+/// arrangement, where a node-donut miniature sits beside the figure;
+/// this app draws no miniature, so nothing needs the wide right column.
+const CX: f64 = 360.0;
 const CY: f64 = 120.0;
 const RING: f64 = 85.0;
 const THICK: f64 = 34.0;
@@ -306,7 +308,7 @@ pub fn donut(
         _ => (None, 0),
     };
     let nest_present = nest_slices.is_some();
-    let cx = if nest_present { CX_NEST } else { CX_PLAIN };
+    let cx = CX;
     //* Sweep every drawn slice and ramp the ring's start off any crowded column.
     let drawn: Vec<&ChartSlice> = slices.iter().filter(|slice_| slice_.count > 0).collect();
     let mut mid_offsets = Vec::with_capacity(drawn.len());

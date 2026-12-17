@@ -49,6 +49,26 @@ fn payout_tree_folder_is_beside_the_store() {
     );
 }
 
+/// The generated operator name sits beside the store, whatever
+/// `ephemeral_node_key` says: it holds no peer identity.
+#[test]
+fn operator_name_file_sits_beside_the_store() {
+    let mut network = NetworkConfig::default();
+    assert_eq!(
+        network.operator_name_file("/var/lib/p2pool/store.db"),
+        std::path::PathBuf::from("/var/lib/p2pool").join(DEFAULT_OPERATOR_NAME_FILE)
+    );
+    assert_eq!(
+        network.operator_name_file("store.db"),
+        std::path::PathBuf::from("").join(DEFAULT_OPERATOR_NAME_FILE)
+    );
+    network.ephemeral_node_key = true;
+    assert_eq!(
+        network.operator_name_file("/var/lib/p2pool/store.db"),
+        std::path::PathBuf::from("/var/lib/p2pool").join(DEFAULT_OPERATOR_NAME_FILE)
+    );
+}
+
 /// `proxy_clearnet` dials through `tor_proxy`, so loading refuses it
 /// without one, and an onion `onlynet` without `tor_proxy` or
 /// `listen_onion`, whose service brings the default Tor SOCKS port. With
