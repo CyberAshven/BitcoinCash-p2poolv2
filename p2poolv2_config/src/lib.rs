@@ -2250,8 +2250,9 @@ impl Config {
 
     /// Validate the stratum difficulty settings: all are non-zero,
     /// minimum is not above maximum, and start lies within minimum and
-    /// maximum (maximum only when set). `load` calls this; any other
-    /// loader of a `Config` should call it too.
+    /// maximum. An unset maximum is [`DEFAULT_MAXIMUM_DIFFICULTY`], the cap
+    /// parsing fills in. `load` calls this; any other loader of a `Config`
+    /// should call it too.
     pub fn validate_stratum_difficulties(&self) -> Result<(), config::ConfigError> {
         if self.stratum.start_difficulty == 0 {
             return Err(config::ConfigError::Message(
@@ -2268,25 +2269,27 @@ impl Config {
                 "stratum.maximum_difficulty must be non-zero".to_string(),
             ));
         }
-        if let Some(maximum) = self.stratum.maximum_difficulty
-            && self.stratum.minimum_difficulty > maximum
-        {
-            return Err(config::ConfigError::Message(
-                "stratum.minimum_difficulty must not be above stratum.maximum_difficulty"
-                    .to_string(),
-            ));
+        let (maximum, maximum_name) = match self.stratum.maximum_difficulty {
+            Some(maximum) => (maximum, "stratum.maximum_difficulty".to_string()),
+            None => (
+                DEFAULT_MAXIMUM_DIFFICULTY,
+                format!("the default stratum.maximum_difficulty, {DEFAULT_MAXIMUM_DIFFICULTY}"),
+            ),
+        };
+        if self.stratum.minimum_difficulty > maximum {
+            return Err(config::ConfigError::Message(format!(
+                "stratum.minimum_difficulty must not be above {maximum_name}"
+            )));
         }
         if self.stratum.start_difficulty < self.stratum.minimum_difficulty {
             return Err(config::ConfigError::Message(
                 "stratum.start_difficulty must not be below stratum.minimum_difficulty".to_string(),
             ));
         }
-        if let Some(maximum) = self.stratum.maximum_difficulty
-            && self.stratum.start_difficulty > maximum
-        {
-            return Err(config::ConfigError::Message(
-                "stratum.start_difficulty must not be above stratum.maximum_difficulty".to_string(),
-            ));
+        if self.stratum.start_difficulty > maximum {
+            return Err(config::ConfigError::Message(format!(
+                "stratum.start_difficulty must not be above {maximum_name}"
+            )));
         }
         Ok(())
     }

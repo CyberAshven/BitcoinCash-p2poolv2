@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use std::io::Write;
 use p2poolv2_wallet::bch_share::{BchShareAddress, BchShareNetwork};
+use std::io::Write;
 use temp_env::{with_var, with_vars};
 use tempfile::Builder;
 use tokio_test::assert_err;
@@ -1725,5 +1725,94 @@ fn validate_rejects_minimum_difficulty_above_maximum() {
     assert_eq!(
         error.to_string(),
         "stratum.minimum_difficulty must not be above stratum.maximum_difficulty"
+    );
+}
+
+/// The sample config with the stratum difficulties set, parsed but not
+/// validated, for the difficulty boundary tests below.
+fn sample_with_difficulties(start: u64, minimum: u64, maximum: Option<u64>) -> Config {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.start_difficulty = start;
+    config.stratum.minimum_difficulty = minimum;
+    config.stratum.maximum_difficulty = maximum;
+    config
+}
+
+fn difficulty_error(config: &Config) -> String {
+    config
+        .validate_stratum_difficulties()
+        .unwrap_err()
+        .to_string()
+}
+
+/// One either side of each bound: a start one below the minimum or one
+/// above the maximum is refused, and so is a minimum one above the maximum.
+#[test]
+fn stratum_difficulty_bounds_are_checked_one_either_side() {
+    assert!(
+        sample_with_difficulties(100, 100, Some(5000))
+            .validate_stratum_difficulties()
+            .is_ok()
+    );
+    assert_eq!(
+        difficulty_error(&sample_with_difficulties(99, 100, Some(5000))),
+        "stratum.start_difficulty must not be below stratum.minimum_difficulty"
+    );
+    assert!(
+        sample_with_difficulties(5000, 100, Some(5000))
+            .validate_stratum_difficulties()
+            .is_ok()
+    );
+    assert_eq!(
+        difficulty_error(&sample_with_difficulties(5001, 100, Some(5000))),
+        "stratum.start_difficulty must not be above stratum.maximum_difficulty"
+    );
+    assert_eq!(
+        difficulty_error(&sample_with_difficulties(5001, 5001, Some(5000))),
+        "stratum.minimum_difficulty must not be above stratum.maximum_difficulty"
+    );
+    assert!(
+        sample_with_difficulties(1, 1, Some(1))
+            .validate_stratum_difficulties()
+            .is_ok()
+    );
+}
+
+/// An unset maximum is the cap parsing fills in, 2^32, so a start or a
+/// minimum above it is refused like one above a configured maximum.
+#[test]
+fn an_unset_maximum_difficulty_bounds_at_the_default_maximum() {
+    assert!(
+        sample_with_difficulties(DEFAULT_MAXIMUM_DIFFICULTY, 1, None)
+            .validate_stratum_difficulties()
+            .is_ok()
+    );
+    assert_eq!(
+        difficulty_error(&sample_with_difficulties(
+            DEFAULT_MAXIMUM_DIFFICULTY + 1,
+            1,
+            None
+        )),
+        "stratum.start_difficulty must not be above the default \
+         stratum.maximum_difficulty, 4294967296"
+    );
+    assert!(
+        sample_with_difficulties(DEFAULT_MAXIMUM_DIFFICULTY, DEFAULT_MAXIMUM_DIFFICULTY, None)
+            .validate_stratum_difficulties()
+            .is_ok()
+    );
+    assert_eq!(
+        difficulty_error(&sample_with_difficulties(
+            DEFAULT_MAXIMUM_DIFFICULTY + 1,
+            DEFAULT_MAXIMUM_DIFFICULTY + 1,
+            None
+        )),
+        "stratum.minimum_difficulty must not be above the default \
+         stratum.maximum_difficulty, 4294967296"
     );
 }
