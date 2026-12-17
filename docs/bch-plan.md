@@ -61,12 +61,13 @@ move most BCH hashrate to the share chain.
    Pickaxe's default will be the local share chain plus the user's own node.
 8. **Not adopted: DATUM-style designs**, where an operator sets the coinbase
    outputs and holds small balances ([compare-datum-sv2.md](compare-datum-sv2.md)).
-9. **Donation and pool fee.** Every Bitcoin Cash node donates 1% of each
-   block it finds (1.5% until 2026-10-24), from the coinbase, to the project
-   address `bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k` unless
-   its operator changes it: `donation` sets the basis points and 0 opts out.
-   The address is fixed in the share chain's rules, so a donation cannot be
-   redirected. Public pool operators set their own `fee_address` and `fee`
+9. **Donation and pool fee.** A Bitcoin Cash node donates 1% of each
+   share's part (1.5% until 2026-10-24) to its `donation_address`, which the
+   sample configs set to the project address
+   `bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq`; `donation` sets the
+   basis points and 0 opts out. Since 2026-12-17 the address is a node
+   setting, as on upstream P2Poolv2, not a share-chain rule, so it can
+   change without a flag day; peers check only the rate. Public pool operators set their own `fee_address` and `fee`
    (1% if only the address is set), taken from what the donation leaves.
    Each is capped at 10% by the share chain (decision 13).
 10. **Rust stays the implementation.** Ideas from P2Pool v1, CashStratum and

@@ -62,6 +62,7 @@
         p2poolv2_bootstrap_address: "{{ instance.bootstrap_address }}"
         p2poolv2_miner_address: "{{ instance.miner_address | default('') }}"
         p2poolv2_solo_address: "{{ instance.solo_address | default('') }}"
+        p2poolv2_donation_address: "{{ instance.donation_address | default('') }}"
         p2poolv2_donation: "{{ instance.donation | default('') }}"
         p2poolv2_fee_address: "{{ instance.fee_address | default('') }}"
         p2poolv2_fee: "{{ instance.fee | default('') }}"

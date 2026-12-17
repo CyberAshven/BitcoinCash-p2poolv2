@@ -70,7 +70,7 @@ through `bitcoin_block_difficulty`).
 For a share or uncle with gross credited weight `w`, donation fraction `d`
 and fee fraction `f`, the weights are:
 
-- `d * w` to the built-in P2Pool donation key;
+- `d * w` to that share's own donation address;
 - `f * (1 - d) * w` to that share's own fee address;
 - `(1 - f) * (1 - d) * w` to its payee.
 

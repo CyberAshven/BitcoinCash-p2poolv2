@@ -47,8 +47,8 @@ to where the page looks for them. Run
 
 ## The donate section
 
-The section shows the P2Pool donation address, `BITCOIN_CASH_DONATION_ADDRESS`
-in `p2poolv2_config`, twice: as a plain CashAddr and in its CashTokens
+The section shows the P2Pool donation address, `PROJECT_DONATION_ADDRESS`
+in `p2poolv2_tools/src/donate_qr.rs`, twice: as a plain CashAddr and in its CashTokens
 token-aware form (`z...`), which names the same key. Each has a QR code and
 an "Open in wallet" link, a `bitcoincash:` URI. GitHub's Sponsor button
 (`.github/FUNDING.yml`) links here, to `#donate`.
@@ -105,7 +105,7 @@ moves:
 | Share trading tested in-process, not yet through BCHN | `docs/atomic-swap/bch-share-trading.md`, "Status and limits" |
 | Stratum V2 port 3336, Stratum V1 refused on every network, `p2p=`, share address prefixes | `config.sample.toml`, `docs/bch-quickstart.md` |
 | The dated chipnet and regtest results, and the "Not yet" list | `docs/bch-design.md`, "Open" in `docs/bch-plan.md` |
-| The donation address and its token-aware form; a miner's own donation, 0 to 10%, with `donation=` | `BITCOIN_CASH_DONATION_ADDRESS` in `p2poolv2_config`, `docs/miner-options.md` (the tests check the addresses) |
+| The donation address and its token-aware form; a miner's own donation, 0 to 10%, with `donation=` | `PROJECT_DONATION_ADDRESS` in `p2poolv2_tools/src/donate_qr.rs`, `donation_address` in `config.sample.toml`, `docs/miner-options.md` (the tests check the addresses) |
 
 Keep "Measured" for things that ran, with their dates, and put everything
 else under "Not yet". The page says the code is alpha and runs on chipnet;

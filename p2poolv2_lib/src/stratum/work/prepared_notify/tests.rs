@@ -1203,7 +1203,7 @@ async fn each_miner_s_job_carries_the_root_of_their_own_leaves() {
         hashes::sha256d::Hash::hash(first.script_pubkey().as_bytes()).to_byte_array()
     );
     let donation_script =
-        crate::config::bitcoin_cash_donation_address(crate::config::BitcoinCashNetwork::Regtest)
+        crate::config::example_donation_address(crate::config::BitcoinCashNetwork::Regtest)
             .script_pubkey();
     assert_eq!(
         first_tokens.entries[0].split,

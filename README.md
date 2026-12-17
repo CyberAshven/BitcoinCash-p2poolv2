@@ -345,14 +345,15 @@ checks.
 
 P2Poolv2 for Bitcoin Cash is free, open-source software. Donations keep
 its development going. Send BCH, or CashTokens, to the project's
-donation address, the one the pool's own donation pays in each block it
-finds (1% by default; see [miner options](docs/miner-options.md) to
-choose your own):
+donation address. The sample configs set it as `donation_address`, so a
+node that keeps them donates 1% of each share's part there; an operator may
+change or remove it, and a miner may choose their own donation (see
+[miner options](docs/miner-options.md)):
 
-- BCH: `bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k`
+- BCH: `bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq`
 
 - CashTokens-aware, the same key:
-  `bitcoincash:zze95tc2dqrnltvxfa5yhunwx5952f34fvflmylut9`
+  `bitcoincash:zq7zv4hntp8rfx55eryvtwu2znhn8j33c56faxxw3n`
 
 The landing page's [donate
 section](https://cyberashven.github.io/BitcoinCash-p2poolv2/#donate)

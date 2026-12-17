@@ -844,7 +844,7 @@ pub fn test_bch_prepared_for_template(template: BlockTemplate) -> Arc<PreparedNo
 }
 
 /// The reusable BCH payout snapshot on a node that donates `donation` basis
-/// points to the built-in regtest donation address and takes `fee` basis
+/// points to the example regtest donation address and takes `fee` basis
 /// points to `fee_address`.
 #[cfg(any(test, feature = "test-utils"))]
 pub fn test_bch_prepared_with_cuts(
@@ -866,7 +866,7 @@ pub fn test_bch_prepared_with_cuts(
     ));
     let weights = HashMap::from([(first, 1), (second, 3)]);
     let donation_address = donation.map(|_| {
-        crate::config::bitcoin_cash_donation_address(crate::config::BitcoinCashNetwork::Regtest)
+        crate::config::example_donation_address(crate::config::BitcoinCashNetwork::Regtest)
     });
     test_bch_prepared_with_weights_and_cuts(
         template,
@@ -931,7 +931,7 @@ pub fn test_bch_prepared_with_tokens(
     ));
     let weights = HashMap::from([(first, 1), (second, 3)]);
     let donation_address = donation.map(|_| {
-        crate::config::bitcoin_cash_donation_address(crate::config::BitcoinCashNetwork::Regtest)
+        crate::config::example_donation_address(crate::config::BitcoinCashNetwork::Regtest)
     });
     test_bch_prepared_with_weights_and_cuts(
         template,
@@ -1083,7 +1083,7 @@ fn test_bch_prepared_on(
             .fee(fee)
             .include_merge_mining(true)
             .merge_tokens(merge_tokens)
-            .miner_donations(Some(crate::config::bitcoin_cash_donation_address(
+            .miner_donations(Some(crate::config::example_donation_address(
                 crate::config::BitcoinCashNetwork::Regtest,
             )))
             .build()
