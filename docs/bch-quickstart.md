@@ -142,7 +142,7 @@ dial_peers = ["/ip4/203.0.113.1/tcp/6886", "/dns4/pool.example.com/tcp/6886"]
 
 Port 6886 is chipnet's; mainnet nodes listen on 6884. A Bitcoin Cash node
 takes the DNS seeds of its `bitcoin_cash_network`
-([P2P network](p2p-network.md#dns-seeds)): chipnet has one, mainnet none yet.
+([P2P network](p2p-network.md#dns-seeds)): chipnet and mainnet have one each.
 Without seeds, `dial_peers` or
 [Nostr discovery](p2p-network.md#finding-peers-through-nostr) the node only
 waits to be dialed. Once connected it dials peers it learns of
