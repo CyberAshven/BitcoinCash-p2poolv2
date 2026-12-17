@@ -15,7 +15,7 @@ outputs it does not have yet. Message layouts are in
 are in [05-validation.md](05-validation.md); the limits are summarised in
 [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
 
-Source of truth: commit `30e20bf5` (branch `alpha`). All paths are relative
+Source of truth: commit `35b1c102` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Terms and what is protocol
@@ -689,10 +689,10 @@ travel. The receiver
    handles it as a plain body (section 6).
 2. Rebuilds the outputs from the PPLNS window anchored at the share's
    parent, the header and the carried total, and keeps the coinbase input
-   as sent (`lib/shares/validation/mod.rs:2157`,
+   as sent (`lib/shares/validation/mod.rs:2168`,
    `rebuild_coinbase_without_payouts`).
 3. **Protocol:** goes on only if the rebuilt coinbase's txid equals the
-   txid the header's coinbase proof gives (`validation/mod.rs:2186`). The
+   txid the header's coinbase proof gives (`validation/mod.rs:2197`). The
    proof of work commits to that txid, so the rebuilt coinbase is the
    coinbase the miner hashed.
 4. On success, continues with the weak hash list as in section 9.

@@ -16,7 +16,7 @@ from them and compares it byte for byte
 ([06-coinbase-and-commitments.md](06-coinbase-and-commitments.md),
 section 9).
 
-Source of truth: commit `30e20bf5` (branch `alpha`). All paths are relative
+Source of truth: commit `35b1c102` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 All arithmetic in this section is on unsigned integers. "u128" means a

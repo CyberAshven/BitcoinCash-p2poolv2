@@ -17,7 +17,7 @@ It does not cover how the target values are computed (section
 the header batch that leaves out a field ([02](02-wire-messages.md),
 [08](08-sync-and-relay.md)).
 
-Source of truth: commit `30e20bf5` (branch `alpha`). All paths are relative
+Source of truth: commit `35b1c102` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding primitives
@@ -356,7 +356,7 @@ of 0); field 6 is absent.
 (`build_sharechain_coinbase_for_witness_root`,
 `lib/shares/transactions/coinbase.rs:66`), and a share whose first
 transaction differs from it is refused (`validate_body_matches_header`,
-`lib/shares/validation/mod.rs:2018`). For a cash owner:
+`lib/shares/validation/mod.rs:2029`). For a cash owner:
 
 | Field | Value |
 |---|---|
@@ -485,7 +485,7 @@ entries and the group counts add up to `weak_count`
 | Rule | Value | Source |
 |---|---|---|
 | Uncles a header names | at most 3; checked at decode, on arrival and in full validation | `MAX_UNCLES`, `lib/shares/validation/mod.rs:196`; `lib/shares/share_block/mod.rs:467` |
-| Repeats | none in one header | `validate_uncles`, `lib/shares/validation/mod.rs:2334` |
+| Repeats | none in one header | `validate_uncles`, `lib/shares/validation/mod.rs:2345` |
 | Height | below the nephew, and at most 3 below it (`nephew_height - uncle_height <= 3`, nephew height = parent height + 1) | `MAX_UNCLES_DEPTH`, `lib/store/dag_store.rs:19`; `validate_uncle_positions`, `lib/shares/validation/mod.rs:1214` |
 | Ancestry | not one of the nephew's 3 nearest ancestors | same |
 | One nephew (`uncle-once`) | not already named by one of those 3 ancestors | same; `BCH_UNCLE_ONCE_RULE_TAG`, line 204 |
