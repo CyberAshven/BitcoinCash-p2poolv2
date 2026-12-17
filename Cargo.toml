@@ -34,7 +34,7 @@ repository = "https://github.com/CyberAshven/BitcoinCash-p2poolv2"
 keywords = ["bitcoin", "mining", "pool", "p2p"]
 categories = ["cryptography::cryptocurrencies"]
 exclude=["tests"]
-rust-version = "1.88"
+rust-version = "1.89"
 publish = false
 
 [profile.release]

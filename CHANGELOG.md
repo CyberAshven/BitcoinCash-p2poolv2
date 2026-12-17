@@ -416,6 +416,17 @@ format and genesis re-pin.
 
 ### Changed
 
+- The CLI `gen-auth` command refuses a user name containing a colon, which
+  basic authentication cannot carry, before it writes any file. From
+  upstream p2poolv2.
+- The minimum supported Rust version is 1.89, which `aes` 0.9.4, pulled in
+  by `snow`, already needed.
+- The config refuses stratum difficulties that cannot work together: a
+  zero `start_difficulty`, `minimum_difficulty` or `maximum_difficulty`, a
+  minimum above the maximum, and a start below the minimum or above the
+  maximum. An unset `maximum_difficulty` is checked as its default, 2^32.
+  The node and the sim stop at start with a message naming the setting.
+  Taken from upstream p2poolv2, with the default maximum added here.
 - The libp2p timeouts and limits a compatible peer must match are set in
   code, with a test pinning each built configuration: the request-response
   timeout (10 s) and concurrent streams per connection (100), the Ping
@@ -748,6 +759,23 @@ format and genesis re-pin.
   `NotFound`, and a `NotFound` sent as a request with `Ack`, so the sender
   no longer waits for its request timeout. Node policy only: no share-chain
   rule or wire change (#263).
+- A `getdifficulty` reply that is not a number returns an error instead of
+  panicking, which stopped the node at start. From upstream p2poolv2.
+- An address listed more than once in `dial_peers` gets one reconnect and
+  one backoff instead of one for each entry, which started duplicate dials.
+  From upstream p2poolv2.
+- `best_share_ever` in the pool stats is kept across restarts; it was
+  saved but reset to zero on load. Same change as upstream p2poolv2 pull
+  request 925.
+- The sim prints a config load error on stderr; before, it exited with
+  nothing printed, because logging was not set up yet. From upstream
+  p2poolv2.
+- A candidate chain reorg from the confirmed chain removed the candidate
+  index entries of the confirmed blocks it passed. When an invalid share
+  then left no candidate above the confirmed tip, the top candidate pointed
+  at an empty height and reading it failed. Confirmed blocks now keep
+  their entries. Tests from upstream p2poolv2 pull request 944, which our
+  earlier fix for stale candidate marks already covered in part.
 - A peer that pushes a share dated more than 120 seconds ahead of this
   node's clock is no longer disconnected. The share is dropped, as before,
   and accepted when offered again once its time has come; an honest peer
@@ -958,6 +986,8 @@ format and genesis re-pin.
 
 ### Security
 
+- Updated `snow` to 0.10.3 for RUSTSEC-2026-0626, in the workspace and the
+  fuzz crate lockfiles. From upstream p2poolv2.
 - The Docker sample serves the API on `127.0.0.1` instead of every address
   of the host, and the node warns at start when its API answers other
   computers with no login, on every network but regtest. With no login every

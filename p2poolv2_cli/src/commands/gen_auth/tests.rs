@@ -112,3 +112,22 @@ fn test_execute_refuses_before_writing_anything() {
         "kept\n"
     );
 }
+
+#[test]
+fn test_execute_rejects_username_with_colon() {
+    // Basic authentication cannot carry a colon in the user name, so the run
+    // stops with no file written.
+    let dir = tempfile::tempdir().unwrap();
+    let password_path = dir.path().join("api-password.txt");
+    let credentials_path = dir.path().join("api-credentials.toml");
+    let error = execute(
+        "pool:admin".to_string(),
+        None,
+        &password_path,
+        &credentials_path,
+    )
+    .unwrap_err();
+    assert_eq!(error.to_string(), "Username must not contain ':'");
+    assert!(!password_path.exists());
+    assert!(!credentials_path.exists());
+}

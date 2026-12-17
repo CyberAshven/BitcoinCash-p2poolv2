@@ -4,7 +4,9 @@
 
 use super::*;
 use p2poolv2_wallet::bch_share::{BchShareAddress, BchShareNetwork};
+use std::io::Write;
 use temp_env::{with_var, with_vars};
+use tempfile::Builder;
 use tokio_test::assert_err;
 
 /// The node key sits beside the store unless `node_key_path` names a
@@ -1540,4 +1542,280 @@ fn tls_listener_absent_parses_as_before() {
     assert!(parsed.tls_port.is_none());
     assert!(parsed.tls_cert_path.is_none());
     assert!(parsed.tls_key_path.is_none());
+}
+
+#[test]
+fn validate_accepts_sample_stratum_difficulties() {
+    let config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+
+    assert!(config.validate_stratum_difficulties().is_ok());
+}
+
+#[test]
+fn validate_rejects_zero_start_difficulty() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.start_difficulty = 0;
+
+    let error = config.validate_stratum_difficulties().unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "stratum.start_difficulty must be non-zero"
+    );
+}
+
+#[test]
+fn load_rejects_zero_start_difficulty_in_file() {
+    let sample = include_str!("../../config.sample.toml")
+        .replace("start_difficulty = 1000\n", "start_difficulty = 0\n");
+    let mut file = Builder::new().suffix(".toml").tempfile().unwrap();
+    file.write_all(sample.as_bytes()).unwrap();
+
+    let error = Config::load(file.path().to_str().unwrap()).unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "stratum.start_difficulty must be non-zero"
+    );
+}
+
+#[test]
+fn validate_rejects_zero_minimum_difficulty() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.minimum_difficulty = 0;
+
+    let error = config.validate_stratum_difficulties().unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "stratum.minimum_difficulty must be non-zero"
+    );
+}
+
+#[test]
+fn validate_rejects_zero_maximum_difficulty() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.maximum_difficulty = Some(0);
+
+    let error = config.validate_stratum_difficulties().unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "stratum.maximum_difficulty must be non-zero"
+    );
+}
+
+#[test]
+fn validate_accepts_equal_minimum_and_maximum_difficulty() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.start_difficulty = 100;
+    config.stratum.minimum_difficulty = 100;
+    config.stratum.maximum_difficulty = Some(100);
+
+    assert!(config.validate_stratum_difficulties().is_ok());
+}
+
+#[test]
+fn validate_rejects_start_difficulty_above_maximum() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.start_difficulty = 10000;
+    config.stratum.minimum_difficulty = 100;
+    config.stratum.maximum_difficulty = Some(5000);
+
+    let error = config.validate_stratum_difficulties().unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "stratum.start_difficulty must not be above stratum.maximum_difficulty"
+    );
+}
+
+#[test]
+fn validate_rejects_start_difficulty_below_minimum() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.start_difficulty = 50;
+    config.stratum.minimum_difficulty = 100;
+
+    let error = config.validate_stratum_difficulties().unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "stratum.start_difficulty must not be below stratum.minimum_difficulty"
+    );
+}
+
+#[test]
+fn validate_accepts_start_difficulty_equal_to_minimum_and_maximum_bounds() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.minimum_difficulty = 100;
+    config.stratum.maximum_difficulty = Some(5000);
+
+    config.stratum.start_difficulty = 100;
+    assert!(config.validate_stratum_difficulties().is_ok());
+
+    config.stratum.start_difficulty = 5000;
+    assert!(config.validate_stratum_difficulties().is_ok());
+}
+
+#[test]
+fn validate_accepts_start_difficulty_above_minimum_without_maximum() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.start_difficulty = 1_000_000_000;
+    config.stratum.minimum_difficulty = 100;
+    config.stratum.maximum_difficulty = None;
+
+    assert!(config.validate_stratum_difficulties().is_ok());
+}
+
+#[test]
+fn validate_rejects_minimum_difficulty_above_maximum() {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.minimum_difficulty = 100;
+    config.stratum.maximum_difficulty = Some(50);
+
+    let error = config.validate_stratum_difficulties().unwrap_err();
+
+    assert_eq!(
+        error.to_string(),
+        "stratum.minimum_difficulty must not be above stratum.maximum_difficulty"
+    );
+}
+
+/// The sample config with the stratum difficulties set, parsed but not
+/// validated, for the difficulty boundary tests below.
+fn sample_with_difficulties(start: u64, minimum: u64, maximum: Option<u64>) -> Config {
+    let mut config: Config = config::Config::builder()
+        .add_source(config::File::with_name("../config.sample.toml"))
+        .build()
+        .unwrap()
+        .try_deserialize()
+        .unwrap();
+    config.stratum.start_difficulty = start;
+    config.stratum.minimum_difficulty = minimum;
+    config.stratum.maximum_difficulty = maximum;
+    config
+}
+
+fn difficulty_error(config: &Config) -> String {
+    config
+        .validate_stratum_difficulties()
+        .unwrap_err()
+        .to_string()
+}
+
+/// One either side of each bound: a start one below the minimum or one
+/// above the maximum is refused, and so is a minimum one above the maximum.
+#[test]
+fn stratum_difficulty_bounds_are_checked_one_either_side() {
+    assert!(
+        sample_with_difficulties(100, 100, Some(5000))
+            .validate_stratum_difficulties()
+            .is_ok()
+    );
+    assert_eq!(
+        difficulty_error(&sample_with_difficulties(99, 100, Some(5000))),
+        "stratum.start_difficulty must not be below stratum.minimum_difficulty"
+    );
+    assert!(
+        sample_with_difficulties(5000, 100, Some(5000))
+            .validate_stratum_difficulties()
+            .is_ok()
+    );
+    assert_eq!(
+        difficulty_error(&sample_with_difficulties(5001, 100, Some(5000))),
+        "stratum.start_difficulty must not be above stratum.maximum_difficulty"
+    );
+    assert_eq!(
+        difficulty_error(&sample_with_difficulties(5001, 5001, Some(5000))),
+        "stratum.minimum_difficulty must not be above stratum.maximum_difficulty"
+    );
+    assert!(
+        sample_with_difficulties(1, 1, Some(1))
+            .validate_stratum_difficulties()
+            .is_ok()
+    );
+}
+
+/// An unset maximum is the cap parsing fills in, 2^32, so a start or a
+/// minimum above it is refused like one above a configured maximum.
+#[test]
+fn an_unset_maximum_difficulty_bounds_at_the_default_maximum() {
+    assert!(
+        sample_with_difficulties(DEFAULT_MAXIMUM_DIFFICULTY, 1, None)
+            .validate_stratum_difficulties()
+            .is_ok()
+    );
+    assert_eq!(
+        difficulty_error(&sample_with_difficulties(
+            DEFAULT_MAXIMUM_DIFFICULTY + 1,
+            1,
+            None
+        )),
+        "stratum.start_difficulty must not be above the default \
+         stratum.maximum_difficulty, 4294967296"
+    );
+    assert!(
+        sample_with_difficulties(DEFAULT_MAXIMUM_DIFFICULTY, DEFAULT_MAXIMUM_DIFFICULTY, None)
+            .validate_stratum_difficulties()
+            .is_ok()
+    );
+    assert_eq!(
+        difficulty_error(&sample_with_difficulties(
+            DEFAULT_MAXIMUM_DIFFICULTY + 1,
+            DEFAULT_MAXIMUM_DIFFICULTY + 1,
+            None
+        )),
+        "stratum.minimum_difficulty must not be above the default \
+         stratum.maximum_difficulty, 4294967296"
+    );
 }
