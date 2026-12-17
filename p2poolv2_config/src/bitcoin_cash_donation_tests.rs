@@ -178,19 +178,43 @@ fn bitcoin_cash_accepts_a_zero_donation_without_an_address() {
     let parsed = config.parse().unwrap();
     assert_eq!(parsed.donation, None);
     assert!(parsed.miner_donation_address().is_none());
+    assert_eq!(parsed.ignored_donation, None);
 }
 
-/// One basis point with nowhere to pay it is refused.
+/// One basis point with nowhere to pay it is ignored, not refused, so a
+/// config written before `donation_address` existed still starts: the node
+/// donates nothing and reports the ignored rate.
 #[test]
-fn bitcoin_cash_rejects_a_donation_without_an_address() {
+fn bitcoin_cash_ignores_a_donation_without_an_address() {
     let mut config = chipnet_config();
     config.donation = Some(1);
-    let error = config.parse().unwrap_err();
-    assert!(
-        error.message.contains("needs a donation_address"),
-        "unexpected message: {}",
-        error.message
+    let parsed = config.parse().unwrap();
+    assert_eq!(parsed.donation, None);
+    assert!(parsed.donation_address().is_none());
+    assert!(parsed.miner_donation_address().is_none());
+    assert_eq!(parsed.ignored_donation, Some(1));
+}
+
+/// The 1% default a pre-`donation_address` config wrote is ignored the same
+/// way, and the cap still applies to it.
+#[test]
+fn bitcoin_cash_ignores_the_default_donation_without_an_address() {
+    let with_donation = |basis_points| {
+        let mut config = chipnet_config();
+        config.donation = Some(basis_points);
+        config.parse()
+    };
+    let parsed = with_donation(DEFAULT_BITCOIN_CASH_DONATION).unwrap();
+    assert_eq!(parsed.donation, None);
+    assert_eq!(parsed.ignored_donation, Some(DEFAULT_BITCOIN_CASH_DONATION));
+
+    assert_eq!(
+        with_donation(MAX_BITCOIN_CASH_CUT)
+            .unwrap()
+            .ignored_donation,
+        Some(MAX_BITCOIN_CASH_CUT)
     );
+    assert!(with_donation(MAX_BITCOIN_CASH_CUT + 1).is_err());
 }
 
 #[test]

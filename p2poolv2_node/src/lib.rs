@@ -457,6 +457,11 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             ),
             _ => info!("Bitcoin Cash donation is off."),
         }
+        if let Some(basis_points) = stratum_config.ignored_donation {
+            warn!(
+                "donation = {basis_points} is ignored: no donation_address is set, so this node donates nothing. Set donation_address to donate, or remove donation."
+            );
+        }
     }
 
     let exit_sender_gbt = exit_sender.clone();

@@ -591,6 +591,10 @@ pub struct StratumConfig<State = Raw> {
     /// `donation` is 0. `None` on Bitcoin and without `donation_address`.
     #[serde(skip)]
     pub miner_donation_address_parsed: Option<PayoutAddress>,
+    /// A Bitcoin Cash `donation` above 0 set without `donation_address`.
+    /// The node donates nothing and says so at start; `None` otherwise.
+    #[serde(skip)]
+    pub ignored_donation: Option<u16>,
     #[serde(skip)]
     pub fee_address_parsed: Option<PayoutAddress>,
     #[serde(skip)]
@@ -643,7 +647,7 @@ impl StratumConfig<Raw> {
         )?;
 
         // A Bitcoin Cash donation_address alone takes the default donation,
-        // and a donation with nowhere to pay it is an error
+        // and a donation with nowhere to pay it is ignored with a warning
         // (`resolve_donation`). Bitcoin keeps upstream's both-or-neither rule.
         if self.chain == Chain::Bitcoin
             && self.donation_address.is_some() != self.donation.is_some()
@@ -774,6 +778,7 @@ impl StratumConfig<Raw> {
             address: donation_address_parsed,
             basis_points: donation,
             miner_address: miner_donation_address_parsed,
+            ignored_basis_points: ignored_donation,
         } = resolve_donation(
             self.chain,
             self.network,
@@ -795,7 +800,9 @@ impl StratumConfig<Raw> {
             (_, _, fee) => fee,
         };
 
-        validate_cuts(self.chain, donation, fee)?;
+        // An ignored donation is still held to the cap: a rate no node
+        // could pay is a typo, not a setting to keep.
+        validate_cuts(self.chain, donation.or(ignored_donation), fee)?;
         validate_light_templates(self.chain, self.template_source)?;
         let payout_level = self.payout_level.unwrap_or(DEFAULT_PAYOUT_LEVEL);
         if payout_level < MIN_PAYOUT_LEVEL {
@@ -872,6 +879,7 @@ impl StratumConfig<Raw> {
             bootstrap_address_parsed: Some(bootstrap_address_parsed),
             donation_address_parsed,
             miner_donation_address_parsed,
+            ignored_donation,
             fee_address_parsed,
             miner_address_parsed,
             bch_miner_address,
@@ -1330,6 +1338,9 @@ struct ResolvedDonation {
     /// The address a miner's `donation=` pays; `None` refuses a miner's
     /// donation above 0.
     miner_address: Option<PayoutAddress>,
+    /// A Bitcoin Cash `donation` above 0 set without `donation_address`,
+    /// which the node ignores.
+    ignored_basis_points: Option<u16>,
 }
 
 /// Works out [`ResolvedDonation`] from the `donation_address` and `donation`
@@ -1356,7 +1367,7 @@ fn resolve_donation(
             Ok(ResolvedDonation {
                 address: parsed,
                 basis_points: donation,
-                miner_address: None,
+                ..ResolvedDonation::default()
             })
         }
         Chain::BitcoinCash => {
@@ -1364,15 +1375,13 @@ fn resolve_donation(
                 message: "bitcoin_cash_network is required when chain is bitcoin-cash".to_string(),
             })?;
             let Some(address) = donation_address else {
-                return match donation {
-                    None | Some(0) => Ok(ResolvedDonation::default()),
-                    Some(basis_points) => Err(ConfigError {
-                        message: format!(
-                            "donation = {basis_points} needs a donation_address to pay. Set \
-                             donation_address, or remove donation"
-                        ),
-                    }),
-                };
+                // A donation with nowhere to pay it is ignored, not refused:
+                // configs written before donation_address existed set only
+                // donation, and the node must still start with them.
+                return Ok(ResolvedDonation {
+                    ignored_basis_points: donation.filter(|basis_points| *basis_points > 0),
+                    ..ResolvedDonation::default()
+                });
             };
             let configured =
                 parse_payout_address(address, chain, network, Some(bitcoin_cash_network))?;
@@ -1385,6 +1394,7 @@ fn resolve_donation(
                     address: Some(configured.clone()),
                     basis_points: Some(basis_points),
                     miner_address: Some(configured),
+                    ignored_basis_points: None,
                 }),
             }
         }
@@ -1467,6 +1477,7 @@ impl StratumConfig<Raw> {
             bootstrap_address_parsed: None,
             donation_address_parsed: None,
             miner_donation_address_parsed: None,
+            ignored_donation: None,
             fee_address_parsed: None,
             miner_address_parsed: None,
             bch_miner_address: None,
