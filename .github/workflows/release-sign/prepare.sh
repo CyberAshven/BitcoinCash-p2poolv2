@@ -2,8 +2,9 @@
 # Fetch, check and stage the release set for signing. Read-only against GitHub.
 # Env: EVENT TAG HEAD_SHA REPO WORK GITHUB_OUTPUT GH_TOKEN
 # Writes ready=true|false (and dir=<path> when ready) to $GITHUB_OUTPUT.
-# Exits 1 only on a refuse or a checksum mismatch.
+# Exits 1 on a refuse, a checksum mismatch or a failed GitHub API call.
 set -euo pipefail
+shopt -s inherit_errexit
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=lib.sh
@@ -43,14 +44,23 @@ case "$status" in
   *) ancestor=no ;;
 esac
 
+# Prints yes or no. Returns 1 when the API call or its answer fails, so a
+# GitHub outage turns the job red instead of a green "wait".
 workflow_ok() {
-  local n
-  n=$(gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$TAG_SHA&event=push&status=success" |
-    jq --arg tag "$TAG" '[.workflow_runs[] | select(.head_branch == $tag)] | length')
+  local runs n
+  runs=$(gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$TAG_SHA&event=push&status=success") || return 1
+  n=$(jq --arg tag "$TAG" '[.workflow_runs[] | select(.head_branch == $tag)] | length' <<<"$runs") || return 1
+  [[ "$n" =~ ^[0-9]+$ ]] || return 1
   if [ "$n" -gt 0 ]; then echo yes; else echo no; fi
 }
-release_ok=$(workflow_ok release.yml)
-windows_ok=$(workflow_ok release-windows.yml)
+if ! release_ok=$(workflow_ok release.yml); then
+  echo "could not list Release runs" >&2
+  exit 1
+fi
+if ! windows_ok=$(workflow_ok release-windows.yml); then
+  echo "could not list Release Windows runs" >&2
+  exit 1
+fi
 
 decision=$(decide "$EVENT" "$TAG" "$HEAD_SHA" "$TAG_SHA" "$ancestor" "$release_ok" "$windows_ok")
 echo "$decision" >&2

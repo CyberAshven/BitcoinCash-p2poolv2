@@ -1,8 +1,13 @@
 #!/usr/bin/env bash
-# Unit tests for lib.sh. Needs only bash, jq and coreutils.
+# Tests for lib.sh, prepare.sh and upload.sh. Needs only bash, jq and
+# coreutils. A stand-in gh on PATH answers every GitHub call; the real gh is
+# never run.
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 FIXTURES="$HERE/fixtures"
+TMPDIR="$(mktemp -d)"
+export TMPDIR
+trap 'rm -rf "$TMPDIR"' EXIT
 # shellcheck source=lib.sh
 . "$HERE/lib.sh"
 
@@ -49,6 +54,67 @@ test_already_signed_when_sums_and_json_match() { n=$(mktemp -d); p=$(mktemp -d);
   echo j2 >"$n/release.json"; ! already_signed "$n" "$p"; }
 test_not_signed_without_bundle() { n=$(mktemp -d); p=$(mktemp -d); echo s | tee "$n/SHA256SUMS.txt" >"$p/SHA256SUMS.txt"
   echo j | tee "$n/release.json" >"$p/release.json"; ! already_signed "$n" "$p"; }
+
+# mkstub: a directory holding a stand-in gh in bin/. `gh api PATH` prints
+# api/<PATH with / ? & = as _>, or fails like a 404 when that file is absent.
+# `gh release download` copies release/*. Every call is logged to calls.
+mkstub() { local s; s=$(mktemp -d); mkdir -p "$s/bin" "$s/api" "$s/release"
+  cat >"$s/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+s="$(cd "$(dirname "$0")/.." && pwd)"
+printf '%s\n' "$*" >>"$s/calls"
+if [ "${1:-}" = api ]; then
+  shift; path='' q=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -H) shift 2 ;;
+      -q) q="$2"; shift 2 ;;
+      *) path="$1"; shift ;;
+    esac
+  done
+  f="$s/api/$(printf '%s' "$path" | tr '/?&=' '____')"
+  if [ ! -f "$f" ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+  if [ -n "$q" ]; then jq -r "$q" "$f"; else cat "$f"; fi
+elif [ "${1:-} ${2:-}" = "release download" ]; then
+  shift 2; dir=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -D) dir="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  cp "$s"/release/* "$dir"/
+elif [ "${1:-} ${2:-}" = "release upload" ]; then
+  exit 0
+else
+  echo "stub gh: unexpected call: $*" >&2; exit 1
+fi
+EOF
+  chmod +x "$s/bin/gh"; echo "$s"; }
+# stub_api STUB PATH: stdin becomes the answer to `gh api PATH`.
+stub_api() { cat >"$1/api/$(printf '%s' "$2" | tr '/?&=' '____')"; }
+SHA_A=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+# stub_base STUB: the tag v0.0.1-alpha resolves to SHA_A, which is on main.
+stub_base() {
+  echo "{\"sha\":\"$SHA_A\"}" | stub_api "$1" repos/o/r/commits/v0.0.1-alpha
+  echo '{"status":"ahead"}' | stub_api "$1" "repos/o/r/compare/$SHA_A...main"; }
+runs_path() { echo "repos/o/r/actions/workflows/$1/runs?head_sha=$SHA_A&event=push&status=success"; }
+# run_prepare STUB EVENT TAG HEAD_SHA: run prepare.sh against the stub.
+run_prepare() { ( PATH="$1/bin:$PATH" EVENT="$2" TAG="$3" HEAD_SHA="$4" REPO=o/r WORK="$1/work" \
+  GITHUB_OUTPUT="$1/out" bash "$HERE/prepare.sh" ) >"$1/stdout" 2>"$1/stderr"; }
+not_ready_out() { ! grep -q '^ready=true$' "$1/out" 2>/dev/null; }
+
+test_prepare_fails_when_gh_fails() { s=$(mkstub); ! run_prepare "$s" push v0.0.1-alpha "$SHA_A" && not_ready_out "$s"; }
+test_prepare_fails_when_runs_list_fails() { s=$(mkstub); stub_base "$s"
+  ! run_prepare "$s" push v0.0.1-alpha "$SHA_A" && not_ready_out "$s"; }
+test_prepare_fails_when_runs_list_is_not_json() { s=$(mkstub); stub_base "$s"
+  echo '<html>busy</html>' | stub_api "$s" "$(runs_path release.yml)"
+  echo '<html>busy</html>' | stub_api "$s" "$(runs_path release-windows.yml)"
+  ! run_prepare "$s" push v0.0.1-alpha "$SHA_A" && not_ready_out "$s"; }
+test_prepare_waits_when_no_runs_yet() { s=$(mkstub); stub_base "$s"
+  echo '{"total_count":0,"workflow_runs":[]}' | stub_api "$s" "$(runs_path release.yml)"
+  echo '{"total_count":0,"workflow_runs":[]}' | stub_api "$s" "$(runs_path release-windows.yml)"
+  run_prepare "$s" push v0.0.1-alpha "$SHA_A" && grep -qx 'ready=false' "$s/out" && grep -qx 'wait Release' "$s/stderr"; }
 
 pass=0 fail=0
 for t in $(declare -F | awk '{print $3}' | grep '^test_'); do
