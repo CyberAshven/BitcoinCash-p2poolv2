@@ -107,3 +107,54 @@ already_signed() {
     cmp -s "$new/SHA256SUMS.txt" "$prev/SHA256SUMS.txt" &&
     cmp -s "$new/release.json" "$prev/release.json"
 }
+
+# newest_tag_run TAG SHA < RUNS_LIST: prints the newest successful push run
+# for TAG at SHA from a workflow runs list, or nothing when there is none.
+# Fails when the answer is not one runs list.
+newest_tag_run() {
+  jq -cn --arg tag "$1" --arg sha "$2" '
+    input
+    | if (.workflow_runs | type) != "array" then error("not a workflow runs list") else . end
+    | [.workflow_runs[]
+       | select(.head_branch == $tag and .head_sha == $sha and .event == "push" and .conclusion == "success")]
+    | sort_by(.created_at, .id) | last // empty'
+}
+
+# assets_built_by_ci RELEASE RELEASE_RUN WINDOWS_RUN: files holding the
+# release object and the two run objects. Every asset except the signed set
+# must be uploaded by github-actions[bot] (id 41898282) and last updated
+# inside [created_at, updated_at] of the run that builds it: Release Windows
+# for the Windows zip and its .sha256, Release for the rest. Otherwise
+# returns 1 naming the first offending asset.
+assets_built_by_ci() {
+  local bad
+  bad=$(jq -rn --argjson bot 41898282 --arg zip p2poolv2_node-x86_64-pc-windows-msvc.zip \
+    --slurpfile rel "$1" --slurpfile run "$2" --slurpfile win "$3" '
+    def window_ok: type == "object" and (.created_at | type) == "string" and (.updated_at | type) == "string";
+    if ($rel[0].assets | type) != "array" then "the release has no assets list"
+    else
+      [$rel[0].assets[]
+       | select(.name | IN("release.json", "SHA256SUMS.txt", "SHA256SUMS.txt.sigstore.json") | not)
+       | (if .name == $zip or .name == $zip + ".sha256" then $win[0] else $run[0] end) as $r
+       | if ($r | window_ok | not) then "\(.name): no successful run to check it against"
+         elif .uploader.id != $bot then "\(.name): uploaded by \(.uploader.login // "unknown"), not github-actions[bot]"
+         elif (.updated_at | type) != "string" or .updated_at < $r.created_at or .updated_at > $r.updated_at
+         then "\(.name): updated \(.updated_at), outside \($r.name // "its run") \($r.created_at) to \($r.updated_at)"
+         else empty end]
+      | first // empty
+    end') || { echo "could not read the release or run JSON" >&2; return 1; }
+  if [ -n "$bad" ]; then
+    echo "$bad" >&2
+    return 1
+  fi
+}
+
+# unlisted_assets RELEASE DIR: prints each file in DIR that the release
+# object does not list, such as an asset deleted after the download.
+unlisted_assets() {
+  local names name
+  names=$(jq -r '.assets[].name' "$1") || return 1
+  while IFS= read -r name; do
+    grep -qxF -- "$name" <<<"$names" || echo "$name"
+  done < <(find "$2" -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort)
+}

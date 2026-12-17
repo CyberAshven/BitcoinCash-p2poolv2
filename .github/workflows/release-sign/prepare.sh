@@ -60,23 +60,28 @@ case "$status" in
   *) ancestor=no ;;
 esac
 
-# Prints yes or no. Returns 1 when the API call or its answer fails, so a
-# GitHub outage turns the job red instead of a green "wait".
-workflow_ok() {
-  local runs n
+rm -rf "$WORK/runs" "$WORK/assets" "$WORK/prev" "$WORK/sign" "$WORK/src"
+mkdir -p "$WORK/runs" "$WORK/assets" "$WORK/prev" "$WORK/sign" "$WORK/src"
+
+# Saves the newest successful push run of workflow $1 for TAG at TAG_SHA to
+# $2, empty when there is none. Returns 1 when the API call or its answer
+# fails, so a GitHub outage turns the job red instead of a green "wait".
+save_run() {
+  local runs
   runs=$(gh api "repos/$REPO/actions/workflows/$1/runs?head_sha=$TAG_SHA&event=push&status=success") || return 1
-  n=$(jq --arg tag "$TAG" '[.workflow_runs[] | select(.head_branch == $tag)] | length' <<<"$runs") || return 1
-  [[ "$n" =~ ^[0-9]+$ ]] || return 1
-  if [ "$n" -gt 0 ]; then echo yes; else echo no; fi
+  newest_tag_run "$TAG" "$TAG_SHA" <<<"$runs" >"$2" || return 1
 }
-if ! release_ok=$(workflow_ok release.yml); then
+if ! save_run release.yml "$WORK/runs/release.json"; then
   echo "could not list Release runs" >&2
   exit 1
 fi
-if ! windows_ok=$(workflow_ok release-windows.yml); then
+if ! save_run release-windows.yml "$WORK/runs/release-windows.json"; then
   echo "could not list Release Windows runs" >&2
   exit 1
 fi
+release_ok=no windows_ok=no
+if [ -s "$WORK/runs/release.json" ]; then release_ok=yes; fi
+if [ -s "$WORK/runs/release-windows.json" ]; then windows_ok=yes; fi
 
 decision=$(decide "$EVENT" "$TAG" "$HEAD_SHA" "$TAG_SHA" "$ancestor" "$release_ok" "$windows_ok")
 echo "$decision" >&2
@@ -87,10 +92,11 @@ case "$decision" in
   *) echo "unexpected decision: $decision" >&2; exit 1 ;;
 esac
 
-rm -rf "$WORK/assets" "$WORK/prev" "$WORK/sign" "$WORK/src"
-mkdir -p "$WORK/assets" "$WORK/prev" "$WORK/sign" "$WORK/src"
-
 gh release download "$TAG" -R "$REPO" -D "$WORK/assets"
+# Read the release object after the download: an asset replaced before or
+# during the download then shows a later updated_at, and one deleted after
+# it shows up as unlisted.
+gh api "repos/$REPO/releases/tags/$TAG" >"$WORK/release-api.json"
 for f in "$WORK"/assets/SHA256SUMS.txt* "$WORK/assets/release.json"; do
   [ -e "$f" ] && mv "$f" "$WORK/prev/"
 done
@@ -104,6 +110,21 @@ count=$(expected_assets "$WORK/assets/dist-manifest.json" | wc -l)
 if [ "$count" -lt 3 ]; then
   echo "wait manifest lists too few assets ($count)" >&2
   not_ready
+fi
+
+# Sign only bytes that CI built at TAG_SHA: anyone with contents: write could
+# otherwise replace an archive and its .sha256 and get them signed.
+if ! assets_built_by_ci "$WORK/release-api.json" "$WORK/runs/release.json" "$WORK/runs/release-windows.json"; then
+  echo "refuse a release asset was not uploaded by CI at $TAG_SHA" >&2
+  exit 1
+fi
+if ! unlisted=$(unlisted_assets "$WORK/release-api.json" "$WORK/assets"); then
+  echo "could not read the release asset list" >&2
+  exit 1
+fi
+if [ -n "$unlisted" ]; then
+  echo "refuse downloaded assets the release no longer lists: $(echo "$unlisted" | tr '\n' ' ')" >&2
+  exit 1
 fi
 
 raw() {
