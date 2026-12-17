@@ -881,7 +881,7 @@ timers of this section:
 |---|---|---|---|
 | Current if confirmed tip is at most | 300 s old | `chain_store_handle.rs:48` | Policy |
 | Sync retry while not current | 60 s | `actor.rs:942` | Policy |
-| Block request timeout | 10 s (equal to the libp2p request timeout, `lib/node/behaviour/mod.rs:130`) | `block_fetcher/mod.rs:34` | Policy |
+| Block request timeout | 10 s (equal to the libp2p request timeout, `REQUEST_TIMEOUT_SECS` in `lib/node/behaviour/mod.rs`) | `block_fetcher/mod.rs:34` | Policy |
 | Weak share fetch timeout | 10 s | `weak_share_fetch.rs:47` | Policy |
 | Weak share fill wait | 10 s | `weak_share_fill.rs:30` | Policy |
 | Weak share announce interval | 200 ms | `actor.rs:462` | Policy |

@@ -28,14 +28,14 @@ specific to P2Poolv2 except the protocol strings of section 2.
 | Transport | TCP over IPv4 or IPv6 | `TCP_NODELAY` on | `lib/node/mod.rs:369`, `TcpConfig::default().nodelay(true)` |
 | Upgrade negotiation | multistream-select `/multistream/1.0.0` | Version 1 (the dialer waits for each confirmation) for the security and multiplexer upgrades | `lib/node/mod.rs:403`, `upgrade(Version::V1)` |
 | Security | `/noise` | `Noise_XX_25519_ChaChaPoly_SHA256` with the libp2p handshake payload; the prologue is the network prologue of section 2.5 | `lib/node/mod.rs:370`, `noise::Config::new(..).with_prologue(..)` |
-| Multiplexer | `/yamux/1.0.0` | Library defaults (512 streams per connection in yamux 0.14.1) | `lib/node/mod.rs:405`, `yamux::Config::default()` |
+| Multiplexer | `/yamux/1.0.0` | At most 512 streams per connection; a 1 GiB receive window per connection, reading after close, and data frames split at 16 KiB | `lib/node/mod.rs:405`; `yamux_config` and `YAMUX_MAX_STREAMS` in `lib/node/behaviour/mod.rs` |
 | Connection timeout | | Dial, security and multiplexer upgrade together within `dial_timeout_secs` (default and sample value 10 s), for outbound and inbound connections | `lib/node/mod.rs:422`, `SwarmBuilder::with_connection_timeout(..)`; `config.sample.toml:94` |
 | Identity | libp2p peer ID | ed25519 key pair, kept across restarts unless `ephemeral_node_key` | `lib/node/node_key.rs:7`, `:38`, `Keypair::generate_ed25519` |
 | Connection limits | (no wire protocol) | Section 8 | `lib/node/behaviour/mod.rs:99`, `connection_limits` |
 | Kademlia | `<prefix>/kad/1.0.0` (section 2.5) | Server mode, in-memory store, 60 s query timeout; used only to find peers | `lib/node/behaviour/mod.rs:76`-`85`, `KADEMLIA_QUERY_TIMEOUT_SECS` |
-| Identify | `/ipfs/id/1.0.0`, `/ipfs/id/push/1.0.0` | Protocol version is the network prologue; agent version `p2poolv2/<crate version>`; listen address changes pushed | `lib/node/behaviour/mod.rs:87`-`97` |
-| Ping | `/ipfs/ping/1.0.0` | Every 30 s, 20 s timeout (library default) | `lib/node/behaviour/mod.rs:27`, `PING_INTERVAL_SECS` |
-| Request-response | `<prefix>/1.1.0` (section 2.5) | One request and one response per stream; 10 s timeout; 100 concurrent streams per connection (library defaults) | `lib/node/behaviour/mod.rs:115`-`131`, `request_response::Config::default()` |
+| Identify | `/ipfs/id/1.0.0`, `/ipfs/id/push/1.0.0` | Protocol version is the network prologue; agent version `p2poolv2/<crate version>`; listen address changes pushed; an exchange every 5 min; answers of 100 peers cached | `lib/node/behaviour/mod.rs:87`-`97`; `identify_config`, `IDENTIFY_INTERVAL_SECS` and `IDENTIFY_CACHE_SIZE` there |
+| Ping | `/ipfs/ping/1.0.0` | Every 30 s, 20 s timeout | `lib/node/behaviour/mod.rs:27`, `PING_INTERVAL_SECS`; `ping_config` and `PING_TIMEOUT_SECS` there |
+| Request-response | `<prefix>/1.1.0` (section 2.5) | One request and one response per stream; 10 s timeout; 100 concurrent streams per connection | `lib/node/behaviour/mod.rs:115`-`131`; `request_response_config`, `REQUEST_TIMEOUT_SECS` and `MAX_CONCURRENT_REQUEST_STREAMS` there |
 
 There is no gossip protocol: no gossipsub and no floodsub. A node relays a
 share, a weak share or a share transaction by sending a request-response
@@ -45,6 +45,34 @@ Library versions at this commit (`Cargo.lock`): libp2p 0.57.1,
 libp2p-noise 0.47.0, libp2p-yamux 0.48.0 with yamux 0.14.1,
 libp2p-request-response 0.30.0, libp2p-identify 0.48.0, libp2p-ping 0.48.0,
 libp2p-kad 0.49.0, multistream-select 0.14.0.
+
+The timeouts and limits below are set in the reference node's code, not
+taken from libp2p defaults, so a libp2p upgrade cannot change them
+silently. Each keeps the value the node already ran with: the Ping
+interval was already set, and the rest are the libp2p 0.57.1 defaults they
+replaced. The functions and constants are in `lib/node/behaviour/mod.rs`;
+a test there pins each built configuration
+(`test_request_response_config_is_pinned`, `test_ping_config_is_pinned`,
+`test_identify_config_is_pinned`, `test_yamux_config_is_pinned`), so a
+change to any value fails the tests until this table changes with it.
+
+| Setting | Value | Set by |
+|---|---|---|
+| Request-response timeout, request and response together | 10 s | `REQUEST_TIMEOUT_SECS`, `request_response_config` |
+| Request-response streams open at once on one connection, inbound and outbound | 100 | `MAX_CONCURRENT_REQUEST_STREAMS`, `request_response_config` |
+| Ping interval | 30 s | `PING_INTERVAL_SECS`, `ping_config` |
+| Ping timeout | 20 s | `PING_TIMEOUT_SECS`, `ping_config` |
+| Identify interval | 5 min | `IDENTIFY_INTERVAL_SECS`, `identify_config` |
+| Identify cache | 100 peers | `IDENTIFY_CACHE_SIZE`, `identify_config` |
+| Yamux streams on one connection | 512 | `YAMUX_MAX_STREAMS`, `yamux_config` |
+| Yamux receive window, all streams of one connection together | 1 GiB (1073741824 bytes) | yamux default, pinned by `test_yamux_config_is_pinned` |
+| Yamux reading after the remote closes its side | on | yamux default, pinned by `test_yamux_config_is_pinned` |
+| Yamux data frame size when splitting a send | 16 KiB (16384 bytes) | yamux default, pinned by `test_yamux_config_is_pinned` |
+
+libp2p-yamux 0.48.0 can set only the stream count, so the last three are
+the yamux 0.14.1 defaults; their test fails if an upgrade changes them. The
+Identify interval stays below the 600 s idle timeout (section 7), which the
+build checks.
 
 A node SHOULD use an ed25519 identity key. The reference node only creates
 ed25519 keys; whether it verifies other key types in the Noise payload
@@ -322,13 +350,13 @@ and MAY support Kademlia.
   `lib/node/mod.rs:417`-`420`). A compatible peer MUST accept a request that
   arrives in the same flight as the protocol proposal. It MAY negotiate its
   own outbound streams either way.
-- A request and its response MUST complete within 10 s, the library default
-  the reference node keeps (`request_response::Config::default()`,
-  `lib/node/behaviour/mod.rs:130`; libp2p-request-response 0.30.0,
-  `request_timeout`). A slower exchange fails on the side that timed out.
+- A request and its response MUST complete within 10 s
+  (`REQUEST_TIMEOUT_SECS`, set in `request_response_config`,
+  `lib/node/behaviour/mod.rs`). A slower exchange fails on the side that
+  timed out.
 - The reference node runs at most 100 request-response streams at once on a
-  connection (library default `max_concurrent_streams`); a further inbound
-  stream is dropped.
+  connection (`MAX_CONCURRENT_REQUEST_STREAMS`, same place); a further
+  inbound stream is dropped.
 - Every request is answered by exactly one response message. Messages that
   carry no answer of their own are answered with `Ack`
   ([02](02-wire-messages.md), section 7).
@@ -423,11 +451,11 @@ outbound relay depends on it.
 | Item | Value | Source |
 |---|---|---|
 | Ping interval | 30 s | `PING_INTERVAL_SECS`, `lib/node/behaviour/mod.rs:27` |
-| Ping timeout | 20 s | libp2p-ping 0.48.0 `Config::new` |
+| Ping timeout | 20 s | `PING_TIMEOUT_SECS`, `lib/node/behaviour/mod.rs` |
 | Connection closed after | 3 reported ping failures | `PING_FAILURE_THRESHOLD`, `lib/node/connection_tracker.rs:22`; `handle_ping_event`, `lib/node/mod.rs:1222`-`1261` |
 | Ping not supported | Logged; not counted, connection kept | `lib/node/mod.rs:1233`-`1238` |
 | Idle connection closed after | 600 s with no stream in use | `IDLE_CONNECTION_TIMEOUT_SECS`, `lib/node/mod.rs:140` |
-| Identify interval | 5 min (library default) | libp2p-identify 0.48.0 `Config::new` |
+| Identify interval | 5 min | `IDENTIFY_INTERVAL_SECS`, `lib/node/behaviour/mod.rs` |
 
 A compatible peer SHOULD answer Ping and SHOULD support Identify. A peer
 without Ping is not disconnected for it. The reference node's comment on
@@ -463,9 +491,10 @@ limit are refused, not queued.
 
 - A port SHOULD use the reference values for the request timeout (10 s),
   concurrent request-response streams (100), the Ping timeout (20 s), the
-  Identify interval (5 min) and the Yamux settings. They come from libp2p
-  defaults, not from this repository; [#264](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/264) tracks setting them in
-  code so a libp2p upgrade cannot move them.
+  Identify interval (5 min) and the Yamux settings (section 1). The
+  reference node sets each in code, with a test pinning it, so a libp2p
+  upgrade cannot change them silently
+  ([#264](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/264)).
 - A port MUST use an ed25519 node identity key. Other key types depend on
   the libp2p features a reference node was built with.
 - A port MUST send its `Handshake` before any request on a connection.

@@ -406,6 +406,17 @@ format and genesis re-pin.
 
 ### Changed
 
+- The libp2p timeouts and limits a compatible peer must match are set in
+  code, with a test pinning each built configuration: the request-response
+  timeout (10 s) and concurrent streams per connection (100), the Ping
+  interval (30 s) and timeout (20 s), the Identify interval (5 minutes) and
+  cache (100 peers), and Yamux's 512 streams per connection. The Yamux
+  receive window (1 GiB), reading after close and 16 KiB frames, which
+  libp2p-yamux cannot set, are pinned by the same test, and the build fails
+  if the Identify interval reaches the 600-second idle timeout. Every value
+  is the one the node already ran with, so nothing changes on the wire; a
+  libp2p upgrade can no longer move them silently. The porting spec lists
+  them (section 01). No share-chain rule change (#264).
 - A Bitcoin Cash node whose `pool_signature` names no operator (unset,
   empty or the old default `P2Poolv2`) writes a generated operator name in
   the coinbase tag instead of `Unknown`: two words joined, such as
