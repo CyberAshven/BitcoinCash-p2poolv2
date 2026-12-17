@@ -18,6 +18,16 @@ format and genesis re-pin.
 
 ### Breaking
 
+- The Bitcoin Cash donation address is an ordinary node setting, as on
+  upstream P2Poolv2. `donation_address` takes any payout address of the
+  network, and peers check only the donation rate, not where it goes; the
+  rule tag gains `donation-any-address`, so every node upgrades together.
+  The built-in donation address is gone: a node with no `donation_address`
+  donates nothing and refuses a miner's `donation=` above 0. A `donation`
+  above 0 without an address is ignored with a warning at start, so older
+  configs still start. Set `donation_address` to keep donating; the sample configs and packages set the project address,
+  `bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq` on mainnet. The
+  new rule only allows more, so stores need no resync.
 - Miners connect over Stratum V2 only, on every chain and network, test
   networks included. The config refuses `port`, `tls_port`, `tls_cert_path`
   and `tls_key_path` and names the one to remove; `sv2_port` is required.
@@ -718,6 +728,15 @@ format and genesis re-pin.
 
 ### Fixed
 
+- A Stratum V2 connection that sends no work for 900 s is closed, counted
+  from connecting and then from its last work message: a share submission,
+  a custom job, a Job Declaration message, or a payout outputs or large
+  templates extension message. Before, a client that connected and stayed
+  silent, or only set up and opened channels, held its place under
+  `max_connections` until it closed, and enough of them refused every new
+  miner. The Stratum V1 code built for tests (`stratum-v1`) now times out
+  an authorized session that never submits a share 900 s after it
+  connected, as upstream's #873 asks.
 - A peer that pushes a share dated more than 120 seconds ahead of this
   node's clock is no longer disconnected. The share is dropped, as before,
   and accepted when offered again once its time has come; an honest peer

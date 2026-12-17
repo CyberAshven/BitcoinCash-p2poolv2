@@ -149,7 +149,7 @@ all four hashes and tags); it MUST NOT use the Bitcoin Cash genesis block hash.
 
 ### 2.4 Rule tag and message tag
 
-The rule tag is 23 segments joined by `/`, in this order
+The rule tag is 24 segments joined by `/`, in this order
 (`share_chain_rule_tag`, `lib/node/behaviour/request_response.rs:68`-`79`).
 Each segment is built from the constants of its rule, so a rule change
 changes the string.
@@ -179,6 +179,7 @@ changes the string.
 | 21 | `weak4-640-100-48-256-320-64-4096-64-32-summary` | `BCH_WEAK_SHARE_RULE_TAG` | `lib/shares/weak.rs:149` |
 | 22 | `own-work` | `BCH_OWN_WORK_RULE_TAG` | `lib/store/organise/organise_header.rs:21` |
 | 23 | `found-block-on-chain` | `BCH_FOUND_BLOCK_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:514` |
+| 24 | `donation-any-address` | `BCH_DONATION_ANY_ADDRESS_RULE_TAG` | `lib/shares/validation/mod.rs:232` (added 2026-12-17, after the source-of-truth commit) |
 
 The four computed segments (5, 10, 11, 12) evaluate to the values shown at
 this commit; `test_bitcoin_cash_protocol_string_carries_the_payout_rule`
@@ -216,11 +217,11 @@ neither offers nor accepts `<prefix>/1.0.0` as a request-response protocol.
 A compatible peer MUST offer and accept `<prefix>/1.1.0`, and MUST use the
 1.1.0 message layouts of [02](02-wire-messages.md).
 
-The chipnet prologue at this commit, 452 bytes (genesis tag from section
+The chipnet prologue at this commit, 473 bytes (genesis tag from section
 2.3, the rest from the test at `lib/node/behaviour/request_response.rs:545`):
 
 ```text
-/p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/messages-by-handshake/1.0.0
+/p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/messages-by-handshake/1.0.0
 ```
 
 The request-response string is the same with `/1.1.0` at the end, and the

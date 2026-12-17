@@ -65,6 +65,15 @@ pub(crate) struct AppState {
     /// `None` when the node runs without Noise keys; the help page then
     /// prints `Not configured`.
     pub(crate) sv2_pubkey: Option<String>,
+    /// The pool operator's effective fee in basis points: the cut the payout
+    /// takes after donation, `0` when the node charges none. `/network`
+    /// serves it so a frontend can show the fee the pool actually charges.
+    pub(crate) node_fee_bp: u16,
+    /// The node's effective donation in basis points: the cut the payout
+    /// sends to the node donation address before the fee, `0` when the
+    /// node opts out. `/network` serves it beside the fee so a frontend can
+    /// show both cuts the pool actually makes.
+    pub(crate) donation_bp: u16,
     /// The node's share chain PPLNS window, shared with the payout and
     /// validation code, with the snapshot `/miner` answers from. `None` when
     /// the node does not pay from it (Hydrapool mode), which turns `/miner`
@@ -306,6 +315,11 @@ pub(crate) fn build_router_with_history(
 /// `sv2_pubkey` is the authority public key the
 /// SV2 endpoint pins, or `None` without Noise keys; the help page prints
 /// `Not configured` then.
+/// `node_fee_bp` is the pool operator's effective fee in basis points,
+/// `0` when the node charges none; `/network` serves it. `donation_bp` is
+/// the node's effective donation in basis points (the parsed config's
+/// `donation`: unset becomes DEFAULT_BITCOIN_CASH_DONATION, 0 opts out and
+/// reads `0` here); `/network` serves it beside the fee.
 ///
 /// A listener that answers other computers with no login is logged as a
 /// warning off regtest (see `serves_other_hosts_without_login`); the
@@ -323,6 +337,8 @@ pub async fn start_api_server(
     pplns_window: Option<Arc<RwLock<PplnsWindow>>>,
     sv2_port: Option<u16>,
     sv2_pubkey: Option<String>,
+    node_fee_bp: u16,
+    donation_bp: u16,
 ) -> Result<(oneshot::Sender<()>, u16), std::io::Error> {
     let app_config = AppConfig {
         network,
@@ -341,6 +357,8 @@ pub async fn start_api_server(
         auth_token: config.auth_token.clone(),
         sv2_port,
         sv2_pubkey,
+        node_fee_bp,
+        donation_bp,
         pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
     });
 

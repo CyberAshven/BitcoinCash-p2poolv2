@@ -588,9 +588,9 @@ Payout-related header checks that run before the rebuild
 - `donation` and `fee` MUST each be at most 1,000 basis points
   (`MAX_BITCOIN_CASH_CUT`, `p2poolv2_config/src/lib.rs:76`); there is no
   combined cap.
-- If `donation` > 0 and a donation address is present, it MUST be the
-  P2PKH script for `BITCOIN_CASH_DONATION_PUBKEY_HASH`
-  (`p2poolv2_config/src/lib.rs:52`).
+- The donation address may be any address the next rule allows; only its
+  rate is checked (`donation-any-address`, 2026-12-17). Before that rule
+  tag segment it had to be one built-in P2PKH.
 - The payout, donation and fee addresses, when present, MUST be P2PKH,
   P2SH20 or P2SH32 (`is_bch_payout_script`,
   `lib/shares/bch_script.rs:472`).
@@ -743,8 +743,9 @@ in section 7 (fields 14 and 15 are absent):
 17 miner_address         20 14 751e76e8199196d454941c45d1b3a323f1433bd6
 ```
 
-The donation address is the P2PKH text of
-`BITCOIN_CASH_DONATION_PUBKEY_HASH`; the fee address is a P2SH32 address,
+The donation address is the P2PKH text of the example key
+`b25a2f0a68073fad864f684bf26e350b4526354b` (`EXAMPLE_DONATION_PUBKEY_HASH`
+in the tests); the fee address is a P2SH32 address,
 so its text is CashAddr.
 
 From the other unit tests:

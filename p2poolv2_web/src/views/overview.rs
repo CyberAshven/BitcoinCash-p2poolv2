@@ -8,7 +8,7 @@
 
 use super::blocks::{NO_BLOCKS_YET, blocks_table, effort_avg_note};
 use crate::api::{
-    ChainInfo, FoundBlock, Hashrate, HashratePoint, Miners, Peer, Share, SharechainSeries,
+    ChainInfo, FoundBlock, Hashrate, HashratePoint, Miners, Peer, Share, SharechainSeries, Site,
 };
 use crate::app::{Ctx, ctx, flip, polled};
 use crate::chart::{HashrateChart, SharechainChart};
@@ -362,7 +362,12 @@ fn first_error(errors: [Option<String>; 5]) -> Option<String> {
 pub fn OverviewPage() -> impl IntoView {
     let context = ctx();
     context.frame.set("Dashboard", Tab::Dashboard, Vec::new());
-    let Ctx { clock, recent, .. } = context;
+    let Ctx {
+        clock,
+        recent,
+        site,
+        ..
+    } = context;
 
     let stored_window = crate::app::stored(crate::app::local_storage(), "p2pool.range")
         .and_then(|stored| stored.parse::<u64>().ok())
@@ -609,7 +614,16 @@ pub fn OverviewPage() -> impl IntoView {
             "Est. from diff. and block time".to_string(),
         ]
     });
-    let pool_notes = Signal::derive(move || vec!["Confirmed shares, last hour".to_string()]);
+    // The base note, then this node's payout cuts once `/network`
+    // answers: a cut the node does not send is omitted, never printed
+    // as 0%, and neither cut means the tile carries only the base note.
+    let pool_notes = Signal::derive(move || {
+        let mut notes = vec!["Confirmed shares, last hour".to_string()];
+        if let Some(cuts) = site.get().as_ref().and_then(Site::cuts_line) {
+            notes.push(cuts);
+        }
+        notes
+    });
     let share_notes = Signal::derive(move || {
         let share_difficulty = loaded(&hashrate, |hashrate| hashrate.share_difficulty).flatten();
         vec![format!(

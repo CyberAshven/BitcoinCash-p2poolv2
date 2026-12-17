@@ -984,7 +984,7 @@ fn landing_links_are_checked_against_the_page_and_the_assets() {
     ));
     assert!(!is_publishable_landing_link("styles.css", &ids));
     assert!(is_publishable_landing_link(
-        "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k",
+        "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq",
         &ids
     ));
     assert!(!is_publishable_landing_link("bchtest:qq", &ids));
