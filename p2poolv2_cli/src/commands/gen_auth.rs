@@ -57,6 +57,11 @@ pub fn execute(
     password_file: &Path,
     credentials_file: &Path,
 ) -> Result<(), Box<dyn Error>> {
+    // Basic authentication splits the user and password at the first colon,
+    // so a user name with one could never log in.
+    if username.contains(':') {
+        return Err("Username must not contain ':'".into());
+    }
     let (password, generated) = match password {
         None => (generate_password(), true),
         Some(ref p) if p == "-" => (rpassword::prompt_password("Enter password: ")?, false),

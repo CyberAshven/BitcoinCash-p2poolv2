@@ -2287,6 +2287,7 @@ impl Config {
         loaded.validate_tor_proxy()?;
         loaded.validate_api_port()?;
         loaded.validate_max_requests_per_second()?;
+        loaded.validate_stratum_difficulties()?;
         Ok(loaded.with_bitcoin_cash_network_derived())
     }
 
@@ -2298,6 +2299,52 @@ impl Config {
             return Err(config::ConfigError::Message(
                 "api.port must be non-zero".to_string(),
             ));
+        }
+        Ok(())
+    }
+
+    /// Validate the stratum difficulty settings: all are non-zero,
+    /// minimum is not above maximum, and start lies within minimum and
+    /// maximum. An unset maximum is [`DEFAULT_MAXIMUM_DIFFICULTY`], the cap
+    /// parsing fills in. `load` calls this; any other loader of a `Config`
+    /// should call it too.
+    pub fn validate_stratum_difficulties(&self) -> Result<(), config::ConfigError> {
+        if self.stratum.start_difficulty == 0 {
+            return Err(config::ConfigError::Message(
+                "stratum.start_difficulty must be non-zero".to_string(),
+            ));
+        }
+        if self.stratum.minimum_difficulty == 0 {
+            return Err(config::ConfigError::Message(
+                "stratum.minimum_difficulty must be non-zero".to_string(),
+            ));
+        }
+        if self.stratum.maximum_difficulty == Some(0) {
+            return Err(config::ConfigError::Message(
+                "stratum.maximum_difficulty must be non-zero".to_string(),
+            ));
+        }
+        let (maximum, maximum_name) = match self.stratum.maximum_difficulty {
+            Some(maximum) => (maximum, "stratum.maximum_difficulty".to_string()),
+            None => (
+                DEFAULT_MAXIMUM_DIFFICULTY,
+                format!("the default stratum.maximum_difficulty, {DEFAULT_MAXIMUM_DIFFICULTY}"),
+            ),
+        };
+        if self.stratum.minimum_difficulty > maximum {
+            return Err(config::ConfigError::Message(format!(
+                "stratum.minimum_difficulty must not be above {maximum_name}"
+            )));
+        }
+        if self.stratum.start_difficulty < self.stratum.minimum_difficulty {
+            return Err(config::ConfigError::Message(
+                "stratum.start_difficulty must not be below stratum.minimum_difficulty".to_string(),
+            ));
+        }
+        if self.stratum.start_difficulty > maximum {
+            return Err(config::ConfigError::Message(format!(
+                "stratum.start_difficulty must not be above {maximum_name}"
+            )));
         }
         Ok(())
     }

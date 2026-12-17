@@ -2455,3 +2455,73 @@ fn test_needing_validation_stitches_across_batches() {
         .unwrap();
     assert_eq!(limited, vec![share1.block_hash(), share2.block_hash()]);
 }
+
+/// Invalidating the tip of a heavier but shorter fork falls back to the
+/// confirmed tip, which must still be readable as the top candidate.
+///
+/// Layout: genesis -> C1 -> C2 -> C3, all confirmed. F1 -> F2 forks from
+/// genesis; F2 is heavy, so the two-share fork outweighs C3 and becomes
+/// the candidate chain, with its top at h:2 below the confirmed h:3.
+/// F2 is then invalidated with no sibling to replace it, so the
+/// candidate top falls back to the confirmed height.
+///
+/// Fail-first: the reorg from the confirmed chain removed the candidate
+/// index entry of C3, so the fallback top pointed at an empty height and
+/// `get_top_candidate` failed.
+#[test]
+fn test_invalidating_shorter_fork_keeps_confirmed_tip_as_top_candidate() {
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false).unwrap();
+
+    let genesis = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+
+    let share_c1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe9695e01)
+        .build();
+    let share_c2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_c1.block_hash().to_string())
+        .nonce(0xe9695e02)
+        .build();
+    let share_c3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_c2.block_hash().to_string())
+        .nonce(0xe9695e03)
+        .build();
+    store.push_to_confirmed_chain(&share_c1).unwrap();
+    store.push_to_confirmed_chain(&share_c2).unwrap();
+    store.push_to_confirmed_chain(&share_c3).unwrap();
+
+    let share_f1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe9695e11)
+        .build();
+    let share_f2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_f1.block_hash().to_string())
+        .work(4)
+        .nonce(0xe9695e12)
+        .build();
+
+    //* F2 makes the shorter fork heavier than C3; its walk reaches genesis
+    store.push_to_candidate_chain(&share_f1).unwrap();
+    store.push_to_candidate_chain(&share_f2).unwrap();
+    assert_eq!(store.get_top_candidate_height().unwrap(), 2);
+    assert_eq!(
+        store.get_candidate_at_height(2).unwrap(),
+        share_f2.block_hash()
+    );
+
+    //* Invalidate F2: no sibling replaces it, so the top falls back to h:3
+    let mut batch = Store::get_write_batch();
+    store
+        .mark_invalid(&share_f2.block_hash(), None, &mut batch)
+        .unwrap();
+    store.commit_batch(batch).unwrap();
+
+    let top = store.get_top_candidate().unwrap();
+    assert_eq!(top.height, 3);
+    assert_eq!(top.hash, share_c3.block_hash());
+    assert!(store.is_confirmed(&share_c3.block_hash()));
+}
