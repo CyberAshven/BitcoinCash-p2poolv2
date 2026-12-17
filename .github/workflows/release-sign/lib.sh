@@ -84,7 +84,11 @@ build_sums() {
   while IFS= read -r name; do
     got=$(sha256sum "$dir/$name" | cut -c1-64)
     if [ -f "$dir/$name.sha256" ]; then
-      want=$(head -c 64 "$dir/$name.sha256")
+      want=$(awk 'NR==1{print $1}' "$dir/$name.sha256" | tr 'A-F' 'a-f')
+      if ! [[ "$want" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "malformed .sha256 file for $name" >&2
+        return 1
+      fi
       if [ "$want" != "$got" ]; then
         echo "checksum mismatch for $name" >&2
         return 1

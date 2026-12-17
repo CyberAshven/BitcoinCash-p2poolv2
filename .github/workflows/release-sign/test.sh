@@ -39,6 +39,11 @@ test_build_sums_format_and_order() { d=$(mkrel); s=$(build_sums "$d") || return 
   [ "$(echo "$s" | awk '{print $2}' | tr '\n' ' ')" = "config.sample.toml p2poolv2_node-x86_64-unknown-linux-gnu.tar.xz release.json source.tar.gz " ] &&
   echo "$s" | grep -qE '^[0-9a-f]{64}  source\.tar\.gz$'; }
 test_build_sums_refuses_mismatch() { d=$(mkrel); echo tampered >"$d/source.tar.gz"; ! build_sums "$d" 2>/dev/null; }
+test_build_sums_refuses_malformed_sha256() { d=$(mkrel); echo 0123456789 >"$d/source.tar.gz.sha256"; ! build_sums "$d" 2>/dev/null || return 1
+  : >"$d/source.tar.gz.sha256"; ! build_sums "$d" 2>/dev/null; }
+test_build_sums_accepts_uppercase_sha256() { d=$(mkrel); h=$(sha256sum "$d/source.tar.gz" | cut -c1-64)
+  echo "${h^^}  source.tar.gz" >"$d/source.tar.gz.sha256"; s=$(build_sums "$d") || return 1
+  echo "$s" | grep -qx "$h  source.tar.gz"; }
 test_already_signed_when_sums_and_json_match() { n=$(mktemp -d); p=$(mktemp -d); echo s >"$n/SHA256SUMS.txt"; echo j >"$n/release.json"
   cp "$n"/* "$p"/; echo b >"$p/SHA256SUMS.txt.sigstore.json"; already_signed "$n" "$p" || return 1
   echo j2 >"$n/release.json"; ! already_signed "$n" "$p"; }
