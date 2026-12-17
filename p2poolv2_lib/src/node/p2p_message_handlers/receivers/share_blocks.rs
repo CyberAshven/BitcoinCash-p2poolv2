@@ -1373,6 +1373,8 @@ mod tests {
     /// A share 121 s ahead whose hash misses its own target is refused as
     /// before, so the sender is disconnected: the time cannot shield a share
     /// without proof of work.
+    // Asserts PoW rejection, which the `sim` feature deliberately disables.
+    #[cfg(not(feature = "sim"))]
     #[tokio::test]
     async fn a_share_121_seconds_ahead_without_proof_of_work_is_refused() {
         let share_block = TestShareBlockBuilder::new()

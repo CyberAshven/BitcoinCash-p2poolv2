@@ -3820,6 +3820,8 @@ mod tests {
     /// The gate without the clock still runs every other arrival rule: a
     /// header 121 s ahead whose hash misses its own target fails it with
     /// `Consensus`, so its time cannot spare its sender.
+    // Asserts PoW rejection, which the `sim` feature deliberately disables.
+    #[cfg(not(feature = "sim"))]
     #[test]
     fn test_validate_header_on_arrival_ignoring_clock_refuses_a_header_without_proof_of_work() {
         let header = TestShareBlockBuilder::new()
