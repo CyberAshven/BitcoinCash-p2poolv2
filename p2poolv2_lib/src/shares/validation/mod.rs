@@ -1765,8 +1765,9 @@ impl DefaultShareValidator {
     /// The checks of `validate_bitcoin_payout`, without handing the payout
     /// tree on: the rebuilt coinbase and its tree when `share`'s coinbase is
     /// the one its PPLNS window and fields imply. A pure function of the
-    /// share and its ancestors, so it also judges an uncle
-    /// (`validate_uncle_coinbases`).
+    /// share's header, coinbase and template branches and of its ancestors,
+    /// never of its share transactions, so it also judges an uncle read back
+    /// from the store (`validate_uncle_coinbases`).
     fn checked_bitcoin_payout(
         &self,
         share: &ShareBlock,
@@ -1807,7 +1808,17 @@ impl DefaultShareValidator {
             coinbase_value,
             split,
         )?;
-        let expected_commitment_hash = ShareCommitment::from_share_block(share).hash();
+        //* The commitment takes its share transaction root from the header's
+        //* coinbase proof, not from the body: the proof of work binds that
+        //* root, and `validate_body_matches_header` has tied a full share's
+        //* body to it. An uncle comes back from the store, which reads a
+        //* failed transaction list as an empty one, so a root from the body
+        //* would turn a read fault into a coinbase that does not match.
+        let expected_commitment_hash = ShareCommitment::from_share_header_and_root(
+            &share.header,
+            share.header.coinbase_proof.share_witness_root,
+        )
+        .hash();
         let reconstructed_coinbase = self.rebuild_bitcoin_coinbase(
             &share.header,
             &share.bitcoin_coinbase,
@@ -6748,6 +6759,75 @@ mod tests {
         base.header.bitcoin_header.prev_blockhash = BlockHash::from_byte_array([0x62; 32]);
         base.header.bitcoin_height = 200;
         let uncle = build_test_share_paying(base, &weights, 5_000_000_000, None);
+        let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        nephew.header.uncles = vec![uncle.block_hash()];
+        let mut store = ChainStoreHandle::default();
+        let held = uncle.clone();
+        store
+            .expect_get_share()
+            .with(eq(uncle.block_hash()))
+            .times(1)
+            .returning(move |_| Some(held.clone()));
+        let paying_block = PayingBlock::new(
+            bitcoin_block_difficulty(uncle.header.bitcoin_header.bits, Network::Regtest),
+            uncle.header.bitcoin_header.prev_blockhash,
+        );
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Regtest);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .with(
+                eq(uncle.header.prev_share_blockhash),
+                eq(paying_block),
+                always(),
+            )
+            .times(1)
+            .returning(move |_, _, _| Ok(weights.clone()));
+
+        let result = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_uncle_coinbases(&nephew, &store, &Arc::new(RwLock::new(mock_window)));
+
+        assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
+    }
+
+    /// An uncle the store hands back without its share transactions, as a
+    /// failed read of its transaction list leaves it, is judged on the share
+    /// transaction root its header's coinbase proof carries and leaves its
+    /// nephew valid: a read fault is no verdict on the nephew.
+    #[test]
+    fn test_validate_uncle_coinbases_judges_an_uncle_read_back_without_its_transactions() {
+        let payee_a = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x51; 20]),
+            Network::Regtest,
+        ));
+        let payee_b = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x52; 20]),
+            Network::Regtest,
+        ));
+        let weights =
+            PplnsWeights::without_levels(HashMap::from([(payee_a, 600u128), (payee_b, 400u128)]));
+        let mut base = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_2G).build();
+        base.header.miner_address = ShareOwner::CashP2pkh([0x53; 20]);
+        base.header.miner_bitcoin_address = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x53; 20]),
+            Network::Regtest,
+        ));
+        base.header.prev_share_blockhash = BlockHash::from_byte_array([0x61; 32]);
+        base.header.bitcoin_header.prev_blockhash = BlockHash::from_byte_array([0x62; 32]);
+        base.header.bitcoin_height = 200;
+        base.header.coinbase_proof.share_witness_root =
+            WitnessMerkleNode::from_byte_array([0x64; 32]);
+        let uncle = build_test_share_paying(base, &weights, 5_000_000_000, None);
+        assert_ne!(
+            ShareCommitment::from_share_block(&uncle).hash(),
+            ShareCommitment::from_share_header_and_root(
+                &uncle.header,
+                uncle.header.coinbase_proof.share_witness_root,
+            )
+            .hash(),
+            "the body read back must give another root than the header commits"
+        );
         let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
         nephew.header.uncles = vec![uncle.block_hash()];
         let mut store = ChainStoreHandle::default();

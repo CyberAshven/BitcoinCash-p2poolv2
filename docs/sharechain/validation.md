@@ -149,12 +149,15 @@ Uncles are paid, so they pass the same checks as every share, plus:
   uncle that one of its ancestors already names. Without this, an uncle
   named twice would be paid twice. On Bitcoin Cash this rule is tagged
   `uncle-once` in the protocol strings;
-- in the payout zone, each uncle passes the coinbase check it would face as
-  a share: its window anchored at its own parent and paid by its own
-  bitcoin header, rebuilt into the coinbase it carries. A share naming an
-  uncle whose coinbase does not match is invalid. A node never reads the
-  uncle's stored status for this, since when a node marks a share `Invalid`
-  depends on that node, and two nodes would judge the nephew differently.
+- on Bitcoin Cash, in the payout zone, each uncle passes the coinbase check
+  it would face as a share: its window anchored at its own parent and paid
+  by its own bitcoin header, rebuilt into the coinbase it carries. A share
+  naming an uncle whose coinbase does not match is invalid. A node never
+  reads the uncle's stored status for this, since when a node marks a share
+  `Invalid` depends on that node, and two nodes would judge the nephew
+  differently. The check reads the uncle's header, coinbase and merkle
+  branch, not its share transactions: the commitment takes their root from
+  the uncle's coinbase proof. This rule is tagged `uncle-coinbase`.
 
 How uncles are paid is on [PPLNS accounting](pplns-accounting.md#uncles).
 

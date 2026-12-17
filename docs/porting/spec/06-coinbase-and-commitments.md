@@ -490,11 +490,13 @@ transactions it is 32 zero bytes (`compute_witness_root`,
 root, not the share-chain coinbase, because the share-chain coinbase
 carries the block hash, which does not exist until the work is done.
 
-The validator of a full share recomputes the root from the share body
-(`from_share_block`, `lib/shares/share_commitment.rs:564`). Header-only
-checks take it from the coinbase proof (`from_share_header_and_root`,
-`lib/shares/share_commitment.rs:576`). The body check makes the two equal
-(`validate_body_matches_header`, `lib/shares/validation/mod.rs:2018`).
+The body check recomputes the root from the share body and requires the
+root the coinbase proof carries (`validate_body_matches_header`,
+`lib/shares/validation/mod.rs:2018`; `from_share_block`,
+`lib/shares/share_commitment.rs:564`, computes it from a body). The coinbase
+rebuild (05 C5) and header-only checks take the root from the coinbase proof
+(`from_share_header_and_root`, `lib/shares/share_commitment.rs:576`), so an
+uncle's coinbase is checked without its share transactions (05 C7b).
 
 ## 8. Coinbase proof and merkle branch
 

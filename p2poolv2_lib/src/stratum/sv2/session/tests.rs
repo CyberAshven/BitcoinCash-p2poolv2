@@ -2032,66 +2032,6 @@ fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
     allocate_token(&mut admitted, 1);
 }
 
-/// The registry keeps the token that fills it to `MAX_JOB_TOKENS` and
-/// refuses the next, which another connection's allocation can meet when it
-/// keeps a token built while the registry was not locked.
-#[test]
-fn keep_token_keeps_the_token_that_fills_the_registry_and_refuses_the_next() {
-    let shared = registry();
-    let mut registry = shared.lock().unwrap();
-    registry.tokens.extend((1..MAX_JOB_TOKENS).map(|index| {
-        (
-            index.to_le_bytes().to_vec(),
-            JobToken {
-                allocated: Instant::now(),
-                owner: 0,
-                prepared: None,
-                identity: None,
-                state: TokenState::Open {
-                    mode: JobDeclarationMode::FullTemplate,
-                },
-            },
-        )
-    }));
-    assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS - 1);
-
-    registry
-        .keep_token(
-            b"fills".to_vec(),
-            JobToken {
-                allocated: Instant::now(),
-                owner: 1,
-                prepared: None,
-                identity: None,
-                state: TokenState::Open {
-                    mode: JobDeclarationMode::FullTemplate,
-                },
-            },
-        )
-        .unwrap();
-    assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS);
-    assert_eq!(
-        registry
-            .keep_token(
-                b"past".to_vec(),
-                JobToken {
-                    allocated: Instant::now(),
-                    owner: 1,
-                    prepared: None,
-                    identity: None,
-                    state: TokenState::Open {
-                        mode: JobDeclarationMode::FullTemplate,
-                    },
-                },
-            )
-            .unwrap_err(),
-        "job token limit reached"
-    );
-    assert_eq!(registry.tokens.len(), MAX_JOB_TOKENS);
-    assert!(registry.open_token(b"fills").is_some());
-    assert!(registry.open_token(b"past").is_none());
-}
-
 /// A token the limit dropped is answered like an unknown one by every
 /// message that names it, and no connection closes: a request for its
 /// payout outputs, a declaration, and a Mining connection's custom job.

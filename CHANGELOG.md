@@ -33,7 +33,9 @@ segment, store format and genesis re-pin.
     replacing `genesis-last-resort`).
   - Every uncle named in a share's payout zone is judged by rebuilding the
     coinbase check that uncle would face as a share, never by stored status
-    (`uncle-coinbase`, #262).
+    (`uncle-coinbase`, #262). The check takes the share transaction root from
+    the uncle's coinbase proof, so it does not read the uncle's share
+    transactions.
 - The Bitcoin Cash donation address is an ordinary node setting, as on
   upstream P2Poolv2. `donation_address` takes any payout address of the
   network, and peers check only the donation rate, not where it goes; the

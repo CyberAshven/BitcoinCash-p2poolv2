@@ -482,18 +482,6 @@ impl JobRegistry {
         self.tokens.retain(|_, token| token.owner != owner);
     }
 
-    /// Keep `job` under `token`, unless the registry already holds
-    /// [`MAX_JOB_TOKENS`] for all connections. An allocation checks the limit
-    /// before it builds its token too, but builds it without the registry
-    /// lock, so another connection may fill the registry meanwhile.
-    fn keep_token(&mut self, token: Vec<u8>, job: JobToken) -> Result<(), String> {
-        if self.tokens.len() >= MAX_JOB_TOKENS {
-            return Err("job token limit reached".into());
-        }
-        self.tokens.insert(token, job);
-        Ok(())
-    }
-
     /// `token` while it is open: allocated, and neither declared nor used.
     fn open_token(&self, token: &[u8]) -> Option<&JobToken> {
         self.tokens
@@ -1099,9 +1087,7 @@ impl Sv2Connection {
     /// A connection that already holds [`MAX_SESSION_JOB_TOKENS`] loses one
     /// for the new token (`JobRegistry::drop_oldest_token`) and stays up.
     /// Only a registry holding [`MAX_JOB_TOKENS`] for all connections closes
-    /// the connection. The token is built without the registry lock, so other
-    /// connections do not wait on it, and the limit is checked again when it
-    /// is kept (`JobRegistry::keep_token`).
+    /// the connection.
     pub(crate) fn on_allocate(
         &mut self,
         request_id: u32,
@@ -1151,11 +1137,6 @@ impl Sv2Connection {
             .read()
             .expect("pool prepared template lock")
             .clone();
-        let merge_mining = registry.merge_mining.is_some();
-        //* The miner's params and token are built without the registry lock:
-        //* past `MAX_PAYING_SHARE_ALONE_VARIANTS` each payout identity
-        //* rebuilds its params, and other connections must not wait on that.
-        drop(registry);
         if let Some(template) = &prepared
             && let Some(miner_prepared) = template
                 .for_miner(donation, identity.as_ref().map(|identity| &identity.payout))
@@ -1163,7 +1144,7 @@ impl Sv2Connection {
         {
             prepared = Some(miner_prepared);
         }
-        let (token, coinbase_outputs) = if merge_mining {
+        let (token, coinbase_outputs) = if registry.merge_mining.is_some() {
             let prepared = prepared.as_ref().ok_or("template-unavailable")?;
             // The payout scripts of a declared job carrying the exact empty
             // commitment; a token commitment's job may pay more of them
@@ -1207,19 +1188,17 @@ impl Sv2Connection {
         } else {
             (random::<[u8; 32]>().to_vec(), empty_output_list())
         };
-        self.registry
-            .lock()
-            .expect("job registry lock")
-            .keep_token(
-                token.clone(),
-                JobToken {
-                    allocated: Instant::now(),
-                    owner: self.session_id,
-                    prepared,
-                    identity,
-                    state: TokenState::Open { mode },
-                },
-            )?;
+        registry.tokens.insert(
+            token.clone(),
+            JobToken {
+                allocated: Instant::now(),
+                owner: self.session_id,
+                prepared,
+                identity,
+                state: TokenState::Open { mode },
+            },
+        );
+        drop(registry);
         self.respond(
             AllocateMiningJobTokenSuccess {
                 request_id,
