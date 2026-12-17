@@ -434,6 +434,17 @@ segment, store format and genesis re-pin.
 
 ### Changed
 
+- The libp2p timeouts and limits a compatible peer must match are set in
+  code, with a test pinning each built configuration: the request-response
+  timeout (10 s) and concurrent streams per connection (100), the Ping
+  interval (30 s) and timeout (20 s), the Identify interval (5 minutes) and
+  cache (100 peers), and Yamux's 512 streams per connection. The Yamux
+  receive window (1 GiB), reading after close and 16 KiB frames, which
+  libp2p-yamux cannot set, are pinned by the same test, and the build fails
+  if the Identify interval reaches the 600-second idle timeout. Every value
+  is the one the node already ran with, so nothing changes on the wire; a
+  libp2p upgrade can no longer move them silently. The porting spec lists
+  them (section 01). No share-chain rule change (#264).
 - A Bitcoin Cash node whose `pool_signature` names no operator (unset,
   empty or the old default `P2Poolv2`) writes a generated operator name in
   the coinbase tag instead of `Unknown`: two words joined, such as
@@ -755,6 +766,14 @@ segment, store format and genesis re-pin.
   `NotFound`, and a `NotFound` sent as a request with `Ack`, so the sender
   no longer waits for its request timeout. Node policy only: no share-chain
   rule or wire change (#263).
+- A peer that pushes a share dated more than 120 seconds ahead of this
+  node's clock is no longer disconnected. The share is dropped, as before,
+  and accepted when offered again once its time has come; an honest peer
+  whose clock runs a little fast keeps its connection. A share that is
+  ahead and also fails another header check, its proof of work or its
+  coinbase proof still disconnects its sender. This holds for a share sent
+  whole, by hash or without its payouts. No share-chain rule change: the
+  share's verdict stays `Recoverable` (#265).
 - Stratum V1, Stratum TLS, Stratum V2 and Electrum listen on every address
   their configured hostname resolves to, on one port, as the API already
   did. A hostname such as `localhost` that resolves to both `::1` and

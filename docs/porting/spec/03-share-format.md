@@ -17,7 +17,7 @@ It does not cover how the target values are computed (section
 the header batch that leaves out a field ([02](02-wire-messages.md),
 [08](08-sync-and-relay.md)).
 
-Source of truth: commit `35b1c102` (branch `alpha`). All paths are relative
+Source of truth: commit `6423bcbb` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding primitives
@@ -75,7 +75,7 @@ class other than 0, 1 or 2, and a script that is neither P2SH32
 (`PayoutAddress::from_script`, `p2poolv2_wallet/src/payout_address.rs:136`).
 On Bitcoin Cash every named payout, donation and fee address MUST further be
 P2PKH, P2SH20 or P2SH32 (`validate_payout_scripts`,
-`lib/shares/validation/mod.rs:1699`; `is_bch_payout_script`,
+`lib/shares/validation/mod.rs:1707`; `is_bch_payout_script`,
 `lib/shares/bch_script.rs:472`).
 
 The class is re-derived on decode, so only one class per script is
@@ -109,7 +109,7 @@ The share owner is the key that owns the share's share-coinbase output
 `0x20` lies outside witness versions 0 to 16, which a Bitcoin share owner
 (taproot witness program: version, length, program) starts with. A Bitcoin
 Cash share MUST carry a `CashP2pkh` owner (`validate_miner_address`,
-`lib/shares/validation/mod.rs:1649`). The text form is CashAddr under the
+`lib/shares/validation/mod.rs:1657`). The text form is CashAddr under the
 prefixes `p2pool`, `tp2pool`, `sp2pool` and `rp2pool`
 ([address-format.md](../../architecture/address-format.md#bitcoin-cash));
 the prefix is not encoded.
@@ -130,7 +130,7 @@ outside that range does not decode (`checked_payout_level`,
 `donation` and `fee` are each a `u16` in basis points. The encoding writes an
 absent cut as `0`, and a decoded `0` reads as absent
 (`lib/shares/share_block/mod.rs:445` and `:557`). A Bitcoin Cash share MUST
-satisfy (`validate_payout_cuts`, `lib/shares/validation/mod.rs:1673`):
+satisfy (`validate_payout_cuts`, `lib/shares/validation/mod.rs:1681`):
 
 - each of `donation` and `fee` at most `MAX_BASIS_POINTS = 10000`
   (`p2poolv2_config/src/lib.rs:36`) and at most
@@ -356,7 +356,7 @@ of 0); field 6 is absent.
 (`build_sharechain_coinbase_for_witness_root`,
 `lib/shares/transactions/coinbase.rs:66`), and a share whose first
 transaction differs from it is refused (`validate_body_matches_header`,
-`lib/shares/validation/mod.rs:2029`). For a cash owner:
+`lib/shares/validation/mod.rs:2037`). For a cash owner:
 
 | Field | Value |
 |---|---|
@@ -485,8 +485,8 @@ entries and the group counts add up to `weak_count`
 | Rule | Value | Source |
 |---|---|---|
 | Uncles a header names | at most 3; checked at decode, on arrival and in full validation | `MAX_UNCLES`, `lib/shares/validation/mod.rs:196`; `lib/shares/share_block/mod.rs:467` |
-| Repeats | none in one header | `validate_uncles`, `lib/shares/validation/mod.rs:2345` |
-| Height | below the nephew, and at most 3 below it (`nephew_height - uncle_height <= 3`, nephew height = parent height + 1) | `MAX_UNCLES_DEPTH`, `lib/store/dag_store.rs:19`; `validate_uncle_positions`, `lib/shares/validation/mod.rs:1214` |
+| Repeats | none in one header | `validate_uncles`, `lib/shares/validation/mod.rs:2360` |
+| Height | below the nephew, and at most 3 below it (`nephew_height - uncle_height <= 3`, nephew height = parent height + 1) | `MAX_UNCLES_DEPTH`, `lib/store/dag_store.rs:19`; `validate_uncle_positions`, `lib/shares/validation/mod.rs:1222` |
 | Ancestry | not one of the nephew's 3 nearest ancestors | same |
 | One nephew (`uncle-once`) | not already named by one of those 3 ancestors | same; `BCH_UNCLE_ONCE_RULE_TAG`, line 204 |
 

@@ -15,7 +15,7 @@ outputs it does not have yet. Message layouts are in
 are in [05-validation.md](05-validation.md); the limits are summarised in
 [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
 
-Source of truth: commit `35b1c102` (branch `alpha`). All paths are relative
+Source of truth: commit `6423bcbb` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Terms and what is protocol
@@ -328,7 +328,7 @@ Reference policy (`lib/node/request_response_handler/block_fetcher/mod.rs`):
 
 - A request completes when a body with that hash arrives by any path,
   requested or pushed, valid or not
-  (`lib/node/p2p_message_handlers/receivers/share_blocks.rs:49`;
+  (`lib/node/p2p_message_handlers/receivers/share_blocks.rs:55`;
   `block_fetcher/mod.rs:342`, `handle_block_request_completed`).
 - A request that times out goes to the front of the queue with no
   preferred peer, so round robin picks the next peer
@@ -382,14 +382,14 @@ but the reference node never sends it; a new peer need not send it either.
 
 Every share body, whether pushed, fetched, or rebuilt from a compact
 relay (sections 9 and 10), goes through the same path
-(`lib/node/p2p_message_handlers/receivers/share_blocks.rs:32`,
+(`lib/node/p2p_message_handlers/receivers/share_blocks.rs:38`,
 `handle_share_block`).
 
 1. **Already stored.** If the body is stored and not confirmed, queue it
-   for full validation again; otherwise ignore it (`:56`). This is the only
+   for full validation again; otherwise ignore it (`:62`). This is the only
    way a share whose check ended without a verdict is checked again.
 2. **Arrival gate.** Proof of work, coinbase proof, size, body matching
-   header, no coinbase after index 0 (`:72` onward;
+   header, no coinbase after index 0 (`:78` onward;
    [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md), section 4.1;
    [05-validation.md](05-validation.md)). A body that fails the gate is
    never stored, so its hash stays fetchable.
@@ -689,10 +689,10 @@ travel. The receiver
    handles it as a plain body (section 6).
 2. Rebuilds the outputs from the PPLNS window anchored at the share's
    parent, the header and the carried total, and keeps the coinbase input
-   as sent (`lib/shares/validation/mod.rs:2168`,
+   as sent (`lib/shares/validation/mod.rs:2176`,
    `rebuild_coinbase_without_payouts`).
 3. **Protocol:** goes on only if the rebuilt coinbase's txid equals the
-   txid the header's coinbase proof gives (`validation/mod.rs:2197`). The
+   txid the header's coinbase proof gives (`validation/mod.rs:2205`). The
    proof of work commits to that txid, so the rebuilt coinbase is the
    coinbase the miner hashed.
 4. On success, continues with the weak hash list as in section 9.
@@ -903,7 +903,7 @@ timers of this section:
 |---|---|---|---|
 | Current if confirmed tip is at most | 300 s old | `chain_store_handle.rs:48` | Policy |
 | Sync retry while not current | 60 s | `actor.rs:942` | Policy |
-| Block request timeout | 10 s (equal to the libp2p request timeout, `lib/node/behaviour/mod.rs:130`) | `block_fetcher/mod.rs:34` | Policy |
+| Block request timeout | 10 s (equal to the libp2p request timeout, `REQUEST_TIMEOUT_SECS` in `lib/node/behaviour/mod.rs`) | `block_fetcher/mod.rs:34` | Policy |
 | Parked block retry | 60 s, checked every 5 s | `block_fetcher/mod.rs:52` | Policy |
 | Weak share fetch timeout | 10 s | `weak_share_fetch.rs:47` | Policy |
 | Weak share fill wait | 10 s | `weak_share_fill.rs:30` | Policy |
