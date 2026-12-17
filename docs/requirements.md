@@ -83,10 +83,10 @@ most 120,960) and RocksDB's caches in memory.
 | 7656 | I2P router SAM bridge (optional: `i2p_sam`) | the P2Poolv2 node | localhost only |
 | 9090, 3000 | Prometheus, Grafana (optional) | you | localhost or a reverse proxy |
 
-Chipnet has a P2Poolv2 DNS seed, which a node uses by default
-([P2P network](p2p-network.md#dns-seeds)). Mainnet has none yet, so a
-joining mainnet node needs a peer in `[network] dial_peers` or one found
-through Nostr ([P2P network](p2p-network.md#finding-peers-through-nostr)).
+Mainnet and chipnet each have a P2Poolv2 DNS seed, which a node uses by
+default ([P2P network](p2p-network.md#dns-seeds)). A node also finds peers
+in `[network] dial_peers` and through Nostr
+([P2P network](p2p-network.md#finding-peers-through-nostr)).
 
 ## Design requirements
 

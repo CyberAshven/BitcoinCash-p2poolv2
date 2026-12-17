@@ -274,7 +274,7 @@ the network's default port, or on the port written as `host:port`
 | Network | Built-in seeds | Source |
 |---|---|---|
 | chipnet | `p2poolv2-chipnet.realbitcoin.cash`, port 6886 | `lib/node/dns_seeds.rs:64`, `BITCOIN_CASH_CHIPNET_SEED_HOSTNAMES` |
-| mainnet | none | `lib/node/dns_seeds.rs:59`, `BITCOIN_CASH_MAINNET_SEED_HOSTNAMES` |
+| mainnet | `p2poolv2.realbitcoin.cash`, port 6884 | `lib/node/dns_seeds.rs:59`, `BITCOIN_CASH_MAINNET_SEED_HOSTNAMES` |
 | regtest, scalenet | none | `lib/node/dns_seeds.rs:115`-`118`, `dns_seeds_for_bitcoin_cash` |
 
 The reference node takes at most 16 addresses from one seed
@@ -505,8 +505,3 @@ limit are refused, not queued.
   only to peers that sent it.
 - The 600 s idle timeout is local policy; a port MAY close idle connections
   sooner or later.
-
-### Still open
-
-- Mainnet has no DNS seeds; a mainnet node finds its first peers through
-  `dial_peers` and Nostr only ([#266](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/266)).

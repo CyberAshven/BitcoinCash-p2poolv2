@@ -171,9 +171,8 @@ hardware, disk and ports are in
     ```
 
     Point `[bitcoinrpc]` at BCHN (`http://127.0.0.1:48332` on chipnet,
-    `8332` on mainnet). On chipnet the node finds share chain peers through
-    its DNS seed; mainnet has no seed yet, so list peers in
-    `[network] dial_peers`.
+    `8332` on mainnet). The node finds share chain peers through its
+    network's DNS seed; `[network] dial_peers` adds peers of your own.
     `config-bitcoin.sample.toml` is upstream's Bitcoin sample.
 
 4.  Run `p2poolv2 --config config.toml` and point miners at its

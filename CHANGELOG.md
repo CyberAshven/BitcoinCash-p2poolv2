@@ -292,8 +292,9 @@ genesis re-pin.
   incoming and outgoing (`p2p_connections_refused_total`); the node had
   ignored refused incoming connections.
 - Bitcoin Cash DNS seeds: a node takes the seeds of its
-  `bitcoin_cash_network` (chipnet has one seed node,
-  `p2poolv2-chipnet.realbitcoin.cash:6886`; mainnet none yet), and
+  `bitcoin_cash_network` (mainnet and chipnet have one seed node each,
+  `p2poolv2.realbitcoin.cash:6884` and
+  `p2poolv2-chipnet.realbitcoin.cash:6886`; #266), and
   `[network] dns_seed_hosts` replaces the built-in list; an entry may name
   its own port as `host:port`. `dns_seed` is no longer forced off on Bitcoin
   Cash.
