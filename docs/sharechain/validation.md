@@ -79,8 +79,10 @@ later than the median of its 11 ancestors' times (`MTP_WINDOW`) and at most
 120 seconds ahead of the node's clock (`MAX_FUTURE_TIME_SECS`). Header sync
 applies the same limits. A share too far ahead is refused for now, never
 marked invalid: the verdict depends on the clock of the node, so the share is
-accepted when offered again once its time has come. Keep the node's clock
-synced ([Requirements](../requirements.md#the-p2poolv2-node)).
+accepted when offered again once its time has come. The peer that sent it
+stays connected, since its clock may only run a little fast, unless the
+share also fails another header check or its proof-of-work binding. Keep
+the node's clock synced ([Requirements](../requirements.md#the-p2poolv2-node)).
 
 ## One proof of work, one share
 
@@ -208,7 +210,10 @@ carries. The rebuild covers:
 
 - the donation and the operator fee, each at most 10,000 basis points, and
   on Bitcoin Cash each at most 10% (1,000 basis points) with no combined
-  cap;
+  cap. Only the rates are checked: the donation pays whatever address the
+  share header carries, which each node sets in `donation_address`, as on
+  upstream P2Poolv2 (`donation-any-address`, 2026-12-17; before it every
+  Bitcoin Cash donation had to pay one built-in key);
 - the window itself ([PPLNS accounting](pplns-accounting.md));
 - who is paid: on Bitcoin Cash the holder of each share's payout right
   ([Trading shares for BCH](../atomic-swap/bch-share-trading.md#payout-rights));

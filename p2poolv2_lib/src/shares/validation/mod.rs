@@ -28,10 +28,7 @@ use crate::accounting::payout::sharechain_pplns::PplnsWindow;
 use crate::accounting::payout::sharechain_pplns::pplns_window::{
     ChainDepths, PayingBlock, WindowError, bitcoin_block_difficulty,
 };
-use crate::config::{
-    BITCOIN_CASH_DONATION_PUBKEY_HASH, BitcoinCashNetwork, Chain, MAX_BASIS_POINTS,
-    MAX_BITCOIN_CASH_CUT,
-};
+use crate::config::{BitcoinCashNetwork, Chain, MAX_BASIS_POINTS, MAX_BITCOIN_CASH_CUT};
 use crate::node::payout_tree_executor::PayoutTreeSender;
 #[cfg(test)]
 #[mockall_double::double]
@@ -76,8 +73,7 @@ use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
 use bitcoin::hashes::Hash as HashTrait;
 use bitcoin::{
-    Amount, BlockHash, CompactTarget, PubkeyHash, ScriptBuf, Target, Transaction, TxMerkleNode,
-    transaction::Version,
+    Amount, BlockHash, CompactTarget, Target, Transaction, TxMerkleNode, transaction::Version,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -186,13 +182,6 @@ impl fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// P2PKH script of the built-in Bitcoin Cash donation key.
-fn bitcoin_cash_donation_script() -> ScriptBuf {
-    ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(
-        BITCOIN_CASH_DONATION_PUBKEY_HASH,
-    ))
-}
-
 /// Maximum uncles in a share block header
 pub const MAX_UNCLES: usize = 3;
 
@@ -233,6 +222,13 @@ pub const BCH_SHARE_BODY_RULE_TAG: &str = "body-1000000-204800";
 /// (`validate_payout_scripts`): payee, donation and fee scripts are P2PKH,
 /// P2SH20 or P2SH32.
 pub const BCH_PAYOUT_SCRIPT_RULE_TAG: &str = "payee-p2pkh-p2sh20-p2sh32";
+
+/// Protocol tag segment for a Bitcoin Cash donation paid to any address
+/// (`validate_payout_cuts`): the donation address is a node setting, as on
+/// upstream P2Poolv2, and peers check only the rate. Before it every node
+/// required one built-in donation key, so a node with the older rules
+/// refuses a share whose donation pays another address.
+pub const BCH_DONATION_ANY_ADDRESS_RULE_TAG: &str = "donation-any-address";
 
 const _: () = assert!(BCH_SHARE_BODY_SIZE_LIMIT == 1_204_800);
 /// Maximum number of transactions allowed in a share block
@@ -751,6 +747,14 @@ pub trait ShareValidator {
     /// easy ASERT target its time would give them.
     fn validate_header_on_arrival(&self, share_header: &ShareHeader)
     -> Result<(), ValidationError>;
+
+    /// The rules of `validate_header_on_arrival` other than the future-time
+    /// limit. None reads the local clock, so a share refused on arrival only
+    /// for its time passes them: `handle_share_block` keeps its sender.
+    fn validate_header_on_arrival_ignoring_clock(
+        &self,
+        share_header: &ShareHeader,
+    ) -> Result<(), ValidationError>;
 
     /// Validate that the header's share commitment ends the coinbase of its
     /// bitcoin block, using the header's `CoinbaseProof` and `branch`, the
@@ -1652,11 +1656,11 @@ impl DefaultShareValidator {
     /// Bitcoin Cash each must also stay within its own cap,
     /// [`MAX_BITCOIN_CASH_CUT`] (10%); there is no combined cap. The fee is
     /// taken from what the donation leaves, so it too is at most 10% of the
-    /// coinbase value. A donation must pay the built-in P2Poolv2 donation
-    /// key. Without the cap a node could set a 100% fee to itself and keep
-    /// every block it finds while its shares still earn from everyone
-    /// else's; without the fixed key the donation field would be a second
-    /// fee.
+    /// coinbase value. The donation address is the node's own setting, as
+    /// on upstream P2Poolv2: peers check the rate, not the address
+    /// (`donation-any-address`). Without the cap a node could set a 100%
+    /// fee to itself and keep every block it finds while its shares still
+    /// earn from everyone else's.
     fn validate_payout_cuts(&self, share_header: &ShareHeader) -> Result<(), ValidationError> {
         let donation = share_header.donation.unwrap_or(0);
         let fee = share_header.fee.unwrap_or(0);
@@ -1673,14 +1677,6 @@ impl DefaultShareValidator {
                 "Share donation {donation} or fee {fee} exceeds the Bitcoin Cash cap of \
                  {MAX_BITCOIN_CASH_CUT} basis points each"
             )));
-        }
-        if donation > 0
-            && let Some(donation_address) = &share_header.donation_address
-            && donation_address.script_pubkey() != bitcoin_cash_donation_script()
-        {
-            return Err(ValidationError::consensus(
-                "Bitcoin Cash share donation must pay the built-in P2Poolv2 donation address",
-            ));
         }
         Ok(())
     }
@@ -2180,6 +2176,13 @@ impl ShareValidator for DefaultShareValidator {
         share_header: &ShareHeader,
     ) -> Result<(), ValidationError> {
         check_not_too_far_in_future(share_header.time, self.time_provider.as_ref())?;
+        self.validate_header_on_arrival_ignoring_clock(share_header)
+    }
+
+    fn validate_header_on_arrival_ignoring_clock(
+        &self,
+        share_header: &ShareHeader,
+    ) -> Result<(), ValidationError> {
         self.validate_miner_address(share_header)?;
         self.validate_payout_cuts(share_header)?;
         self.validate_payout_scripts(share_header)?;
@@ -2503,6 +2506,11 @@ mockall::mock! {
             share_header: &ShareHeader,
         ) -> Result<(), ValidationError>;
 
+        fn validate_header_on_arrival_ignoring_clock(
+            &self,
+            share_header: &ShareHeader,
+        ) -> Result<(), ValidationError>;
+
         fn validate_coinbase_proof(
             &self,
             share_header: &ShareHeader,
@@ -2545,6 +2553,7 @@ mod tests {
         BCH_COINBASE_MATURITY, BCH_PAYOUT_DEPTH, COINBASE_MATURITY, PAYOUT_DEPTH,
         PPLNS_WINDOW_SHARES,
     };
+    use crate::config::EXAMPLE_DONATION_PUBKEY_HASH;
     use crate::shares::bch_coinbase::BchCoinbase;
     use crate::shares::bch_htlc::{HtlcContract, secret_hash};
     use crate::shares::bch_trade::{
@@ -2575,7 +2584,9 @@ mod tests {
     use bitcoin::pow::Work;
     use bitcoin::script::{Builder, PushBytesBuf};
     use bitcoin::transaction::Version;
-    use bitcoin::{BlockHash, Network, ScriptBuf, TxOut, WitnessMerkleNode, hashes::Hash};
+    use bitcoin::{
+        BlockHash, Network, PubkeyHash, ScriptBuf, TxOut, WitnessMerkleNode, hashes::Hash,
+    };
     use mockall::predicate::*;
     use p2poolv2_wallet::payout_address::PayoutAddress;
     use p2poolv2_wallet::share_owner::ShareOwner;
@@ -3478,11 +3489,11 @@ mod tests {
     }
 
     #[test]
-    fn bitcoin_cash_accepts_the_default_donation_to_the_built_in_key() {
+    fn bitcoin_cash_accepts_a_donation_to_the_example_key() {
         let mut share = TestShareBlockBuilder::new().build();
         share.header.donation_address = Some(
             Address::p2pkh(
-                PubkeyHash::from_byte_array(BITCOIN_CASH_DONATION_PUBKEY_HASH),
+                PubkeyHash::from_byte_array(EXAMPLE_DONATION_PUBKEY_HASH),
                 Network::Testnet,
             )
             .into(),
@@ -3492,27 +3503,25 @@ mod tests {
         assert!(bch_validator.validate_payout_cuts(&share.header).is_ok());
     }
 
+    /// `donation-any-address`: the donation address is the node setting, as
+    /// on upstream P2Poolv2, so a donation to any other key is valid too.
     #[test]
-    fn bitcoin_cash_rejects_a_donation_to_another_key() {
+    fn bitcoin_cash_accepts_a_donation_to_any_key() {
         let mut share = TestShareBlockBuilder::new().build();
         share.header.donation_address =
             Some(Address::p2pkh(PubkeyHash::from_byte_array([0x33; 20]), Network::Testnet).into());
         share.header.donation = Some(150);
-        let error = validator()
-            .for_chain(Chain::BitcoinCash)
-            .validate_payout_cuts(&share.header)
-            .unwrap_err();
-        assert_eq!(error.kind(), FailureKind::Consensus);
-        assert!(error.to_string().contains("built-in"), "{error}");
+        let bch_validator = validator().for_chain(Chain::BitcoinCash);
+        assert!(bch_validator.validate_payout_cuts(&share.header).is_ok());
     }
 
-    /// A Bitcoin Cash share header with the given donation (to the built-in
+    /// A Bitcoin Cash share header with the given donation (to the example
     /// key) and fee (to another key), in basis points.
     fn bitcoin_cash_header_with_cuts(donation: u16, fee: u16) -> ShareHeader {
         let mut share = TestShareBlockBuilder::new().build();
         share.header.donation_address = Some(
             Address::p2pkh(
-                PubkeyHash::from_byte_array(BITCOIN_CASH_DONATION_PUBKEY_HASH),
+                PubkeyHash::from_byte_array(EXAMPLE_DONATION_PUBKEY_HASH),
                 Network::Testnet,
             )
             .into(),
@@ -3773,6 +3782,73 @@ mod tests {
         assert_eq!(error.kind(), FailureKind::Recoverable);
         assert!(
             error.to_string().contains("seconds ahead of local time"),
+            "unexpected error: {error}"
+        );
+    }
+
+    /// A sound Bitcoin Cash header 121 s ahead fails the arrival gate only for
+    /// its time: the gate without the clock passes it, which is what lets
+    /// `handle_share_block` keep the peer that sent it.
+    #[test]
+    fn test_validate_header_on_arrival_ignoring_clock_passes_a_sound_header_ahead_of_the_clock() {
+        let header = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x2100_ffff))
+            .build()
+            .header;
+        let mut time_provider = TestTimeProvider::new(SystemTime::now());
+        time_provider.set_since_epoch(u64::from(header.time) - (MAX_FUTURE_TIME_SECS + 1));
+        let validator = DefaultShareValidator::with_time_provider(
+            PoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+
+        let error = validator.validate_header_on_arrival(&header).unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Recoverable);
+
+        validator
+            .validate_header_on_arrival_ignoring_clock(&header)
+            .expect("only the clock refuses this header");
+    }
+
+    /// The gate without the clock still runs every other arrival rule: a
+    /// header 121 s ahead whose hash misses its own target fails it with
+    /// `Consensus`, so its time cannot spare its sender.
+    // Asserts PoW rejection, which the `sim` feature deliberately disables.
+    #[cfg(not(feature = "sim"))]
+    #[test]
+    fn test_validate_header_on_arrival_ignoring_clock_refuses_a_header_without_proof_of_work() {
+        let header = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x1d00_ffff))
+            .build()
+            .header;
+        let mut time_provider = TestTimeProvider::new(SystemTime::now());
+        time_provider.set_since_epoch(u64::from(header.time) - (MAX_FUTURE_TIME_SECS + 1));
+        let validator = DefaultShareValidator::with_time_provider(
+            PoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+
+        let error = validator
+            .validate_header_on_arrival_ignoring_clock(&header)
+            .unwrap_err();
+
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error.to_string().contains("does not meet declared target"),
             "unexpected error: {error}"
         );
     }
@@ -7404,7 +7480,7 @@ mod tests {
     /// so the txid its header's coinbase proof commits.
     #[test]
     fn a_share_relayed_without_payouts_gets_back_its_coinbase_and_txid() {
-        let donation = crate::config::bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest);
+        let donation = crate::config::example_donation_address(BitcoinCashNetwork::Regtest);
         let fee_address = PayoutAddress::from(Address::p2pkh(
             PubkeyHash::from_byte_array([0xfe; 20]),
             Network::Regtest,

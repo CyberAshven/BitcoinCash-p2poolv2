@@ -638,7 +638,7 @@ mod tests {
     use bitcoin::hashes::Hash;
     use bitcoin::hex::{DisplayHex, FromHex};
     use bitcoin::{CompressedPublicKey, Network, ScriptBuf, TxMerkleNode};
-    use p2poolv2_config::BITCOIN_CASH_DONATION_PUBKEY_HASH;
+    use p2poolv2_config::EXAMPLE_DONATION_PUBKEY_HASH;
     use p2poolv2_wallet::share_owner;
     use std::str::FromStr;
 
@@ -1379,7 +1379,7 @@ mod tests {
         encode_address(&commitment.miner_bitcoin_address, &mut preimage).unwrap();
         share_owner::consensus_encode(&commitment.miner_address, &mut preimage).unwrap();
 
-        assert_eq!(donation_pubkey_hash, BITCOIN_CASH_DONATION_PUBKEY_HASH);
+        assert_eq!(donation_pubkey_hash, EXAMPLE_DONATION_PUBKEY_HASH);
         assert_eq!(
             vector["donation_address_text"],
             donation_address.to_string()

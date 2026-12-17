@@ -187,7 +187,7 @@ const MINER_DONATION_CHOICES: usize = (MAX_BITCOIN_CASH_CUT / MINER_DONATION_STE
 /// so a template is rebuilt at most once per choice in use, however many
 /// miners connect. Rebuilt params carry no `MinerDonations` of their own.
 struct MinerDonations {
-    /// The built-in donation address on this network.
+    /// The node's `donation_address`, which a miner's donation pays.
     address: PayoutAddress,
     /// Builder inputs the params do not otherwise keep.
     pool_signature: Vec<u8>,
@@ -403,7 +403,7 @@ impl PreparedNotifyParams {
     ///
     /// `Ok(None)` means these params: no choice (`None`), or the donation
     /// they already commit to. Any other choice gets these params rebuilt at
-    /// that donation to the built-in donation address: the same template,
+    /// that donation to the node's donation address: the same template,
     /// share chain anchor, PPLNS weights, payout split, operator fee and
     /// share transactions, so only the committed donation differs. The
     /// coinbase is the same: on Bitcoin Cash each window share's own
@@ -433,7 +433,9 @@ impl PreparedNotifyParams {
             return Ok(None);
         }
         let miner_donations = self.miner_donations.as_deref().ok_or_else(|| WorkError {
-            message: "These jobs cannot carry a miner's own donation".to_string(),
+            message: "This node cannot pay a miner's own donation: that needs a Bitcoin Cash \
+                      node in P2Pool mode with donation_address set"
+                .to_string(),
         })?;
         let slot = &miner_donations.variants[usize::from(basis_points / MINER_DONATION_STEP)];
         if let Some(rebuilt) = slot.get() {
@@ -445,8 +447,8 @@ impl PreparedNotifyParams {
         Ok(Some(Arc::clone(slot.get_or_init(|| rebuilt))))
     }
 
-    /// These params built again with `basis_points` donated to the built-in
-    /// address (none at 0), through the same builder as the node's own.
+    /// These params built again with `basis_points` donated to the node's
+    /// donation address (none at 0), through the same builder as the node's own.
     fn rebuild_with_donation(
         &self,
         miner_donations: &MinerDonations,
@@ -1149,8 +1151,8 @@ impl PreparedNotifyParamsBuilder {
         self
     }
 
-    /// Let each miner choose their own donation to `donation_address`, the
-    /// network's built-in one (`PreparedNotifyParams::for_miner_donation`).
+    /// Let each miner choose their own donation to the node's
+    /// `donation_address` (`PreparedNotifyParams::for_miner_donation`).
     /// Only a Bitcoin Cash P2Pool node sets this, with the PPLNS weights the
     /// rebuilds split; `None`, the default, refuses a miner's choice.
     pub fn miner_donations(mut self, donation_address: Option<PayoutAddress>) -> Self {

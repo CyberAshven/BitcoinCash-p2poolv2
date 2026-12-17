@@ -130,9 +130,9 @@ disconnect (section 1.1). A compatible peer MUST refuse to decode:
 ## 4. On arrival, before buffering
 
 Entry points: the request dispatcher for pushed shares
-(`lib/node/p2p_message_handlers/mod.rs:161`, `Message::ShareBlock`; `:199`
-and `:241` for the two compact forms) and `handle_response` for fetched ones
-(`lib/node/p2p_message_handlers/mod.rs:408`). Both reach
+(`lib/node/p2p_message_handlers/mod.rs:159`, `Message::ShareBlock`; `:197`
+and `:239` for the two compact forms) and `handle_response` for fetched ones
+(`lib/node/p2p_message_handlers/mod.rs:426`). Both reach
 `handle_share_block` (`lib/node/p2p_message_handlers/receivers/share_blocks.rs:32`).
 A pushed share is acknowledged with `Ack` before any check.
 
@@ -144,9 +144,9 @@ stores or relays the share.
 |---|---|---|---|---|
 | A1 | Carried BCH headers | Each carried header not already known whose parent is known must link to it, have `time <= now + 7200`, nBits equal to the value `required_bits` gives (below), and a hash meeting its own nBits, which must decode under BCHN's `SetCompact` (not negative, not overflowing, not zero) and be no easier than the network's proof-of-work limit (`2^224 - 1`, or `2^255 - 1` on regtest). Headers whose parent is unknown are skipped. Headers before a failing one are kept. | `lib/node/p2p_message_handlers/receivers/bch_headers.rs:25`, `learn_carried_bch_headers`; `lib/shares/bch_carried_headers.rs:168`, `accept_carried`; `lib/shares/bch_headers.rs:361`, `BchHeaderRules::check` (`:375`, `:382`, `:391`) | Disconnect; the share is not looked at |
 | A2 | Already stored | The share's hash has a stored body. | `share_blocks.rs:56` | No further check. If not confirmed, it is queued for full validation again (`:57`). This is one of three retries of a `Recoverable` verdict; the organise worker also re-validates on its own (section 7.2). |
-| A3 | Not too far in the future | Refused when `time > now + MAX_FUTURE_TIME_SECS` (120), `now` the local clock in seconds. | `lib/shares/validation/mod.rs:2163`, `:500` `check_not_too_far_in_future`, `:206` | Disconnect (kind `Recoverable`: never Invalid; accepted when offered again later) |
+| A3 | Not too far in the future | Refused when `time > now + MAX_FUTURE_TIME_SECS` (120), `now` the local clock in seconds. | `lib/shares/validation/mod.rs:2163`, `:500` `check_not_too_far_in_future`, `:206`; `drop_share_ahead_of_clock` in `share_blocks.rs` | Drop, once the share passes A4 to A12: rules A4 to A11 again without the clock (`validate_header_on_arrival_ignoring_clock`), then A12. A13 to A15 are not run for it. A share that also fails one of A4 to A12 gets that rule's Disconnect. Kind `Recoverable`: never Invalid; accepted when offered again in time. |
 | A4 | Share owner | A Bitcoin Cash share owner is a 20-byte P2PKH hash (`ShareOwner::CashP2pkh`). | `mod.rs:2164`, `:1617` `validate_miner_address` | Disconnect |
-| A5 | Donation and fee | `donation <= 10000` and `fee <= 10000` basis points; on Bitcoin Cash each `<= MAX_BITCOIN_CASH_CUT` (1000). A missing field counts as 0. When `donation > 0` and a donation address is present, its script MUST be the built-in donation P2PKH. | `mod.rs:2165`, `:1641` `validate_payout_cuts` (`:1644`, `:1652`, `:1658`) | Disconnect |
+| A5 | Donation and fee | `donation <= 10000` and `fee <= 10000` basis points; on Bitcoin Cash each `<= MAX_BITCOIN_CASH_CUT` (1000). A missing field counts as 0. The donation address is not checked beyond A6 (`donation-any-address`; before that segment it had to be one built-in P2PKH). | `mod.rs:2165`, `:1641` `validate_payout_cuts` (`:1644`, `:1652`, `:1658`) | Disconnect |
 | A6 | Payout scripts | The payout address, and the donation and fee addresses when present (whatever their cut), are P2PKH, P2SH20 or P2SH32. | `mod.rs:2166`, `:1675` `validate_payout_scripts` | Disconnect |
 | A7 | Uncle count | Refused when `uncles > MAX_UNCLES` (3). Already a decoding rule. | `mod.rs:2167`, `:197` | Disconnect |
 | A8 | Target ceiling | Refused when `Target(bits) > Target(0x1c384bd7)`. `bits` is the share's own target, not `asert_bits`. | `mod.rs:2175` to `:2181` | Disconnect |
@@ -175,8 +175,10 @@ stores or relays the share.
 
 After A15 the share goes to the block receiver (section 5). Afterwards, for
 a pushed share, the node asks the sender for the headers of any named parent
-or uncle it does not hold (`lib/node/p2p_message_handlers/mod.rs:191`,
-`request_headers_for_missing_blocks`).
+or uncle it does not hold (`lib/node/p2p_message_handlers/mod.rs:189`,
+`request_headers_for_missing_blocks`). A share that A3 drops never reaches
+the block receiver, but its request succeeds, so for a pushed one the node
+still asks for those headers.
 
 The two compact relay forms run A2, A3 to A11 and A12 first, and send a
 share failing any of them on to `handle_share_block` as it came, so it gets
@@ -637,11 +639,14 @@ that is `Invalid` or descends from one, and MUST NOT let a branch through an
   the candidate tip's chain work and the mining base (section 8.4), whose
   tie-break is deterministic; it does not compare equal-work tip hashes.
 - A pushed share dated more than 120 s ahead: the verdict is
-  `Recoverable`, and the reference node disconnects the sender. A port MAY
-  do the same and MUST accept the share when it is offered again in time.
-  A port SHOULD keep its clock synchronised (NTP) so its own shares are
-  not refused. Whether the reference should keep the peer is
-  [#265](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/265).
+  `Recoverable`, and the reference node drops the share and keeps the
+  sender, since an honest peer whose clock runs a little fast relays such
+  shares ([#265](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/265)).
+  A port SHOULD NOT disconnect a peer for this alone, and MUST accept the
+  share when it is offered again in time. A share that is ahead and also
+  fails another of A4 to A12 gets that rule's Disconnect, so being ahead
+  never spares a share without proof of work. A port SHOULD keep its clock
+  synchronised (NTP) so its own shares are not refused.
 - Fetched shares that fail section 4, and messages that do not decode: a
   port MAY disconnect the sender. Validity is unaffected.
 - Re-validating a `HeaderValid` share left by a `Recoverable` or

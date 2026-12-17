@@ -238,6 +238,13 @@ mod tests {
 
         // Give the task time to process the first request
         tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            matches!(
+                swarm_rx.try_recv(),
+                Ok(SwarmSend::Response(_, Message::Ack))
+            ),
+            "the first request is answered"
+        );
 
         // Second request -- rate limiter is exhausted
         let (response_tx2, _response_rx2) = oneshot::channel::<Message>();

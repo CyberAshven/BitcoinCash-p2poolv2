@@ -200,6 +200,38 @@ share chain line, at start; peers on the same share chain log the same
 line. A peer whose dial fails with a Noise `decrypt error` most likely runs
 other share-chain rules: compare those two lines.
 
+Every release also carries `SHA256SUMS.txt`, which lists the checksum of
+each release file, and `SHA256SUMS.txt.sigstore.json`, its signature. The
+`release-sign.yml` workflow on `main` signs it without a stored key, so
+the signature proves which workflow made it. To check the signature, run
+this next to the downloaded files:
+
+```shell
+cosign verify-blob SHA256SUMS.txt --bundle SHA256SUMS.txt.sigstore.json --certificate-identity https://github.com/CyberAshven/BitcoinCash-p2poolv2/.github/workflows/release-sign.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+Then check your archive against the signed list:
+
+```shell
+sha256sum -c --ignore-missing SHA256SUMS.txt
+```
+
+As an alternative to cosign, check the GitHub attestation of your
+archive. The attestation covers each file listed in `SHA256SUMS.txt`, not
+the list itself, so name the archive you downloaded in place of
+`<archive>`:
+
+```shell
+gh attestation verify <archive> --repo CyberAshven/BitcoinCash-p2poolv2 --cert-identity https://github.com/CyberAshven/BitcoinCash-p2poolv2/.github/workflows/release-sign.yml@refs/heads/main --deny-self-hosted-runners
+```
+
+`--cert-identity` accepts only the signing workflow on `main`, and
+`--deny-self-hosted-runners` rejects an attestation made outside a
+GitHub-hosted runner.
+
+The release also carries `release.json`, which names the share-chain
+store format of the release.
+
 ## Docker
 
 The image is `ghcr.io/cyberashven/bitcoincash-p2poolv2` (`latest` or a
@@ -349,14 +381,15 @@ checks.
 
 P2Poolv2 for Bitcoin Cash is free, open-source software. Donations keep
 its development going. Send BCH, or CashTokens, to the project's
-donation address, the one the pool's own donation pays in each block it
-finds (1% by default; see [miner options](docs/miner-options.md) to
-choose your own):
+donation address. The sample configs set it as `donation_address`, so a
+node that keeps them donates 1% of each share's part there; an operator may
+change or remove it, and a miner may choose their own donation (see
+[miner options](docs/miner-options.md)):
 
-- BCH: `bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k`
+- BCH: `bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq`
 
 - CashTokens-aware, the same key:
-  `bitcoincash:zze95tc2dqrnltvxfa5yhunwx5952f34fvflmylut9`
+  `bitcoincash:zq7zv4hntp8rfx55eryvtwu2znhn8j33c56faxxw3n`
 
 The landing page's [donate
 section](https://cyberashven.github.io/BitcoinCash-p2poolv2/#donate)

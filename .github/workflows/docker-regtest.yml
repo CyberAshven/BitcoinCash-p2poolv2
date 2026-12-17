@@ -88,8 +88,9 @@ jobs:
           docker compose logs miner | grep -E 'sv2_cpu_miner: channel [0-9]+ open'
           docker compose logs miner | grep -E 'sv2_cpu_miner: submitted job'
           # The coinbase carries the pool signature, "P2Poolv2" in
-          # config-docker.sample.toml. It is not checked for the 1% donation:
-          # each share's donation comes off its own weight (cuts-per-share),
+          # config-docker.sample.toml. It is not checked for a donation: the
+          # regtest sample sets no donation_address, and each share's
+          # donation comes off its own weight (cuts-per-share),
           # and these first blocks pay a window holding only the genesis
           # share, which donates nothing.
           docker compose exec -T bchn sh -c 'bcli getblock "$(bcli getbestblockhash)" 2' \

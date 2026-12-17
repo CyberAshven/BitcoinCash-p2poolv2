@@ -348,9 +348,10 @@ if fee cut exists:      W[fee address]      += w * f * (10000 - d)
 The three parts sum to `w × 10^8`, so nothing is rounded before the
 coinbase split. The fee comes off what the donation leaves. d and f MUST
 each be at most 1,000 (`validate_payout_cuts`,
-`lib/shares/validation/mod.rs:1641`; there is no combined cap), and a
-Bitcoin Cash donation with d > 0 MUST pay
-`BITCOIN_CASH_DONATION_PUBKEY_HASH` (`p2poolv2_config/src/lib.rs:52`).
+`lib/shares/validation/mod.rs:1641`; there is no combined cap). The
+donation address is whatever the share header carries; since the
+`donation-any-address` rule tag segment (2026-12-17) any payout address is
+valid.
 
 If no credit in the window carries any cut, every W is divided by 10^8
 afterwards; the division is exact (`distribution_for_resolved`,

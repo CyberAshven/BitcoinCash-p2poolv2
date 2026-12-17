@@ -3,13 +3,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use p2poolv2_config::{
-    BitcoinCashNetwork, Chain, bitcoin_cash_donation_address, parse_payout_address,
-};
+use bitcoin::hashes::Hash;
+use bitcoin::{Address, PubkeyHash};
+use p2poolv2_config::{BitcoinCashNetwork, Chain, PayoutAddress, parse_payout_address};
 
-/// The addresses as Pickaxe publishes them, the same as P2Pool's.
-const PUBLISHED_BCH: &str = "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k";
-const PUBLISHED_TOKENS: &str = "bitcoincash:zze95tc2dqrnltvxfa5yhunwx5952f34fvflmylut9";
+/// The project donation addresses as the README and the landing page publish
+/// them.
+const PUBLISHED_BCH: &str = "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq";
+const PUBLISHED_TOKENS: &str = "bitcoincash:zq7zv4hntp8rfx55eryvtwu2znhn8j33c56faxxw3n";
 
 fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
@@ -22,12 +23,15 @@ fn the_codes_carry_the_published_addresses() {
         .map(|code| code.address)
         .collect();
     assert_eq!(addresses, vec![PUBLISHED_BCH, PUBLISHED_TOKENS]);
-    assert_eq!(BITCOIN_CASH_DONATION_ADDRESS, PUBLISHED_BCH);
+    assert_eq!(PROJECT_DONATION_ADDRESS, PUBLISHED_BCH);
 }
 
 #[test]
 fn both_addresses_pay_the_donation_key() {
-    let donation = bitcoin_cash_donation_address(BitcoinCashNetwork::Mainnet);
+    let donation = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array(PROJECT_DONATION_PUBKEY_HASH),
+        BitcoinCashNetwork::Mainnet.legacy_network(),
+    ));
     for code in donate_codes() {
         let paid = parse_payout_address(
             &code.address,

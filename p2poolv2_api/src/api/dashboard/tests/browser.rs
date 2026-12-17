@@ -176,6 +176,8 @@ async fn serve_dashboard() -> (String, tempfile::TempDir, tempfile::TempDir) {
         auth_token: None,
         sv2_port: None,
         sv2_pubkey: None,
+        node_fee_bp: 0,
+        donation_bp: 0,
         pplns_window: Some(Arc::new(MinerWindowSource::new(Arc::clone(&window)))),
     });
     let genesis_block = genesis_for_tests();

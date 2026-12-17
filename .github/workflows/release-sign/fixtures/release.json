@@ -1,0 +1,131 @@
+{
+  "tag_name": "v0.0.1-alpha",
+  "assets": [
+    {
+      "name": "config.sample.toml",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:19Z",
+      "updated_at": "2026-12-17T10:20:20Z"
+    },
+    {
+      "name": "dist-manifest.json",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:19Z",
+      "updated_at": "2026-12-17T10:20:20Z"
+    },
+    {
+      "name": "p2poolv2_node-aarch64-apple-darwin.tar.xz",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:19Z",
+      "updated_at": "2026-12-17T10:20:20Z"
+    },
+    {
+      "name": "p2poolv2_node-aarch64-apple-darwin.tar.xz.sha256",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:19Z",
+      "updated_at": "2026-12-17T10:20:20Z"
+    },
+    {
+      "name": "p2poolv2_node-aarch64-unknown-linux-gnu.tar.xz",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:19Z",
+      "updated_at": "2026-12-17T10:20:20Z"
+    },
+    {
+      "name": "p2poolv2_node-aarch64-unknown-linux-gnu.tar.xz.sha256",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:20Z",
+      "updated_at": "2026-12-17T10:20:21Z"
+    },
+    {
+      "name": "p2poolv2_node-installer.sh",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:20Z",
+      "updated_at": "2026-12-17T10:20:21Z"
+    },
+    {
+      "name": "p2poolv2_node-x86_64-pc-windows-msvc.zip",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:16:18Z",
+      "updated_at": "2026-12-17T10:16:20Z"
+    },
+    {
+      "name": "p2poolv2_node-x86_64-pc-windows-msvc.zip.sha256",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:16:18Z",
+      "updated_at": "2026-12-17T10:16:18Z"
+    },
+    {
+      "name": "p2poolv2_node-x86_64-unknown-linux-gnu.tar.xz",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:20Z",
+      "updated_at": "2026-12-17T10:20:21Z"
+    },
+    {
+      "name": "p2poolv2_node-x86_64-unknown-linux-gnu.tar.xz.sha256",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:21Z",
+      "updated_at": "2026-12-17T10:20:21Z"
+    },
+    {
+      "name": "sha256.sum",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:21Z",
+      "updated_at": "2026-12-17T10:20:21Z"
+    },
+    {
+      "name": "source.tar.gz",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:21Z",
+      "updated_at": "2026-12-17T10:20:22Z"
+    },
+    {
+      "name": "source.tar.gz.sha256",
+      "uploader": {
+        "login": "github-actions[bot]",
+        "id": 41898282
+      },
+      "created_at": "2026-12-17T10:20:21Z",
+      "updated_at": "2026-12-17T10:20:22Z"
+    }
+  ]
+}

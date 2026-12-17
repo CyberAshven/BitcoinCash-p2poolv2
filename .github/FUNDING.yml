@@ -6,8 +6,8 @@
 # The QR codes are built from the addresses below by
 # `cargo run -p p2poolv2_tools --bin donate_qr`.
 #
-# "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k" # BCH
-# "bitcoincash:zze95tc2dqrnltvxfa5yhunwx5952f34fvflmylut9" # CashTokens-aware
+# "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq" # BCH
+# "bitcoincash:zq7zv4hntp8rfx55eryvtwu2znhn8j33c56faxxw3n" # CashTokens-aware
 
 custom:
   - "https://cyberashven.github.io/BitcoinCash-p2poolv2/#donate"

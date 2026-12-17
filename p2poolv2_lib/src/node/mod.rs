@@ -452,7 +452,7 @@ impl Node {
         )
         .upgrade(libp2p::core::upgrade::Version::V1)
         .authenticate(noise_config)
-        .multiplex(libp2p::yamux::Config::default())
+        .multiplex(behaviour::yamux_config())
         .boxed();
 
         let mut swarm = SwarmBuilder::with_existing_identity(id_keys)

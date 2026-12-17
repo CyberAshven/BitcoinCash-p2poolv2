@@ -7,7 +7,7 @@
 //! The types mirror only the fields the dashboard shows; serde ignores the
 //! rest, so new fields on the node never break the app.
 
-use crate::format::url_component;
+use crate::format::{fmt_bp, url_component};
 use base64::Engine;
 use serde::{Deserialize, de::DeserializeOwned};
 
@@ -140,6 +140,41 @@ pub struct Site {
     /// not send it.
     #[serde(default)]
     pub sv2_pubkey: Option<String>,
+    /// The fee this node's config cuts on payouts, in basis points
+    /// (100 bp = 1%), or absent when an older node does not send it. The
+    /// dashboard omits an absent cut rather than printing 0%.
+    #[serde(default)]
+    pub node_fee_bp: Option<u16>,
+    /// The donation this node's config cuts on payouts, in basis points,
+    /// absent like `node_fee_bp`.
+    #[serde(default)]
+    pub donation_bp: Option<u16>,
+}
+
+impl Site {
+    /// The one line the dashboard prints under Pool hashrate: both cuts
+    /// labelled `Fee X%` and `Donation Y%`, fee first, joined by the
+    /// codebase's middle dot - exactly what the node's own pages print.
+    ///
+    /// `None` when neither cut is present, so an older node's tile carries
+    /// no note at all; a single present cut stands alone.
+    pub fn cuts_line(&self) -> Option<String> {
+        // The separator escapes as ASCII source; the view's text node
+        // renders the dot.
+        let separator = " \u{b7} ";
+        let mut cuts: Vec<String> = Vec::with_capacity(2);
+        if let Some(fee_bp) = self.node_fee_bp {
+            cuts.push(format!("Fee {}", fmt_bp(fee_bp)));
+        }
+        if let Some(donation_bp) = self.donation_bp {
+            cuts.push(format!("Donation {}", fmt_bp(donation_bp)));
+        }
+        if cuts.is_empty() {
+            None
+        } else {
+            Some(cuts.join(separator))
+        }
+    }
 }
 
 /// `/chain_info`.
@@ -591,6 +626,84 @@ mod tests {
                 .unwrap_err()
                 .contains("unexpected form")
         );
+    }
+
+    #[test]
+    fn test_site_decodes_both_payout_cuts() {
+        let decoded = decode::<Site>(
+            r#"{"network":"Bitcoin Cash mainnet","badge":"mainnet","sv2_port":46887,
+                "node_fee_bp":100,"donation_bp":250}"#,
+            "/network",
+        )
+        .unwrap();
+        assert_eq!(decoded.node_fee_bp, Some(100));
+        assert_eq!(decoded.donation_bp, Some(250));
+    }
+
+    #[test]
+    fn test_site_older_node_leaves_the_payout_cuts_absent() {
+        let decoded = decode::<Site>(
+            r#"{"network":"Bitcoin Cash mainnet","badge":"mainnet"}"#,
+            "/network",
+        )
+        .unwrap();
+        assert_eq!(decoded.node_fee_bp, None);
+        assert_eq!(decoded.donation_bp, None);
+    }
+
+    #[test]
+    fn test_cuts_line_prints_the_fee_before_the_donation() {
+        let site = Site {
+            network: "Bitcoin Cash mainnet".to_string(),
+            badge: "mainnet".to_string(),
+            sv2_port: None,
+            sv2_pubkey: None,
+            node_fee_bp: Some(125),
+            donation_bp: Some(50),
+        };
+        assert_eq!(
+            site.cuts_line(),
+            Some("Fee 1.25% \u{b7} Donation 0.5%".to_string())
+        );
+    }
+
+    #[test]
+    fn test_cuts_line_keeps_a_fee_alone() {
+        let site = Site {
+            network: "Bitcoin Cash mainnet".to_string(),
+            badge: "mainnet".to_string(),
+            sv2_port: None,
+            sv2_pubkey: None,
+            node_fee_bp: Some(100),
+            donation_bp: None,
+        };
+        assert_eq!(site.cuts_line(), Some("Fee 1%".to_string()));
+    }
+
+    #[test]
+    fn test_cuts_line_keeps_a_donation_alone() {
+        let site = Site {
+            network: "Bitcoin Cash mainnet".to_string(),
+            badge: "mainnet".to_string(),
+            sv2_port: None,
+            sv2_pubkey: None,
+            node_fee_bp: None,
+            donation_bp: Some(250),
+        };
+        assert_eq!(site.cuts_line(), Some("Donation 2.5%".to_string()));
+    }
+
+    #[test]
+    fn test_cuts_line_is_absent_when_the_node_sends_neither_cut() {
+        let site = Site {
+            network: "Bitcoin Cash mainnet".to_string(),
+            badge: "mainnet".to_string(),
+            sv2_port: None,
+            sv2_pubkey: None,
+            node_fee_bp: None,
+            donation_bp: None,
+        };
+        assert_eq!(site.cuts_line(), None);
     }
 
     #[test]
