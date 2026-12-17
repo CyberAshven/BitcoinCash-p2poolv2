@@ -1,0 +1,90 @@
+name: Release Sign
+
+on:
+  workflow_run:
+    workflows: ["Release", "Release Windows"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to sign
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - ".github/workflows/release-sign.yml"
+      - ".github/workflows/release-sign/**"
+      - ".github/release/**"
+
+permissions: {}
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Test the release-sign scripts
+        run: bash .github/workflows/release-sign/test.sh
+
+  sign:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: release-sign-${{ github.event.workflow_run.head_branch || inputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the release set
+        id: prepare
+        env:
+          EVENT: ${{ github.event.workflow_run.event || github.event_name }}
+          TAG: ${{ github.event.workflow_run.head_branch || inputs.tag }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          REPO: ${{ github.repository }}
+          WORK: ${{ runner.temp }}/release-sign
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/release-sign/prepare.sh
+      - name: Attest the checksums
+        if: steps.prepare.outputs.ready == 'true'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # pinned, as in Pickaxe release.yml
+        with:
+          subject-checksums: ${{ steps.prepare.outputs.dir }}/SHA256SUMS.txt
+      - name: Install cosign
+        if: steps.prepare.outputs.ready == 'true'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # pinned, as in Pickaxe release.yml
+      - name: Sign the checksums
+        if: steps.prepare.outputs.ready == 'true'
+        env:
+          DIR: ${{ steps.prepare.outputs.dir }}
+        run: cosign sign-blob "$DIR/SHA256SUMS.txt" --bundle "$DIR/SHA256SUMS.txt.sigstore.json" --yes
+      - name: Verify the signature
+        if: steps.prepare.outputs.ready == 'true'
+        env:
+          DIR: ${{ steps.prepare.outputs.dir }}
+        run: cosign verify-blob "$DIR/SHA256SUMS.txt" --bundle "$DIR/SHA256SUMS.txt.sigstore.json" --certificate-identity https://github.com/CyberAshven/BitcoinCash-p2poolv2/.github/workflows/release-sign.yml@refs/heads/main --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      - name: Upload the signed set
+        if: steps.prepare.outputs.ready == 'true'
+        env:
+          TAG: ${{ github.event.workflow_run.head_branch || inputs.tag }}
+          REPO: ${{ github.repository }}
+          DIR: ${{ steps.prepare.outputs.dir }}
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/release-sign/upload.sh

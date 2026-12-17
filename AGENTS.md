@@ -38,6 +38,12 @@ This fork, `CyberAshven/BitcoinCash-p2poolv2`, has two branches:
   2. Move the annotated `v0.0.1-alpha` tag to that `main` commit.
   3. Force-push the tag. CI then rebuilds and replaces every release
      file: Linux, macOS, Windows and the Docker image.
+  4. After the tag push, "Release Sign" signs the release once both
+     release workflows succeed. Check that `SHA256SUMS.txt.sigstore.json`
+     is on the release.
+
+Raise `.github/release/min-pickaxe.txt` when a change needs a newer
+Pickaxe (config keys or CLI flags Pickaxe writes).
 
 Both branches keep version `0.0.1-alpha` and the fork's `homepage` and
 `repository` links. Don't cut new versions before the beta. If new
