@@ -10,11 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Share-chain rule changes on Bitcoin Cash, listed under Breaking, are flag
 days: every node upgrades together and starts from a fresh share-chain store
 (delete the store directory and restart; keep `payout_trees/` beside it,
-which carries the payout trees still waiting). Each changes a segment of the
-Bitcoin Cash protocol string, so nodes on different rules do not peer.
-Bitcoin Cash consensus is unchanged: the pool's blocks are ordinary Bitcoin
-Cash blocks. `docs/sharechain/rule-history.md` lists every segment, store
-format and genesis re-pin.
+which carries the payout trees still waiting). Before deleting the store,
+check that `payout_trees/` holds a `<coinbase txid>.tree` file for every tree
+the old node lists at `/payout_trees` as not executed; a missing file means
+the copy failed, so keep the old store until that tree is executed. Each
+changes a segment of the Bitcoin Cash protocol string, so nodes on different
+rules do not peer. Bitcoin Cash consensus is unchanged: the pool's blocks are
+ordinary Bitcoin Cash blocks. `docs/sharechain/rule-history.md` lists every
+segment, store format and genesis re-pin.
 
 ### Breaking
 

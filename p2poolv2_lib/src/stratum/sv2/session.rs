@@ -482,6 +482,18 @@ impl JobRegistry {
         self.tokens.retain(|_, token| token.owner != owner);
     }
 
+    /// Keep `job` under `token`, unless the registry already holds
+    /// [`MAX_JOB_TOKENS`] for all connections. An allocation checks the limit
+    /// before it builds its token too, but builds it without the registry
+    /// lock, so another connection may fill the registry meanwhile.
+    fn keep_token(&mut self, token: Vec<u8>, job: JobToken) -> Result<(), String> {
+        if self.tokens.len() >= MAX_JOB_TOKENS {
+            return Err("job token limit reached".into());
+        }
+        self.tokens.insert(token, job);
+        Ok(())
+    }
+
     /// `token` while it is open: allocated, and neither declared nor used.
     fn open_token(&self, token: &[u8]) -> Option<&JobToken> {
         self.tokens
@@ -1086,9 +1098,10 @@ impl Sv2Connection {
     ///
     /// A connection that already holds [`MAX_SESSION_JOB_TOKENS`] loses one
     /// for the new token (`JobRegistry::drop_oldest_token`) and stays up.
-    /// Only a registry holding [`MAX_JOB_TOKENS`] for all connections when
-    /// the token is built closes the connection. The token is built without
-    /// the registry lock, so other connections do not wait on it.
+    /// Only a registry holding [`MAX_JOB_TOKENS`] for all connections closes
+    /// the connection. The token is built without the registry lock, so other
+    /// connections do not wait on it, and the limit is checked again when it
+    /// is kept (`JobRegistry::keep_token`).
     pub(crate) fn on_allocate(
         &mut self,
         request_id: u32,
@@ -1118,6 +1131,9 @@ impl Sv2Connection {
                 }
                 self.dropped_declarations.push_back(request_id);
             }
+        }
+        if registry.tokens.len() >= MAX_JOB_TOKENS {
+            return Err("job token limit reached".into());
         }
         if donation.is_some() && registry.merge_mining.is_none() {
             return Err("donation= is a Bitcoin Cash P2Pool option this node cannot honour".into());
@@ -1191,21 +1207,19 @@ impl Sv2Connection {
         } else {
             (random::<[u8; 32]>().to_vec(), empty_output_list())
         };
-        let mut registry = self.registry.lock().expect("job registry lock");
-        if registry.tokens.len() >= MAX_JOB_TOKENS {
-            return Err("job token limit reached".into());
-        }
-        registry.tokens.insert(
-            token.clone(),
-            JobToken {
-                allocated: Instant::now(),
-                owner: self.session_id,
-                prepared,
-                identity,
-                state: TokenState::Open { mode },
-            },
-        );
-        drop(registry);
+        self.registry
+            .lock()
+            .expect("job registry lock")
+            .keep_token(
+                token.clone(),
+                JobToken {
+                    allocated: Instant::now(),
+                    owner: self.session_id,
+                    prepared,
+                    identity,
+                    state: TokenState::Open { mode },
+                },
+            )?;
         self.respond(
             AllocateMiningJobTokenSuccess {
                 request_id,

@@ -12,7 +12,10 @@ and starts from a fresh share-chain store. The share-version vote
 alpha each change has shipped with a new segment and a fresh store instead.
 Operators delete only the store directory: `payout_trees/` beside it keeps a
 copy of every payout tree still waiting, which the node puts back into the
-fresh store (`node/payout_tree_folder.rs`).
+fresh store (`node/payout_tree_folder.rs`). Before deleting the store, check
+that the folder holds a `<coinbase txid>.tree` file for every tree the old
+node lists at `/payout_trees` as not executed; a copy that failed is only
+logged, so keep the old store until such a tree is executed.
 
 Dates are when the rule was made; the PR column names the pull request that
 brought it to `alpha`.
