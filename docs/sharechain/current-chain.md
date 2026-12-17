@@ -118,19 +118,33 @@ was the nBits the paying share's header claims, which only a found block has
 to get right. The test networks' minimum-difficulty rule is left out, so a late
 chipnet block does not shrink the window.
 
-A share whose window pays no one, because none of its window's work is on its
-BCH chain or one block off it, is invalid: it builds on an old or foreign
-block, and anyone can make one for one share's proof of work. When this
-node's own template would pay no one, the job builder withdraws the work, as
-for any payout it cannot build, and tries again with the next template. Only
-the share chain's first share, built from the network's first block, builds
-on the all-zero hash; any other share that does is invalid.
-
-That first share, genesis, mines nothing and pays a NUMS key no one can
-spend. A window pays it only when it pays no other share or uncle
-(`genesis-last-resort`): the payout of the share built right on it, and of a
-window with no other work on the paying chain. So no mined work's payout is
-ever burned to that key.
+When the work the paying share's own chain pays (on that chain or one block
+off it) is less than half of the window's work, the coinbase also pays the
+work on the window's **main chain**: of the chains ending at the BCH prev of
+a window share, uncle or weak share, the one with the most of the window's
+work on it (on a tie the higher tip, then the tip whose hash is smaller in
+internal byte order). An entry's work is its base weight at its own BCH prev,
+before the uncle split and cuts. After a Bitcoin Cash reorg that orphans
+every block the window was mined on, the new chain's first blocks so pay the
+work done before it rather than no one, until the new chain holds half of the
+window. The main chain is the one with the most work, not necessarily more
+than half: with the window's work on two chains a hostile fork is paid this
+way only with a majority that could rewrite the share chain itself, but with
+the work split over three or more chains the fork with the most work is paid
+below half. A share built on an old block pays the main chain too, and is
+valid: mining on an old block earns what mining on the current one earns and
+finds no block the chain keeps. Design and numbers: [Payouts that survive a
+deep reorg](reorg-safe-payouts-design.md).That first share, genesis, builds on the all-zero hash, mines nothing, and
+names a NUMS key (`shares::bch_genesis`) whose derivation is not published.
+Genesis is never paid (`genesis-unpaid`): it keeps its place and its work in
+the window, like a share off the chain, and earns nothing. Any other share
+whose BCH prev is the all-zero hash is invalid. A window that still pays no
+entry at all pays the paying share itself, with its own payout address and
+cuts. That happens for the share at height 1, whose window holds genesis
+alone, and for a window whose every other entry found a block no paid chain
+holds. Nothing is burned and no share is refused for it. Since such a block
+pays the miner of the share that carries it, the job builder gives each
+payout address its own coinbase.
 
 ## A share that found a block
 
@@ -241,6 +255,15 @@ another block. Where fewer than ten ancestors are known, as for the oldest
 headers of a new store, the network's pinned activation block answers by
 height (chipnet's is 332,450, and the tests check that the median-time-past
 rule switches there); mainnet's has no pin yet.
+
+The Bitcoin Cash mainnet share chain is planned to start after the
+2027-05-15 12:00 UTC switch (`median time past 1810382400`), so that no
+mainnet share chain crosses it. This is a launch plan; no code checks the
+date. Crossing the switch cuts the work that sizes the PPLNS window 10 times
+in one block. For equal-work shares, a steady pool and a window bounded by
+that work rather than its share cap, the shares in the pre-switch window
+lose about 45% of what it owed them (13.5 one-minute block rewards)
+([Reorg-safe payouts design](reorg-safe-payouts-design.md#what-is-not-changed)).
 
 The node's own BCHN reports `ticks`, `target_time` and `next_target_time`
 for its blocks. A new store's first walk counts ticks down from the tip's

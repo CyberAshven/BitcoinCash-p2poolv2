@@ -10,14 +10,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Share-chain rule changes on Bitcoin Cash, listed under Breaking, are flag
 days: every node upgrades together and starts from a fresh share-chain store
 (delete the store directory and restart; keep `payout_trees/` beside it,
-which carries the payout trees still waiting). Each changes a segment of the
-Bitcoin Cash protocol string, so nodes on different rules do not peer.
-Bitcoin Cash consensus is unchanged: the pool's blocks are ordinary Bitcoin
-Cash blocks. `docs/sharechain/rule-history.md` lists every segment, store
-format and genesis re-pin.
+which carries the payout trees still waiting). Before deleting the store,
+check that `payout_trees/` holds a `<coinbase txid>.tree` file for every tree
+the old node lists at `/payout_trees` as not executed, then stop the node and
+check that its log shows no `Failed to save the payout tree` line after that
+check. A missing file or such a line means a copy failed, so keep the old
+store until that tree is executed. Each changes a segment of the Bitcoin Cash
+protocol string, so nodes on different rules do not peer. Bitcoin Cash
+consensus is unchanged: the pool's blocks are ordinary Bitcoin Cash blocks.
+`docs/sharechain/rule-history.md` lists every segment, store format and
+genesis re-pin.
 
 ### Breaking
 
+- Bitcoin Cash reorg-safe payouts and uncle coinbase verification (flag day,
+  store format 15, #313):
+  - When the work a block's own BCH chain pays (on that chain or one block
+    off it) is less than half of the PPLNS window's work, the window also
+    pays the window's main chain (most window work, higher tip, smaller
+    internal hash on ties), so a deep BCH reorg does not stop the share chain
+    (`main-chain-half`).
+  - The genesis share (`02ac493f...4d2d`) is never paid; a window that pays no
+    entry at all pays the paying share alone with its own payout address and
+    cuts instead of burning coins or rejecting the share (`genesis-unpaid`,
+    replacing `genesis-last-resort`).
+  - Every uncle named in a share's payout zone is judged by rebuilding the
+    coinbase check that uncle would face as a share, never by stored status
+    (`uncle-coinbase`, #262). The check takes the share transaction root from
+    the uncle's coinbase proof, so it does not read the uncle's share
+    transactions.
 - The Bitcoin Cash donation address is an ordinary node setting, as on
   upstream P2Poolv2. `donation_address` takes any payout address of the
   network, and peers check only the donation rate, not where it goes; the

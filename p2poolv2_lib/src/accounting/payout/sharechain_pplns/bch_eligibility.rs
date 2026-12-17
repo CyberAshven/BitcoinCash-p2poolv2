@@ -34,7 +34,9 @@
 
 use crate::shares::bch_headers::{BchHeaderRules, KnownBchHeader};
 use bitcoin::block::Header;
+use bitcoin::hashes::Hash;
 use bitcoin::{BlockHash, CompactTarget, Target};
+use std::collections::HashMap;
 
 /// Where a known BCH block sits: its height and its parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +138,93 @@ impl PayingChain {
     pub(super) fn hashes(&self) -> &[BlockHash] {
         &self.hashes
     }
+}
+
+/// The tip of a window's main chain: of the chains ending at a block in
+/// `work`, each walked down to `low_height`, the one with the most work on
+/// it. On a tie the higher tip wins, then the tip whose hash is smaller in
+/// internal byte order. `None` when `work` is empty.
+///
+/// `work` gives the work of the window entries building on each block, and
+/// a chain holds that work when it pays the block ([`PayingChain::pays`]):
+/// the block is on it, or its parent is. `place` gives the place of a block
+/// above `low_height` and fails for a block not known. A block at
+/// `low_height` is named by its child and need not be known, as in
+/// [`PayingChain::walk`].
+///
+/// One walk of the block tree. For a block `c` with work `w(c)`, let `s(c)`
+/// be `w(c)` plus the work of its children. The work on the chain ending at
+/// `c` is `s(c)` at the lowest height, and `A(parent(c)) + s(c) - w(c)`
+/// above it: every block on the chain adds its children's work, and the
+/// child the chain goes through is already counted as a block on it.
+pub(super) fn main_chain_tip<E>(
+    work: &HashMap<BlockHash, u128>,
+    low_height: u32,
+    mut place: impl FnMut(&BlockHash) -> Result<BchPlace, E>,
+) -> Result<Option<BlockHash>, E> {
+    //* The tree under the blocks in `work`: each block's height, and its
+    //* parent while above `low_height`, where a chain ends.
+    let mut tree: HashMap<BlockHash, (u32, Option<BlockHash>)> = HashMap::new();
+    for top in work.keys() {
+        if tree.contains_key(top) {
+            continue;
+        }
+        let mut hash = *top;
+        let mut current = place(&hash)?;
+        loop {
+            if current.height <= low_height || current.height == 0 {
+                tree.insert(hash, (current.height, None));
+                break;
+            }
+            tree.insert(hash, (current.height, Some(current.parent)));
+            let parent_height = current.height - 1;
+            hash = current.parent;
+            if tree.contains_key(&hash) {
+                break;
+            }
+            if parent_height <= low_height {
+                tree.insert(hash, (parent_height, None));
+                break;
+            }
+            current = place(&hash)?;
+        }
+    }
+
+    let work_on = |hash: &BlockHash| work.get(hash).copied().unwrap_or(0);
+    let mut spread: HashMap<BlockHash, u128> = HashMap::with_capacity(tree.len());
+    for (hash, (_, parent)) in &tree {
+        let own = work_on(hash);
+        let entry = spread.entry(*hash).or_default();
+        *entry = entry.saturating_add(own);
+        if let Some(parent) = parent {
+            let entry = spread.entry(*parent).or_default();
+            *entry = entry.saturating_add(own);
+        }
+    }
+
+    let mut by_height: Vec<(u32, BlockHash)> = tree
+        .iter()
+        .map(|(hash, (height, _))| (*height, *hash))
+        .collect();
+    by_height.sort_unstable();
+    let mut on_chain: HashMap<BlockHash, u128> = HashMap::with_capacity(tree.len());
+    for (_, hash) in &by_height {
+        let spread_here = spread.get(hash).copied().unwrap_or(0);
+        let chain_work = match tree[hash].1 {
+            Some(parent) => {
+                on_chain[&parent].saturating_add(spread_here.saturating_sub(work_on(hash)))
+            }
+            None => spread_here,
+        };
+        on_chain.insert(*hash, chain_work);
+    }
+
+    Ok(work.keys().copied().max_by(|first, second| {
+        on_chain[first]
+            .cmp(&on_chain[second])
+            .then(tree[first].0.cmp(&tree[second].0))
+            .then(second.to_byte_array().cmp(&first.to_byte_array()))
+    }))
 }
 
 /// What a share's bitcoin header shows of the block it may have found.
@@ -268,6 +357,111 @@ mod tests {
         let chain = walk(&tree, 2, 0);
 
         assert_eq!(chain.hashes(), [hash(2), hash(1)]);
+    }
+
+    fn main_tip(
+        tree: &HashMap<BlockHash, BchPlace>,
+        work: &[(u8, u128)],
+        low_height: u32,
+    ) -> Result<Option<BlockHash>, &'static str> {
+        let work: HashMap<BlockHash, u128> = work
+            .iter()
+            .map(|(tag, amount)| (hash(*tag), *amount))
+            .collect();
+        main_chain_tip(&work, low_height, |block| {
+            tree.get(block).copied().ok_or("not known")
+        })
+    }
+
+    /// The fork 12 <- 13 holds 5 against 4 on the chain's top: 13 is the
+    /// main chain's tip. One unit more on 4 than on 13 makes 4 the tip.
+    #[test]
+    fn the_main_chain_holds_the_most_work() {
+        let tree = tree();
+
+        assert_eq!(main_tip(&tree, &[(13, 5), (4, 4)], 1), Ok(Some(hash(13))));
+        assert_eq!(main_tip(&tree, &[(13, 5), (4, 6)], 1), Ok(Some(hash(4))));
+    }
+
+    /// Equal work at one height: the tip whose hash is smaller in internal
+    /// byte order wins, here 4 against 13.
+    #[test]
+    fn equal_work_at_one_height_goes_to_the_smaller_hash() {
+        let tree = tree();
+
+        assert_eq!(main_tip(&tree, &[(13, 5), (4, 5)], 1), Ok(Some(hash(4))));
+    }
+
+    /// Two tips with equal work at one height, whose first and last bytes
+    /// sort opposite ways: the tip smaller in internal byte order wins,
+    /// though it is the larger one as displayed (bytes reversed).
+    #[test]
+    fn the_hash_tie_break_reads_internal_byte_order() {
+        let mut low_first = [0x80; 32];
+        low_first[0] = 0x01;
+        low_first[31] = 0xff;
+        let mut high_first = [0x80; 32];
+        high_first[0] = 0xff;
+        high_first[31] = 0x01;
+        let low_first = BlockHash::from_byte_array(low_first);
+        let high_first = BlockHash::from_byte_array(high_first);
+        let tree = HashMap::from([
+            (
+                low_first,
+                BchPlace {
+                    height: 1,
+                    parent: hash(1),
+                },
+            ),
+            (
+                high_first,
+                BchPlace {
+                    height: 1,
+                    parent: hash(1),
+                },
+            ),
+        ]);
+        let work = HashMap::from([(low_first, 5), (high_first, 5)]);
+
+        let tip = main_chain_tip(&work, 0, |block| {
+            tree.get(block).copied().ok_or("not known")
+        });
+
+        assert!(high_first.to_string() < low_first.to_string());
+        assert_eq!(tip, Ok(Some(low_first)));
+    }
+
+    /// Work one block off a chain counts towards it: the chain ending at 16
+    /// holds 16, 15 on it and 12 beside 3, 7 in all, as does the chain
+    /// ending at 15, which holds 16 as its child; the higher tip, 16, wins.
+    /// The chain ending at 12 holds only its own 2.
+    #[test]
+    fn work_one_block_off_a_chain_counts_and_a_tie_goes_to_the_higher_tip() {
+        let tree = tree();
+
+        assert_eq!(
+            main_tip(&tree, &[(15, 2), (12, 2), (16, 3)], 1),
+            Ok(Some(hash(16)))
+        );
+    }
+
+    #[test]
+    fn no_work_has_no_main_chain() {
+        let tree = tree();
+
+        assert_eq!(main_tip(&tree, &[], 0), Ok(None));
+    }
+
+    /// A block not known above the lowest height fails the search, as it
+    /// leaves the paying chain short; one at the lowest height is named by
+    /// its child and ends the chain.
+    #[test]
+    fn a_block_not_known_fails_the_search_only_above_the_lowest_height() {
+        let mut tree = tree();
+        tree.remove(&hash(12));
+
+        assert_eq!(main_tip(&tree, &[(13, 5), (4, 4)], 1), Err("not known"));
+        assert_eq!(main_tip(&tree, &[(13, 5), (4, 4)], 2), Ok(Some(hash(13))));
     }
 
     #[test]

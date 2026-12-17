@@ -27,7 +27,7 @@ ever needs to spend from it on the miner's behalf. Share ownership
 needs a *spend-capable* identity, because shares are meant to be traded
 for bitcoin UTXOs and the share chain runs real script validation
 (`bitcoinconsensus::verify` in `validate_scripts_for_tx`,
-`shares/validation/mod.rs:653`) with prevout, maturity and double-spend
+`shares/validation/mod.rs:1453`) with prevout, maturity and double-spend
 checks.
 
 `miner_address` is never derived from `miner_bitcoin_address`. Deriving
@@ -105,7 +105,7 @@ script tree is invisible in the address and is not restricted.
 ## Parsing rules
 
 A conforming parser must reject all of the following. Each maps to a
-variant of `AddressError` in `p2poolv2_wallet/src/lib.rs:98`.
+variant of `AddressError` in `p2poolv2_wallet/src/lib.rs:114`.
 
 | Input | Error |
 |---|---|

@@ -7,6 +7,8 @@ mod branch_sync_test;
 #[cfg(test)]
 mod common;
 #[cfg(test)]
+mod deep_reorg_regtest_test;
+#[cfg(test)]
 mod dense_height_serving_test;
 #[cfg(test)]
 mod found_block_rule_regtest_test;

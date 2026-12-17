@@ -16,7 +16,7 @@ of a token share. The field layouts these rules read are in
 [05](05-validation.md). How work is summed for fork choice and PPLNS credit
 is in [05](05-validation.md) and [07](07-pplns-accounting.md).
 
-Source of truth: commit `5e6be0b6` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
+Source of truth: commit `1224d8ac` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 All arithmetic in this section is integer arithmetic. A port MUST NOT use
 floating point in any rule below. The only floating-point code in this area
@@ -114,8 +114,8 @@ in each place:
 
 | Comparison | Kind | Source |
 |---|---|---|
-| `asert_bits` equals the ASERT result | compact `u32` equality | `validate_with_pool_difficulty`, `lib/shares/validation/mod.rs:2108` (the check at line 2131) |
-| A weak share's `bits` equals its `asert_bits` | compact `u32` equality | `validate_weak_share_header_for_target`, `lib/shares/validation/weak_shares.rs:463` |
+| `asert_bits` equals the ASERT result | compact `u32` equality | `validate_with_pool_difficulty`, `lib/shares/validation/mod.rs:2213` (the check at line 2229) |
+| A weak share's `bits` equals its `asert_bits` | compact `u32` equality | `validate_weak_share_header_for_target`, `lib/shares/validation/weak_shares.rs:494` |
 | Is a share mined at its minimum (`is_at_minimum`) | compact `u32` equality | `lib/shares/weak.rs:323` |
 | Band bounds, `wanted_bits` signals | decoded 256-bit targets | section 3 |
 | Weak target, asking | exact 256-bit targets, never compact | section 4 |
@@ -193,7 +193,7 @@ parent is identified by `prev_share_blockhash`:
 | Input | Value | Source |
 |---|---|---|
 | `anchor` | the parent's `asert_bits` (its minimum, not its own `bits`) | `ShareHeader::minimum_bits`, `lib/shares/share_block/mod.rs:284`; `AsertParent::from_header`, `lib/pool_difficulty.rs:274` |
-| `td` (time delta) | `parent.time - grandparent.time`, as a signed 64-bit value. When the parent is the genesis share, which has no parent, `grandparent.time` is the genesis share's own time, so `td = 0` | `get_asert_parent`, `lib/shares/chain/chain_store_handle.rs:518` |
+| `td` (time delta) | `parent.time - grandparent.time`, as a signed 64-bit value. When the parent is the genesis share, which has no parent, `grandparent.time` is the genesis share's own time, so `td = 0` | `get_asert_parent`, `lib/shares/chain/chain_store_handle.rs:533` |
 | `hd` (height delta) | 0 | `lib/pool_difficulty.rs:394` |
 | `halflife`, `ideal` | 600, 10 | 2.1 |
 | `easy_clamp` | `target_ceiling(genesis.bits)` = `0x1c384bd7` | `PoolDifficulty::target_ceiling`, `lib/pool_difficulty.rs:433` |
@@ -293,8 +293,8 @@ Notes for implementers:
 
 A share MUST carry `asert_bits` equal, as a `u32`, to the result of 2.3
 from its parent. If it does not, it is invalid (`validate_with_pool_difficulty`,
-`lib/shares/validation/mod.rs:2131`). A weak share MUST meet the same
-condition from its own parent (`lib/shares/validation/weak_shares.rs:481`).
+`lib/shares/validation/mod.rs:2217`). A weak share MUST meet the same
+condition from its own parent (`lib/shares/validation/weak_shares.rs:512`).
 The share's own `bits` may be harder than `asert_bits`, within the band
 (section 3). Its proof of work is checked against `decode_compact(bits)`.
 
@@ -543,7 +543,7 @@ weak_target(P) =
 
 The ceiling is the validator's `target_ceiling`, which production nodes set
 to `target_ceiling(genesis.bits)` (`with_target_ceiling`,
-`lib/shares/validation/mod.rs:1109`; `lib/node/actor.rs:693`).
+`lib/shares/validation/mod.rs:1149`; `lib/node/actor.rs:700`).
 
 ### 4.3 Next weak ratio
 
@@ -591,8 +591,8 @@ and is not a rule.
 
 A weak share `W` on parent `P` MUST satisfy all of the following
 (`validate_weak_share_header_for_target`,
-`lib/shares/validation/weak_shares.rs:463`; `validate_weak_share_alone`,
-line 520; `validate_weak_share_proof_of_work`, line 553):
+`lib/shares/validation/weak_shares.rs:494`; `validate_weak_share_alone`,
+line 551; `validate_weak_share_proof_of_work`, line 584):
 
 1. `decode(W.bits) <= decode(ceiling)`.
 2. `P` is not the all-zero hash, i.e. `W` is mined on a real share.
@@ -674,11 +674,12 @@ target, and a port MUST NOT mix the two up. It is used only for these
 checks:
 
 - The format check of a token share's embedded Bitcoin Cash header
-  (`validate_token_share_asert`, `lib/shares/validation/mod.rs:1071`). It
+  (`validate_token_share_asert`, `lib/shares/validation/mod.rs:1111`). It
   applies only on Bitcoin Cash, only to shares with a token commitment, and
   only on mainnet and chipnet ([05](05-validation.md),
   [06](06-coinbase-and-commitments.md)).
-- The stratum job check (`lib/stratum/work/notify.rs:444`).
+- The stratum job check (`template_meets_token_asert`,
+  `lib/stratum/work/notify.rs:473`).
 
 BCHN remains the authority on block validity.
 
@@ -766,5 +767,5 @@ These are asserted in `lib/shares/bch_asert/tests.rs`.
 - The block nBits ASERT relies on pinned interval switches, and mainnet's
   one-minute switch (median time past 1810382400, 2027-05-15) cannot be
   pinned before it activates (`validate_token_share_asert`, comment at
-  `lib/shares/validation/mod.rs:1068`). Token shares on mainnet after that
+  `lib/shares/validation/mod.rs:1108`). Token shares on mainnet after that
   switch are refused until a release pins it ([#260](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/260)).

@@ -239,7 +239,7 @@ and the client declares again.
 | `stale-payout-outputs` | The token's anchor or template no longer matches ([above](#staleness)) |
 | `invalid-request` | The identity does not resolve, the height is 0, the prefix lacks the height push, the revenue is past BCH's money range, or the builders refuse the request |
 | `payout-outputs-too-large` | The outputs do not fit the coinbase or the 65,535-byte `B0_64K` field |
-| `payout-outputs-unavailable` | The template has no PPLNS weights; for a verify, the window at that anchor pays no one or the node does not pay from a share-chain window |
+| `payout-outputs-unavailable` | The template has no PPLNS weights or the node does not pay from a share-chain window (at height 1 or when a window pays no entry, the outputs pay the token's own paying share instead) |
 | `unknown-anchor` | Verify only ([below](#verifying-with-a-second-node)) |
 | `verify-rate-limited` | Verify only: the connection's verify budget is spent |
 
