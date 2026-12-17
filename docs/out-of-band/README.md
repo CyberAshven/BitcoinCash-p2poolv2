@@ -8,10 +8,12 @@ mined for its own fee.
 only thing a sender pays is the transaction's own fee, and on this pool PPLNS
 splits it across the window like any other fee.
 
-This is research and design, tracked in
+This is design and code, tracked in
 [issue #194](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194).
-Nothing here is built into the node yet, and getting P2Pool running on
-mainnet stays first. Nothing here is a consensus change or a share-chain rule.
+The watcher is built into the node: a transaction handed to it is checked,
+priced and mined. Notes and envelopes between pool nodes are not built yet,
+and getting P2Pool running on mainnet stays first. Nothing here is a
+consensus change or a share-chain rule.
 
 ## Who does what, in plain words
 
@@ -216,7 +218,7 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 | [Lab results](lab.md) | What toorik2's regtest lab proved, with the measured numbers, and how to run it again |
 | [Build plan](build-plan.md) | The work in order, as checklists. Done items link their evidence |
 
-## Status on 11 December 2026
+## Status on 17 December 2026
 
 - The design is settled in the issue body and in the
   [reply of 10 December](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7615998354).
@@ -229,8 +231,20 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 - Knuth can check block proposals in draft
   [k-nuth/kth#1169](https://github.com/k-nuth/kth/pull/1169), so the sidecar
   can run beside Knuth with no BCHN.
-- Nothing is in this repository's code yet. The first code is the watcher in
-  [Build plan](build-plan.md).
+- The watcher is in `p2poolv2_lib/src/out_of_band/`, on by default with
+  `template_source = "rpc"` or `"sv2"` and set under `[out_of_band]`
+  (`config.sample.toml`). The operator hands it a transaction at
+  `POST /out_of_band` on the API. It checks the rules that need no script,
+  proves the transaction by a block proposal, prices it by the bar, holds it
+  and puts it in templates, and drops it with clean jobs when the public
+  mempool spends one of its coins (BCHN's `rawtx` feed and a coin lookup on
+  every template). A BCHN regtest test mines a refused transaction this way
+  (`p2poolv2_tests/src/out_of_band_regtest_test.rs`).
+- P2PKH coins are taken by default, with double-spend proofs; only inputs
+  signed with `SIGHASH_UTXOS` are refused (maintainer, 17 December).
+- Not built yet: holding again after a reorg, sending double-spend proofs,
+  notes and envelopes between pool nodes, and the operator pages. The order
+  is in [Build plan](build-plan.md).
 
 ## Picking up this work
 

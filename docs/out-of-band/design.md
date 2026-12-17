@@ -444,10 +444,13 @@ Whatever way a transaction came in:
 4. **The bar.** The fee must cover the transaction's cost to the miner:
    `fee >= ordinary fee + margin x hops x expected loss per hop`, where the
    expected loss comes from the delay the transaction adds to a block's spread
-   (size and measured check time). The lab's numbers and settings are in
+   (size and measured check time). The loss is counted on the block's whole
+   reward, the template's coinbase value: an orphan loses its fees as well as
+   the subsidy. The lab's numbers and settings are in
    [Lab results](lab.md#cost-of-a-slow-transaction).
 5. **Consensus check.** A block proposal (BIP 22/23) of a coinbase plus the
-   transaction, with the coinbase claiming subsidy plus the fee. One call
+   transaction, with the coinbase claiming subsidy plus the fee. The subsidy
+   is the template's coinbase value less the fees it lists. One call
    proves the transaction valid and the fee real. Time the call: the time goes
    into the bar. A high fee never overrides consensus.
 6. **Hold it** and add it to templates by fee, highest first, within one
@@ -464,7 +467,9 @@ Whatever way a transaction came in:
 
 - Announce the txids in parent-to-child order. An envelope's commit names
   the package by one hash over the txids in that order, plus the total
-  size.
+  size: double SHA-256 over the 32-byte txids joined parent first, each in
+  its internal byte order (the reverse of how it is displayed). A single
+  transaction is named by its txid.
 - The fee is checked for the whole package against total size and check time.
   A cheap parent can ride on a child that pays well.
 - One block proposal with the whole package is the validity check.
@@ -540,8 +545,10 @@ them off.
   in the network's double-spend proof message: wire name `dsproof-beta` in
   BCHN and Knuth today. Take the name from the node; do not hard-code it. BCHN
   has RPCs to read proofs and none to submit one.
-- **Proofs cover P2PKH coins only.** For other coins the mempool-wins rule
-  still holds, but merchants get no warning.
+- **Take P2PKH coins and send proofs.** A payload may spend P2PKH coins by
+  default, and the sidecar sends the double-spend proof when one conflicts
+  with a public payment. Proofs cover P2PKH coins only. For other coins the
+  mempool-wins rule still holds, but merchants get no warning.
 - **Refuse P2PKH inputs signed with `SIGHASH_UTXOS`.** As BCHN's code reads, no
   proof can be made for them.
 
@@ -605,7 +612,7 @@ speak in money.
   its cost), Max earnings (smaller margin, bigger queue, more check time per
   block), Careful (several times the cost, less check time per block), Off. The node works out
   the numbers itself from measured check time, block propagation and the
-  current subsidy. Raw values sit under Advanced.
+  current block reward. Raw values sit under Advanced.
 - **Always on, shown as such:** the consensus check, first-seen with the public
   mempool winning, no replacement, double-spend proofs ("Protects 0-conf").
 - **For senders, a "Get a tx mined" page:** paste the raw transaction, get a
@@ -659,10 +666,6 @@ what the pool earns together.
 
 ## Open questions
 
-- **P2PKH payloads by default.** The maintainer's design takes P2PKH coins and
-  sends proofs. toorik2's lab refuses P2PKH inputs by default, so no payload
-  ever touches a coin that proofs protect; it also tested the proof path.
-  Which one ships as the default.
 - **Lost races per weak share.** About two is the starting point, counted
   over a week (see [Making mining the better deal](#making-mining-the-better-deal)).
   The simulator should confirm it.
@@ -725,3 +728,5 @@ what the pool earns together.
 | 11 Dec 2026 | Maintainer | No check-time cap per transaction: a valid transaction that pays is never refused, only made to wait for room in a block |
 | 11 Dec 2026 | Maintainer | Slots are a weekly total: each note numbered, a number used once a week, a number used twice costs the key its slots; a lost connection loses nothing; the week holds to about ten times today's hashrate |
 | 11 Dec 2026 | Maintainer | Miners have the privilege: any number of notes whose transactions are mined; only lost races use an allowance, about two per weak share in the last week; note numbers dropped; the week stays, as four weeks is too long if something goes wrong |
+| 17 Dec 2026 | Maintainer | P2PKH payloads by default: the watcher takes P2PKH coins and sends double-spend proofs, refusing only P2PKH inputs signed with `SIGHASH_UTXOS`; toorik2's lab default of refusing every P2PKH input is not taken |
+| 17 Dec 2026 | Watcher build, PR #297 | The bar's block reward is the template's coinbase value, subsidy and fees; a proposal's subsidy is that value less the listed fees; a package is named by double SHA-256 over its txids, parent first, in internal byte order |

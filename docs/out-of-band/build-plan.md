@@ -60,8 +60,10 @@ four weeks for one focused developer; everything is about two to three months.
       ways in (share-key ticket and envelope, no coin bond), packages allowed,
       no fee ranking inside a block. Marked superseded, pointing here.
       (`dddc9e9`)
-- [ ] Settle the [open questions](design.md#open-questions): P2PKH by
-      default, lost races per weak share, the deadline for a blind note's bytes.
+- [x] P2PKH by default: the watcher takes P2PKH coins and sends proofs,
+      refusing only inputs signed with `SIGHASH_UTXOS` (maintainer, 17 December).
+- [ ] Settle the other [open questions](design.md#open-questions): lost races
+      per weak share, the deadline for a blind note's bytes.
 - [ ] Simulator: lost races per weak share over a one-week lookback (starting
       point: about two), and how long a new Bitaxe waits for its first; the
       share of weeks with none at 10 and 100 times today's hashrate.
@@ -91,10 +93,13 @@ nodes. The repository is Rust only, so this is a port of the lab, not a copy.
 
 Taking transactions in:
 
-- [ ] A watcher module in `p2poolv2_lib`, fed by block notifications (ZMQ
+- [x] A watcher module in `p2poolv2_lib`, fed by block notifications (ZMQ
       `hashblock`, `p2poolv2_lib/src/stratum/zmq_listener.rs`, or the node P2P
       listener, `p2poolv2_lib/src/stratum/node_p2p_listener.rs`).
-- [ ] Take a transaction handed to this node; match its txid.
+      (`p2poolv2_lib/src/out_of_band/`, PR #297: it takes the templates the
+      relay makes on each block notification.)
+- [x] Take a transaction handed to this node; match its txid. (`POST
+      /out_of_band` on the API, PR #297)
 - [ ] Read envelope commits from blocks (tag, txid or package hash, size,
       expiry; the lab's format without chunks; one per transaction) and match
       them to the bytes handed in. The price is the value burned in the data
@@ -102,55 +107,64 @@ Taking transactions in:
       per block; a commit whose bytes miss the next block is void.
 - [ ] Reorgs: forget what a removed block brought, and hold again at once the
       payloads it had mined.
-- [ ] Stores with caps: held, waiting, without a verdict; ordered by fee per
-      byte.
+- [x] The held store with a cap (8 MB by default), ordered by fee per byte;
+      a full store pushes out only payloads paying less per byte. (PR #297)
+- [ ] Stores with caps for payloads waiting and without a verdict.
 
 Judging a payload:
 
-- [ ] Rules without script: input count cap, inputs confirmed or in the same
+- [x] Rules without script: input count cap, inputs confirmed or in the same
       package, unspent counting the mempool, fee = inputs minus outputs.
-- [ ] Refuse P2PKH inputs signed with `SIGHASH_UTXOS`.
-- [ ] On Knuth: refuse transactions under 65 bytes until k-nuth/kth#1128 is
-      fixed.
-- [ ] The bar from size and measured check time; settings for hops, margin and
-      round trip.
-- [ ] Proposal of coinbase plus payload through `validate_block_proposal`
+      (PR #297)
+- [x] Refuse P2PKH inputs signed with `SIGHASH_UTXOS`. (PR #297)
+- [x] On Knuth: refuse transactions under 65 bytes until k-nuth/kth#1128 is
+      fixed. (PR #297: refused on every node, as Bitcoin Cash consensus
+      requires.)
+- [x] The bar from size and measured check time; settings for hops, margin and
+      round trip. (PR #297)
+- [x] Proposal of coinbase plus payload through `validate_block_proposal`
       (`bitcoindrpc/src/lib.rs`), timed; the time goes into the bar, with no
       cap per transaction. Preferably on a second node from
-      `[[submit_nodes]]`.
-- [ ] Packages: parent first, fee over the whole package, one proposal, all or
-      nothing, at most 25 transactions.
+      `[[submit_nodes]]`. (PR #297: on the first submit node when there is
+      one.)
+- [x] Packages: parent first, fee over the whole package, one proposal, all or
+      nothing, at most 25 transactions. (PR #297)
+- [x] Two payloads on one coin handed to one node: the first seen holds.
+      (PR #297)
 - [ ] Two payloads on one coin: the earlier block holds; inside one block,
       the lowest hash of (confirming block hash, txid) among rivals whose bytes
       arrived in time and passed every check.
 
 Templates:
 
-- [ ] Insert held payloads into `BlockTemplate.transactions`
+- [x] Insert held payloads into `BlockTemplate.transactions`
       (`p2poolv2_lib/src/stratum/work/block_template.rs`) in canonical txid
       order; raise `coinbasevalue`; keep size, check time and SigChecks under
       one block's room with the largest coinbase. What does not fit waits for
-      the next block.
-- [ ] Publish the plain template at once and the one with payloads when its
+      the next block. (PR #297)
+- [x] Publish the plain template at once and the one with payloads when its
       checks are back, beside `relay_templates_learning_prevs`
       (`p2poolv2_lib/src/node/bch_header_feeder.rs`), which already alters and
-      republishes templates.
-- [ ] Whole-block proposal whenever the held set or the tip changes; on
-      failure, find and drop the payload that fails.
-- [ ] On for `template_source = "rpc"` and `"sv2"`, off for `"rpc_light"`
-      (`p2poolv2_lib/src/stratum/work/gbt.rs`).
+      republishes templates. (PR #297: a template that comes while a check
+      runs goes out plain at once.)
+- [x] Whole-block proposal whenever the held set or the tip changes; on
+      failure, find and drop the payload that fails. (PR #297)
+- [x] On for `template_source = "rpc"` and `"sv2"`, off for `"rpc_light"`
+      (`p2poolv2_lib/src/stratum/work/gbt.rs`). (PR #297)
 
 Protecting 0-conf:
 
-- [ ] A live mempool feed: subscribe to the node's transaction feed (BCHN ZMQ
+- [x] A live mempool feed: subscribe to the node's transaction feed (BCHN ZMQ
       `hashtx`/`rawtx`), since the node hears only `hashblock` today.
-- [ ] Drop a held payload as soon as a public spend of its coin appears, and
+      (PR #297: `rawtx`, set by `zmqpubrawtx`; held coins are also looked up
+      on every template.)
+- [x] Drop a held payload as soon as a public spend of its coin appears, and
       replace live jobs at once with `clean_jobs`
-      (`p2poolv2_lib/src/stratum/work/notify.rs`).
-- [ ] Remove the jobs that carry a dropped payload from the job tracker. Today
+      (`p2poolv2_lib/src/stratum/work/notify.rs`). (PR #297)
+- [x] Remove the jobs that carry a dropped payload from the job tracker. Today
       a job lives 15 to 30 minutes and a share for it is still submitted as a
       block (`p2poolv2_lib/src/stratum/work/tracker/mod.rs`,
-      `p2poolv2_lib/src/stratum/message_handlers/submit.rs`).
+      `p2poolv2_lib/src/stratum/message_handlers/submit.rs`). (PR #297)
 - [ ] Build the double-spend proof from both spends and send it to the node as
       a peer, with the message name taken from the node, not hard-coded.
 - [ ] Do the same when a newly read envelope commit names a transaction that
@@ -163,7 +177,8 @@ Evidence:
       `.agents/skills/bch-e2e-evidence`.
 - [ ] Every rule tested one step either side of its limit (input cap, block
       check-time room, package size, expiry, bytes deadline, 65 bytes).
-- [ ] Config documented in `docs/miner-options.md`; CHANGELOG entry.
+- [x] Config documented in `docs/miner-options.md`; CHANGELOG entry.
+      (`[out_of_band]`, PR #297)
 
 ## Notes and envelopes between pool nodes
 

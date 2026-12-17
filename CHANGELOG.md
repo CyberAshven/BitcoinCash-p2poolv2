@@ -163,6 +163,27 @@ genesis re-pin.
 
 ### Added
 
+- The out-of-band watcher on Bitcoin Cash: a transaction that consensus
+  allows but default relay refuses can be handed to the node
+  (`POST /out_of_band` on the API, one transaction or a package of up to 25,
+  parent first) and is mined in the node's templates for its own fee, which
+  PPLNS splits like any other. Each is checked without script (500 inputs at
+  most, inputs confirmed or in the package, unspent counting the mempool, no
+  P2PKH input signed with `SIGHASH_UTXOS`), then by a block proposal that
+  proves it valid and its fee real, and must pay the bar: an ordinary fee
+  plus three times its expected cost in orphan risk over two hops, from its
+  size and measured check time. Held transactions go into templates in
+  canonical order within one block's room (20 transactions and one second of
+  check time by default), and a whole-block proposal runs whenever the tip
+  or the held set changes. The plain template goes out at once and the
+  filled one when its check is back. The public mempool wins: a held
+  transaction whose coin is spent elsewhere, seen on BCHN's `rawtx` feed
+  (`zmqpubrawtx`), on a coin lookup at every template or in a template, is
+  dropped, new jobs without it go out at once and the job tracker forgets
+  the jobs that held it. First seen holds; no replacement. On by default with
+  `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
+  under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`
+  shows what is held. Design and remaining work: `docs/out-of-band/`.
 - I2P peers on the share chain: with `[network] i2p_sam` set to an I2P
   router's SAM bridge, the node dials `/garlic32/<address>` peers through it,
   as Bitcoin Core's `-i2psam`, and with `listen_i2p` (on by default) accepts
