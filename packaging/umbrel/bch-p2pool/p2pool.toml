@@ -68,14 +68,17 @@ minimum_difficulty = 100
 # miner_address = "p2pool:q..."
 
 # Required to parse, but a share chain node never pays it. This is the
-# P2Poolv2 Bitcoin Cash donation address.
-bootstrap_address = "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k"
+# project donation address.
+bootstrap_address = "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq"
 
-# Every Bitcoin Cash node donates 1% (100 basis points) of each block it
-# finds to bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k. Set
-# donation to change it, 0 to opt out. A fee_address without fee takes 100
+# The donation is optional and helps maintain the project: 1% (100 basis
+# points) of each block this node finds, to donation_address, any mainnet
+# address. This one is the project donation address. Set donation to
+# change the rate, 0 so miners who choose nothing donate nothing, or remove
+# donation_address to donate nothing. A fee_address without fee takes 100
 # basis points (1%). The donation and the fee may each be at most 1000 basis
 # points (10%).
+donation_address = "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq"
 # donation = 100
 # fee_address = "bitcoincash:q..."
 # fee = 100

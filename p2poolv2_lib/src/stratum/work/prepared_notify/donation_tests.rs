@@ -5,7 +5,7 @@
 //! A Bitcoin Cash miner's own donation, chosen with `donation=` at login.
 
 use super::*;
-use crate::config::{BitcoinCashNetwork, Chain, bitcoin_cash_donation_address};
+use crate::config::{BitcoinCashNetwork, Chain, example_donation_address};
 use crate::stratum::work::coinbase::parse_bitcoin_coinbase_fields;
 use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
 use crate::stratum::work::tracker::start_tracker_actor;
@@ -20,7 +20,7 @@ fn fee_address() -> PayoutAddress {
 }
 
 fn donation_script() -> bitcoin::ScriptBuf {
-    bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest).script_pubkey()
+    example_donation_address(BitcoinCashNetwork::Regtest).script_pubkey()
 }
 
 /// A node donating 1% and taking a 1% fee, the defaults.
@@ -164,7 +164,7 @@ async fn opting_out_commits_no_donation_and_keeps_the_fee() {
     );
 }
 
-/// Half a percent is committed to the built-in donation address in the
+/// Half a percent is committed to the node's donation address in the
 /// miner's share, and the coinbase stays the node's.
 #[tokio::test]
 async fn a_half_percent_donation_is_committed_in_the_share() {
@@ -278,8 +278,10 @@ fn a_rebuild_is_not_rebuilt() {
     assert!(opted_out.for_miner(Some(50), None).is_err());
 }
 
-/// Params built without `miner_donations`, as on Bitcoin or in Hydrapool
-/// mode, refuse a miner's own donation rather than ignore it.
+/// Params built without `miner_donations`, as on Bitcoin, in Hydrapool mode
+/// or on a Bitcoin Cash node with no `donation_address`, refuse a miner's own
+/// donation above 0 rather than ignore it; `donation=0` is the node's own
+/// params.
 #[test]
 fn params_without_miner_donations_refuse_a_choice() {
     let template: BlockTemplate = serde_json::from_str(include_str!(
@@ -309,7 +311,11 @@ fn params_without_miner_donations_refuse_a_choice() {
     let Err(error) = prepared.for_miner(Some(50), None) else {
         panic!("a choice was accepted without miner donations");
     };
-    assert!(error.message.contains("cannot carry"), "{}", error.message);
+    assert!(
+        error.message.contains("donation_address set"),
+        "{}",
+        error.message
+    );
 }
 
 fn node_paying_share_alone(base_payout: &PayoutAddress) -> Arc<PreparedNotifyParams> {
@@ -317,7 +323,7 @@ fn node_paying_share_alone(base_payout: &PayoutAddress) -> Arc<PreparedNotifyPar
         "../../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
     ))
     .unwrap();
-    let donation_address = bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest);
+    let donation_address = example_donation_address(BitcoinCashNetwork::Regtest);
     let fee = fee_address();
     let weights = paying_share_alone_weights(
         base_payout,

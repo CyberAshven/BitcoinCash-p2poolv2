@@ -77,17 +77,17 @@ All parts are ASCII. There is no trailing newline or terminator; the Noise
 prologue is exactly these bytes (`lib/node/mod.rs:371`,
 `network_protocol.as_bytes()`).
 
-Built by `network_prologue` (`lib/node/behaviour/request_response.rs:200`),
-`request_response_protocol_string` (`:224`) and `kad_protocol_string`
-(`:243`), all through `share_chain_segment` (`:100`).
+Built by `network_prologue` (`lib/node/behaviour/request_response.rs:201`),
+`request_response_protocol_string` (`:225`) and `kad_protocol_string`
+(`:244`), all through `share_chain_segment` (`:101`).
 
 ### 2.2 Network segment
 
 The network segment is the Bitcoin network name of the Bitcoin Cash
 network's legacy class (`BitcoinCashNetwork::legacy_network`,
-`p2poolv2_config/src/lib.rs:332`; `Network::to_core_arg` in rust-bitcoin
+`p2poolv2_config/src/lib.rs:328`; `Network::to_core_arg` in rust-bitcoin
 0.32), whatever the `[stratum] network` key says
-(`StratumConfig::effective_network`, `p2poolv2_config/src/lib.rs:617`).
+(`StratumConfig::effective_network`, `p2poolv2_config/src/lib.rs:625`).
 
 | `bitcoin_cash_network` | Network segment | Default P2P port |
 |---|---|---|
@@ -103,7 +103,7 @@ Chipnet and scalenet share the segment `test`; their genesis tags differ.
 The genesis tag is the first 8 characters of the share chain's genesis
 share hash written in display order (byte-reversed, lowercase hex, as
 explorers show hashes): `GENESIS_TAG_LEN = 8` and `genesis_tag`
-(`lib/node/behaviour/request_response.rs:47`, `:47`). The genesis share is
+(`lib/node/behaviour/request_response.rs:48`, `:48`). The genesis share is
 `bch_genesis::build` for the network (`lib/shares/bch_genesis.rs:65`;
 [03](03-share-format.md)). It is the share genesis, not the Bitcoin Cash
 genesis block.
@@ -121,8 +121,8 @@ all four hashes and tags); it MUST NOT use the Bitcoin Cash genesis block hash.
 
 ### 2.4 Rule tag and message tag
 
-The rule tag is 25 segments joined by `/`, in this order
-(`share_chain_rule_tag`, `lib/node/behaviour/request_response.rs:68`-`79`).
+The rule tag is 26 segments joined by `/`, in this order
+(`share_chain_rule_tag`, `lib/node/behaviour/request_response.rs:69`-`79`).
 Each segment is built from the constants of its rule, so a rule change
 changes the string.
 
@@ -134,14 +134,14 @@ changes the string.
 | 4 | `payout-holder` | `BCH_PAYOUT_HOLDER_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/payout_rights.rs:35` |
 | 5 | `payout-hybrid-t3072-f500-r1to3-z8-cov1` | `bch_payout_rule_tag()` | `lib/accounting/payout/coinbase_budget.rs:102` |
 | 6 | `cuts-per-share` | `BCH_PER_SHARE_CUTS_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:501` |
-| 7 | `uncle-once` | `BCH_UNCLE_ONCE_RULE_TAG` | `lib/shares/validation/mod.rs:214` |
-| 8 | `uncle-coinbase` | `BCH_UNCLE_COINBASE_RULE_TAG` | `lib/shares/validation/mod.rs:219` |
-| 9 | `body-1000000-204800` | `BCH_SHARE_BODY_RULE_TAG` | `lib/shares/validation/mod.rs:245` |
-| 10 | `payee-p2pkh-p2sh20-p2sh32` | `BCH_PAYOUT_SCRIPT_RULE_TAG` | `lib/shares/validation/mod.rs:250` |
+| 7 | `uncle-once` | `BCH_UNCLE_ONCE_RULE_TAG` | `lib/shares/validation/mod.rs:203` |
+| 8 | `uncle-coinbase` | `BCH_UNCLE_COINBASE_RULE_TAG` | `lib/shares/validation/mod.rs:208` |
+| 9 | `body-1000000-204800` | `BCH_SHARE_BODY_RULE_TAG` | `lib/shares/validation/mod.rs:234` |
+| 10 | `payee-p2pkh-p2sh20-p2sh32` | `BCH_PAYOUT_SCRIPT_RULE_TAG` | `lib/shares/validation/mod.rs:239` |
 | 11 | `merkle32` | `bch_merkle_rule_tag()` | `lib/shares/coinbase_proof.rs:51` |
 | 12 | `depths-m100` | `bch_depth_rule_tag()` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:213` |
-| 13 | `sigchecks3000-1452` | `bch_sig_checks_rule_tag()` | `lib/shares/validation/mod.rs:279` |
-| 14 | `no-segwit` | `BCH_NO_SEGWIT_RULE_TAG` | `lib/shares/validation/mod.rs:288` |
+| 13 | `sigchecks3000-1452` | `bch_sig_checks_rule_tag()` | `lib/shares/validation/mod.rs:275` |
+| 14 | `no-segwit` | `BCH_NO_SEGWIT_RULE_TAG` | `lib/shares/validation/mod.rs:284` |
 | 15 | `weight-work` | `BCH_WORK_WEIGHT_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:494` |
 | 16 | `mm2-roots-asert8-ticks` | `BCH_MERGE_MINING_RULE_TAG` | `lib/shares/merge_mining.rs:44` |
 | 17 | `version-vote` | `BCH_SHARE_VERSION_RULE_TAG` | `lib/shares/share_version.rs:66` |
@@ -153,10 +153,11 @@ changes the string.
 | 23 | `weak4-640-100-48-256-320-64-4096-64-32-summary` | `BCH_WEAK_SHARE_RULE_TAG` | `lib/shares/weak.rs:149` |
 | 24 | `own-work` | `BCH_OWN_WORK_RULE_TAG` | `lib/store/organise/organise_header.rs:21` |
 | 25 | `found-block-on-chain` | `BCH_FOUND_BLOCK_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:523` |
+| 26 | `donation-any-address` | `BCH_DONATION_ANY_ADDRESS_RULE_TAG` | `lib/shares/validation/mod.rs:246` |
 
 The four computed segments (5, 11, 12, 13) evaluate to the values shown at
 this commit; `test_bitcoin_cash_protocol_string_carries_the_payout_rule`
-(`lib/node/behaviour/request_response.rs:536`) pins the whole string.
+(`lib/node/behaviour/request_response.rs:537`) pins the whole string.
 
 The message tag is `messages-by-handshake` (`BCH_MESSAGES_TAG` in
 `lib/node/behaviour/request_response.rs`). It is fixed: it says that the
@@ -174,7 +175,7 @@ constant is only safe when the constant and the format are copied exactly.
 
 | Use | String | Source |
 |---|---|---|
-| Noise prologue | `<prefix>/1.0.0` | `network_prologue`, `lib/node/behaviour/request_response.rs:200`; `lib/node/mod.rs:332`, `:371` |
+| Noise prologue | `<prefix>/1.0.0` | `network_prologue`, `lib/node/behaviour/request_response.rs:201`; `lib/node/mod.rs:332`, `:371` |
 | Identify protocol version | `<prefix>/1.0.0` (the prologue) | `lib/node/behaviour/mod.rs:88` |
 | Request-response | `<prefix>/1.1.0` | `request_response_protocol_string`, `:244`; `protocol_versions`, `:178` |
 | Kademlia | `<prefix>/kad/1.0.0` | `kad_protocol_string`, `:263` |
@@ -182,25 +183,25 @@ constant is only safe when the constant and the format are copied exactly.
 The prologue's `1.0.0` is fixed. It does not follow the request-response
 version, because Noise needs byte-identical prologues and a change would
 stop old and new nodes from connecting at all
-(`lib/node/behaviour/request_response.rs:214`-`219`).
+(`lib/node/behaviour/request_response.rs:215`-`219`).
 
 A Bitcoin Cash node offers request-response version 1.1.0 only
-(`protocol_versions`, `lib/node/behaviour/request_response.rs:158`). It
+(`protocol_versions`, `lib/node/behaviour/request_response.rs:159`). It
 neither offers nor accepts `<prefix>/1.0.0` as a request-response protocol.
 A compatible peer MUST offer and accept `<prefix>/1.1.0`, and MUST use the
 1.1.0 message layouts of [02](02-wire-messages.md).
 
-The chipnet prologue at this commit, 478 bytes (genesis tag from section
-2.3, the rest from the test at `lib/node/behaviour/request_response.rs:564`):
+The chipnet prologue at this commit, 499 bytes (genesis tag from section
+2.3, the rest from the test at `lib/node/behaviour/request_response.rs:565`):
 
 ```text
-/p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/messages-by-handshake/1.0.0
+/p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/uncle-coinbase/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/main-chain-half/genesis-unpaid/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/donation-any-address/messages-by-handshake/1.0.0
 ```
 
 The request-response string is the same with `/1.1.0` at the end, and the
 Kademlia string the same with `/kad/1.0.0`
 (`test_bitcoin_cash_kad_protocol_string_carries_the_payout_rule`,
-`lib/node/behaviour/request_response.rs:1176`).
+`lib/node/behaviour/request_response.rs:1212`).
 
 ### 2.6 Matching
 
@@ -225,7 +226,7 @@ Kademlia string the same with `/kad/1.0.0`
 
 ### 3.1 Ports
 
-`BitcoinCashNetwork::default_p2p_port` (`p2poolv2_config/src/lib.rs:283`):
+`BitcoinCashNetwork::default_p2p_port` (`p2poolv2_config/src/lib.rs:279`):
 6886 on chipnet, 6884 on mainnet, regtest and scalenet. A node MAY listen on
 any port; the default is what seeds, the sample configuration
 (`config.sample.toml:10`) and onion services use. Peers are written as
@@ -271,7 +272,7 @@ is not needed to connect.
 | Proof of work | 16 bits (NIP-13) | `MIN_POW_BITS`, `:70` |
 | Lifetime | 3 hours (NIP-40 `expiration`), republished every hour | `ANNOUNCEMENT_LIFETIME`, `:74`; `ANNOUNCE_EVERY`, `:77` |
 | Signing key | Derived from the node's ed25519 key | `NOSTR_KEY_TAG`, `:112`; `nostr_keys` |
-| Default relays | `wss://nos.lol`, `wss://relay.primal.net`, `wss://nostr.mom`, `wss://offchain.pub`, `wss://nostr.oxtr.dev`, `wss://relay.nostr.net` | `DEFAULT_NOSTR_RELAYS`, `p2poolv2_config/src/lib.rs:1668` |
+| Default relays | `wss://nos.lol`, `wss://relay.primal.net`, `wss://nostr.mom`, `wss://offchain.pub`, `wss://nostr.oxtr.dev`, `wss://relay.nostr.net` | `DEFAULT_NOSTR_RELAYS`, `p2poolv2_config/src/lib.rs:1723` |
 
 For the chipnet prologue of section 2.5 the `d` tag works out to
 `p2poolv2/bch-chipnet/6d8b20f42915854a`. Each announced address ends in
@@ -320,7 +321,7 @@ and MAY support Kademlia.
 - The reference Bitcoin Cash node negotiates each outbound stream with
   multistream-select "V1 lazy": it sends its protocol proposal and the
   request together, without waiting for the remote's confirmation
-  (`substream_negotiation`, `lib/node/behaviour/request_response.rs:195`-`199`;
+  (`substream_negotiation`, `lib/node/behaviour/request_response.rs:196`-`199`;
   `lib/node/mod.rs:417`-`420`). A compatible peer MUST accept a request that
   arrives in the same flight as the protocol proposal. It MAY negotiate its
   own outbound streams either way.
@@ -442,7 +443,7 @@ The reference node applies libp2p's connection limits before any other
 behaviour sees a connection (`P2PoolBehaviour`, `limits` field first,
 `lib/node/behaviour/mod.rs:32`-`48`, `:99`-`105`). These are configuration
 values; the table gives the sample configuration, which equals
-`NetworkConfig::default` (`p2poolv2_config/src/lib.rs:1737`-`1756`).
+`NetworkConfig::default` (`p2poolv2_config/src/lib.rs:1792`-`1756`).
 
 | Limit | Sample value | Effect on a joining peer | Source |
 |---|---|---|---|
@@ -450,10 +451,10 @@ values; the table gives the sample configuration, which equals
 | `max_pending_outgoing` | 10 | The node's own dials in progress | `config.sample.toml:70` |
 | `max_established_incoming` | 128 | Inbound connections; a full node refuses new inbound peers | `config.sample.toml:74` |
 | `max_established_outgoing` | 50 | Outbound connections | `config.sample.toml:75` |
-| `max_established_per_peer` | 2 | Connections to one peer ID; two lets simultaneous dials both survive | `config.sample.toml:87`; `p2poolv2_config/src/lib.rs:1744`-`1749` |
-| `dial_timeout_secs` | 10 | Connection setup timeout, outbound and inbound | `config.sample.toml:94`; `p2poolv2_config/src/lib.rs:1756` |
+| `max_established_per_peer` | 2 | Connections to one peer ID; two lets simultaneous dials both survive | `config.sample.toml:87`; `p2poolv2_config/src/lib.rs:1799`-`1749` |
+| `dial_timeout_secs` | 10 | Connection setup timeout, outbound and inbound | `config.sample.toml:94`; `p2poolv2_config/src/lib.rs:1811` |
 | `max_requests_per_second` | 100 | Per-peer inbound request rate ([09](09-limits-and-anti-spam.md)) | `config.sample.toml:93` |
-| `target_outgoing_peers` | 16 | Outbound peers the node keeps; each is some node's inbound peer | `p2poolv2_config/src/lib.rs:1728` |
+| `target_outgoing_peers` | 16 | Outbound peers the node keeps; each is some node's inbound peer | `p2poolv2_config/src/lib.rs:1783` |
 
 A peer SHOULD keep one connection to each reference node and SHOULD NOT
 open more than two, the sample per-peer limit. Connections in excess of a

@@ -136,7 +136,7 @@ New node N                                              Peer P
 ### 4.1 Locator
 
 A locator is a list of share hashes, newest first, that tells the server
-what the requester already has (`lib/shares/chain/chain_store_handle.rs:935`,
+what the requester already has (`lib/shares/chain/chain_store_handle.rs:954`,
 `build_locator`). The reference node builds it as follows (reference
 policy; any list of known hashes, newest first, works with a reference
 server):
@@ -166,7 +166,7 @@ A decoder accepts up to `MAX_HEADERS_IN_RESPONSE + MAX_BLOCKS_PER_HEIGHT`,
 620, headers and as many distinct branches (`lib/node/messages.rs:40`,
 `MAX_SHARE_HEADER_BATCH_LENGTH`; `lib/store/dag_store.rs:45`,
 `MAX_BLOCKS_PER_HEIGHT`), the slack a protocol 1.0.0 server may overshoot
-by. Bitcoin Cash peers speak 1.1.0 only (`lib/node/behaviour/request_response.rs:181`)
+by. Bitcoin Cash peers speak 1.1.0 only (`lib/node/behaviour/request_response.rs:182`)
 and a 1.1.0 server never overshoots.
 
 ### 4.3 Serving `GetShareHeaders` (protocol 1.1.0)
@@ -268,7 +268,7 @@ The requester processes each page in order
   the missing bodies (section 5), scanning from the height of the last
   confirmed ancestor of the page's first header, so fork shares at or
   below the confirmed tip are included (`share_headers.rs:695`,
-  `trigger_or_request`; `lib/shares/chain/chain_store_handle.rs:1108`,
+  `trigger_or_request`; `lib/shares/chain/chain_store_handle.rs:1127`,
   `find_fork_point_height`).
 
 Protocol: a requester MUST keep asking while pages are full and MUST
@@ -668,10 +668,10 @@ travel. The receiver
    handles it as a plain body (section 6).
 2. Rebuilds the outputs from the PPLNS window anchored at the share's
    parent, the header and the carried total, and keeps the coinbase input
-   as sent (`lib/shares/validation/mod.rs:2169`,
+   as sent (`lib/shares/validation/mod.rs:2157`,
    `rebuild_coinbase_without_payouts`).
 3. **Protocol:** goes on only if the rebuilt coinbase's txid equals the
-   txid the header's coinbase proof gives (`validation/mod.rs:2198`). The
+   txid the header's coinbase proof gives (`validation/mod.rs:2186`). The
    proof of work commits to that txid, so the rebuilt coinbase is the
    coinbase the miner hashed.
 4. On success, continues with the weak hash list as in section 9.
@@ -856,7 +856,7 @@ not fetch them separately.
 ## 13. Stratum: waiting for sync
 
 With `[stratum] wait_for_chain_sync = true`, the default
-(`p2poolv2_config/src/lib.rs:1911`, `default_wait_for_chain_sync`), the
+(`p2poolv2_config/src/lib.rs:1966`, `default_wait_for_chain_sync`), the
 stratum server does not open its ports until the node is current, checking
 once a second (`lib/stratum/server.rs:384`, `wait_for_chain_sync`; `:389`,
 `CHAIN_CURRENT_TIMEOUT`). It checks only at start: if the node later stops

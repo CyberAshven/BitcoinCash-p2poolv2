@@ -497,14 +497,15 @@ fn template_meets_token_asert(
     }
 }
 
-/// The address a miner's own `donation=` choice pays: the network's built-in
-/// donation address on a Bitcoin Cash node in P2Pool mode, which builds every
-/// miner's jobs and shares itself. `None` elsewhere: a Bitcoin node or
-/// Hydrapool mode mines with the node's donation and refuses the option.
+/// The address a miner's own `donation=` choice pays: the node's configured
+/// `donation_address` on a Bitcoin Cash node in P2Pool mode, which builds
+/// every miner's jobs and shares itself. `None` elsewhere: a Bitcoin node or
+/// Hydrapool mode mines with the node's donation and refuses the option, and
+/// a Bitcoin Cash node without `donation_address` refuses a choice above 0.
 fn miner_donation_address(config: &StratumConfig<crate::config::Parsed>) -> Option<PayoutAddress> {
-    match (config.chain, config.mode, config.bitcoin_cash_network) {
-        (crate::config::Chain::BitcoinCash, crate::config::PoolMode::P2poolv2, Some(network)) => {
-            Some(crate::config::bitcoin_cash_donation_address(network))
+    match (config.chain, config.mode) {
+        (crate::config::Chain::BitcoinCash, crate::config::PoolMode::P2poolv2) => {
+            config.miner_donation_address().cloned()
         }
         _ => None,
     }

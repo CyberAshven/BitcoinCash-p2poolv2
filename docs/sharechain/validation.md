@@ -214,7 +214,10 @@ carries. The rebuild covers:
 
 - the donation and the operator fee, each at most 10,000 basis points, and
   on Bitcoin Cash each at most 10% (1,000 basis points) with no combined
-  cap;
+  cap. Only the rates are checked: the donation pays whatever address the
+  share header carries, which each node sets in `donation_address`, as on
+  upstream P2Poolv2 (`donation-any-address`, 2026-12-17; before it every
+  Bitcoin Cash donation had to pay one built-in key);
 - the window itself ([PPLNS accounting](pplns-accounting.md));
 - who is paid: on Bitcoin Cash the holder of each share's payout right
   ([Trading shares for BCH](../atomic-swap/bch-share-trading.md#payout-rights));

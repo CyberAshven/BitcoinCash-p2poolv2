@@ -152,8 +152,8 @@ Rules:
 ### Donation
 
 Each share you earn records the fraction of its BCH payouts that goes to the
-P2Pool project's Bitcoin Cash address. `donation=` sets it, on any P2Pool
-node:
+node's `donation_address`, the P2Pool project's Bitcoin Cash address in the
+sample configs. `donation=` sets it:
 
 - 0 to 10 in steps of 0.5 (`0`, `0.5`, `1`, `1.5` ... `10`), at most two decimals
   (`1.50` is 1.5), no `%` sign.
@@ -170,6 +170,10 @@ node:
 - A value off the 0.5 steps, above 10, empty or unreadable refuses the
   channel with `invalid-donation`; the node never falls back to its own
   donation.
+- A node with no `donation_address` refuses `donation=` above 0 with
+  `invalid-donation`; `donation=0` is always accepted.
+- The node's operator chooses the address. To be sure where your donation
+  goes, mine on your own node.
 - A Bitcoin node refuses an identity that carries `donation=`.
 
 ### Payout level
@@ -276,7 +280,8 @@ Set by the operator under `[stratum]` (see `config.sample.toml`):
 | `sv2_authority_public_key`, `sv2_authority_secret_key` | Turn on the Noise handshake for SV2. |
 | `max_connections` | Concurrent Stratum V2 connections. |
 | `wait_for_chain_sync` | When true, Stratum opens only once the share chain is current. |
-| `donation` | The donation of miners whose identity chooses none: 1% by default. |
+| `donation_address` | Where donations go; any payout address of the network. Without it the node donates nothing and refuses a miner's `donation=` above 0. |
+| `donation` | The donation of miners whose identity chooses none: 1% by default once `donation_address` is set. |
 | `fee_address`, `fee` | The operator's fee, taken from what the donation leaves: 1% once `fee_address` is set, unless `fee` says otherwise; at most 10%. |
 | `payout_level` | The payout level of miners whose identity chooses none, 1 to 7: level 5 (17,472 satoshis) by default. |
 | `spend_cost` | What spending one payment costs, in satoshis, for `fee-tolerance=` and the node's level policy: 148 by default. |

@@ -622,31 +622,50 @@ impl ChainStoreHandle {
     /// so a minimum-difficulty find on chipnet does not read as a
     /// difficulty of 1 for the effort denominator.
     ///
-    /// Each field degrades to `None` on its own: no snapshot, no share
-    /// header, no bitcoin prev header, a node that does not check nBits
-    /// (scalenet), or a Bitcoin node, which has no Bitcoin Cash rules.
-    /// The read never fails.
+    /// Each field degrades to `None` on its own: no snapshot, no header
+    /// naming the bitcoin prev, no known prev header, a node that does
+    /// not check nBits (scalenet), or a Bitcoin node, which has no
+    /// Bitcoin Cash rules. The read never fails.
     pub fn effort_inputs(&self, block: &FoundBlock) -> EffortInputs {
         let work = block.effort.map(|snapshot| snapshot.work);
-        let share_header = self.get_share_header(&block.share_blockhash).ok();
-        let chain_difficulty = self.chain_difficulty(share_header.as_ref());
+        let chain_difficulty = self.chain_difficulty(block);
         EffortInputs {
             work,
             chain_difficulty,
         }
     }
 
-    /// The difficulty the chain required of `share_header`'s bitcoin
-    /// block, `None` when it cannot be determined: no share header to
-    /// name the bitcoin prev, no known prev header, no Bitcoin Cash
-    /// rules on this node (Bitcoin), or rules that do not check nBits
-    /// (scalenet).
-    fn chain_difficulty(&self, share_header: Option<&ShareHeader>) -> Option<f64> {
+    /// The difficulty the chain required of `block`'s height, `None`
+    /// when it cannot be determined: no header to name the bitcoin
+    /// prev, no known prev header, no Bitcoin Cash rules on this node
+    /// (Bitcoin), or rules that do not check nBits (scalenet).
+    fn chain_difficulty(&self, block: &FoundBlock) -> Option<f64> {
         let network = self.bitcoin_cash_network()?;
-        let prev = share_header?.bitcoin_header.prev_blockhash;
+        let prev = self.effort_prev_blockhash(block)?;
         let known_prev = self.get_bch_header(&prev).ok()??;
         let required = BchHeaderRules::for_network(network).sizing_bits(&known_prev)?;
         Some(bitcoin::Target::from_compact(required).difficulty_float())
+    }
+
+    /// The bitcoin prev whose required nBits size `block`'s effort
+    /// denominator: the share header's bitcoin prev when the share chain
+    /// still holds the share, else the found block's own header's
+    /// bitcoin prev. A find whose share never entered the share chain
+    /// (a below-pool-difficulty share) has no share header, but the
+    /// header feeder keeps near-tip headers independently of shares, so
+    /// the block's own header still names its prev. The second read
+    /// runs only when the first finds nothing.
+    fn effort_prev_blockhash(&self, block: &FoundBlock) -> Option<BlockHash> {
+        let share_prev = self
+            .get_share_header(&block.share_blockhash)
+            .ok()
+            .map(|share_header| share_header.bitcoin_header.prev_blockhash);
+        share_prev.or_else(|| {
+            self.get_bch_header(&block.bitcoin_blockhash)
+                .ok()
+                .flatten()
+                .map(|own_header| own_header.header.prev_blockhash)
+        })
     }
 
     /// Add Bitcoin Cash headers this node now knows.

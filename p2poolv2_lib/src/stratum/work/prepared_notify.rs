@@ -190,7 +190,7 @@ const MINER_DONATION_CHOICES: usize = (MAX_BITCOIN_CASH_CUT / MINER_DONATION_STE
 /// so a template is rebuilt at most once per choice in use, however many
 /// miners connect. Rebuilt params carry no `MinerDonations` of their own.
 struct MinerDonations {
-    /// The built-in donation address on this network.
+    /// The node's `donation_address`, which a miner's donation pays.
     address: PayoutAddress,
     /// Builder inputs the params do not otherwise keep.
     pool_signature: Vec<u8>,
@@ -456,9 +456,10 @@ impl PreparedNotifyParams {
     /// at most [`MAX_PAYING_SHARE_ALONE_VARIANTS`] of them; past that, each
     /// call rebuilds params for its caller alone.
     ///
-    /// Only a Bitcoin Cash P2Pool node's params can be rebuilt for a miner's
-    /// donation; others, and params that are themselves a rebuild, refuse any
-    /// other choice.
+    /// A miner's donation pays the node's `donation_address`. Only the params
+    /// of a Bitcoin Cash P2Pool node with that address set can be rebuilt for
+    /// it; others, and params that are themselves a rebuild, refuse any other
+    /// choice.
     pub(crate) fn for_miner(
         &self,
         donation: Option<u16>,
@@ -478,7 +479,9 @@ impl PreparedNotifyParams {
             donation.is_some_and(|basis_points| basis_points != self.donation.unwrap_or(0));
         if donation_differs && self.miner_donations.is_none() {
             return Err(WorkError {
-                message: "These jobs cannot carry a miner's own donation".to_string(),
+                message: "This node cannot pay a miner's own donation: that needs a Bitcoin Cash \
+                          node in P2Pool mode with donation_address set"
+                    .to_string(),
             });
         }
 
@@ -556,9 +559,7 @@ impl PreparedNotifyParams {
             return Ok(None);
         }
         let basis_points = donation.expect("checked above");
-        let miner_donations = self.miner_donations.as_deref().ok_or_else(|| WorkError {
-            message: "These jobs cannot carry a miner's own donation".to_string(),
-        })?;
+        let miner_donations = self.miner_donations.as_deref().expect("checked above");
         let slot = &miner_donations.variants[usize::from(basis_points / MINER_DONATION_STEP)];
         if let Some(rebuilt) = slot.get() {
             return Ok(Some(Arc::clone(rebuilt)));
@@ -1326,8 +1327,8 @@ impl PreparedNotifyParamsBuilder {
         self
     }
 
-    /// Let each miner choose their own donation to `donation_address`, the
-    /// network's built-in one (`PreparedNotifyParams::for_miner`).
+    /// Let each miner choose their own donation to the node's
+    /// `donation_address` (`PreparedNotifyParams::for_miner`).
     /// Only a Bitcoin Cash P2Pool node sets this, with the PPLNS weights the
     /// rebuilds split; `None`, the default, refuses a miner's choice.
     pub fn miner_donations(mut self, donation_address: Option<PayoutAddress>) -> Self {

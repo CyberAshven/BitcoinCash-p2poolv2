@@ -28,7 +28,7 @@ means overflow is an error. Divisions round down unless stated.
 
 A window is computed for one paying share S, the share whose coinbase it
 pays. Its inputs (`validate_bitcoin_payout`,
-`lib/shares/validation/mod.rs:1765`; `PayingBlock`,
+`lib/shares/validation/mod.rs:1753`; `PayingBlock`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:114`):
 
 | Input | Source |
@@ -36,7 +36,7 @@ pays. Its inputs (`validate_bitcoin_payout`,
 | anchor A | `S.prev_share_blockhash` |
 | paying bits | the `bits` of S's Bitcoin Cash header (the producer: the template's bits, which the header then carries) |
 | paying prev | the `prev_blockhash` of S's Bitcoin Cash header |
-| network | Bitcoin Cash mainnet, chipnet, scalenet or regtest; mainnet maps to difficulty class "main", chipnet and scalenet to "test", regtest to "regtest" (`legacy_network`, `p2poolv2_config/src/lib.rs:332`) |
+| network | Bitcoin Cash mainnet, chipnet, scalenet or regtest; mainnet maps to difficulty class "main", chipnet and scalenet to "test", regtest to "regtest" (`legacy_network`, `p2poolv2_config/src/lib.rs:328`) |
 
 The window walks the share chain backwards from A along
 `prev_share_blockhash` links. The walk follows the chain shape only, not
@@ -54,15 +54,15 @@ any node's local validation state
 | `DIFFICULTY_SCALE` | 10 | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:396` |
 | `UNCLE_SCALED_WEIGHT` | 9 | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:399` |
 | `NEPHEW_SCALED_BONUS` | 1 | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:402` |
-| `MAX_UNCLES` | 3 per share | `lib/shares/validation/mod.rs:207` |
+| `MAX_UNCLES` | 3 per share | `lib/shares/validation/mod.rs:196` |
 | `MAX_UNCLES_DEPTH` | 3 | `lib/store/dag_store.rs:19` |
 | `INCLUDER_CUT` | 100 basis points | `lib/shares/weak.rs:122` |
 | `WEAK_RATIO_UNIT` | 1,024 | `lib/shares/weak.rs:56` |
 | `WEAK_RATIO_ASK_MAX` | 4,096 × 1,024 | `lib/shares/weak.rs:70` |
 | weak ceiling (mainline Bitcoin Cash chain) | compact `0x1c384bd7` | `MINI_ANCHOR_TARGET`, `lib/shares/bch_genesis.rs:34`; `target_ceiling`, `:140` |
-| `MAX_BITCOIN_CASH_CUT` | 1,000 basis points, each of donation and fee | `p2poolv2_config/src/lib.rs:76` |
+| `MAX_BITCOIN_CASH_CUT` | 1,000 basis points, each of donation and fee | `p2poolv2_config/src/lib.rs:95` |
 | `PAYOUT_LEVEL_FLOOR` | 546 satoshis | `lib/accounting/payout/payout_levels.rs:40` |
-| `MIN_PAYOUT_LEVEL`, `MAX_PAYOUT_LEVEL` | 1, 7 | `p2poolv2_config/src/lib.rs:90`, `:83` |
+| `MIN_PAYOUT_LEVEL`, `MAX_PAYOUT_LEVEL` | 1, 7 | `p2poolv2_config/src/lib.rs:109`, `:102` |
 
 `PPLNS_WINDOW_SHARES` is 80 in simulation builds
 (`lib/accounting/payout/sharechain_pplns/pplns_window.rs:65`); that value
@@ -248,7 +248,7 @@ credit and gives no nephew bonus (`resolve_uncle_entries`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:3230-3232`). On a
 validated chain this does not happen, because validation requires every
 uncle's metadata to be stored before it accepts the nephew
-(`validate_uncle_positions`, `lib/shares/validation/mod.rs:1259-1265`,
+(`validate_uncle_positions`, `lib/shares/validation/mod.rs:1255-1261`,
 a recoverable error otherwise).
 
 ### 5.2 Weak shares
@@ -376,9 +376,10 @@ if fee cut exists:      W[fee address]      += w * f * (10000 - d)
 The three parts sum to `w × 10^8`, so nothing is rounded before the
 coinbase split. The fee comes off what the donation leaves. d and f MUST
 each be at most 1,000 (`validate_payout_cuts`,
-`lib/shares/validation/mod.rs:1677`; there is no combined cap), and a
-Bitcoin Cash donation with d > 0 MUST pay
-`BITCOIN_CASH_DONATION_PUBKEY_HASH` (`p2poolv2_config/src/lib.rs:52`).
+`lib/shares/validation/mod.rs:1673`; there is no combined cap). The
+donation address is whatever the share header carries; since the
+`donation-any-address` rule tag segment (2026-12-17) any payout address is
+valid.
 
 If no credit in the window carries any cut, every W is divided by 10^8
 afterwards; the division is exact (`distribution_for_resolved`,
@@ -507,7 +508,7 @@ is an error (`build_pplns_outputs`,
 
 | Error | Meaning | Verdict on the share | Citation |
 |---|---|---|---|
-| `InsufficientEntries` | the walk ran past the shares this node keeps, short of the chain start | unresolvable: dropped without a verdict | `window_error_verdict`, `lib/shares/validation/mod.rs:501` |
+| `InsufficientEntries` | the walk ran past the shares this node keeps, short of the chain start | unresolvable: dropped without a verdict | `window_error_verdict`, `lib/shares/validation/mod.rs:497` |
 | `RightsHistoryTooShallow` | the anchor forks deeper than the payout-rights undo history | unresolvable | same |
 | `ReadFailure` | a store read failed, a parent's weak work is missing, or a cut sum overflowed | recoverable: retry later | same |
 | `UnknownBchPrev` | a Bitcoin Cash header the window needs is not known yet | recoverable | same |

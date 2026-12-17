@@ -41,9 +41,9 @@ commitment ends a coinbase from a SHA256 midstate of the prefix, the
 commitment hash and the lock time, without seeing the payouts (section 8).
 
 The builder is `build_coinbase` (`lib/stratum/work/coinbase.rs:349`). The
-job producer calls it from `lib/stratum/work/prepared_notify.rs:1384`; the
+job producer calls it from `lib/stratum/work/prepared_notify.rs:1385`; the
 validator calls it from `rebuild_bitcoin_coinbase`
-(`lib/shares/validation/mod.rs:1912`). A declared (miner-built) job uses
+(`lib/shares/validation/mod.rs:1900`). A declared (miner-built) job uses
 `build_declared_coinbase` (`lib/stratum/work/coinbase.rs:417`), which shares
 the same output layout.
 
@@ -51,12 +51,12 @@ the same output layout.
 
 | Field | Value | Citation |
 |---|---|---|
-| version | 2 (`02000000`) | `Version::TWO` at `lib/shares/validation/mod.rs:1956` and `lib/stratum/work/coinbase.rs:433` |
+| version | 2 (`02000000`) | `Version::TWO` at `lib/shares/validation/mod.rs:1944` and `lib/stratum/work/coinbase.rs:433` |
 | input count | 1 | `build_coinbase`, `lib/stratum/work/coinbase.rs:397` |
 | prevout | txid 32 zero bytes, index `0xffffffff` | `lib/stratum/work/coinbase.rs:397-405` |
 | sequence | `0xfffffffe` (`feffffff`) | `BIP54_COINBASE_SEQUENCE`, `lib/stratum/work/coinbase.rs:40` |
 | lock time | Bitcoin Cash height − 1, as a 4-byte little-endian block height | `lib/stratum/work/coinbase.rs:390` |
-| witness | none; Bitcoin Cash has no SegWit | `validate_no_bch_witness_commitment`, `lib/shares/validation/mod.rs:1080` |
+| witness | none; Bitcoin Cash has no SegWit | `validate_no_bch_witness_commitment`, `lib/shares/validation/mod.rs:1076` |
 
 A peer MUST serialize the coinbase in the legacy (non-witness) format. The
 height is the Bitcoin Cash block height the share header carries
@@ -65,7 +65,7 @@ below 1 cannot produce a lock time and the build MUST fail
 (`lib/stratum/work/coinbase.rs:390`, `lib/shares/coinbase_proof.rs:217-228`).
 
 A Bitcoin Cash coinbase MUST NOT carry a BIP141 witness commitment output
-(`validate_no_bch_witness_commitment`, `lib/shares/validation/mod.rs:1080`).
+(`validate_no_bch_witness_commitment`, `lib/shares/validation/mod.rs:1076`).
 
 ## 3. The scriptSig
 
@@ -167,7 +167,7 @@ is empty.
 Every Bitcoin Cash share coinbase carries this record at output 0, even
 when no token is merge-mined (`place_merge_mining_output`,
 `lib/stratum/work/coinbase.rs:331`; the validator always passes it on
-Bitcoin Cash, `lib/shares/validation/mod.rs:1954`).
+Bitcoin Cash, `lib/shares/validation/mod.rs:1942`).
 
 | Offset in output | Bytes | Value |
 |---|---|---|
@@ -291,7 +291,7 @@ sections 10 and 11. The rules that shape the coinbase are:
 
 - The amount split is the coinbase's whole value. A validator uses the sum
   of the outputs of the coinbase the share carries
-  (`bitcoin_coinbase_value`, `lib/shares/validation/mod.rs:485`), which
+  (`bitcoin_coinbase_value`, `lib/shares/validation/mod.rs:481`), which
   MUST NOT exceed `MAX_MONEY`. A producer uses the template's
   `coinbasevalue` (`lib/stratum/work/notify.rs:92`).
 - Each payee gets `floor(value × weight / total_weight)`, computed in 256
@@ -494,7 +494,7 @@ The validator of a full share recomputes the root from the share body
 (`from_share_block`, `lib/shares/share_commitment.rs:564`). Header-only
 checks take it from the coinbase proof (`from_share_header_and_root`,
 `lib/shares/share_commitment.rs:576`). The body check makes the two equal
-(`validate_body_matches_header`, `lib/shares/validation/mod.rs:2030`).
+(`validate_body_matches_header`, `lib/shares/validation/mod.rs:2018`).
 
 ## 8. Coinbase proof and merkle branch
 
@@ -546,7 +546,7 @@ share header to the Bitcoin Cash block without the payout outputs.
 A validator MUST rebuild the coinbase from the share header, the PPLNS
 window and a few bytes read from the carried coinbase, then compare the
 whole transaction (`validate_bitcoin_payout`,
-`lib/shares/validation/mod.rs:1765`):
+`lib/shares/validation/mod.rs:1753`):
 
 1. Compute the window weights anchored at `prev_share_blockhash`, for the
    paying block given by the share's Bitcoin Cash header (its `bits` and
@@ -556,7 +556,7 @@ whole transaction (`validate_bitcoin_payout`,
    at the share's coinbase limit (section 11).
 4. Compute the commitment hash from the share block (section 7).
 5. Rebuild the coinbase (`rebuild_bitcoin_coinbase`,
-   `lib/shares/validation/mod.rs:1912`):
+   `lib/shares/validation/mod.rs:1900`):
    - declared job: scriptSig = `prefix || (carried scriptSig after the
      prefix)`, which MUST be exactly 12 bytes;
    - pool-built job: read pushes 2 to 5 of the carried scriptSig as opaque
@@ -575,7 +575,7 @@ whole transaction (`validate_bitcoin_payout`,
    branch MUST equal the Bitcoin Cash header's `merkle_root`.
 
 Window errors are classified by `window_error_verdict`
-(`lib/shares/validation/mod.rs:501`): a window this node cannot resolve
+(`lib/shares/validation/mod.rs:497`): a window this node cannot resolve
 yet (missing entries, too-shallow payout-rights history) is not a
 consensus failure; a missing Bitcoin Cash header or a read failure is
 recoverable; when the window pays no entry (`PaysNoEntry`), coinbase
@@ -583,15 +583,15 @@ reconstruction pays the paying share alone (`paying_share_alone_weights`).
 See [05-validation.md](05-validation.md) and [07-pplns-accounting.md](07-pplns-accounting.md).
 
 Payout-related header checks that run before the rebuild
-(`validate_payout_cuts`, `lib/shares/validation/mod.rs:1677`;
-`validate_payout_scripts`, `:1711`):
+(`validate_payout_cuts`, `lib/shares/validation/mod.rs:1673`;
+`validate_payout_scripts`, `:1699`):
 
 - `donation` and `fee` MUST each be at most 1,000 basis points
-  (`MAX_BITCOIN_CASH_CUT`, `p2poolv2_config/src/lib.rs:76`); there is no
+  (`MAX_BITCOIN_CASH_CUT`, `p2poolv2_config/src/lib.rs:95`); there is no
   combined cap.
-- If `donation` > 0 and a donation address is present, it MUST be the
-  P2PKH script for `BITCOIN_CASH_DONATION_PUBKEY_HASH`
-  (`p2poolv2_config/src/lib.rs:52`).
+- The donation address may be any address the next rule allows; only its
+  rate is checked (`donation-any-address`, 2026-12-17). Before that rule
+  tag segment it had to be one built-in P2PKH.
 - The payout, donation and fee addresses, when present, MUST be P2PKH,
   P2SH20 or P2SH32 (`is_bch_payout_script`,
   `lib/shares/bch_script.rs:472`).
@@ -620,7 +620,7 @@ them (`relay_message`,
 - Rebuilding: the receiver rebuilds the coinbase from its own window for
   the carried value, exactly as in section 9 steps 1 to 5, but with the
   commitment taken from the header and the proof's `share_witness_root`
-  (`rebuild_coinbase_without_payouts`, `lib/shares/validation/mod.rs:2169`;
+  (`rebuild_coinbase_without_payouts`, `lib/shares/validation/mod.rs:2157`;
   `rebuild_coinbase_paying_window`,
   `lib/shares/validation/weak_shares.rs:657`). The rebuilt coinbase MUST
   pass the size limit, and its txid MUST equal the txid the header's
@@ -648,15 +648,15 @@ merkle root (`validate_weak_share_coinbase`,
 | declared prefix | 88 bytes | | `lib/shares/bch_coinbase.rs:34` |
 | coinbase tag | 64 bytes | | `MAX_COINBASE_TAG_BYTES`, `p2poolv2_coinbase_tag/src/lib.rs:57` |
 | template merkle branch | 32 entries | | `MAX_COINBASE_MERKLE_BRANCH_LENGTH`, `lib/shares/coinbase_proof.rs:46` |
-| share transactions | 204,800 bytes | the share's own transactions, share coinbase at index 0 included; the Bitcoin Cash coinbase is counted separately | `BLOCK_TXS_SIZE_LIMIT`, `lib/shares/validation/mod.rs:232` |
-| share body | 1,204,800 bytes | | `BCH_SHARE_BODY_SIZE_LIMIT`, `lib/shares/validation/mod.rs:239` |
+| share transactions | 204,800 bytes | the share's own transactions, share coinbase at index 0 included; the Bitcoin Cash coinbase is counted separately | `BLOCK_TXS_SIZE_LIMIT`, `lib/shares/validation/mod.rs:221` |
+| share body | 1,204,800 bytes | | `BCH_SHARE_BODY_SIZE_LIMIT`, `lib/shares/validation/mod.rs:228` |
 
 A share is a token share when its merge-mining commitment is not empty
 (`split_for_share`, `lib/accounting/payout/coinbase_budget.rs:154`;
 `bch_split_for_commitment`, `:147`). The coinbase limit check is
 `check_bch_coinbase_limit` (`lib/stratum/work/coinbase.rs:109`); the body
-check is `validate_block_size` (`lib/shares/validation/mod.rs:2125`, rule
-tag `body-1000000-204800` at `:245`). The 367-byte reserve means only a
+check is `validate_block_size` (`lib/shares/validation/mod.rs:2113`, rule
+tag `body-1000000-204800` at `:234`). The 367-byte reserve means only a
 scriptSig over 100 bytes can push a correctly split coinbase over its
 limit.
 
@@ -744,8 +744,9 @@ in section 7 (fields 14 and 15 are absent):
 17 miner_address         20 14 751e76e8199196d454941c45d1b3a323f1433bd6
 ```
 
-The donation address is the P2PKH text of
-`BITCOIN_CASH_DONATION_PUBKEY_HASH`; the fee address is a P2SH32 address,
+The donation address is the P2PKH text of the example key
+`b25a2f0a68073fad864f684bf26e350b4526354b` (`EXAMPLE_DONATION_PUBKEY_HASH`
+in the tests); the fee address is a P2SH32 address,
 so its text is CashAddr.
 
 From the other unit tests:

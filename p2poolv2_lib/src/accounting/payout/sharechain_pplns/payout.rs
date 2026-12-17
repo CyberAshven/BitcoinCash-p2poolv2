@@ -259,7 +259,7 @@ mod tests {
         DIFFICULTY_SCALE, NEPHEW_SCALED_BONUS, UNCLE_SCALED_WEIGHT, bitcoin_block_difficulty,
     };
     use crate::config::Chain;
-    use crate::config::{BitcoinCashNetwork, bitcoin_cash_donation_address};
+    use crate::config::{BitcoinCashNetwork, example_donation_address};
     use crate::shares::chain::chain_store_handle::ConfirmedHeaderResult;
     use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
     use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
@@ -855,7 +855,7 @@ mod tests {
     #[test]
     fn test_bch_per_share_cuts_producer_and_validator_agree() {
         let mut contributing = build_test_header(&BlockHash::all_zeros().to_string(), PUBKEY_G, 2);
-        let donation_address = bitcoin_cash_donation_address(BitcoinCashNetwork::Chipnet);
+        let donation_address = example_donation_address(BitcoinCashNetwork::Chipnet);
         let fee_address = build_test_header(&BlockHash::all_zeros().to_string(), PUBKEY_3G, 2)
             .miner_bitcoin_address;
         contributing.donation_address = Some(donation_address.clone());
@@ -1037,7 +1037,7 @@ mod tests {
     /// coinbase from the paying share's header.
     #[test]
     fn test_bch_default_donation_is_paid_from_each_window_share() {
-        let donation_address = bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest);
+        let donation_address = example_donation_address(BitcoinCashNetwork::Regtest);
         let mut headers = Vec::with_capacity(3);
         let mut prev = BlockHash::all_zeros();
         for pubkey in [PUBKEY_G, PUBKEY_2G, PUBKEY_G] {

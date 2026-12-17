@@ -711,7 +711,7 @@ mod tests {
     use axum::extract::{Query, State};
     use p2poolv2_lib::accounting::stats::metrics;
     use p2poolv2_lib::address::bch_share::BchShareAddress;
-    use p2poolv2_lib::config::bitcoin_cash_donation_cashaddr;
+    use p2poolv2_lib::config::example_donation_cashaddr;
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::node::actor::NodeHandle;
     use p2poolv2_lib::shares::share_block::ShareBlock;
@@ -761,6 +761,8 @@ mod tests {
             auth_token: None,
             sv2_port: None,
             sv2_pubkey: None,
+            node_fee_bp: 0,
+            donation_bp: 0,
             pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
         });
         (state, temp_dir)
@@ -808,7 +810,7 @@ mod tests {
     fn bitcoin_cash_genesis() -> ShareBlock {
         let mut genesis = genesis_for_tests();
         genesis.header.miner_bitcoin_address = parse_payout_address(
-            bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet),
+            example_donation_cashaddr(BitcoinCashNetwork::Chipnet),
             Chain::BitcoinCash,
             BitcoinCashNetwork::Chipnet.legacy_network(),
             Some(BitcoinCashNetwork::Chipnet),
@@ -928,7 +930,7 @@ mod tests {
             state.tracker_handle.get_latest_job_id(),
         );
         token[33..65].copy_from_slice(genesis.block_hash().as_byte_array());
-        let payout = bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet);
+        let payout = example_donation_cashaddr(BitcoinCashNetwork::Chipnet);
         let owner = BchShareAddress {
             network: BchShareNetwork::Chipnet,
             hash: CASH_SHARE_HASH,
@@ -1048,7 +1050,7 @@ mod tests {
             .await
             .unwrap();
         update_window(&state);
-        let cashaddr = bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet);
+        let cashaddr = example_donation_cashaddr(BitcoinCashNetwork::Chipnet);
 
         let response = miner(State(state), query(cashaddr)).await.unwrap().0;
 
@@ -1079,7 +1081,7 @@ mod tests {
             .await
             .unwrap();
         update_window(&state);
-        let cashaddr = bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet);
+        let cashaddr = example_donation_cashaddr(BitcoinCashNetwork::Chipnet);
         let without_prefix = cashaddr.strip_prefix("bchtest:").unwrap();
 
         let response = miner(State(state), query(without_prefix)).await.unwrap().0;
@@ -1118,7 +1120,7 @@ mod tests {
         assert_eq!(response.share_count, 1);
         assert_eq!(
             response.shares[0].payout_address,
-            bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet)
+            example_donation_cashaddr(BitcoinCashNetwork::Chipnet)
         );
     }
 
@@ -1148,7 +1150,7 @@ mod tests {
             Some(window),
         )
         .await;
-        let mainnet_cashaddr = bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Mainnet);
+        let mainnet_cashaddr = example_donation_cashaddr(BitcoinCashNetwork::Mainnet);
 
         let result = miner(State(state), query(mainnet_cashaddr)).await;
 

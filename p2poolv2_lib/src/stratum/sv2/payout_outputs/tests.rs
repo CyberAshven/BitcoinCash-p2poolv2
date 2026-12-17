@@ -282,14 +282,14 @@ fn requested_outputs_are_the_bytes_jd_prepare_builds() {
 /// the node passes its own 1% donation and fee as the notifier does.
 #[tokio::test]
 async fn requested_outputs_pay_the_per_share_donation_the_nodes_own_job_pays() {
-    use crate::config::{BitcoinCashNetwork, bitcoin_cash_donation_address};
+    use crate::config::{BitcoinCashNetwork, example_donation_address};
     use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
     use crate::stratum::work::prepared_notify::insert_miner_job;
     use crate::stratum::work::tracker::start_tracker_actor;
     use crate::test_utils::test_bch_prepared_with_weights_and_cuts;
     use std::collections::HashMap;
 
-    let donation_key = bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest);
+    let donation_key = example_donation_address(BitcoinCashNetwork::Regtest);
     let payee = |seed: u8| {
         PayoutAddress::from(Address::p2pkh(
             PubkeyHash::from_byte_array([seed; 20]),

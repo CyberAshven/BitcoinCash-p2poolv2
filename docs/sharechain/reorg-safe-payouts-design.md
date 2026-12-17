@@ -12,7 +12,7 @@ from a review of the rules at `dd7fd69a`:
    coinbase is wrong ([#262](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/262)).
 
 Status: in force from the 2026-12-17 flag day (store format 15, porting
-specification `sharechain-spec-2`). The rule pages
+specification `sharechain-spec-3`). The rule pages
 ([Mining on the current chain](current-chain.md),
 [PPLNS accounting](pplns-accounting.md), [Share validation](validation.md))
 describe the rules as they are, and [Rule history](rule-history.md) dates
@@ -172,7 +172,7 @@ segments (`main-chain-half` after `bch-prev-1off-ticks`,
 `genesis-unpaid` in place of `genesis-last-resort`, `uncle-coinbase` after
 `uncle-once`), store format 15, a fresh share-chain store, a
 [Rule history](rule-history.md) entry and the next porting specification
-version, `sharechain-spec-2`.
+version, `sharechain-spec-3`.
 
 ## Plan
 
@@ -185,4 +185,4 @@ version, `sharechain-spec-2`.
 | 5 | Rule tags, store format, CHANGELOG, rule pages, porting spec and vectors | Done |
 | 6 | Mainnet start after the switch: docs, and an activation height if wanted | Done |
 | 7 | Evidence: a forced deep reorg on regtest before and after (`p2poolv2_tests/src/deep_reorg_regtest_test.rs`); tests, clippy, fmt | Done |
-| 8 | Review, merge into `alpha`, tag the merge commit `sharechain-spec-2` | Done |
+| 8 | Review, merge into `alpha`, tag the merge commit `sharechain-spec-3` | Done |

@@ -62,13 +62,13 @@ and the Docker image is `ghcr.io/cyberashven/bitcoincash-p2poolv2`.
 ## Sponsor
 
 P2Poolv2 for Bitcoin Cash is free, open-source software. Donations keep it
-going. Send BCH, or CashTokens, to the address the pool's own donation pays
-in each block it finds (1% by default;
-[choose your own](miner-options.md#donation)):
+going. Send BCH, or CashTokens, to the project's donation address, the
+`donation_address` of the sample configs
+([choose your own donation](miner-options.md#donation)):
 
-- BCH: `bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k`
+- BCH: `bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq`
 - CashTokens-aware, the same key:
-  `bitcoincash:zze95tc2dqrnltvxfa5yhunwx5952f34fvflmylut9`
+  `bitcoincash:zq7zv4hntp8rfx55eryvtwu2znhn8j33c56faxxw3n`
 
 The landing page's
 [donate section](https://cyberashven.github.io/BitcoinCash-p2poolv2/#donate)
