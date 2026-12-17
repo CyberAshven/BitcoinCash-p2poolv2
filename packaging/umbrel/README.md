@@ -194,7 +194,7 @@ app.
   2 GB): P2Pool only asks for templates and submits blocks.
 - BCHN answers `getblocktemplate` only once it has at least one peer.
 
-The external node app starts on chipnet. To move it to mainnet, change three
+The external node app starts on chipnet. To move it to mainnet, change four
 values in its `p2pool.toml` together, then point it at a mainnet BCHN and
 restart:
 
@@ -204,11 +204,14 @@ path = "/p2poolv2/data/mainnet"
 
 [stratum]
 bitcoin_cash_network = "mainnet"
-bootstrap_address = "bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k"
+bootstrap_address = "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq"
+donation_address = "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq"
 ```
 
 `bootstrap_address` only has to parse for the network: a share chain node
-never pays it. The sample value is the P2Poolv2 Bitcoin Cash donation
+never pays it. `donation_address` is where this node's donation goes, 1% of
+each share's part unless `donation` says otherwise; remove it to donate
+nothing. Both sample values are the P2Poolv2 Bitcoin Cash donation
 address.
 
 ## Monitoring

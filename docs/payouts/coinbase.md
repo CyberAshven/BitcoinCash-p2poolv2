@@ -55,13 +55,15 @@ In order:
    ([Miner options](../miner-options.md)). If the share's payout right has
    been sold, its weight is paid to the right's holder instead
    ([Trading shares for BCH](../atomic-swap/bch-share-trading.md#payout-rights)).
-   The project's donation key and node operators' fee addresses are payees
-   like any miner:
+   Each share's donation address and its node operator's fee address are
+   payees like any miner:
    - **Donation.** Each share records the donation its miner chose with
      `donation=` (0 to 10% in steps of 0.5%,
      [Miner options](../miner-options.md#donation)), or its node's
      `donation`, 1% by default, when the miner chose none. That part of the
-     share's own weight is paid to the project's fixed key (plan decision 9).
+     share's own weight is paid to the `donation_address` of the node that
+     built the share, the project address in the sample configs (plan
+     decision 9).
    - **Operator fee.** Each share records the fee of the node that built
      it, if that node sets `fee_address`: `fee`, or 1% when `fee` is not
      set, taken from what the share's donation leaves and paid to that

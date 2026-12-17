@@ -24,7 +24,6 @@ use p2poolv2_lib::accounting::stats::metrics;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::config::{
     BitcoinCashNetwork, Chain, Config, PoolMode, TemplateProvider, TemplateSource,
-    bitcoin_cash_donation_cashaddr,
 };
 use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
@@ -446,12 +445,17 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         } else {
             ""
         };
-        match (stratum_config.donation, stratum_config.bitcoin_cash_network) {
-            (Some(basis_points), Some(network)) => info!(
-                "Donating {basis_points} basis points of each block this node finds to {}. Set donation = 0 to opt out.{miner_choice}",
-                bitcoin_cash_donation_cashaddr(network)
+        match (stratum_config.donation, &stratum_config.donation_address) {
+            (Some(basis_points), Some(address)) => info!(
+                "Donating {basis_points} basis points of each block this node finds to {address}. Set donation = 0 to opt out.{miner_choice}"
             ),
-            _ => info!("Bitcoin Cash donation is off (donation = 0).{miner_choice}"),
+            (None, Some(address)) if stratum_config.mode == PoolMode::P2poolv2 => info!(
+                "Bitcoin Cash donation is off (donation = 0). A miner's donation=<percent> pays {address}."
+            ),
+            (None, None) if stratum_config.mode == PoolMode::P2poolv2 => info!(
+                "Bitcoin Cash donation is off: no donation_address is set, so a miner's donation= above 0 is refused."
+            ),
+            _ => info!("Bitcoin Cash donation is off."),
         }
     }
 

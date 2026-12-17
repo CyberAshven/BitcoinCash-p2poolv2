@@ -7,62 +7,94 @@ use super::*;
 const CHIPNET_BOOTSTRAP: &str = "bchtest:pr6m7j9njldwwzlg9v7v53unlr4jkmx6eyvwc0uz5t";
 const MAINNET_BOOTSTRAP: &str = "bitcoincash:qr6m7j9njldwwzlg9v7v53unlr4jkmx6eylep8ekg2";
 
-#[test]
-fn mainnet_donation_string_decodes_to_the_built_in_key() {
-    let decoded = cashaddr::decode(BITCOIN_CASH_DONATION_ADDRESS, BitcoinCashNetwork::Mainnet)
+/// The donation address the README and sample configs publish, on mainnet
+/// and chipnet. Any payout address works; these are only examples.
+const PUBLISHED_MAINNET: &str = "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq";
+const PUBLISHED_CHIPNET: &str = "bchtest:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5e32l2lfu";
+
+fn chipnet_config() -> StratumConfig<Raw> {
+    let mut config = StratumConfig::<Raw>::new_for_test_default();
+    config.chain = Chain::BitcoinCash;
+    config.sv2_port = Some(3336);
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
+    config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
+    config
+}
+
+fn chipnet_payout(address: &str) -> PayoutAddress {
+    cashaddr::decode(address, BitcoinCashNetwork::Chipnet)
         .unwrap()
-        .to_payout_address();
+        .to_payout_address()
+}
+
+#[test]
+fn mainnet_example_donation_string_decodes_to_the_example_key() {
+    let decoded = cashaddr::decode(
+        example_donation_cashaddr(BitcoinCashNetwork::Mainnet),
+        BitcoinCashNetwork::Mainnet,
+    )
+    .unwrap()
+    .to_payout_address();
     assert_eq!(
         decoded,
-        bitcoin_cash_donation_address(BitcoinCashNetwork::Mainnet)
+        example_donation_address(BitcoinCashNetwork::Mainnet)
     );
 }
 
 #[test]
-fn chipnet_donation_string_decodes_to_the_built_in_key() {
+fn chipnet_example_donation_string_decodes_to_the_example_key() {
     let decoded = cashaddr::decode(
-        bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet),
+        example_donation_cashaddr(BitcoinCashNetwork::Chipnet),
         BitcoinCashNetwork::Chipnet,
     )
     .unwrap()
     .to_payout_address();
     assert_eq!(
         decoded,
-        bitcoin_cash_donation_address(BitcoinCashNetwork::Chipnet)
+        example_donation_address(BitcoinCashNetwork::Chipnet)
     );
 }
 
 #[test]
-fn regtest_donation_string_decodes_to_the_built_in_key() {
+fn regtest_example_donation_string_decodes_to_the_example_key() {
     let decoded = cashaddr::decode(
-        bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Regtest),
+        example_donation_cashaddr(BitcoinCashNetwork::Regtest),
         BitcoinCashNetwork::Regtest,
     )
     .unwrap()
     .to_payout_address();
     assert_eq!(
         decoded,
-        bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest)
+        example_donation_address(BitcoinCashNetwork::Regtest)
     );
 }
 
+/// No address is built in: a node without `donation_address` donates
+/// nothing, and has no address for a miner's own `donation=`.
 #[test]
-fn bitcoin_cash_donates_one_percent_by_default() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.chain = Chain::BitcoinCash;
-    config.sv2_port = Some(3336);
-    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
-    config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
+fn bitcoin_cash_without_a_donation_address_donates_nothing() {
+    let parsed = chipnet_config().parse().unwrap();
+    assert_eq!(parsed.donation, None);
+    assert!(parsed.donation_address().is_none());
+    assert!(parsed.miner_donation_address().is_none());
+}
+
+/// A `donation_address` alone takes the default 1%, and a miner's own
+/// `donation=` pays the same address.
+#[test]
+fn bitcoin_cash_donation_address_alone_takes_one_percent() {
+    let mut config = chipnet_config();
+    config.donation_address = Some(PUBLISHED_CHIPNET.to_string());
     let parsed = config.parse().unwrap();
-    assert_eq!(parsed.donation, Some(100));
-    assert_eq!(
-        parsed.donation_address(),
-        Some(&bitcoin_cash_donation_address(BitcoinCashNetwork::Chipnet))
-    );
+    let published = chipnet_payout(PUBLISHED_CHIPNET);
+    assert_eq!(DEFAULT_BITCOIN_CASH_DONATION, 100);
+    assert_eq!(parsed.donation, Some(DEFAULT_BITCOIN_CASH_DONATION));
+    assert_eq!(parsed.donation_address(), Some(&published));
+    assert_eq!(parsed.miner_donation_address(), Some(&published));
 }
 
 #[test]
-fn bitcoin_cash_mainnet_default_pays_the_published_address() {
+fn bitcoin_cash_mainnet_pays_the_configured_donation_address() {
     let mut config = StratumConfig::<Raw>::new_for_test_default();
     config.chain = Chain::BitcoinCash;
     config.sv2_port = Some(3336);
@@ -70,21 +102,42 @@ fn bitcoin_cash_mainnet_default_pays_the_published_address() {
     config.port = None;
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Mainnet);
     config.bootstrap_address = MAINNET_BOOTSTRAP.to_string();
+    config.donation_address = Some(PUBLISHED_MAINNET.to_string());
     let parsed = config.parse().unwrap();
-    let published = cashaddr::decode(BITCOIN_CASH_DONATION_ADDRESS, BitcoinCashNetwork::Mainnet)
+    let published = cashaddr::decode(PUBLISHED_MAINNET, BitcoinCashNetwork::Mainnet)
         .unwrap()
         .to_payout_address();
     assert_eq!(parsed.donation, Some(DEFAULT_BITCOIN_CASH_DONATION));
     assert_eq!(parsed.donation_address(), Some(&published));
 }
 
+/// Any payout address of the network is accepted, as on upstream
+/// P2Poolv2; here a P2SH address that is not the published one.
+#[test]
+fn bitcoin_cash_accepts_any_donation_address() {
+    let mut config = chipnet_config();
+    config.donation_address = Some(CHIPNET_BOOTSTRAP.to_string());
+    config.donation = Some(150);
+    let parsed = config.parse().unwrap();
+    assert_eq!(parsed.donation, Some(150));
+    assert_eq!(
+        parsed.donation_address(),
+        Some(&chipnet_payout(CHIPNET_BOOTSTRAP))
+    );
+}
+
+/// A mainnet address on a chipnet node is not an address of its network.
+#[test]
+fn bitcoin_cash_rejects_a_donation_address_of_another_network() {
+    let mut config = chipnet_config();
+    config.donation_address = Some(PUBLISHED_MAINNET.to_string());
+    assert!(config.parse().is_err());
+}
+
 #[test]
 fn bitcoin_cash_donation_can_be_raised() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.chain = Chain::BitcoinCash;
-    config.sv2_port = Some(3336);
-    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
-    config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
+    let mut config = chipnet_config();
+    config.donation_address = Some(PUBLISHED_CHIPNET.to_string());
     config.donation = Some(300);
     let parsed = config.parse().unwrap();
     assert_eq!(parsed.donation, Some(300));
@@ -93,61 +146,48 @@ fn bitcoin_cash_donation_can_be_raised() {
 
 #[test]
 fn bitcoin_cash_donation_can_be_lowered() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.chain = Chain::BitcoinCash;
-    config.sv2_port = Some(3336);
-    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
-    config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
+    let mut config = chipnet_config();
+    config.donation_address = Some(PUBLISHED_CHIPNET.to_string());
     config.donation = Some(50);
     let parsed = config.parse().unwrap();
     assert_eq!(parsed.donation, Some(50));
     assert!(parsed.donation_address().is_some());
 }
 
+/// `donation = 0` turns the node's own donation off; a miner who chooses
+/// one still pays the configured address.
 #[test]
-fn bitcoin_cash_donation_of_zero_opts_out() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.chain = Chain::BitcoinCash;
-    config.sv2_port = Some(3336);
-    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
-    config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
+fn bitcoin_cash_donation_of_zero_keeps_the_address_for_miners() {
+    let mut config = chipnet_config();
+    config.donation_address = Some(PUBLISHED_CHIPNET.to_string());
     config.donation = Some(0);
     let parsed = config.parse().unwrap();
     assert_eq!(parsed.donation, None);
     assert!(parsed.donation_address().is_none());
-}
-
-#[test]
-fn bitcoin_cash_accepts_the_built_in_donation_address_written_out() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.chain = Chain::BitcoinCash;
-    config.sv2_port = Some(3336);
-    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
-    config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
-    config.donation_address =
-        Some(bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet).to_string());
-    let parsed = config.parse().unwrap();
-    assert_eq!(parsed.donation, Some(DEFAULT_BITCOIN_CASH_DONATION));
     assert_eq!(
-        parsed.donation_address(),
-        Some(&bitcoin_cash_donation_address(BitcoinCashNetwork::Chipnet))
+        parsed.miner_donation_address(),
+        Some(&chipnet_payout(PUBLISHED_CHIPNET))
     );
 }
 
+/// `donation = 0` without an address is the same as leaving both out.
 #[test]
-fn bitcoin_cash_rejects_another_donation_address() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.chain = Chain::BitcoinCash;
-    config.sv2_port = Some(3336);
-    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
-    config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
-    config.donation_address = Some(CHIPNET_BOOTSTRAP.to_string());
-    config.donation = Some(150);
+fn bitcoin_cash_accepts_a_zero_donation_without_an_address() {
+    let mut config = chipnet_config();
+    config.donation = Some(0);
+    let parsed = config.parse().unwrap();
+    assert_eq!(parsed.donation, None);
+    assert!(parsed.miner_donation_address().is_none());
+}
+
+/// One basis point with nowhere to pay it is refused.
+#[test]
+fn bitcoin_cash_rejects_a_donation_without_an_address() {
+    let mut config = chipnet_config();
+    config.donation = Some(1);
     let error = config.parse().unwrap_err();
     assert!(
-        error
-            .message
-            .contains("donation_address on bitcoin-cash is fixed"),
+        error.message.contains("needs a donation_address"),
         "unexpected message: {}",
         error.message
     );
@@ -155,11 +195,8 @@ fn bitcoin_cash_rejects_another_donation_address() {
 
 #[test]
 fn bitcoin_cash_pays_an_operator_fee_beside_the_donation() {
-    let mut config = StratumConfig::<Raw>::new_for_test_default();
-    config.chain = Chain::BitcoinCash;
-    config.sv2_port = Some(3336);
-    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
-    config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
+    let mut config = chipnet_config();
+    config.donation_address = Some(PUBLISHED_CHIPNET.to_string());
     config.fee_address = Some(CHIPNET_BOOTSTRAP.to_string());
     config.fee = Some(100);
     let parsed = config.parse().unwrap();
@@ -206,6 +243,7 @@ fn bitcoin_cash_config_with_cuts(donation: u16, fee: u16) -> StratumConfig<Raw> 
     config.sv2_port = Some(3336);
     config.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
     config.bootstrap_address = CHIPNET_BOOTSTRAP.to_string();
+    config.donation_address = Some(PUBLISHED_CHIPNET.to_string());
     config.donation = Some(donation);
     config.fee_address = Some(CHIPNET_BOOTSTRAP.to_string());
     config.fee = Some(fee);

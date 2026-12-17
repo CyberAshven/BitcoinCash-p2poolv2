@@ -423,7 +423,7 @@ mod tests {
     use p2poolv2_lib::accounting::stats::metrics;
     use p2poolv2_lib::address::share_owner::ShareOwner;
     use p2poolv2_lib::config::{
-        BitcoinCashNetwork, Chain, bitcoin_cash_donation_cashaddr, parse_payout_address,
+        BitcoinCashNetwork, Chain, example_donation_cashaddr, parse_payout_address,
     };
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::node::actor::NodeHandle;
@@ -654,7 +654,7 @@ mod tests {
     async fn bitcoin_cash_share_lookup_formats_the_chipnet_payout() {
         let (mut state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
         Arc::get_mut(&mut state).unwrap().app_config.cash_network = Some(BchShareNetwork::Chipnet);
-        let cashaddr = bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet);
+        let cashaddr = example_donation_cashaddr(BitcoinCashNetwork::Chipnet);
         let mut genesis = genesis_for_tests();
         genesis.header.miner_bitcoin_address = parse_payout_address(
             cashaddr,
