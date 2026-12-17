@@ -26,7 +26,7 @@ use crate::shares::weak_pool::WeakShareSource;
 use crate::utils::time_provider::TimeProvider;
 use bitcoin::BlockHash;
 use receivers::getblocks::handle_getblocks;
-use receivers::getdata::{handle_getdata_block, handle_getdata_weak_share};
+use receivers::getdata::{handle_getdata_block, handle_getdata_txid, handle_getdata_weak_share};
 use receivers::getheaders::handle_getheaders;
 use receivers::handshake::handle_handshake;
 use receivers::inventory::handle_inventory;
@@ -94,9 +94,8 @@ pub async fn handle_request<C: Send + Sync + 'static, T: TimeProvider + Send + S
             )
             .await
         }
-        Message::NotFound(_) => {
-            debug!("Received not found message");
-            Ok(())
+        Message::NotFound(not_found) => {
+            handle_not_found_request(not_found, ctx.peer, ctx.response_channel, ctx.swarm_tx).await
         }
         Message::GetData(get_data) => {
             debug!("Received get data: {:?}", get_data);
@@ -111,8 +110,7 @@ pub async fn handle_request<C: Send + Sync + 'static, T: TimeProvider + Send + S
                     .await
                 }
                 GetData::Txid(txid) => {
-                    debug!("Received txid: {:?}", txid);
-                    Ok(())
+                    handle_getdata_txid(txid, ctx.response_channel, ctx.swarm_tx).await
                 }
                 GetData::WeakShare(hash) => {
                     // Clone the pool handle so this await does not borrow the
@@ -298,6 +296,26 @@ pub async fn handle_request<C: Send + Sync + 'static, T: TimeProvider + Send + S
     }
 }
 
+/// Answer a `NotFound` a peer sent as a request with `Ack`. A peer sends
+/// `NotFound` only as a response, so nothing is done with it, but the answer
+/// closes the peer's stream now instead of at its request timeout.
+async fn handle_not_found_request<C: Send + Sync>(
+    not_found: GetData,
+    peer: libp2p::PeerId,
+    response_channel: C,
+    swarm_tx: mpsc::Sender<SwarmSend<C>>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    debug!("Received not found request {not_found:?} from peer {peer}, acking");
+    if let Err(error) = swarm_tx
+        .send(SwarmSend::Response(response_channel, Message::Ack))
+        .await
+    {
+        error!("Failed to send NotFound ack to peer {peer}: {error}");
+        return Err(format!("Failed to send NotFound ack: {error}").into());
+    }
+    Ok(())
+}
+
 /// Handle a share transaction a peer relayed: acknowledge it, then offer it
 /// to the share transaction pool, which checks it, rate limits peers and
 /// relays it on when it is new. A transaction the pool refuses is dropped
@@ -427,7 +445,10 @@ pub async fn handle_response<C: Send + Sync>(
             match get_data {
                 GetData::Block(block_hash) => {
                     let _ = block_fetcher_handle
-                        .send(BlockFetcherEvent::BlockRequestCompleted(block_hash))
+                        .send(BlockFetcherEvent::BlockNotFound {
+                            blockhash: block_hash,
+                            peer_id: peer,
+                        })
                         .await;
                 }
                 GetData::Txid(_) => {}

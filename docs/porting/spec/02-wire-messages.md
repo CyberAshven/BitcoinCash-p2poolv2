@@ -17,7 +17,7 @@ share and share transaction inside these messages are in
 [03](03-share-format.md); when each message is sent is in
 [08](08-sync-and-relay.md).
 
-Source of truth: commit `eb694666` (branch `alpha`). All paths are relative
+Source of truth: commit `c1ac39f9` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding
@@ -117,7 +117,7 @@ error (`lib/node/messages.rs:1040`, "Invalid Message discriminant").
 | Value | Message | Kind | The reference node answers it with | The reference node sends it |
 |---|---|---|---|---|
 | 0 | `Inventory` | Request; also the response to `GetShareBlocks` | `Ack` | Weak share hashes only |
-| 1 | `NotFound` | Response to `GetData` | | Yes |
+| 1 | `NotFound` | Response to `GetData` | `Ack`, when one is sent as a request (section 7) | Yes |
 | 2 | `GetShareHeaders` | Request | `ShareHeaders` (4) or `ShareHeadersWithBch` (10) | Yes |
 | 3 | `GetShareBlocks` | Request | `Inventory` with block hashes | No |
 | 4 | `ShareHeaders` | Response to `GetShareHeaders` | | Yes |
@@ -230,8 +230,9 @@ the weak share kind.
 | 1 | 33 | `GetData` body | The item asked for and not held (section 5.1) |
 
 The answer to a `GetData` for a share or weak share the responder does not
-hold (`handle_getdata_block`, `handle_getdata_weak_share`,
-`lib/node/p2p_message_handlers/receivers/getdata.rs:27`, `:69`).
+hold, and to every `GetData` for a transaction id (`handle_getdata_block`,
+`handle_getdata_txid`, `handle_getdata_weak_share`,
+`lib/node/p2p_message_handlers/receivers/getdata.rs:27`, `:64`, `:91`).
 
 ### 6.3 `GetShareHeaders` (2)
 
@@ -264,7 +265,7 @@ The reference node answers with `Inventory` of kind 0 holding at most 500
 share hashes (`MAX_BLOCKS`, `handle_getblocks`,
 `lib/node/p2p_message_handlers/receivers/getblocks.rs:18`, `:24`). It never
 sends this request, and it ignores an `Inventory` that arrives as a
-response (`handle_response`, `lib/node/p2p_message_handlers/mod.rs:444`).
+response (`handle_response`, `lib/node/p2p_message_handlers/mod.rs:465`).
 
 ### 6.5 `ShareHeaders` (4) and `ShareHeadersWithBch` (10)
 
@@ -330,7 +331,7 @@ Decoder rules (`lib/node/messages.rs:510`-`530`):
 
 As a request this relays a new share; the reference node answers `Ack`
 before it handles the share (`handle_request`,
-`lib/node/p2p_message_handlers/mod.rs:161`-`198`). As the answer to
+`lib/node/p2p_message_handlers/mod.rs:159`-`196`). As the answer to
 `GetData` kind 0 it carries the share asked for, with every coinbase output
 and its weak shares whole, except that a body below the payout depth whose
 weak shares the server has pruned carries their summary instead
@@ -346,8 +347,9 @@ weak shares the server has pruned carries their summary instead
 | 1 | 33 | `GetData` body | Section 5.1 |
 
 Answers: kind 0 with `ShareBlock`/`ShareBlockWithBch` or `NotFound`; kind 2
-with `WeakShare` or `NotFound`. Kind 1 gets no response from the reference
-node (section 7).
+with `WeakShare` or `NotFound`. Kind 1 always gets `NotFound` of kind 1 from
+the reference node: share transactions are pushed, never served by id
+(section 7).
 
 ### 6.8 `Transaction` (7)
 
@@ -358,7 +360,7 @@ node (section 7).
 
 The reference node answers `Ack`, then offers the transaction to its share
 transaction pool; a refusal is not held against the peer
-(`handle_share_transaction`, `lib/node/p2p_message_handlers/mod.rs:306`).
+(`handle_share_transaction`, `lib/node/p2p_message_handlers/mod.rs:324`).
 
 ### 6.9 `Handshake` (8)
 
@@ -424,7 +426,7 @@ One byte. The response to every request that has no answer of its own
 
 As a request it pushes a checked weak share; the reference node answers
 `Ack` and queues it for its weak share worker (`handle_weak_share`,
-`lib/node/p2p_message_handlers/mod.rs:339`). As the answer to `GetData`
+`lib/node/p2p_message_handlers/mod.rs:357`). As the answer to `GetData`
 kind 2 it carries the weak share asked for.
 
 ### 6.12 `ShareWithWeakHashes` (13)
@@ -505,22 +507,22 @@ Answered with `Ack`.
 ## 7. Requests and responses
 
 Every request gets exactly one response on its stream. The reference node
-answers as in section 4. It sends no response, and closes the stream, for:
-
-- `GetData` kind 1 (transaction id) (`lib/node/p2p_message_handlers/mod.rs:113`-`116`);
-- `NotFound` sent as a request (`:97`-`100`);
-- any message that is not a request: `ShareHeaders`, `ShareHeadersWithBch`,
-  `Ack`, `CarriedWeakShares` (`:294`-`297`).
+answers as in section 4. It answers `GetData` kind 1 (transaction id) with
+`NotFound` of kind 1 (`lib/node/p2p_message_handlers/mod.rs:112`-`114`), and a
+`NotFound` sent as a request with `Ack` (`:97`-`99`), so neither leaves the
+requester waiting for its request timeout. It sends no response, and closes
+the stream, for any message that is not a request: `ShareHeaders`,
+`ShareHeadersWithBch`, `Ack`, `CarriedWeakShares` (`:292`-`295`).
 
 The requester then sees its request fail. A compatible peer MUST NOT send
-these as requests.
+`GetData` kind 1, a `NotFound`, or any of these as requests.
 
 A node handles a response only for a request it made on that stream. The
 reference node hands a `WeakShare` or `NotFound` of kind 2 to its weak share
 fetcher, a `CarriedWeakShares` to the share waiting for it, and the rest to
 `handle_response` (`dispatch_response`,
-`lib/node/request_response_handler/mod.rs:493`-`556`;
-`lib/node/p2p_message_handlers/mod.rs:381`-`449`), which ignores message
+`lib/node/request_response_handler/mod.rs:524`-`587`;
+`lib/node/p2p_message_handlers/mod.rs:399`-`470`), which ignores message
 types it does not expect.
 
 ## 8. Choosing the share message
