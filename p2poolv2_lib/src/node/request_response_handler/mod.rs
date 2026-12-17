@@ -264,9 +264,36 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
     }
 
     /// The peer now has a connection that is not a lookup. Returns whether it
-    /// was lookup only.
+    /// was lookup only. A peer that already sent its handshake becomes a
+    /// share-chain peer, so the block fetcher is told.
     pub fn clear_lookup_only(&mut self, peer_id: &PeerId) -> bool {
-        self.lookup_only.remove(peer_id)
+        let was_lookup_only = self.lookup_only.remove(peer_id);
+        if was_lookup_only && self.handshaken.contains(peer_id) {
+            self.update_block_fetcher_peers();
+        }
+        was_lookup_only
+    }
+
+    /// Send the block fetcher the share-chain peers, so blocks with no
+    /// preferred peer are fetched round robin over all of them, not only
+    /// over the peers whose headers or shares led to a fetch.
+    ///
+    /// `try_send`, as in `remove_peer`: this runs on the node's event loop.
+    /// A full or closed channel only delays the update to the next handshake.
+    fn update_block_fetcher_peers(&self) {
+        let mut peers = Vec::with_capacity(self.handshaken.len());
+        peers.extend(
+            self.handshaken
+                .iter()
+                .filter(|peer_id| !self.lookup_only.contains(peer_id))
+                .copied(),
+        );
+        if let Err(send_error) = self
+            .block_fetcher_handle
+            .try_send(BlockFetcherEvent::PeersUpdated(peers))
+        {
+            warn!("Failed to send share-chain peers to the block fetcher: {send_error}");
+        }
     }
 
     /// Whether share-chain traffic goes to the peer: it sent a handshake and
@@ -380,7 +407,8 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
     /// Dispatch an inbound request to the peer's service task.
     ///
     /// Records peer block knowledge, then forwards the request
-    /// context to the peer's channel via try_send.
+    /// context to the peer's channel via try_send. A share-chain peer's
+    /// first handshake also sends the block fetcher the share-chain peers.
     ///
     /// `connection_id` identifies the libp2p connection the request arrived on
     /// and is logged with each failure, so a peer with several concurrent
@@ -401,7 +429,7 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
         self.record_peer_knowledge(&peer, &request);
 
         if matches!(request, Message::Handshake(_)) {
-            self.handshaken.insert(peer);
+            let first_handshake = self.handshaken.insert(peer);
             // A peer this node reached only to look up addresses: answer its
             // handshake so its request completes, but start no sync, so no
             // share-chain request is in flight when the lookup closes.
@@ -416,6 +444,9 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
                     warn!("Failed to ack the handshake of lookup-only peer {peer}: {send_error}");
                 }
                 return Ok(());
+            }
+            if first_handshake {
+                self.update_block_fetcher_peers();
             }
         }
 

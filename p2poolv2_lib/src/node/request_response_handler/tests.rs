@@ -765,6 +765,182 @@ async fn test_a_peer_is_a_share_chain_peer_once_it_sends_a_handshake() {
     assert!(handler.is_share_chain_peer(&peer_id));
 }
 
+/// A share-chain peer's first handshake sends the block fetcher the
+/// share-chain peers, so blocks with no preferred peer are fetched round robin
+/// over every share-chain peer, not only the peers whose header sync ended. A
+/// repeated handshake sends nothing more.
+#[tokio::test]
+async fn test_a_handshake_sends_the_block_fetcher_the_share_chain_peers() {
+    let (swarm_tx, _swarm_rx) = mpsc::channel(32);
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle.expect_clone().returning(|| {
+        // The peer's tip is ours, so the handshake starts no sync.
+        let mut mock = ChainStoreHandle::default();
+        mock.expect_get_tip_height().returning(|| Ok(Some(7)));
+        mock.expect_get_chain_tip()
+            .returning(|| Ok(BlockHash::all_zeros()));
+        mock
+    });
+    let mut handler = build_test_handler(chain_store_handle, swarm_tx);
+    let (block_fetcher_tx, mut block_fetcher_rx) = block_fetcher::create_block_fetcher_channel();
+    handler.block_fetcher_handle = block_fetcher_tx;
+    let peer_id = PeerId::random();
+    handler.add_peer(peer_id);
+    let handshake = Message::Handshake(crate::node::messages::HandshakeData {
+        tip_height: 7,
+        tip_hash: BlockHash::all_zeros(),
+        message_version: None,
+    });
+
+    let (response_tx, _response_rx) = oneshot::channel::<Message>();
+    handler
+        .dispatch_request(
+            peer_id,
+            ConnectionId::new_unchecked(1),
+            handshake.clone(),
+            response_tx,
+            &mut MockRequestSender::new(),
+        )
+        .unwrap();
+
+    match block_fetcher_rx.try_recv() {
+        Ok(BlockFetcherEvent::PeersUpdated(peers)) => assert_eq!(peers, vec![peer_id]),
+        Ok(other) => panic!("Expected PeersUpdated, got: {other}"),
+        Err(error) => panic!("Expected PeersUpdated, got: {error}"),
+    }
+
+    let (response_tx, _response_rx) = oneshot::channel::<Message>();
+    handler
+        .dispatch_request(
+            peer_id,
+            ConnectionId::new_unchecked(1),
+            handshake,
+            response_tx,
+            &mut MockRequestSender::new(),
+        )
+        .unwrap();
+    assert!(block_fetcher_rx.try_recv().is_err());
+}
+
+/// A lookup-only peer's handshake does not reach the block fetcher; the peer
+/// does once it has a connection that is not a lookup.
+#[tokio::test]
+async fn test_a_lookup_only_peer_reaches_the_block_fetcher_once_it_is_a_share_chain_peer() {
+    let (swarm_tx, _swarm_rx) = mpsc::channel(32);
+    // No expectations: a sync would read the tip and panic.
+    let mut handler = build_test_handler(ChainStoreHandle::default(), swarm_tx);
+    let (block_fetcher_tx, mut block_fetcher_rx) = block_fetcher::create_block_fetcher_channel();
+    handler.block_fetcher_handle = block_fetcher_tx;
+    let peer_id = PeerId::random();
+    handler.add_peer(peer_id);
+    handler.set_lookup_only(peer_id);
+    let (response_tx, _response_rx) = oneshot::channel::<Message>();
+    handler
+        .dispatch_request(
+            peer_id,
+            ConnectionId::new_unchecked(1),
+            Message::Handshake(crate::node::messages::HandshakeData {
+                tip_height: 7,
+                tip_hash: BlockHash::all_zeros(),
+                message_version: None,
+            }),
+            response_tx,
+            &mut MockRequestSender::new(),
+        )
+        .unwrap();
+    assert!(
+        block_fetcher_rx.try_recv().is_err(),
+        "a lookup-only peer is not a share-chain peer"
+    );
+
+    assert!(handler.clear_lookup_only(&peer_id));
+
+    match block_fetcher_rx.try_recv() {
+        Ok(BlockFetcherEvent::PeersUpdated(peers)) => assert_eq!(peers, vec![peer_id]),
+        Ok(other) => panic!("Expected PeersUpdated, got: {other}"),
+        Err(error) => panic!("Expected PeersUpdated, got: {error}"),
+    }
+}
+
+/// The share-chain peers sent to the block fetcher leave out a peer that
+/// sent a handshake but is connected only through this node's lookup.
+#[tokio::test]
+async fn test_the_block_fetcher_peers_leave_out_a_lookup_only_peer() {
+    let (swarm_tx, _swarm_rx) = mpsc::channel(32);
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle.expect_clone().returning(|| {
+        // The peer's tip is ours, so the handshake starts no sync.
+        let mut mock = ChainStoreHandle::default();
+        mock.expect_get_tip_height().returning(|| Ok(Some(7)));
+        mock.expect_get_chain_tip()
+            .returning(|| Ok(BlockHash::all_zeros()));
+        mock
+    });
+    let mut handler = build_test_handler(chain_store_handle, swarm_tx);
+    let (block_fetcher_tx, mut block_fetcher_rx) = block_fetcher::create_block_fetcher_channel();
+    handler.block_fetcher_handle = block_fetcher_tx;
+    let lookup_peer = PeerId::random();
+    let share_chain_peer = PeerId::random();
+    handler.add_peer(lookup_peer);
+    handler.add_peer(share_chain_peer);
+    handler.set_lookup_only(lookup_peer);
+    let handshake = Message::Handshake(crate::node::messages::HandshakeData {
+        tip_height: 7,
+        tip_hash: BlockHash::all_zeros(),
+        message_version: None,
+    });
+    let (response_tx, _response_rx) = oneshot::channel::<Message>();
+    handler
+        .dispatch_request(
+            lookup_peer,
+            ConnectionId::new_unchecked(1),
+            handshake.clone(),
+            response_tx,
+            &mut MockRequestSender::new(),
+        )
+        .unwrap();
+
+    let (response_tx, _response_rx) = oneshot::channel::<Message>();
+    handler
+        .dispatch_request(
+            share_chain_peer,
+            ConnectionId::new_unchecked(2),
+            handshake,
+            response_tx,
+            &mut MockRequestSender::new(),
+        )
+        .unwrap();
+
+    match block_fetcher_rx.try_recv() {
+        Ok(BlockFetcherEvent::PeersUpdated(peers)) => assert_eq!(peers, vec![share_chain_peer]),
+        Ok(other) => panic!("Expected PeersUpdated, got: {other}"),
+        Err(error) => panic!("Expected PeersUpdated, got: {error}"),
+    }
+}
+
+/// A peer whose lookup clears before it sent a handshake is not yet a
+/// share-chain peer, and a peer that was never lookup only has nothing to
+/// clear: neither reaches the block fetcher.
+#[tokio::test]
+async fn test_clearing_a_lookup_without_a_handshake_does_not_reach_the_block_fetcher() {
+    let (swarm_tx, _swarm_rx) = mpsc::channel(32);
+    let mut handler = build_test_handler(ChainStoreHandle::default(), swarm_tx);
+    let (block_fetcher_tx, mut block_fetcher_rx) = block_fetcher::create_block_fetcher_channel();
+    handler.block_fetcher_handle = block_fetcher_tx;
+    let lookup_peer = PeerId::random();
+    handler.add_peer(lookup_peer);
+    handler.set_lookup_only(lookup_peer);
+
+    assert!(handler.clear_lookup_only(&lookup_peer));
+    assert!(block_fetcher_rx.try_recv().is_err(), "it sent no handshake");
+
+    assert!(!handler.clear_lookup_only(&PeerId::random()));
+    assert!(
+        block_fetcher_rx.try_recv().is_err(),
+        "it was never a lookup"
+    );
+}
+
 #[tokio::test]
 async fn test_remove_peer() {
     let (swarm_tx, _swarm_rx) = mpsc::channel(32);

@@ -707,6 +707,17 @@ format and genesis re-pin.
 
 ### Fixed
 
+- A share body a peer answered `NotFound` for, or had in flight when it
+  disconnected, is asked of the node's other peers at once. It used to wait
+  for the next missing-body scan, which runs only when a header sync ends,
+  so a node that was current and heard no new headers never fetched it. A
+  body every peer has failed is asked of every peer again a minute later,
+  with at most 1,000 waiting. The block fetcher also spreads requests over
+  every share-chain peer from its handshake on, not only over peers whose
+  header sync had ended. A `GetData` for a transaction id is answered with
+  `NotFound`, and a `NotFound` sent as a request with `Ack`, so the sender
+  no longer waits for its request timeout. Node policy only: no share-chain
+  rule or wire change (#263).
 - Stratum V1, Stratum TLS, Stratum V2 and Electrum listen on every address
   their configured hostname resolves to, on one port, as the API already
   did. A hostname such as `localhost` that resolves to both `::1` and

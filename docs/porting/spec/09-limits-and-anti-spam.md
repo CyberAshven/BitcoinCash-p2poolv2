@@ -11,7 +11,7 @@ reference implementation adds as local policy. This is the section a public
 pool operator asks about first: "what stops many miners sending many
 low-difficulty shares?"
 
-Source of truth: commit `eb694666` (branch `alpha`). All paths are relative
+Source of truth: commit `c1ac39f9` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Two kinds of share
@@ -155,7 +155,7 @@ marks the share invalid without relaying anything further.
 | Weak share fills | 64 in progress, 8 per peer, 10 s timeout | `lib/node/weak_share_fill.rs` |
 | Weak share relay rate | 192 per second per peer, bursts of 1,280 | `lib/shares/weak_pool.rs` |
 | Share transactions | Pool of 1,000 transactions or 4 MiB; each at most 50 KiB; 10 per second from all peers together, bursts of 100 (one shared bucket, `PEER_TRANSACTIONS_PER_SECOND`); at most 64 KiB selected into one local share (`MAX_SHARE_TRANSACTION_BYTES`, local policy) | `lib/shares/transaction_pool.rs` |
-| Block fetches | 16 in flight per peer, 10 s timeout | `lib/node/request_response_handler/block_fetcher/mod.rs` |
+| Block fetches | 16 in flight per peer, 10 s timeout; at most 1,000 blocks every peer failed, each asked of every peer again once a minute (08, section 5.3) | `lib/node/request_response_handler/block_fetcher/mod.rs` |
 
 A peer MUST bound every queue and buffer it keeps per peer and in total.
 The exact values above are the reference node's; a compatible peer MAY use

@@ -357,7 +357,7 @@ its `Handshake` (`:976`-`985`). It also sends
 none on an outbound connection opened by its own Kademlia lookup while its
 outgoing peer target is on, and answers a `Handshake` on such a connection
 with `Ack` without starting a sync (`lib/node/mod.rs:990`-`996`;
-`dispatch_request`, `lib/node/request_response_handler/mod.rs:403`-`417`).
+`dispatch_request`, `lib/node/request_response_handler/mod.rs:431`-`445`).
 An inbound connection is never a lookup, so a peer that dials a reference
 node always receives its `Handshake`.
 
@@ -367,7 +367,7 @@ A compatible peer:
   once per peer, after the connection is established. The reference node
   relays shares, weak shares and share transactions only to peers that have
   sent it a `Handshake` and are not lookup-only (`is_share_chain_peer`,
-  `lib/node/request_response_handler/mod.rs:274`; `share_chain_peers`,
+  `lib/node/request_response_handler/mod.rs:301`; `share_chain_peers`,
   `lib/node/mod.rs:722`).
 - MUST answer a received `Handshake` with `Ack` within the request timeout.
 - On Bitcoin Cash, MUST send the handshake with its message version (17),
@@ -400,7 +400,7 @@ Any `tip_hash` is accepted, including an unknown hash or all zeros.
 The reference node does not require a `Handshake` before it serves other
 requests: `GetShareHeaders`, `GetData` and the other requests of
 [02](02-wire-messages.md) are answered whether or not the peer has sent one
-(`dispatch_request`, `lib/node/request_response_handler/mod.rs:393`). Only
+(`dispatch_request`, `lib/node/request_response_handler/mod.rs:421`). Only
 outbound relay depends on it.
 
 ### 6.3 What makes joining fail
