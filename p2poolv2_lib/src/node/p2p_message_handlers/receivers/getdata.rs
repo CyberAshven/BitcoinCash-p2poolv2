@@ -11,7 +11,7 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 #[cfg(not(test))]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::weak_pool::WeakPool;
-use bitcoin::BlockHash;
+use bitcoin::{BlockHash, Txid};
 use std::error::Error;
 use tokio::sync::mpsc;
 use tracing::debug;
@@ -54,6 +54,28 @@ pub async fn handle_getdata_block<C: Send + Sync>(
     {
         tracing::error!("Failed to send getdata block response: {}", err);
         return Err(format!("Failed to send getdata block response: {err}").into());
+    }
+    Ok(())
+}
+
+/// Answer `GetData::Txid` with `NotFound`. Share transactions are pushed,
+/// never served by txid, so there is nothing to send, but the answer closes
+/// the peer's stream now instead of at its request timeout.
+pub async fn handle_getdata_txid<C: Send + Sync>(
+    txid: Txid,
+    response_channel: C,
+    swarm_tx: mpsc::Sender<SwarmSend<C>>,
+) -> Result<(), Box<dyn Error + Send + Sync>> {
+    debug!("Received GetData::Txid request for {txid}, sending notfound");
+    if let Err(err) = swarm_tx
+        .send(SwarmSend::Response(
+            response_channel,
+            Message::NotFound(GetData::Txid(txid)),
+        ))
+        .await
+    {
+        debug!("Failed to send txid getdata response: {err}");
+        return Err(format!("Failed to send txid getdata response: {err}").into());
     }
     Ok(())
 }

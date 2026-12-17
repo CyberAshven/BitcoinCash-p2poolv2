@@ -7,6 +7,7 @@ use crate::node::p2p_message_handlers::receivers::block_receiver::{
 };
 use crate::node::request_response_handler::block_fetcher::BlockFetcherHandle;
 use crate::node::request_response_handler::block_fetcher::create_block_fetcher_channel;
+use crate::node::request_response_handler::block_fetcher::{BlockFetcher, BlockFetcherEvent};
 use crate::node::validation_worker::ValidationSender;
 use crate::node::validation_worker::create_validation_channel;
 #[mockall_double::double]
@@ -22,10 +23,10 @@ use crate::test_utils::{
 };
 use crate::utils::time_provider::TestTimeProvider;
 use bitcoin::hashes::Hash as _;
-use bitcoin::{BlockHash, CompactTarget};
+use bitcoin::{BlockHash, CompactTarget, Txid};
 use mockall::predicate::*;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 use tokio::sync::mpsc;
 use tokio::sync::oneshot;
 
@@ -276,9 +277,9 @@ async fn test_handle_request_inventory_for_txns() {
 }
 
 #[tokio::test]
-async fn test_handle_request_not_found() {
+async fn test_handle_request_not_found_is_acked() {
     let peer_id = libp2p::PeerId::random();
-    let (swarm_tx, _swarm_rx) = mpsc::channel(32);
+    let (swarm_tx, mut swarm_rx) = mpsc::channel(32);
     let (response_channel_tx, _response_channel_rx) = oneshot::channel::<Message>();
     let chain_store_handle = ChainStoreHandle::default();
     let time_provider = TestTimeProvider::new(SystemTime::now());
@@ -303,6 +304,41 @@ async fn test_handle_request_not_found() {
     let result = handle_request(ctx).await;
 
     assert!(result.is_ok());
+    assert!(
+        matches!(
+            swarm_rx.try_recv(),
+            Ok(SwarmSend::Response(_, Message::Ack))
+        ),
+        "answered, so the peer's stream closes now, not at its timeout"
+    );
+}
+
+/// The `Ack` to a `NotFound` request that cannot reach the swarm is an
+/// error, as for every other answer.
+#[tokio::test]
+async fn test_handle_request_not_found_ack_fails_on_a_closed_swarm_channel() {
+    let (swarm_tx, swarm_rx) = mpsc::channel(32);
+    drop(swarm_rx);
+    let (response_channel_tx, _response_channel_rx) = oneshot::channel::<Message>();
+    let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
+
+    let ctx = RequestContext {
+        peer: libp2p::PeerId::random(),
+        request: Message::NotFound(GetData::Block(BlockHash::all_zeros())),
+        chain_store_handle: ChainStoreHandle::default(),
+        response_channel: response_channel_tx,
+        swarm_tx,
+        time_provider: TestTimeProvider::new(SystemTime::now()),
+        block_fetcher_handle,
+        validation_tx,
+        block_receiver_handle,
+        share_validator: Arc::new(MockDefaultShareValidator::default()),
+        share_transaction_pool: None,
+        weak_share_tx: None,
+        coinbase_rebuilder: None,
+    };
+
+    assert!(handle_request(ctx).await.is_err());
 }
 
 #[tokio::test]
@@ -409,9 +445,9 @@ async fn test_handle_request_get_data_for_block_not_found() {
 }
 
 #[tokio::test]
-async fn test_handle_request_get_data_for_txn() {
+async fn test_handle_request_get_data_for_txn_answers_not_found() {
     let peer_id = libp2p::PeerId::random();
-    let (swarm_tx, _swarm_rx) = mpsc::channel(32);
+    let (swarm_tx, mut swarm_rx) = mpsc::channel(32);
     let (response_channel_tx, _response_channel_rx) = oneshot::channel::<Message>();
     let chain_store_handle = ChainStoreHandle::default();
     let time_provider = TestTimeProvider::new(SystemTime::now());
@@ -442,6 +478,40 @@ async fn test_handle_request_get_data_for_txn() {
     let result = handle_request(ctx).await;
 
     assert!(result.is_ok());
+    match swarm_rx.try_recv() {
+        Ok(SwarmSend::Response(_, Message::NotFound(GetData::Txid(not_found)))) => {
+            assert_eq!(not_found, txid);
+        }
+        other => panic!("Expected NotFound(Txid) response, got: {other:?}"),
+    }
+}
+
+/// The `NotFound` to a `GetData::Txid` that cannot reach the swarm is an
+/// error, as for every other answer.
+#[tokio::test]
+async fn test_handle_request_get_data_for_txn_fails_on_a_closed_swarm_channel() {
+    let (swarm_tx, swarm_rx) = mpsc::channel(32);
+    drop(swarm_rx);
+    let (response_channel_tx, _response_channel_rx) = oneshot::channel::<Message>();
+    let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
+
+    let ctx = RequestContext {
+        peer: libp2p::PeerId::random(),
+        request: Message::GetData(GetData::Txid(Txid::all_zeros())),
+        chain_store_handle: ChainStoreHandle::default(),
+        response_channel: response_channel_tx,
+        swarm_tx,
+        time_provider: TestTimeProvider::new(SystemTime::now()),
+        block_fetcher_handle,
+        validation_tx,
+        block_receiver_handle,
+        share_validator: Arc::new(MockDefaultShareValidator::default()),
+        share_transaction_pool: None,
+        weak_share_tx: None,
+        coinbase_rebuilder: None,
+    };
+
+    assert!(handle_request(ctx).await.is_err());
 }
 
 #[tokio::test]
@@ -887,13 +957,79 @@ async fn test_handle_response_not_found_notifies_block_fetcher() {
 
     let event = block_fetcher_rx
         .try_recv()
-        .expect("Expected BlockRequestCompleted event from NotFound handler");
+        .expect("Expected BlockNotFound event from NotFound handler");
     match event {
-        BlockFetcherEvent::BlockRequestCompleted(hash) => {
+        BlockFetcherEvent::BlockNotFound {
+            blockhash,
+            peer_id: answering_peer,
+        } => {
+            assert_eq!(blockhash, block_hash);
+            assert_eq!(
+                answering_peer, peer_id,
+                "the fetcher must know who had no body"
+            );
+        }
+        other => panic!("Expected BlockNotFound, got: {other}"),
+    }
+}
+
+/// A peer that answers `NotFound` for a block it was asked for does not end
+/// the fetch: the running block fetcher asks the other share-chain peer at
+/// once, instead of waiting for the next missing-body scan.
+#[tokio::test]
+async fn test_a_not_found_answer_sends_the_block_request_to_another_peer() {
+    let peer_a = libp2p::PeerId::random();
+    let peer_b = libp2p::PeerId::random();
+    let block_hash = BlockHash::from_byte_array([7; 32]);
+    let (block_fetcher_handle, block_fetcher_rx) = create_block_fetcher_channel();
+    let (fetcher_swarm_tx, mut fetcher_swarm_rx) = mpsc::channel(32);
+    let fetcher_task = tokio::spawn(BlockFetcher::new(block_fetcher_rx, fetcher_swarm_tx).run());
+    block_fetcher_handle
+        .send(BlockFetcherEvent::PeersUpdated(vec![peer_a, peer_b]))
+        .await
+        .unwrap();
+    block_fetcher_handle
+        .send(BlockFetcherEvent::FetchBlocks {
+            blockhashes: vec![block_hash],
+            peer_id: peer_a,
+            use_peer: true,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        fetcher_swarm_rx.recv().await,
+        Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(_)))) if peer == peer_a
+    ));
+
+    let (swarm_tx, _swarm_rx) = mpsc::channel::<SwarmSend<oneshot::Sender<Message>>>(32);
+    let (validation_tx, _) = create_validation_channel();
+    let (block_receiver_handle, _) = create_block_receiver_channel();
+    let result = handle_response(
+        peer_a,
+        Message::NotFound(GetData::Block(block_hash)),
+        ChainStoreHandle::default(),
+        swarm_tx,
+        block_fetcher_handle.clone(),
+        validation_tx,
+        &create_candidate_changed_signal(),
+        block_receiver_handle,
+        Arc::new(MockDefaultShareValidator::default()),
+    )
+    .await;
+    assert!(result.is_ok());
+
+    let retry = tokio::time::timeout(Duration::from_secs(2), fetcher_swarm_rx.recv())
+        .await
+        .expect("the block must be asked of another peer, not dropped");
+    match retry {
+        Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(hash)))) => {
+            assert_eq!(peer, peer_b);
             assert_eq!(hash, block_hash);
         }
-        other => panic!("Expected BlockRequestCompleted, got: {other}"),
+        other => panic!("Expected GetData::Block to peer_b, got: {other:?}"),
     }
+    drop(block_fetcher_handle);
+    assert!(fetcher_task.await.unwrap().is_ok());
 }
 
 #[tokio::test]
