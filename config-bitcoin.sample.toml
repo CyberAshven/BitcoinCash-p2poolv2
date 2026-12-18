@@ -95,13 +95,10 @@ solo_address = "tb1qyazxde6558qj6z3d9np5e6msmrspwpf6k0qggk"
 bootstrap_address = "tb1qyazxde6558qj6z3d9np5e6msmrspwpf6k0qggk"
 # Any donation amount for developers to be sent to donation address.
 # On Bitcoin the default is no donation, and both fields must be set together.
-# On Bitcoin Cash (chain = "bitcoin-cash") the donation goes to the built-in
-# P2Poolv2 address bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k
-# (same key under bchtest: and bchreg:), and the default is 100 basis points
-# (1%) of each block this node finds. Set donation to raise or lower it, or
-# to 0 to opt out. donation_address may be left out there; if set it must be
-# that same address, because the share chain rejects a Bitcoin Cash donation
-# paid anywhere else.
+# On Bitcoin Cash (chain = "bitcoin-cash") donation_address is any address of
+# the network, and donation defaults to 100 basis points (1%) of each block
+# this node finds once the address is set; without it the node donates
+# nothing.
 # donation_address = "tb1qyazxde6558qj6z3d9np5e6msmrspwpf6k0qggk"
 # In basis points, 1% = 100 basis points. Default 0 on Bitcoin, 100 on Bitcoin Cash
 # donation = 0

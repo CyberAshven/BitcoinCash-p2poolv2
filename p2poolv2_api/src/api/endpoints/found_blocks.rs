@@ -234,6 +234,8 @@ mod tests {
             auth_token: None,
             sv2_port: None,
             sv2_pubkey: None,
+            node_fee_bp: 0,
+            donation_bp: 0,
             pplns_window: None,
         });
 
@@ -282,6 +284,8 @@ mod tests {
             auth_token: None,
             sv2_port: None,
             sv2_pubkey: None,
+            node_fee_bp: 0,
+            donation_bp: 0,
             pplns_window: None,
         });
 

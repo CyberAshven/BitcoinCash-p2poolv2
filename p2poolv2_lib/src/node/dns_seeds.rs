@@ -56,7 +56,7 @@ const DEFAULT_P2P_PORT: u16 = 6884;
 /// Seed hostnames for Bitcoin Cash mainnet. Each is run by a different
 /// operator; its A/AAAA records list long-running mainnet nodes on
 /// mainnet's default port.
-const BITCOIN_CASH_MAINNET_SEED_HOSTNAMES: &[&str] = &[];
+const BITCOIN_CASH_MAINNET_SEED_HOSTNAMES: &[&str] = &["p2poolv2.realbitcoin.cash"];
 
 /// Seed hostnames for Bitcoin Cash chipnet, as for mainnet, on chipnet's
 /// default port. An entry may name its own port as `host:port`, for a seed
@@ -402,6 +402,17 @@ mod tests {
         assert!(receiver.recv().await.is_none());
     }
 
+    /// Mainnet has one built-in seed node, on mainnet's port 6884.
+    #[test]
+    fn mainnet_has_a_built_in_seed() {
+        let seeds = dns_seeds_for_bitcoin_cash(BitcoinCashNetwork::Mainnet).unwrap();
+        assert_eq!(
+            seeds.hostnames,
+            vec!["p2poolv2.realbitcoin.cash".to_string()]
+        );
+        assert_eq!(seeds.port, 6884);
+    }
+
     /// Chipnet has one built-in seed node, on chipnet's port 6886.
     #[test]
     fn chipnet_has_a_built_in_seed() {
@@ -489,8 +500,8 @@ mod tests {
         }
     }
 
-    /// Mainnet and chipnet have seed lists, empty until operators run seeds;
-    /// regtest and scalenet never have any.
+    /// Mainnet and chipnet have seed lists; regtest and scalenet never have
+    /// any.
     #[test]
     fn bitcoin_cash_seeds_are_picked_by_bitcoin_cash_network() {
         assert_eq!(

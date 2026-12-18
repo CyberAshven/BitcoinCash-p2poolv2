@@ -53,7 +53,7 @@ use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::{
 use p2poolv2_lib::address::bch_share::{BchShareNetwork, encode_payout_address};
 use p2poolv2_lib::config::{
     BitcoinCashNetwork, Chain, DEFAULT_BITCOIN_CASH_DONATION, PayoutAddress,
-    bitcoin_cash_donation_address,
+    example_donation_address,
 };
 use p2poolv2_lib::shares::bch_genesis;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -73,7 +73,7 @@ const BASIS_POINTS: u128 = 10_000;
 const NODE_FEE: u16 = 100;
 
 fn donation_key() -> PayoutAddress {
-    bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest)
+    example_donation_address(BitcoinCashNetwork::Regtest)
 }
 
 fn miner(seed: u8) -> PayoutAddress {

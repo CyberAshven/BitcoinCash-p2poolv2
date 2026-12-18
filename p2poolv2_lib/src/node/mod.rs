@@ -59,6 +59,7 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_block::ShareBlock;
 use crate::shares::transaction_pool::ShareTransactionPool;
 use crate::shares::validation::ShareValidator;
+use crate::stratum::work::coinbase_tag::ShareChainId;
 use behaviour::request_response::{network_prologue, substream_negotiation};
 use behaviour::{P2PoolBehaviour, P2PoolBehaviourEvent};
 use libp2p::PeerId;
@@ -451,7 +452,7 @@ impl Node {
         )
         .upgrade(libp2p::core::upgrade::Version::V1)
         .authenticate(noise_config)
-        .multiplex(libp2p::yamux::Config::default())
+        .multiplex(behaviour::yamux_config())
         .boxed();
 
         let mut swarm = SwarmBuilder::with_existing_identity(id_keys)
@@ -473,6 +474,10 @@ impl Node {
 
         info!("Local peer id: {}", swarm.local_peer_id());
         info!("P2P protocol string: {network_protocol}");
+        info!(
+            "Share chain line: {}",
+            ShareChainId::new(config.stratum.network, config.stratum.chain, genesis_hash)
+        );
 
         let listen_port = address_filter::extract_listen_port(&config.network.listen_address);
 
@@ -1191,6 +1196,9 @@ impl Node {
                 error!(
                     "Failed to connect to peer: {peer_id:?}, error: {error}, connection_id: {connection_id}"
                 );
+                if is_decrypt_error(&error) {
+                    warn!("Peer {peer_id:?}: {OTHER_RULES_HINT}");
+                }
                 self.peer_reconnector
                     .record_connection_failure(connection_id);
                 self.outgoing_peer_target
@@ -1233,6 +1241,10 @@ impl Node {
                     self.connection_tracker.record_refused_connection();
                     debug!(
                         "Refused incoming connection {connection_id} from {peer_id:?} at {send_back_addr}: {error}"
+                    );
+                } else if is_decrypt_error(&error) {
+                    warn!(
+                        "Incoming connection {connection_id} from {send_back_addr} failed: {error}; {OTHER_RULES_HINT}"
                     );
                 } else {
                     debug!(
@@ -1440,6 +1452,30 @@ fn connection_close_cause(cause: Option<&ConnectionError>) -> String {
     }
 }
 
+/// Logged beside a connection that failed with a Noise decrypt error. Each
+/// node hashes its P2P protocol string into the Noise handshake as its
+/// prologue (`network_prologue`), so two nodes whose strings differ fail the
+/// handshake with `decrypt error` and nothing else says why: most often the
+/// peer runs other share-chain rules, from an older or newer release.
+pub(crate) const OTHER_RULES_HINT: &str = "the peer may run other share-chain rules: \
+    nodes whose P2P protocol strings differ fail the Noise handshake with a decrypt \
+    error. Compare the protocol string and share chain line each node logs at start \
+    (docs/sharechain/rule-history.md)";
+
+/// Whether `error`, or an error it wraps, is a Noise `decrypt error`. libp2p
+/// writes a failed dial's or upgrade's whole cause chain into its message,
+/// so the message is searched as well as the chain of sources.
+pub(crate) fn is_decrypt_error(error: &(dyn Error + 'static)) -> bool {
+    let mut cause = Some(error);
+    while let Some(error) = cause {
+        if error.to_string().contains("decrypt error") {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
+}
+
 /// This test verifies that dialing an unreachable peer does not hang indefinitely,
 /// and that the libp2p Swarm emits a connection error within a reasonable timeout.
 ///
@@ -1472,6 +1508,7 @@ mod tests {
     use super::connection_close_cause;
     use super::connection_tracker::BlockedIps;
     use super::dns_or_tcp_transport;
+    use super::is_decrypt_error;
     use super::outgoing_peer_target::OutgoingPeerTarget;
     use crate::config::{
         ApiConfig, BitcoinCashNetwork, Chain, Config, ElectrumConfig, LoggingConfig, NetworkConfig,
@@ -1495,7 +1532,7 @@ mod tests {
     use libp2p::ping::Failure;
     use libp2p::swarm::{ConnectionError, ConnectionId, DialError, SwarmEvent};
     use libp2p::tcp::Config as TcpConfig;
-    use libp2p::tcp::tokio::Transport as TcpTransport;
+    use libp2p::tcp::tokio::{TcpStream, Transport as TcpTransport};
     use libp2p::{Multiaddr, PeerId, TransportError};
     use std::io;
     use std::num::NonZeroU32;
@@ -1644,6 +1681,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The Noise handshake between two sockets whose prologues are
+    /// `dialer_prologue` and `listener_prologue`: the dialer's result.
+    async fn noise_dial(
+        dialer_prologue: &str,
+        listener_prologue: &str,
+    ) -> Result<PeerId, libp2p::noise::Error> {
+        use libp2p::core::upgrade::{InboundConnectionUpgrade, OutboundConnectionUpgrade};
+        let noise = |prologue: &str| {
+            libp2p::noise::Config::new(&libp2p::identity::Keypair::generate_ed25519())
+                .unwrap()
+                .with_prologue(prologue.as_bytes().to_vec())
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (dialed, accepted) =
+            tokio::join!(tokio::net::TcpStream::connect(address), listener.accept());
+        let (dialed, (accepted, _)) = (dialed.unwrap(), accepted.unwrap());
+        let (dial, _listen) = tokio::join!(
+            noise(dialer_prologue).upgrade_outbound(TcpStream(dialed), "/noise"),
+            noise(listener_prologue).upgrade_inbound(TcpStream(accepted), "/noise"),
+        );
+        dial.map(|(peer_id, _)| peer_id)
+    }
+
+    /// A dial to a node on another protocol string fails with a Noise decrypt
+    /// error, which the node recognises in the dial error the swarm reports
+    /// and logs the other-rules hint for. The same strings shake hands, and
+    /// a refused connection is not taken for a decrypt error.
+    #[tokio::test]
+    async fn a_dial_to_a_node_on_other_rules_is_recognised_by_its_decrypt_error() {
+        let address: libp2p::Multiaddr = "/ip4/127.0.0.1/tcp/6886".parse().unwrap();
+        let dial_error = |error: io::Error| {
+            DialError::Transport(vec![(address.clone(), TransportError::Other(error))])
+        };
+
+        let mismatch = noise_dial("/p2pool/a", "/p2pool/b").await.unwrap_err();
+        assert!(is_decrypt_error(&dial_error(io::Error::other(mismatch))));
+
+        assert!(noise_dial("/p2pool/a", "/p2pool/a").await.is_ok());
+
+        let refused = io::Error::from(io::ErrorKind::ConnectionRefused);
+        assert!(!is_decrypt_error(&dial_error(refused)));
     }
 
     fn build_test_config(listen_address: &str, external_address: Option<String>) -> Config {

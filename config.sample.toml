@@ -187,18 +187,20 @@ minimum_difficulty = 1
 # miner_address = "tp2pool:q..."
 # The payout address for the first jobs, before the share chain has shares.
 # Replace it with your own bchtest: (chipnet) or bitcoincash: (mainnet)
-# address. This one is the P2Poolv2 donation address on chipnet.
-bootstrap_address = "bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2"
-# Each block this node finds donates 100 basis points (1%) by default to
-# the P2Poolv2 Bitcoin Cash address
-# bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k (the same key under
-# bchtest: and bchreg:). Set donation to raise or lower it, or to 0 to opt
-# out. It is the default for miners whose login does not choose their own:
-# each miner may with donation=<percent>, 0 to 10 in steps of 0.5, in the
-# Stratum V2 identity (docs/miner-options.md), and
-# this setting never overrides that choice. donation_address may be left
-# out; if set it must be that same address, because the share chain rejects
-# a Bitcoin Cash donation paid anywhere else.
+# address. This one is the project donation address on chipnet.
+bootstrap_address = "bchtest:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5e32l2lfu"
+# The donation is optional and helps maintain the project. donation_address
+# is any address of this node network, as on upstream P2Poolv2: peers check
+# the rate, not the address. This is the project donation address on
+# chipnet; on mainnet it is bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq.
+# Without donation_address this node donates nothing and refuses a
+# donation= above 0 from a miner.
+donation_address = "bchtest:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5e32l2lfu"
+# In basis points, 1% = 100. Default 100 (1%) when donation_address is set.
+# Set 0 so miners who choose nothing donate nothing. It is the default for
+# miners whose login does not choose their own: each miner may with
+# donation=<percent>, 0 to 10 in steps of 0.5, in the Stratum V2 identity
+# (docs/miner-options.md), and this setting never overrides that choice.
 # donation = 100
 # A public pool operator's own cut, taken after the donation. The donation
 # and the fee may each be at most 1000 basis points (10%); peers reject shares

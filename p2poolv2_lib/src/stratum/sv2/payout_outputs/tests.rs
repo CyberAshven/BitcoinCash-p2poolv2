@@ -282,14 +282,14 @@ fn requested_outputs_are_the_bytes_jd_prepare_builds() {
 /// the node passes its own 1% donation and fee as the notifier does.
 #[tokio::test]
 async fn requested_outputs_pay_the_per_share_donation_the_nodes_own_job_pays() {
-    use crate::config::{BitcoinCashNetwork, bitcoin_cash_donation_address};
+    use crate::config::{BitcoinCashNetwork, example_donation_address};
     use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
     use crate::stratum::work::prepared_notify::insert_miner_job;
     use crate::stratum::work::tracker::start_tracker_actor;
     use crate::test_utils::test_bch_prepared_with_weights_and_cuts;
     use std::collections::HashMap;
 
-    let donation_key = bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest);
+    let donation_key = example_donation_address(BitcoinCashNetwork::Regtest);
     let payee = |seed: u8| {
         PayoutAddress::from(Address::p2pkh(
             PubkeyHash::from_byte_array([seed; 20]),
@@ -908,4 +908,89 @@ fn tag_push(data: &[u8]) -> Vec<u8> {
     Builder::new()
         .push_slice(PushBytesBuf::try_from(data.to_vec()).unwrap())
         .into_bytes()
+}
+
+#[test]
+fn verify_payout_outputs_pays_paying_share_alone_on_pays_no_entry() {
+    struct PaysNoEntryAnchor;
+    impl AnchorWeights for PaysNoEntryAnchor {
+        fn weights_at(
+            &self,
+            anchor: BlockHash,
+            _nbits: u32,
+            prev_hash: BlockHash,
+        ) -> Result<PplnsWeights, WindowError> {
+            Err(WindowError::PaysNoEntry {
+                anchor,
+                bch_prev: prev_hash,
+            })
+        }
+
+        fn anchor_depth(&self, _anchor: BlockHash) -> Option<u32> {
+            Some(0)
+        }
+    }
+
+    let fee_address = Address::p2pkh(PubkeyHash::from_byte_array([0xfe; 20]), Network::Regtest);
+    let prepared = test_bch_prepared_with_cuts(Some(100), Some(fee_address.into()), Some(100));
+    let template = prepared.template();
+    let token = prepared
+        .mining_job_token([0x11; 32], template.curtime)
+        .unwrap();
+    let head = test_declared_script_head(template.height);
+    let prev_hash = BlockHash::from_str(&template.previousblockhash).unwrap();
+    let payout = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let owner = ShareOwner::CashP2pkh([0x22; 20]);
+    let identity = PayoutIdentity {
+        payout: payout.clone(),
+        owner,
+    };
+    let request = VerifyPayoutOutputs {
+        request_id: 1,
+        mining_job_token: B0255::new(&token).unwrap(),
+        user_identifier: "miner".try_into().unwrap(),
+        available_payout_value: template.coinbasevalue,
+        height: template.height,
+        prev_hash: U256::new(prev_hash.as_byte_array()).unwrap(),
+        nbits: CompactTarget::from_unprefixed_hex(&template.bits)
+            .unwrap()
+            .to_consensus(),
+        coinbase_script_head: B0255::new(&head).unwrap(),
+        operator_name: "miner".try_into().unwrap(),
+        node_subversion: "/Knuth:1.7.0/".try_into().unwrap(),
+    };
+
+    let verified = verify_payout_outputs(
+        &request,
+        Some(&identity),
+        Some(&PaysNoEntryAnchor),
+        Some(test_share_chain_id()),
+    )
+    .unwrap();
+    let commitment = ShareCommitment::from_mining_job_token(&token, payout, owner).unwrap();
+    let expected_weights = paying_share_alone_weights(
+        &commitment.miner_bitcoin_address,
+        commitment.donation_address.as_ref(),
+        commitment.donation,
+        commitment.fee_address.as_ref(),
+        commitment.fee,
+    )
+    .unwrap();
+    let expected = prepare_coinbase(
+        &token,
+        commitment,
+        &expected_weights,
+        template.coinbasevalue,
+        template.height,
+        BchCoinbase {
+            prefix: [head, tag_push(TEST_DECLARED_COINBASE_TAG)].concat(),
+            merge_mining: MergeMiningCommitment::empty(),
+        },
+    )
+    .unwrap();
+    assert_eq!(verified.outputs(), expected.outputs());
+    assert_eq!(verified.prefix, expected.prefix);
 }

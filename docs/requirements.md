@@ -42,7 +42,7 @@ for development.
 - Linux (x64 or ARM64), macOS (Apple Silicon) or Windows x64, from the
   [releases](https://github.com/CyberAshven/BitcoinCash-p2poolv2/releases),
   the Docker image `ghcr.io/cyberashven/bitcoincash-p2poolv2`, or built with
-  Rust 1.88 or later.
+  Rust 1.89 or later.
 - A stable clock (NTP): shares more than 120 seconds in the future are
   rejected, and share difficulty follows share timestamps.
 - An always-on connection. A share is about 1 KB, one every 10 seconds;
@@ -83,10 +83,10 @@ most 120,960) and RocksDB's caches in memory.
 | 7656 | I2P router SAM bridge (optional: `i2p_sam`) | the P2Poolv2 node | localhost only |
 | 9090, 3000 | Prometheus, Grafana (optional) | you | localhost or a reverse proxy |
 
-Chipnet has a P2Poolv2 DNS seed, which a node uses by default
-([P2P network](p2p-network.md#dns-seeds)). Mainnet has none yet, so a
-joining mainnet node needs a peer in `[network] dial_peers` or one found
-through Nostr ([P2P network](p2p-network.md#finding-peers-through-nostr)).
+Mainnet and chipnet each have a P2Poolv2 DNS seed, which a node uses by
+default ([P2P network](p2p-network.md#dns-seeds)). A node also finds peers
+in `[network] dial_peers` and through Nostr
+([P2P network](p2p-network.md#finding-peers-through-nostr)).
 
 ## Design requirements
 

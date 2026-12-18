@@ -148,7 +148,8 @@ Each entry of `p2poolv2_instances` takes these keys; the role's
 | `bitcoin_cash_network` | `mainnet`, `chipnet` or `regtest`. Mainnet and chipnet run the same rules; only this switch differs.
 | `bootstrap_address` | A CashAddr for the network (`bitcoincash:`, `bchtest:`, `bchreg:`). Required; a share chain node never pays it.
 | `miner_address` | Optional share address (`p2pool:`, `tp2pool:`, `rp2pool:`) owning every share, made with `p2poolv2_cli bch-share-address`. Without it each miner sends `p2p=<share address>`.
-| `donation` | Optional. Basis points to the project's donation address; 100 (1%) when unset, 0 opts out.
+| `donation_address` | Optional. Where this node's donation goes, any CashAddr of the network; the project address is `bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq` on mainnet and `bchtest:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5e32l2lfu` on chipnet. Without it the node donates nothing and refuses a miner's `donation=` above 0.
+| `donation` | Optional. Basis points to `donation_address`; 100 (1%) when unset, 0 opts out. Above 0 without `donation_address` is an error.
 | `fee_address`, `fee` | Optional public pool fee, after the donation; 100 (1%) when `fee_address` is set without `fee`. The donation and the fee are each capped at 1000 (10%) by the share chain.
 | `dial_peers` | Share chain peers, `/ip4/<address>/tcp/<port>`. Bitcoin Cash has no DNS seeds yet, so a node joining a running share chain lists at least one.
 | `wait_for_chain_sync` | `true` to open Stratum only once synced; `false` for the first node of a new share chain.

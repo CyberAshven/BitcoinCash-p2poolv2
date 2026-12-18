@@ -19,4 +19,6 @@ pub mod pplns_window;
 pub use payout::{AnchorWeights, Payout, ShareChainWeights};
 #[cfg(test)]
 pub use pplns_window::MockPplnsWindow;
-pub use pplns_window::PplnsWindow;
+pub use pplns_window::{
+    PplnsWindow, paying_share_alone_weights, paying_share_alone_weights_for_header,
+};

@@ -784,8 +784,14 @@ chain or one block off it (`sharechain_pplns/bch_eligibility.rs`; rules in
 [PPLNS accounting](../sharechain/pplns-accounting.md) and
 [Current chain](../sharechain/current-chain.md)). The notifier passes its
 template's bits and prev (`PayingBlock`), the validator the share header's.
-Work on a BCH block not known yet is `Recoverable` (`UnknownBchPrev`); a
-window paying no one is `Invalid` (`NothingEligible`).
+While that chain holds less than half of the window's work, the window also
+pays the work on its main chain, the chain most of that work is on
+(`main_chain_tip`), so a reorg that orphans every block the window was mined
+on leaves it someone to pay. Work on a BCH block not known yet is
+`Recoverable` (`UnknownBchPrev`); a window paying no entry (`PaysNoEntry`: at
+height 1 where only genesis is present, or when every other entry found a block
+no paid chain holds) pays the paying share itself with its own payout address
+and cuts (`paying_share_alone_weights`), never the genesis NUMS key.
 
 The window is anchored on the share's declared `prev_share_blockhash`, not the
 live confirmed tip, via `PplnsWindow::get_distribution_from_start_hash`. The
@@ -926,6 +932,18 @@ pool target. `validate_timestamp` still applies the bound at organise, also as
 `Recoverable` (the block is re-buffered); that is reachable only if the local
 clock moves backwards after arrival.
 
+At the admission gate the share is dropped and its sender kept
+(`drop_share_ahead_of_clock`), since an honest peer whose clock runs a
+little fast relays such shares. The sender is kept only when the share
+passes every other arrival header rule
+(`ShareValidator::validate_header_on_arrival_ignoring_clock`) and its
+coinbase proof; otherwise it is refused, and a pushing peer disconnected,
+as for any other bad share, so being ahead never spares a share without
+proof of work. The body checks are skipped: the body is not kept, and a
+share relayed by hash or without its payouts reaches the gate unfilled.
+Nothing is stored or marked for the dropped share, so once its time has
+come it is fetched and accepted like any new share.
+
 ### Header sync paging and protocol versions
 
 The request-response protocol is versioned (`ProtocolVersion` in
@@ -1010,6 +1028,17 @@ would accept the nephew while a node that had would reject it, and since
 `Invalid` is terminal, that split is permanent. The rule would also make payouts
 *less* consistent, not more: the distribution is derived from chain shape, so
 nodes agree as long as they agree on which blocks are in the chain.
+
+What acceptance does check, on Bitcoin Cash in the payout zone, is the uncle's
+own coinbase (`validate_uncle_coinbases`): each uncle must pass the coinbase
+check it would face as a share, its window anchored at its own parent and paid
+by its own bitcoin header. That check is a pure function of the uncle and its
+ancestors, so every node that can run it reaches the same verdict, and the
+nephew takes the uncle's verdict kind: `Consensus` for a coinbase that does not
+match, `Recoverable` for a missing header or read, `Unresolvable` for a window
+below what the node holds. Without it, a share could name an uncle whose
+coinbase lies and the window would pay the uncle and the nephew's bonus for a
+share no node accepts (#262).
 
 **Selection** (`Store::find_uncles`) is node-local policy and carries none of
 that risk, so it is stricter: candidates must be `BlockValid`, skipping

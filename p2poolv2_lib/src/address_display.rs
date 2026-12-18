@@ -275,9 +275,7 @@ pub fn render_header_addresses<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{
-        BitcoinCashNetwork, bitcoin_cash_donation_address, bitcoin_cash_donation_cashaddr,
-    };
+    use crate::config::{BitcoinCashNetwork, example_donation_address, example_donation_cashaddr};
     use crate::test_utils::{
         TestShareBlockBuilder, make_test_share_program, parse_address_from_string,
     };
@@ -601,7 +599,7 @@ mod tests {
     fn renders_cash_payout_donation_and_fee_addresses_on_share_headers() {
         let mut header = TestShareBlockBuilder::new().build().header;
         header.miner_bitcoin_address = parse_address_from_string(CHIPNET_PAYOUT_BASE58);
-        header.donation_address = Some(bitcoin_cash_donation_address(BitcoinCashNetwork::Chipnet));
+        header.donation_address = Some(example_donation_address(BitcoinCashNetwork::Chipnet));
         header.fee_address = Some(parse_address_from_string(CHIPNET_PAYOUT_BASE58));
         let headers = vec![header];
         let mut value = serde_json::to_value(&headers).unwrap();
@@ -616,7 +614,7 @@ mod tests {
         assert_eq!(value[0]["miner_bitcoin_address"], CHIPNET_PAYOUT_CASHADDR);
         assert_eq!(
             value[0]["donation_address"],
-            bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet)
+            example_donation_cashaddr(BitcoinCashNetwork::Chipnet)
         );
         assert_eq!(value[0]["fee_address"], CHIPNET_PAYOUT_CASHADDR);
     }

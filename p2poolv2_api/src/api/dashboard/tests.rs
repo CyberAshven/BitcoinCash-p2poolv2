@@ -53,6 +53,8 @@ async fn build_state(
         auth_token,
         sv2_port: Some(3336),
         sv2_pubkey: Some("9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8".to_string()),
+        node_fee_bp: 0,
+        donation_bp: 0,
         pplns_window: None,
     });
     (state, store_dir, metrics_dir)
@@ -613,8 +615,36 @@ async fn the_network_is_named_as_the_header_names_it() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body,
-        r#"{"network":"Bitcoin Cash chipnet","badge":"chipnet","auth":false,"sv2_port":3336,"sv2_pubkey":"9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8"}"#
+        r#"{"network":"Bitcoin Cash chipnet","badge":"chipnet","auth":false,"sv2_port":3336,"sv2_pubkey":"9aw8BnEG8fTJXoBuDtEyV5wBjNGk3Ta95BFa2DJtCn9SYya6XD8","node_fee_bp":0,"donation_bp":0}"#
     );
+}
+
+#[tokio::test]
+async fn the_network_carries_the_node_fee_in_basis_points() {
+    let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
+    let state = Arc::new(AppState {
+        node_fee_bp: 125,
+        ..AppState::clone(&state)
+    });
+    let (status, body, _) = get(&state, "/network").await;
+    assert_eq!(status, StatusCode::OK);
+    let badge: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(badge["node_fee_bp"], 125);
+    assert_eq!(badge["donation_bp"], 0);
+}
+
+#[tokio::test]
+async fn the_network_carries_the_donation_in_basis_points() {
+    let (state, _store, _metrics) = build_state(None, Some(BchShareNetwork::Chipnet)).await;
+    let state = Arc::new(AppState {
+        donation_bp: 150,
+        ..AppState::clone(&state)
+    });
+    let (status, body, _) = get(&state, "/network").await;
+    assert_eq!(status, StatusCode::OK);
+    let badge: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(badge["donation_bp"], 150);
+    assert_eq!(badge["node_fee_bp"], 0);
 }
 
 #[tokio::test]

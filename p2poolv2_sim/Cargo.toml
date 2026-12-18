@@ -26,6 +26,9 @@ p2poolv2_lib = { path = "../p2poolv2_lib" }
 p2poolv2_config = { path = "../p2poolv2_config" }
 rand = { workspace = true, optional = true }
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [features]
 default = []
 # No-PoW load-test simulation; see docs/simulation/load-test-plan.md.

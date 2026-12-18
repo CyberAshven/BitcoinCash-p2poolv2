@@ -142,7 +142,7 @@ dial_peers = ["/ip4/203.0.113.1/tcp/6886", "/dns4/pool.example.com/tcp/6886"]
 
 Port 6886 is chipnet's; mainnet nodes listen on 6884. A Bitcoin Cash node
 takes the DNS seeds of its `bitcoin_cash_network`
-([P2P network](p2p-network.md#dns-seeds)): chipnet has one, mainnet none yet.
+([P2P network](p2p-network.md#dns-seeds)): chipnet and mainnet have one each.
 Without seeds, `dial_peers` or
 [Nostr discovery](p2p-network.md#finding-peers-through-nostr) the node only
 waits to be dialed. Once connected it dials peers it learns of
@@ -167,9 +167,13 @@ publish `/dns4/<host name>/tcp/6884` or `/ip4/<public IP>/tcp/6884` for their
 
 ### Donation and pool fee
 
-- `donation` (basis points) applies to miners who choose none: 100 (1%) to
-  `bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k` by default, 0 for
-  none. A miner's own `donation=<percent>` always wins
+- `donation_address` is where the donation goes. The sample config sets the
+  project address (`bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq` on
+  mainnet); without it the node donates nothing and refuses a miner's
+  `donation=` above 0.
+- `donation` (basis points) applies to miners who choose none: 100 (1%)
+  once `donation_address` is set, 0 for none. A miner's own
+  `donation=<percent>` always wins
   ([Miner options](miner-options.md#donation)).
 - `fee_address` and `fee` add an operator's cut: 100 basis points (1%) when
   `fee_address` is set without `fee`, taken from what the donation leaves.

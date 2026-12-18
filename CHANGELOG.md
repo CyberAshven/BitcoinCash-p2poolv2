@@ -10,14 +10,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Share-chain rule changes on Bitcoin Cash, listed under Breaking, are flag
 days: every node upgrades together and starts from a fresh share-chain store
 (delete the store directory and restart; keep `payout_trees/` beside it,
-which carries the payout trees still waiting). Each changes a segment of the
-Bitcoin Cash protocol string, so nodes on different rules do not peer.
-Bitcoin Cash consensus is unchanged: the pool's blocks are ordinary Bitcoin
-Cash blocks. `docs/sharechain/rule-history.md` lists every segment, store
-format and genesis re-pin.
+which carries the payout trees still waiting). Before deleting the store,
+check that `payout_trees/` holds a `<coinbase txid>.tree` file for every tree
+the old node lists at `/payout_trees` as not executed, then stop the node and
+check that its log shows no `Failed to save the payout tree` line after that
+check. A missing file or such a line means a copy failed, so keep the old
+store until that tree is executed. Each changes a segment of the Bitcoin Cash
+protocol string, so nodes on different rules do not peer. Bitcoin Cash
+consensus is unchanged: the pool's blocks are ordinary Bitcoin Cash blocks.
+`docs/sharechain/rule-history.md` lists every segment, store format and
+genesis re-pin.
 
 ### Breaking
 
+- Bitcoin Cash reorg-safe payouts and uncle coinbase verification (flag day,
+  store format 15, #313):
+  - When the work a block's own BCH chain pays (on that chain or one block
+    off it) is less than half of the PPLNS window's work, the window also
+    pays the window's main chain (most window work, higher tip, smaller
+    internal hash on ties), so a deep BCH reorg does not stop the share chain
+    (`main-chain-half`).
+  - The genesis share (`02ac493f...4d2d`) is never paid; a window that pays no
+    entry at all pays the paying share alone with its own payout address and
+    cuts instead of burning coins or rejecting the share (`genesis-unpaid`,
+    replacing `genesis-last-resort`).
+  - Every uncle named in a share's payout zone is judged by rebuilding the
+    coinbase check that uncle would face as a share, never by stored status
+    (`uncle-coinbase`, #262). The check takes the share transaction root from
+    the uncle's coinbase proof, so it does not read the uncle's share
+    transactions.
+- The Bitcoin Cash donation address is an ordinary node setting, as on
+  upstream P2Poolv2. `donation_address` takes any payout address of the
+  network, and peers check only the donation rate, not where it goes; the
+  rule tag gains `donation-any-address`, so every node upgrades together.
+  The built-in donation address is gone: a node with no `donation_address`
+  donates nothing and refuses a miner's `donation=` above 0. A `donation`
+  above 0 without an address is ignored with a warning at start, so older
+  configs still start. Set `donation_address` to keep donating; the sample configs and packages set the project address,
+  `bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq` on mainnet. The
+  new rule only allows more, so stores need no resync.
 - Miners connect over Stratum V2 only, on every chain and network, test
   networks included. The config refuses `port`, `tls_port`, `tls_cert_path`
   and `tls_key_path` and names the one to remove; `sv2_port` is required.
@@ -261,8 +292,9 @@ format and genesis re-pin.
   incoming and outgoing (`p2p_connections_refused_total`); the node had
   ignored refused incoming connections.
 - Bitcoin Cash DNS seeds: a node takes the seeds of its
-  `bitcoin_cash_network` (chipnet has one seed node,
-  `p2poolv2-chipnet.realbitcoin.cash:6886`; mainnet none yet), and
+  `bitcoin_cash_network` (mainnet and chipnet have one seed node each,
+  `p2poolv2.realbitcoin.cash:6884` and
+  `p2poolv2-chipnet.realbitcoin.cash:6886`; #266), and
   `[network] dns_seed_hosts` replaces the built-in list; an entry may name
   its own port as `host:port`. `dns_seed` is no longer forced off on Bitcoin
   Cash.
@@ -406,6 +438,39 @@ format and genesis re-pin.
 
 ### Changed
 
+- The node's version names the commit it was built from:
+  `0.0.1-alpha+0123456789ab`, from `p2poolv2_lib/build.rs` (`git rev-parse`,
+  or `P2POOL_GIT_COMMIT` where `.git` is absent, as in the Docker image,
+  whose CI builds pass the commit). Peers see it in Identify's agent
+  version and the dashboard's peer list, Electrum clients in
+  `server.version`, a Template Provider in `SetupConnection.firmware`, and
+  the node logs it at start with its share chain line. Every build of a
+  release refreshed on one tag had called itself `0.0.1-alpha`.
+- A connection that fails with a Noise `decrypt error`, the only sign that
+  two nodes hash different P2P protocol strings into the handshake, is
+  logged with a hint that the peer may run other share-chain rules.
+- The CLI `gen-auth` command refuses a user name containing a colon, which
+  basic authentication cannot carry, before it writes any file. From
+  upstream p2poolv2.
+- The minimum supported Rust version is 1.89, which `aes` 0.9.4, pulled in
+  by `snow`, already needed.
+- The config refuses stratum difficulties that cannot work together: a
+  zero `start_difficulty`, `minimum_difficulty` or `maximum_difficulty`, a
+  minimum above the maximum, and a start below the minimum or above the
+  maximum. An unset `maximum_difficulty` is checked as its default, 2^32.
+  The node and the sim stop at start with a message naming the setting.
+  Taken from upstream p2poolv2, with the default maximum added here.
+- The libp2p timeouts and limits a compatible peer must match are set in
+  code, with a test pinning each built configuration: the request-response
+  timeout (10 s) and concurrent streams per connection (100), the Ping
+  interval (30 s) and timeout (20 s), the Identify interval (5 minutes) and
+  cache (100 peers), and Yamux's 512 streams per connection. The Yamux
+  receive window (1 GiB), reading after close and 16 KiB frames, which
+  libp2p-yamux cannot set, are pinned by the same test, and the build fails
+  if the Identify interval reaches the 600-second idle timeout. Every value
+  is the one the node already ran with, so nothing changes on the wire; a
+  libp2p upgrade can no longer move them silently. The porting spec lists
+  them (section 01). No share-chain rule change (#264).
 - A Bitcoin Cash node whose `pool_signature` names no operator (unset,
   empty or the old default `P2Poolv2`) writes a generated operator name in
   the coinbase tag instead of `Unknown`: two words joined, such as
@@ -716,6 +781,42 @@ format and genesis re-pin.
   miner. The Stratum V1 code built for tests (`stratum-v1`) now times out
   an authorized session that never submits a share 900 s after it
   connected, as upstream's #873 asks.
+- A share body a peer answered `NotFound` for, or had in flight when it
+  disconnected, is asked of the node's other peers at once. It used to wait
+  for the next missing-body scan, which runs only when a header sync ends,
+  so a node that was current and heard no new headers never fetched it. A
+  body every peer has failed is asked of every peer again a minute later,
+  with at most 1,000 waiting. The block fetcher also spreads requests over
+  every share-chain peer from its handshake on, not only over peers whose
+  header sync had ended. A `GetData` for a transaction id is answered with
+  `NotFound`, and a `NotFound` sent as a request with `Ack`, so the sender
+  no longer waits for its request timeout. Node policy only: no share-chain
+  rule or wire change (#263).
+- A `getdifficulty` reply that is not a number returns an error instead of
+  panicking, which stopped the node at start. From upstream p2poolv2.
+- An address listed more than once in `dial_peers` gets one reconnect and
+  one backoff instead of one for each entry, which started duplicate dials.
+  From upstream p2poolv2.
+- `best_share_ever` in the pool stats is kept across restarts; it was
+  saved but reset to zero on load. Same change as upstream p2poolv2 pull
+  request 925.
+- The sim prints a config load error on stderr; before, it exited with
+  nothing printed, because logging was not set up yet. From upstream
+  p2poolv2.
+- A candidate chain reorg from the confirmed chain removed the candidate
+  index entries of the confirmed blocks it passed. When an invalid share
+  then left no candidate above the confirmed tip, the top candidate pointed
+  at an empty height and reading it failed. Confirmed blocks now keep
+  their entries. Tests from upstream p2poolv2 pull request 944, which our
+  earlier fix for stale candidate marks already covered in part.
+- A peer that pushes a share dated more than 120 seconds ahead of this
+  node's clock is no longer disconnected. The share is dropped, as before,
+  and accepted when offered again once its time has come; an honest peer
+  whose clock runs a little fast keeps its connection. A share that is
+  ahead and also fails another header check, its proof of work or its
+  coinbase proof still disconnects its sender. This holds for a share sent
+  whole, by hash or without its payouts. No share-chain rule change: the
+  share's verdict stays `Recoverable` (#265).
 - Stratum V1, Stratum TLS, Stratum V2 and Electrum listen on every address
   their configured hostname resolves to, on one port, as the API already
   did. A hostname such as `localhost` that resolves to both `::1` and
@@ -918,6 +1019,8 @@ format and genesis re-pin.
 
 ### Security
 
+- Updated `snow` to 0.10.3 for RUSTSEC-2026-0626, in the workspace and the
+  fuzz crate lockfiles. From upstream p2poolv2.
 - The Docker sample serves the API on `127.0.0.1` instead of every address
   of the host, and the node warns at start when its API answers other
   computers with no login, on every network but regtest. With no login every

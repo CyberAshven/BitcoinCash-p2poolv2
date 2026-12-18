@@ -31,6 +31,7 @@
   - [Pool size limits](sharechain/pool-size.md)
   - [Rule history](sharechain/rule-history.md)
   - [Share chain redesign for payout variance and fees](sharechain/small-miners-design.md)
+  - [Payouts that survive a deep reorg (design)](sharechain/reorg-safe-payouts-design.md)
 - [Payouts](payouts/README.md)
   - [Coinbase payouts](payouts/coinbase.md)
   - [Selling shares](payouts/selling-shares.md)

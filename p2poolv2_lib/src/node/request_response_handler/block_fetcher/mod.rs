@@ -45,6 +45,18 @@ const BLOCK_FETCHER_CHANNEL_CAPACITY: usize = 8192;
 /// bounding memory in the downstream block receiver.
 pub(crate) const FETCH_BATCH_SIZE: usize = 1000;
 
+/// How long a block every peer failed waits before each peer is asked for it
+/// once more. A peer fails a block by answering `NotFound`, or by
+/// disconnecting while the request is in flight to it. Checked on each
+/// `TICK_INTERVAL`, so a parked block is asked again within 65 s.
+const PARKED_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Most blocks parked at once. A block every peer failed while this many are
+/// parked is dropped instead, and fetched again by the next missing-body
+/// scan. Bounds the requests the timed retry sends each peer to one batch a
+/// minute.
+const MAX_PARKED_BLOCKS: usize = FETCH_BATCH_SIZE;
+
 /// A blockhash queued for fetching, with an optional preferred peer
 /// that is known to have the block body (the inv/headers source).
 /// When preferred_peer is Some, dispatch targets that peer first.
@@ -70,9 +82,18 @@ pub enum BlockFetcherEvent {
     /// of a weak share it carries, which header sync never serves when it is
     /// `Invalid`. Fetched round robin from the peers already in the selector.
     FetchFromAnyPeer(Vec<BlockHash>),
-    /// A block request completed (received or not found) and can be removed from in-flight.
+    /// A block request completed (the body arrived by any path) and can be
+    /// removed from in-flight.
     BlockRequestCompleted(BlockHash),
-    /// Peers list updated -- used for round-robin distribution.
+    /// A peer answered `NotFound` to a block request. If the request is in
+    /// flight to that peer, the block is asked of a peer that has not failed
+    /// it, or parked when every peer has.
+    BlockNotFound {
+        blockhash: BlockHash,
+        peer_id: PeerId,
+    },
+    /// The share-chain peers, sent when one completes its handshake. Replaces
+    /// the peers used for round-robin distribution.
     PeersUpdated(Vec<PeerId>),
     /// A peer disconnected and should be removed from the selector.
     PeerRemoved(PeerId),
@@ -97,6 +118,9 @@ impl fmt::Display for BlockFetcherEvent {
             }
             BlockFetcherEvent::BlockRequestCompleted(hash) => {
                 write!(formatter, "BlockRequestCompleted({hash})")
+            }
+            BlockFetcherEvent::BlockNotFound { blockhash, peer_id } => {
+                write!(formatter, "BlockNotFound({blockhash}, peer={peer_id})")
             }
             BlockFetcherEvent::PeersUpdated(peers) => {
                 write!(formatter, "PeersUpdated({} peers)", peers.len())
@@ -143,7 +167,11 @@ impl std::error::Error for BlockFetcherError {}
 ///
 /// Receives `BlockFetcherEvent` values and sends `GetData::Block`
 /// requests to peers via `swarm_tx`. Tracks in-flight requests and
-/// retries timed-out requests from different peers.
+/// retries timed-out requests from different peers. A request answered
+/// `NotFound`, or lost when its peer disconnects, is asked of each other
+/// peer once. When every known peer has failed it the block is parked, and
+/// asked of every peer again after `PARKED_RETRY_INTERVAL`, so a node that
+/// hears no new headers, and so runs no missing-body scan, still fetches it.
 pub struct BlockFetcher {
     event_rx: BlockFetcherReceiver,
     swarm_tx: mpsc::Sender<SwarmSend<ResponseChannel<Message>>>,
@@ -165,6 +193,16 @@ pub struct BlockFetcher {
     /// skipped when it reaches the front of `pending` (lazy deletion), so
     /// removal is O(1) too.
     queued: HashSet<BlockHash>,
+    /// Peers that answered `NotFound` for a queued blockhash, or disconnected
+    /// with it in flight. A retry never goes to them. An entry lives only
+    /// while its blockhash is in `queued`.
+    failed_peers: HashMap<BlockHash, Vec<PeerId>>,
+    /// Blocks every peer failed, each with when it was parked. A parked
+    /// block is not in `queued`, so a `FetchBlocks` or `FetchFromAnyPeer`
+    /// naming it queues it again at once; otherwise
+    /// `requeue_parked_blocks` queues it after `PARKED_RETRY_INTERVAL`. At
+    /// most `MAX_PARKED_BLOCKS`.
+    parked: HashMap<BlockHash, Instant>,
     /// Peer selection with round-robin distribution and capacity tracking.
     peer_selector: PeerSelector,
 }
@@ -182,6 +220,8 @@ impl BlockFetcher {
             pending: VecDeque::new(),
             backlog: VecDeque::new(),
             queued: HashSet::new(),
+            failed_peers: HashMap::new(),
+            parked: HashMap::new(),
             peer_selector: PeerSelector::new(),
         }
     }
@@ -206,12 +246,18 @@ impl BlockFetcher {
                             self.dispatch_pending_requests().await;
                             self.refill_pending_from_backlog().await;
                         }
+                        Some(BlockFetcherEvent::BlockNotFound { blockhash, peer_id }) => {
+                            self.handle_block_not_found(blockhash, peer_id);
+                            self.dispatch_pending_requests().await;
+                            self.refill_pending_from_backlog().await;
+                        }
                         Some(BlockFetcherEvent::PeersUpdated(peers)) => {
-                            debug!("Peers list updated in block fetcher");
-                            self.peer_selector.update_peers(peers);
+                            self.handle_peers_updated(peers).await;
                         }
                         Some(BlockFetcherEvent::PeerRemoved(peer_id)) => {
-                            self.handle_peer_removed(peer_id);
+                            self.remove_peer_and_retry_its_blocks(peer_id);
+                            self.dispatch_pending_requests().await;
+                            self.refill_pending_from_backlog().await;
                         }
                         None => {
                             info!("Block fetcher stopped -- channel closed");
@@ -221,6 +267,7 @@ impl BlockFetcher {
                 }
                 _ = tick_interval.tick() => {
                     self.retry_timed_out_requests().await;
+                    self.requeue_parked_blocks(Instant::now());
                     self.dispatch_pending_requests().await;
                     self.refill_pending_from_backlog().await;
                 }
@@ -234,6 +281,15 @@ impl BlockFetcher {
     /// same hashes would be re-queued and re-requested repeatedly.
     fn is_known(&self, blockhash: &BlockHash) -> bool {
         self.queued.contains(blockhash)
+    }
+
+    /// Replace the peers used for round robin with `peers`, the share-chain
+    /// peers, and send them the blocks that were waiting for a peer.
+    async fn handle_peers_updated(&mut self, peers: Vec<PeerId>) {
+        debug!("Peers list updated in block fetcher: {} peers", peers.len());
+        self.peer_selector.update_peers(peers);
+        self.dispatch_pending_requests().await;
+        self.refill_pending_from_backlog().await;
     }
 
     /// Handle a FetchBlocks event by adding new blockhashes to the
@@ -259,10 +315,12 @@ impl BlockFetcher {
 
     /// Add the blockhashes not already tracked to the backlog, each to be
     /// asked of `preferred_peer` or, with none, round robin, and refill
-    /// pending if the current batch is done.
+    /// pending if the current batch is done. A parked blockhash is queued
+    /// again at once: whoever named it may have its body now.
     async fn queue_blocks(&mut self, blockhashes: Vec<BlockHash>, preferred_peer: Option<PeerId>) {
         for blockhash in blockhashes {
             if !self.is_known(&blockhash) {
+                self.parked.remove(&blockhash);
                 self.backlog.push_back(PendingBlock {
                     blockhash,
                     preferred_peer,
@@ -275,7 +333,7 @@ impl BlockFetcher {
     }
 
     /// Remove a blockhash from tracking when its request completes (received,
-    /// not found, or arrived out of band via broadcast).
+    /// or arrived out of band via broadcast).
     ///
     /// Dropping it from `queued` is enough: any stale copy still sitting in
     /// `pending`/`backlog` is skipped when it reaches the front (see
@@ -287,16 +345,105 @@ impl BlockFetcher {
             self.peer_selector.record_completion(request.peer_id);
         }
         self.queued.remove(&blockhash);
+        self.failed_peers.remove(&blockhash);
+        self.parked.remove(&blockhash);
+    }
+
+    /// Handle a `NotFound` answer to a block request. Only an answer from the
+    /// peer the request is in flight to counts: it frees that peer's slot and
+    /// the block is asked of another peer (`retry_from_other_peers`). A late
+    /// answer from a peer whose request already timed out, or an unsolicited
+    /// one, changes nothing.
+    fn handle_block_not_found(&mut self, blockhash: BlockHash, peer_id: PeerId) {
+        let asked_this_peer = self
+            .in_flight
+            .get(&blockhash)
+            .is_some_and(|request| request.peer_id == peer_id);
+        if !asked_this_peer {
+            debug!("Ignoring NotFound for {blockhash} from {peer_id}: not in flight to it");
+            return;
+        }
+        self.in_flight.remove(&blockhash);
+        self.peer_selector.record_completion(peer_id);
+        debug!("Peer {peer_id} has no body for {blockhash}");
+        self.retry_from_other_peers(blockhash, peer_id);
+    }
+
+    /// Ask the other peers for a block `failed_peer` answered `NotFound` for,
+    /// or had in flight when it disconnected.
+    ///
+    /// The block goes to the front of `pending` with no preferred peer, and
+    /// `dispatch_pending_requests` never sends it to a peer that failed it,
+    /// so each peer is asked at most once a round. With no other peer left
+    /// the block is parked (`park`): a peer that sent headers it has no
+    /// bodies for costs each other peer one `GetData` and one `NotFound` per
+    /// hash a round, and a round a minute, not a stream of retries.
+    fn retry_from_other_peers(&mut self, blockhash: BlockHash, failed_peer: PeerId) {
+        let failed = self.failed_peers.entry(blockhash).or_default();
+        failed.push(failed_peer);
+        if self.peer_selector.has_peer_outside(failed) {
+            self.queued.insert(blockhash);
+            self.requeue_for_retry(blockhash);
+        } else {
+            self.park(blockhash, Instant::now());
+        }
+    }
+
+    /// Stop fetching a block every known peer failed, and keep it to be
+    /// asked of every peer again after `PARKED_RETRY_INTERVAL`. With
+    /// `MAX_PARKED_BLOCKS` already parked it is dropped instead, until the
+    /// next missing-body scan queues it again.
+    fn park(&mut self, blockhash: BlockHash, now: Instant) {
+        self.queued.remove(&blockhash);
+        self.failed_peers.remove(&blockhash);
+        if self.parked.len() < MAX_PARKED_BLOCKS {
+            debug!(
+                "Every known peer failed {blockhash}, asking again in {PARKED_RETRY_INTERVAL:?}"
+            );
+            self.parked.insert(blockhash, now);
+        } else {
+            debug!(
+                "Every known peer failed {blockhash} and {MAX_PARKED_BLOCKS} blocks are parked, dropping it until the next scan"
+            );
+        }
+    }
+
+    /// Queue again every parked block that has waited
+    /// `PARKED_RETRY_INTERVAL` by `now`, at the front of `pending` with no
+    /// preferred peer and no failed peers, so each peer is asked for it once
+    /// more.
+    fn requeue_parked_blocks(&mut self, now: Instant) {
+        let due: Vec<BlockHash> = self
+            .parked
+            .iter()
+            .filter(|(_, parked_at)| now.duration_since(**parked_at) >= PARKED_RETRY_INTERVAL)
+            .map(|(blockhash, _)| *blockhash)
+            .collect();
+        for blockhash in due {
+            self.parked.remove(&blockhash);
+            self.queued.insert(blockhash);
+            self.requeue_for_retry(blockhash);
+        }
+    }
+
+    /// Remove a disconnected peer (`handle_peer_removed`) and ask the other
+    /// peers for each block it had in flight (`retry_from_other_peers`).
+    fn remove_peer_and_retry_its_blocks(&mut self, peer_id: PeerId) {
+        for blockhash in self.handle_peer_removed(peer_id) {
+            self.retry_from_other_peers(blockhash, peer_id);
+        }
     }
 
     /// Remove a disconnected peer from the selector and drop any
-    /// in-flight requests that were assigned to it.
+    /// in-flight requests that were assigned to it. Returns the dropped
+    /// blockhashes.
     ///
-    /// In-flight requests are intentionally not re-queued to other
-    /// peers. A peer may have sent cheap headers and then disconnected,
-    /// and propagating those requests to other peers who do not have
-    /// the blocks would waste their bandwidth.
-    fn handle_peer_removed(&mut self, peer_id: PeerId) {
+    /// The caller asks other peers for each dropped block
+    /// (`retry_from_other_peers`), skipping peers that already failed it.
+    /// A peer may have sent cheap headers and then disconnected, so the
+    /// retry is bounded: one `GetData` per other peer a round, and a round a
+    /// minute, never a stream.
+    fn handle_peer_removed(&mut self, peer_id: PeerId) -> Vec<BlockHash> {
         debug!("Removing peer {peer_id} from block fetcher");
         self.peer_selector.remove_peer(&peer_id);
 
@@ -333,6 +480,7 @@ impl BlockFetcher {
                 entry.preferred_peer = None;
             }
         }
+        dropped
     }
 
     /// Move the next batch of blockhashes from the backlog into
@@ -383,7 +531,20 @@ impl BlockFetcher {
                 continue;
             }
 
-            let peer_id = match self.select_peer_for_block(preferred_peer) {
+            let failed = self
+                .failed_peers
+                .get(&blockhash)
+                .map_or(&[][..], Vec::as_slice);
+            if !self.peer_selector.has_peer_outside(failed) {
+                self.pending.pop_front();
+                self.park(blockhash, Instant::now());
+                continue;
+            }
+
+            let peer_id = match self
+                .peer_selector
+                .select_peer_for_block(preferred_peer, failed)
+            {
                 Some(peer_id) => peer_id,
                 None => return,
             };
@@ -438,16 +599,6 @@ impl BlockFetcher {
             );
             self.peer_selector.record_completion(old_request.peer_id);
             self.requeue_for_retry(blockhash);
-        }
-    }
-
-    /// Select a peer for a block request. Uses the preferred peer if
-    /// available and has capacity, otherwise falls back to round-robin.
-    /// Returns None if all peers are at capacity.
-    fn select_peer_for_block(&mut self, preferred_peer: Option<PeerId>) -> Option<PeerId> {
-        match preferred_peer {
-            Some(preferred) if self.peer_selector.peer_has_capacity(&preferred) => Some(preferred),
-            _ => self.peer_selector.select_peer(),
         }
     }
 
@@ -884,8 +1035,10 @@ mod tests {
         assert!(result.is_ok());
     }
 
+    /// A block in flight to a peer that disconnects is asked of another
+    /// peer at once, not left for the next missing-body scan.
     #[tokio::test]
-    async fn test_block_fetcher_peer_removed_drops_in_flight() {
+    async fn test_block_fetcher_peer_removed_retries_in_flight_from_another_peer() {
         let (block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
         let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
         let fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
@@ -913,35 +1066,402 @@ mod tests {
         let fetcher_handle = tokio::spawn(fetcher.run());
 
         // Drain the initial request
-        let initial_request = swarm_rx.recv().await.unwrap();
-        let initial_peer = match initial_request {
+        match swarm_rx.recv().await.unwrap() {
             SwarmSend::Request(peer, Message::GetData(GetData::Block(hash))) => {
+                assert_eq!(peer, peer_a);
                 assert_eq!(hash, blockhash);
-                peer
             }
             other => panic!("Expected GetData::Block, got: {other:?}"),
-        };
+        }
 
-        // Remove the peer that got the request -- in-flight should be
-        // dropped, not re-queued to other peers
         block_fetcher_tx
-            .send(BlockFetcherEvent::PeerRemoved(initial_peer))
+            .send(BlockFetcherEvent::PeerRemoved(peer_a))
             .await
             .unwrap();
-
-        // Give the fetcher time to process the event
-        tokio::task::yield_now().await;
-
         drop(block_fetcher_tx);
 
-        // No retry request should be sent
-        assert!(
-            swarm_rx.try_recv().is_err(),
-            "in-flight requests from removed peer should be dropped, not retried"
-        );
+        match swarm_rx.recv().await {
+            Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(hash)))) => {
+                assert_eq!(peer, peer_b, "the retry goes to the peer still connected");
+                assert_eq!(hash, blockhash);
+            }
+            other => panic!("Expected a retry to peer_b, got: {other:?}"),
+        }
 
         let result = fetcher_handle.await.unwrap();
         assert!(result.is_ok());
+    }
+
+    /// A block in flight to the only peer, which disconnects, is parked for
+    /// the timed retry: there is no one else to ask.
+    #[tokio::test]
+    async fn test_block_fetcher_peer_removed_parks_in_flight_with_no_other_peer() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_id = PeerId::random();
+        let blockhash = random_blockhash();
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_id, true)
+            .await;
+        assert!(matches!(
+            swarm_rx.try_recv(),
+            Ok(SwarmSend::Request(_, Message::GetData(GetData::Block(_))))
+        ));
+
+        fetcher.remove_peer_and_retry_its_blocks(peer_id);
+        fetcher.dispatch_pending_requests().await;
+
+        assert!(swarm_rx.try_recv().is_err(), "no peer is left to ask");
+        assert!(fetcher.parked.contains_key(&blockhash));
+        assert!(!fetcher.is_known(&blockhash), "a later scan can queue it");
+        assert!(fetcher.failed_peers.is_empty());
+        assert!(fetcher.in_flight.is_empty());
+    }
+
+    /// A block a peer answers `NotFound` for is asked of another peer, not
+    /// dropped until the next missing-body scan.
+    #[tokio::test]
+    async fn test_block_fetcher_not_found_retries_from_another_peer() {
+        let (block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        let blockhash = random_blockhash();
+        block_fetcher_tx
+            .send(BlockFetcherEvent::PeersUpdated(vec![peer_a, peer_b]))
+            .await
+            .unwrap();
+        block_fetcher_tx
+            .send(BlockFetcherEvent::FetchBlocks {
+                blockhashes: vec![blockhash],
+                peer_id: peer_a,
+                use_peer: true,
+            })
+            .await
+            .unwrap();
+        let fetcher_handle = tokio::spawn(fetcher.run());
+        assert!(matches!(
+            swarm_rx.recv().await,
+            Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(_)))) if peer == peer_a
+        ));
+
+        block_fetcher_tx
+            .send(BlockFetcherEvent::BlockNotFound {
+                blockhash,
+                peer_id: peer_a,
+            })
+            .await
+            .unwrap();
+        drop(block_fetcher_tx);
+
+        match swarm_rx.recv().await {
+            Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(hash)))) => {
+                assert_eq!(peer, peer_b, "the retry skips the peer that had no body");
+                assert_eq!(hash, blockhash);
+            }
+            other => panic!("Expected a retry to peer_b, got: {other:?}"),
+        }
+        assert!(fetcher_handle.await.unwrap().is_ok());
+    }
+
+    /// With one peer left that has not failed the block it is asked; when
+    /// the last peer fails it too, the block is parked rather than asked of
+    /// one of them again.
+    #[tokio::test]
+    async fn test_block_fetcher_not_found_from_every_peer_parks_the_block() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        let blockhash = random_blockhash();
+        fetcher.peer_selector.update_peers(vec![peer_a, peer_b]);
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_a, true)
+            .await;
+        assert!(matches!(
+            swarm_rx.try_recv(),
+            Ok(SwarmSend::Request(peer, _)) if peer == peer_a
+        ));
+
+        fetcher.handle_block_not_found(blockhash, peer_a);
+        fetcher.dispatch_pending_requests().await;
+        assert!(matches!(
+            swarm_rx.try_recv(),
+            Ok(SwarmSend::Request(peer, _)) if peer == peer_b
+        ));
+        assert!(fetcher.parked.is_empty(), "one peer was left to ask");
+
+        fetcher.handle_block_not_found(blockhash, peer_b);
+        fetcher.dispatch_pending_requests().await;
+
+        assert!(swarm_rx.try_recv().is_err(), "no peer is asked twice");
+        assert!(fetcher.parked.contains_key(&blockhash));
+        assert!(!fetcher.is_known(&blockhash), "a later scan can queue it");
+        assert!(fetcher.failed_peers.is_empty());
+        assert!(fetcher.in_flight.is_empty());
+    }
+
+    /// A `NotFound` from a peer the request is not in flight to, such as a
+    /// late answer after a timeout moved it, leaves the request alone.
+    #[tokio::test]
+    async fn test_block_fetcher_ignores_not_found_from_a_peer_not_asked() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        let blockhash = random_blockhash();
+        fetcher.peer_selector.update_peers(vec![peer_a, peer_b]);
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_a, true)
+            .await;
+        assert!(swarm_rx.try_recv().is_ok());
+
+        fetcher.handle_block_not_found(blockhash, peer_b);
+        fetcher.dispatch_pending_requests().await;
+
+        assert!(swarm_rx.try_recv().is_err(), "nothing is re-sent");
+        assert_eq!(
+            fetcher
+                .in_flight
+                .get(&blockhash)
+                .map(|request| request.peer_id),
+            Some(peer_a)
+        );
+        assert!(fetcher.failed_peers.is_empty());
+    }
+
+    /// A `NotFound` for a block this node is not fetching changes nothing.
+    #[tokio::test]
+    async fn test_block_fetcher_ignores_not_found_for_a_block_not_in_flight() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_id = PeerId::random();
+        let blockhash = random_blockhash();
+        fetcher.peer_selector.add_peer(peer_id);
+
+        fetcher.handle_block_not_found(blockhash, peer_id);
+        fetcher.dispatch_pending_requests().await;
+
+        assert!(swarm_rx.try_recv().is_err());
+        assert!(!fetcher.is_known(&blockhash));
+        assert!(fetcher.parked.is_empty());
+        assert!(fetcher.failed_peers.is_empty());
+    }
+
+    /// A block the only peer failed waits in `parked` until a full
+    /// `PARKED_RETRY_INTERVAL` has passed: one millisecond short, nothing is
+    /// asked.
+    #[tokio::test]
+    async fn test_block_fetcher_parked_block_waits_for_the_retry_interval() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_id = PeerId::random();
+        let blockhash = random_blockhash();
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_id, true)
+            .await;
+        assert!(swarm_rx.try_recv().is_ok());
+        fetcher.handle_block_not_found(blockhash, peer_id);
+        let parked_at = fetcher.parked[&blockhash];
+
+        fetcher.requeue_parked_blocks(parked_at + PARKED_RETRY_INTERVAL - Duration::from_millis(1));
+        fetcher.dispatch_pending_requests().await;
+
+        assert!(swarm_rx.try_recv().is_err());
+        assert!(fetcher.parked.contains_key(&blockhash));
+        assert!(!fetcher.is_known(&blockhash));
+    }
+
+    /// Once `PARKED_RETRY_INTERVAL` has passed, a parked block is asked
+    /// again, even of the peer that failed it before: a node that hears no
+    /// new headers runs no missing-body scan, so this is what fetches it.
+    #[tokio::test]
+    async fn test_block_fetcher_parked_block_is_asked_again_after_the_retry_interval() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_id = PeerId::random();
+        let blockhash = random_blockhash();
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_id, true)
+            .await;
+        assert!(swarm_rx.try_recv().is_ok());
+        fetcher.handle_block_not_found(blockhash, peer_id);
+        let parked_at = fetcher.parked[&blockhash];
+
+        fetcher.requeue_parked_blocks(parked_at + PARKED_RETRY_INTERVAL);
+        fetcher.dispatch_pending_requests().await;
+
+        match swarm_rx.try_recv() {
+            Ok(SwarmSend::Request(peer, Message::GetData(GetData::Block(hash)))) => {
+                assert_eq!(peer, peer_id);
+                assert_eq!(hash, blockhash);
+            }
+            other => panic!("Expected GetData::Block again, got: {other:?}"),
+        }
+        assert!(fetcher.parked.is_empty());
+        assert!(fetcher.is_known(&blockhash));
+    }
+
+    /// With one parking slot left a block every peer failed is parked,
+    /// filling `parked` to `MAX_PARKED_BLOCKS`.
+    #[tokio::test]
+    async fn test_block_fetcher_parks_a_failed_block_in_the_last_slot() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_id = PeerId::random();
+        let blockhash = random_blockhash();
+        let now = Instant::now();
+        fetcher
+            .parked
+            .extend((0..MAX_PARKED_BLOCKS - 1).map(|_| (random_blockhash(), now)));
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_id, true)
+            .await;
+        assert!(swarm_rx.try_recv().is_ok());
+
+        fetcher.handle_block_not_found(blockhash, peer_id);
+
+        assert_eq!(fetcher.parked.len(), MAX_PARKED_BLOCKS);
+        assert!(fetcher.parked.contains_key(&blockhash));
+    }
+
+    /// With `MAX_PARKED_BLOCKS` already parked a block every peer failed is
+    /// dropped, to be queued again by the next missing-body scan.
+    #[tokio::test]
+    async fn test_block_fetcher_drops_a_failed_block_when_parked_is_full() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_id = PeerId::random();
+        let blockhash = random_blockhash();
+        let now = Instant::now();
+        fetcher
+            .parked
+            .extend((0..MAX_PARKED_BLOCKS).map(|_| (random_blockhash(), now)));
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_id, true)
+            .await;
+        assert!(swarm_rx.try_recv().is_ok());
+
+        fetcher.handle_block_not_found(blockhash, peer_id);
+
+        assert_eq!(fetcher.parked.len(), MAX_PARKED_BLOCKS);
+        assert!(!fetcher.parked.contains_key(&blockhash));
+        assert!(!fetcher.is_known(&blockhash), "a later scan can queue it");
+        assert!(fetcher.failed_peers.is_empty());
+    }
+
+    /// A `FetchBlocks` naming a parked block queues it at once, without
+    /// waiting for the timed retry: the peer that named it may have it.
+    #[tokio::test]
+    async fn test_block_fetcher_fetch_blocks_queues_a_parked_block_at_once() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        let blockhash = random_blockhash();
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_a, true)
+            .await;
+        assert!(swarm_rx.try_recv().is_ok());
+        fetcher.handle_block_not_found(blockhash, peer_a);
+        assert!(fetcher.parked.contains_key(&blockhash));
+
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_b, true)
+            .await;
+
+        match swarm_rx.try_recv() {
+            Ok(SwarmSend::Request(peer, Message::GetData(GetData::Block(hash)))) => {
+                assert_eq!(peer, peer_b);
+                assert_eq!(hash, blockhash);
+            }
+            other => panic!("Expected GetData::Block to peer_b, got: {other:?}"),
+        }
+        assert!(fetcher.parked.is_empty());
+    }
+
+    /// A parked block whose body arrives by another path, such as a push, is
+    /// no longer parked.
+    #[tokio::test]
+    async fn test_block_fetcher_completed_block_leaves_parked() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_id = PeerId::random();
+        let blockhash = random_blockhash();
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_id, true)
+            .await;
+        assert!(swarm_rx.try_recv().is_ok());
+        fetcher.handle_block_not_found(blockhash, peer_id);
+        assert!(fetcher.parked.contains_key(&blockhash));
+
+        fetcher.handle_block_request_completed(blockhash);
+
+        assert!(fetcher.parked.is_empty());
+        assert!(!fetcher.is_known(&blockhash));
+    }
+
+    /// A block queued for retry whose only peer that had not failed it
+    /// disconnects before dispatch is parked at dispatch, not sent to a peer
+    /// that failed it.
+    #[tokio::test]
+    async fn test_block_fetcher_dispatch_parks_a_block_every_remaining_peer_failed() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        let blockhash = random_blockhash();
+        fetcher.peer_selector.update_peers(vec![peer_a, peer_b]);
+        fetcher
+            .handle_fetch_blocks(vec![blockhash], peer_a, true)
+            .await;
+        assert!(swarm_rx.try_recv().is_ok());
+        fetcher.handle_block_not_found(blockhash, peer_a);
+        assert!(fetcher.is_known(&blockhash), "queued for peer_b");
+
+        fetcher.remove_peer_and_retry_its_blocks(peer_b);
+        fetcher.dispatch_pending_requests().await;
+
+        assert!(swarm_rx.try_recv().is_err(), "peer_a is not asked again");
+        assert!(fetcher.parked.contains_key(&blockhash));
+        assert!(!fetcher.is_known(&blockhash));
+        assert!(fetcher.pending.is_empty());
+        assert!(fetcher.failed_peers.is_empty());
+    }
+
+    /// A share-chain peer the fetcher learns from `PeersUpdated` gets the
+    /// blocks waiting for a peer, without waiting for the next tick.
+    #[tokio::test]
+    async fn test_block_fetcher_peers_updated_dispatches_waiting_blocks() {
+        let (_block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(64);
+        let mut fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let blockhash = random_blockhash();
+        fetcher.queue_blocks(vec![blockhash], None).await;
+        assert!(swarm_rx.try_recv().is_err(), "no peer to ask yet");
+
+        let peer_id = PeerId::random();
+        fetcher.handle_peers_updated(vec![peer_id]).await;
+
+        match swarm_rx.try_recv() {
+            Ok(SwarmSend::Request(peer, Message::GetData(GetData::Block(hash)))) => {
+                assert_eq!(peer, peer_id);
+                assert_eq!(hash, blockhash);
+            }
+            other => panic!("Expected GetData::Block to the new peer, got: {other:?}"),
+        }
     }
 
     #[tokio::test]

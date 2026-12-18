@@ -14,15 +14,15 @@ use crate::accounting::payout::payout_distribution::PayoutDistribution;
 use crate::accounting::payout::payout_levels::PplnsWeights;
 use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::accounting::payout::sharechain_pplns::pplns_window::{
-    PayingBlock, PplnsWindow, WindowError, bitcoin_block_difficulty,
+    PayingBlock, PplnsWindow, WindowError, bitcoin_block_difficulty, paying_share_alone_weights,
 };
+use crate::config::{Parsed, StratumConfig};
 #[cfg(test)]
 #[mockall_double::double]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 #[cfg(not(test))]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use bitcoin::{Amount, BlockHash, CompactTarget};
-use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::error::Error;
 use std::sync::{Arc, RwLock};
 
@@ -35,6 +35,7 @@ use std::sync::{Arc, RwLock};
 pub struct Payout {
     pplns_window: Arc<RwLock<PplnsWindow>>,
     last_weights: Option<PplnsWeights>,
+    last_pays_paying_share_alone: bool,
 }
 
 impl Payout {
@@ -51,6 +52,7 @@ impl Payout {
         Self {
             pplns_window: Arc::new(RwLock::new(pplns_window)),
             last_weights: None,
+            last_pays_paying_share_alone: false,
         }
     }
 
@@ -70,6 +72,7 @@ impl Payout {
                 max_window_shares,
             ))),
             last_weights: None,
+            last_pays_paying_share_alone: false,
         }
     }
 
@@ -94,6 +97,10 @@ impl PayoutDistribution for Payout {
         self.last_weights.clone()
     }
 
+    fn pays_paying_share_alone(&self) -> bool {
+        self.last_pays_paying_share_alone
+    }
+
     /// Fill payout distribution from the incrementally maintained PPLNS window.
     ///
     /// The window starts below the shares not yet mature for the paying
@@ -101,8 +108,12 @@ impl PayoutDistribution for Payout {
     /// block plays no part. On Bitcoin Cash `paying_block`, the template the
     /// job is built on and so the header the share will carry, sizes it (see
     /// `BCH_PPLNS_WINDOW_BLOCKS`) and picks the work it pays (mining on the
-    /// current chain). The validator calls the same window with the share's
-    /// header. An empty window is an error.
+    /// current chain). An empty window is an error. When a Bitcoin Cash
+    /// window walks entries and pays none (`WindowError::PaysNoEntry`), the
+    /// coinbase pays the paying share alone (`paying_share_alone_weights`)
+    /// using the node's own bootstrap payout address and cuts for the base
+    /// template, and `pays_paying_share_alone()` reports true so per-miner
+    /// job params rebuild each miner's coinbase for their own payout address.
     ///
     /// `split` turns the weights into outputs: every payee on Bitcoin, the
     /// hybrid payout on Bitcoin Cash, which the validator applies to the
@@ -115,10 +126,11 @@ impl PayoutDistribution for Payout {
         paying_block: PayingBlock,
         _total_amount: bitcoin::Amount,
         remaining_total_amount: Amount,
-        _bootstrap_address: PayoutAddress,
+        config: &StratumConfig<Parsed>,
         split: PayoutSplit,
     ) -> Result<Option<PayoutTree>, Box<dyn Error + Send + Sync>> {
         self.last_weights = None;
+        self.last_pays_paying_share_alone = false;
         if remaining_total_amount == Amount::ZERO {
             return Ok(None);
         }
@@ -138,7 +150,23 @@ impl PayoutDistribution for Payout {
         }
 
         let address_difficulty_map =
-            window.get_weights_from_start_hash(anchor, paying_block, chain_store_handle)?;
+            match window.get_weights_from_start_hash(anchor, paying_block, chain_store_handle) {
+                Ok(weights) => {
+                    self.last_pays_paying_share_alone = false;
+                    weights
+                }
+                Err(WindowError::PaysNoEntry { .. }) => {
+                    self.last_pays_paying_share_alone = true;
+                    paying_share_alone_weights(
+                        config.bootstrap_address(),
+                        config.donation_address(),
+                        config.donation,
+                        config.fee_address(),
+                        config.fee,
+                    )?
+                }
+                Err(error) => return Err(error.into()),
+            };
 
         let tree = append_payout_split(
             &address_difficulty_map,
@@ -231,7 +259,7 @@ mod tests {
         DIFFICULTY_SCALE, NEPHEW_SCALED_BONUS, UNCLE_SCALED_WEIGHT, bitcoin_block_difficulty,
     };
     use crate::config::Chain;
-    use crate::config::{BitcoinCashNetwork, bitcoin_cash_donation_address};
+    use crate::config::{BitcoinCashNetwork, example_donation_address};
     use crate::shares::chain::chain_store_handle::ConfirmedHeaderResult;
     use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
     use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
@@ -242,6 +270,7 @@ mod tests {
     use bitcoin::hashes::Hash;
     use bitcoin::{BlockHash, CompactTarget, PubkeyHash, Work};
     use p2poolv2_config::StratumConfig;
+    use p2poolv2_wallet::payout_address::PayoutAddress;
     use std::collections::HashSet;
 
     fn make_test_config() -> crate::config::StratumConfig<crate::config::Parsed> {
@@ -826,7 +855,7 @@ mod tests {
     #[test]
     fn test_bch_per_share_cuts_producer_and_validator_agree() {
         let mut contributing = build_test_header(&BlockHash::all_zeros().to_string(), PUBKEY_G, 2);
-        let donation_address = bitcoin_cash_donation_address(BitcoinCashNetwork::Chipnet);
+        let donation_address = example_donation_address(BitcoinCashNetwork::Chipnet);
         let fee_address = build_test_header(&BlockHash::all_zeros().to_string(), PUBKEY_3G, 2)
             .miner_bitcoin_address;
         contributing.donation_address = Some(donation_address.clone());
@@ -1008,7 +1037,7 @@ mod tests {
     /// coinbase from the paying share's header.
     #[test]
     fn test_bch_default_donation_is_paid_from_each_window_share() {
-        let donation_address = bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest);
+        let donation_address = example_donation_address(BitcoinCashNetwork::Regtest);
         let mut headers = Vec::with_capacity(3);
         let mut prev = BlockHash::all_zeros();
         for pubkey in [PUBKEY_G, PUBKEY_2G, PUBKEY_G] {

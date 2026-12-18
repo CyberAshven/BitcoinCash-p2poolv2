@@ -11,7 +11,7 @@ reference implementation adds as local policy. This is the section a public
 pool operator asks about first: "what stops many miners sending many
 low-difficulty shares?"
 
-Source of truth: commit `eb694666` (branch `alpha`). All paths are relative
+Source of truth: commit `c1ac39f9` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Two kinds of share
@@ -135,9 +135,11 @@ pushed to us as a request that fails any of these is an error from the
 sending peer, which is disconnected (`run_peer_service`,
 `lib/service/mod.rs`). A share that fails them after we fetched it with
 `GetData` is only logged and dropped (`lib/node/response_worker.rs`). A
-share more than 120 s in the future is not invalid, but a pushed one still
-disconnects its sender. A share that names an unknown parent or uncle is dropped, not
-buffered without bound (section 08).
+share more than 120 s in the future is not invalid: it is dropped and its
+sender kept, unless it also fails checks 3 to 6, which disconnect as above
+(`drop_share_ahead_of_clock`, `lib/node/p2p_message_handlers/receivers/share_blocks.rs`).
+A share that names an unknown parent or uncle is dropped, not buffered
+without bound (section 08).
 
 A share is relayed once, when its body is first stored, its parent is not
 invalid and the local chain is current. Relay happens before full
@@ -157,7 +159,7 @@ marks the share invalid without relaying anything further.
 | Weak share fills | 64 in progress, 8 per peer, 10 s timeout | `lib/node/weak_share_fill.rs` |
 | Weak share relay rate | 192 per second per peer, bursts of 1,280 | `lib/shares/weak_pool.rs` |
 | Share transactions | Pool of 1,000 transactions or 4 MiB; each at most 50 KiB; 10 per second from all peers together, bursts of 100 (one shared bucket, `PEER_TRANSACTIONS_PER_SECOND`); at most 64 KiB selected into one local share (`MAX_SHARE_TRANSACTION_BYTES`, local policy) | `lib/shares/transaction_pool.rs` |
-| Block fetches | 16 in flight per peer, 10 s timeout | `lib/node/request_response_handler/block_fetcher/mod.rs` |
+| Block fetches | 16 in flight per peer, 10 s timeout; at most 1,000 blocks every peer failed, each asked of every peer again once a minute (08, section 5.3) | `lib/node/request_response_handler/block_fetcher/mod.rs` |
 
 A peer MUST bound every queue and buffer it keeps per peer and in total.
 The exact values above are the reference node's; a compatible peer MAY use

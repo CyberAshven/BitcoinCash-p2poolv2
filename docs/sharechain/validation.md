@@ -79,8 +79,10 @@ later than the median of its 11 ancestors' times (`MTP_WINDOW`) and at most
 120 seconds ahead of the node's clock (`MAX_FUTURE_TIME_SECS`). Header sync
 applies the same limits. A share too far ahead is refused for now, never
 marked invalid: the verdict depends on the clock of the node, so the share is
-accepted when offered again once its time has come. Keep the node's clock
-synced ([Requirements](../requirements.md#the-p2poolv2-node)).
+accepted when offered again once its time has come. The peer that sent it
+stays connected, since its clock may only run a little fast, unless the
+share also fails another header check or its proof-of-work binding. Keep
+the node's clock synced ([Requirements](../requirements.md#the-p2poolv2-node)).
 
 ## One proof of work, one share
 
@@ -148,7 +150,16 @@ Uncles are paid, so they pass the same checks as every share, plus:
 - an uncle may have only one nephew on a chain: a share may not name an
   uncle that one of its ancestors already names. Without this, an uncle
   named twice would be paid twice. On Bitcoin Cash this rule is tagged
-  `uncle-once` in the protocol strings.
+  `uncle-once` in the protocol strings;
+- on Bitcoin Cash, in the payout zone, each uncle passes the coinbase check
+  it would face as a share: its window anchored at its own parent and paid
+  by its own bitcoin header, rebuilt into the coinbase it carries. A share
+  naming an uncle whose coinbase does not match is invalid. A node never
+  reads the uncle's stored status for this, since when a node marks a share
+  `Invalid` depends on that node, and two nodes would judge the nephew
+  differently. The check reads the uncle's header, coinbase and merkle
+  branch, not its share transactions: the commitment takes their root from
+  the uncle's coinbase proof. This rule is tagged `uncle-coinbase`.
 
 How uncles are paid is on [PPLNS accounting](pplns-accounting.md#uncles).
 
@@ -208,7 +219,10 @@ carries. The rebuild covers:
 
 - the donation and the operator fee, each at most 10,000 basis points, and
   on Bitcoin Cash each at most 10% (1,000 basis points) with no combined
-  cap;
+  cap. Only the rates are checked: the donation pays whatever address the
+  share header carries, which each node sets in `donation_address`, as on
+  upstream P2Poolv2 (`donation-any-address`, 2026-12-17; before it every
+  Bitcoin Cash donation had to pay one built-in key);
 - the window itself ([PPLNS accounting](pplns-accounting.md));
 - who is paid: on Bitcoin Cash the holder of each share's payout right
   ([Trading shares for BCH](../atomic-swap/bch-share-trading.md#payout-rights));
@@ -301,10 +315,14 @@ the rule tag per share version (`RULE_TAG_BY_SHARE_VERSION`).
 
 A coinbase pays a share only if the Bitcoin Cash block the share builds on
 sits on the paying share's chain, or one block off it, and the paying share's
-BCH prev sizes the window. A share whose window pays no one, or that builds on
-the all-zero hash without being the chain's first share, is invalid; a share
-whose window places work on a BCH block the node does not know yet waits,
-`Recoverable`. See [Mining on the current chain](current-chain.md).
+BCH prev sizes the window. While the paying share's own chain holds less than
+half of the window's work, the coinbase also pays the work on the window's
+main chain, the chain most of that work is on. Genesis is never paid; when a
+window pays no entry at all, the block pays the paying share itself with its
+own address and cuts. A share that builds on the all-zero hash without being
+the chain's first share is invalid; a share whose window places work on a
+BCH block the node does not know yet waits, `Recoverable`. See
+[Mining on the current chain](current-chain.md).
 
 ## Bitcoin Cash blocks are not validated
 

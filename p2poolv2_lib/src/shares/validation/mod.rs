@@ -27,11 +27,9 @@ use crate::accounting::payout::sharechain_pplns::PplnsWindow;
 use crate::accounting::payout::sharechain_pplns::PplnsWindow;
 use crate::accounting::payout::sharechain_pplns::pplns_window::{
     ChainDepths, PayingBlock, WindowError, bitcoin_block_difficulty,
+    paying_share_alone_weights_for_header,
 };
-use crate::config::{
-    BITCOIN_CASH_DONATION_PUBKEY_HASH, BitcoinCashNetwork, Chain, MAX_BASIS_POINTS,
-    MAX_BITCOIN_CASH_CUT,
-};
+use crate::config::{BitcoinCashNetwork, Chain, MAX_BASIS_POINTS, MAX_BITCOIN_CASH_CUT};
 use crate::node::payout_tree_executor::PayoutTreeSender;
 #[cfg(test)]
 #[mockall_double::double]
@@ -76,8 +74,7 @@ use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
 use bitcoin::hashes::Hash as HashTrait;
 use bitcoin::{
-    Amount, BlockHash, CompactTarget, PubkeyHash, ScriptBuf, Target, Transaction, TxMerkleNode,
-    transaction::Version,
+    Amount, BlockHash, CompactTarget, Target, Transaction, TxMerkleNode, transaction::Version,
 };
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -176,6 +173,15 @@ impl ValidationError {
     pub fn kind(&self) -> FailureKind {
         self.kind
     }
+
+    /// The same failure, of the same kind, with `context` before its
+    /// message: a share failing a check another share it names failed.
+    pub fn with_context(self, context: impl fmt::Display) -> Self {
+        Self {
+            message: format!("{context}: {}", self.message),
+            kind: self.kind,
+        }
+    }
 }
 
 impl fmt::Display for ValidationError {
@@ -186,13 +192,6 @@ impl fmt::Display for ValidationError {
 
 impl std::error::Error for ValidationError {}
 
-/// P2PKH script of the built-in Bitcoin Cash donation key.
-fn bitcoin_cash_donation_script() -> ScriptBuf {
-    ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(
-        BITCOIN_CASH_DONATION_PUBKEY_HASH,
-    ))
-}
-
 /// Maximum uncles in a share block header
 pub const MAX_UNCLES: usize = 3;
 
@@ -202,6 +201,11 @@ pub const MAX_UNCLES: usize = 3;
 /// uncle its parent or grandparent already names, and pays that uncle twice,
 /// so the two must not peer.
 pub const BCH_UNCLE_ONCE_RULE_TAG: &str = "uncle-once";
+/// Protocol tag segment for judging each uncle by the coinbase check it
+/// faces as a share (`validate_uncle_coinbases`), never by stored status. A
+/// node without it could split the chain or accept a lying unconfirmed uncle
+/// whose payout check fails.
+pub const BCH_UNCLE_COINBASE_RULE_TAG: &str = "uncle-coinbase";
 /// Maximum number of seconds a share timestamp may be ahead of the local clock.
 pub const MAX_FUTURE_TIME_SECS: u64 = 120;
 /// Number of ancestor share headers used to compute median time past.
@@ -233,6 +237,13 @@ pub const BCH_SHARE_BODY_RULE_TAG: &str = "body-1000000-204800";
 /// (`validate_payout_scripts`): payee, donation and fee scripts are P2PKH,
 /// P2SH20 or P2SH32.
 pub const BCH_PAYOUT_SCRIPT_RULE_TAG: &str = "payee-p2pkh-p2sh20-p2sh32";
+
+/// Protocol tag segment for a Bitcoin Cash donation paid to any address
+/// (`validate_payout_cuts`): the donation address is a node setting, as on
+/// upstream P2Poolv2, and peers check only the rate. Before it every node
+/// required one built-in donation key, so a node with the older rules
+/// refuses a share whose donation pays another address.
+pub const BCH_DONATION_ANY_ADDRESS_RULE_TAG: &str = "donation-any-address";
 
 const _: () = assert!(BCH_SHARE_BODY_SIZE_LIMIT == 1_204_800);
 /// Maximum number of transactions allowed in a share block
@@ -502,10 +513,12 @@ fn window_error_verdict(error: WindowError) -> ValidationError {
                 "Failed to resolve PPLNS window from prev_share_blockhash: {error}"
             ))
         }
-        // The share builds on a BCH chain none of its window's work
-        // is on, so its coinbase can pay no one.
-        WindowError::NothingEligible { .. } => ValidationError::consensus(format!(
-            "Share pays no one on its Bitcoin Cash chain: {error}"
+        // Fallback arm if a caller outside coinbase reconstruction forwards
+        // `WindowError::PaysNoEntry` without building alone weights; coinbase
+        // reconstruction handles `PaysNoEntry` directly by paying the paying
+        // share alone.
+        WindowError::PaysNoEntry { .. } => ValidationError::recoverable(format!(
+            "PPLNS window paid no entry for prev_share_blockhash: {error}"
         )),
     }
 }
@@ -751,6 +764,14 @@ pub trait ShareValidator {
     /// easy ASERT target its time would give them.
     fn validate_header_on_arrival(&self, share_header: &ShareHeader)
     -> Result<(), ValidationError>;
+
+    /// The rules of `validate_header_on_arrival` other than the future-time
+    /// limit. None reads the local clock, so a share refused on arrival only
+    /// for its time passes them: `handle_share_block` keeps its sender.
+    fn validate_header_on_arrival_ignoring_clock(
+        &self,
+        share_header: &ShareHeader,
+    ) -> Result<(), ValidationError>;
 
     /// Validate that the header's share commitment ends the coinbase of its
     /// bitcoin block, using the header's `CoinbaseProof` and `branch`, the
@@ -1652,11 +1673,11 @@ impl DefaultShareValidator {
     /// Bitcoin Cash each must also stay within its own cap,
     /// [`MAX_BITCOIN_CASH_CUT`] (10%); there is no combined cap. The fee is
     /// taken from what the donation leaves, so it too is at most 10% of the
-    /// coinbase value. A donation must pay the built-in P2Poolv2 donation
-    /// key. Without the cap a node could set a 100% fee to itself and keep
-    /// every block it finds while its shares still earn from everyone
-    /// else's; without the fixed key the donation field would be a second
-    /// fee.
+    /// coinbase value. The donation address is the node's own setting, as
+    /// on upstream P2Poolv2: peers check the rate, not the address
+    /// (`donation-any-address`). Without the cap a node could set a 100%
+    /// fee to itself and keep every block it finds while its shares still
+    /// earn from everyone else's.
     fn validate_payout_cuts(&self, share_header: &ShareHeader) -> Result<(), ValidationError> {
         let donation = share_header.donation.unwrap_or(0);
         let fee = share_header.fee.unwrap_or(0);
@@ -1673,14 +1694,6 @@ impl DefaultShareValidator {
                 "Share donation {donation} or fee {fee} exceeds the Bitcoin Cash cap of \
                  {MAX_BITCOIN_CASH_CUT} basis points each"
             )));
-        }
-        if donation > 0
-            && let Some(donation_address) = &share_header.donation_address
-            && donation_address.script_pubkey() != bitcoin_cash_donation_script()
-        {
-            return Err(ValidationError::consensus(
-                "Bitcoin Cash share donation must pay the built-in P2Poolv2 donation address",
-            ));
         }
         Ok(())
     }
@@ -1751,6 +1764,24 @@ impl DefaultShareValidator {
         chain_store_handle: &ChainStoreHandle,
         pplns_window: Arc<RwLock<PplnsWindow>>,
     ) -> Result<(), ValidationError> {
+        let (reconstructed_coinbase, tree) =
+            self.checked_bitcoin_payout(share, chain_store_handle, pplns_window)?;
+        self.record_payout_tree(share, &reconstructed_coinbase, tree.as_ref());
+        Ok(())
+    }
+
+    /// The checks of `validate_bitcoin_payout`, without handing the payout
+    /// tree on: the rebuilt coinbase and its tree when `share`'s coinbase is
+    /// the one its PPLNS window and fields imply. A pure function of the
+    /// share's header, coinbase and template branches and of its ancestors,
+    /// never of its share transactions, so it also judges an uncle read back
+    /// from the store (`validate_uncle_coinbases`).
+    fn checked_bitcoin_payout(
+        &self,
+        share: &ShareBlock,
+        chain_store_handle: &ChainStoreHandle,
+        pplns_window: Arc<RwLock<PplnsWindow>>,
+    ) -> Result<(Transaction, Option<PayoutTree>), ValidationError> {
         let mut window = pplns_window
             .write()
             .expect("PPLNS window lock poisoned on write");
@@ -1759,13 +1790,18 @@ impl DefaultShareValidator {
             bitcoin_block_difficulty(share.header.bitcoin_header.bits, window.network()),
             share.header.bitcoin_header.prev_blockhash,
         );
-        let address_difficulty_map = window
-            .get_weights_from_start_hash(
-                share.header.prev_share_blockhash,
-                paying_block,
-                chain_store_handle,
-            )
-            .map_err(window_error_verdict)?;
+        let address_difficulty_map = match window.get_weights_from_start_hash(
+            share.header.prev_share_blockhash,
+            paying_block,
+            chain_store_handle,
+        ) {
+            Ok(weights) => weights,
+            Err(WindowError::PaysNoEntry { .. }) => {
+                paying_share_alone_weights_for_header(&share.header)
+                    .map_err(ValidationError::consensus)?
+            }
+            Err(error) => return Err(window_error_verdict(error)),
+        };
 
         // The total paid out is the bitcoin coinbase's own output total. The
         // admission gate has matched the coinbase to the proof of work, so this
@@ -1780,7 +1816,17 @@ impl DefaultShareValidator {
             coinbase_value,
             split,
         )?;
-        let expected_commitment_hash = ShareCommitment::from_share_block(share).hash();
+        //* The commitment takes its share transaction root from the header's
+        //* coinbase proof, not from the body: the proof of work binds that
+        //* root, and `validate_body_matches_header` has tied a full share's
+        //* body to it. An uncle comes back from the store, which reads a
+        //* failed transaction list as an empty one, so a root from the body
+        //* would turn a read fault into a coinbase that does not match.
+        let expected_commitment_hash = ShareCommitment::from_share_header_and_root(
+            &share.header,
+            share.header.coinbase_proof.share_witness_root,
+        )
+        .hash();
         let reconstructed_coinbase = self.rebuild_bitcoin_coinbase(
             &share.header,
             &share.bitcoin_coinbase,
@@ -1811,13 +1857,53 @@ impl DefaultShareValidator {
                 "Coinbase and template merkle root don't match merkle root",
             ))
         } else {
-            self.record_payout_tree(
-                share,
-                &reconstructed_coinbase,
-                expected_payouts.tree.as_ref(),
-            );
-            Ok(())
+            Ok((reconstructed_coinbase, expected_payouts.tree))
         }
+    }
+
+    /// Validate that every uncle `share` names passes the coinbase check it
+    /// would face as a share (`checked_bitcoin_payout`): its PPLNS window
+    /// anchored at its own parent, sized and paid by its own bitcoin header,
+    /// rebuilt into the coinbase it must carry.
+    ///
+    /// The window pays an uncle and its nephew's bonus for it, so an uncle
+    /// whose coinbase lies would be paid for a share no node accepts. Stored
+    /// status cannot decide it: whether a node holds an uncle as `Invalid`
+    /// depends on that node's validation progress and confirmed branch, so
+    /// two nodes would judge the nephew differently and the chain would
+    /// split (`docs/architecture/share-processing-pipeline.md`, uncle
+    /// acceptance). The coinbase check is a pure function of the uncle and
+    /// its ancestors, and it is the whole check the uncle's pay rests on: an
+    /// uncle credits no weak shares.
+    ///
+    /// The nephew takes the uncle's verdict kind: a coinbase that does not
+    /// match is `Consensus`, a missing header or failed read `Recoverable`,
+    /// a window below what this node holds `Unresolvable`. An uncle not in
+    /// the store is `Recoverable`, as `validate_uncle_bodies_present` has it.
+    ///
+    /// A Bitcoin Cash rule (`uncle-coinbase`): a Bitcoin share chain keeps
+    /// the upstream rules, whose protocol string does not carry it.
+    fn validate_uncle_coinbases(
+        &self,
+        share: &ShareBlock,
+        chain_store_handle: &ChainStoreHandle,
+        pplns_window: &Arc<RwLock<PplnsWindow>>,
+    ) -> Result<(), ValidationError> {
+        if self.chain != Chain::BitcoinCash {
+            return Ok(());
+        }
+        for uncle_hash in &share.header.uncles {
+            let uncle = chain_store_handle.get_share(uncle_hash).ok_or_else(|| {
+                ValidationError::recoverable(format!("Uncle {uncle_hash} not found in store"))
+            })?;
+            self.checked_bitcoin_payout(&uncle, chain_store_handle, Arc::clone(pplns_window))
+                .map_err(|error| {
+                    error.with_context(format!(
+                        "Uncle {uncle_hash} fails the coinbase check it faces as a share"
+                    ))
+                })?;
+        }
+        Ok(())
     }
 
     /// Rebuild the Bitcoin Cash or Bitcoin coinbase a share header implies
@@ -2180,6 +2266,13 @@ impl ShareValidator for DefaultShareValidator {
         share_header: &ShareHeader,
     ) -> Result<(), ValidationError> {
         check_not_too_far_in_future(share_header.time, self.time_provider.as_ref())?;
+        self.validate_header_on_arrival_ignoring_clock(share_header)
+    }
+
+    fn validate_header_on_arrival_ignoring_clock(
+        &self,
+        share_header: &ShareHeader,
+    ) -> Result<(), ValidationError> {
         self.validate_miner_address(share_header)?;
         self.validate_payout_cuts(share_header)?;
         self.validate_payout_scripts(share_header)?;
@@ -2359,6 +2452,7 @@ impl ShareValidator for DefaultShareValidator {
     ) -> Result<(), ValidationError> {
         self.validate_timestamp(share, chain_store_handle, self.time_provider.as_ref())?;
         self.validate_bitcoin_coinbase(share, chain_store_handle, Arc::clone(&pplns_window))?;
+        self.validate_uncle_coinbases(share, chain_store_handle, &pplns_window)?;
         self.validate_carried_weak_coinbases(share, chain_store_handle, &pplns_window)?;
         self.validate_prevouts(share, chain_store_handle)
     }
@@ -2503,6 +2597,11 @@ mockall::mock! {
             share_header: &ShareHeader,
         ) -> Result<(), ValidationError>;
 
+        fn validate_header_on_arrival_ignoring_clock(
+            &self,
+            share_header: &ShareHeader,
+        ) -> Result<(), ValidationError>;
+
         fn validate_coinbase_proof(
             &self,
             share_header: &ShareHeader,
@@ -2545,7 +2644,9 @@ mod tests {
         BCH_COINBASE_MATURITY, BCH_PAYOUT_DEPTH, COINBASE_MATURITY, PAYOUT_DEPTH,
         PPLNS_WINDOW_SHARES,
     };
+    use crate::config::{EXAMPLE_DONATION_PUBKEY_HASH, example_donation_address};
     use crate::shares::bch_coinbase::BchCoinbase;
+    use crate::shares::bch_genesis;
     use crate::shares::bch_htlc::{HtlcContract, secret_hash};
     use crate::shares::bch_trade::{
         Coin, TradeKey, build_claim_transaction, build_lock_transaction, build_refund_transaction,
@@ -2565,9 +2666,10 @@ mod tests {
         BCH_TRANSFER_ECDSA_ALL_WITHOUT_FORK_ID, BCH_TRANSFER_SCHNORR_ALL,
         BCH_TRANSFER_SCRIPT_PUBKEY, PUBKEY_2G, PUBKEY_3G, PUBKEY_4G, PUBKEY_5G, PUBKEY_G,
         TEST_COINBASE_NSECS, TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY,
-        TestShareBlockBuilder, build_block_from_work_components, genesis_for_tests,
-        load_share_headers_test_data, make_test_address, setup_pool_difficulty_mocks,
-        test_coinbase_transaction, test_weak_share_on,
+        TestShareBlockBuilder, build_block_from_work_components, build_test_share_paying,
+        genesis_for_tests, load_share_headers_test_data, make_test_address,
+        parse_address_from_string, setup_pool_difficulty_mocks, test_coinbase_transaction,
+        test_weak_share_on,
     };
     use crate::utils::time_provider::TestTimeProvider;
     use bitcoin::Address;
@@ -2575,8 +2677,11 @@ mod tests {
     use bitcoin::pow::Work;
     use bitcoin::script::{Builder, PushBytesBuf};
     use bitcoin::transaction::Version;
-    use bitcoin::{BlockHash, Network, ScriptBuf, TxOut, WitnessMerkleNode, hashes::Hash};
+    use bitcoin::{
+        BlockHash, Network, PubkeyHash, ScriptBuf, TxOut, WitnessMerkleNode, hashes::Hash,
+    };
     use mockall::predicate::*;
+    use p2poolv2_wallet::bch_share::BchShareNetwork;
     use p2poolv2_wallet::payout_address::PayoutAddress;
     use p2poolv2_wallet::share_owner::ShareOwner;
     use std::collections::HashMap;
@@ -3478,11 +3583,11 @@ mod tests {
     }
 
     #[test]
-    fn bitcoin_cash_accepts_the_default_donation_to_the_built_in_key() {
+    fn bitcoin_cash_accepts_a_donation_to_the_example_key() {
         let mut share = TestShareBlockBuilder::new().build();
         share.header.donation_address = Some(
             Address::p2pkh(
-                PubkeyHash::from_byte_array(BITCOIN_CASH_DONATION_PUBKEY_HASH),
+                PubkeyHash::from_byte_array(EXAMPLE_DONATION_PUBKEY_HASH),
                 Network::Testnet,
             )
             .into(),
@@ -3492,27 +3597,25 @@ mod tests {
         assert!(bch_validator.validate_payout_cuts(&share.header).is_ok());
     }
 
+    /// `donation-any-address`: the donation address is the node setting, as
+    /// on upstream P2Poolv2, so a donation to any other key is valid too.
     #[test]
-    fn bitcoin_cash_rejects_a_donation_to_another_key() {
+    fn bitcoin_cash_accepts_a_donation_to_any_key() {
         let mut share = TestShareBlockBuilder::new().build();
         share.header.donation_address =
             Some(Address::p2pkh(PubkeyHash::from_byte_array([0x33; 20]), Network::Testnet).into());
         share.header.donation = Some(150);
-        let error = validator()
-            .for_chain(Chain::BitcoinCash)
-            .validate_payout_cuts(&share.header)
-            .unwrap_err();
-        assert_eq!(error.kind(), FailureKind::Consensus);
-        assert!(error.to_string().contains("built-in"), "{error}");
+        let bch_validator = validator().for_chain(Chain::BitcoinCash);
+        assert!(bch_validator.validate_payout_cuts(&share.header).is_ok());
     }
 
-    /// A Bitcoin Cash share header with the given donation (to the built-in
+    /// A Bitcoin Cash share header with the given donation (to the example
     /// key) and fee (to another key), in basis points.
     fn bitcoin_cash_header_with_cuts(donation: u16, fee: u16) -> ShareHeader {
         let mut share = TestShareBlockBuilder::new().build();
         share.header.donation_address = Some(
             Address::p2pkh(
-                PubkeyHash::from_byte_array(BITCOIN_CASH_DONATION_PUBKEY_HASH),
+                PubkeyHash::from_byte_array(EXAMPLE_DONATION_PUBKEY_HASH),
                 Network::Testnet,
             )
             .into(),
@@ -3773,6 +3876,73 @@ mod tests {
         assert_eq!(error.kind(), FailureKind::Recoverable);
         assert!(
             error.to_string().contains("seconds ahead of local time"),
+            "unexpected error: {error}"
+        );
+    }
+
+    /// A sound Bitcoin Cash header 121 s ahead fails the arrival gate only for
+    /// its time: the gate without the clock passes it, which is what lets
+    /// `handle_share_block` keep the peer that sent it.
+    #[test]
+    fn test_validate_header_on_arrival_ignoring_clock_passes_a_sound_header_ahead_of_the_clock() {
+        let header = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x2100_ffff))
+            .build()
+            .header;
+        let mut time_provider = TestTimeProvider::new(SystemTime::now());
+        time_provider.set_since_epoch(u64::from(header.time) - (MAX_FUTURE_TIME_SECS + 1));
+        let validator = DefaultShareValidator::with_time_provider(
+            PoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+
+        let error = validator.validate_header_on_arrival(&header).unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Recoverable);
+
+        validator
+            .validate_header_on_arrival_ignoring_clock(&header)
+            .expect("only the clock refuses this header");
+    }
+
+    /// The gate without the clock still runs every other arrival rule: a
+    /// header 121 s ahead whose hash misses its own target fails it with
+    /// `Consensus`, so its time cannot spare its sender.
+    // Asserts PoW rejection, which the `sim` feature deliberately disables.
+    #[cfg(not(feature = "sim"))]
+    #[test]
+    fn test_validate_header_on_arrival_ignoring_clock_refuses_a_header_without_proof_of_work() {
+        let header = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .payout_address(PayoutAddress::from(Address::p2pkh(
+                PubkeyHash::from_byte_array([0x22; 20]),
+                Network::Regtest,
+            )))
+            .bits(CompactTarget::from_consensus(0x1d00_ffff))
+            .build()
+            .header;
+        let mut time_provider = TestTimeProvider::new(SystemTime::now());
+        time_provider.set_since_epoch(u64::from(header.time) - (MAX_FUTURE_TIME_SECS + 1));
+        let validator = DefaultShareValidator::with_time_provider(
+            PoolDifficulty::default(),
+            Arc::new(time_provider),
+        )
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff));
+
+        let error = validator
+            .validate_header_on_arrival_ignoring_clock(&header)
+            .unwrap_err();
+
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error.to_string().contains("does not meet declared target"),
             "unexpected error: {error}"
         );
     }
@@ -6319,12 +6489,8 @@ mod tests {
             .build()
             .header;
 
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
-        let address_b = crate::test_utils::parse_address_from_string(
-            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        let address_b = parse_address_from_string("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
 
         let mut difficulty_map = HashMap::with_capacity(2);
         difficulty_map.insert(address_a.clone(), 600u128);
@@ -6356,15 +6522,10 @@ mod tests {
 
     #[test]
     fn test_build_expected_outputs_with_donation_and_fee() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
-        let donation_address = crate::test_utils::parse_address_from_string(
-            "bc1q34aq5drpuwy3wgl9lhup9892qp6svr8ldzyy7c",
-        );
-        let fee_address = crate::test_utils::parse_address_from_string(
-            "bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        let donation_address =
+            parse_address_from_string("bc1q34aq5drpuwy3wgl9lhup9892qp6svr8ldzyy7c");
+        let fee_address = parse_address_from_string("bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h");
 
         let mut header = TestShareBlockBuilder::new()
             .miner_pubkey("020202020202020202020202020202020202020202020202020202020202020202")
@@ -6410,12 +6571,8 @@ mod tests {
 
     #[test]
     fn test_validate_bitcoin_payout_with_matching_distribution() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
-        let address_b = crate::test_utils::parse_address_from_string(
-            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        let address_b = parse_address_from_string("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
 
         // Build share block first to get header fields for commitment
         let mut share_block = TestShareBlockBuilder::new()
@@ -6481,12 +6638,8 @@ mod tests {
 
     #[test]
     fn test_validate_bitcoin_payout_with_wrong_amounts() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
-        let address_b = crate::test_utils::parse_address_from_string(
-            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        let address_b = parse_address_from_string("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
 
         // Build share block first to get header fields for commitment
         let mut share_block = TestShareBlockBuilder::new()
@@ -6577,9 +6730,7 @@ mod tests {
 
     #[test]
     fn test_validate_bitcoin_payout_fails_when_prev_share_blockhash_not_in_window() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
 
         let coinbase_tx = build_bitcoin_coinbase_transaction(
             Version(2),
@@ -6667,6 +6818,317 @@ mod tests {
         );
     }
 
+    //* An uncle is judged by the coinbase check it faces as a share
+    //* (`validate_uncle_coinbases`), never by its stored status.
+
+    /// An uncle whose coinbase is the one its own window and fields imply,
+    /// 60 to 40, leaves its nephew valid. The window is asked about the
+    /// uncle's own parent and paying block, not the nephew's.
+    #[test]
+    fn test_validate_uncle_coinbases_accepts_an_uncle_paying_its_window() {
+        let payee_a = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x51; 20]),
+            Network::Regtest,
+        ));
+        let payee_b = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x52; 20]),
+            Network::Regtest,
+        ));
+        let weights =
+            PplnsWeights::without_levels(HashMap::from([(payee_a, 600u128), (payee_b, 400u128)]));
+        let mut base = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_2G).build();
+        base.header.miner_address = ShareOwner::CashP2pkh([0x53; 20]);
+        base.header.miner_bitcoin_address = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x53; 20]),
+            Network::Regtest,
+        ));
+        base.header.prev_share_blockhash = BlockHash::from_byte_array([0x61; 32]);
+        base.header.bitcoin_header.prev_blockhash = BlockHash::from_byte_array([0x62; 32]);
+        base.header.bitcoin_height = 200;
+        let uncle = build_test_share_paying(base, &weights, 5_000_000_000, None);
+        let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        nephew.header.uncles = vec![uncle.block_hash()];
+        let mut store = ChainStoreHandle::default();
+        let held = uncle.clone();
+        store
+            .expect_get_share()
+            .with(eq(uncle.block_hash()))
+            .times(1)
+            .returning(move |_| Some(held.clone()));
+        let paying_block = PayingBlock::new(
+            bitcoin_block_difficulty(uncle.header.bitcoin_header.bits, Network::Regtest),
+            uncle.header.bitcoin_header.prev_blockhash,
+        );
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Regtest);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .with(
+                eq(uncle.header.prev_share_blockhash),
+                eq(paying_block),
+                always(),
+            )
+            .times(1)
+            .returning(move |_, _, _| Ok(weights.clone()));
+
+        let result = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_uncle_coinbases(&nephew, &store, &Arc::new(RwLock::new(mock_window)));
+
+        assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
+    }
+
+    /// An uncle the store hands back without its share transactions, as a
+    /// failed read of its transaction list leaves it, is judged on the share
+    /// transaction root its header's coinbase proof carries and leaves its
+    /// nephew valid: a read fault is no verdict on the nephew.
+    #[test]
+    fn test_validate_uncle_coinbases_judges_an_uncle_read_back_without_its_transactions() {
+        let payee_a = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x51; 20]),
+            Network::Regtest,
+        ));
+        let payee_b = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x52; 20]),
+            Network::Regtest,
+        ));
+        let weights =
+            PplnsWeights::without_levels(HashMap::from([(payee_a, 600u128), (payee_b, 400u128)]));
+        let mut base = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_2G).build();
+        base.header.miner_address = ShareOwner::CashP2pkh([0x53; 20]);
+        base.header.miner_bitcoin_address = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x53; 20]),
+            Network::Regtest,
+        ));
+        base.header.prev_share_blockhash = BlockHash::from_byte_array([0x61; 32]);
+        base.header.bitcoin_header.prev_blockhash = BlockHash::from_byte_array([0x62; 32]);
+        base.header.bitcoin_height = 200;
+        base.header.coinbase_proof.share_witness_root =
+            WitnessMerkleNode::from_byte_array([0x64; 32]);
+        let uncle = build_test_share_paying(base, &weights, 5_000_000_000, None);
+        assert_ne!(
+            ShareCommitment::from_share_block(&uncle).hash(),
+            ShareCommitment::from_share_header_and_root(
+                &uncle.header,
+                uncle.header.coinbase_proof.share_witness_root,
+            )
+            .hash(),
+            "the body read back must give another root than the header commits"
+        );
+        let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        nephew.header.uncles = vec![uncle.block_hash()];
+        let mut store = ChainStoreHandle::default();
+        let held = uncle.clone();
+        store
+            .expect_get_share()
+            .with(eq(uncle.block_hash()))
+            .times(1)
+            .returning(move |_| Some(held.clone()));
+        let paying_block = PayingBlock::new(
+            bitcoin_block_difficulty(uncle.header.bitcoin_header.bits, Network::Regtest),
+            uncle.header.bitcoin_header.prev_blockhash,
+        );
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Regtest);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .with(
+                eq(uncle.header.prev_share_blockhash),
+                eq(paying_block),
+                always(),
+            )
+            .times(1)
+            .returning(move |_, _, _| Ok(weights.clone()));
+
+        let result = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_uncle_coinbases(&nephew, &store, &Arc::new(RwLock::new(mock_window)));
+
+        assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
+    }
+
+    /// An uncle whose coinbase pays 50 to 50 where its window says 60 to 40
+    /// makes its nephew invalid: the window would pay the uncle, and the
+    /// nephew its bonus, for a share no node accepts.
+    #[test]
+    fn test_validate_uncle_coinbases_refuses_an_uncle_whose_coinbase_lies() {
+        let payee_a = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x51; 20]),
+            Network::Regtest,
+        ));
+        let payee_b = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x52; 20]),
+            Network::Regtest,
+        ));
+        let paid = PplnsWeights::without_levels(HashMap::from([
+            (payee_a.clone(), 500u128),
+            (payee_b.clone(), 500u128),
+        ]));
+        let window_weights =
+            PplnsWeights::without_levels(HashMap::from([(payee_a, 600u128), (payee_b, 400u128)]));
+        let mut base = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_2G).build();
+        base.header.miner_address = ShareOwner::CashP2pkh([0x53; 20]);
+        base.header.miner_bitcoin_address = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x53; 20]),
+            Network::Regtest,
+        ));
+        base.header.prev_share_blockhash = BlockHash::from_byte_array([0x61; 32]);
+        base.header.bitcoin_header.prev_blockhash = BlockHash::from_byte_array([0x62; 32]);
+        base.header.bitcoin_height = 200;
+        let uncle = build_test_share_paying(base, &paid, 5_000_000_000, None);
+        let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        nephew.header.uncles = vec![uncle.block_hash()];
+        let mut store = ChainStoreHandle::default();
+        let held = uncle.clone();
+        store
+            .expect_get_share()
+            .with(eq(uncle.block_hash()))
+            .times(1)
+            .returning(move |_| Some(held.clone()));
+        let paying_block = PayingBlock::new(
+            bitcoin_block_difficulty(uncle.header.bitcoin_header.bits, Network::Regtest),
+            uncle.header.bitcoin_header.prev_blockhash,
+        );
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Regtest);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .with(
+                eq(uncle.header.prev_share_blockhash),
+                eq(paying_block),
+                always(),
+            )
+            .times(1)
+            .returning(move |_, _, _| Ok(window_weights.clone()));
+
+        let error = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_uncle_coinbases(&nephew, &store, &Arc::new(RwLock::new(mock_window)))
+            .unwrap_err();
+
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error.to_string().contains(&uncle.block_hash().to_string())
+                && error
+                    .to_string()
+                    .contains("PPLNS window and share fields imply"),
+            "{error}"
+        );
+    }
+
+    /// An uncle not in the store leaves its nephew to be checked again, and
+    /// no window is asked.
+    #[test]
+    fn test_validate_uncle_coinbases_waits_for_an_uncle_not_in_the_store() {
+        let uncle_hash = BlockHash::from_byte_array([0x63; 32]);
+        let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        nephew.header.uncles = vec![uncle_hash];
+        let mut store = ChainStoreHandle::default();
+        store
+            .expect_get_share()
+            .with(eq(uncle_hash))
+            .times(1)
+            .returning(|_| None);
+        let mock_window = PplnsWindow::default();
+
+        let error = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_uncle_coinbases(&nephew, &store, &Arc::new(RwLock::new(mock_window)))
+            .unwrap_err();
+
+        assert_eq!(error.kind(), FailureKind::Recoverable);
+    }
+
+    /// An uncle whose window waits for a Bitcoin Cash header this node lacks
+    /// leaves its nephew to be checked again.
+    #[test]
+    fn test_validate_uncle_coinbases_waits_for_a_header_the_uncle_window_needs() {
+        let mut base = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_2G).build();
+        base.header.prev_share_blockhash = BlockHash::from_byte_array([0x61; 32]);
+        base.header.bitcoin_header.prev_blockhash = BlockHash::from_byte_array([0x62; 32]);
+        let uncle = base;
+        let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        nephew.header.uncles = vec![uncle.block_hash()];
+        let mut store = ChainStoreHandle::default();
+        let held = uncle.clone();
+        store
+            .expect_get_share()
+            .with(eq(uncle.block_hash()))
+            .times(1)
+            .returning(move |_| Some(held.clone()));
+        let missing = uncle.header.bitcoin_header.prev_blockhash;
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Regtest);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .with(eq(uncle.header.prev_share_blockhash), always(), always())
+            .times(1)
+            .returning(move |_, _, _| Err(WindowError::UnknownBchPrev { block: missing }));
+
+        let error = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_uncle_coinbases(&nephew, &store, &Arc::new(RwLock::new(mock_window)))
+            .unwrap_err();
+
+        assert_eq!(error.kind(), FailureKind::Recoverable);
+    }
+
+    /// An uncle whose window reaches below the entries this node holds gives
+    /// its nephew no verdict, as such a window gives a share none.
+    #[test]
+    fn test_validate_uncle_coinbases_gives_no_verdict_below_the_held_window() {
+        let mut base = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_2G).build();
+        base.header.prev_share_blockhash = BlockHash::from_byte_array([0x61; 32]);
+        let uncle = base;
+        let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        nephew.header.uncles = vec![uncle.block_hash()];
+        let mut store = ChainStoreHandle::default();
+        let held = uncle.clone();
+        store
+            .expect_get_share()
+            .with(eq(uncle.block_hash()))
+            .times(1)
+            .returning(move |_| Some(held.clone()));
+        let anchor = uncle.header.prev_share_blockhash;
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Regtest);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .with(eq(anchor), always(), always())
+            .times(1)
+            .returning(move |_, _, _| {
+                Err(WindowError::InsufficientEntries {
+                    anchor,
+                    oldest_cached_height: 5_000,
+                    max_window_shares: PPLNS_WINDOW_SHARES,
+                })
+            });
+
+        let error = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_uncle_coinbases(&nephew, &store, &Arc::new(RwLock::new(mock_window)))
+            .unwrap_err();
+
+        assert_eq!(error.kind(), FailureKind::Unresolvable);
+    }
+
+    /// A Bitcoin share chain keeps the upstream uncle rules: the uncle is
+    /// neither read nor rebuilt, so a store and window that answer nothing
+    /// leave the nephew valid.
+    #[test]
+    fn test_validate_uncle_coinbases_leaves_bitcoin_uncles_to_upstream_rules() {
+        let mut nephew = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        nephew.header.uncles = vec![BlockHash::from_byte_array([0x63; 32])];
+        let store = ChainStoreHandle::default();
+        let mock_window = PplnsWindow::default();
+
+        let result = validator()
+            .for_chain(Chain::Bitcoin)
+            .validate_uncle_coinbases(&nephew, &store, &Arc::new(RwLock::new(mock_window)));
+
+        assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
+    }
+
     /// The value payout validation divides is the coinbase's own output
     /// total, zero-valued commitment and padding outputs included.
     #[test]
@@ -6712,9 +7174,7 @@ mod tests {
     /// valid here too, or nodes with different configs would split.
     #[test]
     fn test_validate_bitcoin_payout_accepts_another_pools_signature() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
         let mut share_block = TestShareBlockBuilder::new()
             .miner_pubkey("020202020202020202020202020202020202020202020202020202020202020202")
             .build();
@@ -6767,9 +7227,7 @@ mod tests {
     /// blocks are valid everywhere.
     #[test]
     fn test_validate_bitcoin_payout_accepts_empty_signature() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
         let mut share_block = TestShareBlockBuilder::new()
             .miner_pubkey("020202020202020202020202020202020202020202020202020202020202020202")
             .build();
@@ -6820,9 +7278,7 @@ mod tests {
 
     #[test]
     fn test_validate_bitcoin_payout_with_one_satoshi_coinbase() {
-        let address_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
+        let address_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
 
         let mut share_block = TestShareBlockBuilder::new()
             .miner_pubkey("020202020202020202020202020202020202020202020202020202020202020202")
@@ -6881,21 +7337,12 @@ mod tests {
 
     #[test]
     fn test_validate_bitcoin_payout_with_transactions_donation_and_fees() {
-        let miner_a = crate::test_utils::parse_address_from_string(
-            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
-        );
-        let miner_b = crate::test_utils::parse_address_from_string(
-            "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
-        );
-        let miner_c = crate::test_utils::parse_address_from_string(
-            "bc1q34aq5drpuwy3wgl9lhup9892qp6svr8ldzyy7c",
-        );
-        let donation_address = crate::test_utils::parse_address_from_string(
-            "bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h",
-        );
-        let fee_address = crate::test_utils::parse_address_from_string(
-            "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
-        );
+        let miner_a = parse_address_from_string("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq");
+        let miner_b = parse_address_from_string("bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4");
+        let miner_c = parse_address_from_string("bc1q34aq5drpuwy3wgl9lhup9892qp6svr8ldzyy7c");
+        let donation_address =
+            parse_address_from_string("bc1qm34lsc65zpw79lxes69zkqmk6ee3ewf0j77s3h");
+        let fee_address = parse_address_from_string("bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu");
 
         // At height 840000 the subsidy is 3.125 BTC = 312_500_000 sats.
         // Two regular transactions contribute 100_000 sats total in fees.
@@ -7404,7 +7851,7 @@ mod tests {
     /// so the txid its header's coinbase proof commits.
     #[test]
     fn a_share_relayed_without_payouts_gets_back_its_coinbase_and_txid() {
-        let donation = crate::config::bitcoin_cash_donation_address(BitcoinCashNetwork::Regtest);
+        let donation = crate::config::example_donation_address(BitcoinCashNetwork::Regtest);
         let fee_address = PayoutAddress::from(Address::p2pkh(
             PubkeyHash::from_byte_array([0xfe; 20]),
             Network::Regtest,
@@ -8244,5 +8691,82 @@ mod tests {
             result.unwrap_err().contains("disk failure"),
             "Expected database error to propagate"
         );
+    }
+
+    #[test]
+    fn test_checked_bitcoin_payout_pays_paying_share_alone_on_pays_no_entry() {
+        let miner_payout = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x41; 20]),
+            Network::Regtest,
+        ));
+        let donation = example_donation_address(BitcoinCashNetwork::Regtest);
+        let fee = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x42; 20]),
+            Network::Regtest,
+        ));
+        let mut base = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        base.header.miner_address = ShareOwner::CashP2pkh([0x41; 20]);
+        base.header.miner_bitcoin_address = miner_payout;
+        base.header.donation_address = Some(donation);
+        base.header.donation = Some(100);
+        base.header.fee_address = Some(fee);
+        base.header.fee = Some(100);
+        base.header.bitcoin_height = 200;
+        let alone = paying_share_alone_weights_for_header(&base.header).unwrap();
+        let share = build_test_share_paying(base, &alone, 5_000_000_000, None);
+
+        let anchor = share.header.prev_share_blockhash;
+        let bch_prev = share.header.bitcoin_header.prev_blockhash;
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Regtest);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .returning(move |_, _, _| Err(WindowError::PaysNoEntry { anchor, bch_prev }));
+
+        let result = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_bitcoin_payout(
+                &share,
+                &ChainStoreHandle::default(),
+                Arc::new(RwLock::new(mock_window)),
+            );
+        assert!(result.is_ok(), "Expected Ok, got: {:?}", result.err());
+    }
+
+    #[test]
+    fn test_checked_bitcoin_payout_rejects_genesis_key_on_pays_no_entry() {
+        let miner_payout = PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x41; 20]),
+            Network::Regtest,
+        ));
+        let mut base = TestShareBlockBuilder::new().miner_pubkey(PUBKEY_G).build();
+        base.header.miner_address = ShareOwner::CashP2pkh([0x41; 20]);
+        base.header.miner_bitcoin_address = miner_payout;
+        base.header.bitcoin_height = 200;
+        let genesis_key = bch_genesis::build(BchShareNetwork::Regtest)
+            .unwrap()
+            .header
+            .miner_bitcoin_address;
+        let genesis_weights =
+            PplnsWeights::without_levels(HashMap::from([(genesis_key, 1_000u128)]));
+        let share = build_test_share_paying(base, &genesis_weights, 5_000_000_000, None);
+
+        let anchor = share.header.prev_share_blockhash;
+        let bch_prev = share.header.bitcoin_header.prev_blockhash;
+        let mut mock_window = PplnsWindow::default();
+        mock_window.expect_network().return_const(Network::Regtest);
+        mock_window
+            .expect_get_weights_from_start_hash()
+            .returning(move |_, _, _| Err(WindowError::PaysNoEntry { anchor, bch_prev }));
+
+        let error = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_bitcoin_payout(
+                &share,
+                &ChainStoreHandle::default(),
+                Arc::new(RwLock::new(mock_window)),
+            )
+            .unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
     }
 }

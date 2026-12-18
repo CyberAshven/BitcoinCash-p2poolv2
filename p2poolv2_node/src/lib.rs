@@ -24,7 +24,6 @@ use p2poolv2_lib::accounting::stats::metrics;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::config::{
     BitcoinCashNetwork, Chain, Config, PoolMode, TemplateProvider, TemplateSource,
-    bitcoin_cash_donation_cashaddr,
 };
 use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
@@ -446,12 +445,22 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         } else {
             ""
         };
-        match (stratum_config.donation, stratum_config.bitcoin_cash_network) {
-            (Some(basis_points), Some(network)) => info!(
-                "Donating {basis_points} basis points of each block this node finds to {}. Set donation = 0 to opt out.{miner_choice}",
-                bitcoin_cash_donation_cashaddr(network)
+        match (stratum_config.donation, &stratum_config.donation_address) {
+            (Some(basis_points), Some(address)) => info!(
+                "Donating {basis_points} basis points of each block this node finds to {address}. Set donation = 0 to opt out.{miner_choice}"
             ),
-            _ => info!("Bitcoin Cash donation is off (donation = 0).{miner_choice}"),
+            (None, Some(address)) if stratum_config.mode == PoolMode::P2poolv2 => info!(
+                "Bitcoin Cash donation is off (donation = 0). A miner's donation=<percent> pays {address}."
+            ),
+            (None, None) if stratum_config.mode == PoolMode::P2poolv2 => info!(
+                "Bitcoin Cash donation is off: no donation_address is set, so a miner's donation= above 0 is refused."
+            ),
+            _ => info!("Bitcoin Cash donation is off."),
+        }
+        if let Some(basis_points) = stratum_config.ignored_donation {
+            warn!(
+                "donation = {basis_points} is ignored: no donation_address is set, so this node donates nothing. Set donation_address to donate, or remove donation."
+            );
         }
     }
 
@@ -729,6 +738,16 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         api_pplns_window,
         stratum_config.sv2_port,
         stratum_config.sv2_authority_public_key,
+        // The effective operator fee the parse resolved: the configured
+        // `fee` (a `fee_address` alone defaults to DEFAULT_BITCOIN_CASH_FEE),
+        // or 0 when the node charges none. The payout cuts this same value,
+        // so `/network` can never disagree with what is actually paid out.
+        stratum_config.fee.unwrap_or(0),
+        // The effective donation the parse resolved: an unset `donation`
+        // becomes DEFAULT_BITCOIN_CASH_DONATION, 0 opts out (`None`), so
+        // `unwrap_or(0)` reads the cut the payout actually sends before the
+        // fee. `/network` serves it beside the fee for the same reason.
+        stratum_config.donation.unwrap_or(0),
     )
     .await
     {

@@ -101,9 +101,9 @@ start over.
 
 . Copy `config-docker.sample.toml` (repository root) to `config.toml` and set,
   under `[stratum]`, your own `bootstrap_address` (and `miner_address` if the
-  node owns every share), `wait_for_chain_sync = true`, and on mainnet, under
-  `[network]`, the `dial_peers` of the share chain you join: mainnet has no
-  DNS seed yet, while chipnet's node finds peers through its seed. Set
+  node owns every share), and `wait_for_chain_sync = true`. Mainnet and
+  chipnet nodes find peers through their network's DNS seed;
+  `[network] dial_peers` adds peers of your own. Set
   `[bitcoinrpc] url` to BCHN's port: `http://127.0.0.1:48332` on chipnet,
   `http://127.0.0.1:8332` on mainnet.
 . In `.env`, set `NETWORK=chipnet` (or `mainnet`), `COMPOSE_PROFILES=` (empty),

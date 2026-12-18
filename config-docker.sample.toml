@@ -10,13 +10,12 @@
 [network]
 listen_address = "/ip4/0.0.0.0/tcp/6884"
 # Share chain peers to dial at startup and keep reconnecting to, as
-# "/ip4/<address>/tcp/<port>". Chipnet has a DNS seed (dns_seed, on by
-# default); mainnet has none yet, so on mainnet list at least one node of
-# the share chain you join; without one the node only waits for peers to
-# dial it.
+# "/ip4/<address>/tcp/<port>". Mainnet and chipnet have a DNS seed
+# (dns_seed, on by default), so the list may stay empty; nodes listed here
+# are dialed as well.
 dial_peers = []
-# On Bitcoin Cash the node takes its network's seeds: one on chipnet,
-# none yet on mainnet.
+# On Bitcoin Cash the node takes its network's seeds: one on mainnet and
+# one on chipnet.
 # dns_seed = true
 max_pending_incoming = 10
 max_pending_outgoing = 10
@@ -107,11 +106,14 @@ bitcoin_cash_network = "regtest"
 # parse. chipnet or mainnet: use your own bchtest: or bitcoincash: address.
 bootstrap_address = "bchreg:qqzldt8u5mafprrw6uljppyqg30uhl97ey890dqm34"
 
-# Every Bitcoin Cash node donates 1% (100 basis points) of each block it
-# finds to bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k (the same key
-# under bchtest: and bchreg:). Set donation to change it, 0 to opt out. A
-# miner's login may choose its own with donation=<percent>, which this
+# The donation is optional and helps maintain the project: 1% (100 basis
+# points) of each block this node finds once donation_address is set, any
+# address of this network. Without it the node donates nothing. chipnet or
+# mainnet: the project donation address is bchtest:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5e32l2lfu on
+# chipnet and bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq on mainnet.
+# A miner login may choose its own with donation=<percent>, which this
 # setting never overrides (docs/miner-options.md).
+# donation_address = "bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq"
 # donation = 100
 # A public pool's own cut, after the donation: 100 basis points (1%) when
 # fee_address is set without fee. The donation and the fee may each be at

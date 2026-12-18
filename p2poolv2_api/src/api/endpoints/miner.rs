@@ -191,7 +191,7 @@ struct PreparationSnapshot {
     anchor: BlockHash,
     bits: u32,
     previous_hash: BlockHash,
-    weights: Arc<PplnsWeights>,
+    weights: Option<Arc<PplnsWeights>>,
 }
 
 impl MinerWindowSource {
@@ -206,20 +206,22 @@ impl MinerWindowSource {
     /// Exact payout weights use the selected paying block's bits and
     /// previous block, never the dashboard's estimate from an older anchor
     /// header. Cache one snapshot; lock ordering is preparation-cache then
-    /// window, only on a blocking task.
+    /// window, only on a blocking task. Returns `Ok(None)` when the window
+    /// paid no entry (`WindowError::PaysNoEntry`) so the caller pays the
+    /// paying share alone.
     pub(crate) async fn preparation_weights(
         &self,
         anchor: BlockHash,
         bits: u32,
         previous_hash: BlockHash,
         chain_store_handle: &ChainStoreHandle,
-    ) -> Result<Arc<PplnsWeights>, ApiError> {
+    ) -> Result<Option<Arc<PplnsWeights>>, ApiError> {
         let mut cache = self.preparation.lock().await;
         if let Some(snapshot) = cache.as_ref()
             && (snapshot.anchor, snapshot.bits, snapshot.previous_hash)
                 == (anchor, bits, previous_hash)
         {
-            return Ok(Arc::clone(&snapshot.weights));
+            return Ok(snapshot.weights.clone());
         }
         let window = Arc::clone(&self.window);
         let store = chain_store_handle.clone();
@@ -229,22 +231,23 @@ impl MinerWindowSource {
                 .map_err(|_| ApiError::ServiceUnavailable("PPLNS window unavailable".into()))?;
             let difficulty =
                 bitcoin_block_difficulty(CompactTarget::from_consensus(bits), window.network());
-            window
-                .get_weights_from_start_hash(
-                    anchor,
-                    PayingBlock::new(difficulty, previous_hash),
-                    &store,
-                )
-                .map_err(window_error)
+            match window.get_weights_from_start_hash(
+                anchor,
+                PayingBlock::new(difficulty, previous_hash),
+                &store,
+            ) {
+                Ok(weights) => Ok(Some(Arc::new(weights))),
+                Err(WindowError::PaysNoEntry { .. }) => Ok(None),
+                Err(error) => Err(window_error(error)),
+            }
         })
         .await
         .map_err(|_| ApiError::ServiceUnavailable("PPLNS preparation task failed".into()))??;
-        let weights = Arc::new(weights);
         *cache = Some(PreparationSnapshot {
             anchor,
             bits,
             previous_hash,
-            weights: Arc::clone(&weights),
+            weights: weights.clone(),
         });
         Ok(weights)
     }
@@ -521,7 +524,7 @@ fn window_error(error: WindowError) -> ApiError {
         WindowError::InsufficientEntries { .. }
         | WindowError::RightsHistoryTooShallow { .. }
         | WindowError::UnknownBchPrev { .. }
-        | WindowError::NothingEligible { .. } => ApiError::ServiceUnavailable(error.to_string()),
+        | WindowError::PaysNoEntry { .. } => ApiError::ServiceUnavailable(error.to_string()),
         WindowError::ReadFailure(_) => {
             ApiError::ServerError(format!("Failed to read the PPLNS window: {error}"))
         }
@@ -708,7 +711,7 @@ mod tests {
     use axum::extract::{Query, State};
     use p2poolv2_lib::accounting::stats::metrics;
     use p2poolv2_lib::address::bch_share::BchShareAddress;
-    use p2poolv2_lib::config::bitcoin_cash_donation_cashaddr;
+    use p2poolv2_lib::config::example_donation_cashaddr;
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::node::actor::NodeHandle;
     use p2poolv2_lib::shares::share_block::ShareBlock;
@@ -758,6 +761,8 @@ mod tests {
             auth_token: None,
             sv2_port: None,
             sv2_pubkey: None,
+            node_fee_bp: 0,
+            donation_bp: 0,
             pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
         });
         (state, temp_dir)
@@ -805,7 +810,7 @@ mod tests {
     fn bitcoin_cash_genesis() -> ShareBlock {
         let mut genesis = genesis_for_tests();
         genesis.header.miner_bitcoin_address = parse_payout_address(
-            bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet),
+            example_donation_cashaddr(BitcoinCashNetwork::Chipnet),
             Chain::BitcoinCash,
             BitcoinCashNetwork::Chipnet.legacy_network(),
             Some(BitcoinCashNetwork::Chipnet),
@@ -925,7 +930,7 @@ mod tests {
             state.tracker_handle.get_latest_job_id(),
         );
         token[33..65].copy_from_slice(genesis.block_hash().as_byte_array());
-        let payout = bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet);
+        let payout = example_donation_cashaddr(BitcoinCashNetwork::Chipnet);
         let owner = BchShareAddress {
             network: BchShareNetwork::Chipnet,
             hash: CASH_SHARE_HASH,
@@ -964,6 +969,7 @@ mod tests {
                 &state.chain_store_handle,
             )
             .await
+            .unwrap()
             .unwrap();
         let commitment = ShareCommitment::from_mining_job_token(
             &token,
@@ -1044,7 +1050,7 @@ mod tests {
             .await
             .unwrap();
         update_window(&state);
-        let cashaddr = bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet);
+        let cashaddr = example_donation_cashaddr(BitcoinCashNetwork::Chipnet);
 
         let response = miner(State(state), query(cashaddr)).await.unwrap().0;
 
@@ -1075,7 +1081,7 @@ mod tests {
             .await
             .unwrap();
         update_window(&state);
-        let cashaddr = bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet);
+        let cashaddr = example_donation_cashaddr(BitcoinCashNetwork::Chipnet);
         let without_prefix = cashaddr.strip_prefix("bchtest:").unwrap();
 
         let response = miner(State(state), query(without_prefix)).await.unwrap().0;
@@ -1114,7 +1120,7 @@ mod tests {
         assert_eq!(response.share_count, 1);
         assert_eq!(
             response.shares[0].payout_address,
-            bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Chipnet)
+            example_donation_cashaddr(BitcoinCashNetwork::Chipnet)
         );
     }
 
@@ -1144,7 +1150,7 @@ mod tests {
             Some(window),
         )
         .await;
-        let mainnet_cashaddr = bitcoin_cash_donation_cashaddr(BitcoinCashNetwork::Mainnet);
+        let mainnet_cashaddr = example_donation_cashaddr(BitcoinCashNetwork::Mainnet);
 
         let result = miner(State(state), query(mainnet_cashaddr)).await;
 

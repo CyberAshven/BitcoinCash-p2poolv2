@@ -21,6 +21,10 @@ services:
     build:
       context: ..
       dockerfile: docker/p2poolv2/Dockerfile
+      # The commit the node reports in its version; `unknown` unless set,
+      # e.g. `P2POOL_GIT_COMMIT=$(git rev-parse HEAD) docker compose build`.
+      args:
+        P2POOL_GIT_COMMIT: ${P2POOL_GIT_COMMIT:-unknown}
     env_file: .env
     environment:
       # Nested config keys use `__` as the separator so that single

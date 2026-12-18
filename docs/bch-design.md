@@ -60,18 +60,27 @@ block a node finds to the project address
 owner lowered the defaults on 2026-10-24), the operator can raise or lower
 it, and a public pool operator can add a fee of their own, 1% unless set.
 
+Changed 2026-12-17 (`donation-any-address`): the donation address is an
+ordinary node setting, as on upstream P2Poolv2, so the project can change
+it without a flag day. Peers check only the rate. The sample configs set
+`donation_address` to the project address, now
+`bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq`; a node without it donates
+nothing and refuses a miner's `donation=` above 0. The table and key below
+describe the current rule.
+
 | Setting | Bitcoin | Bitcoin Cash |
 |---|---|---|
-| `donation_address` | Any payout address; required with `donation` | May be omitted. If set, must be the project address under this network's prefix |
-| `donation` (basis points) | Default none | Default 100 (1%). Any value raises or lowers it; 0 turns it off |
+| `donation_address` | Any payout address; required with `donation` | Any payout address of the network. Without it the node donates nothing and refuses a miner's `donation=` above 0 |
+| `donation` (basis points) | Default none | Default 100 (1%) once `donation_address` is set. Any value raises or lowers it; 0 turns it off; above 0 without an address is an error |
 | `fee_address`, `fee` | Operator's cut, both or neither | `fee_address` alone takes 100 (1%); `fee` without `fee_address` is an error |
 | Limits | Each at most 10,000 | Each at most 1,000 (10%) on its own; no combined cap |
 
-The donation key is the same on every Bitcoin Cash network: hash160
-`b25a2f0a68073fad864f684bf26e350b4526354b`, shown as
-`bchtest:qze95tc2dqrnltvxfa5yhunwx5952f34fv28vandn2` on chipnet and
-`bchreg:qze95tc2dqrnltvxfa5yhunwx5952f34fvsm6us7sv` on regtest. The node logs
-the donation in effect at startup.
+The project key is the same on every Bitcoin Cash network: hash160
+`3c2656f3584e349a94c8c8c5bb8a14ef33ca31c5`, shown as
+`bchtest:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5e32l2lfu` on chipnet. Until
+2026-12-17 the built-in key was `b25a2f0a68073fad864f684bf26e350b4526354b`
+(`qze95...`); the tests keep it as their example donation key. The node
+logs the donation in effect at startup.
 
 Each share header already carries the donation and fee its node chose, and
 peers rebuild the block coinbase from those fields, donation first, then the
@@ -91,8 +100,12 @@ Bitcoin Cash:
   own donation and fee off the whole coinbase, so a miner choosing a 10%
   donation made the whole window donate, and a miner running its own node
   could take a 10% fee of every block it found.
-- A donation must pay the built-in key. Otherwise the donation field would
-  be a second, uncapped fee under another name.
+- Until 2026-12-17 a donation had to pay the built-in key, so the donation
+  field could not be a second fee under another name. Since
+  `donation-any-address` it may pay any address, as on upstream P2Poolv2:
+  each cut has its own 10% cap, and a remote node can point its donation at
+  itself, as it can its fee. A miner who wants their donation to reach the
+  project runs their own node.
 
 On every chain a cut above 10,000 basis points is rejected, at config parse
 and in share validation. Before this, a peer could send a header with
@@ -115,7 +128,7 @@ refused at login. Without the option the node's `donation` applies.
 
 This is node behavior, not a share-chain rule: the share header already
 carries each share's donation, and peers already check it against the 10%
-cap and the built-in key, as above, whatever node built it. A Bitcoin Cash
+cap, as above, whatever node built it. A Bitcoin Cash
 P2Pool node rebuilds its prepared job for each donation miners choose (at
 most 21, each once per template, shared by every miner choosing it) and
 sends each miner the job at their own donation; the node's `donation`
@@ -369,15 +382,14 @@ Observed:
   about one block's work of real shares before a block is likely, so the
   genesis share's weight is negligible, but it is not zero until it leaves
   the window.
-- Since 2026-11-05 (`genesis-last-resort`) genesis is paid only when no
-  other share or uncle in the window is. The weight it took was not
-  negligible in practice: a block whose window held only work off its BCH
-  chain paid genesis all of it, and the chipnet NUMS address
-  `bchtest:qqmt9aztcrcms0aulp6v809n8fmgfx4dmgauqtmaxr` (hash160
-  `36b2f44bc0f1b83fbcf874c3bcb33a76849aadda`) holds 46.7 tBCH from the first
-  hours of each share chain. Genesis still takes the payout when nothing else
-  is paid, so the share built right on genesis has a payee and the case
-  above is unchanged.
+- From 2026-11-05 (`genesis-last-resort`) genesis was paid only when no
+  other share or uncle in the window was, cutting earlier test-coin outputs
+  to the chipnet NUMS address `bchtest:qqmt9aztcrcms0aulp6v809n8fmgfx4dmgauqtmaxr`
+  (hash160 `36b2f44bc0f1b83fbcf874c3bcb33a76849aadda`, which accumulated
+  46.7 tBCH). Because no published derivation shows that NUMS key is
+  provably unspendable, `genesis-unpaid` (2026-12-17) removes genesis from
+  payouts altogether: when no entry in the window is paid, the coinbase pays
+  the paying share itself.
 
 Header check. On regtest about half of all hashes meet the block target, so
 a block BCHN accepts does not by itself show that the node rebuilt the

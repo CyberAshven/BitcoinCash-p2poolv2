@@ -1203,7 +1203,7 @@ async fn each_miner_s_job_carries_the_root_of_their_own_leaves() {
         hashes::sha256d::Hash::hash(first.script_pubkey().as_bytes()).to_byte_array()
     );
     let donation_script =
-        crate::config::bitcoin_cash_donation_address(crate::config::BitcoinCashNetwork::Regtest)
+        crate::config::example_donation_address(crate::config::BitcoinCashNetwork::Regtest)
             .script_pubkey();
     assert_eq!(
         first_tokens.entries[0].split,
@@ -1283,7 +1283,7 @@ async fn a_miner_s_own_donation_changes_their_split() {
         Some(fee_address.clone()),
         Some(100),
     );
-    let opted_out = prepared.for_miner_donation(Some(0)).unwrap().unwrap();
+    let opted_out = prepared.for_miner(Some(0), None).unwrap().unwrap();
     let job = opted_out
         .miner_token_job(Some(&regtest_payout(0x12)))
         .unwrap();

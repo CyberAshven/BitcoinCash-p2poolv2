@@ -86,8 +86,9 @@ Knuth settings for Job Declaration are in
 node of your own beside BCHN, BCHD or Knuth in
 [docs/bch-quickstart.md](docs/bch-quickstart.md).
 
-Status: **alpha.** The pool runs on chipnet; mainnet has not started.
-Try it on regtest or chipnet first.
+Status: **alpha.** The pool runs on chipnet; mainnet has not started, and
+starts after the 2027-05-15 12:00 UTC one-minute block upgrade (median
+time past 1810382400). Try it on regtest or chipnet first.
 
 ## Decisions in short
 
@@ -170,9 +171,8 @@ hardware, disk and ports are in
     ```
 
     Point `[bitcoinrpc]` at BCHN (`http://127.0.0.1:48332` on chipnet,
-    `8332` on mainnet). On chipnet the node finds share chain peers through
-    its DNS seed; mainnet has no seed yet, so list peers in
-    `[network] dial_peers`.
+    `8332` on mainnet). The node finds share chain peers through its
+    network's DNS seed; `[network] dial_peers` adds peers of your own.
     `config-bitcoin.sample.toml` is upstream's Bitcoin sample.
 
 4.  Run `p2poolv2 --config config.toml` and point miners at its
@@ -194,7 +194,11 @@ curl --proto '=https' --tlsv1.2 -LsSf -o config.toml https://github.com/CyberAsh
 
 The installer puts `p2poolv2` and `p2poolv2_cli` in your PATH and prints
 where. The `v0.0.1-alpha` release is refreshed in place until the beta,
-so download it again to update.
+so download it again to update. The node logs its version with the commit
+it was built from, such as `P2Poolv2 0.0.1-alpha+0123456789ab`, and its
+share chain line, at start; peers on the same share chain log the same
+line. A peer whose dial fails with a Noise `decrypt error` most likely runs
+other share-chain rules: compare those two lines.
 
 Every release also carries `SHA256SUMS.txt`, which lists the checksum of
 each release file, and `SHA256SUMS.txt.sigstore.json`, its signature. The
@@ -329,7 +333,7 @@ sudo systemctl enable --now p2poolv2@chipnet
 
 ## Build from source
 
-MSRV 1.88, Rust 2024 edition.
+MSRV 1.89, Rust 2024 edition.
 
 1.  Install Rust from [rustup](https://rustup.rs/) and
     [just](https://github.com/casey/just?tab=readme-ov-file#installation),
@@ -377,14 +381,15 @@ checks.
 
 P2Poolv2 for Bitcoin Cash is free, open-source software. Donations keep
 its development going. Send BCH, or CashTokens, to the project's
-donation address, the one the pool's own donation pays in each block it
-finds (1% by default; see [miner options](docs/miner-options.md) to
-choose your own):
+donation address. The sample configs set it as `donation_address`, so a
+node that keeps them donates 1% of each share's part there; an operator may
+change or remove it, and a miner may choose their own donation (see
+[miner options](docs/miner-options.md)):
 
-- BCH: `bitcoincash:qze95tc2dqrnltvxfa5yhunwx5952f34fvw4g6365k`
+- BCH: `bitcoincash:qq7zv4hntp8rfx55eryvtwu2znhn8j33c5arwcggwq`
 
 - CashTokens-aware, the same key:
-  `bitcoincash:zze95tc2dqrnltvxfa5yhunwx5952f34fvflmylut9`
+  `bitcoincash:zq7zv4hntp8rfx55eryvtwu2znhn8j33c56faxxw3n`
 
 The landing page's [donate
 section](https://cyberashven.github.io/BitcoinCash-p2poolv2/#donate)

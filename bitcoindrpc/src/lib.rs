@@ -566,10 +566,13 @@ impl BitcoindRpcClient {
     }
 
     /// Get current bitcoin difficulty from bitcoind rpc
+    /// Returns `BitcoindRpcError::ParseError` when the result is not a number.
     pub async fn get_difficulty(&self) -> Result<f64, BitcoindRpcError> {
         let params: Vec<serde_json::Value> = vec![];
         let result: serde_json::Value = self.request("getdifficulty", params).await?;
-        Ok(result.as_f64().unwrap())
+        result.as_f64().ok_or_else(|| BitcoindRpcError::ParseError {
+            message: format!("getdifficulty returned a non-numeric result: {result}"),
+        })
     }
 
     pub async fn getblockchaininfo(&self) -> Result<GetBlockchainInfo, BitcoindRpcError> {

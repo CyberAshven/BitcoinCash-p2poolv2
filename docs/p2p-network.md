@@ -335,10 +335,10 @@ when no `dial_peers` entry connected. It dials at most 16 addresses from any
 one seed, so no seed operator can fill a node's connections.
 
 - **Which seeds:** a Bitcoin Cash node takes the seeds of its
-  `bitcoin_cash_network` (`node/dns_seeds.rs`), never Bitcoin's. Chipnet's
-  list has one seed node, `p2poolv2-chipnet.realbitcoin.cash`, on chipnet's
-  port 6886; mainnet's
-  is empty until operators run seeds; regtest and scalenet have none.
+  `bitcoin_cash_network` (`node/dns_seeds.rs`), never Bitcoin's. Mainnet's
+  list has one seed node, `p2poolv2.realbitcoin.cash`, on mainnet's port
+  6884; chipnet's has one, `p2poolv2-chipnet.realbitcoin.cash`, on chipnet's
+  port 6886; regtest and scalenet have none.
   `[network] dns_seed_hosts` replaces the built-in list, so a new seed works
   before a release names it. `dns_seed = false` skips seeds.
 - **Running a seed:** point a host name's A/AAAA records at long-running

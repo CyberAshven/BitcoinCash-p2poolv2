@@ -208,6 +208,7 @@ fn build_prepared_notify(
         //* below, so a confirmed-chain advance between reads cannot make the
         //* coinbase pay a window inconsistent with its declared prev.
         let output_distribution = build_output_distribution(&template, tip, context)?;
+        let pays_paying_share_alone = context.payout.pays_paying_share_alone();
         let weights = context.payout.pplns_weights();
         let merge_tokens = context.merge_tokens.as_mut().and_then(TokenFile::current);
         let (output_distribution, merge_tokens) = merge_token_payouts(
@@ -251,6 +252,9 @@ fn build_prepared_notify(
                 .fee_address(context.config.fee_address().cloned())
                 .fee(context.config.fee)
                 .miner_donations(miner_donation_address(&context.config))
+                .paying_share_alone(
+                    pays_paying_share_alone.then(|| context.config.bootstrap_address().clone()),
+                )
                 .share_version(share_version)
                 .band_cap(band_cap)
                 .share_rate_limit(share_rate_limit)
@@ -493,14 +497,15 @@ fn template_meets_token_asert(
     }
 }
 
-/// The address a miner's own `donation=` choice pays: the network's built-in
-/// donation address on a Bitcoin Cash node in P2Pool mode, which builds every
-/// miner's jobs and shares itself. `None` elsewhere: a Bitcoin node or
-/// Hydrapool mode mines with the node's donation and refuses the option.
+/// The address a miner's own `donation=` choice pays: the node's configured
+/// `donation_address` on a Bitcoin Cash node in P2Pool mode, which builds
+/// every miner's jobs and shares itself. `None` elsewhere: a Bitcoin node or
+/// Hydrapool mode mines with the node's donation and refuses the option, and
+/// a Bitcoin Cash node without `donation_address` refuses a choice above 0.
 fn miner_donation_address(config: &StratumConfig<crate::config::Parsed>) -> Option<PayoutAddress> {
-    match (config.chain, config.mode, config.bitcoin_cash_network) {
-        (crate::config::Chain::BitcoinCash, crate::config::PoolMode::P2poolv2, Some(network)) => {
-            Some(crate::config::bitcoin_cash_donation_address(network))
+    match (config.chain, config.mode) {
+        (crate::config::Chain::BitcoinCash, crate::config::PoolMode::P2poolv2) => {
+            config.miner_donation_address().cloned()
         }
         _ => None,
     }
@@ -742,6 +747,9 @@ mod tests {
         let mut mock_payout = MockPayoutDistribution::default();
         mock_payout.expect_pplns_weights().returning(|| None);
         mock_payout
+            .expect_pays_paying_share_alone()
+            .returning(|| false);
+        mock_payout
             .expect_get_output_distribution()
             .return_once(move |_, _, _, _, _| Ok(CoinbasePayouts::direct(distribution)));
         mock_payout
@@ -915,6 +923,7 @@ mod tests {
         ));
         let mut payout = MockPayoutDistribution::default();
         payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
         payout
             .expect_get_output_distribution()
             .returning(move |_, _, _, amount, _| {
@@ -1036,6 +1045,7 @@ mod tests {
         ));
         let mut payout = MockPayoutDistribution::default();
         payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
         payout
             .expect_get_output_distribution()
             .returning(move |_, _, _, amount, _| {
@@ -1168,6 +1178,7 @@ mod tests {
         ));
         let mut payout = MockPayoutDistribution::default();
         payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
         payout
             .expect_get_output_distribution()
             .returning(move |_, _, _, amount, _| {
@@ -1290,6 +1301,7 @@ mod tests {
         ));
         let mut payout = MockPayoutDistribution::default();
         payout.expect_pplns_weights().returning(|| None);
+        payout.expect_pays_paying_share_alone().returning(|| false);
         payout
             .expect_get_output_distribution()
             .returning(move |_, _, _, amount, _| {
@@ -1419,6 +1431,9 @@ mod tests {
         }];
         let mut mock_payout = MockPayoutDistribution::default();
         mock_payout.expect_pplns_weights().returning(|| None);
+        mock_payout
+            .expect_pays_paying_share_alone()
+            .returning(|| false);
         mock_payout
             .expect_get_output_distribution()
             .returning(move |_, _, _, _, _| Ok(CoinbasePayouts::direct(test_distribution.clone())));
