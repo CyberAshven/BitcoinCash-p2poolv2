@@ -99,6 +99,9 @@ pub struct Sv2Listener {
     /// Whether a Job Declaration connection may use Coinbase-Only mode
     /// (`sv2_coinbase_only`, on a share chain with the found-block rule).
     pub takes_coinbase_only: bool,
+    /// Whether connections without the large templates extension are
+    /// served (`sv2_backward_compatible`).
+    pub backward_compatible: bool,
 }
 
 /// Builder for StratumServer to avoid dependency on StratumConfig
@@ -488,6 +491,7 @@ impl StratumServer {
                 sv2.authority,
                 sv2.anchor_weights,
                 sv2.takes_coinbase_only,
+                sv2.backward_compatible,
                 sv2_stop_receiver,
             ));
         }
@@ -658,5 +662,48 @@ impl StratumContext {
             .ok()
             .flatten()
             .map(|known| known.tick_info())
+    }
+
+    /// The latest `ntime` a share on `template` may carry at `now` (seconds
+    /// since the epoch): the active `future_time_limit` of the block.
+    ///
+    /// On Bitcoin Cash that is CHIP-2025-03's `MaxTime`
+    /// ([`crate::shares::bch_asert::max_block_time`]): two hours ahead before
+    /// one-minute blocks, twelve minutes after, with the transition floor.
+    /// Whether the block is a one-minute block comes from its parent's known
+    /// header, or else from the network's timed switch at the parent's
+    /// median time past, which the template's `mintime` (one past it) gives.
+    /// On Bitcoin it is two hours.
+    pub(crate) fn max_block_time(
+        &self,
+        template: &crate::stratum::work::block_template::BlockTemplate,
+        now: u64,
+    ) -> u64 {
+        use crate::shares::bch_asert::{
+            BCH_BLOCK_SPACING, BCH_MAX_FUTURE_BLOCK_TIME, TickSchedule, max_block_time,
+        };
+        let now = i64::try_from(now).unwrap_or(i64::MAX);
+        let Some(network) = self
+            .bch_share_network
+            .map(crate::config::BitcoinCashNetwork::from_share_network)
+        else {
+            return now.saturating_add(BCH_MAX_FUTURE_BLOCK_TIME) as u64;
+        };
+        let parent_median_time_past = i64::from(template.mintime) - 1;
+        let next_interval = template
+            .previousblockhash
+            .parse::<bitcoin::BlockHash>()
+            .ok()
+            .and_then(|prev| self.bch_prev_tick_info(&prev))
+            .map(|parent| parent.next_interval)
+            .unwrap_or_else(|| {
+                TickSchedule::for_network(network).interval_reached(parent_median_time_past)
+            });
+        max_block_time(
+            next_interval < BCH_BLOCK_SPACING,
+            parent_median_time_past,
+            now,
+        )
+        .max(0) as u64
     }
 }

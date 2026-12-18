@@ -56,8 +56,9 @@ pub enum PreparationError {
     /// The builders refuse an input: the revenue, a cut in the job token,
     /// the scriptSig prefix or merge-mining commitment, or the payouts.
     Invalid(String),
-    /// The coinbase exceeds the share chain's limit for its commitment, or
-    /// its prefix or suffix the 65,535 bytes a Job Declaration field carries.
+    /// The coinbase exceeds the share chain's limit for its commitment.
+    /// Past the 65,535 bytes of a core Job Declaration field it is still
+    /// prepared: the large templates extension carries it in chunks.
     TooLarge(String),
 }
 
@@ -79,10 +80,9 @@ impl std::error::Error for PreparationError {}
 /// The payouts follow the Bitcoin Cash hybrid payout at the limit the
 /// descriptor's merge-mining commitment sets (T for a token commitment,
 /// BCH's transaction limit for the exact empty one), as the validator
-/// rebuilds them, and the coinbase must fit that limit. A Job Declaration
-/// message carries the coinbase prefix and suffix in fields of at most
-/// 65,535 bytes each, so a larger coinbase is refused here with a clear
-/// error rather than sent truncated.
+/// rebuilds them, and the coinbase must fit that limit. A suffix past the
+/// 65,535 bytes of a core Job Declaration field is prepared all the same:
+/// a client declares it with `0x4C54` chunks (`super::large_templates`).
 pub fn prepare_coinbase(
     token: &[u8],
     commitment: ShareCommitment,
@@ -156,13 +156,6 @@ pub fn prepare_declared_coinbase(
     }
     let prefix = raw[..offset].to_vec();
     let suffix = raw[end..].to_vec();
-    if prefix.len() > 65535 || suffix.len() > 65535 {
-        return Err(PreparationError::TooLarge(format!(
-            "declared coinbase prefix of {} bytes or suffix of {} bytes exceeds the 65,535 bytes a Job Declaration field carries",
-            prefix.len(),
-            suffix.len()
-        )));
-    }
     Ok(PreparedCoinbase {
         prefix,
         suffix,

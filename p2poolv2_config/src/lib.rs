@@ -494,6 +494,17 @@ pub struct StratumConfig<State = Raw> {
     /// mode, refuses Coinbase-Only whatever this says.
     #[serde(default = "default_sv2_coinbase_only")]
     pub sv2_coinbase_only: bool,
+    /// Whether a Bitcoin Cash node serves Stratum V2 Job Declaration
+    /// connections, and Mining connections that select their own work,
+    /// that do not negotiate the large templates extension (`0x4C54`).
+    /// `false`, the default, refuses them with `RequestExtensions.Error`
+    /// requiring `0x4C54`, as CHIP-2026-12 Serving Bitcoin Cash asks.
+    /// `true` serves them while clients catch up, with a warning: their
+    /// templates of more than 65,535 transactions, replies of more than
+    /// 16,777,215 bytes and coinbase fields of more than 65,535 bytes
+    /// fail. Turn it off once every client negotiates `0x4C54`.
+    #[serde(default)]
+    pub sv2_backward_compatible: bool,
     /// Where block templates come from. `rpc`, the default and what every
     /// existing configuration uses, asks the node in `[bitcoinrpc]`.
     /// `rpc_light` asks the same node for light templates, which leave the
@@ -859,6 +870,7 @@ impl StratumConfig<Raw> {
             sv2_authority_secret_key: self.sv2_authority_secret_key,
             sv2_cert_validity_secs: self.sv2_cert_validity_secs,
             sv2_coinbase_only: self.sv2_coinbase_only,
+            sv2_backward_compatible: self.sv2_backward_compatible,
             template_source: self.template_source,
             template_provider_address: self.template_provider_address,
             template_provider_authority_public_key: self.template_provider_authority_public_key,
@@ -1457,6 +1469,7 @@ impl StratumConfig<Raw> {
             sv2_authority_secret_key: None,
             sv2_cert_validity_secs: None,
             sv2_coinbase_only: default_sv2_coinbase_only(),
+            sv2_backward_compatible: false,
             template_source: TemplateSource::Rpc,
             template_provider_address: None,
             template_provider_authority_public_key: None,

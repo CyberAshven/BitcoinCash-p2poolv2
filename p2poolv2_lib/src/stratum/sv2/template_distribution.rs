@@ -21,7 +21,8 @@
 //!
 //! Standard Template Distribution limits a template to what one
 //! `RequestTransactionData.Success` carries: 65,535 transactions in one
-//! 16 MiB frame, below the 32 MB floor of Bitcoin Cash's block size limit. So
+//! 16 MiB frame, which Bitcoin Cash's block size limit (a 32 MB floor per
+//! ten-minute block that ABLA raises with no fixed maximum) outgrows. So
 //! after `SetupConnection.Success` the node asks for the large templates
 //! extension (`0x4C54`, `super::large_templates`). A provider that grants it
 //! pushes every template's transactions after its `NewTemplate`, and the node
@@ -57,27 +58,33 @@
 //!
 //! The protocol carries no block size limit either. BCHN decides it: the same
 //! `getblockheader` call reports the limit for a block on the parent
-//! (`ablastate.nextblocksizelimit`), a 32 MB floor that ABLA raises with no
-//! fixed maximum. Templates are checked against that, never a fixed size.
+//! (`ablastate.nextblocksizelimit`): a floor of 32 MB per ten-minute block,
+//! scaled by the block's interval after CHIP-2025-03 (3.2 MB per one-minute
+//! block, `block_size_floor`), that ABLA raises with no fixed maximum.
+//! Templates are checked against that, never a fixed size.
 //!
 //! Only Bitcoin Cash templates are mapped: a provider that requires coinbase
 //! outputs (a Bitcoin provider's segwit commitment) is refused.
 
 use super::ctor_key;
 use super::large_templates::{
-    LARGE_TEMPLATES_EXTENSION, REQUEST_TRANSACTION_DATA_KEPT,
-    REQUEST_TRANSACTION_DATA_TRANSACTIONS, RequestTransactionDataKept,
-    RequestTransactionDataTransactions, kept_entries,
+    CHAIN_MAX_TX_SIZE, ConsensusBounds, LARGE_TEMPLATES_EXTENSION, MAX_CORE_FIELD,
+    REQUEST_TRANSACTION_DATA_KEPT, REQUEST_TRANSACTION_DATA_TRANSACTIONS,
+    RequestTransactionDataKept, RequestTransactionDataTransactions, SUBMIT_SOLUTION_COINBASE_TX,
+    SubmitSolutionCoinbaseTx, TEMPLATE_LIMITS, TEMPLATE_LIMITS_SIZE, TemplateLimits, chunk_frames,
+    kept_entries, large_templates_frame,
 };
 use super::noise::NoiseTransport;
+use super::payout_outputs::PAYOUT_OUTPUTS_EXTENSION;
+use super::printable::{check_printable, printable_lossy};
 use super::session::{Sv2Message, decode_plain_frames, encode_extension_frame, encode_frame};
 use super::socks5;
 use crate::config::{BitcoinCashNetwork, TemplateProvider};
 use crate::shares::bch_asert::{BCH_BLOCK_SPACING, TickSchedule};
 use crate::stratum::block_submit::submit_block;
 use crate::stratum::merge_disclosure::{
-    EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS, REQUEST_EXTENSIONS_ERROR,
-    REQUEST_EXTENSIONS_SUCCESS, extensions_payload, requested_extensions,
+    EXTENSIONS_NEGOTIATION, MERGE_DISCLOSURE_EXTENSION, REQUEST_EXTENSIONS,
+    REQUEST_EXTENSIONS_ERROR, REQUEST_EXTENSIONS_SUCCESS, extensions_payload, requested_extensions,
 };
 use crate::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
 use crate::stratum::work::error::WorkError;
@@ -118,7 +125,14 @@ use tracing::{debug, error, info, warn};
 /// Template Distribution Protocol version this client speaks.
 const PROTOCOL_VERSION: u16 = 2;
 
-/// Largest coinbase `SubmitSolution` can carry: its `coinbase_tx` is a B0_64K.
+/// Largest coinbase `SubmitSolution` carries by itself: its `coinbase_tx` is
+/// a B0_64K. On a connection that negotiated the large templates extension a
+/// larger one goes in `SubmitSolution.CoinbaseTx` chunks first, up to the
+/// template's `max_coinbase_size`. The coinbase output bytes the node asks
+/// the provider to keep free stay this size: a one-minute chipnet block can
+/// be smaller than a coinbase at Bitcoin Cash's transaction limit, and a
+/// larger coinbase still goes out whenever the template leaves room for it,
+/// which the job builder checks (`BlockTemplate::validate_bch_block_size`).
 const MAX_SUBMITTED_COINBASE: u32 = 65_535;
 
 /// Coinbase bytes outside its outputs when its script is the 100 bytes a
@@ -242,6 +256,9 @@ pub(crate) struct Solution {
     template_id: u64,
     /// Height of the block, the provided template's.
     height: u64,
+    /// The template's `max_coinbase_size`: from its `TemplateLimits`, or
+    /// Bitcoin Cash's transaction limit when the provider sent none.
+    max_coinbase_size: u64,
     block: Block,
 }
 
@@ -252,9 +269,18 @@ pub struct ProvidedTemplate {
     template_id: u64,
     height: u64,
     solutions: mpsc::Sender<Solution>,
+    /// The consensus bounds the provider sent for this template in
+    /// `TemplateLimits` (`0x09`), when it sent them.
+    bounds: Option<ConsensusBounds>,
 }
 
 impl ProvidedTemplate {
+    /// The bounds of this template's `TemplateLimits`, when the provider
+    /// sent one.
+    pub(crate) fn bounds(&self) -> Option<ConsensusBounds> {
+        self.bounds
+    }
+
     /// Queue `block` for the provider connection that sent this template.
     ///
     /// Gives the block back when that connection has closed or its queue is
@@ -265,6 +291,9 @@ impl ProvidedTemplate {
             .try_send(Solution {
                 template_id: self.template_id,
                 height: self.height,
+                max_coinbase_size: self
+                    .bounds
+                    .map_or(CHAIN_MAX_TX_SIZE, |bounds| bounds.max_coinbase_size),
                 block,
             })
             .map_err(|refused| refused.into_inner().block)
@@ -300,6 +329,9 @@ struct AnnouncedTemplate {
     /// provider's push of them is complete. A pushed list shares its
     /// transactions with the push base ([`TransactionPush`]).
     transactions: Option<Vec<Arc<Transaction>>>,
+    /// The consensus bounds of the template's `TemplateLimits` (`0x09`),
+    /// when the provider sent one.
+    bounds: Option<ConsensusBounds>,
 }
 
 impl AnnouncedTemplate {
@@ -328,6 +360,7 @@ impl AnnouncedTemplate {
             coinbase_tx_locktime: message.coinbase_tx_locktime,
             merkle_path,
             transactions,
+            bounds: None,
         }
     }
 }
@@ -345,7 +378,7 @@ enum SessionAction {
     /// Send this unencrypted frame to the provider.
     Send(Vec<u8>),
     /// Map this template and hand it to the notifier.
-    Ready(ReadyTemplate),
+    Ready(Box<ReadyTemplate>),
     /// The provider's `Reconnect`: an empty host or a zero port mean its own.
     Reconnect { host: String, port: u16 },
 }
@@ -448,8 +481,28 @@ impl TransactionPush {
         Ok(())
     }
 
-    /// Add a page of the arriving template's transactions.
+    /// Check that `TemplateLimits` for `template_id` comes in its place:
+    /// for the template being pushed, before any of its pages or its
+    /// `Kept`.
+    fn limits_in_place(&mut self, template_id: u64) -> Result<(), String> {
+        let receiving = self.arriving(template_id)?;
+        if receiving.form != PushForm::Unstarted {
+            return Err(format!(
+                "TemplateLimits for template {template_id} after its transactions started"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Add a page of the arriving template's transactions. An empty page
+    /// is an error: the `Success` that ends a push carries what is left.
     fn on_page(&mut self, message: &RequestTransactionDataTransactions<'_>) -> Result<(), String> {
+        if message.transaction_list.is_empty() {
+            return Err(format!(
+                "empty transaction page for template {}",
+                message.template_id
+            ));
+        }
         let receiving = self.arriving(message.template_id)?;
         receiving
             .transactions
@@ -513,6 +566,9 @@ struct ProviderSession {
     /// The provider did not answer `RequestExtensions` in time, so an answer
     /// may still come; the first is logged and ignored.
     extensions_unanswered: bool,
+    /// The template id of the latest `NewTemplate`, which a
+    /// `TemplateLimits` must name.
+    latest_announced: Option<u64>,
 }
 
 impl ProviderSession {
@@ -548,12 +604,26 @@ impl ProviderSession {
             extension_type,
             message_type,
             mut payload,
+            channel_message,
         } = message;
         match extension_type {
             0 => self.on_message(message_type, &mut payload),
             LARGE_TEMPLATES_EXTENSION if self.push.is_some() => {
+                if channel_message {
+                    return Err(format!(
+                        "large templates message type {message_type} with the channel bit set"
+                    ));
+                }
                 self.on_large_templates(message_type, &mut payload)?;
                 Ok(Vec::new())
+            }
+            // CHIP-2026-12 Handshake Rules, rule 5: a frame of an extension
+            // the connection was not granted ends it. Template Distribution
+            // grants only `0x4C54`.
+            LARGE_TEMPLATES_EXTENSION | PAYOUT_OUTPUTS_EXTENSION | MERGE_DISCLOSURE_EXTENSION => {
+                Err(format!(
+                    "a message of extension {extension_type:#06x}, which this connection was not granted"
+                ))
             }
             EXTENSIONS_NEGOTIATION
                 if self.extensions_unanswered
@@ -612,12 +682,17 @@ impl ProviderSession {
             MESSAGE_TYPE_REQUEST_TRANSACTION_DATA_ERROR => {
                 let message = RequestTransactionDataError::from_bytes(payload)
                     .map_err(|error| format!("{error:?}"))?;
+                check_printable(
+                    "RequestTransactionData.Error.error_code",
+                    message.error_code.as_bytes(),
+                )?;
                 self.on_transaction_error(&message);
                 Ok(Vec::new())
             }
             MESSAGE_TYPE_RECONNECT => {
                 let message =
                     Reconnect::from_bytes(payload).map_err(|error| format!("{error:?}"))?;
+                check_printable("Reconnect.new_host", message.new_host.as_bytes())?;
                 Ok(vec![SessionAction::Reconnect {
                     host: message.new_host.as_utf8_or_hex(),
                     port: message.new_port,
@@ -638,6 +713,7 @@ impl ProviderSession {
     /// still arrive, and still become the base.
     fn on_new_template(&mut self, message: &NewTemplate<'_>) -> Result<Vec<SessionAction>, String> {
         let announced = AnnouncedTemplate::from_message(message);
+        self.latest_announced = Some(announced.template_id);
         if let Some(push) = self.push.as_mut() {
             push.announce(&announced);
         }
@@ -725,11 +801,15 @@ impl ProviderSession {
     }
 
     /// Handle one large templates (`0x4C54`) message on a connection that
-    /// negotiated the extension: a page of the pushed template's
-    /// transactions, or the `Kept` that starts a delta. Another message of
-    /// the extension, a malformed one or one out of the push's order is an
-    /// error, which ends the connection.
+    /// negotiated the extension: the `TemplateLimits` of the latest
+    /// template, a page of the pushed template's transactions, or the `Kept`
+    /// that starts a delta. Another message of the extension, a malformed
+    /// one or one out of the push's order is an error, which ends the
+    /// connection.
     fn on_large_templates(&mut self, message_type: u8, payload: &mut [u8]) -> Result<(), String> {
+        if message_type == TEMPLATE_LIMITS {
+            return self.on_template_limits(payload);
+        }
         let push = self
             .push
             .as_mut()
@@ -749,6 +829,46 @@ impl ProviderSession {
                 "unsupported large templates message type {other:#04x}"
             )),
         }
+    }
+
+    /// Take `TemplateLimits` (`0x09`): the consensus bounds of the latest
+    /// template, which the template is checked against and its block and
+    /// coinbase are bounded by in place of the Node API's (CHIP-2026-12
+    /// `0x09` rules 3 and 4).
+    ///
+    /// It must be the fixed 36-byte payload, name the latest `NewTemplate`,
+    /// come before that template's pages or `Kept`, and carry valid bounds
+    /// ([`ConsensusBounds::from_template_limits`]); anything else is an
+    /// error, which ends the connection.
+    fn on_template_limits(&mut self, payload: &mut [u8]) -> Result<(), String> {
+        if payload.len() != TEMPLATE_LIMITS_SIZE {
+            return Err(format!(
+                "TemplateLimits of {} bytes, not {TEMPLATE_LIMITS_SIZE}",
+                payload.len()
+            ));
+        }
+        let limits = TemplateLimits::from_bytes(payload).map_err(|error| format!("{error:?}"))?;
+        let template_id = limits.template_id;
+        if self.latest_announced != Some(template_id) {
+            return Err(format!(
+                "TemplateLimits for template {template_id}, which is not the latest announced"
+            ));
+        }
+        if let Some(push) = self.push.as_mut() {
+            push.limits_in_place(template_id)?;
+        }
+        let bounds = ConsensusBounds::from_template_limits(&limits)?;
+        if let Some(announced) = self.pending.get_mut(&template_id) {
+            announced.bounds = Some(bounds);
+        }
+        debug!(
+            "Template Provider template {template_id}: block size limit {}, largest transaction {}, largest coinbase {}, smallest transaction {}",
+            bounds.block_size_limit,
+            bounds.max_tx_size,
+            bounds.max_coinbase_size,
+            bounds.min_tx_size
+        );
+        Ok(())
     }
 
     /// Give a pushed template its complete transactions, already checked
@@ -781,7 +901,10 @@ impl ProviderSession {
         let announced = self.pending.remove(&template_id)?;
         self.pending
             .retain(|pending_id, _| *pending_id > template_id);
-        Some(SessionAction::Ready(ReadyTemplate { announced, tip }))
+        Some(SessionAction::Ready(Box::new(ReadyTemplate {
+            announced,
+            tip,
+        })))
     }
 }
 
@@ -890,7 +1013,9 @@ fn prefix_matches_height_push(prefix: &[u8], push: &[u8]) -> bool {
 }
 
 /// Build the [`BlockTemplate`] for `ready` at `height` and check it as a BCHN
-/// template is checked, against the block size limit `size_limit`.
+/// template is checked, against the block size limit `size_limit`: the
+/// node's, unless the provider sent the template's `TemplateLimits`, whose
+/// bounds then apply instead, its largest transaction included.
 ///
 /// `now` (seconds since the epoch) refreshes the time of a template that came
 /// after its `SetNewPrevHash`. `solutions` is the queue of the connection
@@ -908,6 +1033,8 @@ fn provided_block_template(
     };
     let announced = ready.announced;
     let tip = ready.tip;
+    let bounds = announced.bounds;
+    let size_limit = bounds.map_or(size_limit, |bounds| bounds.block_size_limit);
     if announced.coinbase_outputs_count != 0 || !announced.coinbase_outputs.is_empty() {
         return Err(invalid(
             "requires coinbase outputs, which a Bitcoin Cash share chain coinbase cannot carry",
@@ -932,6 +1059,17 @@ fn provided_block_template(
         );
     }
     let transactions = announced.transactions.unwrap_or_default();
+    let max_tx_size = bounds.map_or(CHAIN_MAX_TX_SIZE, |bounds| bounds.max_tx_size);
+    if let Some(oversized) = transactions
+        .iter()
+        .find(|transaction| transaction.total_size() as u64 > max_tx_size)
+    {
+        return Err(invalid(&format!(
+            "transaction {} of {} bytes is past the {max_tx_size}-byte transaction limit",
+            oversized.compute_txid(),
+            oversized.total_size()
+        )));
+    }
     let transaction_bytes = transactions
         .iter()
         .map(|transaction| transaction.total_size() as u64)
@@ -978,6 +1116,7 @@ fn provided_block_template(
             template_id,
             height,
             solutions,
+            bounds,
         }),
         light: None,
         min_difficulty_mark: None,
@@ -1000,6 +1139,9 @@ fn setup_connection_frame(provider: &TemplateProvider) -> Result<Vec<u8>, String
         .rsplit_once(':')
         .and_then(|(host, port)| Some((host, port.parse::<u16>().ok()?)))
         .ok_or("template provider address is not HOST:PORT")?;
+    // `STR0_255` is printable ASCII: a host name outside it goes out with
+    // `?` in place of each other byte.
+    let host = printable_lossy(host);
     encode_frame(
         SetupConnection {
             protocol: Protocol::TemplateDistributionProtocol,
@@ -1007,6 +1149,7 @@ fn setup_connection_frame(provider: &TemplateProvider) -> Result<Vec<u8>, String
             max_version: PROTOCOL_VERSION,
             flags: 0,
             endpoint_host: host
+                .as_str()
                 .try_into()
                 .map_err(|error| format!("endpoint host: {error:?}"))?,
             endpoint_port: port,
@@ -1038,21 +1181,45 @@ fn coinbase_output_constraints_frame() -> Result<Vec<u8>, String> {
     )
 }
 
-/// `SubmitSolution` for `solution`, or `None` when its coinbase does not fit
-/// the message.
-fn submit_solution_frame(solution: &Solution) -> Option<Vec<u8>> {
+/// The frames that send `solution`: `SubmitSolution`, preceded by
+/// `SubmitSolution.CoinbaseTx` (`0x08`) chunks when the coinbase is more than
+/// the 65,535 bytes the core message carries and the connection negotiated
+/// the large templates extension (`large_templates`). `None` when the
+/// coinbase cannot go to the provider: past 65,535 bytes without the
+/// extension, or past the template's `max_coinbase_size`.
+fn submit_solution_frames(solution: &Solution, large_templates: bool) -> Option<Vec<Vec<u8>>> {
     let coinbase = serialize(solution.block.txdata.first()?);
-    encode_frame(
-        SubmitSolution {
-            template_id: solution.template_id,
-            version: solution.block.header.version.to_consensus() as u32,
-            ntime: solution.block.header.time,
-            nonce: solution.block.header.nonce,
-            coinbase_tx: B064K::new(&coinbase).ok()?,
-        },
-        MESSAGE_TYPE_SUBMIT_SOLUTION,
-    )
-    .ok()
+    if coinbase.len() > MAX_CORE_FIELD
+        && (!large_templates || coinbase.len() as u64 > solution.max_coinbase_size)
+    {
+        return None;
+    }
+    let template_id = solution.template_id;
+    let (mut frames, tail) = chunk_frames(&coinbase, 8, |chunk| {
+        large_templates_frame(
+            SUBMIT_SOLUTION_COINBASE_TX,
+            false,
+            SubmitSolutionCoinbaseTx {
+                template_id,
+                coinbase_tx_chunk: chunk,
+            },
+        )
+    })
+    .ok()?;
+    frames.push(
+        encode_frame(
+            SubmitSolution {
+                template_id,
+                version: solution.block.header.version.to_consensus() as u32,
+                ntime: solution.block.header.time,
+                nonce: solution.block.header.nonce,
+                coinbase_tx: B064K::new(tail).ok()?,
+            },
+            MESSAGE_TYPE_SUBMIT_SOLUTION,
+        )
+        .ok()?,
+    );
+    Some(frames)
 }
 
 /// Frames to and from the provider, encrypted when its key is pinned.
@@ -1102,10 +1269,17 @@ enum ConnectionEnd {
 /// `getblocktemplate` fails that long, and the next template brings it
 /// back. It ends when the notifier's receiver is dropped. `bitcoin_config`
 /// is the node templates are checked against and blocks fall back to.
+///
+/// A provider must grant the large templates extension (`0x4C54`): one that
+/// refuses it or does not answer is a failed connection, with an error that
+/// names the extension (CHIP-2026-12 Serving Bitcoin Cash, rule 4). Only
+/// `backward_compatible` (the `sv2_backward_compatible` setting) lets a
+/// connection go on without it, with a warning.
 pub async fn start_template_provider(
     provider: TemplateProvider,
     bitcoin_config: BitcoinRpcConfig,
     notify_tx: NotifySender,
+    backward_compatible: bool,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let bitcoind = BitcoindRpcClient::new(
         &bitcoin_config.url,
@@ -1128,8 +1302,20 @@ pub async fn start_template_provider(
             None => String::new(),
         }
     );
+    if backward_compatible {
+        warn!(
+            "sv2_backward_compatible is set: a Template Provider that does not grant the large templates extension (0x4C54) is served standard Template Distribution, on which templates with more than 65,535 transactions, replies larger than 16,777,215 bytes and coinbase fields of more than 65,535 bytes fail"
+        );
+    }
     tokio::spawn(async move {
-        keep_connected(&provider, &bitcoind, &notify_tx, LOST_CONTACT_AFTER).await;
+        keep_connected(
+            &provider,
+            &bitcoind,
+            &notify_tx,
+            LOST_CONTACT_AFTER,
+            backward_compatible,
+        )
+        .await;
     });
     Ok(())
 }
@@ -1146,14 +1332,15 @@ pub async fn start_template_provider(
 /// templates only when they change, so an open connection keeps the work
 /// however quiet it is.
 ///
-/// The addresses of providers that ignored `RequestExtensions` are kept
-/// while the client runs: later connections to them do not ask
-/// ([`open_connection`]).
+/// With `backward_compatible`, the addresses of providers that ignored
+/// `RequestExtensions` are kept while the client runs: later connections to
+/// them do not ask ([`open_connection`]).
 async fn keep_connected(
     provider: &TemplateProvider,
     bitcoind: &BitcoindRpcClient,
     notify_tx: &NotifySender,
     lost_contact_after: Duration,
+    backward_compatible: bool,
 ) {
     let mut target = provider.clone();
     let mut delay = RECONNECT_DELAY;
@@ -1161,8 +1348,14 @@ async fn keep_connected(
     let mut withdrawn = false;
     let mut silent_providers = HashSet::with_capacity(1);
     loop {
-        let (end, published) =
-            serve_provider(&target, bitcoind, notify_tx, &mut silent_providers).await;
+        let (end, published) = serve_provider(
+            &target,
+            bitcoind,
+            notify_tx,
+            &mut silent_providers,
+            backward_compatible,
+        )
+        .await;
         if published {
             lost_since = None;
             withdrawn = false;
@@ -1219,37 +1412,41 @@ async fn keep_connected(
 ///
 /// Returns why it ended and whether it published a template. Solutions
 /// still queued for it then go to the node over RPC. `silent_providers` is
-/// the client's list of providers not to ask for extensions.
+/// the client's list of providers not to ask for extensions, and
+/// `backward_compatible` lets a connection go on without `0x4C54`
+/// ([`open_connection`]).
 async fn serve_provider(
     provider: &TemplateProvider,
     bitcoind: &BitcoindRpcClient,
     notify_tx: &NotifySender,
     silent_providers: &mut HashSet<String>,
+    backward_compatible: bool,
 ) -> (ConnectionEnd, bool) {
     let (solutions_tx, mut solutions_rx) = mpsc::channel(SOLUTION_QUEUE);
-    let (end, published) = match open_connection(provider, silent_providers).await {
-        Ok((transport, stream, session, early_messages)) => {
-            let (mut reader, writer) = stream.into_split();
-            let mut connection = ProviderConnection {
-                provider,
-                bitcoind,
-                notify_tx,
-                transport,
-                writer,
-                session,
-                parent: None,
-                reported_size_limit: None,
-                found_block: None,
-                solutions_tx,
-                published: false,
-            };
-            let end = connection
-                .run(&mut reader, &mut solutions_rx, early_messages)
-                .await;
-            (end, connection.published)
-        }
-        Err(reason) => (ConnectionEnd::Failed(reason), false),
-    };
+    let (end, published) =
+        match open_connection(provider, silent_providers, backward_compatible).await {
+            Ok((transport, stream, session, early_messages)) => {
+                let (mut reader, writer) = stream.into_split();
+                let mut connection = ProviderConnection {
+                    provider,
+                    bitcoind,
+                    notify_tx,
+                    transport,
+                    writer,
+                    session,
+                    parent: None,
+                    reported_size_limit: None,
+                    found_block: None,
+                    solutions_tx,
+                    published: false,
+                };
+                let end = connection
+                    .run(&mut reader, &mut solutions_rx, early_messages)
+                    .await;
+                (end, connection.published)
+            }
+            Err(reason) => (ConnectionEnd::Failed(reason), false),
+        };
     solutions_rx.close();
     while let Ok(solution) = solutions_rx.try_recv() {
         submit_block(&solution.block, bitcoind).await;
@@ -1262,9 +1459,16 @@ async fn serve_provider(
 /// ([`negotiate_large_templates`]) and declare the coinbase output
 /// constraints.
 ///
-/// A provider in `silent_providers` is not asked: it ignored
-/// `RequestExtensions` before. One that ignores it now joins them, and this
-/// connection stays standard.
+/// A provider that does not grant the extension, by refusing it or by not
+/// answering within the wait, fails the connection with an error naming
+/// `0x4C54`, and the client connects again later (CHIP-2026-12 Serving
+/// Bitcoin Cash, rule 4): a Bitcoin Cash template may need it, so the node
+/// never goes on in standard Template Distribution by its own choice.
+///
+/// Only with `backward_compatible` does such a connection go on standard,
+/// with a warning that names what fails on it. Then a provider in
+/// `silent_providers` is not asked: it ignored `RequestExtensions` before.
+/// One that ignores it now joins them.
 ///
 /// Also returns the connection's session, which takes pushed transactions
 /// when the provider granted the extension, and any messages that arrived
@@ -1272,6 +1476,7 @@ async fn serve_provider(
 async fn open_connection(
     provider: &TemplateProvider,
     silent_providers: &mut HashSet<String>,
+    backward_compatible: bool,
 ) -> Result<(Transport, TcpStream, ProviderSession, Vec<Sv2Message>), String> {
     let route = Route::of(provider);
     let mut stream = timeout(route.dial_timeout(), dial(provider))
@@ -1302,30 +1507,39 @@ async fn open_connection(
     .await
     .map_err(|_| "no SetupConnection reply".to_string())??;
     let wait = extensions_wait(setup_sent.elapsed(), route.reply_timeout());
-    let answer = if silent_providers.contains(&provider.address) {
+    let answer = if backward_compatible && silent_providers.contains(&provider.address) {
         ExtensionAnswer::NotAsked
     } else {
         negotiate_large_templates(&mut stream, &mut transport, &mut early_messages, wait).await?
     };
+    if !backward_compatible && answer != ExtensionAnswer::Granted {
+        return Err(match answer {
+            ExtensionAnswer::Unanswered => format!(
+                "the Template Provider did not answer the request for the large templates extension (0x4C54) within {} ms; Bitcoin Cash templates need it (sv2_backward_compatible = true serves without it while the provider catches up)",
+                wait.as_millis()
+            ),
+            _ => "the Template Provider did not grant the large templates extension (0x4C54); Bitcoin Cash templates need it (sv2_backward_compatible = true serves without it while the provider catches up)".to_string(),
+        });
+    }
     match answer {
         ExtensionAnswer::Granted => info!(
             "Template Provider at {} granted the large templates extension (0x4C54); it pushes each template's transactions",
             provider.address
         ),
-        ExtensionAnswer::Refused => info!(
-            "Template Provider at {} did not grant the large templates extension (0x4C54); asking for each template's transactions",
+        ExtensionAnswer::Refused => warn!(
+            "Template Provider at {} did not grant the large templates extension (0x4C54); serving backward-compatibly, asking for each template's transactions: templates with more than 65,535 transactions, replies larger than 16,777,215 bytes and coinbase fields of more than 65,535 bytes fail on this connection",
             provider.address
         ),
         ExtensionAnswer::Unanswered => {
-            info!(
-                "Template Provider at {} did not answer RequestExtensions within {} ms; asking for each template's transactions, and not asking it for extensions again",
+            warn!(
+                "Template Provider at {} did not answer RequestExtensions within {} ms; serving backward-compatibly, asking for each template's transactions, and not asking it for extensions again: templates with more than 65,535 transactions, replies larger than 16,777,215 bytes and coinbase fields of more than 65,535 bytes fail on this connection",
                 provider.address,
                 wait.as_millis()
             );
             silent_providers.insert(provider.address.clone());
         }
-        ExtensionAnswer::NotAsked => info!(
-            "Template Provider at {} did not answer RequestExtensions on an earlier connection; asking for each template's transactions",
+        ExtensionAnswer::NotAsked => warn!(
+            "Template Provider at {} did not answer RequestExtensions on an earlier connection; serving backward-compatibly, asking for each template's transactions: templates with more than 65,535 transactions, replies larger than 16,777,215 bytes and coinbase fields of more than 65,535 bytes fail on this connection",
             provider.address
         ),
     }
@@ -1401,6 +1615,10 @@ async fn read_setup_reply(
         MESSAGE_TYPE_SETUP_CONNECTION_ERROR => {
             let refusal = SetupConnectionError::from_bytes(&mut payload)
                 .map_err(|error| format!("{error:?}"))?;
+            check_printable(
+                "SetupConnection.Error.error_code",
+                refusal.error_code.as_bytes(),
+            )?;
             Err(format!(
                 "SetupConnection refused: {}",
                 refusal.error_code.as_utf8_or_hex()
@@ -1601,7 +1819,7 @@ impl ProviderConnection<'_> {
             for action in actions {
                 match action {
                     SessionAction::Send(frame) => self.write_frame(frame).await?,
-                    SessionAction::Ready(ready) => self.publish(ready).await?,
+                    SessionAction::Ready(ready) => self.publish(*ready).await?,
                     SessionAction::Reconnect { host, port } => {
                         return Err(match self.provider.redirected(&host, port) {
                             Ok(next) => ConnectionEnd::Redirected(next),
@@ -1724,12 +1942,19 @@ impl ProviderConnection<'_> {
     /// for a template.
     async fn send_solution(&mut self, solution: Solution) -> Result<(), ConnectionEnd> {
         let block_hash = solution.block.block_hash();
-        let Some(frame) = submit_solution_frame(&solution) else {
+        let Some(frames) = submit_solution_frames(&solution, self.session.push.is_some()) else {
             warn!("Block {block_hash} does not fit SubmitSolution; submitting it over RPC");
             submit_block(&solution.block, self.bitcoind).await;
             return Ok(());
         };
-        match self.write_frame(frame).await {
+        let mut written = Ok(());
+        for frame in frames {
+            written = self.write_frame(frame).await;
+            if written.is_err() {
+                break;
+            }
+        }
+        match written {
             Ok(()) => {
                 info!(
                     "Sent block {block_hash} to the Template Provider for template {}",

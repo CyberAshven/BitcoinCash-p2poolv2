@@ -1,16 +1,49 @@
 # SV2 extension 0x4C54: BCH large templates
 
 Extension `0x4C54` ("LT") lets a Bitcoin Cash block of any size the block
-size limit allows travel over Stratum V2: on a Full-Template Job
-Declaration connection, and from a Template Provider. It changes no
-share-chain rule and no standard SV2 message; a pool or client without it
-never sees it. The pool side is `stratum::sv2::large_templates` and the
-Template Distribution client is `stratum::sv2::template_distribution`.
+size limit allows, and a coinbase of any size the chain allows, travel over
+Stratum V2: on Job Declaration, on a Mining connection that sets its own
+jobs, and from a Template Provider. It changes no share-chain rule and no
+standard SV2 message. The pool side is `stratum::sv2::large_templates` and
+the Template Distribution client is `stratum::sv2::template_distribution`.
 
-Other pool software MUST implement it on a Full-Template Job Declaration
-connection and as a Template Distribution client, and a native peer that
-serves Full-Template Job Declaration MUST grant it
+The extension is specified by
+[CHIP-2026-12 Stratum V2 for Bitcoin Cash](https://github.com/CyberAshven/CHIP-BitcoinCash-StratumV2)
+(version 0.0.1), section "Large Templates and Large Coinbases (0x4C54)".
+P2Poolv2 is its reference for the Job Declaration Server, Template
+Distribution client and Mining server roles. Other pool software MUST
+implement it in those roles
 ([The BCH P2Pool Stratum V2 extensions are mandatory](../porting/bch-sv2-extensions.md)).
+
+## Serving Bitcoin Cash
+
+A P2Pool node on Bitcoin Cash serves a connection only once it negotiated
+`0x4C54` (CHIP-2026-12 Serving Bitcoin Cash):
+
+- A Job Declaration connection, in either mode, and a Mining connection
+  that selects its own work (`REQUIRES_WORK_SELECTION`) must ask for
+  `0x4C54` in `RequestExtensions` right after `SetupConnection.Success`.
+  One that asks without it gets `RequestExtensions.Error` with
+  `required_extensions = [0x4C54]` and is closed after the answer. One that
+  sends `AllocateMiningJobToken` or `SetCustomMiningJob` before any
+  `RequestExtensions` gets the same error, with request id 0, and is
+  closed. The refusal is final for that connection; the client reconnects
+  and asks.
+- As a Template Distribution client the node asks every provider for
+  `0x4C54`. A provider that answers without it, refuses it, or does not
+  answer within the wait fails the connection with an error that names
+  `0x4C54`, and the node reconnects with its usual backoff. It never goes
+  on in standard Template Distribution by its own choice.
+- `sv2_backward_compatible = true` (default `false`) is the transition
+  setting of CHIP-2026-12 Backward Compatibility. With it the node serves
+  connections that did not negotiate `0x4C54`, and takes templates from a
+  provider that does not grant it, and logs at connect time that templates
+  with more than 65,535 transactions, replies larger than 16,777,215 bytes
+  and coinbase fields of more than 65,535 bytes fail there. A new
+  deployment leaves it off.
+- A frame of `0x4C54` (wire `0x4C54` or `0xCC54`), `0x5052` or `0x4D4D` on
+  a connection that was not granted that extension closes the connection
+  (Handshake Rules, rule 5).
 
 ## Why
 
@@ -37,15 +70,19 @@ the 80-byte header.
 - The client asks for `0x4C54` with `RequestExtensions` (`0x0001`) right
   after `SetupConnection.Success`, together with `0x5052`
   ([requested payout outputs](sv2-payout-extension.md)) when it wants both.
-- Only in Full-Template mode (`DECLARE_TX_DATA` set). A P2Pool node does
-  not grant it on a Coinbase-Only connection, which sends a merkle path,
-  not the transaction list.
+- A P2Pool node grants it in both modes (Job Declaration Mode Granting
+  Rules). On Full-Template (`DECLARE_TX_DATA` set) it enables `0x01`,
+  `0x02`, `0x05` and `0x0A`, and multi-chunk `0x5052` `0x07` replies. On
+  Coinbase-Only it enables only `0x0A` and multi-chunk `0x5052` `0x07`
+  replies: a P2Pool coinbase pays its miners directly and can pass the
+  65,535 bytes a core coinbase field carries. `0x01`, `0x02` or `0x05` on a
+  Coinbase-Only connection closes it.
 - The node answers `RequestExtensions.Success` with the extensions it
   grants, and `RequestExtensions.Error` only when it grants none of them,
   as `0x0001` requires.
-- The extension's messages have the channel bit clear, little-endian
-  fields, and `extension_type` `0x4C54` in the frame header. A `0x4C54`
-  message on a connection that did not negotiate it closes the connection.
+- The extension's Job Declaration messages have the channel bit clear,
+  little-endian fields, and `extension_type` `0x4C54` in the frame header.
+  One with the channel bit set closes the connection.
 
 ### Messages
 
@@ -74,6 +111,51 @@ The core `ProvideMissingTransactions` with `U32` positions, which index the
 whole declared list, pages first, from 0, without the coinbase. The client
 answers with the core `ProvideMissingTransactions.Success`.
 
+**`0x05` `DeclareMiningJob.CoinbaseSuffix`** (client to node, Full-Template)
+
+```
+request_id U32 | coinbase_tx_suffix_chunk B0_16M
+```
+
+Chunks of the declared coinbase suffix, before the `DeclareMiningJob` with
+the same `request_id`. The node rebuilds `coinbase_tx_suffix` from the
+chunks followed by `DeclareMiningJob.coinbase_tx_suffix`.
+
+**`0x0A` `AllocateMiningJobToken.CoinbaseOutputs`** (node to client, either mode)
+
+```
+request_id U32 | coinbase_tx_outputs_chunk B0_16M
+```
+
+Chunks of the coinbase outputs, before the `AllocateMiningJobToken.Success`
+with the same `request_id`. The client rebuilds `coinbase_tx_outputs` from
+the chunks followed by the Success's field. Outputs of at most 65,535 bytes
+send no chunk.
+
+### Chunking rules
+
+The pages and chunks of `0x4C54`, and `0x5052` `0x07`
+([requested payout outputs](sv2-payout-extension.md)), follow CHIP-2026-12
+Chunking Rules (`large_templates::split_chunks`, `ChunkSequences`):
+
+- A field of at most 65,535 bytes (65,535 txids for `0x01`) sends no chunk,
+  so the exchange is byte for byte core Stratum V2. A longer one sends
+  chunks as large as one frame takes until at most 65,535 bytes are left,
+  and those go in the core message, which may carry none. Every chunk but
+  the last is at least 65,535 bytes, and every `0x01` page but the last
+  holds exactly 65,535 txids.
+- A page or chunk must hold something: an empty one closes the connection.
+- A sequence may have at most `max(16, ceil(floor(size_limit / min_tx_size)
+  / 65535) + 1)` pages for `0x01`, or `max(16, ceil(max_coinbase_size /
+  65535) + 1)` chunks for a coinbase field. Past it the connection closes.
+- The rebuilt size is checked against `max_coinbase_size` before anything
+  is read, and past it the connection closes.
+- A chunk for a key whose ending message already came (the last 64 keys of
+  each sequence kind) closes the connection.
+- Open sequences per connection: eight request ids for `0x01` and `0x05`
+  together, eight for `0x06`, and a new key past them closes the
+  connection.
+
 ### Rules
 
 1. **Partial replies.** When the requested transactions do not all fit one
@@ -100,12 +182,17 @@ answers with the core `ProvideMissingTransactions.Success`.
 
 ### How a P2Pool node answers
 
-- `Sv2Connection::grant_large_templates` grants the extension to a
-  Full-Template Job Declaration connection on a Bitcoin Cash node, next to
-  `0x5052` in one `RequestExtensions.Success`.
-- It buffers pages by `request_id`, for at most eight request ids per
-  connection, bounded by `size_limit / 65` ids at the published template's
-  size limit. `DeclareMiningJob` takes them, whatever its answer.
+- `Sv2Connection::grant_large_templates` grants the extension to a Job
+  Declaration connection in either mode, or a Mining connection, on a
+  Bitcoin Cash node, next to `0x5052` in one `RequestExtensions.Success`.
+- It buffers pages and suffix chunks by `request_id`, for at most eight
+  request ids per connection, bounded by `size_limit / 65` ids at the
+  published template's size limit and by its `max_coinbase_size`.
+  `DeclareMiningJob` takes them, whatever its answer, and the rebuilt
+  coinbase is checked against the token's template before it is read.
+- `AllocateMiningJobToken.Success` carries the job's payout outputs. Past
+  65,535 bytes they go first in `0x0A` chunks; a connection without
+  `0x4C54` gets an error instead.
 - The node holds no transactions of its own, so it asks for all of them in
   order, a batch of at most 65,535 at a time: the core request while the
   batch's positions fit a `U16`, `0x02` past that. Each transaction must
@@ -117,9 +204,39 @@ answers with the core `ProvideMissingTransactions.Success`.
   64 MiB, so it follows ABLA
   ([Full-Template](../bch-job-declaration.md#full-template)).
 
-Without the extension nothing changes. A client that cannot declare a
-template within the standard limits logs why and mines that template solo;
-it never sends a malformed message.
+Without the extension (only with `sv2_backward_compatible`) nothing
+changes. A client that cannot declare a template within the standard
+limits logs why and mines that template solo; it never sends a malformed
+message.
+
+## Mining
+
+A Mining connection negotiates `0x4C54` like a Job Declaration one; one
+that selects its own work must. The two messages have the channel bit set,
+so their wire `extension_type` is `0xCC54`:
+
+```
+0x06 SetCustomMiningJob.CoinbaseOutputs   (client to node): channel_id U32 | request_id U32 | coinbase_tx_outputs_chunk B0_16M
+0x07 NewExtendedMiningJob.CoinbaseSuffix  (node to client): channel_id U32 | job_id U32     | coinbase_tx_suffix_chunk B0_16M
+```
+
+- `0x06` chunks come before the `SetCustomMiningJob` with the same channel
+  and request id; the outputs are the chunks followed by
+  `SetCustomMiningJob.coinbase_tx_outputs`, the `CompactSize` count first.
+  The node checks their size against what the declared template's
+  `max_coinbase_size` leaves for outputs before it reads them. A `0x06` for
+  a standard channel, without the channel bit, or on a connection that does
+  not select its own work closes the connection. The job's whole coinbase
+  is then checked against `max_coinbase_size` (`coinbase-too-large`) and
+  its `ntime` against the Faster Blocks future limit.
+- `0x07` chunks go to an extended channel before the `NewExtendedMiningJob`
+  with the same channel and job id, when the coinbase suffix is more than
+  65,535 bytes. A standard channel never gets them; its `NewMiningJob`
+  carries only the merkle root. Without `0x4C54` (only with
+  `sv2_backward_compatible`) an extended channel whose coinbase suffix
+  passes 65,535 bytes is closed with `coinbase-too-large`, as before.
+- The coinbase prefix stays in its core `B0_64K` field: there is no chunk
+  message for it, and a P2Pool prefix is far shorter.
 
 ## Template Distribution
 
@@ -144,7 +261,9 @@ client never has to ask.
   `request_id U16 | unsupported_extensions SEQ0_64K[U16] |
   required_extensions SEQ0_64K[U16]`).
 - A provider may ignore `RequestExtensions`. The client waits a bounded
-  time, then carries on with standard Template Distribution and sends
+  time. A P2Pool node then fails the connection with an error that names
+  `0x4C54`, unless `sv2_backward_compatible` is set: then it carries on
+  with standard Template Distribution and sends
   `CoinbaseOutputConstraints`.
 - Without the extension a template too large for
   `RequestTransactionData.Success` is still announced, and a request for
@@ -153,21 +272,32 @@ client never has to ask.
 
 ### Messages
 
-Extension type `0x4C54`, channel bit clear, provider to client:
+Extension type `0x4C54`, channel bit clear:
 
 ```
-0x03 RequestTransactionData.Transactions: template_id U64 | transaction_list SEQ0_64K[B0_16M]
-0x04 RequestTransactionData.Kept:         template_id U64 | base_template_id U64 | kept B0_16M
+0x03 RequestTransactionData.Transactions (provider to client): template_id U64 | transaction_list SEQ0_64K[B0_16M]
+0x04 RequestTransactionData.Kept         (provider to client): template_id U64 | base_template_id U64 | kept B0_16M
+0x08 SubmitSolution.CoinbaseTx           (client to provider): template_id U64 | coinbase_tx_chunk B0_16M
+0x09 TemplateLimits                      (provider to client): template_id U64 | block_size_limit U64 | max_tx_size U64 | max_coinbase_size U64 | min_tx_size U32
 ```
 
 - `0x03` is one page of a template's transactions, in order: at most
   65,535 that fit one frame. A BCH transaction is at most 1,000,000 bytes,
-  so every page holds at least one.
+  so every page holds at least one, and an empty page closes the
+  connection.
 - `0x04` is a bitmap over the base template's transactions, in block order
   without the coinbase. Bit `i` is `(kept[i / 8] >> (i % 8)) & 1`, least
   significant first, and is 1 when the base's `i`-th transaction is also in
   this template. It is exactly `ceil(base_count / 8)` bytes, and the unused
   high bits of its last byte are 0.
+- `0x08` chunks carry a winning coinbase of more than 65,535 bytes before
+  the core `SubmitSolution` with the same template id, which carries the
+  rest. The whole coinbase is bounded by the template's
+  `max_coinbase_size`.
+- `0x09` is a fixed 36-byte payload with the template's consensus bounds.
+  A provider that granted `0x4C54` sends it for every template, after
+  `NewTemplate` (and its `SetNewPrevHash` when sent together) and before any
+  `0x03` or `0x04` for it.
 
 ### Push
 
@@ -229,6 +359,25 @@ one comes with it, and arrive before the next `NewTemplate`:
   logs the reason and reconnects with its usual backoff. A `NewTemplate`
   before the previous Success drops that partial list and the base with
   it, so a `Kept` before the next full push ends the connection.
-- Each published template is then checked as before: against the block
-  size limit the node reports for its parent, CTOR and the rest of
+- `0x09` must be exactly 36 bytes, name the latest `NewTemplate`, come
+  before that template's pages or `Kept`, and carry valid bounds: none
+  zero, neither `max_tx_size` nor `max_coinbase_size` above
+  `block_size_limit`, and `min_tx_size` above neither. Anything else ends
+  the connection. The template is then checked against those bounds: its
+  block against `block_size_limit` and each transaction against
+  `max_tx_size`, in place of the Node API's limit. A template with no
+  `0x09` (an earlier provider build) falls back to the block size limit
+  the node reports for its parent and Bitcoin Cash's 1,000,000-byte
+  transaction limit.
+- Each published template is then checked as before: CTOR and the rest of
   `validate_bch`.
+- A block found on a provided template goes back with `SubmitSolution`.
+  Its coinbase goes in `0x08` chunks first when it is more than 65,535
+  bytes, up to the template's `max_coinbase_size` (from its `0x09`, or
+  1,000,000 bytes without one). A coinbase past that, or past 65,535 bytes
+  on a connection without `0x4C54`, goes to the node over RPC instead.
+- The coinbase output bytes the node asks the provider to keep free in
+  `CoinbaseOutputConstraints` stay the core 65,535: a one-minute chipnet
+  block can be smaller than a coinbase at the transaction limit, and a
+  larger coinbase still goes out whenever the template leaves room for it,
+  which the job builder checks.

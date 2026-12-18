@@ -253,6 +253,28 @@ impl TestSv2Client {
         .expect("SV2 handshake timed out")
     }
 
+    /// Ask for `extensions` right after `SetupConnection.Success`, as a Job
+    /// Declaration or work-selection Mining client of a Bitcoin Cash node
+    /// must for `0x4C54`, and check that every one is granted, in the order
+    /// the node lists its grants.
+    pub(crate) async fn negotiate_extensions(&mut self, request_id: u16, extensions: &[u16]) {
+        self.send(
+            encode_extension_frame(
+                EXTENSIONS_NEGOTIATION,
+                REQUEST_EXTENSIONS,
+                false,
+                &extensions_payload(request_id, extensions),
+            )
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            self.receive_extension(EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS_SUCCESS)
+                .await,
+            extensions_payload(request_id, extensions)
+        );
+    }
+
     /// Send a frame with a separate first-byte write.
     pub(crate) async fn send(&mut self, frame: Vec<u8>) {
         timeout(Duration::from_secs(5), async {

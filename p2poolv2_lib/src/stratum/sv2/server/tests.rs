@@ -81,10 +81,13 @@ async fn withdrawing_work_closes_the_sv2_connection() {
     let (stream, _) = listener.accept().await.unwrap();
     let permits = Arc::new(Semaphore::new(1));
     let permit = Arc::clone(&permits).acquire_owned().await.unwrap();
-    let registry = Arc::new(Mutex::new(JobRegistry::new(
-        PoolTransactionCache::new(),
-        Some(MergeMiningCommitment::empty()),
-    )));
+    let registry = Arc::new(Mutex::new(
+        JobRegistry::new(
+            PoolTransactionCache::new(),
+            Some(MergeMiningCommitment::empty()),
+        )
+        .with_backward_compatible(true),
+    ));
     let (templates, receiver) = watch::channel(Some(test_bch_prepared()));
     let (_shutdown_sender, shutdown) = watch::channel(());
     let connection = tokio::spawn(handle_connection(
@@ -164,6 +167,7 @@ async fn encrypted_bch_job_declaration_modes_install_mine_and_emit() {
         Some(authority),
         None,
         true,
+        false,
         shutdown_receiver,
     ));
     let mut mining = TestSv2Client::connect(address, authority.public_key).await;
@@ -177,6 +181,9 @@ async fn encrypted_bch_job_declaration_modes_install_mine_and_emit() {
         )
         .await;
     mining.receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS).await;
+    mining
+        .negotiate_extensions(1, &[LARGE_TEMPLATES_EXTENSION])
+        .await;
     let payout = bitcoin::Address::p2pkh(
         bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
         Network::Regtest,
@@ -205,12 +212,22 @@ async fn encrypted_bch_job_declaration_modes_install_mine_and_emit() {
 
     let mut declarator = TestSv2Client::connect(address, authority.public_key).await;
     declarator
-        .send_pair(
+        .send(
             encode_message(
                 test_sv2_setup(Protocol::JobDeclarationProtocol, 1),
                 MESSAGE_TYPE_SETUP_CONNECTION,
             )
             .unwrap(),
+        )
+        .await;
+    declarator
+        .receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS)
+        .await;
+    declarator
+        .negotiate_extensions(1, &[LARGE_TEMPLATES_EXTENSION])
+        .await;
+    declarator
+        .send(
             encode_message(
                 AllocateMiningJobToken {
                     request_id: 2,
@@ -220,9 +237,6 @@ async fn encrypted_bch_job_declaration_modes_install_mine_and_emit() {
             )
             .unwrap(),
         )
-        .await;
-    declarator
-        .receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS)
         .await;
     let mut allocation_payload = declarator
         .receive(MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN_SUCCESS)
@@ -416,12 +430,22 @@ async fn encrypted_bch_job_declaration_modes_install_mine_and_emit() {
 
     let mut private_declarator = TestSv2Client::connect(address, authority.public_key).await;
     private_declarator
-        .send_pair(
+        .send(
             encode_message(
                 test_sv2_setup(Protocol::JobDeclarationProtocol, 0),
                 MESSAGE_TYPE_SETUP_CONNECTION,
             )
             .unwrap(),
+        )
+        .await;
+    private_declarator
+        .receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS)
+        .await;
+    private_declarator
+        .negotiate_extensions(1, &[LARGE_TEMPLATES_EXTENSION])
+        .await;
+    private_declarator
+        .send(
             encode_message(
                 AllocateMiningJobToken {
                     request_id: 4,
@@ -431,9 +455,6 @@ async fn encrypted_bch_job_declaration_modes_install_mine_and_emit() {
             )
             .unwrap(),
         )
-        .await;
-    private_declarator
-        .receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS)
         .await;
     let mut allocation_payload = private_declarator
         .receive(MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN_SUCCESS)
@@ -588,6 +609,7 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
         Some(authority),
         None,
         true,
+        false,
         shutdown_receiver,
     ));
     let payout = bitcoin::Address::p2pkh(
@@ -608,6 +630,9 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
         )
         .await;
     mining.receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS).await;
+    mining
+        .negotiate_extensions(1, &[LARGE_TEMPLATES_EXTENSION])
+        .await;
     mining
         .send(
             encode_message(
@@ -632,7 +657,7 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
         EXTENSIONS_NEGOTIATION,
         REQUEST_EXTENSIONS,
         false,
-        &extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION]),
+        &extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION]),
     )
     .unwrap();
     // The client's own scriptSig head, which P2Pool never chose.
@@ -656,7 +681,7 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
         declarator
             .receive_extension(EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS_SUCCESS)
             .await,
-        extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION])
+        extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION])
     );
     declarator
         .send(
@@ -813,7 +838,7 @@ async fn a_standard_client_mines_on_requested_payout_outputs_in_both_modes() {
         private_declarator
             .receive_extension(EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS_SUCCESS)
             .await,
-        extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION])
+        extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION])
     );
     private_declarator
         .send(
@@ -949,6 +974,7 @@ async fn a_moved_anchor_pushes_payout_outputs_stale_and_refuses_earlier_tokens()
         Some(authority),
         None,
         true,
+        false,
         shutdown_receiver,
     ));
     let payout = bitcoin::Address::p2pkh(
@@ -969,7 +995,7 @@ async fn a_moved_anchor_pushes_payout_outputs_stale_and_refuses_earlier_tokens()
                 EXTENSIONS_NEGOTIATION,
                 REQUEST_EXTENSIONS,
                 false,
-                &extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION]),
+                &extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION]),
             )
             .unwrap(),
         )
@@ -1206,10 +1232,13 @@ fn reading_the_current_template_leaves_it_for_next_template() {
 
 /// A Mining connection, set up, on a registry with no template.
 fn mining_connection() -> Sv2Connection {
-    let registry = Arc::new(Mutex::new(JobRegistry::new(
-        PoolTransactionCache::new(),
-        Some(MergeMiningCommitment::empty()),
-    )));
+    let registry = Arc::new(Mutex::new(
+        JobRegistry::new(
+            PoolTransactionCache::new(),
+            Some(MergeMiningCommitment::empty()),
+        )
+        .with_backward_compatible(true),
+    ));
     let mut connection = Sv2Connection::new(registry);
     let mut setup = binary_sv2::to_bytes(test_sv2_setup(Protocol::MiningProtocol, 0)).unwrap();
     connection
@@ -1230,6 +1259,7 @@ async fn a_mining_connection_is_granted_the_merge_mining_disclosure() {
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut connection = mining_connection();
     let request = Sv2Message {
+        channel_message: false,
         extension_type: EXTENSIONS_NEGOTIATION,
         message_type: REQUEST_EXTENSIONS,
         payload: extensions_payload(9, &[MERGE_DISCLOSURE_EXTENSION, 0x0003]),
@@ -1265,6 +1295,7 @@ async fn a_mining_connection_is_granted_the_merge_mining_disclosure() {
 async fn an_unknown_extension_request_is_answered_with_an_error() {
     let mut connection = mining_connection();
     let request = Sv2Message {
+        channel_message: false,
         extension_type: EXTENSIONS_NEGOTIATION,
         message_type: REQUEST_EXTENSIONS,
         payload: extensions_payload(9, &[MERGE_DISCLOSURE_EXTENSION]),
@@ -1292,6 +1323,7 @@ async fn an_unknown_extension_request_is_answered_with_an_error() {
 async fn an_empty_extension_request_is_answered_with_an_empty_success() {
     let mut connection = mining_connection();
     let request = Sv2Message {
+        channel_message: false,
         extension_type: EXTENSIONS_NEGOTIATION,
         message_type: REQUEST_EXTENSIONS,
         payload: extensions_payload(9, &[]),
@@ -1321,6 +1353,7 @@ async fn a_mining_connection_is_granted_worker_tracking() {
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let mut connection = mining_connection();
     let request = Sv2Message {
+        channel_message: false,
         extension_type: EXTENSIONS_NEGOTIATION,
         message_type: REQUEST_EXTENSIONS,
         payload: extensions_payload(9, &[WORKER_TRACKING_EXTENSION, 0x0003]),
@@ -1363,6 +1396,7 @@ async fn worker_tracking_asked_for_after_a_channel_opened_is_not_granted() {
     );
     let identity = encode_payout_address(&payout, BchShareNetwork::Regtest).unwrap();
     let open = Sv2Message {
+        channel_message: false,
         extension_type: 0,
         message_type: MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
         payload: binary_sv2::to_bytes(OpenExtendedMiningChannel {
@@ -1375,6 +1409,7 @@ async fn worker_tracking_asked_for_after_a_channel_opened_is_not_granted() {
         .unwrap(),
     };
     let request = Sv2Message {
+        channel_message: false,
         extension_type: EXTENSIONS_NEGOTIATION,
         message_type: REQUEST_EXTENSIONS,
         payload: extensions_payload(9, &[WORKER_TRACKING_EXTENSION]),
@@ -1410,12 +1445,16 @@ async fn worker_tracking_asked_for_after_a_channel_opened_is_not_granted() {
 /// connection.
 #[tokio::test]
 async fn extension_messages_before_setup_or_unknown_close_the_connection() {
-    let registry = Arc::new(Mutex::new(JobRegistry::new(
-        PoolTransactionCache::new(),
-        Some(MergeMiningCommitment::empty()),
-    )));
+    let registry = Arc::new(Mutex::new(
+        JobRegistry::new(
+            PoolTransactionCache::new(),
+            Some(MergeMiningCommitment::empty()),
+        )
+        .with_backward_compatible(true),
+    ));
     let mut fresh = Sv2Connection::new(registry);
     let request = Sv2Message {
+        channel_message: false,
         extension_type: EXTENSIONS_NEGOTIATION,
         message_type: REQUEST_EXTENSIONS,
         payload: extensions_payload(9, &[MERGE_DISCLOSURE_EXTENSION]),
@@ -1428,6 +1467,7 @@ async fn extension_messages_before_setup_or_unknown_close_the_connection() {
 
     let mut connection = mining_connection();
     let unknown = Sv2Message {
+        channel_message: false,
         extension_type: 0x0003,
         message_type: 0x00,
         payload: Vec::new(),
@@ -1445,10 +1485,13 @@ async fn extension_messages_before_setup_or_unknown_close_the_connection() {
 async fn a_bch_job_declaration_connection_is_granted_requested_payout_outputs() {
     let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
-    let registry = Arc::new(Mutex::new(JobRegistry::new(
-        PoolTransactionCache::new(),
-        Some(MergeMiningCommitment::empty()),
-    )));
+    let registry = Arc::new(Mutex::new(
+        JobRegistry::new(
+            PoolTransactionCache::new(),
+            Some(MergeMiningCommitment::empty()),
+        )
+        .with_backward_compatible(true),
+    ));
     let mut connection = Sv2Connection::new(registry);
     let mut setup =
         binary_sv2::to_bytes(test_sv2_setup(Protocol::JobDeclarationProtocol, 0)).unwrap();
@@ -1456,6 +1499,7 @@ async fn a_bch_job_declaration_connection_is_granted_requested_payout_outputs() 
         .handle_message(MESSAGE_TYPE_SETUP_CONNECTION, &mut setup)
         .unwrap();
     let request = Sv2Message {
+        channel_message: false,
         extension_type: EXTENSIONS_NEGOTIATION,
         message_type: REQUEST_EXTENSIONS,
         payload: extensions_payload(9, &[PAYOUT_OUTPUTS_EXTENSION]),
@@ -1484,21 +1528,24 @@ async fn a_bch_job_declaration_connection_is_granted_requested_payout_outputs() 
     assert!(connection.has_payout_outputs());
 }
 
-/// A Full-Template Job Declaration connection asking for `0x5052` and
-/// `0x4C54` together, as Knuth does, is granted both in one
-/// `RequestExtensions.Success`; a Coinbase-Only one gets `0x5052` alone.
+/// A Job Declaration connection asking for `0x5052` and `0x4C54` together,
+/// as Knuth does, is granted both in one `RequestExtensions.Success`, in
+/// Full-Template and in Coinbase-Only mode alike (CHIP-2026-12 Job
+/// Declaration Mode Granting Rules 1 and 2: on Coinbase-Only, `0x4C54`
+/// authorizes `0x0A` and chunked `0x5052` replies).
 #[tokio::test]
-async fn a_full_template_declarator_is_granted_large_templates_beside_payout_outputs() {
-    for (flags, granted) in [
-        (1, vec![PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION]),
-        (0, vec![PAYOUT_OUTPUTS_EXTENSION]),
-    ] {
+async fn a_declarator_in_either_mode_is_granted_large_templates_beside_payout_outputs() {
+    for flags in [1, 0] {
+        let granted = vec![PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION];
         let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
         let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
-        let registry = Arc::new(Mutex::new(JobRegistry::new(
-            PoolTransactionCache::new(),
-            Some(MergeMiningCommitment::empty()),
-        )));
+        let registry = Arc::new(Mutex::new(
+            JobRegistry::new(
+                PoolTransactionCache::new(),
+                Some(MergeMiningCommitment::empty()),
+            )
+            .with_backward_compatible(true),
+        ));
         let mut connection = Sv2Connection::new(registry);
         let mut setup =
             binary_sv2::to_bytes(test_sv2_setup(Protocol::JobDeclarationProtocol, flags)).unwrap();
@@ -1506,6 +1553,7 @@ async fn a_full_template_declarator_is_granted_large_templates_beside_payout_out
             .handle_message(MESSAGE_TYPE_SETUP_CONNECTION, &mut setup)
             .unwrap();
         let request = Sv2Message {
+            channel_message: false,
             extension_type: EXTENSIONS_NEGOTIATION,
             message_type: REQUEST_EXTENSIONS,
             payload: extensions_payload(9, &[PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION]),
@@ -1539,7 +1587,7 @@ async fn a_full_template_declarator_is_granted_large_templates_beside_payout_out
                 .concat()
             ]
         );
-        assert_eq!(connection.has_large_templates(), flags == 1);
+        assert!(connection.has_large_templates());
     }
 }
 
@@ -1547,10 +1595,13 @@ async fn a_full_template_declarator_is_granted_large_templates_beside_payout_out
 /// connection, as any unknown extension does.
 #[tokio::test]
 async fn a_large_templates_message_without_negotiation_closes_the_connection() {
-    let registry = Arc::new(Mutex::new(JobRegistry::new(
-        PoolTransactionCache::new(),
-        Some(MergeMiningCommitment::empty()),
-    )));
+    let registry = Arc::new(Mutex::new(
+        JobRegistry::new(
+            PoolTransactionCache::new(),
+            Some(MergeMiningCommitment::empty()),
+        )
+        .with_backward_compatible(true),
+    ));
     let mut connection = Sv2Connection::new(registry);
     let mut setup =
         binary_sv2::to_bytes(test_sv2_setup(Protocol::JobDeclarationProtocol, 1)).unwrap();
@@ -1558,6 +1609,7 @@ async fn a_large_templates_message_without_negotiation_closes_the_connection() {
         .handle_message(MESSAGE_TYPE_SETUP_CONNECTION, &mut setup)
         .unwrap();
     let page = Sv2Message {
+        channel_message: false,
         extension_type: LARGE_TEMPLATES_EXTENSION,
         message_type: crate::stratum::sv2::large_templates::DECLARE_MINING_JOB_TRANSACTIONS,
         payload: vec![2, 0, 0, 0, 0, 0],
@@ -1579,6 +1631,7 @@ async fn requested_payout_outputs_are_not_granted_to_mining_or_bitcoin_connectio
     let mut channels = MiningChannels::new(ctx.clone(), DEFAULT_VERSION_MASK);
     let mut mining = mining_connection();
     let both = Sv2Message {
+        channel_message: false,
         extension_type: EXTENSIONS_NEGOTIATION,
         message_type: REQUEST_EXTENSIONS,
         payload: extensions_payload(9, &[MERGE_DISCLOSURE_EXTENSION, PAYOUT_OUTPUTS_EXTENSION]),
@@ -1611,6 +1664,7 @@ async fn requested_payout_outputs_are_not_granted_to_mining_or_bitcoin_connectio
         .handle_message(MESSAGE_TYPE_SETUP_CONNECTION, &mut setup)
         .unwrap();
     let payout_outputs = Sv2Message {
+        channel_message: false,
         extension_type: EXTENSIONS_NEGOTIATION,
         message_type: REQUEST_EXTENSIONS,
         payload: extensions_payload(9, &[PAYOUT_OUTPUTS_EXTENSION]),
@@ -1643,10 +1697,13 @@ async fn requested_payout_outputs_are_not_granted_to_mining_or_bitcoin_connectio
 /// so does a pool-to-client message of the extension sent by a client.
 #[tokio::test]
 async fn requested_payout_outputs_messages_outside_the_extension_close_the_connection() {
-    let registry = Arc::new(Mutex::new(JobRegistry::new(
-        PoolTransactionCache::new(),
-        Some(MergeMiningCommitment::empty()),
-    )));
+    let registry = Arc::new(Mutex::new(
+        JobRegistry::new(
+            PoolTransactionCache::new(),
+            Some(MergeMiningCommitment::empty()),
+        )
+        .with_backward_compatible(true),
+    ));
     let mut connection = Sv2Connection::new(registry);
     let mut setup =
         binary_sv2::to_bytes(test_sv2_setup(Protocol::JobDeclarationProtocol, 0)).unwrap();
@@ -1654,6 +1711,7 @@ async fn requested_payout_outputs_messages_outside_the_extension_close_the_conne
         .handle_message(MESSAGE_TYPE_SETUP_CONNECTION, &mut setup)
         .unwrap();
     let request = Sv2Message {
+        channel_message: false,
         extension_type: PAYOUT_OUTPUTS_EXTENSION,
         message_type: REQUEST_PAYOUT_OUTPUTS,
         payload: test_payout_outputs_request(1, &[1; 32], test_bch_prepared().template(), 1, &[]),
@@ -1668,6 +1726,7 @@ async fn requested_payout_outputs_messages_outside_the_extension_close_the_conne
 
     assert!(connection.grant_payout_outputs());
     let stale = Sv2Message {
+        channel_message: false,
         extension_type: PAYOUT_OUTPUTS_EXTENSION,
         message_type: PAYOUT_OUTPUTS_STALE,
         payload: Vec::new(),
@@ -1686,10 +1745,13 @@ async fn requested_payout_outputs_messages_outside_the_extension_close_the_conne
 async fn an_unresolvable_verify_identity_is_invalid_request() {
     let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
-    let registry = Arc::new(Mutex::new(JobRegistry::new(
-        PoolTransactionCache::new(),
-        Some(MergeMiningCommitment::empty()),
-    )));
+    let registry = Arc::new(Mutex::new(
+        JobRegistry::new(
+            PoolTransactionCache::new(),
+            Some(MergeMiningCommitment::empty()),
+        )
+        .with_backward_compatible(true),
+    ));
     let mut connection = Sv2Connection::new(registry);
     let mut setup =
         binary_sv2::to_bytes(test_sv2_setup(Protocol::JobDeclarationProtocol, 0)).unwrap();
@@ -1697,6 +1759,7 @@ async fn an_unresolvable_verify_identity_is_invalid_request() {
         .handle_message(MESSAGE_TYPE_SETUP_CONNECTION, &mut setup)
         .unwrap();
     let negotiate = Sv2Message {
+        channel_message: false,
         extension_type: EXTENSIONS_NEGOTIATION,
         message_type: REQUEST_EXTENSIONS,
         payload: extensions_payload(9, &[PAYOUT_OUTPUTS_EXTENSION]),
@@ -1716,6 +1779,7 @@ async fn an_unresolvable_verify_identity_is_invalid_request() {
         .mining_job_token([0x11; 32], prepared.template().curtime)
         .unwrap();
     let verify = Sv2Message {
+        channel_message: false,
         extension_type: PAYOUT_OUTPUTS_EXTENSION,
         message_type: VERIFY_PAYOUT_OUTPUTS,
         payload: test_verify_payout_outputs_request(
@@ -1759,10 +1823,10 @@ async fn a_custom_job_on_a_token_of_a_closed_declarator_gets_an_error_reply() {
     let prepared = test_bch_prepared();
     let cache = PoolTransactionCache::new();
     cache.set_prepared(Arc::clone(&prepared));
-    let registry = Arc::new(Mutex::new(JobRegistry::new(
-        cache,
-        Some(MergeMiningCommitment::empty()),
-    )));
+    let registry = Arc::new(Mutex::new(
+        JobRegistry::new(cache, Some(MergeMiningCommitment::empty()))
+            .with_backward_compatible(true),
+    ));
     let declarator_with_token = || {
         let mut declarator = Sv2Connection::new(Arc::clone(&registry));
         let mut setup =
@@ -1790,6 +1854,7 @@ async fn a_custom_job_on_a_token_of_a_closed_declarator_gets_an_error_reply() {
         .handle_message(MESSAGE_TYPE_SETUP_CONNECTION, &mut setup)
         .unwrap();
     let custom_job = |token: Vec<u8>| Sv2Message {
+        channel_message: false,
         extension_type: 0,
         message_type: MESSAGE_TYPE_SET_CUSTOM_MINING_JOB,
         payload: test_bch_custom_job(
@@ -1885,6 +1950,7 @@ async fn noise_listener_answers_setup_connection_to_a_client_pinning_its_key() {
         Some(authority),
         None,
         true,
+        false,
         shutdown_receiver,
     ));
 
@@ -1916,6 +1982,7 @@ async fn a_client_pinning_another_authority_key_rejects_the_handshake() {
         Some(authority),
         None,
         true,
+        false,
         shutdown_receiver,
     ));
 
@@ -1955,6 +2022,7 @@ async fn served_listener_answers_setup_connection() {
         None,
         None,
         true,
+        false,
         shutdown_receiver,
     ));
 
@@ -2003,6 +2071,7 @@ async fn a_connection_over_the_shared_limit_is_closed() {
         None,
         None,
         true,
+        false,
         shutdown_receiver,
     ));
 
@@ -2061,6 +2130,7 @@ async fn an_extended_client_hears_why_its_channel_closes_when_the_coinbase_outgr
         Some(authority),
         None,
         true,
+        false,
         shutdown_receiver,
     ));
     let mut client = TestSv2Client::connect(address, authority.public_key).await;
