@@ -86,8 +86,9 @@ pub struct BlockTemplate<T = TemplateTransaction> {
     /// (`sizelimit / 141`). Bitcoin Core reports its sigop cost limit here.
     pub sigoplimit: u64,
     /// The size limit of the block the template builds, in bytes. On Bitcoin
-    /// Cash it is BCHN's next-block limit: a 32 MB floor that ABLA raises with
-    /// no fixed maximum, so it is held in 64 bits.
+    /// Cash it is BCHN's next-block limit: a floor of 32 MB per ten-minute
+    /// block (3.2 MB per one-minute block after CHIP-2025-03) that ABLA
+    /// raises with no fixed maximum, so it is held in 64 bits.
     pub sizelimit: u64,
     #[serde(default)]
     pub weightlimit: u32,

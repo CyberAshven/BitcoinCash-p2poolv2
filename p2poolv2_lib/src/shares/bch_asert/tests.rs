@@ -1579,3 +1579,38 @@ fn coinbase_maturity_counts_the_next_blocks_ticks() {
         199_470_000 + 499 * 60
     );
 }
+
+/// `BCH-02`: before CHIP-2025-03 a block may be dated two hours ahead of the
+/// node's clock, and not a second more.
+#[test]
+fn before_faster_blocks_a_block_may_be_two_hours_ahead() {
+    let now = 1_800_000_000;
+    let limit = max_block_time(false, now - 3_600, now);
+    assert_eq!(limit, now + 7_200);
+    assert!(now + 7_200 <= limit);
+    assert!(now + 7_201 > limit);
+}
+
+/// `BCH-02`: under CHIP-2025-03 a block may be dated twelve minutes ahead of
+/// the node's own clock, and not a second more.
+#[test]
+fn under_faster_blocks_a_block_may_be_twelve_minutes_ahead() {
+    let now = 1_800_000_000;
+    let limit = max_block_time(true, now - 300, now);
+    assert_eq!(limit, now + 720);
+    assert!(now + 721 > limit);
+    // A parent median exactly twelve minutes ahead is not past the bound.
+    assert_eq!(max_block_time(true, now + 720, now), now + 720);
+}
+
+/// The transition floor: a parent median past the twelve-minute bound
+/// admits exactly its own time plus one, and never more than two hours.
+#[test]
+fn the_transition_floor_admits_the_parent_median_plus_one() {
+    let now = 1_800_000_000;
+    assert_eq!(max_block_time(true, now + 721, now), now + 722);
+    assert_eq!(max_block_time(true, now + 7_198, now), now + 7_199);
+    assert_eq!(max_block_time(true, now + 7_199, now), now + 7_200);
+    assert_eq!(max_block_time(true, now + 7_200, now), now + 7_200);
+    assert_eq!(max_block_time(true, now + 9_000, now), now + 7_200);
+}

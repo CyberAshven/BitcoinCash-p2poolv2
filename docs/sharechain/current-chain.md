@@ -212,10 +212,18 @@ Each node checks carried headers itself, without asking BCHN:
   ([Share difficulty: ASERT](../difficulty_adjustment/asert.md)). Scalenet
   has no anchor here, so its headers are checked for links, proof of work and
   time only, and its windows are sized by the claimed nBits.
-- **Its timestamp** is at most two hours ahead of the node's clock, as BCHN
-  requires (`MAX_FUTURE_BLOCK_TIME` in BCHN's `src/chain.h`). Under
-  aserti3-2d every block's bits depend on timestamps, so without this limit a
-  fake branch could pick times that ease its bits.
+- **Its timestamp** is no later than the latest time BCHN allows a block on
+  its parent at the node's clock (`max_block_time`). Before CHIP-2025-03
+  that is two hours ahead (`MAX_FUTURE_BLOCK_TIME` in BCHN's `src/chain.h`).
+  Once the parent has a one-minute next interval it is twelve minutes
+  ahead, except while the parent's median time past is itself more than
+  twelve minutes ahead (blocks dated up to two hours ahead before
+  activation can push it there): then it is one second past that median,
+  at most two hours ahead, so the chain can move on. Under aserti3-2d every
+  block's bits depend on timestamps, so without this limit a fake branch
+  could pick times that ease its bits. A header refused for its time is
+  not marked bad: node clocks differ, and it passes once the clock catches
+  up, as in BCHN.
 
 A header that passes cost a full block of real proof of work. Upstream's
 design keeps about 8,400 headers; this fork's node keeps about 58 days,

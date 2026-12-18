@@ -125,7 +125,7 @@ work_target = NONE                                if D <= 1
 Citations: `sizing_difficulty`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:1835`;
 `paying_bch_prev`, `:1810`; `work_target`, `:2172`;
-`BchHeaderRules::sizing_bits`, `lib/shares/bch_headers.rs:350`. A network
+`BchHeaderRules::sizing_bits`, `lib/shares/bch_headers.rs:357`. A network
 whose header rules do not check nBits (scalenet) has no sizing bits and
 uses the claimed difficulty. With `work_target` NONE only the share cap
 bounds the window. "Header rules apply" means the node runs with its

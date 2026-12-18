@@ -408,6 +408,38 @@ pub fn divides_600(interval: i64) -> bool {
 /// 100 ten-minute blocks or 1,000 one-minute blocks.
 pub const BCH_COINBASE_MATURITY_TICKS: i64 = 60_000;
 
+/// How far ahead of the node's clock a block may be dated before
+/// CHIP-2025-03 activates: two hours (BCHN's `MAX_FUTURE_BLOCK_TIME`).
+pub const BCH_MAX_FUTURE_BLOCK_TIME: i64 = 2 * 60 * 60;
+
+/// How far ahead of the node's own clock a block may be dated once
+/// CHIP-2025-03 activates: twelve minutes.
+pub const BCH_FASTER_BLOCKS_FUTURE_BLOCK_TIME: i64 = 12 * 60;
+
+/// The latest time a Bitcoin Cash block may carry (CHIP-2025-03 `MaxTime`):
+/// the block's `future_time_limit`, for a block whose parent's median time
+/// past is `parent_median_time_past`, at `now` on the node's own clock.
+///
+/// `faster_blocks` is whether CHIP-2025-03 governs the block: its parent's
+/// next interval is below 600 ticks, as from the block after the activation
+/// block. Before that the limit is two hours ahead of `now`. After it, it is
+/// twelve minutes ahead, except that while the parent's median time past is
+/// itself more than twelve minutes ahead (blocks dated up to two hours ahead
+/// before activation can push the median there), the limit is the parent's
+/// median time past plus one, at most two hours ahead: the transition floor,
+/// which admits exactly the next valid time instead of stalling the chain.
+pub fn max_block_time(faster_blocks: bool, parent_median_time_past: i64, now: i64) -> i64 {
+    if !faster_blocks {
+        return now.saturating_add(BCH_MAX_FUTURE_BLOCK_TIME);
+    }
+    if parent_median_time_past > now.saturating_add(BCH_FASTER_BLOCKS_FUTURE_BLOCK_TIME) {
+        return now
+            .saturating_add(BCH_MAX_FUTURE_BLOCK_TIME)
+            .min(parent_median_time_past.saturating_add(1));
+    }
+    now.saturating_add(BCH_FASTER_BLOCKS_FUTURE_BLOCK_TIME)
+}
+
 /// The proof-of-work limit of mainnet, testnet3, testnet4, chipnet and
 /// scalenet: `00000000ffff...ff`, 2^224 - 1. Its compact form is
 /// [`BCH_POW_LIMIT_BITS`].
