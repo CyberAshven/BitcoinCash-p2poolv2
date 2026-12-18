@@ -111,8 +111,9 @@ Taking transactions in:
       per block; a commit whose bytes miss the next block is void.
 - [x] Reorgs: forget what a removed block brought, and hold again at once the
       payloads it had mined. The service reads every block since the last one
-      it saw and keeps what the last 10 blocks mined (BCHN's default
-      `-maxreorgdepth`). (PR #297)
+      it saw and keeps what each block mined until BCHN finalizes the block:
+      6,000 ticks deep (10 ten-minute or 100 one-minute blocks) and known for
+      two hours. (PR #297)
 - [x] The held store with a cap (8 MB by default), ordered by fee per byte;
       a full store pushes out only payloads paying less per byte. (PR #297)
 - [ ] Stores with caps for payloads waiting and without a verdict.

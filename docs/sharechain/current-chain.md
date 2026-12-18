@@ -223,9 +223,14 @@ counted in ticks (above), and adds the carried headers that pass.
 
 BCHN's finalization helps but does not replace the rule. By default BCHN
 refuses a reorg deeper than 6,000 ticks (`-maxreorgticks`, 10 ten-minute or
-100 one-minute blocks), which limits how long a hostile fork can stay
-competitive for the node's own BCHN. It says nothing about which block a peer's
-share builds on.
+100 one-minute blocks), and finalizes a block only once it has known the
+block's header for two hours (`-finalizationdelay`), so with one-minute blocks
+about 120 blocks stay open to a reorg. That limits how long a hostile fork can
+stay competitive for the node's own BCHN. It says nothing about which block a
+peer's share builds on. The node uses the same depth,
+`BCHN_FINALIZATION_TICKS` (`lib/shares/bch_asert.rs`), to stop rechecking a
+found pool block and for how long the out-of-band service remembers what a
+block mined.
 
 ## One-minute blocks
 

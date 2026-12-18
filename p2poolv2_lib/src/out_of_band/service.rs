@@ -26,8 +26,10 @@
 //!
 //! A payload leaves the store when a block on the active chain mines it.
 //! The service reads every block since the last one it saw, not only the
-//! tip, and keeps what the last [`REORG_DEPTH`] blocks mined: when a reorg
-//! takes one of them off the active chain, its payloads are held again at
+//! tip, and keeps what each block mined until BCHN would finalize the block:
+//! [`BCHN_FINALIZATION_TICKS`] deep (10 ten-minute or 100 one-minute
+//! blocks) and seen at least [`FINALIZATION_DELAY`] ago. When a reorg takes
+//! one of those blocks off the active chain, its payloads are held again at
 //! once, and then dropped as usual if the new chain spends their coins.
 
 use crate::config::BitcoinCashNetwork;
@@ -38,7 +40,7 @@ use crate::out_of_band::payload::Payload;
 use crate::out_of_band::proposal::proposal_block;
 use crate::out_of_band::rules::{self, Coin};
 use crate::out_of_band::template::{Room, with_payloads};
-use crate::shares::bch_asert::TickSchedule;
+use crate::shares::bch_asert::{BCHN_FINALIZATION_TICKS, TickSchedule};
 use crate::stratum::work::block_template::BlockTemplate;
 use crate::stratum::work::notify::{NotifyCmd, NotifyReceiver, NotifySender};
 use bitcoin::{Block, BlockHash, OutPoint, Txid};
@@ -49,6 +51,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
 /// Commands the service's handle can queue.
@@ -207,18 +210,43 @@ impl OutOfBandHandle {
     }
 }
 
-/// How many blocks deep a reorg can undo a mined payload: BCHN's default
-/// `-maxreorgdepth`. BCHN finalizes a block once this many blocks are on
-/// top of it and refuses a reorg that would replace it, so what it mined
-/// is not held again.
-pub const REORG_DEPTH: u32 = 10;
+/// How long BCHN has known a block's header before it may finalize the
+/// block (`-finalizationdelay`). With one-minute blocks this, not the
+/// depth, is what finalizes: two hours is about 120 blocks.
+pub const FINALIZATION_DELAY: Duration = Duration::from_secs(7_200);
+
+/// The most blocks read back from a new tip to the last block read: two
+/// hours of the shortest interval CHIP-2025-03 allows, six seconds.
+const MAX_BLOCKS_READ: usize = 1_200;
+
+/// A block of the active chain the service has read.
+#[derive(Debug, Clone)]
+struct ChainEntry {
+    hash: BlockHash,
+    height: u32,
+    /// Its ticks: the node's where it gives them, otherwise counted from
+    /// its parent's.
+    ticks: i64,
+    /// The ticks of the block after it.
+    next_interval: i64,
+    /// When the service first read it; BCHN saw its header no later.
+    seen: Instant,
+}
+
+impl ChainEntry {
+    /// Whether BCHN has finalized this block, with its tip at `tip_ticks`:
+    /// deep enough and known long enough. A reorg can no longer undo it.
+    fn is_final(&self, tip_ticks: i64, now: Instant) -> bool {
+        tip_ticks - self.ticks >= BCHN_FINALIZATION_TICKS
+            && now.duration_since(self.seen) >= FINALIZATION_DELAY
+    }
+}
 
 /// A payload a block on the active chain mined, kept while a reorg could
 /// still undo it.
 #[derive(Debug, Clone)]
 struct Mined {
-    block: BlockHash,
-    height: u32,
+    block: ChainEntry,
     payload: HeldPayload,
 }
 
@@ -244,9 +272,9 @@ pub struct OutOfBand {
     waiting: Option<Arc<BlockTemplate>>,
     /// Whether the relay or the notifier has stopped.
     stopped: bool,
-    /// The blocks of the active chain read so far, oldest first, at most
-    /// [`REORG_DEPTH`].
-    chain: VecDeque<BlockHash>,
+    /// The blocks of the active chain read so far, oldest first, back to
+    /// the newest one BCHN has finalized.
+    chain: VecDeque<ChainEntry>,
     /// What those blocks mined.
     mined: Vec<Mined>,
 }
@@ -374,26 +402,34 @@ impl OutOfBand {
     /// Follow the active chain to `tip`: hold again what blocks a reorg
     /// took off it had mined, then stop holding what the new blocks mined.
     /// Returns the payloads pushed out of a full store to make room.
+    ///
+    /// With nothing held and nothing mined only the headers are read, to
+    /// keep the chain without fetching blocks.
     async fn follow_chain(&mut self, tip: BlockHash) -> Vec<HeldPayload> {
-        if self.held.is_empty() && self.mined.is_empty() {
-            // Nothing to find in the blocks: only remember where the chain is.
-            self.chain.clear();
-            self.chain.push_back(tip);
-            return Vec::new();
-        }
+        // What became final since the last tip can no longer be undone.
+        self.forget_final(Instant::now());
+        let txids = !self.held.is_empty() || !self.mined.is_empty();
+        let oldest = self.chain.front().map(|entry| entry.height);
         // The new blocks, newest first, back to one already read.
         let mut new_blocks: Vec<(BlockHash, ChainBlock)> = Vec::new();
         let mut fork = None;
         let mut next = Some(tip);
         while let Some(hash) = next {
-            if self.chain.contains(&hash) {
-                fork = Some(hash);
+            if let Some(at) = self.chain.iter().position(|entry| entry.hash == hash) {
+                fork = Some(at);
                 break;
             }
-            if new_blocks.len() >= REORG_DEPTH as usize {
+            let read_enough = match (oldest, new_blocks.last()) {
+                // Nothing read yet: the tip alone.
+                (None, Some(_)) => true,
+                // The next block would be below every block read.
+                (Some(oldest), Some((_, last))) => last.height <= oldest,
+                _ => false,
+            };
+            if read_enough || new_blocks.len() >= MAX_BLOCKS_READ {
                 break;
             }
-            match self.node.block(hash).await {
+            match self.node.block(hash, txids).await {
                 Ok(block) => {
                     next = block.previous;
                     new_blocks.push((hash, block));
@@ -404,54 +440,91 @@ impl OutOfBand {
                 }
             }
         }
-        let undone = self.undone_blocks(fork).await;
+        let undone = match fork {
+            Some(at) => self
+                .chain
+                .split_off(at + 1)
+                .into_iter()
+                .map(|entry| entry.hash)
+                .collect(),
+            None => self.undone_without_fork().await,
+        };
         let pushed = self.hold_again(&undone);
-        let tip_height = new_blocks.first().map(|(_, block)| block.height);
+        let schedule = TickSchedule::for_network(self.settings.network);
+        let now = Instant::now();
         for (hash, block) in new_blocks.into_iter().rev() {
+            let ticks = block.ticks.unwrap_or_else(|| match self.chain.back() {
+                Some(parent) if block.previous == Some(parent.hash) => {
+                    parent.ticks + parent.next_interval
+                }
+                _ => schedule.ticks(block.height),
+            });
+            let next_interval = block.median_time_past.map_or_else(
+                || schedule.interval_after(block.height),
+                |median_time_past| schedule.interval_reached(median_time_past),
+            );
+            let entry = ChainEntry {
+                hash,
+                height: block.height,
+                ticks,
+                next_interval,
+                seen: now,
+            };
             for payload in self.held.remove_holding(&block.txids) {
                 info!("Held payload {} was mined in {hash}", payload.payload.id());
                 self.mined.push(Mined {
-                    block: hash,
-                    height: block.height,
+                    block: entry.clone(),
                     payload,
                 });
             }
-            self.chain.push_back(hash);
+            self.chain.push_back(entry);
         }
-        while self.chain.len() > REORG_DEPTH as usize {
-            self.chain.pop_front();
-        }
-        if let Some(tip_height) = tip_height {
-            self.mined
-                .retain(|mined| tip_height.saturating_sub(mined.height) < REORG_DEPTH);
-        }
+        self.forget_final(now);
         pushed
     }
 
-    /// The blocks read earlier that are no longer on the active chain.
-    /// With `fork`, the last block read that the new tip builds on, they
-    /// are the ones read after it. Without one the new blocks reach back
-    /// past every block read, so the node is asked about each block that
-    /// mined a payload.
-    async fn undone_blocks(&mut self, fork: Option<BlockHash>) -> HashSet<BlockHash> {
-        if let Some(fork) = fork {
-            let after = self
+    /// Forget the blocks BCHN has finalized under the newest block read,
+    /// and what they mined, keeping the newest block.
+    fn forget_final(&mut self, now: Instant) {
+        let Some(tip_ticks) = self.chain.back().map(|entry| entry.ticks) else {
+            return;
+        };
+        self.mined
+            .retain(|mined| !mined.block.is_final(tip_ticks, now));
+        while self.chain.len() > 1
+            && self
                 .chain
-                .iter()
-                .position(|hash| *hash == fork)
-                .map_or(self.chain.len(), |at| at + 1);
-            return self.chain.split_off(after).into_iter().collect();
+                .front()
+                .is_some_and(|entry| entry.is_final(tip_ticks, now))
+        {
+            self.chain.pop_front();
         }
+    }
+
+    /// The blocks that mined a payload and are no longer on the active
+    /// chain, when the new tip does not build on any block read: a reorg
+    /// deeper than every block read, or a block the node could not give.
+    /// The node is asked about each such block. The chain read so far is
+    /// dropped, and a block still on the active chain takes the node's
+    /// ticks for it, or the ones its height gives.
+    async fn undone_without_fork(&mut self) -> HashSet<BlockHash> {
         self.chain.clear();
+        let schedule = TickSchedule::for_network(self.settings.network);
         let mut undone = HashSet::new();
-        let blocks: HashSet<BlockHash> = self.mined.iter().map(|mined| mined.block).collect();
-        for hash in blocks {
-            match self.node.block(hash).await {
+        for mined in &mut self.mined {
+            match self.node.block(mined.block.hash, false).await {
                 Ok(block) if !block.active => {
-                    undone.insert(hash);
+                    undone.insert(mined.block.hash);
                 }
-                Ok(_) => {}
-                Err(error) => warn!("Cannot read block {hash} for a reorg: {error}"),
+                Ok(block) => {
+                    mined.block.ticks = block
+                        .ticks
+                        .unwrap_or_else(|| schedule.ticks(mined.block.height));
+                }
+                Err(error) => warn!(
+                    "Cannot read block {} for a reorg: {error}",
+                    mined.block.hash
+                ),
             }
         }
         undone
@@ -463,7 +536,7 @@ impl OutOfBand {
         let mut pushed = Vec::new();
         let (again, kept): (Vec<Mined>, Vec<Mined>) = std::mem::take(&mut self.mined)
             .into_iter()
-            .partition(|mined| undone.contains(&mined.block));
+            .partition(|mined| undone.contains(&mined.block.hash));
         self.mined = kept;
         for mined in again {
             let id = mined.payload.payload.id();
@@ -471,7 +544,7 @@ impl OutOfBand {
                 Ok(out) => {
                     info!(
                         "Holding payload {id} again: a reorg undid block {}",
-                        mined.block
+                        mined.block.hash
                     );
                     pushed.extend(out);
                 }
@@ -583,7 +656,7 @@ impl OutOfBand {
             payload.size(),
             check_time,
             template.coinbasevalue,
-            block_interval(self.settings.network, template.height),
+            block_interval(self.settings.network, template.mintime),
             route,
         );
         if fee < bar {
@@ -786,9 +859,13 @@ impl OutOfBand {
     }
 }
 
-/// How long a block at `height` takes on `network`.
-fn block_interval(network: BitcoinCashNetwork, height: u32) -> Duration {
-    let ticks = TickSchedule::for_network(network).interval_after(height.saturating_sub(1));
+/// How long the block of a template whose `mintime` is `mintime` takes on
+/// `network`. `mintime` is the parent's median time past plus one, which
+/// sets the block's interval (CHIP-2025-03), so a switch set by time, such
+/// as mainnet's, counts before any block is pinned to it.
+fn block_interval(network: BitcoinCashNetwork, mintime: u32) -> Duration {
+    let median_time_past = i64::from(mintime) - 1;
+    let ticks = TickSchedule::for_network(network).interval_reached(median_time_past);
     Duration::from_secs(u64::try_from(ticks).unwrap_or(600).max(1))
 }
 

@@ -182,8 +182,10 @@ genesis re-pin.
   dropped, new jobs without it go out at once and the job tracker forgets
   the jobs that held it. First seen holds; no replacement. A held
   transaction leaves the store when a block mines it; a reorg that undoes
-  that block within 10 blocks (BCHN's default `-maxreorgdepth`) holds it
-  again at once. On by default with
+  that block before BCHN finalizes it (6,000 ticks deep, 10 ten-minute or
+  100 one-minute blocks, and known for two hours) holds it again at once.
+  The bar's block interval follows the one-minute switch by median time
+  past. On by default with
   `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
   under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`
   shows what is held. Design and remaining work: `docs/out-of-band/`.

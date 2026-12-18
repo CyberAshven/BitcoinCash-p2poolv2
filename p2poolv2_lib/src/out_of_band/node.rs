@@ -32,7 +32,7 @@ pub enum Verdict {
 /// A block as the node sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainBlock {
-    /// Its txids, coinbase included.
+    /// Its txids, coinbase included; empty when only the header was read.
     pub txids: Vec<Txid>,
     /// The block it builds on; `None` for the genesis block.
     pub previous: Option<BlockHash>,
@@ -41,6 +41,12 @@ pub struct ChainBlock {
     /// Whether it is on the node's active chain. A reorg takes a block
     /// off it.
     pub active: bool,
+    /// Its ticks (CHIP-2025-03), where the node gives them: BCHN with
+    /// CHIP-2025-03 and Knuth do, BCHN 29.2.0 does not.
+    pub ticks: Option<i64>,
+    /// Its median time past, which sets the interval of the block after
+    /// it; Knuth does not give it.
+    pub median_time_past: Option<i64>,
 }
 
 /// The node calls the service makes.
@@ -51,8 +57,9 @@ pub trait OutOfBandNode: Send + Sync {
     async fn coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String>;
     /// Check `block` as a proposal, timing the check.
     async fn propose(&self, block: &Block) -> Verdict;
-    /// The block `hash`.
-    async fn block(&self, hash: BlockHash) -> Result<ChainBlock, String>;
+    /// The block `hash`, with its txids when `txids` is set and otherwise
+    /// from its header alone.
+    async fn block(&self, hash: BlockHash, txids: bool) -> Result<ChainBlock, String>;
 }
 
 /// The node behind the service: coin and block lookups on the node in
@@ -114,46 +121,64 @@ pub fn coin_from_gettxout(answer: &serde_json::Value) -> Result<Option<Coin>, St
     }))
 }
 
-/// Read `getblock`'s answer at verbosity 1 for the block `hash`. The node
-/// gives `confirmations` -1 for a block off its active chain.
-pub fn chain_block_from_getblock(
+/// The block `getblock` (verbosity 1) or, without `txids`, `getblockheader`
+/// (verbose) gave for `hash`: its txids, the previous block, its height,
+/// whether it is on the active chain (a block off it has `confirmations`
+/// -1), and its ticks and median time past where the node gives them.
+pub fn chain_block_from_answer(
     hash: BlockHash,
     answer: &serde_json::Value,
+    txids: bool,
 ) -> Result<ChainBlock, String> {
-    let txids = answer
-        .get("tx")
-        .and_then(|txids| txids.as_array())
-        .ok_or_else(|| format!("getblock {hash} gave no transactions"))?
-        .iter()
-        .map(|txid| {
-            txid.as_str()
-                .and_then(|txid| Txid::from_str(txid).ok())
-                .ok_or_else(|| format!("getblock {hash} gave a bad txid: {txid}"))
-        })
-        .collect::<Result<Vec<Txid>, String>>()?;
+    let txids = if txids {
+        answer
+            .get("tx")
+            .and_then(|txids| txids.as_array())
+            .ok_or_else(|| format!("getblock {hash} gave no transactions"))?
+            .iter()
+            .map(|txid| {
+                txid.as_str()
+                    .and_then(|txid| Txid::from_str(txid).ok())
+                    .ok_or_else(|| format!("getblock {hash} gave a bad txid: {txid}"))
+            })
+            .collect::<Result<Vec<Txid>, String>>()?
+    } else {
+        Vec::new()
+    };
     let previous = match answer.get("previousblockhash") {
         None => None,
         Some(previous) => Some(
             previous
                 .as_str()
                 .and_then(|previous| BlockHash::from_str(previous).ok())
-                .ok_or_else(|| format!("getblock {hash} gave a bad previous block: {previous}"))?,
+                .ok_or_else(|| format!("block {hash} gave a bad previous block: {previous}"))?,
         ),
     };
     let height = answer
         .get("height")
         .and_then(|height| height.as_u64())
         .and_then(|height| u32::try_from(height).ok())
-        .ok_or_else(|| format!("getblock {hash} gave no height"))?;
+        .ok_or_else(|| format!("block {hash} gave no height"))?;
     let confirmations = answer
         .get("confirmations")
         .and_then(|confirmations| confirmations.as_i64())
-        .ok_or_else(|| format!("getblock {hash} gave no confirmations"))?;
+        .ok_or_else(|| format!("block {hash} gave no confirmations"))?;
+    let optional = |field: &str| match answer.get(field) {
+        None => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| format!("block {hash} gave a bad {field}: {value}")),
+    };
+    let ticks = optional("ticks")?;
+    let median_time_past = optional("mediantime")?;
     Ok(ChainBlock {
         txids,
         previous,
         height,
         active: confirmations >= 0,
+        ticks,
+        median_time_past,
     })
 }
 
@@ -201,19 +226,22 @@ impl OutOfBandNode for RpcOutOfBandNode {
         }
     }
 
-    async fn block(&self, hash: BlockHash) -> Result<ChainBlock, String> {
+    async fn block(&self, hash: BlockHash, txids: bool) -> Result<ChainBlock, String> {
+        let hash_param = serde_json::Value::String(hash.to_string());
+        let (method, params) = if txids {
+            ("getblock", vec![hash_param, serde_json::Value::from(1)])
+        } else {
+            (
+                "getblockheader",
+                vec![hash_param, serde_json::Value::Bool(true)],
+            )
+        };
         let answer: serde_json::Value = self
             .lookups
-            .request(
-                "getblock",
-                vec![
-                    serde_json::Value::String(hash.to_string()),
-                    serde_json::Value::from(1),
-                ],
-            )
+            .request(method, params)
             .await
             .map_err(|error| error.to_string())?;
-        chain_block_from_getblock(hash, &answer)
+        chain_block_from_answer(hash, &answer, txids)
     }
 }
 

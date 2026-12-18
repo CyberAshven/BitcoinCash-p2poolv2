@@ -408,6 +408,12 @@ pub fn divides_600(interval: i64) -> bool {
 /// 100 ten-minute blocks or 1,000 one-minute blocks.
 pub const BCH_COINBASE_MATURITY_TICKS: i64 = 60_000;
 
+/// BCHN finalizes a block this many ticks deep and will not reorganise
+/// below it (`-maxreorgticks`, CHIP-2025-03): 10 ten-minute blocks or 100
+/// one-minute blocks. BCHN also waits until it has known the block's header
+/// for `-finalizationdelay` (two hours) before it finalizes it.
+pub const BCHN_FINALIZATION_TICKS: i64 = 6_000;
+
 /// The proof-of-work limit of mainnet, testnet3, testnet4, chipnet and
 /// scalenet: `00000000ffff...ff`, 2^224 - 1. Its compact form is
 /// [`BCH_POW_LIMIT_BITS`].

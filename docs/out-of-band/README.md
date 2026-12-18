@@ -242,8 +242,9 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   every template). A BCHN regtest test mines a refused transaction this way
   (`p2poolv2_tests/src/out_of_band_regtest_test.rs`).
 - A reorg that undoes a block that mined a held transaction holds it again at
-  once, for blocks the node has not finalized (10 deep, BCHN's default
-  `-maxreorgdepth`).
+  once, for blocks BCHN has not finalized: 6,000 ticks deep (10 ten-minute or
+  100 one-minute blocks, `-maxreorgticks`) and known for two hours
+  (`-finalizationdelay`), whichever is later.
 - P2PKH coins are taken by default, with double-spend proofs; only inputs
   signed with `SIGHASH_UTXOS` are refused (maintainer, 17 December).
 - Not built yet: sending double-spend proofs, notes and envelopes between pool

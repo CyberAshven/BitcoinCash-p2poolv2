@@ -67,12 +67,46 @@ fn getblock_gives_the_txids_previous_block_height_and_whether_it_is_active() {
         "previousblockhash": "01".repeat(32),
         "height": 103,
         "confirmations": 1,
+        "mediantime": 1_810_382_400,
     });
-    let block = chain_block_from_getblock(hash(2), &answer).unwrap();
+    let block = chain_block_from_answer(hash(2), &answer, true).unwrap();
     assert_eq!(block.txids, vec![Txid::from_str(&txid).unwrap()]);
     assert_eq!(block.previous, Some(hash(1)));
     assert_eq!(block.height, 103);
     assert!(block.active);
+    assert_eq!(block.median_time_past, Some(1_810_382_400));
+    // BCHN 29.2.0 gives no ticks.
+    assert_eq!(block.ticks, None);
+}
+
+#[test]
+fn a_node_with_one_minute_blocks_gives_the_block_ticks() {
+    // BCHN with CHIP-2025-03 and Knuth; Knuth gives no median time past.
+    let answer = json!({
+        "previousblockhash": "01".repeat(32),
+        "height": 332_451,
+        "confirmations": 1,
+        "ticks": 199_470_060,
+    });
+    let block = chain_block_from_answer(hash(2), &answer, false).unwrap();
+    assert_eq!(block.ticks, Some(199_470_060));
+    assert_eq!(block.median_time_past, None);
+}
+
+#[test]
+fn a_header_has_no_txids_and_needs_none() {
+    let answer = json!({
+        "previousblockhash": "01".repeat(32),
+        "height": 7,
+        "confirmations": 1,
+    });
+    assert!(
+        chain_block_from_answer(hash(2), &answer, false)
+            .unwrap()
+            .txids
+            .is_empty()
+    );
+    assert!(chain_block_from_answer(hash(2), &answer, true).is_err());
 }
 
 #[test]
@@ -85,7 +119,9 @@ fn a_block_off_the_active_chain_has_confirmations_minus_one() {
             "confirmations": confirmations,
         });
         assert_eq!(
-            chain_block_from_getblock(hash(2), &answer).unwrap().active,
+            chain_block_from_answer(hash(2), &answer, true)
+                .unwrap()
+                .active,
             active,
             "{confirmations}"
         );
@@ -96,7 +132,7 @@ fn a_block_off_the_active_chain_has_confirmations_minus_one() {
 fn the_genesis_block_has_no_previous_block() {
     let answer = json!({"tx": [], "height": 0, "confirmations": 9});
     assert_eq!(
-        chain_block_from_getblock(hash(2), &answer)
+        chain_block_from_answer(hash(2), &answer, true)
             .unwrap()
             .previous,
         None
@@ -115,14 +151,22 @@ fn getblock_without_a_field_or_with_a_bad_one_is_an_error() {
         let mut answer = good.clone();
         answer.as_object_mut().unwrap().remove(field);
         assert!(
-            chain_block_from_getblock(hash(2), &answer).is_err(),
+            chain_block_from_answer(hash(2), &answer, true).is_err(),
             "{field}"
         );
     }
     let mut answer = good.clone();
     answer["previousblockhash"] = json!("zz");
-    assert!(chain_block_from_getblock(hash(2), &answer).is_err());
-    let mut answer = good;
+    assert!(chain_block_from_answer(hash(2), &answer, true).is_err());
+    let mut answer = good.clone();
     answer["tx"] = json!(["zz"]);
-    assert!(chain_block_from_getblock(hash(2), &answer).is_err());
+    assert!(chain_block_from_answer(hash(2), &answer, true).is_err());
+    for field in ["ticks", "mediantime"] {
+        let mut answer = good.clone();
+        answer[field] = json!("soon");
+        assert!(
+            chain_block_from_answer(hash(2), &answer, true).is_err(),
+            "{field}"
+        );
+    }
 }

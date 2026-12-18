@@ -21,6 +21,10 @@ struct FakeNode {
     mined: Mutex<HashMap<BlockHash, Vec<Txid>>>,
     parents: Mutex<HashMap<BlockHash, (BlockHash, u32)>>,
     inactive: Mutex<HashSet<BlockHash>>,
+    /// Median times past by block; a block without one has none.
+    times: Mutex<HashMap<BlockHash, i64>>,
+    /// Ticks by block, as BCHN with CHIP-2025-03 and Knuth give them.
+    ticks: Mutex<HashMap<BlockHash, i64>>,
     proposals: Mutex<usize>,
     claims: Mutex<Vec<u64>>,
     no_verdict: Mutex<bool>,
@@ -87,20 +91,25 @@ impl OutOfBandNode for FakeNode {
         }
     }
 
-    async fn block(&self, hash: BlockHash) -> Result<ChainBlock, String> {
-        let txids = self
-            .mined
-            .lock()
-            .unwrap()
-            .get(&hash)
-            .cloned()
-            .unwrap_or_default();
+    async fn block(&self, hash: BlockHash, txids: bool) -> Result<ChainBlock, String> {
+        let txids = if txids {
+            self.mined
+                .lock()
+                .unwrap()
+                .get(&hash)
+                .cloned()
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let parent = self.parents.lock().unwrap().get(&hash).copied();
         Ok(ChainBlock {
             txids,
             previous: parent.map(|(parent, _)| parent),
             height: parent.map_or(0, |(_, height)| height),
             active: !self.inactive.lock().unwrap().contains(&hash),
+            ticks: self.ticks.lock().unwrap().get(&hash).copied(),
+            median_time_past: self.times.lock().unwrap().get(&hash).copied(),
         })
     }
 }
@@ -757,12 +766,59 @@ async fn a_payload_held_again_whose_coin_the_new_chain_spent_is_dropped() {
     assert!(!filled_with(&sent(&mut received), payload.compute_txid()));
 }
 
-/// Mine the payload in block 101, build `on_top` more blocks on it, then
-/// switch to a longer chain that replaces block 101. Returns whether the
-/// payload is held again.
-async fn held_again_after_a_reorg_with_blocks_on_top(on_top: u32) -> bool {
+/// How the blocks of a test chain come from the node.
+#[derive(Clone, Copy)]
+enum Blocks {
+    /// Ten-minute blocks, with no ticks and no median time past (BCHN
+    /// 29.2.0 before the switch gives a median time past; without one the
+    /// pins count).
+    TenMinutes,
+    /// One-minute blocks by median time past after mainnet's switch, with
+    /// no ticks: BCHN 29.2.0 after the switch.
+    OneMinuteByTime,
+    /// One-minute blocks whose ticks the node gives: BCHN with CHIP-2025-03
+    /// and Knuth.
+    OneMinuteTicks,
+}
+
+/// Mainnet's one-minute switch, 2027-05-15 12:00 UTC.
+const MAINNET_ONE_MINUTE: i64 = 1_810_382_400;
+
+/// Add block `hash` at `height` on `parent` in the way `blocks` says.
+fn add_chain_block(
+    node: &FakeNode,
+    blocks: Blocks,
+    hash: BlockHash,
+    parent: BlockHash,
+    height: u32,
+    txids: Vec<Txid>,
+) {
+    node.add_block(hash, parent, height, txids);
+    match blocks {
+        Blocks::TenMinutes => {}
+        Blocks::OneMinuteByTime => {
+            node.times
+                .lock()
+                .unwrap()
+                .insert(hash, MAINNET_ONE_MINUTE + i64::from(height));
+        }
+        Blocks::OneMinuteTicks => {
+            node.ticks
+                .lock()
+                .unwrap()
+                .insert(hash, 1_000_000 + 60 * i64::from(height));
+        }
+    }
+}
+
+/// Mine the payload in block 101, build `on_top` more blocks on it, let
+/// `known_for` pass, then switch to a longer chain that replaces block 101.
+/// Returns whether the payload is held again.
+async fn held_again_after_a_reorg(blocks: Blocks, on_top: u32, known_for: Duration) -> bool {
     let (node, mut service, mut received, payload) = holding_on_block_100().await;
-    node.add_block(
+    add_chain_block(
+        &node,
+        blocks,
         block_hash(101),
         block_hash(100),
         101,
@@ -770,7 +826,9 @@ async fn held_again_after_a_reorg_with_blocks_on_top(on_top: u32) -> bool {
     );
     let tip_height = 101 + on_top;
     for height in 101..tip_height {
-        node.add_block(
+        add_chain_block(
+            &node,
+            blocks,
             block_hash(height + 1),
             block_hash(height),
             height + 1,
@@ -783,13 +841,15 @@ async fn held_again_after_a_reorg_with_blocks_on_top(on_top: u32) -> bool {
                 template: template_on(block_hash(height)),
             })
             .await;
+        sent(&mut received);
     }
     assert_eq!(service.status().held, 0);
+    tokio::time::advance(known_for).await;
     // A competing chain from block 100 that is one block longer.
     let mut parent = block_hash(100);
     for height in 101..=tip_height + 1 {
-        let hash = block_hash(1_000 + height);
-        node.add_block(hash, parent, height, Vec::new());
+        let hash = block_hash(10_000 + height);
+        add_chain_block(&node, blocks, hash, parent, height, Vec::new());
         parent = hash;
     }
     for height in 101..=tip_height {
@@ -804,15 +864,44 @@ async fn held_again_after_a_reorg_with_blocks_on_top(on_top: u32) -> bool {
     service.status().held == 1
 }
 
-/// The node finalizes the block `REORG_DEPTH` below its tip
-/// (`-maxreorgdepth`), so a block with one block fewer on top can still be
+/// BCHN finalizes a block 6,000 ticks deep that it has known for two hours:
+/// 10 ten-minute blocks on top. One block fewer and it can still be
 /// replaced.
-#[tokio::test]
-async fn a_payload_in_a_block_the_node_can_still_replace_is_held_again_after_a_reorg() {
-    assert!(held_again_after_a_reorg_with_blocks_on_top(REORG_DEPTH - 1).await);
+#[tokio::test(start_paused = true)]
+async fn with_ten_minute_blocks_a_payload_is_final_under_ten_blocks() {
+    assert!(held_again_after_a_reorg(Blocks::TenMinutes, 9, FINALIZATION_DELAY).await);
+    assert!(!held_again_after_a_reorg(Blocks::TenMinutes, 10, FINALIZATION_DELAY).await);
 }
 
-#[tokio::test]
-async fn a_payload_in_a_block_the_node_has_finalized_is_not_held_again() {
-    assert!(!held_again_after_a_reorg_with_blocks_on_top(REORG_DEPTH).await);
+/// After the switch 6,000 ticks are 100 one-minute blocks, counted from the
+/// median time past when the node gives no ticks.
+#[tokio::test(start_paused = true)]
+async fn with_one_minute_blocks_a_payload_is_final_under_a_hundred_blocks() {
+    assert!(held_again_after_a_reorg(Blocks::OneMinuteByTime, 99, FINALIZATION_DELAY).await);
+    assert!(!held_again_after_a_reorg(Blocks::OneMinuteByTime, 100, FINALIZATION_DELAY).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_ticks_the_node_gives_set_the_depth() {
+    assert!(held_again_after_a_reorg(Blocks::OneMinuteTicks, 99, FINALIZATION_DELAY).await);
+    assert!(!held_again_after_a_reorg(Blocks::OneMinuteTicks, 100, FINALIZATION_DELAY).await);
+}
+
+/// Deep enough is not enough: BCHN waits two hours after it first sees a
+/// header, so 100 one-minute blocks found in less than that can still be
+/// replaced.
+#[tokio::test(start_paused = true)]
+async fn a_block_known_for_less_than_two_hours_is_not_final() {
+    let short = FINALIZATION_DELAY - Duration::from_secs(1);
+    assert!(held_again_after_a_reorg(Blocks::OneMinuteTicks, 100, short).await);
+    assert!(held_again_after_a_reorg(Blocks::TenMinutes, 10, short).await);
+}
+
+#[test]
+fn the_bar_takes_the_interval_from_the_parent_median_time_past() {
+    let mainnet = BitcoinCashNetwork::Mainnet;
+    let before = u32::try_from(MAINNET_ONE_MINUTE).unwrap();
+    // mintime is the parent's median time past plus one.
+    assert_eq!(block_interval(mainnet, before), Duration::from_secs(600));
+    assert_eq!(block_interval(mainnet, before + 1), Duration::from_secs(60));
 }
