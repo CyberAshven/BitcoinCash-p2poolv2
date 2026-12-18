@@ -390,6 +390,10 @@ port = 46884
 # lock of the node templates come from.
 # check_on_submit_node = true
 # max_held_bytes = 8000000
+# Transactions that passed but wait for room or for a reorg, and those the
+# checking node gave no verdict on yet, each kept up to this many bytes.
+# max_waiting_bytes = 8000000
+# max_unchecked_bytes = 8000000
 # max_payloads = 20
 # max_check_ms = 1000
 # max_inputs = 500

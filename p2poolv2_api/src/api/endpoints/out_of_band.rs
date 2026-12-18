@@ -8,10 +8,11 @@
 //! its own fee (`p2poolv2_lib::out_of_band`, `docs/out-of-band/`). `GET
 //! /out_of_band` reports what the service holds.
 //!
-//! The answer to a submission is the service's: held, with the fee and the
-//! bar it cleared, or refused with the reason. A refusal that is no
-//! verdict (no template yet, the node did not answer) is a 503: send it
-//! again.
+//! The answer to a submission is the service's: taken, with the fee, the
+//! bar it cleared and where it went (`placed`: `held`, or `waiting` for
+//! room), or refused with the reason. No verdict yet (no template, the node
+//! did not answer) is a 503: the service keeps the transaction and checks it
+//! again with the next template, unless the reason says to send it again.
 
 use crate::api::error::ApiError;
 use crate::api::server::AppState;

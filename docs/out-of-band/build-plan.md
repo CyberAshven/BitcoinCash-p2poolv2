@@ -116,7 +116,15 @@ Taking transactions in:
       two hours. (PR #297)
 - [x] The held store with a cap (8 MB by default), ordered by fee per byte;
       a full store pushes out only payloads paying less per byte. (PR #297)
-- [ ] Stores with caps for payloads waiting and without a verdict.
+- [x] Stores with caps for payloads waiting and without a verdict, 8 MB
+      each. Waiting: passed every check but not held (the store full of
+      payloads paying as much per byte or more, pushed out by one paying
+      more, or a coin found spent, remembered until that spend is final in
+      case a reorg brings the coin back); the lowest fee per byte is
+      forgotten. Without a verdict: checked again with the next template;
+      the oldest is forgotten. Second looks after a new block or when a hold
+      ends take only free room, and a template costs at most one look
+      without an answer. (PR #297)
 
 Judging a payload:
 

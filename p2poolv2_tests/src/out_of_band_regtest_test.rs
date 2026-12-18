@@ -34,6 +34,7 @@ use bitcoindrpc::BitcoinRpcConfig;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
+use p2poolv2_lib::out_of_band::kept::{DEFAULT_MAX_UNCHECKED_BYTES, DEFAULT_MAX_WAITING_BYTES};
 use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
 use p2poolv2_lib::out_of_band::rules::DEFAULT_MAX_INPUTS;
 use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandSettings, run_out_of_band};
@@ -185,6 +186,8 @@ async fn node_regtest_out_of_band_mines_a_refused_transaction() {
         room: Room::default(),
         max_inputs: DEFAULT_MAX_INPUTS,
         max_held_bytes: DEFAULT_MAX_HELD_BYTES,
+        max_waiting_bytes: DEFAULT_MAX_WAITING_BYTES,
+        max_unchecked_bytes: DEFAULT_MAX_UNCHECKED_BYTES,
         network: BitcoinCashNetwork::Regtest,
     };
     let (handle, commands) = OutOfBandHandle::new();
@@ -320,6 +323,8 @@ async fn node_regtest_out_of_band_mines_a_refused_transaction() {
     assert!(template.transactions.is_empty());
     let status = handle.status().await.unwrap();
     assert_eq!((status.held, status.in_work), (0, 0));
+    // Remembered in case a reorg takes the public spend out.
+    assert_eq!(status.waiting, 1);
 
     // The same payload is now a lost race.
     let refused = handle

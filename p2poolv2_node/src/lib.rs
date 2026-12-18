@@ -890,6 +890,8 @@ fn start_out_of_band(
         },
         max_inputs: settings.max_inputs,
         max_held_bytes: settings.max_held_bytes,
+        max_waiting_bytes: settings.max_waiting_bytes,
+        max_unchecked_bytes: settings.max_unchecked_bytes,
         network,
     };
     let (handle, commands) = OutOfBandHandle::new();

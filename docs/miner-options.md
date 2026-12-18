@@ -294,6 +294,7 @@ Set by the operator under `[out_of_band]`:
 | `zmqpubrawtx` | The node's raw transaction feed. When a public payment spends a coin a held transaction spends, the node drops it, sends new jobs without it and forgets the jobs that held it: at once with the feed, at the next template without it. |
 | `max_payloads`, `max_check_ms` | How many held transactions one job carries, and how much check time they may add to a block, at most: 20 and one second by default. |
 | `max_held_bytes`, `max_inputs` | Bytes of held transactions (8 MB) and inputs per transaction (500), at most. |
+| `max_waiting_bytes`, `max_unchecked_bytes` | Bytes of transactions that passed but wait (for room, or for a reorg to bring back a spent coin) and of those the checking node gave no verdict on yet, 8 MB each. A waiting transaction is held once there is room; one without a verdict is checked again with the next template. |
 | `ordinary_fee_per_kb`, `round_trip_ms`, `bandwidth_mbit`, `hops`, `margin` | The bar: the least fee a transaction pays, its cost in orphan risk to every miner in the window, times the margin. |
 
 Each block's coinbase pays the miners in the PPLNS window directly; the

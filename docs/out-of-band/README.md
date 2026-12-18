@@ -245,6 +245,10 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   once, for blocks BCHN has not finalized: 6,000 ticks deep (10 ten-minute or
   100 one-minute blocks, `-maxreorgticks`) and known for two hours
   (`-finalizationdelay`), whichever is later.
+- A transaction that passed but finds the held store full waits, as does one
+  pushed out of it or dropped for a spent coin; it is held once there is room
+  or the coin is back. One the node gave no verdict on is checked again with
+  the next template. Each store keeps 8 MB.
 - P2PKH coins are taken by default, with double-spend proofs; only inputs
   signed with `SIGHASH_UTXOS` are refused (maintainer, 17 December).
 - Not built yet: sending double-spend proofs, notes and envelopes between pool

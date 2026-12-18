@@ -185,7 +185,14 @@ genesis re-pin.
   that block before BCHN finalizes it (6,000 ticks deep, 10 ten-minute or
   100 one-minute blocks, and known for two hours) holds it again at once.
   The bar's block interval follows the one-minute switch by median time
-  past. On by default with
+  past. A transaction that passed every check but finds the store full of
+  ones paying as much per byte or more, is pushed out by one paying more,
+  or is dropped for a spent coin waits (8 MB, `max_waiting_bytes`) and is
+  held once there is room or a reorg brings the coin back; `POST
+  /out_of_band` answers `placed: "waiting"` for it. One the node gave no
+  verdict on is kept (8 MB, `max_unchecked_bytes`) and checked again with
+  the next template, at most one unanswered check per template. On by
+  default with
   `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
   under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`
   shows what is held. Design and remaining work: `docs/out-of-band/`.

@@ -30,6 +30,8 @@
 //!   the payload, or of a whole template with every held payload.
 //! - [`held`]: the payloads that passed, first seen first, ordered by fee per
 //!   byte, with a cap on what is kept.
+//! - [`kept`]: payloads kept for another look: those that passed but are not
+//!   held (waiting), and those the node gave no verdict on.
 //! - [`template`]: a template with the held payloads inserted in canonical
 //!   order, within one block's room.
 //!
@@ -38,6 +40,7 @@
 
 pub mod bar;
 pub mod held;
+pub mod kept;
 pub mod mempool_feed;
 pub mod node;
 pub mod payload;

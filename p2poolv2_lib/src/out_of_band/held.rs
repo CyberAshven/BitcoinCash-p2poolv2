@@ -41,7 +41,7 @@ pub struct HeldPayload {
 impl HeldPayload {
     /// Fee per byte, compared exactly: `self.fee / self.size` against
     /// `other.fee / other.size` by cross-multiplying.
-    fn cmp_fee_rate(&self, other: &Self) -> Ordering {
+    pub(crate) fn cmp_fee_rate(&self, other: &Self) -> Ordering {
         let mine = u128::from(self.fee) * u128::from(other.payload.size());
         let theirs = u128::from(other.fee) * u128::from(self.payload.size());
         mine.cmp(&theirs)
@@ -260,6 +260,12 @@ impl HeldSet {
         ids.sort();
         ids.dedup();
         ids.iter().filter_map(|id| self.remove(id)).collect()
+    }
+
+    /// Whether `size` more bytes fit in the store without pushing a held
+    /// payload out.
+    pub fn has_room_for(&self, size: u64) -> bool {
+        self.bytes.saturating_add(size) <= self.max_bytes
     }
 
     /// The held payloads in the order templates take them.

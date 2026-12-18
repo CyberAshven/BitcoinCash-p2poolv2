@@ -120,6 +120,8 @@ fn settings() -> OutOfBandSettings {
         room: Room::default(),
         max_inputs: rules::DEFAULT_MAX_INPUTS,
         max_held_bytes: crate::out_of_band::held::DEFAULT_MAX_HELD_BYTES,
+        max_waiting_bytes: crate::out_of_band::kept::DEFAULT_MAX_WAITING_BYTES,
+        max_unchecked_bytes: crate::out_of_band::kept::DEFAULT_MAX_UNCHECKED_BYTES,
         network: BitcoinCashNetwork::Regtest,
     }
 }
@@ -127,8 +129,15 @@ fn settings() -> OutOfBandSettings {
 const COIN_VALUE: u64 = 5_000_000;
 
 fn service(node: Arc<FakeNode>) -> (OutOfBand, mpsc::Receiver<NotifyCmd>) {
+    service_with(node, settings())
+}
+
+fn service_with(
+    node: Arc<FakeNode>,
+    settings: OutOfBandSettings,
+) -> (OutOfBand, mpsc::Receiver<NotifyCmd>) {
     let (output, received) = mpsc::channel(64);
-    (OutOfBand::new(node, settings(), output), received)
+    (OutOfBand::new(node, settings, output), received)
 }
 
 fn sent(received: &mut mpsc::Receiver<NotifyCmd>) -> Vec<NotifyCmd> {
@@ -307,26 +316,73 @@ async fn an_invalid_payload_is_refused_with_the_node_reason() {
 }
 
 #[tokio::test]
-async fn no_template_and_no_verdict_ask_to_send_again() {
+async fn a_payload_with_no_template_yet_is_kept_and_held_with_the_first_template() {
     let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
     let (mut service, _received) = service(Arc::clone(&node));
     let payload = tx(&[coin(1, 0)], &[1_000]);
-    assert!(matches!(
-        submit(&mut service, &payload).await,
-        Err(Refused::NoVerdict(_))
-    ));
+    match submit(&mut service, &payload).await {
+        Err(Refused::NoVerdict(reason)) => assert!(reason.contains("kept"), "{reason}"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(service.status().unchecked, 1);
     service
         .on_template_command(NotifyCmd::SendToAll {
             template: Arc::new(template(&[])),
         })
         .await;
+    assert_eq!(service.status().unchecked, 0);
+    assert_eq!(service.status().held, 1);
+}
+
+#[tokio::test]
+async fn a_payload_the_node_gives_no_verdict_on_is_checked_again_until_it_answers() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (mut service, _received) = service(Arc::clone(&node));
+    let next = || NotifyCmd::SendToAll {
+        template: Arc::new(template(&[])),
+    };
+    service.on_template_command(next()).await;
     *node.no_verdict.lock().unwrap() = true;
+    let payload = tx(&[coin(1, 0)], &[1_000]);
     assert!(matches!(
         submit(&mut service, &payload).await,
         Err(Refused::NoVerdict(_))
     ));
+    // Still no answer: still kept, one more try counted.
+    service.on_template_command(next()).await;
+    let id = payload.compute_txid();
+    assert_eq!(service.unchecked.get(&id).unwrap().tries, 1);
     *node.no_verdict.lock().unwrap() = false;
-    assert!(submit(&mut service, &payload).await.is_ok());
+    service.on_template_command(next()).await;
+    assert_eq!(service.status().unchecked, 0);
+    assert_eq!(service.status().held, 1);
+    // Sent again once held, it is held already.
+    assert!(matches!(
+        submit(&mut service, &payload).await,
+        Err(Refused::Held(_))
+    ));
+}
+
+#[tokio::test]
+async fn a_template_costs_at_most_one_look_without_an_answer() {
+    let node = Arc::new(
+        FakeNode::default()
+            .with_coin(coin(1, 0), COIN_VALUE)
+            .with_coin(coin(2, 0), COIN_VALUE),
+    );
+    let (mut service, _received) = service(Arc::clone(&node));
+    let next = || NotifyCmd::SendToAll {
+        template: Arc::new(template(&[])),
+    };
+    service.on_template_command(next()).await;
+    *node.no_verdict.lock().unwrap() = true;
+    for seed in [1, 2] {
+        let _ = submit(&mut service, &tx(&[coin(seed, 0)], &[1_000])).await;
+    }
+    assert_eq!(service.status().unchecked, 2);
+    let before = node.proposals();
+    service.on_template_command(next()).await;
+    assert_eq!(node.proposals(), before + 1);
 }
 
 #[tokio::test]
@@ -904,4 +960,176 @@ fn the_bar_takes_the_interval_from_the_parent_median_time_past() {
     // mintime is the parent's median time past plus one.
     assert_eq!(block_interval(mainnet, before), Duration::from_secs(600));
     assert_eq!(block_interval(mainnet, before + 1), Duration::from_secs(60));
+}
+
+/// A held store with room for exactly one test payload: they are all one
+/// input and one output, so all the same size.
+fn one_payload_store() -> OutOfBandSettings {
+    let size = Payload::from_transactions(vec![tx(&[coin(1, 0)], &[1_000])])
+        .unwrap()
+        .size();
+    OutOfBandSettings {
+        max_held_bytes: size,
+        ..settings()
+    }
+}
+
+#[tokio::test]
+async fn a_payload_that_finds_the_store_full_waits_and_is_held_once_there_is_room() {
+    let node = Arc::new(
+        FakeNode::default()
+            .with_coin(coin(1, 0), COIN_VALUE)
+            .with_coin(coin(2, 0), COIN_VALUE),
+    );
+    let (mut service, mut received) = service_with(Arc::clone(&node), one_payload_store());
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: template_on(block_hash(100)),
+        })
+        .await;
+    let first = tx(&[coin(1, 0)], &[1_000]);
+    assert_eq!(
+        submit(&mut service, &first).await.unwrap().placed,
+        Placed::Held
+    );
+    let second = tx(&[coin(2, 0)], &[1_000_000]);
+    let accepted = submit(&mut service, &second).await.unwrap();
+    assert_eq!(accepted.placed, Placed::Waiting);
+    assert_eq!(service.status().waiting, 1);
+    assert_eq!(service.status().largest_waiting_fee, accepted.fee);
+    // A new block without the first: no room, and a second look pushes
+    // nothing out.
+    node.add_block(block_hash(101), block_hash(100), 101, Vec::new());
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: template_on(block_hash(101)),
+        })
+        .await;
+    assert_eq!(service.status().waiting, 1);
+    // A block mines the first: the second takes its room.
+    node.add_block(
+        block_hash(102),
+        block_hash(101),
+        102,
+        vec![first.compute_txid()],
+    );
+    sent(&mut received);
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: template_on(block_hash(102)),
+        })
+        .await;
+    assert_eq!(service.status().waiting, 0);
+    assert_eq!(service.status().held, 1);
+    assert!(filled_with(&sent(&mut received), second.compute_txid()));
+}
+
+#[tokio::test]
+async fn a_payload_pushed_out_of_a_full_store_waits_instead_of_being_forgotten() {
+    let node = Arc::new(
+        FakeNode::default()
+            .with_coin(coin(1, 0), COIN_VALUE)
+            .with_coin(coin(2, 0), COIN_VALUE),
+    );
+    let (mut service, _received) = service_with(Arc::clone(&node), one_payload_store());
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: template_on(block_hash(100)),
+        })
+        .await;
+    let cheap = tx(&[coin(1, 0)], &[1_000_000]);
+    submit(&mut service, &cheap).await.unwrap();
+    let dear = tx(&[coin(2, 0)], &[1_000]);
+    assert_eq!(
+        submit(&mut service, &dear).await.unwrap().placed,
+        Placed::Held
+    );
+    assert_eq!(service.status().held, 1);
+    assert!(service.waiting_payloads.contains(&cheap.compute_txid()));
+}
+
+#[tokio::test]
+async fn a_payload_dropped_for_a_spent_coin_is_held_again_when_a_reorg_brings_the_coin_back() {
+    let (node, mut service, _received, payload) = holding_on_block_100().await;
+    node.spend(&coin(1, 0));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: template_on(block_hash(100)),
+        })
+        .await;
+    assert_eq!(service.status().held, 0);
+    assert_eq!(service.status().waiting, 1);
+    // Sent again meanwhile, it is a lost race.
+    assert!(matches!(
+        submit(&mut service, &payload).await,
+        Err(Refused::LostRace(_))
+    ));
+    // Still spent on the next block: it keeps waiting.
+    node.add_block(block_hash(101), block_hash(100), 101, Vec::new());
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: template_on(block_hash(101)),
+        })
+        .await;
+    assert_eq!(service.status().waiting, 1);
+    // A reorg takes the spend out: the coin is back, and so is the payload.
+    node.add_block(block_hash(201), block_hash(100), 101, Vec::new());
+    node.add_block(block_hash(202), block_hash(201), 102, Vec::new());
+    node.inactive.lock().unwrap().insert(block_hash(101));
+    node.coins.lock().unwrap().insert(
+        coin(1, 0),
+        Coin {
+            value: COIN_VALUE,
+            script_pubkey: other_script(),
+            confirmations: 6,
+        },
+    );
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: template_on(block_hash(202)),
+        })
+        .await;
+    assert_eq!(service.status().waiting, 0);
+    assert_eq!(service.status().held, 1);
+    assert!(service.held.holding(&payload.compute_txid()).is_some());
+}
+
+/// Hold a payload on block 100, spend its coin, then build `blocks`
+/// ten-minute blocks and let `known_for` pass. Returns whether the payload
+/// is still remembered.
+async fn remembered_after(blocks: u32, known_for: Duration) -> bool {
+    let (node, mut service, mut received, _payload) = holding_on_block_100().await;
+    node.add_block(block_hash(100), block_hash(99), 100, Vec::new());
+    node.spend(&coin(1, 0));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: template_on(block_hash(100)),
+        })
+        .await;
+    assert_eq!(service.status().waiting, 1);
+    tokio::time::advance(known_for).await;
+    for height in 101..=100 + blocks {
+        node.add_block(
+            block_hash(height),
+            block_hash(height - 1),
+            height,
+            Vec::new(),
+        );
+        service
+            .on_template_command(NotifyCmd::SendToAll {
+                template: template_on(block_hash(height)),
+            })
+            .await;
+        sent(&mut received);
+    }
+    service.status().waiting == 1
+}
+
+/// A spend found on block 100 is final once BCHN would finalize every block
+/// since: 6,000 ticks on top, known for two hours.
+#[tokio::test(start_paused = true)]
+async fn a_payload_whose_coin_was_spent_is_forgotten_once_the_spend_is_final() {
+    assert!(remembered_after(9, FINALIZATION_DELAY).await);
+    assert!(!remembered_after(10, FINALIZATION_DELAY).await);
+    assert!(remembered_after(10, FINALIZATION_DELAY - Duration::from_secs(1)).await);
 }

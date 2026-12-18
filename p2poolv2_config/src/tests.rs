@@ -376,6 +376,8 @@ fn out_of_band_is_on_with_the_lab_defaults_when_the_section_is_absent() {
     assert!(config.out_of_band.check_on_submit_node);
     assert_eq!(config.out_of_band.zmqpubrawtx, None);
     assert_eq!(config.out_of_band.max_held_bytes, 8_000_000);
+    assert_eq!(config.out_of_band.max_waiting_bytes, 8_000_000);
+    assert_eq!(config.out_of_band.max_unchecked_bytes, 8_000_000);
     assert_eq!(config.out_of_band.max_payloads, 20);
     assert_eq!(config.out_of_band.max_check_ms, 1_000);
     assert_eq!(config.out_of_band.max_inputs, 500);
@@ -392,7 +394,7 @@ fn out_of_band_section_values_are_parsed() {
     let out_of_band: OutOfBandConfig = config::Config::builder()
         .add_source(config::File::from_str(
             "enabled = false\nzmqpubrawtx = \"tcp://127.0.0.1:28332\"\ncheck_on_submit_node = false\n\
-             max_held_bytes = 1000\nmax_payloads = 2\nmax_check_ms = 50\nmax_inputs = 9\n\
+             max_held_bytes = 1000\nmax_waiting_bytes = 2000\nmax_unchecked_bytes = 3000\nmax_payloads = 2\nmax_check_ms = 50\nmax_inputs = 9\n\
              ordinary_fee_per_kb = 2000\nround_trip_ms = 50\nbandwidth_mbit = 1000\nhops = 3\n\
              margin = 1.5\nenvelope_surcharge_percent = 50\n",
             config::FileFormat::Toml,
@@ -408,6 +410,8 @@ fn out_of_band_section_values_are_parsed() {
             zmqpubrawtx: Some("tcp://127.0.0.1:28332".to_string()),
             check_on_submit_node: false,
             max_held_bytes: 1_000,
+            max_waiting_bytes: 2_000,
+            max_unchecked_bytes: 3_000,
             max_payloads: 2,
             max_check_ms: 50,
             max_inputs: 9,

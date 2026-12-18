@@ -2128,6 +2128,14 @@ pub struct OutOfBandConfig {
     /// Bytes of held transactions at most.
     #[serde(default = "default_out_of_band_max_held_bytes")]
     pub max_held_bytes: u64,
+    /// Bytes of transactions that passed every check but are not held, at
+    /// most: no room, or a coin found spent that a reorg could bring back.
+    #[serde(default = "default_out_of_band_max_held_bytes")]
+    pub max_waiting_bytes: u64,
+    /// Bytes of transactions the checking node gave no verdict on yet, at
+    /// most.
+    #[serde(default = "default_out_of_band_max_held_bytes")]
+    pub max_unchecked_bytes: u64,
     /// Held payloads one template takes at most.
     #[serde(default = "default_out_of_band_max_payloads")]
     pub max_payloads: usize,
@@ -2163,7 +2171,8 @@ fn default_true() -> bool {
     true
 }
 
-/// The lab's cap on held payloads.
+/// The lab's cap on held payloads, and on waiting payloads and those
+/// without a verdict, each.
 fn default_out_of_band_max_held_bytes() -> u64 {
     8_000_000
 }
@@ -2217,6 +2226,8 @@ impl Default for OutOfBandConfig {
             zmqpubrawtx: None,
             check_on_submit_node: true,
             max_held_bytes: default_out_of_band_max_held_bytes(),
+            max_waiting_bytes: default_out_of_band_max_held_bytes(),
+            max_unchecked_bytes: default_out_of_band_max_held_bytes(),
             max_payloads: default_out_of_band_max_payloads(),
             max_check_ms: default_out_of_band_max_check_ms(),
             max_inputs: default_out_of_band_max_inputs(),

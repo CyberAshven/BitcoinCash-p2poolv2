@@ -34,7 +34,8 @@
 
 use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::bar::{BarSettings, Route};
-use crate::out_of_band::held::{HeldPayload, HeldSet};
+use crate::out_of_band::held::{HeldPayload, HeldSet, HoldError};
+use crate::out_of_band::kept::{Spent, Unchecked, UncheckedSet, Waiting, WaitingSet};
 use crate::out_of_band::node::{ChainBlock, OutOfBandNode, Verdict};
 use crate::out_of_band::payload::Payload;
 use crate::out_of_band::proposal::proposal_block;
@@ -72,6 +73,10 @@ pub struct OutOfBandSettings {
     pub max_inputs: usize,
     /// Bytes of payloads held at most.
     pub max_held_bytes: u64,
+    /// Bytes of payloads that passed but are not held, at most.
+    pub max_waiting_bytes: u64,
+    /// Bytes of payloads without a verdict, at most.
+    pub max_unchecked_bytes: u64,
     /// The chain, for the block interval the bar is worked out over.
     pub network: BitcoinCashNetwork,
 }
@@ -91,6 +96,19 @@ pub struct Accepted {
     pub bar: u64,
     /// How long its proposal took, in milliseconds.
     pub check_ms: u64,
+    /// Whether it is held, or waits for room.
+    pub placed: Placed,
+}
+
+/// Where a payload that passed every check went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Placed {
+    /// Held: it goes into templates.
+    Held,
+    /// Waiting: the store is full of payloads paying as much per byte or
+    /// more. It is held once there is room.
+    Waiting,
 }
 
 /// Why the service did not take a payload.
@@ -109,8 +127,9 @@ pub enum Refused {
     Invalid(String),
     /// Its fee is under the bar.
     UnderBar { fee: u64, bar: u64 },
-    /// No verdict yet: no template, or the node did not answer. Send it
-    /// again.
+    /// No verdict yet: no template, or the node did not answer. The
+    /// payload is kept and checked again with the next template, unless the
+    /// reason says to send it again.
     NoVerdict(String),
 }
 
@@ -125,7 +144,7 @@ impl fmt::Display for Refused {
             Self::UnderBar { fee, bar } => {
                 write!(f, "fee {fee} sat is under the bar of {bar} sat")
             }
-            Self::NoVerdict(reason) => write!(f, "no verdict, try again: {reason}"),
+            Self::NoVerdict(reason) => write!(f, "no verdict yet: {reason}"),
         }
     }
 }
@@ -145,6 +164,17 @@ pub struct OutOfBandStatus {
     pub largest_fee: u64,
     /// Payloads in the work miners have now.
     pub in_work: usize,
+    /// Payloads that passed but are not held: no room, or a coin found
+    /// spent that a reorg could bring back.
+    pub waiting: usize,
+    /// Their bytes.
+    pub waiting_bytes: u64,
+    /// The largest fee among them.
+    pub largest_waiting_fee: u64,
+    /// Payloads the node gave no verdict on yet.
+    pub unchecked: usize,
+    /// Their bytes.
+    pub unchecked_bytes: u64,
 }
 
 /// A command for the service.
@@ -277,6 +307,13 @@ pub struct OutOfBand {
     chain: VecDeque<ChainEntry>,
     /// What those blocks mined.
     mined: Vec<Mined>,
+    /// Payloads that passed but are not held.
+    waiting_payloads: WaitingSet,
+    /// Payloads the node gave no verdict on.
+    unchecked: UncheckedSet,
+    /// Whether kept payloads get another look with the next template: a
+    /// hold ended, or a look found no answer.
+    looks_due: bool,
 }
 
 impl OutOfBand {
@@ -287,6 +324,8 @@ impl OutOfBand {
         output: NotifySender,
     ) -> Self {
         let held = HeldSet::new(settings.max_held_bytes);
+        let waiting_payloads = WaitingSet::new(settings.max_waiting_bytes);
+        let unchecked = UncheckedSet::new(settings.max_unchecked_bytes);
         Self {
             node,
             settings,
@@ -300,6 +339,9 @@ impl OutOfBand {
             stopped: false,
             chain: VecDeque::new(),
             mined: Vec::new(),
+            waiting_payloads,
+            unchecked,
+            looks_due: false,
         }
     }
 
@@ -326,6 +368,7 @@ impl OutOfBand {
                         payload.payload.id()
                     );
                 }
+                self.remember_spent(&removed, &coins);
                 self.after_removal(&removed).await && self.fill_and_publish().await
             }
             OutOfBandCmd::Status { reply } => {
@@ -358,6 +401,11 @@ impl OutOfBand {
             held_fees: payloads.iter().map(|held| held.fee).sum(),
             largest_fee: payloads.iter().map(|held| held.fee).max().unwrap_or(0),
             in_work: self.in_work.len(),
+            waiting: self.waiting_payloads.len(),
+            waiting_bytes: self.waiting_payloads.bytes(),
+            largest_waiting_fee: self.waiting_payloads.largest_fee(),
+            unchecked: self.unchecked.len(),
+            unchecked_bytes: self.unchecked.bytes(),
         }
     }
 
@@ -395,6 +443,10 @@ impl OutOfBand {
             && self.output.send(sent).await.is_err()
         {
             return false;
+        }
+        // After the plain template went out: a look may run a proposal.
+        if new_tip || self.looks_due {
+            self.second_looks().await;
         }
         self.fill_and_publish().await
     }
@@ -546,6 +598,9 @@ impl OutOfBand {
                         "Holding payload {id} again: a reorg undid block {}",
                         mined.block.hash
                     );
+                    for payload in &out {
+                        self.wait(payload.clone(), None);
+                    }
                     pushed.extend(out);
                 }
                 Err(error) => warn!("Cannot hold payload {id} again after a reorg: {error}"),
@@ -580,7 +635,49 @@ impl OutOfBand {
                 payload.payload.id()
             );
         }
+        self.remember_spent(&removed, &spent);
         removed
+    }
+
+    /// Keep `removed`, dropped because one of `coins` was spent, as
+    /// waiting: remembered while a reorg could bring the coin back.
+    fn remember_spent(&mut self, removed: &[HeldPayload], coins: &[OutPoint]) {
+        for payload in removed {
+            let coin = payload.payload.spends().find(|coin| coins.contains(coin));
+            self.wait(payload.clone(), coin);
+        }
+    }
+
+    /// Keep `payload` as waiting; with `spent`, the coin found spent, it
+    /// is remembered until that spend could no longer be undone.
+    fn wait(&mut self, payload: HeldPayload, spent: Option<OutPoint>) {
+        let id = payload.payload.id();
+        let spent = spent.map(|coin| Spent {
+            coin,
+            ticks: self.chain.back().map_or(0, |entry| entry.ticks),
+            at: Instant::now(),
+        });
+        let forgotten = self.waiting_payloads.keep(Waiting {
+            payload,
+            spent,
+            looked_at: None,
+        });
+        for forgotten in forgotten {
+            if forgotten == id {
+                info!("Payload {id} not kept: the waiting store is full of payloads paying more");
+            } else {
+                info!("Forgot waiting payload {forgotten}: the waiting store is full");
+            }
+        }
+    }
+
+    /// Whether the spend `spent` could no longer be undone: BCHN has
+    /// finalized every block since it was found, as for a mined payload.
+    fn spend_is_final(&self, spent: &Spent, now: Instant) -> bool {
+        self.chain.back().is_some_and(|tip| {
+            tip.ticks - spent.ticks >= BCHN_FINALIZATION_TICKS
+                && now.duration_since(spent.at) >= FINALIZATION_DELAY
+        })
     }
 
     /// The txids of `removed` payloads that may be in live jobs, which
@@ -600,6 +697,9 @@ impl OutOfBand {
     /// the plain template with clean jobs. Returns false once the notifier
     /// has stopped.
     async fn after_removal(&mut self, removed: &[HeldPayload]) -> bool {
+        if !removed.is_empty() {
+            self.looks_due = true;
+        }
         let dropped = self.dropped_from_work(removed);
         if dropped.is_empty() {
             return true;
@@ -621,26 +721,72 @@ impl OutOfBand {
         self.held
             .check(&payload)
             .map_err(|error| Refused::Held(error.to_string()))?;
-        let seen = self.held.next_seen();
+        let id = payload.id();
+        if let Some(waiting) = self.waiting_payloads.get(&id) {
+            return Err(match waiting.spent {
+                Some(spent) => Refused::LostRace(format!(
+                    "{} is spent; kept in case a reorg brings it back",
+                    spent.coin
+                )),
+                None => Refused::Held(format!("{id} waits already for room")),
+            });
+        }
+        let seen = match self.unchecked.get(&id) {
+            Some(unchecked) => unchecked.seen,
+            None => self.held.next_seen(),
+        };
+        match self.first_look(payload.clone(), route, seen).await {
+            Ok(checked) => {
+                self.unchecked.remove(&id);
+                self.place(checked).await
+            }
+            Err(Refused::NoVerdict(reason)) => {
+                let kept = self.keep_unchecked(Unchecked {
+                    payload,
+                    route,
+                    seen,
+                    tries: 0,
+                });
+                Err(Refused::NoVerdict(if kept {
+                    format!("{reason}; kept and checked again with the next template")
+                } else {
+                    format!("{reason}; not kept, send it again")
+                }))
+            }
+            Err(refused) => {
+                self.unchecked.remove(&id);
+                Err(refused)
+            }
+        }
+    }
+
+    /// Keep `unchecked` for a look with the next template. Returns whether
+    /// it is kept.
+    fn keep_unchecked(&mut self, unchecked: Unchecked) -> bool {
+        let id = unchecked.payload.id();
+        self.looks_due = true;
+        let forgotten = self.unchecked.keep(unchecked);
+        for forgotten in &forgotten {
+            if *forgotten != id {
+                info!("Forgot payload {forgotten} without a verdict: the store is full");
+            }
+        }
+        !forgotten.contains(&id)
+    }
+
+    /// The first look at `payload`: its coins, the rules, its proposal and
+    /// the bar. Returns it ready to hold, with the bar it cleared.
+    async fn first_look(
+        &mut self,
+        payload: Payload,
+        route: Route,
+        seen: u64,
+    ) -> Result<(HeldPayload, u64), Refused> {
         let template = self
             .latest
             .clone()
             .ok_or_else(|| Refused::NoVerdict("no template yet".to_string()))?;
-        let mut coins: HashMap<OutPoint, Option<Coin>> = HashMap::new();
-        for coin in payload.external_inputs() {
-            let found =
-                self.node.coin(coin).await.map_err(|error| {
-                    Refused::NoVerdict(format!("cannot look up {coin}: {error}"))
-                })?;
-            coins.insert(coin, found);
-        }
-        let fee = rules::judge(&payload, &coins, self.settings.max_inputs).map_err(|refusal| {
-            if refusal.is_lost_race() {
-                Refused::LostRace(refusal.to_string())
-            } else {
-                Refused::Rules(refusal.to_string())
-            }
-        })?;
+        let fee = self.judge(&payload).await?;
         let claim = template.subsidy().saturating_add(fee);
         let block = proposal_block(&template, payload.transactions().to_vec(), claim)
             .map_err(|error| Refused::NoVerdict(error.to_string()))?;
@@ -652,46 +798,248 @@ impl OutOfBand {
             Verdict::Invalid(reason) => return Err(Refused::Invalid(reason)),
             Verdict::NoVerdict(reason) => return Err(Refused::NoVerdict(reason)),
         };
-        let bar = self.settings.bar.bar(
-            payload.size(),
-            check_time,
-            template.coinbasevalue,
-            block_interval(self.settings.network, template.mintime),
-            route,
-        );
+        let bar = self.bar(&payload, check_time, &template, route);
         if fee < bar {
             return Err(Refused::UnderBar { fee, bar });
         }
-        let accepted = Accepted {
-            id: payload.id(),
-            txids: payload.txids().to_vec(),
-            size: payload.size(),
-            fee,
-            bar,
-            check_ms: check_time.as_millis() as u64,
-        };
-        let pushed = self
-            .held
-            .hold(HeldPayload {
+        Ok((
+            HeldPayload {
                 payload,
                 fee,
                 route,
                 check_time,
                 seen,
-            })
-            .map_err(|error| Refused::Held(error.to_string()))?;
-        info!(
-            "Holding payload {} ({} bytes, fee {fee} sat, bar {bar} sat, checked in {} ms)",
-            accepted.id, accepted.size, accepted.check_ms
-        );
-        for payload in &pushed {
-            info!(
-                "Payload {} pushed out of the full store by one paying more per byte",
-                payload.payload.id()
-            );
+            },
+            bar,
+        ))
+    }
+
+    /// Look up `payload`'s coins and apply the rules that need no script.
+    /// Returns its fee.
+    async fn judge(&self, payload: &Payload) -> Result<u64, Refused> {
+        let mut coins: HashMap<OutPoint, Option<Coin>> = HashMap::new();
+        for coin in payload.external_inputs() {
+            let found =
+                self.node.coin(coin).await.map_err(|error| {
+                    Refused::NoVerdict(format!("cannot look up {coin}: {error}"))
+                })?;
+            coins.insert(coin, found);
         }
-        self.after_removal(&pushed).await;
-        Ok(accepted)
+        rules::judge(payload, &coins, self.settings.max_inputs).map_err(|refusal| {
+            if refusal.is_lost_race() {
+                Refused::LostRace(refusal.to_string())
+            } else {
+                Refused::Rules(refusal.to_string())
+            }
+        })
+    }
+
+    /// The bar `payload` must pay on `template`.
+    fn bar(
+        &self,
+        payload: &Payload,
+        check_time: Duration,
+        template: &BlockTemplate,
+        route: Route,
+    ) -> u64 {
+        self.settings.bar.bar(
+            payload.size(),
+            check_time,
+            template.coinbasevalue,
+            block_interval(self.settings.network, template.mintime),
+            route,
+        )
+    }
+
+    /// Hold `checked`, a payload that passed its first look, pushing out
+    /// payloads paying less per byte, which then wait; or keep it waiting
+    /// when the store is full of payloads paying as much or more.
+    async fn place(&mut self, checked: (HeldPayload, u64)) -> Result<Accepted, Refused> {
+        let (held, bar) = checked;
+        let mut accepted = Accepted {
+            id: held.payload.id(),
+            txids: held.payload.txids().to_vec(),
+            size: held.payload.size(),
+            fee: held.fee,
+            bar,
+            check_ms: held.check_time.as_millis() as u64,
+            placed: Placed::Held,
+        };
+        match self.held.hold(held.clone()) {
+            Ok(pushed) => {
+                info!(
+                    "Holding payload {} ({} bytes, fee {} sat, bar {bar} sat, checked in {} ms)",
+                    accepted.id, accepted.size, accepted.fee, accepted.check_ms
+                );
+                for payload in &pushed {
+                    info!(
+                        "Payload {} pushed out of the full store by one paying more per byte; it waits",
+                        payload.payload.id()
+                    );
+                    self.wait(payload.clone(), None);
+                }
+                self.after_removal(&pushed).await;
+                Ok(accepted)
+            }
+            Err(HoldError::Full) => {
+                info!(
+                    "Payload {} waits: the store is full of payloads paying as much per byte or more",
+                    accepted.id
+                );
+                self.wait(held, None);
+                accepted.placed = Placed::Waiting;
+                Ok(accepted)
+            }
+            Err(error) => Err(Refused::Held(error.to_string())),
+        }
+    }
+
+    /// Second looks at the kept payloads, after a new block or a reorg and
+    /// when a hold has ended. Waiting payloads go first, first seen first,
+    /// and take only free room: a second look pushes nothing out. One
+    /// remembered for a spent coin is looked at again only once a lookup,
+    /// one for each new tip, finds the coin unspent. Payloads without a
+    /// verdict go last, placed as at a first look. If the node does not
+    /// answer, the pass ends and the next template starts another, so a
+    /// template costs at most one look without an answer.
+    async fn second_looks(&mut self) {
+        self.looks_due = false;
+        let Some(template) = self.latest.clone() else {
+            return;
+        };
+        let tip = template.previousblockhash.clone();
+        let now = Instant::now();
+        for id in self.waiting_payloads.in_look_order() {
+            let Some(waiting) = self.waiting_payloads.get(&id).cloned() else {
+                continue;
+            };
+            match self.held.check(&waiting.payload.payload) {
+                Ok(()) => {}
+                Err(HoldError::AlreadyHeld(_)) => {
+                    self.waiting_payloads.remove(&id);
+                    continue;
+                }
+                // First seen holds: it waits while the payload seen first
+                // holds the coin.
+                Err(_) => continue,
+            }
+            if let Some(spent) = waiting.spent {
+                if self.spend_is_final(&spent, now) {
+                    self.waiting_payloads.remove(&id);
+                    info!("Forgot payload {id}: the spend of {} is final", spent.coin);
+                    continue;
+                }
+                if waiting.looked_at.as_deref() == Some(tip.as_str()) {
+                    continue;
+                }
+                if let Some(waiting) = self.waiting_payloads.get_mut(&id) {
+                    waiting.looked_at = Some(tip.clone());
+                }
+                match self.node.coin(spent.coin).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => continue,
+                    Err(error) => {
+                        debug!("No answer on {} for a waiting payload: {error}", spent.coin);
+                        self.looks_due = true;
+                        return;
+                    }
+                }
+            }
+            if !self.held.has_room_for(waiting.payload.payload.size()) {
+                continue;
+            }
+            let fee = match self.judge(&waiting.payload.payload).await {
+                Ok(fee) => fee,
+                Err(Refused::NoVerdict(reason)) => {
+                    debug!("No answer for waiting payload {id}: {reason}");
+                    self.looks_due = true;
+                    return;
+                }
+                Err(Refused::LostRace(reason)) => {
+                    let coin = self.spent_coin(&waiting.payload.payload).await;
+                    if let Some(waiting) = self.waiting_payloads.get_mut(&id)
+                        && waiting.spent.is_none()
+                    {
+                        waiting.spent = coin.map(|coin| Spent {
+                            coin,
+                            ticks: self.chain.back().map_or(0, |entry| entry.ticks),
+                            at: now,
+                        });
+                        waiting.looked_at = Some(tip.clone());
+                    }
+                    debug!("Waiting payload {id} lost a race: {reason}");
+                    continue;
+                }
+                Err(refused) => {
+                    self.waiting_payloads.remove(&id);
+                    info!("Forgot waiting payload {id}: {refused}");
+                    continue;
+                }
+            };
+            let bar = self.bar(
+                &waiting.payload.payload,
+                waiting.payload.check_time,
+                &template,
+                waiting.payload.route,
+            );
+            if fee < bar {
+                self.waiting_payloads.remove(&id);
+                info!("Forgot waiting payload {id}: fee {fee} sat is under the bar of {bar} sat");
+                continue;
+            }
+            let Some(waiting) = self.waiting_payloads.remove(&id) else {
+                continue;
+            };
+            match self.held.hold(HeldPayload {
+                fee,
+                ..waiting.payload
+            }) {
+                Ok(_) => info!("Holding payload {id} after waiting"),
+                Err(error) => info!("Forgot waiting payload {id}: {error}"),
+            }
+        }
+        for id in self.unchecked.in_look_order() {
+            let Some(unchecked) = self.unchecked.get(&id).cloned() else {
+                continue;
+            };
+            if self.held.check(&unchecked.payload).is_err() || self.waiting_payloads.contains(&id) {
+                self.unchecked.remove(&id);
+                continue;
+            }
+            match self
+                .first_look(unchecked.payload, unchecked.route, unchecked.seen)
+                .await
+            {
+                Ok(checked) => {
+                    self.unchecked.remove(&id);
+                    if let Err(refused) = self.place(checked).await {
+                        info!("Forgot payload {id} after its check: {refused}");
+                    }
+                }
+                Err(Refused::NoVerdict(reason)) => {
+                    if let Some(unchecked) = self.unchecked.get_mut(&id) {
+                        unchecked.tries += 1;
+                    }
+                    debug!("Still no verdict on payload {id}: {reason}");
+                    self.looks_due = true;
+                    return;
+                }
+                Err(refused) => {
+                    self.unchecked.remove(&id);
+                    info!("Payload {id} refused after waiting for a verdict: {refused}");
+                }
+            }
+        }
+    }
+
+    /// The first of `payload`'s coins the node does not have unspent.
+    async fn spent_coin(&self, payload: &Payload) -> Option<OutPoint> {
+        for coin in payload.external_inputs() {
+            if let Ok(None) = self.node.coin(coin).await {
+                return Some(coin);
+            }
+        }
+        None
     }
 
     /// Send the latest template with the held payloads in it, once a
@@ -722,6 +1070,8 @@ impl OutOfBand {
                         info!(
                             "Dropped held payload {id}: the node's template holds a public spend of its coins"
                         );
+                        let coin = self.spent_coin(&payload.payload).await;
+                        self.wait(payload.clone(), coin);
                         removed.push(payload);
                     }
                 }
