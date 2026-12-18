@@ -56,8 +56,9 @@ through `bitcoin_block_difficulty`).
    fits the share's coinbase budget: 1,000,000 bytes for the exact empty
    merge-mining commitment, 3,072 bytes otherwise. The first payee that does
    not fit and every later payee go to a P2SH32 payout tree. Direct outputs
-   below dust are allowed; tree leaves are checked after fees at 3 sat/byte
-   and merged into the largest tree payee when needed. See below.
+   below dust are allowed; tree leaves are checked after fees at 3,000
+   satoshis per 1,000 bytes and merged into the largest tree payee when
+   needed. See below.
 9. **Payout levels (Bitcoin Cash):** between rules 7 and 8, every payee
    below the level of its newest credited entry, `546 * 2^k` satoshis, is
    pooled with the others at that level, and the pot is drawn among them,

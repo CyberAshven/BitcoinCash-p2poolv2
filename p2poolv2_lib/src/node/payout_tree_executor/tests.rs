@@ -233,12 +233,15 @@ async fn a_mature_tree_is_broadcast_root_first_at_one_sat_per_byte() {
     let stored = stored_tree(501);
     let tree = stored.tree().unwrap();
     let at_one: Vec<Txid> = tree
-        .node_transactions(1, stored.root_outpoint())
+        .node_transactions(1_000, stored.root_outpoint())
         .unwrap()
         .iter()
         .map(Transaction::compute_txid)
         .collect();
-    let at_two_root = tree.node_transactions(2, stored.root_outpoint()).unwrap()[0].compute_txid();
+    let at_two_root = tree
+        .node_transactions(2_000, stored.root_outpoint())
+        .unwrap()[0]
+        .compute_txid();
     let node = FakeNode::new(100);
     let mut executor =
         PayoutTreeExecutor::new(node.clone(), store_with(stored), payout_tree_channel().1);
@@ -347,7 +350,7 @@ async fn a_501_payee_tree_with_confirmed_root_and_rejected_children_stays_pendin
     let transactions = stored
         .tree()
         .unwrap()
-        .node_transactions(1, stored.root_outpoint())
+        .node_transactions(1_000, stored.root_outpoint())
         .unwrap();
     let mut store = store_with(stored);
     store.expect_mark_payout_tree_executed().never();
@@ -382,7 +385,7 @@ async fn a_501_payee_tree_with_missing_children_stays_pending() {
     let transactions = stored
         .tree()
         .unwrap()
-        .node_transactions(1, stored.root_outpoint())
+        .node_transactions(1_000, stored.root_outpoint())
         .unwrap();
     let mut store = store_with(stored);
     store.expect_mark_payout_tree_executed().never();
@@ -444,7 +447,7 @@ async fn a_501_payee_tree_settles_only_after_one_whole_variant_is_confirmed() {
     let transactions = stored
         .tree()
         .unwrap()
-        .node_transactions(2, stored.root_outpoint())
+        .node_transactions(2_000, stored.root_outpoint())
         .unwrap();
     let mut store = store_with(stored);
     store
@@ -506,7 +509,7 @@ async fn a_tree_with_a_leaf_its_payees_emptied_settles_after_six_tips() {
     let transactions = stored
         .tree()
         .unwrap()
-        .node_transactions(1, stored.root_outpoint())
+        .node_transactions(1_000, stored.root_outpoint())
         .unwrap();
     let mut store = store_with(stored);
     store
@@ -537,7 +540,7 @@ async fn a_spent_root_with_a_leaf_still_in_the_mempool_stays_pending() {
     let transactions = stored
         .tree()
         .unwrap()
-        .node_transactions(1, stored.root_outpoint())
+        .node_transactions(1_000, stored.root_outpoint())
         .unwrap();
     let mut store = store_with(stored);
     store.expect_mark_payout_tree_executed().never();

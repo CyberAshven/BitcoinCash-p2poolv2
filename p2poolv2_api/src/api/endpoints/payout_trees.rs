@@ -63,7 +63,7 @@ pub struct PayoutTreeTransaction {
 /// before its children.
 #[derive(Serialize, Debug, PartialEq)]
 pub struct PayoutTreeVariant {
-    /// Satoshis per byte.
+    /// Satoshis per 1,000 bytes (CHIP-2026-12 Covenant Payout Tree rule 5).
     pub fee_rate: u64,
     /// Satoshis the whole tree pays in fees at this rate.
     pub total_fee: u64,
@@ -75,7 +75,7 @@ pub struct PayoutTreeVariant {
 pub struct PayoutTreeDetail {
     #[serde(flatten)]
     pub summary: PayoutTreeSummary,
-    /// The rate every P2Pool node executes at.
+    /// The rate every P2Pool node executes at, in satoshis per 1,000 bytes.
     pub execution_fee_rate: u64,
     pub payees: Vec<PayoutTreePayee>,
     /// The node transactions at every rate the tree's root accepts.
@@ -211,10 +211,10 @@ mod tests {
 
         assert_eq!(detail.summary.value, 300_000);
         assert_eq!(detail.summary.payee_count, 3);
-        assert_eq!(detail.execution_fee_rate, 1);
+        assert_eq!(detail.execution_fee_rate, 1_000);
         assert_eq!(detail.payees.len(), 3);
         assert_eq!(detail.variants.len(), 3);
-        assert_eq!(detail.variants[0].fee_rate, 1);
+        assert_eq!(detail.variants[0].fee_rate, 1_000);
         assert_eq!(detail.variants[0].transactions.len(), 1);
         assert!(detail.variants[0].total_fee < detail.variants[2].total_fee);
     }
