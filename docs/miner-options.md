@@ -296,6 +296,7 @@ Set by the operator under `[out_of_band]`:
 | `max_held_bytes`, `max_inputs` | Bytes of held transactions (8 MB) and inputs per transaction (500), at most. |
 | `max_waiting_bytes`, `max_unchecked_bytes` | Bytes of transactions that passed but wait (for room, or for a reorg to bring back a spent coin) and of those the checking node gave no verdict on yet, 8 MB each. A waiting transaction is held once there is room; one without a verdict is checked again with the next template. |
 | `ordinary_fee_per_kb`, `round_trip_ms`, `bandwidth_mbit`, `hops`, `margin` | The bar: the least fee a transaction pays, its cost in orphan risk to every miner in the window, times the margin. |
+| `double_spend_proof_message` | When a public payment spends a P2PKH coin a transaction the node holds spends, the node sends its Bitcoin Cash node the double-spend proof of the two over `[stratum] node_p2p_address`, so the payment's receiver is warned, as when a block found on an earlier job carries the held one. The P2P message is `dsproof-beta` by default, the name BCHN, Knuth and Flowee use. Without `node_p2p_address` no proof is sent. |
 
 Each block's coinbase pays the miners in the PPLNS window directly; the
 outputs can be spent about 17 hours later (1,000 one-minute or 100 ten-minute

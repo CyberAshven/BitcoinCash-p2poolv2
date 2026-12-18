@@ -251,8 +251,14 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   the next template. Each store keeps 8 MB.
 - P2PKH coins are taken by default, with double-spend proofs; only inputs
   signed with `SIGHASH_UTXOS` are refused (maintainer, 17 December).
-- Not built yet: sending double-spend proofs, notes and envelopes between pool
-  nodes, and the operator pages. The order
+- When a public payment spends a P2PKH coin a held or waiting transaction
+  spends, the service builds the double-spend proof from the two spends and
+  sends it to its node as a peer over `[stratum] node_p2p_address`, as
+  `dsproof-beta` unless `double_spend_proof_message` says otherwise; the node
+  checks it and relays it. On BCHN regtest, `getdsproof` returns the proof
+  byte for byte.
+- Not built yet: proofs for conflicts named by envelope commits, notes and
+  envelopes between pool nodes, and the operator pages. The order
   is in [Build plan](build-plan.md).
 
 ## Picking up this work

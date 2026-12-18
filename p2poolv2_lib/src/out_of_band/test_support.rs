@@ -7,14 +7,17 @@
 use crate::out_of_band::bar::Route;
 use crate::out_of_band::held::HeldPayload;
 use crate::out_of_band::payload::Payload;
+use crate::shares::bch_trade::TradeKey;
 use crate::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
+use crate::test_utils::TRADE_SELLER_SECRET_KEY;
 use bitcoin::absolute::LockTime;
 use bitcoin::consensus::encode::serialize_hex;
 use bitcoin::hashes::Hash;
 use bitcoin::script::{Builder, PushBytesBuf};
 use bitcoin::transaction::Version;
 use bitcoin::{
-    Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, WPubkeyHash, Witness,
+    Amount, NetworkKind, OutPoint, PrivateKey, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid,
+    WPubkeyHash, Witness,
 };
 use std::collections::HashMap;
 use std::time::Duration;
@@ -81,6 +84,31 @@ pub fn tx_with(
             .collect(),
         output,
     }
+}
+
+/// The key the tests' P2PKH coins are locked to.
+pub fn signing_key() -> TradeKey {
+    TradeKey::new(PrivateKey::from_slice(&TRADE_SELLER_SECRET_KEY, NetworkKind::Test).unwrap())
+}
+
+/// `transaction` with input `index` signed by [`signing_key`], with
+/// `SIGHASH_ALL | SIGHASH_FORKID`, for a P2PKH coin worth `value`.
+pub fn signed(mut transaction: Transaction, index: usize, value: u64) -> Transaction {
+    let key = signing_key();
+    let script = key.p2pkh_script();
+    let signature = key
+        .sign_input(
+            &transaction,
+            index,
+            script.as_bytes(),
+            Amount::from_sat(value),
+        )
+        .unwrap();
+    transaction.input[index].script_sig = Builder::new()
+        .push_slice(PushBytesBuf::try_from(signature).unwrap())
+        .push_slice(PushBytesBuf::try_from(key.public_key().to_vec()).unwrap())
+        .into_script();
+    transaction
 }
 
 /// A transaction spending `inputs` with a SIGHASH_ALL|FORKID P2PKH unlock.

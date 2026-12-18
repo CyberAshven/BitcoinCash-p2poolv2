@@ -3,35 +3,29 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 //! The node's transaction feed (BCHN `-zmqpubrawtx`): every transaction the
-//! node takes, into its mempool or in a block, as raw bytes. The coins each
-//! one spends go to the out-of-band service, which drops a held payload spending one of
-//! them at once, rather than at the next template.
+//! node takes, into its mempool or in a block, as raw bytes. Each one goes
+//! to the out-of-band service, which drops a held payload spending one of
+//! its coins at once, rather than at the next template, and sends the
+//! double-spend proof of the two.
 
 use crate::out_of_band::service::OutOfBandHandle;
-use bitcoin::{OutPoint, Transaction};
+use bitcoin::Transaction;
 use tracing::{debug, error, info};
 
 /// The feed's ZMQ topic.
 const ZMQ_RAWTX: &str = "rawtx";
 
-/// The coins `bytes`, one raw transaction, spends; `None` for bytes that
-/// are not one.
-pub fn spent_coins(bytes: &[u8]) -> Option<Vec<OutPoint>> {
-    let transaction: Transaction = bitcoin::consensus::deserialize(bytes).ok()?;
-    if transaction.is_coinbase() {
-        return Some(Vec::new());
-    }
-    Some(
-        transaction
-            .input
-            .iter()
-            .map(|input| input.previous_output)
-            .collect(),
-    )
+/// The transaction `bytes` holds, when it spends coins: `None` for a
+/// coinbase, and an error for bytes that are not one transaction.
+pub fn spending_transaction(
+    bytes: &[u8],
+) -> Result<Option<Transaction>, bitcoin::consensus::encode::Error> {
+    let transaction: Transaction = bitcoin::consensus::deserialize(bytes)?;
+    Ok((!transaction.is_coinbase()).then_some(transaction))
 }
 
-/// Subscribe to the raw transaction feed at `address` and pass the coins
-/// every transaction spends to `service`, on a thread of its own. Returns an
+/// Subscribe to the raw transaction feed at `address` and pass every
+/// transaction that spends coins to `service`, on a thread of its own. Returns an
 /// error only when the socket cannot be set up; a feed that goes quiet
 /// leaves the service's lookup on every template.
 pub fn start_mempool_feed(address: &str, service: OutOfBandHandle) -> Result<(), String> {
@@ -56,10 +50,12 @@ pub fn start_mempool_feed(address: &str, service: OutOfBandHandle) -> Result<(),
                     if topic.as_slice() != ZMQ_RAWTX.as_bytes() {
                         continue;
                     }
-                    match spent_coins(body) {
-                        Some(coins) if !coins.is_empty() => service.public_spends(coins),
-                        Some(_) => {}
-                        None => debug!("The raw transaction feed sent bytes that are not one"),
+                    match spending_transaction(body) {
+                        Ok(Some(transaction)) => service.public_spend(transaction),
+                        Ok(None) => {}
+                        Err(error) => {
+                            debug!("The raw transaction feed sent bytes that are not one: {error}")
+                        }
                     }
                 }
                 Err(error) => {
@@ -79,20 +75,20 @@ mod tests {
     use bitcoin::consensus::serialize;
 
     #[test]
-    fn a_transaction_gives_the_coins_it_spends() {
+    fn a_transaction_passes_whole() {
         let transaction = tx(&[coin(1, 0), coin(2, 3)], &[1_000]);
         assert_eq!(
-            spent_coins(&serialize(&transaction)),
-            Some(vec![coin(1, 0), coin(2, 3)])
+            spending_transaction(&serialize(&transaction)).unwrap(),
+            Some(transaction)
         );
     }
 
     #[test]
     fn a_coinbase_spends_nothing_and_junk_is_not_a_transaction() {
-        let mut coinbase = tx(&[OutPoint::null()], &[1_000]);
+        let mut coinbase = tx(&[bitcoin::OutPoint::null()], &[1_000]);
         coinbase.input[0].script_sig = bitcoin::ScriptBuf::from_bytes(vec![0x51; 4]);
-        assert_eq!(spent_coins(&serialize(&coinbase)), Some(Vec::new()));
-        assert_eq!(spent_coins(&[1, 2, 3]), None);
+        assert_eq!(spending_transaction(&serialize(&coinbase)).unwrap(), None);
+        assert!(spending_transaction(&[1, 2, 3]).is_err());
     }
 
     #[tokio::test]
@@ -119,10 +115,10 @@ mod tests {
             }
         })
         .await
-        .expect("the feed must pass the coins on");
+        .expect("the feed must pass the transaction on");
         assert!(matches!(
             received,
-            crate::out_of_band::service::OutOfBandCmd::PublicSpends(coins) if coins == vec![coin(7, 1)]
+            crate::out_of_band::service::OutOfBandCmd::PublicSpend(public) if public == transaction
         ));
     }
 }

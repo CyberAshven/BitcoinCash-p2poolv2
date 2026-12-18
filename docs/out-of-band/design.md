@@ -547,8 +547,11 @@ preset turns them off.
   non-standard transaction before its double-spend path, so it never makes the
   proof. The sidecar holds both spends, builds the proof and sends it to peers
   in the network's double-spend proof message: wire name `dsproof-beta` in
-  BCHN and Knuth today. Take the name from the node; do not hard-code it. BCHN
-  has RPCs to read proofs and none to submit one.
+  BCHN, Knuth and Flowee today. No node tells a peer the name, by RPC or
+  P2P, so it is a setting (`double_spend_proof_message`, default
+  `dsproof-beta`), not a constant in the code. BCHN has RPCs to read proofs
+  and none to submit one, so the service sends each proof to its own node as
+  a peer, on a short connection of its own, and the node relays it.
 - **Take P2PKH coins and send proofs.** A payload may spend P2PKH coins by
   default, and the sidecar sends the double-spend proof when one conflicts
   with a public payment. Proofs cover P2PKH coins only. For other coins the
@@ -740,3 +743,4 @@ what the pool earns together.
 | 17 Dec 2026 | Build, PR #297 | Reorgs: mined payloads are kept for 10 blocks, BCHN's default `-maxreorgdepth`, because BCHN finalizes a block with 10 on top and refuses a reorg that would replace it |
 | 18 Dec 2026 | Maintainer, PR #297 | Reorg depth in ticks, not blocks: with one-minute blocks BCHN finalizes 6,000 ticks deep (`-maxreorgticks`, 100 one-minute blocks, BCHN MR !2184) and only once it has known the header for two hours, so mined payloads are kept until both hold; the 17 Dec row's 10 blocks held only for ten-minute blocks |
 | 18 Dec 2026 | Build, PR #297 | Waiting and no-verdict stores as in the lab, 8 MB each; a transaction with no verdict is kept and checked again with the next template instead of being sent back; one spending a coin a held transaction spends is still refused at once, before any proposal, where the lab kept it waiting: first seen holds, and a refusal costs the node nothing |
+| 18 Dec 2026 | Build, PR #297 | Double-spend proofs: no node gives the message name, by RPC or P2P, so it is a setting defaulting to `dsproof-beta` (BCHN, Knuth and Flowee); each proof goes to the service's own node over `node_p2p_address` on a connection of its own, ended by a ping and its pong; a proof is made only when the confirmed coin is P2PKH, as BCHN scores a peer that sends a proof it finds invalid; one proof per coin; none once the public spend is mined |

@@ -34,6 +34,9 @@
 //!   held (waiting), and those the node gave no verdict on.
 //! - [`template`]: a template with the held payloads inserted in canonical
 //!   order, within one block's room.
+//! - [`proof`]: the double-spend proof sent to the node when a public
+//!   payment spends a P2PKH coin a payload spends, since the node never
+//!   makes one for a transaction it refuses.
 //!
 //! Nothing here is a share-chain rule: a share carries no template
 //! transactions, so peers never see what this node puts in its blocks.
@@ -44,6 +47,7 @@ pub mod kept;
 pub mod mempool_feed;
 pub mod node;
 pub mod payload;
+pub mod proof;
 pub mod proposal;
 pub mod rules;
 pub mod service;

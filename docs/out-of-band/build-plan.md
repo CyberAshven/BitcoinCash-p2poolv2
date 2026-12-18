@@ -180,8 +180,11 @@ Protecting 0-conf:
       a job lives 15 to 30 minutes and a share for it is still submitted as a
       block (`p2poolv2_lib/src/stratum/work/tracker/mod.rs`,
       `p2poolv2_lib/src/stratum/message_handlers/submit.rs`). (PR #297)
-- [ ] Build the double-spend proof from both spends and send it to the node as
-      a peer, with the message name taken from the node, not hard-coded.
+- [x] Build the double-spend proof from both spends and send it to the node as
+      a peer, with the message name taken from the node, not hard-coded. No
+      node gives the name, so it is the `double_spend_proof_message` setting,
+      default `dsproof-beta` (`p2poolv2_lib/src/out_of_band/proof.rs`;
+      BCHN regtest test `dsproof_regtest`). (PR #297)
 - [ ] Do the same when a newly read envelope commit names a transaction that
       conflicts with the mempool.
 

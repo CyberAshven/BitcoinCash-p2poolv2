@@ -191,7 +191,11 @@ genesis re-pin.
   held once there is room or a reorg brings the coin back; `POST
   /out_of_band` answers `placed: "waiting"` for it. One the node gave no
   verdict on is kept (8 MB, `max_unchecked_bytes`) and checked again with
-  the next template, at most one unanswered check per template. On by
+  the next template, at most one unanswered check per template. When a
+  public payment spends a P2PKH coin a held or waiting transaction spends,
+  the double-spend proof of the two goes to the node as a peer over
+  `[stratum] node_p2p_address` (`double_spend_proof_message`, default
+  `dsproof-beta`), so the payment's receiver is warned. On by
   default with
   `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
   under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`

@@ -109,6 +109,17 @@ impl WaitingSet {
             .unwrap_or(0)
     }
 
+    /// The waiting payloads that spend any of `coins`.
+    pub fn spending<'a>(&'a self, coins: &'a [OutPoint]) -> impl Iterator<Item = &'a Waiting> {
+        self.payloads.values().filter(|waiting| {
+            waiting
+                .payload
+                .payload
+                .spends()
+                .any(|coin| coins.contains(&coin))
+        })
+    }
+
     /// Keep `waiting`, replacing what was kept for the same id, then forget
     /// the payloads paying least per byte (the latest seen first among
     /// equals) while the store is over its cap. Returns the ids forgotten,

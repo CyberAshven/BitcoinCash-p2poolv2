@@ -55,6 +55,9 @@ pub trait OutOfBandNode: Send + Sync {
     /// `outpoint` as the node sees it, counting its mempool: `None` when it
     /// is spent or never existed.
     async fn coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String>;
+    /// `outpoint` as the chain alone sees it, not counting the mempool: a
+    /// confirmed coin the mempool spends is still found.
+    async fn confirmed_coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String>;
     /// Check `block` as a proposal, timing the check.
     async fn propose(&self, block: &Block) -> Verdict;
     /// The block `hash`, with its txids when `txids` is set and otherwise
@@ -82,6 +85,24 @@ impl RpcOutOfBandNode {
             lookups: BitcoindRpcClient::new(&lookups.url, &lookups.username, &lookups.password)?,
             checks: BitcoindRpcClient::new(&checks.url, &checks.username, &checks.password)?,
         })
+    }
+
+    /// `gettxout` for `outpoint`, counting the mempool when `mempool` is
+    /// set.
+    async fn gettxout(&self, outpoint: OutPoint, mempool: bool) -> Result<Option<Coin>, String> {
+        let answer: serde_json::Value = self
+            .lookups
+            .request(
+                "gettxout",
+                vec![
+                    serde_json::Value::String(outpoint.txid.to_string()),
+                    serde_json::Value::from(outpoint.vout),
+                    serde_json::Value::Bool(mempool),
+                ],
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        coin_from_gettxout(&answer)
     }
 }
 
@@ -185,19 +206,11 @@ pub fn chain_block_from_answer(
 #[async_trait]
 impl OutOfBandNode for RpcOutOfBandNode {
     async fn coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String> {
-        let answer: serde_json::Value = self
-            .lookups
-            .request(
-                "gettxout",
-                vec![
-                    serde_json::Value::String(outpoint.txid.to_string()),
-                    serde_json::Value::from(outpoint.vout),
-                    serde_json::Value::Bool(true),
-                ],
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        coin_from_gettxout(&answer)
+        self.gettxout(outpoint, true).await
+    }
+
+    async fn confirmed_coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String> {
+        self.gettxout(outpoint, false).await
     }
 
     async fn propose(&self, block: &Block) -> Verdict {

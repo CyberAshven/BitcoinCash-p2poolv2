@@ -19,6 +19,11 @@
 //! P2POOL_TEST_NODE_RPC_USER=user P2POOL_TEST_NODE_RPC_PASSWORD=password \
 //! cargo nextest run -p p2poolv2_tests --run-ignored only -E 'test(node_regtest)' -j 1
 //! ```
+//!
+//! The double-spend proof test needs BCHN listening for peers too, and its
+//! P2P address in `P2POOL_TEST_NODE_P2P_ADDRESS`, such as `127.0.0.1:18444`:
+//! it sends the proof as a peer and asks `getdsproof` whether the node took
+//! it. Run it with `-E 'test(dsproof_regtest)'`.
 
 use crate::payout_tree_regtest_test::{
     NextBlock, burn_script, call, coinbase, mine, next_block, regtest_node, submit_block,
@@ -27,20 +32,28 @@ use bitcoin::absolute::LockTime;
 use bitcoin::blockdata::opcodes::OP_TRUE;
 use bitcoin::blockdata::opcodes::all::{OP_DROP, OP_RETURN};
 use bitcoin::consensus::encode::{serialize, serialize_hex};
+use bitcoin::hex::DisplayHex;
 use bitcoin::script::{Builder, PushBytesBuf};
 use bitcoin::transaction::Version;
-use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid, Witness};
+use bitcoin::{
+    Amount, Network, NetworkKind, OutPoint, PrivateKey, ScriptBuf, Sequence, Transaction, TxIn,
+    TxOut, Txid, Witness,
+};
 use bitcoindrpc::BitcoinRpcConfig;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
 use p2poolv2_lib::out_of_band::kept::{DEFAULT_MAX_UNCHECKED_BYTES, DEFAULT_MAX_WAITING_BYTES};
 use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
+use p2poolv2_lib::out_of_band::proof::{DEFAULT_PROOF_MESSAGE, DoubleSpendProof, send_proofs};
 use p2poolv2_lib::out_of_band::rules::DEFAULT_MAX_INPUTS;
 use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandSettings, run_out_of_band};
 use p2poolv2_lib::out_of_band::template::Room;
+use p2poolv2_lib::shares::bch_trade::TradeKey;
+use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
 use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
+use p2poolv2_lib::test_utils::TRADE_SELLER_SECRET_KEY;
 use serde_json::json;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -141,6 +154,82 @@ async fn two_coins(node: &bitcoindrpc::BitcoindRpcClient) -> (OutPoint, OutPoint
     (OutPoint::new(txid, 0), OutPoint::new(txid, 1), value)
 }
 
+/// Start the service on the regtest node, sending its proofs to `proofs`.
+/// Returns its handle, its template input and its template output.
+fn start_service(
+    proofs: Option<mpsc::Sender<DoubleSpendProof>>,
+) -> (
+    OutOfBandHandle,
+    mpsc::Sender<NotifyCmd>,
+    mpsc::Receiver<NotifyCmd>,
+) {
+    let rpc = BitcoinRpcConfig {
+        url: std::env::var("P2POOL_TEST_NODE_RPC_URL").unwrap(),
+        username: std::env::var("P2POOL_TEST_NODE_RPC_USER").unwrap_or_default(),
+        password: std::env::var("P2POOL_TEST_NODE_RPC_PASSWORD").unwrap_or_default(),
+    };
+    let settings = OutOfBandSettings {
+        bar: BarSettings::default(),
+        room: Room::default(),
+        max_inputs: DEFAULT_MAX_INPUTS,
+        max_held_bytes: DEFAULT_MAX_HELD_BYTES,
+        max_waiting_bytes: DEFAULT_MAX_WAITING_BYTES,
+        max_unchecked_bytes: DEFAULT_MAX_UNCHECKED_BYTES,
+        network: BitcoinCashNetwork::Regtest,
+    };
+    let (handle, commands) = OutOfBandHandle::new();
+    let (input, out_of_band_input) = mpsc::channel(16);
+    let (out_of_band_output, output) = mpsc::channel(16);
+    tokio::spawn(run_out_of_band(
+        Arc::new(RpcOutOfBandNode::new(&rpc, &rpc).unwrap()),
+        settings,
+        out_of_band_input,
+        out_of_band_output,
+        commands,
+        proofs,
+    ));
+    (handle, input, output)
+}
+
+/// The key the P2PKH test coin is locked to.
+fn key() -> TradeKey {
+    TradeKey::new(PrivateKey::from_slice(&TRADE_SELLER_SECRET_KEY, NetworkKind::Test).unwrap())
+}
+
+/// `transaction` with its only input signed by [`key`], spending `value`.
+fn signed(mut transaction: Transaction, value: u64) -> Transaction {
+    let key = key();
+    let signature = key
+        .sign_input(
+            &transaction,
+            0,
+            key.p2pkh_script().as_bytes(),
+            Amount::from_sat(value),
+        )
+        .unwrap();
+    transaction.input[0].script_sig = Builder::new()
+        .push_slice(PushBytesBuf::try_from(signature).unwrap())
+        .push_slice(PushBytesBuf::try_from(key.public_key().to_vec()).unwrap())
+        .into_script();
+    transaction
+}
+
+/// Mine a block whose coinbase pays one P2PKH coin to [`key`], and mature
+/// it. Returns the coin and its value.
+async fn p2pkh_coin(node: &bitcoindrpc::BitcoindRpcClient) -> (OutPoint, u64) {
+    let next = next_block(node).await;
+    let paying = coinbase(
+        next.height,
+        vec![TxOut {
+            value: Amount::from_sat(next.coinbase_value),
+            script_pubkey: key().p2pkh_script(),
+        }],
+    );
+    submit_block(node, &next, paying.clone(), Vec::new()).await;
+    mine(node, 100).await;
+    (OutPoint::new(paying.compute_txid(), 0), next.coinbase_value)
+}
+
 async fn received(output: &mut mpsc::Receiver<NotifyCmd>) -> NotifyCmd {
     tokio::time::timeout(Duration::from_secs(30), output.recv())
         .await
@@ -176,30 +265,7 @@ async fn node_regtest_out_of_band_mines_a_refused_transaction() {
         .await;
     assert!(refused.is_err(), "the node took a non-standard transaction");
 
-    let rpc = BitcoinRpcConfig {
-        url: std::env::var("P2POOL_TEST_NODE_RPC_URL").unwrap(),
-        username: std::env::var("P2POOL_TEST_NODE_RPC_USER").unwrap_or_default(),
-        password: std::env::var("P2POOL_TEST_NODE_RPC_PASSWORD").unwrap_or_default(),
-    };
-    let settings = OutOfBandSettings {
-        bar: BarSettings::default(),
-        room: Room::default(),
-        max_inputs: DEFAULT_MAX_INPUTS,
-        max_held_bytes: DEFAULT_MAX_HELD_BYTES,
-        max_waiting_bytes: DEFAULT_MAX_WAITING_BYTES,
-        max_unchecked_bytes: DEFAULT_MAX_UNCHECKED_BYTES,
-        network: BitcoinCashNetwork::Regtest,
-    };
-    let (handle, commands) = OutOfBandHandle::new();
-    let (input, out_of_band_input) = mpsc::channel(16);
-    let (out_of_band_output, mut output) = mpsc::channel(16);
-    tokio::spawn(run_out_of_band(
-        Arc::new(RpcOutOfBandNode::new(&rpc, &rpc).unwrap()),
-        settings,
-        out_of_band_input,
-        out_of_band_output,
-        commands,
-    ));
+    let (handle, input, mut output) = start_service(None);
 
     // The plain template passes through at once.
     let next = next_block(&node).await;
@@ -338,4 +404,95 @@ async fn node_regtest_out_of_band_mines_a_refused_transaction() {
         ),
         "{refused:?}"
     );
+}
+
+/// A held transaction's P2PKH coin is spent by a payment the node's mempool
+/// takes. The service builds a double-spend proof from the two spends and
+/// sends it to the node as a peer; BCHN checks both signatures against the
+/// coin and keeps the proof for the payment.
+#[tokio::test]
+#[ignore = "needs a BCHN regtest node: set P2POOL_TEST_NODE_RPC_URL and P2POOL_TEST_NODE_P2P_ADDRESS"]
+async fn dsproof_regtest_a_public_spend_of_a_held_coin_reaches_the_node() {
+    let node = regtest_node();
+    let address = std::env::var("P2POOL_TEST_NODE_P2P_ADDRESS")
+        .expect("set P2POOL_TEST_NODE_P2P_ADDRESS to the regtest node's P2P address");
+    mine(&node, 1).await;
+    let (coin, value) = p2pkh_coin(&node).await;
+
+    let (proofs_tx, proofs_rx) = mpsc::channel(8);
+    tokio::spawn(send_proofs(
+        proofs_rx,
+        address,
+        network_magic(Some(BitcoinCashNetwork::Regtest), Network::Regtest),
+        DEFAULT_PROOF_MESSAGE.to_string(),
+    ));
+    let (handle, input, mut output) = start_service(Some(proofs_tx));
+    let next = next_block(&node).await;
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+
+    // The node refuses the payload; the service holds it.
+    let payload = signed(refused_spend(coin, value), value);
+    let refused = node
+        .request::<serde_json::Value>("sendrawtransaction", vec![json!(serialize_hex(&payload))])
+        .await;
+    assert!(refused.is_err(), "the node took a non-standard transaction");
+    handle
+        .submit(vec![serialize(&payload)], Route::Local)
+        .await
+        .unwrap();
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected the filled template");
+    };
+    assert_eq!(txids(&filled), vec![payload.compute_txid().to_string()]);
+
+    // The node's mempool takes a standard payment from the same coin.
+    let public = signed(
+        spend(
+            coin,
+            vec![TxOut {
+                value: Amount::from_sat(value - 10_000),
+                script_pubkey: key().p2pkh_script(),
+            }],
+        ),
+        value,
+    );
+    call(
+        &node,
+        "sendrawtransaction",
+        vec![json!(serialize_hex(&public))],
+    )
+    .await;
+    handle.public_spend(public.clone());
+
+    // BCHN keeps the proof the service built, byte for byte.
+    let expected = DoubleSpendProof::build(coin, &key().p2pkh_script(), &payload, &public)
+        .unwrap()
+        .to_bytes()
+        .to_lower_hex_string();
+    let public_txid = public.compute_txid().to_string();
+    let mut kept = None;
+    for _ in 0..60 {
+        if let Ok(found) = node
+            .request::<serde_json::Value>("getdsproof", vec![json!(public_txid), json!(1)])
+            .await
+            && !found.is_null()
+        {
+            kept = Some(found);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let kept = kept.expect("the node kept no double-spend proof for the payment");
+    assert_eq!(kept["hex"], expected);
+    assert_eq!(kept["txid"], public_txid);
+    let NotifyCmd::Drop { dropped, .. } = received(&mut output).await else {
+        panic!("expected the held transaction dropped");
+    };
+    assert_eq!(dropped, vec![payload.compute_txid()]);
 }

@@ -3,10 +3,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use crate::out_of_band::test_support::{coin, other_script, template, tx};
+use crate::out_of_band::test_support::{coin, other_script, signed, signing_key, template, tx};
 use async_trait::async_trait;
 use bitcoin::consensus::serialize;
-use bitcoin::{Block, Transaction};
+use bitcoin::{Block, ScriptBuf, Transaction};
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -17,6 +17,8 @@ use std::sync::Mutex;
 #[derive(Default)]
 struct FakeNode {
     coins: Mutex<HashMap<OutPoint, Coin>>,
+    /// Confirmed coins the mempool spends.
+    spent_in_mempool: Mutex<HashMap<OutPoint, Coin>>,
     invalid: Mutex<HashSet<Txid>>,
     mined: Mutex<HashMap<BlockHash, Vec<Txid>>>,
     parents: Mutex<HashMap<BlockHash, (BlockHash, u32)>>,
@@ -34,19 +36,29 @@ struct FakeNode {
 
 impl FakeNode {
     fn with_coin(self, outpoint: OutPoint, value: u64) -> Self {
+        self.with_locked_coin(outpoint, value, other_script())
+    }
+
+    fn with_locked_coin(self, outpoint: OutPoint, value: u64, script_pubkey: ScriptBuf) -> Self {
         self.coins.lock().unwrap().insert(
             outpoint,
             Coin {
                 value,
-                script_pubkey: other_script(),
+                script_pubkey,
                 confirmations: 6,
             },
         );
         self
     }
 
+    /// Spend `outpoint` in the mempool: it is still confirmed.
     fn spend(&self, outpoint: &OutPoint) {
-        self.coins.lock().unwrap().remove(outpoint);
+        if let Some(coin) = self.coins.lock().unwrap().remove(outpoint) {
+            self.spent_in_mempool
+                .lock()
+                .unwrap()
+                .insert(*outpoint, coin);
+        }
     }
 
     fn proposals(&self) -> usize {
@@ -64,6 +76,17 @@ impl FakeNode {
 impl OutOfBandNode for FakeNode {
     async fn coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String> {
         Ok(self.coins.lock().unwrap().get(&outpoint).cloned())
+    }
+
+    async fn confirmed_coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String> {
+        let unspent = self.coins.lock().unwrap().get(&outpoint).cloned();
+        Ok(unspent.or_else(|| {
+            self.spent_in_mempool
+                .lock()
+                .unwrap()
+                .get(&outpoint)
+                .cloned()
+        }))
     }
 
     async fn propose(&self, block: &Block) -> Verdict {
@@ -419,7 +442,7 @@ async fn a_public_spend_of_a_payload_in_work_cleans_the_jobs_holding_it() {
 
     assert!(
         service
-            .on_command(OutOfBandCmd::PublicSpends(vec![coin(1, 0)]))
+            .on_command(OutOfBandCmd::PublicSpend(tx(&[coin(1, 0)], &[2_000])))
             .await
     );
     let commands = sent(&mut received);
@@ -447,10 +470,237 @@ async fn a_public_spend_of_a_coin_no_held_payload_spends_changes_nothing() {
         .unwrap();
     sent(&mut received);
     service
-        .on_command(OutOfBandCmd::PublicSpends(vec![coin(2, 0)]))
+        .on_command(OutOfBandCmd::PublicSpend(tx(&[coin(2, 0)], &[2_000])))
         .await;
     assert!(sent(&mut received).is_empty());
     assert_eq!(service.status().held, 1);
+}
+
+/// A node with a P2PKH coin of [`signing_key`]'s, worth [`COIN_VALUE`].
+fn node_with_p2pkh_coin(outpoint: OutPoint) -> Arc<FakeNode> {
+    Arc::new(FakeNode::default().with_locked_coin(
+        outpoint,
+        COIN_VALUE,
+        signing_key().p2pkh_script(),
+    ))
+}
+
+/// A service on `node` sending proofs, and the receivers of its templates
+/// and proofs.
+fn proving_service(
+    node: Arc<FakeNode>,
+) -> (
+    OutOfBand,
+    mpsc::Receiver<NotifyCmd>,
+    mpsc::Receiver<DoubleSpendProof>,
+) {
+    let (mut service, received) = service(node);
+    let (proofs_tx, proofs) = mpsc::channel(8);
+    service.send_proofs_to(proofs_tx);
+    (service, received, proofs)
+}
+
+fn proofs_sent(proofs: &mut mpsc::Receiver<DoubleSpendProof>) -> Vec<DoubleSpendProof> {
+    let mut sent = Vec::new();
+    while let Ok(proof) = proofs.try_recv() {
+        sent.push(proof);
+    }
+    sent
+}
+
+/// A signed spend of P2PKH `spent` paying `value`.
+fn p2pkh_spend(spent: OutPoint, value: u64) -> Transaction {
+    signed(tx(&[spent], &[value]), 0, COIN_VALUE)
+}
+
+#[tokio::test]
+async fn a_public_spend_of_a_held_p2pkh_coin_sends_one_proof() {
+    let node = node_with_p2pkh_coin(coin(1, 0));
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    let payload = p2pkh_spend(coin(1, 0), 1_000);
+    submit(&mut service, &payload).await.unwrap();
+
+    let public = p2pkh_spend(coin(1, 0), 2_000);
+    node.spend(&coin(1, 0));
+    service
+        .on_command(OutOfBandCmd::PublicSpend(public.clone()))
+        .await;
+
+    let sent = proofs_sent(&mut proofs);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0],
+        DoubleSpendProof::build(coin(1, 0), &signing_key().p2pkh_script(), &payload, &public)
+            .unwrap()
+    );
+    assert_eq!(service.status().held, 0);
+
+    // The same news again, as the template's lookup finds it too: no
+    // second proof for the coin.
+    service.on_command(OutOfBandCmd::PublicSpend(public)).await;
+    assert!(proofs_sent(&mut proofs).is_empty());
+}
+
+#[tokio::test]
+async fn a_public_spend_of_a_waiting_payloads_coin_sends_a_proof() {
+    let node = Arc::new(
+        FakeNode::default()
+            .with_locked_coin(coin(1, 0), COIN_VALUE, signing_key().p2pkh_script())
+            .with_locked_coin(coin(2, 0), COIN_VALUE, signing_key().p2pkh_script()),
+    );
+    // Room for one payload: the first, paying more, fills it.
+    let first = p2pkh_spend(coin(2, 0), 500);
+    let payload = p2pkh_spend(coin(1, 0), 1_000);
+    let size = |t: &Transaction| Payload::from_transactions(vec![t.clone()]).unwrap().size();
+    let (mut service, _received) = service_with(
+        Arc::clone(&node),
+        OutOfBandSettings {
+            max_held_bytes: size(&first).max(size(&payload)),
+            ..settings()
+        },
+    );
+    let (proofs_tx, mut proofs) = mpsc::channel(8);
+    service.send_proofs_to(proofs_tx);
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    assert_eq!(
+        submit(&mut service, &first).await.unwrap().placed,
+        Placed::Held
+    );
+    assert_eq!(
+        submit(&mut service, &payload).await.unwrap().placed,
+        Placed::Waiting
+    );
+
+    node.spend(&coin(1, 0));
+    service
+        .on_command(OutOfBandCmd::PublicSpend(p2pkh_spend(coin(1, 0), 2_000)))
+        .await;
+
+    assert_eq!(proofs_sent(&mut proofs).len(), 1);
+}
+
+#[tokio::test]
+async fn no_proof_for_a_coin_that_is_not_p2pkh() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    submit(&mut service, &p2pkh_spend(coin(1, 0), 1_000))
+        .await
+        .unwrap();
+
+    node.spend(&coin(1, 0));
+    service
+        .on_command(OutOfBandCmd::PublicSpend(p2pkh_spend(coin(1, 0), 2_000)))
+        .await;
+
+    assert_eq!(service.status().held, 0);
+    assert!(proofs_sent(&mut proofs).is_empty());
+}
+
+#[tokio::test]
+async fn no_proof_once_the_public_spend_is_mined() {
+    let node = node_with_p2pkh_coin(coin(1, 0));
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    submit(&mut service, &p2pkh_spend(coin(1, 0), 1_000))
+        .await
+        .unwrap();
+
+    // Gone from the chain's coins too: a block mined the public spend.
+    node.coins.lock().unwrap().remove(&coin(1, 0));
+    service
+        .on_command(OutOfBandCmd::PublicSpend(p2pkh_spend(coin(1, 0), 2_000)))
+        .await;
+
+    assert_eq!(service.status().held, 0);
+    assert!(proofs_sent(&mut proofs).is_empty());
+}
+
+#[tokio::test]
+async fn a_template_holding_the_public_spend_sends_the_proof() {
+    let node = node_with_p2pkh_coin(coin(1, 0));
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    let payload = p2pkh_spend(coin(1, 0), 1_000);
+    submit(&mut service, &payload).await.unwrap();
+
+    // The node's lookup still lags; its template holds the public spend.
+    let public = p2pkh_spend(coin(1, 0), 2_000);
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[(public.clone(), 500)])),
+        })
+        .await;
+
+    let sent = proofs_sent(&mut proofs);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0],
+        DoubleSpendProof::build(coin(1, 0), &signing_key().p2pkh_script(), &payload, &public)
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_payload_that_lost_the_race_to_a_payment_still_sends_the_proof() {
+    let node = node_with_p2pkh_coin(coin(1, 0));
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    // The payment came first: in the mempool and in the template.
+    let public = p2pkh_spend(coin(1, 0), 2_000);
+    node.spend(&coin(1, 0));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[(public.clone(), 500)])),
+        })
+        .await;
+    let payload = p2pkh_spend(coin(1, 0), 1_000);
+
+    assert!(matches!(
+        submit(&mut service, &payload).await,
+        Err(Refused::LostRace(_))
+    ));
+    let sent = proofs_sent(&mut proofs);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].coin(), coin(1, 0));
+}
+
+#[tokio::test]
+async fn no_proof_without_a_template_holding_the_payment() {
+    let node = node_with_p2pkh_coin(coin(1, 0));
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    node.spend(&coin(1, 0));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+
+    assert!(matches!(
+        submit(&mut service, &p2pkh_spend(coin(1, 0), 1_000)).await,
+        Err(Refused::LostRace(_))
+    ));
+    assert!(proofs_sent(&mut proofs).is_empty());
 }
 
 #[tokio::test]
@@ -613,6 +863,7 @@ async fn a_template_is_passed_on_while_a_proposal_runs_and_filled_after() {
         out_of_band_input,
         out_of_band_output,
         commands,
+        None,
     ));
     let first = Arc::new(template(&[]));
     input

@@ -2165,6 +2165,12 @@ pub struct OutOfBandConfig {
     /// envelope pays: 100 is twice the bar.
     #[serde(default = "default_out_of_band_envelope_surcharge_percent")]
     pub envelope_surcharge_percent: u32,
+    /// The P2P message a double-spend proof goes to the node in, sent on
+    /// `node_p2p_address`. BCHN, Knuth and Flowee call it `dsproof-beta`
+    /// (BCHN `NetMsgType::DSPROOF`); no node reports the name, so it is a
+    /// setting for when it drops `-beta`.
+    #[serde(default = "default_out_of_band_double_spend_proof_message")]
+    pub double_spend_proof_message: String,
 }
 
 fn default_true() -> bool {
@@ -2219,6 +2225,10 @@ fn default_out_of_band_envelope_surcharge_percent() -> u32 {
     100
 }
 
+fn default_out_of_band_double_spend_proof_message() -> String {
+    "dsproof-beta".to_string()
+}
+
 impl Default for OutOfBandConfig {
     fn default() -> Self {
         Self {
@@ -2237,6 +2247,7 @@ impl Default for OutOfBandConfig {
             hops: default_out_of_band_hops(),
             margin: default_out_of_band_margin(),
             envelope_surcharge_percent: default_out_of_band_envelope_surcharge_percent(),
+            double_spend_proof_message: default_out_of_band_double_spend_proof_message(),
         }
     }
 }

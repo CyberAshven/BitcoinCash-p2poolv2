@@ -33,6 +33,7 @@ use p2poolv2_lib::node::weak_share_worker::{WeakShareEventSender, WeakShareNetwo
 use p2poolv2_lib::out_of_band::bar::BarSettings;
 use p2poolv2_lib::out_of_band::mempool_feed::start_mempool_feed;
 use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
+use p2poolv2_lib::out_of_band::proof::{PROOF_CHANNEL_CAPACITY, send_proofs};
 use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandSettings, run_out_of_band};
 use p2poolv2_lib::out_of_band::template::Room;
 use p2poolv2_lib::pool_difficulty::PoolDifficulty;
@@ -902,6 +903,24 @@ fn start_out_of_band(
             "The out-of-band service has no zmqpubrawtx: a public spend of a held transaction's coin is found on the next template"
         );
     }
+    let proofs = match stratum_config.node_p2p_address.as_deref() {
+        Some(address) => {
+            let (proofs_tx, proofs_rx) = mpsc::channel(PROOF_CHANNEL_CAPACITY);
+            tokio::spawn(send_proofs(
+                proofs_rx,
+                address.to_string(),
+                network_magic(bitcoin_cash_network, stratum_config.network),
+                settings.double_spend_proof_message.clone(),
+            ));
+            Some(proofs_tx)
+        }
+        None => {
+            info!(
+                "The out-of-band service has no node_p2p_address: no double-spend proof is sent when a public payment spends a held transaction's P2PKH coin"
+            );
+            None
+        }
+    };
     let (input_tx, input_rx) = mpsc::channel(NOTIFY_CHANNEL_CAPACITY);
     tokio::spawn(run_out_of_band(
         Arc::new(node),
@@ -909,6 +928,7 @@ fn start_out_of_band(
         input_rx,
         notify_tx,
         commands,
+        proofs,
     ));
     info!(
         "Out-of-band service on: proposals checked on {}",

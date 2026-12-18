@@ -404,6 +404,11 @@ port = 46884
 # hops = 2
 # margin = 3.0
 # envelope_surcharge_percent = 100
+# When a public payment spends a P2PKH coin a held transaction spends, a
+# double-spend proof goes to the node on [stratum] node_p2p_address, in this
+# P2P message, so the payment's receiver is warned. No node_p2p_address, no
+# proofs.
+# double_spend_proof_message = "dsproof-beta"
 
 # Electrum wallet server: Electrum JSON-RPC over plain TCP, serving the share
 # chain queries to your own wallet. Off unless enabled. It binds localhost and has no

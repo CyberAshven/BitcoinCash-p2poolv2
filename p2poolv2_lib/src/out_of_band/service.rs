@@ -18,11 +18,16 @@
 //!
 //! The public mempool wins. A held payload is dropped as soon as a coin it
 //! spends is spent elsewhere: from the node's transaction feed
-//! ([`OutOfBandCmd::PublicSpends`]), from a template that holds the public
+//! ([`OutOfBandCmd::PublicSpend`]), from a template that holds the public
 //! spend, or from a coin lookup on every template. A block found on a job
 //! handed out earlier would still carry the payload, so when a payload that
 //! may be in live work is dropped, the template goes out as
 //! [`NotifyCmd::Drop`]: clean jobs, and the jobs holding it forgotten.
+//! When the coin is P2PKH, the service also sends the node the
+//! double-spend proof of the payload and the public spend, so that the
+//! payment's receiver is warned; the node never makes one for a
+//! transaction it refuses. A payload refused because the payment came
+//! first gets the same proof.
 //!
 //! A payload leaves the store when a block on the active chain mines it.
 //! The service reads every block since the last one it saw, not only the
@@ -38,13 +43,14 @@ use crate::out_of_band::held::{HeldPayload, HeldSet, HoldError};
 use crate::out_of_band::kept::{Spent, Unchecked, UncheckedSet, Waiting, WaitingSet};
 use crate::out_of_band::node::{ChainBlock, OutOfBandNode, Verdict};
 use crate::out_of_band::payload::Payload;
+use crate::out_of_band::proof::{DoubleSpendProof, ProofError};
 use crate::out_of_band::proposal::proposal_block;
 use crate::out_of_band::rules::{self, Coin};
 use crate::out_of_band::template::{Room, with_payloads};
 use crate::shares::bch_asert::{BCHN_FINALIZATION_TICKS, TickSchedule};
 use crate::stratum::work::block_template::BlockTemplate;
 use crate::stratum::work::notify::{NotifyCmd, NotifyReceiver, NotifySender};
-use bitcoin::{Block, BlockHash, OutPoint, Txid};
+use bitcoin::{Block, BlockHash, OutPoint, Transaction, Txid};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -57,6 +63,10 @@ use tracing::{debug, info, warn};
 
 /// Commands the service's handle can queue.
 const COMMAND_CAPACITY: usize = 1_024;
+
+/// Coins the service remembers sending a double-spend proof for, so that
+/// each gets one. A node keeps one proof per coin and ignores the rest.
+const MAX_PROVEN_COINS: usize = 1_000;
 
 /// How many times one template is filled again after a payload in it is
 /// found to fail, before the plain template is left to stand.
@@ -187,8 +197,8 @@ pub enum OutOfBandCmd {
         route: Route,
         reply: oneshot::Sender<Result<Accepted, Refused>>,
     },
-    /// Coins the node's mempool has just seen spent.
-    PublicSpends(Vec<OutPoint>),
+    /// A transaction the node has just taken, spending coins.
+    PublicSpend(Transaction),
     /// Report what is held.
     Status {
         reply: oneshot::Sender<OutOfBandStatus>,
@@ -220,11 +230,14 @@ impl OutOfBandHandle {
             .map_err(|_| Refused::NoVerdict("the out-of-band service has stopped".to_string()))?
     }
 
-    /// Tell the service the node's mempool has seen `coins` spent. Drops
-    /// the news when the service is busy: the next template's coin lookup
-    /// finds the spends too.
-    pub fn public_spends(&self, coins: Vec<OutPoint>) {
-        if let Err(error) = self.commands.try_send(OutOfBandCmd::PublicSpends(coins)) {
+    /// Tell the service the node has taken `transaction`. Drops the news
+    /// when the service is busy: the next template's coin lookup finds the
+    /// spends too.
+    pub fn public_spend(&self, transaction: Transaction) {
+        if let Err(error) = self
+            .commands
+            .try_send(OutOfBandCmd::PublicSpend(transaction))
+        {
             debug!("OutOfBand busy, a public spend waits for the next template: {error}");
         }
     }
@@ -314,6 +327,10 @@ pub struct OutOfBand {
     /// Whether kept payloads get another look with the next template: a
     /// hold ended, or a look found no answer.
     looks_due: bool,
+    /// Where double-spend proofs go; `None` sends none.
+    proofs: Option<mpsc::Sender<DoubleSpendProof>>,
+    /// The coins proofs were sent for, oldest first.
+    proven: VecDeque<OutPoint>,
 }
 
 impl OutOfBand {
@@ -342,7 +359,96 @@ impl OutOfBand {
             waiting_payloads,
             unchecked,
             looks_due: false,
+            proofs: None,
+            proven: VecDeque::new(),
         }
+    }
+
+    /// Send double-spend proofs to `proofs`.
+    pub fn send_proofs_to(&mut self, proofs: mpsc::Sender<DoubleSpendProof>) {
+        self.proofs = Some(proofs);
+    }
+
+    /// Send the proof that `public`, a spend of `coin` the node has taken,
+    /// and `payload` spend the same coin, when one can be made: the coin is
+    /// P2PKH and still in the chain's coins (a mined spend needs no
+    /// warning), and neither signature sets `SIGHASH_UTXOS`. Without
+    /// `public`, the latest template's spend of the coin is used. One proof
+    /// per coin.
+    async fn prove(&mut self, payload: &Payload, coin: OutPoint, public: Option<&Transaction>) {
+        let Some(proofs) = self.proofs.clone() else {
+            return;
+        };
+        if self.proven.contains(&coin) {
+            return;
+        }
+        let from_template;
+        let public = match public {
+            Some(public) => public,
+            None => match self.template_spender(coin) {
+                Some(found) => {
+                    from_template = found;
+                    &from_template
+                }
+                None => {
+                    debug!("No double-spend proof for {coin}: no template holds its public spend");
+                    return;
+                }
+            },
+        };
+        let Some(ours) = payload.transactions().iter().find(|transaction| {
+            transaction
+                .input
+                .iter()
+                .any(|input| input.previous_output == coin)
+        }) else {
+            return;
+        };
+        let coin_script = match self.node.confirmed_coin(coin).await {
+            Ok(Some(found)) => found.script_pubkey,
+            Ok(None) => {
+                debug!("No double-spend proof for {coin}: its spend is mined");
+                return;
+            }
+            Err(error) => {
+                warn!("No double-spend proof for {coin}: cannot look it up: {error}");
+                return;
+            }
+        };
+        match DoubleSpendProof::build(coin, &coin_script, ours, public) {
+            Ok(proof) => {
+                self.proven.push_back(coin);
+                if self.proven.len() > MAX_PROVEN_COINS {
+                    self.proven.pop_front();
+                }
+                info!(
+                    "Sending double-spend proof {} for {coin}: payload {} and public {}",
+                    proof.id(),
+                    payload.id(),
+                    public.compute_txid()
+                );
+                if let Err(error) = proofs.try_send(proof) {
+                    warn!("Double-spend proof for {coin} not sent: {error}");
+                }
+            }
+            Err(ProofError::NotP2pkh | ProofError::SameTransaction) => {}
+            Err(error) => info!("No double-spend proof for {coin}: {error}"),
+        }
+    }
+
+    /// The transaction in the latest template that spends `coin`.
+    fn template_spender(&self, coin: OutPoint) -> Option<Transaction> {
+        self.latest
+            .as_ref()?
+            .transactions
+            .iter()
+            .filter_map(|transaction| Transaction::try_from(transaction).ok())
+            .find(|transaction| {
+                transaction
+                    .input
+                    .iter()
+                    .any(|input| input.previous_output == coin)
+            })
     }
 
     /// Handle `command`. Returns false once the notifier has stopped.
@@ -357,8 +463,27 @@ impl OutOfBand {
                 let _ = reply.send(outcome);
                 listening
             }
-            OutOfBandCmd::PublicSpends(coins) => {
+            OutOfBandCmd::PublicSpend(public) => {
+                let coins: Vec<OutPoint> = public
+                    .input
+                    .iter()
+                    .map(|input| input.previous_output)
+                    .collect();
                 let removed = self.held.remove_spending(&coins);
+                let waiting: Vec<Payload> = self
+                    .waiting_payloads
+                    .spending(&coins)
+                    .map(|waiting| waiting.payload.payload.clone())
+                    .collect();
+                for payload in removed
+                    .iter()
+                    .map(|held| &held.payload)
+                    .chain(waiting.iter())
+                {
+                    for coin in payload.spends().filter(|coin| coins.contains(coin)) {
+                        self.prove(payload, coin, Some(&public)).await;
+                    }
+                }
                 if removed.is_empty() {
                     return true;
                 }
@@ -634,6 +759,9 @@ impl OutOfBand {
                 "Dropped held payload {}: a coin it spends is spent",
                 payload.payload.id()
             );
+            if let Some(coin) = payload.payload.spends().find(|coin| spent.contains(coin)) {
+                self.prove(&payload.payload, coin, None).await;
+            }
         }
         self.remember_spent(&removed, &spent);
         removed
@@ -755,6 +883,14 @@ impl OutOfBand {
             }
             Err(refused) => {
                 self.unchecked.remove(&id);
+                // The payment came first: the payload is refused, and the
+                // proof warns the payment's receiver all the same, since
+                // the payload may have gone to other miners too.
+                if matches!(refused, Refused::LostRace(_))
+                    && let Some(coin) = self.spent_coin(&payload).await
+                {
+                    self.prove(&payload, coin, None).await;
+                }
                 Err(refused)
             }
         }
@@ -1070,6 +1206,14 @@ impl OutOfBand {
                         info!(
                             "Dropped held payload {id}: the node's template holds a public spend of its coins"
                         );
+                        let shared = payload
+                            .payload
+                            .external_inputs()
+                            .into_iter()
+                            .find_map(|coin| Some((coin, self.template_spender(coin)?)));
+                        if let Some((coin, public)) = shared {
+                            self.prove(&payload.payload, coin, Some(&public)).await;
+                        }
                         let coin = self.spent_coin(&payload.payload).await;
                         self.wait(payload.clone(), coin);
                         removed.push(payload);
@@ -1220,14 +1364,15 @@ fn block_interval(network: BitcoinCashNetwork, mintime: u32) -> Duration {
 }
 
 /// Run the service between `input`, the relay's templates, and `output`,
-/// the notifier, taking `commands` from its handles, until the relay or
-/// the notifier stops.
+/// the notifier, taking `commands` from its handles and sending
+/// double-spend proofs to `proofs`, until the relay or the notifier stops.
 pub async fn run_out_of_band(
     node: Arc<dyn OutOfBandNode>,
     settings: OutOfBandSettings,
     input: NotifyReceiver,
     output: NotifySender,
     mut commands: mpsc::Receiver<OutOfBandCmd>,
+    proofs: Option<mpsc::Sender<DoubleSpendProof>>,
 ) {
     /// What the service's loop waits for.
     enum Event {
@@ -1237,6 +1382,9 @@ pub async fn run_out_of_band(
 
     let mut service = OutOfBand::new(node, settings, output);
     service.input = Some(input);
+    if let Some(proofs) = proofs {
+        service.send_proofs_to(proofs);
+    }
     let mut taking_commands = true;
     loop {
         if service.stopped {

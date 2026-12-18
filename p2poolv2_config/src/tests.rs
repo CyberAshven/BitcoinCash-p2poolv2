@@ -387,6 +387,10 @@ fn out_of_band_is_on_with_the_lab_defaults_when_the_section_is_absent() {
     assert_eq!(config.out_of_band.hops, 2);
     assert_eq!(config.out_of_band.margin, 3.0);
     assert_eq!(config.out_of_band.envelope_surcharge_percent, 100);
+    assert_eq!(
+        config.out_of_band.double_spend_proof_message,
+        "dsproof-beta"
+    );
 }
 
 #[test]
@@ -396,7 +400,7 @@ fn out_of_band_section_values_are_parsed() {
             "enabled = false\nzmqpubrawtx = \"tcp://127.0.0.1:28332\"\ncheck_on_submit_node = false\n\
              max_held_bytes = 1000\nmax_waiting_bytes = 2000\nmax_unchecked_bytes = 3000\nmax_payloads = 2\nmax_check_ms = 50\nmax_inputs = 9\n\
              ordinary_fee_per_kb = 2000\nround_trip_ms = 50\nbandwidth_mbit = 1000\nhops = 3\n\
-             margin = 1.5\nenvelope_surcharge_percent = 50\n",
+             margin = 1.5\nenvelope_surcharge_percent = 50\ndouble_spend_proof_message = \"dsproof\"\n",
             config::FileFormat::Toml,
         ))
         .build()
@@ -421,6 +425,7 @@ fn out_of_band_section_values_are_parsed() {
             hops: 3,
             margin: 1.5,
             envelope_surcharge_percent: 50,
+            double_spend_proof_message: "dsproof".to_string(),
         }
     );
 }
