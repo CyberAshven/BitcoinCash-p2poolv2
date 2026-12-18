@@ -44,8 +44,9 @@
 //! headers are checked for linkage, proof of work and time, not exact nBits.
 
 use super::bch_asert::{
-    BCH_POW_LIMIT_BITS, BchAsert, MEDIAN_TIME_SPAN, TickInfo, TickSchedule, U256, bch_pow_limit,
-    divides_600, regtest_pow_limit, set_compact,
+    BCH_BLOCK_SPACING, BCH_MAX_FUTURE_BLOCK_TIME, BCH_POW_LIMIT_BITS, BchAsert, MEDIAN_TIME_SPAN,
+    TickInfo, TickSchedule, U256, bch_pow_limit, divides_600, max_block_time, median_time_past,
+    regtest_pow_limit, set_compact,
 };
 use crate::config::BitcoinCashNetwork;
 use bitcoin::block::Header;
@@ -63,9 +64,11 @@ use bitcoin::{BlockHash, CompactTarget, Target};
 /// the earlier segment.
 pub const BCH_CURRENT_CHAIN_RULE_TAG: &str = "bch-prev-1off-ticks";
 
-/// BCHN's `MAX_FUTURE_BLOCK_TIME`: a block may be dated at most two hours
-/// ahead of the node's clock.
-pub const MAX_FUTURE_BLOCK_TIME: u32 = 2 * 60 * 60;
+/// BCHN's `MAX_FUTURE_BLOCK_TIME` before CHIP-2025-03: a block may be
+/// dated at most two hours ahead of the node's clock. Once a block's parent
+/// has a one-minute next interval the limit is twelve minutes, with a
+/// transition floor ([`max_block_time`]).
+pub const MAX_FUTURE_BLOCK_TIME: u32 = BCH_MAX_FUTURE_BLOCK_TIME as u32;
 
 /// A Bitcoin Cash block header this node knows, with its height and its
 /// place in CHIP-2025-03's ticks.
@@ -168,11 +171,15 @@ pub enum BchHeaderError {
         declared: u32,
         required: u32,
     },
-    /// The header is dated too far ahead of this node's clock.
-    #[error("header {header} is dated {time}, more than two hours after {now}")]
+    /// The header is dated too far ahead of this node's clock: after
+    /// `max_time`, the latest time a block on its parent may carry at `now`.
+    #[error(
+        "header {header} is dated {time}, after {max_time}, the latest a block on its parent may carry at {now}"
+    )]
     TooFarAhead {
         header: BlockHash,
         time: u32,
+        max_time: i64,
         now: u32,
     },
     /// The parent is at the highest height a `u32` holds.
@@ -355,9 +362,38 @@ impl BchHeaderRules {
         }
     }
 
+    /// The latest time a block on `parent` may carry at `now` (seconds since
+    /// the epoch), as BCHN's `MaxTime` decides it: two hours ahead before
+    /// CHIP-2025-03, and once `parent` has a one-minute next interval twelve
+    /// minutes ahead, or up to two hours ahead and one second past the
+    /// parent's median time past while that is more than twelve minutes
+    /// ahead ([`max_block_time`]). `known` finds the parent's ancestors, for
+    /// its median time past.
+    pub fn max_time_on(
+        &self,
+        parent: &KnownBchHeader,
+        known: impl Fn(&BlockHash) -> Option<KnownBchHeader>,
+        now: u32,
+    ) -> i64 {
+        let faster_blocks = parent.next_interval < BCH_BLOCK_SPACING;
+        let mut times = Vec::with_capacity(MEDIAN_TIME_SPAN);
+        let mut current = Some(*parent);
+        while let Some(header) = current {
+            times.push(header.header.time);
+            if times.len() == MEDIAN_TIME_SPAN || header.height == 0 {
+                break;
+            }
+            current = known(&header.header.prev_blockhash);
+        }
+        let parent_median_time_past =
+            median_time_past(&times).unwrap_or_else(|| i64::from(parent.header.time));
+        max_block_time(faster_blocks, parent_median_time_past, i64::from(now))
+    }
+
     /// Check `header` from a peer against its known `parent`, at `now`
     /// (seconds since the epoch), and return it as known. `known` finds the
-    /// parent's ancestors, for the header's median time past.
+    /// parent's ancestors, for the header's median time past and for the
+    /// latest time it may carry ([`Self::max_time_on`]).
     pub fn check(
         &self,
         header: &Header,
@@ -372,10 +408,12 @@ impl BchHeaderRules {
                 parent: parent.block_hash(),
             });
         }
-        if header.time > now.saturating_add(MAX_FUTURE_BLOCK_TIME) {
+        let max_time = self.max_time_on(parent, &known, now);
+        if i64::from(header.time) > max_time {
             return Err(BchHeaderError::TooFarAhead {
                 header: hash,
                 time: header.time,
+                max_time,
                 now,
             });
         }

@@ -18,10 +18,10 @@
 //!   block (`TickInfo::coinbase_spendable_in_next_block`), or by the
 //!   network's pins while either is not known;
 //! - broadcasts the tree's node transactions at
-//!   `BCH_TREE_EXECUTION_FEE_RATE`, 1 satoshi per byte, root first and each
-//!   node before its children, and the child nodes of the other accepted
-//!   rates, so a tree someone else started at 2 or 3 satoshis per byte is
-//!   finished too;
+//!   `BCH_TREE_EXECUTION_FEE_RATE`, 1,000 satoshis per 1,000 bytes, root
+//!   first and each node before its children, and the child nodes of the
+//!   other accepted rates, so a tree someone else started at 2,000 or 3,000
+//!   satoshis per 1,000 bytes is finished too;
 //! - rebroadcasts until the tree has looked settled for `SETTLED_TIPS` tips
 //!   in a row, then marks the tree executed. It looks settled when every
 //!   node transaction of one root variant is confirmed, or when the

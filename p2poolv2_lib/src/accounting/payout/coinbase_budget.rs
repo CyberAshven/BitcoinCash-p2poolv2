@@ -39,7 +39,8 @@ use crate::accounting::payout::payout_levels::{
     PayoutLevels, PplnsWeights, draw_group, draw_seed, level_amount,
 };
 use crate::accounting::payout::payout_tree::{
-    BCH_PAYOUT_TREE_FAN_OUT, BCH_TREE_FEE_RATES, PayoutTree, PayoutTreeError, TreePayee,
+    BCH_PAYOUT_TREE_FAN_OUT, BCH_TREE_FEE_RATES, FEE_RATE_BYTES, PayoutTree, PayoutTreeError,
+    TreePayee,
 };
 use crate::config::Chain;
 use crate::shares::bch_asert::U256;
@@ -99,9 +100,18 @@ const _: () = assert!(BCH_COINBASE_BYTES_BESIDE_PAYOUTS == 367);
 /// fee range, filler or covenant derives another tag and cannot peer with
 /// this one: the two would build different coinbases. For the protocol
 /// string, in place of the old `payout-cap11`.
+///
+/// The fee range is written in satoshis per byte (`r1to3`), as the tag was
+/// first published: the rates are whole satoshis per byte, which the
+/// assertion below keeps true, so storing them per 1,000 bytes changed no
+/// byte of the tag.
 pub fn bch_payout_rule_tag() -> String {
-    let lowest_rate = BCH_TREE_FEE_RATES[0];
-    let highest_rate = BCH_TREE_FEE_RATES[BCH_TREE_FEE_RATES.len() - 1];
+    const _: () = assert!(
+        BCH_TREE_FEE_RATES[0].is_multiple_of(FEE_RATE_BYTES)
+            && BCH_TREE_FEE_RATES[BCH_TREE_FEE_RATES.len() - 1].is_multiple_of(FEE_RATE_BYTES)
+    );
+    let lowest_rate = BCH_TREE_FEE_RATES[0] / FEE_RATE_BYTES;
+    let highest_rate = BCH_TREE_FEE_RATES[BCH_TREE_FEE_RATES.len() - 1] / FEE_RATE_BYTES;
     format!(
         "payout-hybrid-t{BCH_TOKEN_SHARE_COINBASE_LIMIT}-f{BCH_PAYOUT_TREE_FAN_OUT}-r{lowest_rate}to{highest_rate}-z{FILLER_BYTES_PER_OUTPUT}-cov{NODE_COVENANT_VERSION}"
     )

@@ -93,13 +93,15 @@ pool software MUST use it in that case
   request is not granted. The node never requires it.
 - End each `SubmitSharesExtended` with a TLV field: extension type `0x0002`
   (`U16`), field type `0x01` (`U8`), length (`U16`) and the name, at most 32
-  bytes of UTF-8. The header is little-endian, as every SV2 field; the
+  bytes of printable ASCII (`0x20` to `0x7E`), the byte rule of `STR0_255`.
+  The header is little-endian, as every SV2 field; the
   extension's own example prints it big-endian.
 - The dashboard, `/miners` and Prometheus list each name as a worker of the
   channel's payout address until the channel closes. The channel's payout
   address and share owner still own every share; names never leave the node.
 - A share without a name counts as the channel's own worker. A name over 32
-  bytes or not UTF-8 refuses the share with `invalid-share`. Other TLV fields
+  bytes refuses the share with `invalid-share`; a byte outside printable
+  ASCII closes the connection, as the extension requires. Other TLV fields
   and trailing partial fields are ignored, as are all TLV fields on a
   connection that did not ask.
 - A channel takes at most 1,024 names; later new names count as the

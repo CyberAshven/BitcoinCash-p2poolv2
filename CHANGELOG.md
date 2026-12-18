@@ -207,6 +207,21 @@ genesis re-pin.
   `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
   under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`
   shows what is held. Design and remaining work: `docs/out-of-band/`.
+- Stratum V2 follows CHIP-2026-12 for large templates and large coinbases
+  (`0x4C54`). Job Declaration takes `DeclareMiningJob.CoinbaseSuffix` (`0x05`)
+  and sends `AllocateMiningJobToken.CoinbaseOutputs` (`0x0A`); Mining takes
+  `SetCustomMiningJob.CoinbaseOutputs` (`0x06`) and sends
+  `NewExtendedMiningJob.CoinbaseSuffix` (`0x07`) to extended channels; the
+  Template Distribution client sends `SubmitSolution.CoinbaseTx` (`0x08`) and
+  checks and uses `TemplateLimits` (`0x09`). Requested payout outputs past
+  65,535 bytes go in `0x5052` `PayoutOutputs.Chunk` (`0x07`) when `0x4C54` is
+  granted too, and get `payout-outputs-too-large` without it. Every chunk
+  sequence follows the CHIP Chunking Rules, with the page and chunk caps and
+  the `max_coinbase_size` check before anything is allocated.
+- `[stratum] sv2_backward_compatible` (default `false`): serves Job
+  Declaration connections, Mining connections that set their own jobs, and
+  Template Providers that do not negotiate `0x4C54`, with a warning, while
+  clients catch up.
 - I2P peers on the share chain: with `[network] i2p_sam` set to an I2P
   router's SAM bridge, the node dials `/garlic32/<address>` peers through it,
   as Bitcoin Core's `-i2psam`, and with `listen_i2p` (on by default) accepts
@@ -487,6 +502,23 @@ genesis re-pin.
 
 ### Changed
 
+- A Job Declaration connection in either mode, or a Mining connection that
+  sets its own jobs, must negotiate `0x4C54` (CHIP-2026-12 Serving Bitcoin
+  Cash): one that does not gets `RequestExtensions.Error` requiring it and is
+  closed. Coinbase-Only connections are granted `0x4C54` for `0x0A` and
+  chunked `0x5052` replies. A Template Provider that does not grant `0x4C54`
+  is no longer used. Set `sv2_backward_compatible` to keep the old behaviour
+  during the transition.
+- Every `STR0_255` the node receives, and the `0x0002` worker name, must be
+  printable ASCII (`0x20` to `0x7E`); any other byte closes the connection.
+  A worker name that is not UTF-8 used to refuse the share only.
+- Covenant payout tree fee rates are counted per 1,000 bytes (1,000, 2,000
+  and 3,000), as CHIP-2026-12 states them. The trees, their transactions and
+  the payout rule tag are byte for byte the same; `/payout_trees` reports
+  `fee_rate` and `execution_fee_rate` in satoshis per 1,000 bytes.
+- The share ntime limit and the carried BCH header time check follow the
+  Faster Blocks future time limit (CHIP-2025-03): two hours ahead before
+  one-minute blocks, twelve minutes after, with the transition floor.
 - The node's version names the commit it was built from:
   `0.0.1-alpha+0123456789ab`, from `p2poolv2_lib/build.rs` (`git rev-parse`,
   or `P2POOL_GIT_COMMIT` where `.git` is absent, as in the Docker image,

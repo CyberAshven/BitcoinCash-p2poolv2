@@ -208,7 +208,7 @@ async fn a_declared_job_past_the_minimum_difficulty_mark_is_refused() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(&prepared)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
     let mut response_payload = payload(&frames[0]);
@@ -231,7 +231,7 @@ async fn a_declared_job_past_the_minimum_difficulty_mark_is_refused() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(prepared))
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
     assert_eq!(
@@ -271,7 +271,7 @@ async fn a_declared_job_is_installed_whatever_its_coinbase_tag() {
         test_bch_custom_job_with_prefix(Arc::clone(&prepared), token, untagged);
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(&prepared)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
     assert_eq!(
@@ -288,7 +288,7 @@ async fn a_declared_job_is_installed_whatever_its_coinbase_tag() {
         test_bch_custom_job_with_prefix(Arc::clone(&prepared), token, other_chain);
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(&prepared)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
     assert_eq!(
@@ -309,7 +309,7 @@ async fn a_declared_job_is_installed_whatever_its_coinbase_tag() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(prepared))
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
     assert_eq!(
@@ -443,7 +443,7 @@ async fn declared_token_jobs_refuse_template_bits_outside_the_asert_band() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(&prepared)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
     let mut response_payload = payload(&frames[0]);
@@ -464,7 +464,7 @@ async fn declared_token_jobs_refuse_template_bits_outside_the_asert_band() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(prepared))
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
     assert_eq!(
@@ -513,7 +513,7 @@ async fn active_custom_job_keeps_its_share_credit_after_difficulty_changes() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut bytes).unwrap();
     let installed = channels
-        .install_custom_job(&request, declared, Some(prepared))
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
     let mut install_payload = payload(&installed[0]);
@@ -606,7 +606,7 @@ async fn custom_job_error_for_proposal_answer(answer: ResponseTemplate) -> Strin
     );
     let request = SetCustomMiningJob::from_bytes(&mut bytes).unwrap();
     let rejected = channels
-        .install_custom_job(&request, declared, Some(prepared))
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
     let mut error_payload = payload(&rejected[0]);
@@ -2506,18 +2506,18 @@ async fn close_channel_removes_the_channel() {
 /// the extranonce.
 #[test]
 fn an_extended_job_carries_a_coinbase_up_to_its_field_limit() {
-    assert!(check_extended_job_fits(100, 65_535).is_ok());
-    assert!(check_extended_job_fits(65_535, 100).is_ok());
+    assert!(check_extended_job_fits(100, 65_535, false).is_ok());
+    assert!(check_extended_job_fits(65_535, 100, false).is_ok());
 }
 
 /// A coinbase past the extended job's field limit is refused for the
 /// channel with an error that names the limit, instead of being truncated.
 #[test]
 fn a_coinbase_past_the_extended_job_field_limit_is_refused() {
-    let error = check_extended_job_fits(100, 65_536).unwrap_err();
+    let error = check_extended_job_fits(100, 65_536, false).unwrap_err();
     assert!(error.contains("65535"), "{error}");
     assert!(error.contains("standard channel"), "{error}");
-    assert!(check_extended_job_fits(65_536, 100).is_err());
+    assert!(check_extended_job_fits(65_536, 100, false).is_err());
 }
 
 /// The identity of a Bitcoin Cash miner paid at a P2PKH address.
@@ -2948,7 +2948,7 @@ async fn a_custom_job_must_carry_the_channels_donation() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(&node)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&node)))
         .await
         .unwrap();
     let mut response_payload = payload(&frames[0]);
@@ -2969,7 +2969,7 @@ async fn a_custom_job_must_carry_the_channels_donation() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(node))
+        .install_custom_job(&request, Vec::new(), declared, Some(node))
         .await
         .unwrap();
     assert_eq!(
@@ -3339,7 +3339,7 @@ async fn install_declared_job(
     );
     let request = SetCustomMiningJob::from_bytes(&mut bytes).unwrap();
     let installed = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(prepared)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(prepared)))
         .await
         .unwrap();
     assert_eq!(
@@ -3620,36 +3620,39 @@ async fn a_worker_name_over_32_bytes_refuses_the_share() {
     assert_eq!(workers["rig"].shares_valid_total, 0);
 }
 
-/// A worker name that is not UTF-8 refuses its share with `invalid-share`.
+/// A worker name is a `STR0_255`, so a byte outside printable ASCII closes
+/// the connection (CHIP-2026-12 Wire Encoding, `BCH-04`): `0x1F` and `0x7F`,
+/// one past each end, and bytes that are not UTF-8 close it; `0x20` and
+/// `0x7E`, the ends themselves, name the worker.
 #[tokio::test]
-async fn a_worker_name_that_is_not_utf8_refuses_the_share() {
-    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
-    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
-    assert!(channels.grant_worker_tracking());
-    let mut open = open_extended_request(&format!("{}.rig", bch_identity()));
-    let opened = channels
-        .handle(
-            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
-            &mut open,
-            Some(test_bch_prepared()),
-        )
-        .await
-        .unwrap();
-    let mut share = extended_share(&opened, 1, &worker_name_field(&[0xff, 0xfe]));
+async fn a_worker_name_outside_printable_ascii_closes_the_connection() {
+    for (name, closes) in [
+        (&[0xff, 0xfe][..], true),
+        (&b"rig\x1f"[..], true),
+        (&b"rig\x7f"[..], true),
+        (&b"rig\x20"[..], false),
+        (&b"rig\x7e"[..], false),
+    ] {
+        let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+        let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+        assert!(channels.grant_worker_tracking());
+        let mut open = open_extended_request(&format!("{}.rig", bch_identity()));
+        let opened = channels
+            .handle(
+                MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+                &mut open,
+                Some(test_bch_prepared()),
+            )
+            .await
+            .unwrap();
+        let mut share = extended_share(&opened, 1, &worker_name_field(name));
 
-    let reply = channels
-        .handle(MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED, &mut share, None)
-        .await
-        .unwrap();
+        let reply = channels
+            .handle(MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED, &mut share, None)
+            .await;
 
-    let mut reply_payload = payload(&reply[0]);
-    assert_eq!(
-        SubmitSharesError::from_bytes(&mut reply_payload)
-            .unwrap()
-            .error_code
-            .as_utf8_or_hex(),
-        ERROR_CODE_SUBMIT_SHARES_INVALID_SHARE
-    );
+        assert_eq!(reply.is_err(), closes, "worker name {name:?}");
+    }
 }
 
 /// TLV fields the node does not use are skipped: a later field type of

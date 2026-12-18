@@ -40,6 +40,7 @@ use p2poolv2_lib::accounting::CoinbasePayouts;
 use p2poolv2_lib::accounting::payout::coinbase_budget::PayoutSplit;
 use p2poolv2_lib::accounting::payout::payout_distribution::build_pplns_outputs;
 use p2poolv2_lib::accounting::payout::payout_levels::PplnsWeights;
+use p2poolv2_lib::accounting::payout::payout_tree::BCH_TREE_EXECUTION_FEE_RATE;
 use p2poolv2_lib::config::Chain;
 use p2poolv2_lib::config::PayoutAddress;
 use p2poolv2_lib::node::payout_tree_executor::{
@@ -230,7 +231,7 @@ async fn utxo_value(node: &BitcoindRpcClient, txid: Txid, vout: u32) -> Option<u
 
 /// A token share's coinbase with 700 payees: 79 are paid directly and 621
 /// through a two-level payout tree. After 100 blocks P2Pool's executor
-/// broadcasts the tree at 1 sat/byte, the regtest node accepts every tree
+/// broadcasts the tree at 1,000 sat/kB, the regtest node accepts every tree
 /// transaction into its mempool and a block, every payee holds its amount to
 /// the satoshi, and the executor marks the tree executed once it settles.
 #[tokio::test]
@@ -286,7 +287,9 @@ async fn node_regtest_executes_a_two_level_payout_tree() {
 
     mine(&node, 1).await;
     executor.execute_round().await;
-    let transactions = tree.node_transactions(1, stored.root_outpoint()).unwrap();
+    let transactions = tree
+        .node_transactions(BCH_TREE_EXECUTION_FEE_RATE, stored.root_outpoint())
+        .unwrap();
     let mempool = call(&node, "getrawmempool", Vec::new()).await;
     let mempool: Vec<&str> = mempool
         .as_array()
@@ -326,7 +329,10 @@ async fn node_regtest_executes_a_two_level_payout_tree() {
     assert_eq!(held, expected);
     assert_eq!(expected.len(), 621);
     let paid: u64 = expected.iter().map(|(_, _, value)| value).sum();
-    assert_eq!(paid + tree.total_fee(1).unwrap(), tree.value());
+    assert_eq!(
+        paid + tree.total_fee(BCH_TREE_EXECUTION_FEE_RATE).unwrap(),
+        tree.value()
+    );
 
     for _ in 0..SETTLED_TIPS {
         executor.execute_round().await;
@@ -402,7 +408,7 @@ async fn node_regtest_settles_a_tree_whose_payees_spend_every_output() {
     executor.execute_round().await;
     mine(&node, 1).await;
     let root = tree
-        .node_transactions(1, stored.root_outpoint())
+        .node_transactions(BCH_TREE_EXECUTION_FEE_RATE, stored.root_outpoint())
         .unwrap()
         .remove(0);
     let root_txid = root.compute_txid();
@@ -541,7 +547,7 @@ async fn node_regtest_a_pending_tree_survives_a_fresh_store() {
     executor.execute_round().await;
     mine(&node, 1).await;
     let root = tree
-        .node_transactions(1, stored.root_outpoint())
+        .node_transactions(BCH_TREE_EXECUTION_FEE_RATE, stored.root_outpoint())
         .unwrap()
         .remove(0);
     let root_txid = root.compute_txid();

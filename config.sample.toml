@@ -257,6 +257,13 @@ sv2_port = 3336
 # found block never reaches the Bitcoin Cash chain, so every client may use
 # it. false refuses it from every client; Full-Template is always taken.
 # sv2_coinbase_only = true
+# Job Declaration connections, and Mining connections that set their own
+# jobs, must negotiate the large templates extension (0x4C54), and so must
+# a Template Provider, as CHIP-2026-12 asks. true serves them without it
+# while clients catch up, with a warning: templates with more than 65,535
+# transactions, replies larger than 16,777,215 bytes and coinbase fields of
+# more than 65,535 bytes fail there. Default false.
+# sv2_backward_compatible = false
 # Where block templates come from. Default "rpc": getblocktemplate from the
 # node in [bitcoinrpc]. "rpc_light" asks that node for light templates
 # (getblocktemplatelight): the node keeps the transactions and sends their

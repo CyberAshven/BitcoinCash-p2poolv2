@@ -250,7 +250,8 @@ root output right after the direct payees (`build_coinbase`,
 `lib/stratum/work/coinbase.rs:387`). Section 6 defines the tree.
 
 If building the tree fails with "insufficient value" (the tail cannot pay
-its own fee at 3 sat/byte and leave its last payee above dust), there is
+its own fee at the highest rate, 3,000 satoshis per 1,000 bytes, and leave
+its last payee above dust), there is
 no tree output. Instead, the whole tail is paid as one direct output, to
 the last (largest) tail payee, for the sum of the tail amounts, placed
 where the tree output would have been (`append_hybrid_distribution`,
@@ -302,7 +303,8 @@ sections 10 and 11. The rules that shape the coinbase are:
   that wins 0 gets no output (`draw_payout_levels`,
   `lib/accounting/payout/coinbase_budget.rs:318`).
 - Dust is only handled in the tree: tree payees whose net amount at
-  3 sat/byte is below dust are merged into the last tree payee (section
+  3,000 satoshis per 1,000 bytes is below dust are merged into the last
+  tree payee (section
   6.3). Direct outputs are never merged.
 
 The dust threshold for a script of length s is
@@ -326,7 +328,8 @@ section 5.
 | Constant | Value | Citation |
 |---|---|---|
 | fan-out | 500 outputs per node | `BCH_PAYOUT_TREE_FAN_OUT`, `lib/accounting/payout/payout_tree.rs:48` |
-| fee rates | 1, 2 and 3 sat/byte | `BCH_TREE_FEE_RATES`, `lib/accounting/payout/payout_tree.rs:51` |
+| fee rate unit | satoshis per 1,000 bytes, as BCHN's `-minrelaytxfee` | `FEE_RATE_BYTES`, `lib/accounting/payout/payout_tree.rs:55` |
+| fee rates | 1,000, 2,000 and 3,000 (1, 2 and 3 satoshis per byte) | `BCH_TREE_FEE_RATES`, `lib/accounting/payout/payout_tree.rs:59` |
 | node tx version | 2 | `NODE_TRANSACTION_VERSION`, `lib/shares/bch_payout_covenant.rs:70` |
 | node tx lock time | 0 | `NODE_LOCK_TIME`, `lib/shares/bch_payout_covenant.rs:73` |
 | node input sequence | `0xffffffff` | `NODE_SEQUENCE`, `lib/shares/bch_payout_covenant.rs:76` |
@@ -346,16 +349,16 @@ give a root and two nodes; 250,001 give 1 + 2 + 501 nodes
 
 ### 6.3 Dust merging
 
-Before building, with R = 3 (`merge_dust_payees`,
+Before building, with R = 3,000 (`merge_dust_payees`,
 `lib/accounting/payout/payout_tree.rs:423`):
 
 1. Compute the shape and each node transaction's serialized size from a
    placeholder transaction: zero values, zero hashes, the root with three
    hashes and every other node with one (`node_sizes`,
    `lib/accounting/payout/payout_tree.rs:375`).
-2. `shared = ceil(R × (Σ node sizes − Σ payee output sizes) / payee_count)`
+2. `shared = ceil(R × (Σ node sizes − Σ payee output sizes) / (1000 × payee_count))`
    (`shared_fee`, `lib/accounting/payout/payout_tree.rs:404`).
-3. `net(p) = max(0, p.amount − (R × output_size(p) + shared))`
+3. `net(p) = max(0, p.amount − (ceil(R × output_size(p) / 1000) + shared))`
    (`net_amount`, `lib/accounting/payout/payout_tree.rs:413`).
 4. Every payee except the last whose `net < dust(p)` is removed and its
    amount added to the last payee. If any was removed, go back to step 1
@@ -367,15 +370,20 @@ Before building, with R = 3 (`merge_dust_payees`,
 
 The tree value V is the sum of the tree payees' amounts before merging
 (`PayoutTree::build`, `lib/accounting/payout/payout_tree.rs:247`). For each
-fee rate R in [1, 2, 3], build every node from the last to the root
+fee rate R in [1000, 2000, 3000], build every node from the last to the root
 (`build_variant`, `lib/accounting/payout/payout_tree.rs:453`):
 
 - A payee output pays `net(p)` at rate R, to the payee's script.
 - A child-node output pays that child's node value, to the child's P2SH32
   script.
-- A non-root node's value is Σ its outputs + R × its size.
+- A non-root node's value is Σ its outputs + ceil(R × its size / 1000).
 - The root's value is V. Its fee is V − Σ its outputs, which MUST be at
-  least R × root size when the tree has more than one node.
+  least ceil(R × root size / 1000) when the tree has more than one node.
+
+Every rate is a whole number of satoshis per byte, so each `ceil` above
+divides exactly and the fees are R / 1000 satoshis for every byte; the
+rounding up decides only under a later rule with a rate that is not a
+multiple of 1,000 (`fee_for`, `lib/accounting/payout/payout_tree.rs:412`).
 
 Each node's covenant commits to one output hash (`outputs_hash`,
 `lib/shares/bch_payout_covenant.rs:294`):
@@ -388,7 +396,7 @@ for each output in order:
 
 `scriptnum` is the minimal Script number encoding, one byte for every
 payout script. The root's covenant accepts three hashes, the root outputs
-at rates 1, 2 and 3 in that order; every other node accepts one.
+at rates 1,000, 2,000 and 3,000 in that order; every other node accepts one.
 
 ### 6.5 Node covenant and root output
 

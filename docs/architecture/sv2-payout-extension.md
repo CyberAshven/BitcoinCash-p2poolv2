@@ -108,6 +108,7 @@ Integers are little endian, and `prev_hash` is in the byte order of
 | `0x04` | `VerifyPayoutOutputs` | client to pool |
 | `0x05` | `VerifyPayoutOutputs.Success` | pool to client |
 | `0x06` | `VerifyPayoutOutputs.Error` | pool to client |
+| `0x07` | `PayoutOutputs.Chunk` | pool to client |
 
 `RequestPayoutOutputs`:
 
@@ -132,7 +133,7 @@ Integers are little endian, and `prev_hash` is in the byte order of
 | `coinbase_tx_version` | U32 | Required coinbase version when `EXACT_OUTPUTS` is set |
 | `coinbase_tx_input_nSequence` | U32 | Required input sequence when `EXACT_OUTPUTS` is set |
 | `coinbase_tx_locktime` | U32 | Required lock time when `EXACT_OUTPUTS` is set |
-| `coinbase_tx_outputs` | B0_64K | A CompactSize count, then that many serialized outputs, as in `SetCustomMiningJob` |
+| `coinbase_tx_outputs` | B0_64K | A CompactSize count, then that many serialized outputs, as in `SetCustomMiningJob`; or, after `0x07` chunks, the tail of those bytes, which may be empty |
 | `coinbase_prefix` | B0_255 | The coinbase scriptSig before the extranonce: `coinbase_script_head`, then the push of the coinbase tag the node wrote |
 
 `RequestPayoutOutputs.Error` is `request_id` (U32) and `error_code`
@@ -141,6 +142,16 @@ the request's fields with `user_identifier` (STR0_255, as in
 `AllocateMiningJobToken`) after the token, which here is a token another
 node issued. Its Success and Error have the fields of
 `RequestPayoutOutputs.Success` and `.Error`.
+
+Every string a client sends (`operator_name`, `node_subversion`,
+`user_identifier`) is printable ASCII, `0x20` to `0x7E`, as every
+`STR0_255` is; any other byte closes the connection.
+
+`PayoutOutputs.Chunk` is `request_id` (U32) and
+`coinbase_tx_outputs_chunk` (B0_16M). It goes before the Success with the
+same `request_id` when the serialized outputs pass 65,535 bytes, and only
+on a connection that negotiated `0x4C54` as well
+([Outputs past 65,535 bytes](#outputs-past-65535-bytes)).
 
 ## Rules
 
@@ -238,7 +249,7 @@ and the client declares again.
 | `invalid-mining-job-token` | The token is unknown, expired or used; for a verify, it does not decode |
 | `stale-payout-outputs` | The token's anchor or template no longer matches ([above](#staleness)) |
 | `invalid-request` | The identity does not resolve, the height is 0, the prefix lacks the height push, the revenue is past BCH's money range, or the builders refuse the request |
-| `payout-outputs-too-large` | The outputs do not fit the coinbase or the 65,535-byte `B0_64K` field |
+| `payout-outputs-too-large` | The outputs pass the active `max_coinbase_size`, or pass 65,535 bytes on a connection without `0x4C54` |
 | `payout-outputs-unavailable` | The template has no PPLNS weights or the node does not pay from a share-chain window (at height 1 or when a window pays no entry, the outputs pay the token's own paying share instead) |
 | `unknown-anchor` | Verify only ([below](#verifying-with-a-second-node)) |
 | `verify-rate-limited` | Verify only: the connection's verify budget is spent |
@@ -248,17 +259,27 @@ None of these closes the connection; a malformed message does. Apart from
 refusal is an ordinary SV2 error, and the client fails over to its next
 pool, ending in solo mining.
 
-## Known limit
+## Outputs past 65,535 bytes
 
 `coinbase_tx_outputs` is a B0_64K field here and in `SetCustomMiningJob`,
-so a declared coinbase carries at most 65,535 bytes of outputs, about 1,900
+so one core message carries at most 65,535 bytes of outputs, about 1,900
 P2PKH payees. A no-token share pays every payee directly up to BCH's
 1,000,000-byte transaction limit
-([the coinbase limit](bch-hybrid-payouts.md#33-the-coinbase-limit-c)), so
-past about 1,900 payees a declared job cannot carry its set and gets
-`payout-outputs-too-large`, as `/jd_prepare` refuses it. Lifting that needs
-a share-chain rule, such as a declared-job limit at which the payout tree
-takes over; none is set.
+([the coinbase limit](bch-hybrid-payouts.md#33-the-coinbase-limit-c)), so a
+larger set travels in chunks, as CHIP-2026-12 `0x5052` `0x07` sets out:
+
+- On a connection that negotiated `0x4C54` too, the node sends the
+  serialized outputs in `PayoutOutputs.Chunk` frames of the same
+  `request_id`, then the Success with the tail. Every chunk but the last
+  carries at least 65,535 bytes, and the client rebuilds the outputs from
+  the chunks followed by the tail, under the
+  [Chunking Rules](sv2-large-templates-extension.md#chunking-rules).
+- Without `0x4C54`, a set past 65,535 bytes gets
+  `payout-outputs-too-large`, as `/jd_prepare` refuses it, so a client
+  that supports only `0x5052` keeps working on smaller sets.
+- The client passes the outputs on in `SetCustomMiningJob.CoinbaseOutputs`
+  (`0x4C54` `0x06`) and, in Full-Template, in
+  `DeclareMiningJob.CoinbaseSuffix` (`0x4C54` `0x05`).
 
 ## Privacy and censorship resistance
 
