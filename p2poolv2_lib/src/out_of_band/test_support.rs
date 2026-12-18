@@ -5,6 +5,7 @@
 //! Transactions and templates for the service's tests.
 
 use crate::out_of_band::bar::Route;
+use crate::out_of_band::envelope::Note;
 use crate::out_of_band::held::HeldPayload;
 use crate::out_of_band::payload::Payload;
 use crate::shares::bch_trade::TradeKey;
@@ -114,6 +115,20 @@ pub fn signed(mut transaction: Transaction, index: usize, value: u64) -> Transac
 /// A transaction spending `inputs` with a SIGHASH_ALL|FORKID P2PKH unlock.
 pub fn tx(inputs: &[OutPoint], outputs: &[u64]) -> Transaction {
     tx_with(inputs, &p2pkh_unlock(0x41), outputs, 0)
+}
+
+/// A commit spending `input`, burning `burned` in its output 0, which
+/// carries `note`, with change after it.
+pub fn commit_tx(input: OutPoint, note: Note, burned: u64) -> Transaction {
+    let mut commit = tx(&[input], &[1_000]);
+    commit.output.insert(
+        0,
+        TxOut {
+            value: Amount::from_sat(burned),
+            script_pubkey: note.script(),
+        },
+    );
+    commit
 }
 
 /// A held payload of `transactions` paying `fee`, first seen at `seen`.

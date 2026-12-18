@@ -10,6 +10,9 @@
 //! and the block built on that template is accepted. A held transaction
 //! whose coin the node's mempool then sees spent is dropped with clean jobs.
 //!
+//! An envelope's commit, a standard transaction, is mined, and the bytes it
+//! names are taken only once it is in the tip.
+//!
 //! The node must refuse non-standard transactions (BCHN's
 //! `-acceptnonstdtxn=0`). The tests need a regtest node and are ignored by
 //! default; run them as the payout tree tests are run:
@@ -42,6 +45,7 @@ use bitcoin::{
 use bitcoindrpc::BitcoinRpcConfig;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
+use p2poolv2_lib::out_of_band::envelope::{EnvelopeSettings, Note};
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
 use p2poolv2_lib::out_of_band::kept::{DEFAULT_MAX_UNCHECKED_BYTES, DEFAULT_MAX_WAITING_BYTES};
 use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
@@ -176,6 +180,7 @@ fn start_service(
         max_waiting_bytes: DEFAULT_MAX_WAITING_BYTES,
         max_unchecked_bytes: DEFAULT_MAX_UNCHECKED_BYTES,
         network: BitcoinCashNetwork::Regtest,
+        envelope: EnvelopeSettings::default(),
     };
     let (handle, commands) = OutOfBandHandle::new();
     let (input, out_of_band_input) = mpsc::channel(16);
@@ -403,6 +408,127 @@ async fn node_regtest_out_of_band_mines_a_refused_transaction() {
             p2poolv2_lib::out_of_band::service::Refused::LostRace(_)
         ),
         "{refused:?}"
+    );
+}
+
+/// An envelope: a standard commit naming a refused transaction, burning its
+/// price, is mined. Its bytes, refused while no block holds the commit, are
+/// taken once the commit is in the tip, at the envelope's bar, and the
+/// block built on the filled template mines them.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_takes_envelope_bytes_after_their_commit() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let (commit_coin, payload_coin, value) = two_coins(&node).await;
+    let payload = refused_spend(payload_coin, value);
+    let (handle, input, mut output) = start_service(None);
+
+    // No block holds a commit yet: the bytes are refused unchecked.
+    let next = next_block(&node).await;
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+    let refused = handle
+        .submit(vec![serialize(&payload)], Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            p2poolv2_lib::out_of_band::service::Refused::Envelope(_)
+        ),
+        "{refused:?}"
+    );
+
+    // The commit is standard: the node relays it, and the next block mines
+    // it with its burned output.
+    let note = Note {
+        id: payload.compute_txid(),
+        size: u32::try_from(serialize(&payload).len()).unwrap(),
+        expiry: u32::try_from(next.height).unwrap() + 10,
+    };
+    let burned = 100_000;
+    let commit = spend(
+        commit_coin,
+        vec![
+            TxOut {
+                value: Amount::from_sat(burned),
+                script_pubkey: note.script(),
+            },
+            TxOut {
+                value: Amount::from_sat(value - burned - 10_000),
+                script_pubkey: anyone_can_spend(),
+            },
+        ],
+    );
+    let taken = call(
+        &node,
+        "sendrawtransaction",
+        vec![json!(serialize_hex(&commit))],
+    )
+    .await;
+    assert_eq!(
+        Txid::from_str(taken.as_str().unwrap()).unwrap(),
+        commit.compute_txid()
+    );
+    mine(&node, 1).await;
+    let change = call(
+        &node,
+        "gettxout",
+        vec![
+            json!(commit.compute_txid().to_string()),
+            json!(1),
+            json!(false),
+        ],
+    )
+    .await;
+    assert_eq!(change["confirmations"], 1);
+
+    // On the template after the commit's block the bytes are taken, at
+    // the envelope's bar, and go into the template.
+    let next = next_block(&node).await;
+    let plain = Arc::new(template_on(&next));
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::clone(&plain),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+    let accepted = handle
+        .submit(vec![serialize(&payload)], Route::Envelope)
+        .await
+        .unwrap();
+    assert_eq!(accepted.id, payload.compute_txid());
+    assert!(accepted.bar <= accepted.fee);
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected the filled template");
+    };
+    assert_eq!(txids(&filled), vec![payload.compute_txid().to_string()]);
+
+    let output_value = TxOut {
+        value: Amount::from_sat(filled.coinbasevalue),
+        script_pubkey: burn_script(),
+    };
+    let block = submit_block(
+        &node,
+        &next,
+        coinbase(next.height, vec![output_value]),
+        filled.decode_transactions().unwrap(),
+    )
+    .await;
+    assert!(
+        block
+            .txdata
+            .iter()
+            .any(|transaction| transaction.compute_txid() == payload.compute_txid())
     );
 }
 

@@ -7,7 +7,7 @@
 
 use crate::out_of_band::rules::Coin;
 use async_trait::async_trait;
-use bitcoin::{Block, BlockHash, OutPoint, ScriptBuf, Txid};
+use bitcoin::{Block, BlockHash, OutPoint, ScriptBuf, Transaction, Txid};
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
@@ -63,6 +63,27 @@ pub trait OutOfBandNode: Send + Sync {
     /// The block `hash`, with its txids when `txids` is set and otherwise
     /// from its header alone.
     async fn block(&self, hash: BlockHash, txids: bool) -> Result<ChainBlock, String>;
+    /// The transactions of block `hash`, coinbase first, for the envelope
+    /// commits in it.
+    async fn block_transactions(&self, hash: BlockHash) -> Result<Vec<Transaction>, String>;
+}
+
+/// The transactions of the block in `getblock`'s answer at verbosity 0:
+/// the block's bytes in hex.
+pub fn transactions_from_raw_block(
+    hash: BlockHash,
+    answer: &serde_json::Value,
+) -> Result<Vec<Transaction>, String> {
+    let hex = answer
+        .as_str()
+        .ok_or_else(|| format!("getblock {hash} gave no block bytes"))?;
+    let bytes = hex::decode(hex).map_err(|error| format!("getblock {hash}: {error}"))?;
+    let block: Block = bitcoin::consensus::deserialize(&bytes)
+        .map_err(|error| format!("getblock {hash} gave a block that does not read: {error}"))?;
+    if block.block_hash() != hash {
+        return Err(format!("getblock {hash} gave block {}", block.block_hash()));
+    }
+    Ok(block.txdata)
 }
 
 /// The node behind the service: coin and block lookups on the node in
@@ -255,6 +276,21 @@ impl OutOfBandNode for RpcOutOfBandNode {
             .await
             .map_err(|error| error.to_string())?;
         chain_block_from_answer(hash, &answer, txids)
+    }
+
+    async fn block_transactions(&self, hash: BlockHash) -> Result<Vec<Transaction>, String> {
+        let answer: serde_json::Value = self
+            .lookups
+            .request(
+                "getblock",
+                vec![
+                    serde_json::Value::String(hash.to_string()),
+                    serde_json::Value::from(0),
+                ],
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        transactions_from_raw_block(hash, &answer)
     }
 }
 

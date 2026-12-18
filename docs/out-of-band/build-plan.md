@@ -104,11 +104,21 @@ Taking transactions in:
       relay makes on each block notification.)
 - [x] Take a transaction handed to this node; match its txid. (`POST
       /out_of_band` on the API, PR #297)
-- [ ] Read envelope commits from blocks (tag, txid or package hash, size,
+- [x] Read envelope commits from blocks (tag, txid or package hash, size,
       expiry; the lab's format without chunks; one per transaction) and match
       them to the bytes handed in. The price is the value burned in the data
       output; fetch in order of the amount burned, with a cap on claimed bytes
       per block; a commit whose bytes miss the next block is void.
+      (`p2poolv2_lib/src/out_of_band/envelope.rs`, PR #297: output 0 is
+      `OP_RETURN` and four pushes, tag `P194`, id, size and expiry, 49 bytes
+      of script; the price is 1 sat per claimed byte by default
+      (`envelope_price_per_kb`), the cap 8 MB a block
+      (`envelope_max_claimed_bytes_per_block`), the expiry at most 1,000
+      blocks ahead as in the lab; only the tip's commits are open, so bytes
+      after the next block are refused; a payload leaves every store once its
+      expiry passes, and a later commit may put the expiry off, never bring it
+      forward; bytes go in at `POST /out_of_band` with `"envelope": true`;
+      BCHN regtest test `node_regtest_out_of_band_takes_envelope_bytes_after_their_commit`.)
 - [x] Reorgs: forget what a removed block brought, and hold again at once the
       payloads it had mined. The service reads every block since the last one
       it saw and keeps what each block mined until BCHN finalizes the block:
@@ -193,8 +203,11 @@ Evidence:
 - [ ] Port the lab's experiments to Rust: integration tests and a regtest
       harness in `p2poolv2_tools`, following
       `.agents/skills/bch-e2e-evidence`.
-- [ ] Every rule tested one step either side of its limit (input cap, block
+- [x] Every rule tested one step either side of its limit (input cap, block
       check-time room, package size, expiry, bytes deadline, 65 bytes).
+      (PR #297: `rules`, `template`, `payload`, `envelope` and `service`
+      tests; also the block size limit, SigChecks, the payload count, the
+      price, the claimed-bytes cap and the finalization depth.)
 - [x] Config documented in `docs/miner-options.md`; CHANGELOG entry.
       (`[out_of_band]`, PR #297)
 

@@ -139,6 +139,11 @@ impl HeldSet {
         self.bytes
     }
 
+    /// The held payload with id `id`.
+    pub fn get(&self, id: &Txid) -> Option<&HeldPayload> {
+        self.payloads.get(id)
+    }
+
     /// The payload holding `txid`, if one does.
     pub fn holding(&self, txid: &Txid) -> Option<&HeldPayload> {
         self.by_txid.get(txid).and_then(|id| self.payloads.get(id))

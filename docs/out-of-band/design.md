@@ -118,7 +118,8 @@ pool node.
   the transaction's txid, its size and an expiry height (the commit format of
   toorik2's lab, [Lab results](lab.md#the-envelope), without the chunks). A
   package is named by one hash over its txids in parent-to-child order, plus
-  the total size: 47 bytes, where a list of txids would fit only six.
+  the total size: the same 44 bytes of data as a single transaction, where
+  a list of txids would fit only six.
 - One commit per transaction. The data limit, 223 bytes, is a total over all
   data outputs, so several commits in one transaction would share it.
 - **The price is burned.** The sender puts the price in the data output's
@@ -743,4 +744,5 @@ what the pool earns together.
 | 17 Dec 2026 | Build, PR #297 | Reorgs: mined payloads are kept for 10 blocks, BCHN's default `-maxreorgdepth`, because BCHN finalizes a block with 10 on top and refuses a reorg that would replace it |
 | 18 Dec 2026 | Maintainer, PR #297 | Reorg depth in ticks, not blocks: with one-minute blocks BCHN finalizes 6,000 ticks deep (`-maxreorgticks`, 100 one-minute blocks, BCHN MR !2184) and only once it has known the header for two hours, so mined payloads are kept until both hold; the 17 Dec row's 10 blocks held only for ten-minute blocks |
 | 18 Dec 2026 | Build, PR #297 | Waiting and no-verdict stores as in the lab, 8 MB each; a transaction with no verdict is kept and checked again with the next template instead of being sent back; one spending a coin a held transaction spends is still refused at once, before any proposal, where the lab kept it waiting: first seen holds, and a refusal costs the node nothing |
+| 19 Dec 2026 | Build, PR #297 | Envelope commits: output 0 of the commit is `OP_RETURN` and four minimal pushes, tag `P194` (the lab's), the id (txid, or the package hash), the size and the expiry height, both four bytes little endian: 44 bytes of data, 49 of script, for a single transaction and a package alike (the lab's one-push probe of a package, 47 bytes, also carried a count, which the size and the hash make unneeded). The node's price defaults to the ordinary fee, 1 sat per claimed byte, so the bytes are paid for once more, as the lab's chunks paid to carry them; the claimed bytes per block are capped at 8 MB, the store the bytes go to first; the expiry is after the commit's block and at most 1,000 blocks ahead, as in the lab. Only the tip's commits are open, so bytes after the next block find none. A second commit for a payload already here may put its expiry off, never bring it forward, as in the lab |
 | 18 Dec 2026 | Build, PR #297 | Double-spend proofs: no node gives the message name, by RPC or P2P, so it is a setting defaulting to `dsproof-beta` (BCHN, Knuth and Flowee); each proof goes to the service's own node over `node_p2p_address` on a connection of its own, ended by a ping and its pong; a proof is made only when the confirmed coin is P2PKH, as BCHN scores a peer that sends a proof it finds invalid; one proof per coin; none once the public spend is mined |

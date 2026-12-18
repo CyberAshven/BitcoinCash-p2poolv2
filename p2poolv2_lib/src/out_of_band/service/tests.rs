@@ -3,7 +3,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::*;
-use crate::out_of_band::test_support::{coin, other_script, signed, signing_key, template, tx};
+use crate::out_of_band::envelope::{EnvelopeSettings, Note};
+use crate::out_of_band::test_support::{
+    coin, commit_tx, other_script, signed, signing_key, template, tx,
+};
 use async_trait::async_trait;
 use bitcoin::consensus::serialize;
 use bitcoin::{Block, ScriptBuf, Transaction};
@@ -27,6 +30,11 @@ struct FakeNode {
     times: Mutex<HashMap<BlockHash, i64>>,
     /// Ticks by block, as BCHN with CHIP-2025-03 and Knuth give them.
     ticks: Mutex<HashMap<BlockHash, i64>>,
+    /// Each block's transactions, for its envelope commits; a block
+    /// without any here has none.
+    transactions: Mutex<HashMap<BlockHash, Vec<Transaction>>>,
+    /// Blocks whose transactions the node cannot give.
+    unreadable: Mutex<HashSet<BlockHash>>,
     proposals: Mutex<usize>,
     claims: Mutex<Vec<u64>>,
     no_verdict: Mutex<bool>,
@@ -135,6 +143,19 @@ impl OutOfBandNode for FakeNode {
             median_time_past: self.times.lock().unwrap().get(&hash).copied(),
         })
     }
+
+    async fn block_transactions(&self, hash: BlockHash) -> Result<Vec<Transaction>, String> {
+        if self.unreadable.lock().unwrap().contains(&hash) {
+            return Err(format!("cannot read {hash}"));
+        }
+        Ok(self
+            .transactions
+            .lock()
+            .unwrap()
+            .get(&hash)
+            .cloned()
+            .unwrap_or_default())
+    }
 }
 
 fn settings() -> OutOfBandSettings {
@@ -146,6 +167,7 @@ fn settings() -> OutOfBandSettings {
         max_waiting_bytes: crate::out_of_band::kept::DEFAULT_MAX_WAITING_BYTES,
         max_unchecked_bytes: crate::out_of_band::kept::DEFAULT_MAX_UNCHECKED_BYTES,
         network: BitcoinCashNetwork::Regtest,
+        envelope: EnvelopeSettings::default(),
     }
 }
 
@@ -1383,4 +1405,267 @@ async fn a_payload_whose_coin_was_spent_is_forgotten_once_the_spend_is_final() {
     assert!(remembered_after(9, FINALIZATION_DELAY).await);
     assert!(!remembered_after(10, FINALIZATION_DELAY).await);
     assert!(remembered_after(10, FINALIZATION_DELAY - Duration::from_secs(1)).await);
+}
+
+/// The template for height `height` on block `parent`.
+fn template_at(parent: BlockHash, height: u32) -> Arc<BlockTemplate> {
+    let mut next = template(&[]);
+    next.previousblockhash = parent.to_string();
+    next.height = height;
+    Arc::new(next)
+}
+
+/// The note naming `payload`, expiring at `expiry`.
+fn note_for(payload: &Transaction, expiry: u32) -> Note {
+    Note {
+        id: payload.compute_txid(),
+        size: serialize(payload).len() as u32,
+        expiry,
+    }
+}
+
+/// Block `n` at height `n` on block `n - 1`, confirming `commits`.
+fn block_with_commits(node: &FakeNode, n: u32, commits: Vec<Transaction>) {
+    node.add_block(block_hash(n), block_hash(n - 1), n, Vec::new());
+    node.transactions
+        .lock()
+        .unwrap()
+        .insert(block_hash(n), commits);
+}
+
+/// Move the service to the template on block `n`, for height `n + 1`.
+async fn on_block(service: &mut OutOfBand, n: u32) {
+    assert!(
+        service
+            .on_template_command(NotifyCmd::SendToAll {
+                template: template_at(block_hash(n), n + 1),
+            })
+            .await
+    );
+}
+
+async fn submit_by(
+    service: &mut OutOfBand,
+    transaction: &Transaction,
+    route: Route,
+) -> Result<Accepted, Refused> {
+    let (reply, answer) = oneshot::channel();
+    assert!(
+        service
+            .on_command(OutOfBandCmd::Submit {
+                raw: vec![serialize(transaction)],
+                route,
+                reply,
+            })
+            .await
+    );
+    answer.await.unwrap()
+}
+
+/// A service on block 200, whose commit names `payload`, a spend of
+/// `coin(1, 0)`, expiring at `expiry`.
+async fn committed_on_block_200(
+    expiry: u32,
+) -> (
+    Arc<FakeNode>,
+    OutOfBand,
+    mpsc::Receiver<NotifyCmd>,
+    Transaction,
+) {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let payload = tx(&[coin(1, 0)], &[1_000]);
+    let commit = commit_tx(coin(9, 0), note_for(&payload, expiry), 10_000);
+    block_with_commits(&node, 200, vec![commit]);
+    let (mut service, received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    (node, service, received, payload)
+}
+
+#[tokio::test]
+async fn bytes_named_by_an_open_commit_are_taken_at_the_envelope_bar() {
+    let (_node, mut service, _received, payload) = committed_on_block_200(210).await;
+    let accepted = submit_by(&mut service, &payload, Route::Envelope)
+        .await
+        .unwrap();
+    assert_eq!(accepted.id, payload.compute_txid());
+    assert_eq!(accepted.placed, Placed::Held);
+    let template = service.latest.clone().unwrap();
+    let local = service.bar(
+        &Payload::from_transactions(vec![payload]).unwrap(),
+        Duration::from_millis(3),
+        &template,
+        Route::Local,
+    );
+    // Twice the bar by default, give or take the rounding up.
+    assert!(accepted.bar >= 2 * local - 1, "{} {local}", accepted.bar);
+    assert_eq!(service.envelopes.len(), 1);
+}
+
+#[tokio::test]
+async fn envelope_bytes_no_commit_names_are_refused_without_a_check() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    block_with_commits(&node, 200, Vec::new());
+    let (mut service, _received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    let refused = submit_by(&mut service, &tx(&[coin(1, 0)], &[1_000]), Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Refused::Envelope(_)), "{refused:?}");
+    assert_eq!(node.proposals(), 0);
+    assert_eq!(service.status().held, 0);
+}
+
+#[tokio::test]
+async fn envelope_bytes_must_be_the_size_the_commit_claims() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let payload = tx(&[coin(1, 0)], &[1_000]);
+    let size = serialize(&payload).len() as u32;
+    let claims = |size: u32| {
+        commit_tx(
+            coin(9, 0),
+            Note {
+                size,
+                ..note_for(&payload, 210)
+            },
+            10_000,
+        )
+    };
+    block_with_commits(&node, 200, vec![claims(size + 1)]);
+    block_with_commits(&node, 201, vec![claims(size - 1)]);
+    block_with_commits(&node, 202, vec![claims(size)]);
+    let (mut service, _received) = service(Arc::clone(&node));
+    for n in [200, 201] {
+        on_block(&mut service, n).await;
+        let refused = submit_by(&mut service, &payload, Route::Envelope)
+            .await
+            .unwrap_err();
+        assert!(matches!(refused, Refused::Envelope(_)), "{refused:?}");
+    }
+    on_block(&mut service, 202).await;
+    assert!(
+        submit_by(&mut service, &payload, Route::Envelope)
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn envelope_bytes_after_the_next_block_are_late() {
+    let (node, mut service, _received, payload) = committed_on_block_200(210).await;
+    block_with_commits(&node, 201, Vec::new());
+    on_block(&mut service, 201).await;
+    let refused = submit_by(&mut service, &payload, Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Refused::Envelope(_)), "{refused:?}");
+    assert_eq!(node.proposals(), 0);
+}
+
+#[tokio::test]
+async fn bytes_on_time_stay_held_after_the_next_block() {
+    let (node, mut service, _received, payload) = committed_on_block_200(210).await;
+    submit_by(&mut service, &payload, Route::Envelope)
+        .await
+        .unwrap();
+    block_with_commits(&node, 201, Vec::new());
+    on_block(&mut service, 201).await;
+    assert_eq!(service.status().held, 1);
+}
+
+#[tokio::test]
+async fn a_payload_is_mined_up_to_its_expiry_and_forgotten_after() {
+    // Expiry 202: the template for height 202 still holds it, the one for
+    // 203 does not.
+    let (node, mut service, mut received, payload) = committed_on_block_200(202).await;
+    submit_by(&mut service, &payload, Route::Envelope)
+        .await
+        .unwrap();
+    block_with_commits(&node, 201, Vec::new());
+    sent(&mut received);
+    on_block(&mut service, 201).await;
+    assert_eq!(service.status().held, 1);
+    assert!(filled_with(&sent(&mut received), payload.compute_txid()));
+
+    block_with_commits(&node, 202, Vec::new());
+    on_block(&mut service, 202).await;
+    assert_eq!(service.status().held, 0);
+    assert!(!filled_with(&sent(&mut received), payload.compute_txid()));
+    assert!(service.envelopes.is_empty());
+}
+
+#[tokio::test]
+async fn a_later_commit_puts_the_expiry_off_and_never_brings_it_forward() {
+    let (node, mut service, _received, payload) = committed_on_block_200(202).await;
+    submit_by(&mut service, &payload, Route::Envelope)
+        .await
+        .unwrap();
+    // Block 201 commits to it again, expiring at 204; block 202 once more,
+    // expiring at 203.
+    let again =
+        |seed: u8, expiry: u32| commit_tx(coin(seed, 0), note_for(&payload, expiry), 10_000);
+    block_with_commits(&node, 201, vec![again(10, 204)]);
+    block_with_commits(&node, 202, vec![again(11, 203)]);
+    block_with_commits(&node, 203, Vec::new());
+    block_with_commits(&node, 204, Vec::new());
+    for n in [201, 202, 203] {
+        on_block(&mut service, n).await;
+        assert_eq!(service.status().held, 1, "on block {n}");
+    }
+    on_block(&mut service, 204).await;
+    assert_eq!(service.status().held, 0);
+}
+
+#[tokio::test]
+async fn a_payload_handed_in_first_keeps_its_route_and_has_no_expiry() {
+    let (node, mut service, _received, payload) = committed_on_block_200(202).await;
+    let accepted = submit_by(&mut service, &payload, Route::Local)
+        .await
+        .unwrap();
+    let refused = submit_by(&mut service, &payload, Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Refused::Held(_)), "{refused:?}");
+    assert!(service.envelopes.is_empty());
+    for n in [201, 202, 203] {
+        block_with_commits(&node, n, Vec::new());
+        on_block(&mut service, n).await;
+    }
+    assert_eq!(service.status().held, 1);
+    assert_eq!(service.held.get(&accepted.id).unwrap().route, Route::Local);
+}
+
+#[tokio::test]
+async fn a_block_whose_transactions_cannot_be_read_opens_no_commits() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let payload = tx(&[coin(1, 0)], &[1_000]);
+    block_with_commits(
+        &node,
+        200,
+        vec![commit_tx(coin(9, 0), note_for(&payload, 210), 10_000)],
+    );
+    node.unreadable.lock().unwrap().insert(block_hash(200));
+    let (mut service, _received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    let refused = submit_by(&mut service, &payload, Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Refused::Envelope(_)), "{refused:?}");
+}
+
+#[tokio::test]
+async fn an_envelope_payload_without_a_verdict_keeps_its_expiry() {
+    let (node, mut service, _received, payload) = committed_on_block_200(202).await;
+    *node.no_verdict.lock().unwrap() = true;
+    let refused = submit_by(&mut service, &payload, Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Refused::NoVerdict(_)), "{refused:?}");
+    assert_eq!(service.status().unchecked, 1);
+    assert_eq!(service.envelopes.len(), 1);
+    for n in [201, 202] {
+        block_with_commits(&node, n, Vec::new());
+        on_block(&mut service, n).await;
+    }
+    assert_eq!(service.status().unchecked, 0);
+    assert!(service.envelopes.is_empty());
 }

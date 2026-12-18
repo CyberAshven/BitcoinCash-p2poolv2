@@ -31,6 +31,7 @@ use p2poolv2_lib::node::bch_header_feeder::relay_templates_learning_prevs;
 use p2poolv2_lib::node::operator_name::operator_signature;
 use p2poolv2_lib::node::weak_share_worker::{WeakShareEventSender, WeakShareNetwork};
 use p2poolv2_lib::out_of_band::bar::BarSettings;
+use p2poolv2_lib::out_of_band::envelope::EnvelopeSettings;
 use p2poolv2_lib::out_of_band::mempool_feed::start_mempool_feed;
 use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
 use p2poolv2_lib::out_of_band::proof::{PROOF_CHANNEL_CAPACITY, send_proofs};
@@ -894,6 +895,10 @@ fn start_out_of_band(
         max_waiting_bytes: settings.max_waiting_bytes,
         max_unchecked_bytes: settings.max_unchecked_bytes,
         network,
+        envelope: EnvelopeSettings {
+            price_per_kb: settings.envelope_price_per_kb,
+            max_claimed_bytes_per_block: settings.envelope_max_claimed_bytes_per_block,
+        },
     };
     let (handle, commands) = OutOfBandHandle::new();
     if let Some(address) = settings.zmqpubrawtx.as_deref() {

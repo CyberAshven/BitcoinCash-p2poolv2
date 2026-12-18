@@ -11,8 +11,9 @@ splits it across the window like any other fee.
 This is design and code, tracked in
 [issue #194](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194).
 The out-of-band service is built into the node: a transaction handed to it is
-checked, priced and mined. Notes and envelopes between pool nodes are not built
-yet, and getting P2Pool running on mainnet stays first. Nothing here is a
+checked, priced and mined, and so is one whose envelope commit is in the
+newest block. Notes, and passing envelope bytes between pool nodes, are not
+built yet, and getting P2Pool running on mainnet stays first. Nothing here is a
 consensus change or a share-chain rule.
 
 ## Who does what, in plain words
@@ -257,8 +258,16 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   `dsproof-beta` unless `double_spend_proof_message` says otherwise; the node
   checks it and relays it. On BCHN regtest, `getdsproof` returns the proof
   byte for byte.
-- Not built yet: proofs for conflicts named by envelope commits, notes and
-  envelopes between pool nodes, and the operator pages. The order
+- Envelopes: the service reads the commits in each new block (output 0,
+  `OP_RETURN` with tag `P194`, the txid or package hash, the size and an
+  expiry height), takes those burning at least the node's price for their
+  size, highest burn first up to a cap on claimed bytes a block, and takes
+  the bytes they name until the next block, at the envelope's bar; a
+  payload leaves once its expiry passes. On BCHN regtest a mined commit
+  lets its refused transaction in and the next block mines it.
+- Not built yet: two payloads on one coin settled by the earlier commit or
+  the draw, proofs for conflicts named by envelope commits, notes and
+  passing envelope bytes between pool nodes, and the operator pages. The order
   is in [Build plan](build-plan.md).
 
 ## Picking up this work

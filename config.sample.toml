@@ -404,6 +404,12 @@ port = 46884
 # hops = 2
 # margin = 3.0
 # envelope_surcharge_percent = 100
+# Envelopes: a commit in a block names a transaction (txid, size, expiry
+# height) and burns its price; its bytes must come before the next block.
+# The least a commit burns per 1,000 bytes it claims, and the bytes one
+# block's commits may claim in all, highest burn first.
+# envelope_price_per_kb = 1000
+# envelope_max_claimed_bytes_per_block = 8000000
 # When a public payment spends a P2PKH coin a held transaction spends, a
 # double-spend proof goes to the node on [stratum] node_p2p_address, in this
 # P2P message, so the payment's receiver is warned. No node_p2p_address, no

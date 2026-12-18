@@ -13,6 +13,10 @@
 //! room), or refused with the reason. No verdict yet (no template, the node
 //! did not answer) is a 503: the service keeps the transaction and checks it
 //! again with the next template, unless the reason says to send it again.
+//!
+//! With `"envelope": true` the transaction came in an envelope: a commit in
+//! the newest block must name it and claim its size, and it is priced at
+//! the envelope's bar. Its bytes are late once the next block is found.
 
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
@@ -32,6 +36,21 @@ pub(crate) const MAX_OUT_OF_BAND_REQUEST_BYTES: usize = 2 * DEFAULT_MAX_HELD_BYT
 pub(crate) struct OutOfBandRequest {
     /// The signed transactions, consensus serialized, in hex, parent first.
     transactions: Vec<String>,
+    /// Whether they came in an envelope, rather than from this node's
+    /// operator.
+    #[serde(default)]
+    envelope: bool,
+}
+
+impl OutOfBandRequest {
+    /// The way the transactions came in.
+    fn route(&self) -> Route {
+        if self.envelope {
+            Route::Envelope
+        } else {
+            Route::Local
+        }
+    }
 }
 
 fn service(state: &AppState) -> Result<&OutOfBandHandle, ApiError> {
@@ -55,7 +74,7 @@ pub(crate) async fn submit(
             })
         })
         .collect::<Result<Vec<Vec<u8>>, ApiError>>()?;
-    match service.submit(raw, Route::Local).await {
+    match service.submit(raw, request.route()).await {
         Ok(accepted) => Ok(Json(accepted)),
         Err(refused @ Refused::NoVerdict(_)) => {
             Err(ApiError::ServiceUnavailable(refused.to_string()))
@@ -70,4 +89,34 @@ pub(crate) async fn status(
     service(&state)?.status().await.map(Json).ok_or_else(|| {
         ApiError::ServiceUnavailable("the out-of-band service has stopped".to_string())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(json: &str) -> Result<OutOfBandRequest, serde_json::Error> {
+        serde_json::from_str(json)
+    }
+
+    #[test]
+    fn a_request_is_local_unless_it_says_envelope() {
+        assert_eq!(
+            request(r#"{"transactions": ["00"]}"#).unwrap().route(),
+            Route::Local
+        );
+        assert_eq!(
+            request(r#"{"transactions": ["00"], "envelope": false}"#)
+                .unwrap()
+                .route(),
+            Route::Local
+        );
+        assert_eq!(
+            request(r#"{"transactions": ["00"], "envelope": true}"#)
+                .unwrap()
+                .route(),
+            Route::Envelope
+        );
+        assert!(request(r#"{"transactions": ["00"], "route": "note"}"#).is_err());
+    }
 }

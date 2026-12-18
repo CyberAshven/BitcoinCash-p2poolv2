@@ -170,3 +170,24 @@ fn getblock_without_a_field_or_with_a_bad_one_is_an_error() {
         );
     }
 }
+
+#[test]
+fn getblock_at_verbosity_zero_gives_the_block_transactions() {
+    use crate::out_of_band::proposal::proposal_block;
+    use crate::out_of_band::test_support::{coin, template, tx};
+    use bitcoin::hashes::Hash;
+    let payload = tx(&[coin(1, 0)], &[1_000]);
+    let block = proposal_block(&template(&[]), vec![payload.clone()], 1_000).unwrap();
+    let hash = block.block_hash();
+    let answer = json!(hex::encode(bitcoin::consensus::serialize(&block)));
+    let transactions = transactions_from_raw_block(hash, &answer).unwrap();
+    assert_eq!(transactions.len(), 2);
+    assert!(transactions[0].is_coinbase());
+    assert_eq!(transactions[1], payload);
+
+    // Another block's bytes, bytes that are no block, and no bytes.
+    assert!(transactions_from_raw_block(BlockHash::all_zeros(), &answer).is_err());
+    assert!(transactions_from_raw_block(hash, &json!("00")).is_err());
+    assert!(transactions_from_raw_block(hash, &json!("zz")).is_err());
+    assert!(transactions_from_raw_block(hash, &json!({"hex": "00"})).is_err());
+}

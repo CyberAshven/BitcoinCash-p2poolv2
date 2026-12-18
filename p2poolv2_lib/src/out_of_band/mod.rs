@@ -34,6 +34,9 @@
 //!   held (waiting), and those the node gave no verdict on.
 //! - [`template`]: a template with the held payloads inserted in canonical
 //!   order, within one block's room.
+//! - [`envelope`]: envelope commits read from each block, which name a
+//!   payload and burn its price; its bytes must arrive before the next
+//!   block.
 //! - [`proof`]: the double-spend proof sent to the node when a public
 //!   payment spends a P2PKH coin a payload spends, since the node never
 //!   makes one for a transaction it refuses.
@@ -42,6 +45,7 @@
 //! transactions, so peers never see what this node puts in its blocks.
 
 pub mod bar;
+pub mod envelope;
 pub mod held;
 pub mod kept;
 pub mod mempool_feed;

@@ -29,6 +29,14 @@
 //! transaction it refuses. A payload refused because the payment came
 //! first gets the same proof.
 //!
+//! A payload may also come in an envelope ([`Route::Envelope`]): a commit
+//! in the newest block names it, its size and an expiry height, and burns
+//! at least the node's price for that size ([`envelope`]). Its bytes must
+//! match the commit and arrive before the next block, when the commits of
+//! that block replace those of the one before. It leaves every store once
+//! the next block's height is past its expiry; a later commit for it may
+//! put the expiry off, never bring it forward.
+//!
 //! A payload leaves the store when a block on the active chain mines it.
 //! The service reads every block since the last one it saw, not only the
 //! tip, and keeps what each block mined until BCHN would finalize the block:
@@ -39,6 +47,7 @@
 
 use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::bar::{BarSettings, Route};
+use crate::out_of_band::envelope::{self, Commit, EnvelopeSettings};
 use crate::out_of_band::held::{HeldPayload, HeldSet, HoldError};
 use crate::out_of_band::kept::{Spent, Unchecked, UncheckedSet, Waiting, WaitingSet};
 use crate::out_of_band::node::{ChainBlock, OutOfBandNode, Verdict};
@@ -89,6 +98,9 @@ pub struct OutOfBandSettings {
     pub max_unchecked_bytes: u64,
     /// The chain, for the block interval the bar is worked out over.
     pub network: BitcoinCashNetwork,
+    /// What envelopes must burn, and how many bytes one block's commits
+    /// may claim.
+    pub envelope: EnvelopeSettings,
 }
 
 /// A payload the service holds.
@@ -137,6 +149,9 @@ pub enum Refused {
     Invalid(String),
     /// Its fee is under the bar.
     UnderBar { fee: u64, bar: u64 },
+    /// It came in an envelope, but no open commit names it, or the commit
+    /// claims another size.
+    Envelope(String),
     /// No verdict yet: no template, or the node did not answer. The
     /// payload is kept and checked again with the next template, unless the
     /// reason says to send it again.
@@ -155,6 +170,7 @@ impl fmt::Display for Refused {
                 write!(f, "fee {fee} sat is under the bar of {bar} sat")
             }
             Self::NoVerdict(reason) => write!(f, "no verdict yet: {reason}"),
+            Self::Envelope(reason) => write!(f, "envelope: {reason}"),
         }
     }
 }
@@ -331,6 +347,11 @@ pub struct OutOfBand {
     proofs: Option<mpsc::Sender<DoubleSpendProof>>,
     /// The coins proofs were sent for, oldest first.
     proven: VecDeque<OutPoint>,
+    /// The commits of the newest block read, by the id they name: open for
+    /// their payloads' bytes until the next block.
+    commits: HashMap<Txid, Commit>,
+    /// The commit each payload kept here came in, for its expiry.
+    envelopes: HashMap<Txid, Commit>,
 }
 
 impl OutOfBand {
@@ -361,6 +382,8 @@ impl OutOfBand {
             looks_due: false,
             proofs: None,
             proven: VecDeque::new(),
+            commits: HashMap::new(),
+            envelopes: HashMap::new(),
         }
     }
 
@@ -545,8 +568,16 @@ impl OutOfBand {
         let mut removed = Vec::new();
         if new_tip {
             match BlockHash::from_str(&template.previousblockhash) {
-                Ok(tip) => removed.extend(self.follow_chain(tip).await),
-                Err(error) => warn!("Template parent is not a block hash: {error}"),
+                Ok(tip) => {
+                    removed.extend(self.follow_chain(tip).await);
+                    self.expire_envelopes(template.height);
+                    self.open_commits(tip, template.height.saturating_sub(1))
+                        .await;
+                }
+                Err(error) => {
+                    warn!("Template parent is not a block hash: {error}");
+                    self.commits.clear();
+                }
             }
         }
         // Jobs on another parent can no longer make a block on the tip.
@@ -842,10 +873,123 @@ impl OutOfBand {
             .is_ok()
     }
 
-    /// Check and hold `raw`.
+    /// Check and hold `raw`. A payload that came in an envelope must match
+    /// an open commit, and keeps that commit's expiry.
     async fn submit(&mut self, raw: &[Vec<u8>], route: Route) -> Result<Accepted, Refused> {
         let payload =
             Payload::from_raw(raw).map_err(|error| Refused::NotAPayload(error.to_string()))?;
+        let id = payload.id();
+        let commit = match route {
+            Route::Envelope => Some(self.open_commit(&payload)?),
+            Route::Local | Route::Note => None,
+        };
+        let outcome = self.take(payload, route).await;
+        // Kept with the envelope's route: held, waiting or without a
+        // verdict. A payload kept by another route keeps that route.
+        if let Some(commit) = commit
+            && self.route_of(&id) == Some(Route::Envelope)
+        {
+            self.envelopes.insert(id, commit);
+        }
+        outcome
+    }
+
+    /// The open commit naming `payload`, which must claim its size.
+    fn open_commit(&self, payload: &Payload) -> Result<Commit, Refused> {
+        let id = payload.id();
+        let commit = self.commits.get(&id).copied().ok_or_else(|| {
+            Refused::Envelope(format!(
+                "no commit in the newest block names {id}; the bytes come after the commit confirms and before the next block"
+            ))
+        })?;
+        if u64::from(commit.note.size) != payload.size() {
+            return Err(Refused::Envelope(format!(
+                "its commit claims {} bytes, it has {}",
+                commit.note.size,
+                payload.size()
+            )));
+        }
+        Ok(commit)
+    }
+
+    /// The route by which the payload `id` is kept here, if it is.
+    fn route_of(&self, id: &Txid) -> Option<Route> {
+        self.held
+            .get(id)
+            .map(|held| held.route)
+            .or_else(|| {
+                self.waiting_payloads
+                    .get(id)
+                    .map(|waiting| waiting.payload.route)
+            })
+            .or_else(|| self.unchecked.get(id).map(|unchecked| unchecked.route))
+    }
+
+    /// Read the commits of `tip`, at `height`: they replace those of the
+    /// block before, whose payloads' bytes are late now. A commit for a
+    /// payload already here puts its expiry off, never brings it forward.
+    async fn open_commits(&mut self, tip: BlockHash, height: u32) {
+        self.commits.clear();
+        let transactions = match self.node.block_transactions(tip).await {
+            Ok(transactions) => transactions,
+            Err(error) => {
+                warn!("Cannot read block {tip} for envelope commits: {error}");
+                return;
+            }
+        };
+        for commit in envelope::read_commits(&transactions, tip, height, &self.settings.envelope) {
+            if let Some(kept) = self.envelopes.get_mut(&commit.note.id) {
+                kept.note.expiry = kept.note.expiry.max(commit.note.expiry);
+            }
+            self.commits.insert(commit.note.id, commit);
+        }
+        if !self.commits.is_empty() {
+            info!(
+                "Block {tip} has {} envelope commits open until the next block",
+                self.commits.len()
+            );
+        }
+    }
+
+    /// Forget the payloads that came in an envelope whose expiry is before
+    /// `next_height`, the height of the next block, from every store, and
+    /// the envelopes of payloads no longer kept or mined.
+    fn expire_envelopes(&mut self, next_height: u32) {
+        let mined: HashSet<Txid> = self
+            .mined
+            .iter()
+            .map(|mined| mined.payload.payload.id())
+            .collect();
+        let mut expired = Vec::new();
+        let kept: HashSet<Txid> = self
+            .envelopes
+            .keys()
+            .filter(|id| self.route_of(id) == Some(Route::Envelope))
+            .copied()
+            .collect();
+        // A mined payload keeps its envelope, expired or not, in case a
+        // reorg holds it again.
+        self.envelopes.retain(|id, commit| {
+            let is_kept = kept.contains(id);
+            if is_kept && commit.note.expiry < next_height {
+                expired.push((*id, commit.note.expiry));
+                return false;
+            }
+            is_kept || mined.contains(id)
+        });
+        for (id, expiry) in expired {
+            if self.held.remove(&id).is_some() {
+                // Its room may hold a waiting payload.
+                self.looks_due = true;
+            }
+            self.waiting_payloads.remove(&id);
+            self.unchecked.remove(&id);
+            info!("Forgot payload {id}: its envelope expired at height {expiry}");
+        }
+    }
+
+    /// Check and hold `payload`.
+    async fn take(&mut self, payload: Payload, route: Route) -> Result<Accepted, Refused> {
         self.held
             .check(&payload)
             .map_err(|error| Refused::Held(error.to_string()))?;

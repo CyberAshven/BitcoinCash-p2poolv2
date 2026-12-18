@@ -2165,6 +2165,14 @@ pub struct OutOfBandConfig {
     /// envelope pays: 100 is twice the bar.
     #[serde(default = "default_out_of_band_envelope_surcharge_percent")]
     pub envelope_surcharge_percent: u32,
+    /// The least an envelope's commit burns, in satoshis per 1,000 bytes
+    /// of transaction it claims.
+    #[serde(default = "default_out_of_band_envelope_price_per_kb")]
+    pub envelope_price_per_kb: u64,
+    /// The bytes the envelope commits of one block may claim in all, taken
+    /// in order of the amount burned.
+    #[serde(default = "default_out_of_band_max_held_bytes")]
+    pub envelope_max_claimed_bytes_per_block: u64,
     /// The P2P message a double-spend proof goes to the node in, sent on
     /// `node_p2p_address`. BCHN, Knuth and Flowee call it `dsproof-beta`
     /// (BCHN `NetMsgType::DSPROOF`); no node reports the name, so it is a
@@ -2225,6 +2233,11 @@ fn default_out_of_band_envelope_surcharge_percent() -> u32 {
     100
 }
 
+/// The ordinary fee: a commit pays for the bytes it claims once more.
+fn default_out_of_band_envelope_price_per_kb() -> u64 {
+    1_000
+}
+
 fn default_out_of_band_double_spend_proof_message() -> String {
     "dsproof-beta".to_string()
 }
@@ -2247,6 +2260,8 @@ impl Default for OutOfBandConfig {
             hops: default_out_of_band_hops(),
             margin: default_out_of_band_margin(),
             envelope_surcharge_percent: default_out_of_band_envelope_surcharge_percent(),
+            envelope_price_per_kb: default_out_of_band_envelope_price_per_kb(),
+            envelope_max_claimed_bytes_per_block: default_out_of_band_max_held_bytes(),
             double_spend_proof_message: default_out_of_band_double_spend_proof_message(),
         }
     }

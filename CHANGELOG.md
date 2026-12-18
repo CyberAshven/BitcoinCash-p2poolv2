@@ -195,7 +195,14 @@ genesis re-pin.
   public payment spends a P2PKH coin a held or waiting transaction spends,
   the double-spend proof of the two goes to the node as a peer over
   `[stratum] node_p2p_address` (`double_spend_proof_message`, default
-  `dsproof-beta`), so the payment's receiver is warned. On by
+  `dsproof-beta`), so the payment's receiver is warned. Envelopes: the
+  node reads the commits in each new block (output 0, `OP_RETURN` with tag
+  `P194`, the txid or package hash, the size and an expiry height, burning
+  at least `envelope_price_per_kb` for the size, up to
+  `envelope_max_claimed_bytes_per_block` a block, highest burn first) and
+  takes the bytes they name at `POST /out_of_band` with `"envelope": true`
+  until the next block, at the envelope's bar, dropping them once the
+  expiry passes. On by
   default with
   `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
   under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`
