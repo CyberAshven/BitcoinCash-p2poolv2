@@ -299,6 +299,34 @@ impl JobTracker {
         before_count - self.job_details.len()
     }
 
+    /// Forget every job whose template holds one of `txids`, and return how
+    /// many were forgotten. The service drops a held out-of-band
+    /// transaction once a coin it spends is spent in public; clean jobs
+    /// replace the work, but a rig that ignores them could still find a
+    /// block on an old job, and a block found on any job this tracker
+    /// still holds is submitted. A share for a forgotten job is refused as
+    /// stale.
+    pub fn forget_jobs_holding(&self, txids: &[bitcoin::Txid]) -> usize {
+        if txids.is_empty() {
+            return 0;
+        }
+        let wanted: std::collections::HashSet<String> =
+            txids.iter().map(|txid| txid.to_string()).collect();
+        let before_count = self.job_details.len();
+        self.job_details.retain(|job_id, details| {
+            let keep = !details
+                .blocktemplate
+                .transactions
+                .iter()
+                .any(|transaction| wanted.contains(&transaction.txid));
+            if !keep {
+                self.job_shares.remove(job_id);
+            }
+            keep
+        });
+        before_count - self.job_details.len()
+    }
+
     /// Add a share to shares tracker for duplicate detection.
     /// Returns true if share is newly inserted, false if job not found or share already exists.
     pub fn add_share(&self, job_id: JobId, blockhash: BlockHash) -> bool {
@@ -641,6 +669,63 @@ mod tests {
         // Verify job was removed
         let result = tracker.get_job(job_id);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn forgetting_a_txid_forgets_only_the_jobs_holding_it() {
+        use bitcoin::hashes::Hash as _;
+        let template_str = include_str!(
+            "../../../../../p2poolv2_tests/test_data/gbt/signet/gbt-no-transactions.json"
+        );
+        let plain: BlockTemplate = serde_json::from_str(template_str).unwrap();
+        let dropped: bitcoin::Txid =
+            "0101010101010101010101010101010101010101010101010101010101010101"
+                .parse()
+                .unwrap();
+        let kept: bitcoin::Txid =
+            "0202020202020202020202020202020202020202020202020202020202020202"
+                .parse()
+                .unwrap();
+        let holding = |txid: bitcoin::Txid| {
+            let mut template = plain.clone();
+            template
+                .transactions
+                .push(crate::stratum::work::block_template::TemplateTransaction {
+                    data: String::new(),
+                    txid: txid.to_string(),
+                    hash: txid.to_string(),
+                    depends: Vec::new(),
+                    fee: 0,
+                    sigops: 0,
+                    weight: 0,
+                });
+            Arc::new(template)
+        };
+        let tracker = JobTracker::new();
+        for (job_id, template) in [
+            (JobId(1), holding(dropped)),
+            (JobId(2), holding(kept)),
+            (JobId(3), Arc::new(plain.clone())),
+            (JobId(4), holding(dropped)),
+        ] {
+            tracker.insert_job(
+                template,
+                String::new(),
+                String::new(),
+                None,
+                TEST_COINBASE_NSECS,
+                vec![],
+                job_id,
+            );
+        }
+        assert_eq!(tracker.forget_jobs_holding(&[]), 0);
+        assert_eq!(tracker.forget_jobs_holding(&[dropped]), 2);
+        assert!(tracker.get_job(JobId(1)).is_none());
+        assert!(tracker.get_job(JobId(4)).is_none());
+        assert!(!tracker.add_share(JobId(1), bitcoin::BlockHash::all_zeros()));
+        assert!(tracker.get_job(JobId(2)).is_some());
+        assert!(tracker.get_job(JobId(3)).is_some());
+        assert_eq!(tracker.forget_jobs_holding(&[dropped]), 0);
     }
 
     #[test]

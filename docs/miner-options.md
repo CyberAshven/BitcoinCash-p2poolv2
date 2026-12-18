@@ -288,6 +288,19 @@ Set by the operator under `[stratum]` (see `config.sample.toml`):
 | `payout_level` | The payout level of miners whose identity chooses none, 1 to 7: level 5 (17,472 satoshis) by default. |
 | `spend_cost` | What spending one payment costs, in satoshis, for `fee-tolerance=` and the node's level policy: 148 by default. |
 
+Set by the operator under `[out_of_band]`:
+
+| Setting | Effect on miners |
+|---|---|
+| `enabled` | On by default. The node mines transactions that consensus allows but default relay refuses, for their own fee, which PPLNS splits like any other fee ([out-of-band](out-of-band/README.md)). Off with `template_source = "rpc_light"`. |
+| `zmqpubrawtx` | The node's raw transaction feed. When a public payment spends a coin a held transaction spends, the node drops it, sends new jobs without it and forgets the jobs that held it: at once with the feed, at the next template without it. |
+| `max_payloads`, `max_check_ms` | How many held transactions one job carries, and how much check time they may add to a block, at most: 20 and one second by default. |
+| `max_held_bytes`, `max_inputs` | Bytes of held transactions (8 MB) and inputs per transaction (500), at most. |
+| `max_waiting_bytes`, `max_unchecked_bytes` | Bytes of transactions that passed but wait (for room, or for a reorg to bring back a spent coin) and of those the checking node gave no verdict on yet, 8 MB each. A waiting transaction is held once there is room; one without a verdict is checked again with the next template. |
+| `ordinary_fee_per_kb`, `round_trip_ms`, `bandwidth_mbit`, `hops`, `margin` | The bar: the least fee a transaction pays, its cost in orphan risk to every miner in the window, times the margin. |
+| `envelope_price_per_kb`, `envelope_max_claimed_bytes_per_block` | Envelopes: a commit in a block names a transaction, its size and an expiry height, and burns its price; the node takes the transaction's bytes only before the next block, and drops it once the expiry passes. The least a commit burns, per 1,000 bytes it claims (1,000 satoshis, the ordinary fee), and the bytes one block's commits may claim in all, highest burn first (8 MB). |
+| `double_spend_proof_message` | When a public payment spends a P2PKH coin a transaction the node holds spends, the node sends its Bitcoin Cash node the double-spend proof of the two over `[stratum] node_p2p_address`, so the payment's receiver is warned, as when a block found on an earlier job carries the held one. The P2P message is `dsproof-beta` by default, the name BCHN, Knuth and Flowee use. Without `node_p2p_address` no proof is sent. |
+
 Each block's coinbase pays the miners in the PPLNS window directly; the
 outputs can be spent about 17 hours later (1,000 one-minute or 100 ten-minute
 Bitcoin Cash blocks). What a small miner can

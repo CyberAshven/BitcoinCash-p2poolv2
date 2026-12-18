@@ -15,7 +15,7 @@
 //! check times out, and once more when the node answers again.
 
 use crate::accounting::stats::metrics::MetricsHandle;
-use crate::shares::bch_asert::TickSchedule;
+use crate::shares::bch_asert::{BCHN_FINALIZATION_TICKS, TickSchedule};
 #[cfg(test)]
 #[mockall_double::double]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -34,12 +34,6 @@ use tracing::{debug, info, warn};
 const CANDIDATES_PER_ROUND: usize = 32;
 const VERIFICATION_INTERVAL: Duration = Duration::from_secs(5);
 const VERIFICATION_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// BCHN finalizes blocks this many ticks deep and will not reorganise below
-/// them (`-maxreorgticks`, CHIP-2025-03): 10 ten-minute blocks or 100
-/// one-minute blocks. A candidate at least this far below BCHN's tip, with
-/// another block at its height, can never be accepted.
-const BCHN_FINALIZATION_TICKS: i64 = 6_000;
 
 /// Accepted and orphaned pool blocks read for a recheck, highest first.
 /// BCHN holds fewer blocks than this within [`BCHN_FINALIZATION_TICKS`] of

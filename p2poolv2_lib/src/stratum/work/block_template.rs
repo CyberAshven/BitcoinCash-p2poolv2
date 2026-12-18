@@ -166,6 +166,17 @@ impl BlockTemplate {
         }
     }
 
+    /// The block subsidy this template's coinbase may claim: its
+    /// `coinbasevalue` less the fees of the transactions it lists. Zero if
+    /// the listed fees are more than the coinbase value, which a node never
+    /// sends.
+    pub fn subsidy(&self) -> u64 {
+        let fees = self.transactions.iter().fold(0u64, |fees, transaction| {
+            fees.saturating_add(transaction.fee)
+        });
+        self.coinbasevalue.saturating_sub(fees)
+    }
+
     /// Decode template transactions, returning malformed node data as an error.
     pub fn decode_transactions(&self) -> Result<Vec<Transaction>, WorkError> {
         self.transactions
@@ -578,6 +589,31 @@ mod tests {
 
     const BCHN_TEMPLATE: &str =
         include_str!("../../../../bitcoindrpc/test_data/bchn-regtest-template.json");
+
+    #[test]
+    fn the_subsidy_is_the_coinbase_value_less_the_listed_fees() {
+        let mut template: BlockTemplate = serde_json::from_str(BCHN_TEMPLATE).unwrap();
+        template.transactions.clear();
+        template.coinbasevalue = 312_500_000;
+        assert_eq!(template.subsidy(), 312_500_000);
+
+        let mut first = bch_template_transaction(1);
+        first.fee = 1_000;
+        let mut second = bch_template_transaction(2);
+        second.fee = 2_500;
+        template.transactions = vec![first, second];
+        template.coinbasevalue = 312_503_500;
+        assert_eq!(template.subsidy(), 312_500_000);
+
+        // Fees one satoshi over the coinbase value leave no subsidy, never
+        // a wrapped one.
+        template.coinbasevalue = 3_499;
+        assert_eq!(template.subsidy(), 0);
+        template.coinbasevalue = 3_500;
+        assert_eq!(template.subsidy(), 0);
+        template.coinbasevalue = 3_501;
+        assert_eq!(template.subsidy(), 1);
+    }
 
     #[test]
     fn bchn_template_without_bitcoin_fields_is_valid() {

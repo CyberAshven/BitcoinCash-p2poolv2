@@ -1,0 +1,210 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use crate::out_of_band::test_support::{coin, commit_tx, tx};
+use bitcoin::{Amount, TxOut};
+
+const HEIGHT: u32 = 200;
+
+fn block() -> BlockHash {
+    BlockHash::from_byte_array([0xb1; 32])
+}
+
+fn note(seed: u8, size: u32) -> Note {
+    Note {
+        id: Txid::from_byte_array([seed; 32]),
+        size,
+        expiry: HEIGHT + 6,
+    }
+}
+
+/// A commit for `note` burning `burned`, spending a coin made from `seed`.
+fn commit(seed: u8, note: Note, burned: u64) -> Transaction {
+    commit_tx(coin(seed, 0), note, burned)
+}
+
+fn read(transactions: &[Transaction], settings: &EnvelopeSettings) -> Vec<Commit> {
+    read_commits(transactions, block(), HEIGHT, settings)
+}
+
+fn named(commits: &[Commit]) -> Vec<Txid> {
+    commits.iter().map(|commit| commit.note.id).collect()
+}
+
+#[test]
+fn a_note_is_the_tag_id_size_and_expiry_in_four_pushes() {
+    let note = Note {
+        id: Txid::from_byte_array([0x11; 32]),
+        size: 974_144,
+        expiry: 1_500,
+    };
+    let script = note.script();
+    assert_eq!(script.len(), 49);
+    let expected = format!(
+        "6a04{}20{}04{}04{}",
+        hex::encode(b"P194"),
+        "11".repeat(32),
+        hex::encode(974_144u32.to_le_bytes()),
+        hex::encode(1_500u32.to_le_bytes()),
+    );
+    assert_eq!(hex::encode(script.as_bytes()), expected);
+    assert_eq!(Note::read(&script), Some(note));
+}
+
+#[test]
+fn a_script_that_is_not_exactly_a_note_is_none() {
+    let script = note(1, 1_000).script();
+    let mut bytes = script.to_bytes();
+
+    let mut other_tag = bytes.clone();
+    other_tag[2] = b'Q';
+    let mut not_op_return = bytes.clone();
+    not_op_return[0] = 0x51;
+    let mut short_id = bytes.clone();
+    short_id[6] = 31;
+    let mut longer = bytes.clone();
+    longer.push(0x00);
+    let shorter = bytes[..48].to_vec();
+    // The same tag pushed with OP_PUSHDATA1: not the lab's minimal push.
+    bytes.splice(1..2, [0x4c, 0x04]);
+    let pushdata = bytes[..49].to_vec();
+
+    for script in [
+        other_tag,
+        not_op_return,
+        short_id,
+        longer,
+        shorter,
+        pushdata,
+    ] {
+        assert_eq!(Note::read(&ScriptBuf::from_bytes(script)), None);
+    }
+}
+
+#[test]
+fn the_expiry_is_after_the_block_and_at_most_a_thousand_blocks_ahead() {
+    let settings = EnvelopeSettings::default();
+    let at = |expiry: u32| {
+        let note = Note {
+            expiry,
+            ..note(1, 1_000)
+        };
+        read(&[commit(1, note, 1_000)], &settings).len()
+    };
+    assert_eq!(at(HEIGHT), 0);
+    assert_eq!(at(HEIGHT + 1), 1);
+    assert_eq!(at(HEIGHT + MAX_EXPIRY_AHEAD), 1);
+    assert_eq!(at(HEIGHT + MAX_EXPIRY_AHEAD + 1), 0);
+    assert_eq!(at(0), 0);
+    assert_eq!(at(u32::MAX), 0);
+}
+
+#[test]
+fn a_commit_burns_at_least_the_price_of_what_it_claims() {
+    let settings = EnvelopeSettings::default();
+    assert_eq!(settings.price(1_000), 1_000);
+    assert_eq!(settings.price(1_001), 1_001);
+    let at = |size: u32, burned: u64| read(&[commit(1, note(1, size), burned)], &settings).len();
+    assert_eq!(at(1_000, 999), 0);
+    assert_eq!(at(1_000, 1_000), 1);
+    assert_eq!(at(1_001, 1_000), 0);
+    assert_eq!(at(1_001, 1_001), 1);
+
+    let rounded = EnvelopeSettings {
+        price_per_kb: 1_500,
+        ..settings
+    };
+    // 65 bytes at 1.5 sat a byte is 97.5 sat: 98.
+    assert_eq!(rounded.price(65), 98);
+    let unpriced = EnvelopeSettings {
+        price_per_kb: 0,
+        ..settings
+    };
+    assert_eq!(read(&[commit(1, note(1, 1_000), 0)], &unpriced).len(), 1);
+    let huge = EnvelopeSettings {
+        price_per_kb: u64::MAX,
+        ..settings
+    };
+    assert_eq!(huge.price(u64::from(u32::MAX)), u64::MAX);
+}
+
+#[test]
+fn a_commit_claims_at_least_the_smallest_transaction() {
+    let settings = EnvelopeSettings::default();
+    let at = |size: u32| read(&[commit(1, note(1, size), 1_000)], &settings).len();
+    assert_eq!(at(MIN_TRANSACTION_SIZE as u32 - 1), 0);
+    assert_eq!(at(MIN_TRANSACTION_SIZE as u32), 1);
+}
+
+#[test]
+fn commits_are_taken_by_amount_burned_up_to_the_claimed_bytes_cap() {
+    let settings = EnvelopeSettings {
+        max_claimed_bytes_per_block: 3_000,
+        ..EnvelopeSettings::default()
+    };
+    // In block order: a small one burning least, a large one burning
+    // most, and one that takes the cap to exactly 3,000.
+    let small = commit(1, note(1, 500), 600);
+    let large = commit(2, note(2, 2_000), 9_000);
+    let exact = commit(3, note(3, 1_000), 5_000);
+    let commits = read(&[small.clone(), large.clone(), exact.clone()], &settings);
+    assert_eq!(
+        named(&commits),
+        vec![note(2, 0).id, note(3, 0).id],
+        "the cap is full at exactly 3,000 bytes"
+    );
+    assert_eq!(commits[0].burned, 9_000);
+    assert_eq!(commits[0].block, block());
+    assert_eq!(commits[0].height, HEIGHT);
+
+    // One byte more than the cap: the commit that would pass it is
+    // skipped, and a smaller one burning less still fits.
+    let over = commit(3, note(3, 1_001), 5_000);
+    let commits = read(&[small, large, over], &settings);
+    assert_eq!(named(&commits), vec![note(2, 0).id, note(1, 0).id]);
+
+    // A commit claiming more than the whole cap is never taken.
+    let whole = EnvelopeSettings {
+        max_claimed_bytes_per_block: 999,
+        ..settings
+    };
+    assert!(read(&[commit(4, note(4, 1_000), 50_000)], &whole).is_empty());
+}
+
+#[test]
+fn one_commit_per_payload_the_highest_burn_then_the_earliest() {
+    let settings = EnvelopeSettings::default();
+    let cheap = commit(1, note(1, 1_000), 1_000);
+    let dear = commit(2, note(1, 1_000), 2_000);
+    let commits = read(&[cheap.clone(), dear], &settings);
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].burned, 2_000);
+
+    let later = Note {
+        expiry: HEIGHT + 9,
+        ..note(1, 1_000)
+    };
+    let commits = read(&[cheap, commit(3, later, 1_000)], &settings);
+    assert_eq!(commits.len(), 1);
+    assert_eq!(
+        commits[0].note.expiry,
+        HEIGHT + 6,
+        "the earlier in the block"
+    );
+}
+
+#[test]
+fn only_output_zero_of_a_transaction_that_is_not_the_coinbase_counts() {
+    let settings = EnvelopeSettings::default();
+    let mut second = tx(&[coin(1, 0)], &[1_000]);
+    second.output.push(TxOut {
+        value: Amount::from_sat(5_000),
+        script_pubkey: note(1, 1_000).script(),
+    });
+    let mut coinbase = commit(2, note(2, 1_000), 5_000);
+    coinbase.input[0].previous_output = bitcoin::OutPoint::null();
+    assert!(coinbase.is_coinbase());
+    assert!(read(&[coinbase, second], &settings).is_empty());
+}

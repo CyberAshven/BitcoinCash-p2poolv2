@@ -381,6 +381,48 @@ port = 46884
 # It gets every path no API route takes and reads the same JSON API.
 # web_root = "/srv/p2pool-frontend"
 
+# Out-of-band transactions: transactions that Bitcoin Cash consensus allows
+# but default relay refuses, mined in this node's templates for their own fee,
+# which PPLNS splits like any other. On by default on a Bitcoin Cash node with
+# template_source "rpc" or "sv2"; off with "rpc_light". Each is checked by a
+# block proposal, must pay at least its cost to the pool (the bar), and is
+# dropped at once if the public mempool spends one of its coins. The API takes
+# them at POST /out_of_band. See docs/out-of-band/. Every value has a default.
+# [out_of_band]
+# enabled = true
+# BCHN's raw transaction feed (-zmqpubrawtx), so a public spend drops a held
+# transaction at once rather than at the next template.
+# zmqpubrawtx = "tcp://127.0.0.1:28332"
+# Check proposals on the first [[submit_nodes]] node, which spares the main
+# lock of the node templates come from.
+# check_on_submit_node = true
+# max_held_bytes = 8000000
+# Transactions that passed but wait for room or for a reorg, and those the
+# checking node gave no verdict on yet, each kept up to this many bytes.
+# max_waiting_bytes = 8000000
+# max_unchecked_bytes = 8000000
+# max_payloads = 20
+# max_check_ms = 1000
+# max_inputs = 500
+# The bar: ordinary fee + margin x hops x expected orphan loss per hop.
+# ordinary_fee_per_kb = 1000
+# round_trip_ms = 115
+# bandwidth_mbit = 100
+# hops = 2
+# margin = 3.0
+# envelope_surcharge_percent = 100
+# Envelopes: a commit in a block names a transaction (txid, size, expiry
+# height) and burns its price; its bytes must come before the next block.
+# The least a commit burns per 1,000 bytes it claims, and the bytes one
+# block's commits may claim in all, highest burn first.
+# envelope_price_per_kb = 1000
+# envelope_max_claimed_bytes_per_block = 8000000
+# When a public payment spends a P2PKH coin a held transaction spends, a
+# double-spend proof goes to the node on [stratum] node_p2p_address, in this
+# P2P message, so the payment's receiver is warned. No node_p2p_address, no
+# proofs.
+# double_spend_proof_message = "dsproof-beta"
+
 # Electrum wallet server: Electrum JSON-RPC over plain TCP, serving the share
 # chain queries to your own wallet. Off unless enabled. It binds localhost and has no
 # TLS or client authentication. Configure remote access or TLS using (SSH tunnel, Tor, stunnel.

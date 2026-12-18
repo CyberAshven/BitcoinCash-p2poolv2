@@ -163,6 +163,50 @@ genesis re-pin.
 
 ### Added
 
+- The out-of-band service on Bitcoin Cash: a transaction that consensus
+  allows but default relay refuses can be handed to the node
+  (`POST /out_of_band` on the API, one transaction or a package of up to 25,
+  parent first) and is mined in the node's templates for its own fee, which
+  PPLNS splits like any other. Each is checked without script (500 inputs at
+  most, inputs confirmed or in the package, unspent counting the mempool, no
+  P2PKH input signed with `SIGHASH_UTXOS`), then by a block proposal that
+  proves it valid and its fee real, and must pay the bar: an ordinary fee
+  plus three times its expected cost in orphan risk over two hops, from its
+  size and measured check time. Held transactions go into templates in
+  canonical order within one block's room (20 transactions and one second of
+  check time by default), and a whole-block proposal runs whenever the tip
+  or the held set changes. The plain template goes out at once and the
+  filled one when its check is back. The public mempool wins: a held
+  transaction whose coin is spent elsewhere, seen on BCHN's `rawtx` feed
+  (`zmqpubrawtx`), on a coin lookup at every template or in a template, is
+  dropped, new jobs without it go out at once and the job tracker forgets
+  the jobs that held it. First seen holds; no replacement. A held
+  transaction leaves the store when a block mines it; a reorg that undoes
+  that block before BCHN finalizes it (6,000 ticks deep, 10 ten-minute or
+  100 one-minute blocks, and known for two hours) holds it again at once.
+  The bar's block interval follows the one-minute switch by median time
+  past. A transaction that passed every check but finds the store full of
+  ones paying as much per byte or more, is pushed out by one paying more,
+  or is dropped for a spent coin waits (8 MB, `max_waiting_bytes`) and is
+  held once there is room or a reorg brings the coin back; `POST
+  /out_of_band` answers `placed: "waiting"` for it. One the node gave no
+  verdict on is kept (8 MB, `max_unchecked_bytes`) and checked again with
+  the next template, at most one unanswered check per template. When a
+  public payment spends a P2PKH coin a held or waiting transaction spends,
+  the double-spend proof of the two goes to the node as a peer over
+  `[stratum] node_p2p_address` (`double_spend_proof_message`, default
+  `dsproof-beta`), so the payment's receiver is warned. Envelopes: the
+  node reads the commits in each new block (output 0, `OP_RETURN` with tag
+  `P194`, the txid or package hash, the size and an expiry height, burning
+  at least `envelope_price_per_kb` for the size, up to
+  `envelope_max_claimed_bytes_per_block` a block, highest burn first) and
+  takes the bytes they name at `POST /out_of_band` with `"envelope": true`
+  until the next block, at the envelope's bar, dropping them once the
+  expiry passes. On by
+  default with
+  `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
+  under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`
+  shows what is held. Design and remaining work: `docs/out-of-band/`.
 - Stratum V2 follows CHIP-2026-12 for large templates and large coinbases
   (`0x4C54`). Job Declaration takes `DeclareMiningJob.CoinbaseSuffix` (`0x05`)
   and sends `AllocateMiningJobToken.CoinbaseOutputs` (`0x0A`); Mining takes
@@ -450,6 +494,11 @@ genesis re-pin.
 - Docker: a BCHN 29.2.0 image and a regtest stack that mines through the
   pool (#31).
 - Ansible: Bitcoin Cash config keys and a `monitoring_p2poolv2` role (#31).
+- `docs/out-of-band/`: out-of-band submission of non-standard transactions
+  (#194). The design settled with the maintainer, toorik2's envelope lab
+  results (BCHN, Knuth beside BCHN, Knuth alone on k-nuth/kth#1169,
+  packages, a sidecar double-spend proof, one-minute blocks), and a build
+  plan as checklists. Docs only; no code, no share-chain rule.
 
 ### Changed
 
