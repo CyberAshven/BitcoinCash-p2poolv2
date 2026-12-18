@@ -1129,7 +1129,7 @@ impl Node {
                 }
                 Err(error) => {
                     error!("Failed to redial {address}: {error}");
-                    self.peer_reconnector.record_dial_failure(&address);
+                    self.peer_reconnector.record_dial_failure(&address, &error);
                 }
             }
         }
@@ -1419,14 +1419,14 @@ impl Node {
                 error,
                 connection_id,
             } => {
-                error!(
+                debug!(
                     "Failed to connect to peer: {peer_id:?}, error: {error}, connection_id: {connection_id}"
                 );
                 if is_decrypt_error(&error) {
                     warn!("Peer {peer_id:?}: {OTHER_RULES_HINT}");
                 }
                 self.peer_reconnector
-                    .record_connection_failure(connection_id);
+                    .record_connection_failure(connection_id, &error);
                 self.outgoing_peer_target
                     .record_connection_failure(connection_id);
                 // Kademlia keeps a peer whose lookup connection this node
