@@ -142,7 +142,7 @@ stores or relays the share.
 
 | # | Check | Exact comparison | Source | Outcome |
 |---|---|---|---|---|
-| A1 | Carried BCH headers | Each carried header not already known whose parent is known must link to it, have `time <= now + 7200`, nBits equal to the value `required_bits` gives (below), and a hash meeting its own nBits, which must decode under BCHN's `SetCompact` (not negative, not overflowing, not zero) and be no easier than the network's proof-of-work limit (`2^224 - 1`, or `2^255 - 1` on regtest). Headers whose parent is unknown are skipped. Headers before a failing one are kept. | `lib/node/p2p_message_handlers/receivers/bch_headers.rs:25`, `learn_carried_bch_headers`; `lib/shares/bch_carried_headers.rs:168`, `accept_carried`; `lib/shares/bch_headers.rs:361`, `BchHeaderRules::check` (`:375`, `:382`, `:391`) | Disconnect; the share is not looked at |
+| A1 | Carried BCH headers | Each carried header not already known whose parent is known must link to it, have `time <= max_time` (below), nBits equal to the value `required_bits` gives (below), and a hash meeting its own nBits, which must decode under BCHN's `SetCompact` (not negative, not overflowing, not zero) and be no easier than the network's proof-of-work limit (`2^224 - 1`, or `2^255 - 1` on regtest). Headers whose parent is unknown are skipped. Headers before a failing one are kept. | `lib/node/p2p_message_handlers/receivers/bch_headers.rs:25`, `learn_carried_bch_headers`; `lib/shares/bch_carried_headers.rs:168`, `accept_carried`; `lib/shares/bch_headers.rs:397`, `BchHeaderRules::check` (`:405`, `:412`, `:420`) | Disconnect; the share is not looked at |
 | A2 | Already stored | The share's hash has a stored body. | `share_blocks.rs:62` | No further check. If not confirmed, it is queued for full validation again (`:63`). This is one of three retries of a `Recoverable` verdict; the organise worker also re-validates on its own (section 7.2). |
 | A3 | Not too far in the future | Refused when `time > now + MAX_FUTURE_TIME_SECS` (120), `now` the local clock in seconds. | `lib/shares/validation/mod.rs:2268`, `:532` `check_not_too_far_in_future`, `:210`; `drop_share_ahead_of_clock` in `share_blocks.rs` | Drop, once the share passes A4 to A12: rules A4 to A11 again without the clock (`validate_header_on_arrival_ignoring_clock`), then A12. A13 to A15 are not run for it. A share that also fails one of A4 to A12 gets that rule's Disconnect. Kind `Recoverable`: never Invalid; accepted when offered again in time. |
 | A4 | Share owner | A Bitcoin Cash share owner is a 20-byte P2PKH hash (`ShareOwner::CashP2pkh`). | `mod.rs:2276`, `:1657` `validate_miner_address` | Disconnect |
@@ -172,6 +172,21 @@ stores or relays the share.
   chipnet headers and disconnects the peers that send them.
 - Regtest: exactly the parent's nBits (`BitsRule::Parent`).
 - Scalenet: not checked (`BitsRule::Unchecked`).
+
+`max_time` for rule A1 (`lib/shares/bch_headers.rs:372`,
+`BchHeaderRules::max_time_on`; `lib/shares/bch_asert.rs:431`,
+`max_block_time`) is BCHN's `MaxTime` for a block on the parent, at `now`,
+the local clock in seconds, with `mtp` the parent's median time past (the
+median of the parent and its ten ancestors, or as many as the node holds):
+
+- While the parent's `next_interval` is 600 (before CHIP-2025-03):
+  `now + 7200`.
+- Once it is below 600, when `mtp > now + 720`:
+  `min(now + 7200, mtp + 1)`, the transition floor.
+- Otherwise: `now + 720`.
+
+The limit moves with the clock, so a header refused for its time is not
+invalid: it passes when offered again once `now` catches up.
 
 After A15 the share goes to the block receiver (section 5). Afterwards, for
 a pushed share, the node asks the sender for the headers of any named parent

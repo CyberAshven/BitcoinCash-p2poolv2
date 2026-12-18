@@ -483,7 +483,13 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
                 .await
             }
             TemplateFeed::Provider(provider) => {
-                start_template_provider(provider, bitcoinrpc_config_cloned, notify_tx_for_gbt).await
+                start_template_provider(
+                    provider,
+                    bitcoinrpc_config_cloned,
+                    notify_tx_for_gbt,
+                    stratum_config.sv2_backward_compatible,
+                )
+                .await
             }
         };
         if let Err(e) = started
@@ -641,6 +647,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         authority: stratum_config.sv2_authority(),
         anchor_weights,
         takes_coinbase_only,
+        backward_compatible: stratum_config.sv2_backward_compatible,
     });
     tokio::spawn(async move {
         let stratum_server_builder = StratumServerBuilder::default()

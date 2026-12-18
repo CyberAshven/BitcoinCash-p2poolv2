@@ -135,6 +135,9 @@ sv2_port = 3336
 # Coinbase-Only Job Declaration is open to every client; false refuses it.
 # Full-Template is always taken.
 # sv2_coinbase_only = true
+# true serves SV2 clients and Template Providers that do not negotiate the
+# large templates extension (0x4C54), while they catch up. Default false.
+# sv2_backward_compatible = false
 
 # Ignored on Bitcoin Cash (derived from bitcoin_cash_network) but required.
 network = "regtest"

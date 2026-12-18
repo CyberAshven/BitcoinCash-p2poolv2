@@ -134,13 +134,17 @@ node's log, unless a code is given.
    chain.
 5. The header has the previous block hash and nBits of the token's
    template, changes version bits only inside the node's version mask, and
-   has `ntime_start` at or after the template's `mintime` and at most 7,200
-   seconds ahead.
+   has `ntime_start` at or after the template's `mintime` and no later than
+   the block's active future time limit on the node's clock: 7,200 seconds
+   ahead before CHIP-2025-03, 720 seconds after it, with that CHIP's
+   transition floor (`max_block_time`, `lib/shares/bch_asert.rs`).
 6. The coinbase is as above: version, sequence, lock time, a Bitcoin Cash
    P2PKH share owner, a valid output 0, a value within BCH's money range,
    and outputs equal to the node's rebuild byte for byte, within the
-   coinbase limit. Its parts around the extranonce are at most 65,535
-   bytes each.
+   coinbase limit, the template's `max_coinbase_size`. Its parts around the
+   extranonce are at most 65,535 bytes each, unless the connection
+   negotiated `0x4C54`, which carries longer outputs in
+   `SetCustomMiningJob.CoinbaseOutputs` chunks.
 7. The merkle path has at most 32 siblings. In Full-Template mode the
    coinbase is the declared prefix and suffix, the path is the one of the
    declared transactions in CTOR, and the template passes the node's BCH
@@ -174,8 +178,11 @@ pool.
 
 A connection holds at most eight pending declarations. Revealed
 transactions arrive in `ProvideMissingTransactions.Success`. A template past
-65,535 transactions or one 16 MiB frame needs the
-[large templates extension](architecture/sv2-large-templates-extension.md).
+65,535 transactions or one 16 MiB frame, and a coinbase suffix past 65,535
+bytes, needs the
+[large templates extension](architecture/sv2-large-templates-extension.md),
+which every Job Declaration connection must negotiate unless
+`sv2_backward_compatible` is set.
 Declared transactions, in all connections together, may take two blocks at
 the published template's size limit, and at least 64 MiB.
 

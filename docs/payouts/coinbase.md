@@ -84,7 +84,8 @@ that merge-mines tokens keeps its coinbase within 3,072 bytes (79 P2PKH
 payouts). Past the limit, the largest payees are paid through one payout
 tree output: keyless covenant transactions that every P2Pool node
 broadcasts once the coinbase is mature, paying each payee exactly, less its
-share of a fee of 1 to 3 sat/byte. The API serves them
+share of a fee of 1 to 3 sat/byte (1,000 to 3,000 satoshis per 1,000 bytes,
+as the API reports the rates). The API serves them
 (`/payout_trees`, `/payout_tree?coinbase_txid=`), so a payee can broadcast
 them without P2Pool. Full rule:
 [Hybrid payouts on Bitcoin Cash](../architecture/bch-hybrid-payouts.md);

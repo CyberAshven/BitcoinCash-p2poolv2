@@ -284,16 +284,17 @@ fn another_parent_gives_another_draw() {
     );
 }
 
-/// The tree accepts fee rates 1, 2 and 3 satoshis per byte. The fee rises
+/// The tree accepts fee rates 1,000, 2,000 and 3,000 satoshis per 1,000
+/// bytes. The fee rises
 /// with the rate and stays below the value the coinbase put in the tree.
 #[test]
 fn tree_fees_rise_with_the_fee_rate_and_stay_below_the_tree_value() {
     let label = case(1_000, true, None, "tokens");
     let (_, tree) = paid(&window(1_000, true, None), REWARD, TOKEN);
     let tree = tree.expect(&label);
-    let at_one = tree.total_fee(1);
-    let at_two = tree.total_fee(2);
-    let at_three = tree.total_fee(3);
+    let at_one = tree.total_fee(1_000);
+    let at_two = tree.total_fee(2_000);
+    let at_three = tree.total_fee(3_000);
     assert!(at_one.is_some(), "{label}, fee rate 1");
     assert!(at_two.is_some(), "{label}, fee rate 2");
     assert!(at_three.is_some(), "{label}, fee rate 3");
@@ -306,5 +307,5 @@ fn tree_fees_rise_with_the_fee_rate_and_stay_below_the_tree_value() {
         at_three < tree.value(),
         "{label}: fee at rate 3 stays below the tree value"
     );
-    assert!(tree.total_fee(4).is_none(), "{label}, fee rate 4");
+    assert!(tree.total_fee(4_000).is_none(), "{label}, fee rate 4");
 }

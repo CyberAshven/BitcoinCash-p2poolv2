@@ -10,14 +10,18 @@
 //! A Mining connection may also open standard and extended channels, which
 //! get a job for every template the SV1 server sees (see `super::mining`).
 
-use super::large_templates::LARGE_TEMPLATES_EXTENSION;
+use super::large_templates::{
+    CHAIN_MAX_TX_SIZE, LARGE_TEMPLATES_EXTENSION, SET_CUSTOM_MINING_JOB_COINBASE_OUTPUTS,
+};
 use super::mining::{
     MiningChannels, WORKER_TRACKING_EXTENSION, custom_job_error, is_mining_channel_message,
 };
 use super::noise::NoiseTransport;
 use super::payout_outputs::{PAYOUT_OUTPUTS_EXTENSION, VERIFY_PAYOUT_OUTPUTS};
+use super::printable::check_printable;
 use super::session::{
     JobRegistry, PoolTransactionCache, Sv2Connection, Sv2Message, encode_extension_frame,
+    large_templates_required_frame,
 };
 use crate::accounting::payout::AnchorWeights;
 use crate::config::Sv2Authority;
@@ -109,12 +113,24 @@ pub(crate) async fn serve<ShutdownSignal>(
     authority: Option<Sv2Authority>,
     anchor_weights: Option<Arc<dyn AnchorWeights>>,
     takes_coinbase_only: bool,
+    backward_compatible: bool,
     mut shutdown: watch::Receiver<ShutdownSignal>,
 ) where
     ShutdownSignal: Send + Sync + 'static,
 {
+    if backward_compatible && merge_mining.is_some() {
+        warn!(
+            "sv2_backward_compatible is set: Job Declaration and work-selection Mining \
+             connections without the large templates extension (0x4C54) are served, and \
+             their templates of more than 65,535 transactions, replies of more than \
+             16,777,215 bytes and coinbase fields of more than 65,535 bytes will fail. \
+             Turn it off once every client negotiates 0x4C54."
+        );
+    }
     let registry = Arc::new(Mutex::new(
-        JobRegistry::new(pool_transactions, merge_mining).with_coinbase_only(takes_coinbase_only),
+        JobRegistry::new(pool_transactions, merge_mining)
+            .with_coinbase_only(takes_coinbase_only)
+            .with_backward_compatible(backward_compatible),
     ));
     loop {
         tokio::select! {
@@ -270,6 +286,11 @@ async fn handle_connection<ShutdownSignal>(
                 break 'connection;
             }
         }
+        // A `SetupConnection.Error`, or a refusal for want of `0x4C54`,
+        // ends the connection once it is written.
+        if connection.is_closing() {
+            break;
+        }
     }
     if let Some(channels) = channels.as_mut() {
         channels.close_all().await;
@@ -318,11 +339,16 @@ fn is_work(extension_type: u16, message_type: u8) -> bool {
 ///   `Sv2Connection::grant_large_templates` says.
 ///
 /// The answer is `RequestExtensions.Success` with the granted extensions,
-/// leaving every other one out. When a request asks for extensions and none
-/// is granted, the answer is `RequestExtensions.Error` with all of them
-/// unsupported and none required, as the negotiation requires; the client
-/// mines on without them. A request before `SetupConnection`, or one that is
-/// not exactly one request, closes the connection.
+/// leaving every other one out. A Job Declaration or work-selection Mining
+/// connection on a Bitcoin Cash node must ask for `0x4C54`
+/// (`Sv2Connection::requires_large_templates`, CHIP-2026-12 Serving Bitcoin
+/// Cash): one that does not gets `RequestExtensions.Error` requiring it,
+/// grants nothing, and is closed after the answer. Otherwise, when a request
+/// asks for extensions and none is granted, the answer is
+/// `RequestExtensions.Error` with all of them unsupported and none required,
+/// as the negotiation requires; the client mines on without them. A request
+/// before `SetupConnection`, or one that is not exactly one request, closes
+/// the connection.
 fn negotiate_extensions(
     connection: &mut Sv2Connection,
     mut channels: Option<&mut MiningChannels>,
@@ -333,6 +359,22 @@ fn negotiate_extensions(
     }
     let (request, asked) = requested_extensions(payload).ok_or("malformed RequestExtensions")?;
     let serves_mining = channels.is_some();
+    if !asked.contains(&LARGE_TEMPLATES_EXTENSION) && connection.requires_large_templates() {
+        let supported = |id: &u16| match *id {
+            MERGE_DISCLOSURE_EXTENSION => serves_mining,
+            WORKER_TRACKING_EXTENSION => serves_mining && connection.is_mining(),
+            PAYOUT_OUTPUTS_EXTENSION => serves_mining && !connection.is_mining(),
+            LARGE_TEMPLATES_EXTENSION => true,
+            _ => false,
+        };
+        let unsupported = asked
+            .iter()
+            .copied()
+            .filter(|id| !supported(id))
+            .collect::<Vec<_>>();
+        connection.negotiated(false);
+        return Ok(vec![large_templates_required_frame(request, &unsupported)?]);
+    }
     let mut granted = Vec::with_capacity(4);
     if let Some(channels) = channels.as_deref_mut()
         && asked.contains(&MERGE_DISCLOSURE_EXTENSION)
@@ -340,7 +382,7 @@ fn negotiate_extensions(
         channels.grant_merge_disclosure();
         granted.push(MERGE_DISCLOSURE_EXTENSION);
     }
-    if let Some(channels) = channels
+    if let Some(channels) = channels.as_deref_mut()
         && connection.is_mining()
         && asked.contains(&WORKER_TRACKING_EXTENSION)
         && channels.grant_worker_tracking()
@@ -354,8 +396,14 @@ fn negotiate_extensions(
         granted.push(PAYOUT_OUTPUTS_EXTENSION);
     }
     if asked.contains(&LARGE_TEMPLATES_EXTENSION) && connection.grant_large_templates() {
+        if connection.is_mining()
+            && let Some(channels) = channels
+        {
+            channels.grant_large_templates();
+        }
         granted.push(LARGE_TEMPLATES_EXTENSION);
     }
+    connection.negotiated(granted.contains(&LARGE_TEMPLATES_EXTENSION));
     if granted.is_empty() && !asked.is_empty() {
         return Ok(vec![encode_extension_frame(
             EXTENSIONS_NEGOTIATION,
@@ -397,6 +445,7 @@ async fn handle_messages(
             extension_type,
             message_type,
             mut payload,
+            channel_message,
         } = message;
         if extension_type == EXTENSIONS_NEGOTIATION && message_type == REQUEST_EXTENSIONS {
             frames.extend(negotiate_extensions(
@@ -404,6 +453,9 @@ async fn handle_messages(
                 channels.as_deref_mut(),
                 &payload,
             )?);
+            if connection.is_closing() {
+                break;
+            }
             continue;
         }
         if extension_type == PAYOUT_OUTPUTS_EXTENSION && connection.has_payout_outputs() {
@@ -428,6 +480,31 @@ async fn handle_messages(
             continue;
         }
         if extension_type == LARGE_TEMPLATES_EXTENSION && connection.has_large_templates() {
+            if message_type == SET_CUSTOM_MINING_JOB_COINBASE_OUTPUTS {
+                let channels = match (channels.as_deref_mut(), connection.can_select_work()) {
+                    (Some(channels), true) => channels,
+                    _ => {
+                        return Err(
+                            "SetCustomMiningJob.CoinbaseOutputs on a connection that cannot set custom jobs"
+                                .to_string(),
+                        );
+                    }
+                };
+                let max_coinbase_size = connection
+                    .template_bounds()
+                    .map_or(CHAIN_MAX_TX_SIZE, |bounds| bounds.max_coinbase_size);
+                channels.on_custom_outputs_chunk(
+                    &mut payload,
+                    channel_message,
+                    max_coinbase_size,
+                )?;
+                continue;
+            }
+            if channel_message {
+                return Err(format!(
+                    "large templates message type {message_type} with the channel bit set"
+                ));
+            }
             frames.extend(connection.handle_large_templates(message_type, &mut payload)?);
             continue;
         }
@@ -439,13 +516,25 @@ async fn handle_messages(
         let responses = if message_type == MESSAGE_TYPE_SET_CUSTOM_MINING_JOB {
             let request =
                 SetCustomMiningJob::from_bytes(&mut payload).map_err(|error| error.to_string())?;
+            // The job ends its `0x06` chunks whatever the answer.
+            let output_chunks = channels
+                .as_deref_mut()
+                .map(|channels| channels.take_custom_outputs(&request))
+                .unwrap_or_default();
             if !connection.can_select_work() {
                 custom_job_error(&request, "work-selection-not-negotiated")?
+            } else if let Some(refusal) = connection.large_templates_refusal()? {
+                vec![refusal]
             } else if let Some(channels) = channels.as_mut() {
                 match connection.take_declared_job(request.token.as_bytes()) {
                     Ok(declared) => {
                         channels
-                            .install_custom_job(&request, declared, current_template(template_rx))
+                            .install_custom_job(
+                                &request,
+                                output_chunks,
+                                declared,
+                                current_template(template_rx),
+                            )
                             .await?
                     }
                     Err(_) => custom_job_error(&request, "invalid-mining-job-token")?,
@@ -456,6 +545,10 @@ async fn handle_messages(
         } else if message_type == MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN {
             let request = AllocateMiningJobToken::from_bytes(&mut payload)
                 .map_err(|error| error.to_string())?;
+            check_printable(
+                "AllocateMiningJobToken.user_identifier",
+                request.user_identifier.as_bytes(),
+            )?;
             let user_identifier = request.user_identifier.as_utf8_or_hex();
             let identity = channels
                 .as_deref()
@@ -484,6 +577,9 @@ async fn handle_messages(
             connection.handle_message(message_type, &mut payload)?
         };
         frames.extend(responses);
+        if connection.is_closing() {
+            break;
+        }
     }
     Ok(frames)
 }

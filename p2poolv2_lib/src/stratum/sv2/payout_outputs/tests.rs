@@ -16,6 +16,13 @@ use mining_sv2::SetCustomMiningJob;
 use p2poolv2_config::DEFAULT_VERSION_MASK;
 use std::sync::Arc;
 
+/// The one frame a reply of at most 65,535 bytes of outputs is.
+fn one(frames: Result<Vec<Vec<u8>>, String>) -> Vec<u8> {
+    let mut frames = frames.unwrap();
+    assert_eq!(frames.len(), 1);
+    frames.pop().unwrap()
+}
+
 #[test]
 fn request_payout_outputs_encodes_its_fields_in_order_little_endian() {
     let token = [0xaa; 3];
@@ -183,16 +190,21 @@ fn verify_replies_match_request_replies_except_the_message_type() {
         .unwrap()
     };
 
-    let requested = answer_frame(&request, Ok(build())).unwrap();
-    let verified = verify_answer_frame(request.request_id, request.height, Ok(build())).unwrap();
+    let requested = one(answer_frame(&request, Ok(build()), false));
+    let verified = one(verify_answer_frame(
+        request.request_id,
+        request.height,
+        Ok(build()),
+        false,
+    ));
     assert_eq!(requested[2], REQUEST_PAYOUT_OUTPUTS_SUCCESS);
     assert_eq!(verified[2], VERIFY_PAYOUT_OUTPUTS_SUCCESS);
     assert_eq!(&requested[6..], &verified[6..]);
 
     let mut zero = request.clone();
     zero.height = 0;
-    let requested = answer_frame(&zero, Ok(build())).unwrap();
-    let verified = verify_answer_frame(zero.request_id, 0, Ok(build())).unwrap();
+    let requested = one(answer_frame(&zero, Ok(build()), false));
+    let verified = one(verify_answer_frame(zero.request_id, 0, Ok(build()), false));
     assert_eq!(requested[2], REQUEST_PAYOUT_OUTPUTS_ERROR);
     assert_eq!(verified[2], VERIFY_PAYOUT_OUTPUTS_ERROR);
     assert_eq!(&requested[6..], &verified[6..]);
@@ -406,7 +418,7 @@ fn a_custom_job_built_from_the_reply_alone_is_valid() {
         Some(prepared.prev_share_blockhash()),
     );
 
-    let frame = answer_frame(&request, answered).unwrap();
+    let frame = one(answer_frame(&request, answered, false));
 
     assert_eq!(frame[..3], [0x52, 0x50, REQUEST_PAYOUT_OUTPUTS_SUCCESS]);
     let mut payload = frame[6..].to_vec();
@@ -427,7 +439,18 @@ fn a_custom_job_built_from_the_reply_alone_is_valid() {
         transactions: None,
         declaration: None,
     };
-    assert!(validate_custom_job(&custom, declared, payout, owner, DEFAULT_VERSION_MASK).is_ok());
+    assert!(
+        validate_custom_job(
+            &custom,
+            custom.coinbase_tx_outputs.as_bytes(),
+            declared,
+            payout,
+            owner,
+            DEFAULT_VERSION_MASK,
+            u64::MAX
+        )
+        .is_ok()
+    );
 }
 
 /// The share commitment binds the scriptSig prefix, so outputs answered for
@@ -463,7 +486,7 @@ fn a_custom_job_with_another_prefix_than_answered_is_refused() {
         }),
         Some(prepared.prev_share_blockhash()),
     );
-    let mut payload = answer_frame(&request, answered).unwrap()[6..].to_vec();
+    let mut payload = one(answer_frame(&request, answered, false))[6..].to_vec();
     let success = RequestPayoutOutputsSuccess::from_bytes(&mut payload).unwrap();
     let other = RequestPayoutOutputsSuccess {
         coinbase_prefix: B0255::new(&other_prefix).unwrap(),
@@ -479,7 +502,16 @@ fn a_custom_job_with_another_prefix_than_answered_is_refused() {
         declaration: None,
     };
     assert_eq!(
-        validate_custom_job(&custom, declared, payout, owner, DEFAULT_VERSION_MASK).unwrap_err(),
+        validate_custom_job(
+            &custom,
+            custom.coinbase_tx_outputs.as_bytes(),
+            declared,
+            payout,
+            owner,
+            DEFAULT_VERSION_MASK,
+            u64::MAX
+        )
+        .unwrap_err(),
         "invalid-pplns-outputs"
     );
 }
@@ -512,7 +544,7 @@ fn a_custom_job_paying_another_value_than_requested_is_refused() {
         }),
         Some(prepared.prev_share_blockhash()),
     );
-    let mut payload = answer_frame(&request, answered).unwrap()[6..].to_vec();
+    let mut payload = one(answer_frame(&request, answered, false))[6..].to_vec();
     let success = RequestPayoutOutputsSuccess::from_bytes(&mut payload).unwrap();
     let mut outputs: Vec<TxOut> = deserialize(success.coinbase_tx_outputs.as_bytes()).unwrap();
     outputs[1].value += Amount::from_sat(1_000);
@@ -531,7 +563,16 @@ fn a_custom_job_paying_another_value_than_requested_is_refused() {
         declaration: None,
     };
     assert_eq!(
-        validate_custom_job(&custom, declared, payout, owner, DEFAULT_VERSION_MASK).unwrap_err(),
+        validate_custom_job(
+            &custom,
+            custom.coinbase_tx_outputs.as_bytes(),
+            declared,
+            payout,
+            owner,
+            DEFAULT_VERSION_MASK,
+            u64::MAX
+        )
+        .unwrap_err(),
         "invalid-pplns-outputs"
     );
 }
@@ -684,9 +725,12 @@ fn a_value_above_the_monetary_range_is_an_invalid_request() {
 }
 
 /// 2,000 P2PKH payees fit BCH's coinbase but not the 65,535-byte field that
-/// carries a declared coinbase's outputs.
+/// carries a declared coinbase's outputs: they are prepared, and the reply
+/// is `payout-outputs-too-large` without the large templates extension
+/// (`CB-06`), or `PayoutOutputs.Chunk` frames and a Success whose rebuilt
+/// outputs are the prepared ones byte for byte with it (`CB-07`).
 #[test]
-fn outputs_past_a_declared_field_are_too_large() {
+fn outputs_past_a_declared_field_need_the_large_templates_extension() {
     let prepared = test_bch_prepared_with_payee_count(2_000);
     let template = prepared.template();
     let token = prepared
@@ -703,15 +747,79 @@ fn outputs_past_a_declared_field_are_too_large() {
         )),
         owner: ShareOwner::CashP2pkh([0x22; 20]),
     };
+    let build = || {
+        prepare_payout_outputs(
+            &request,
+            &prepared,
+            Some(&identity),
+            Some(prepared.prev_share_blockhash()),
+        )
+        .unwrap()
+    };
+    let outputs = build().outputs().to_vec();
+    assert!(outputs.len() > MAX_CORE_FIELD);
 
-    let answered = prepare_payout_outputs(
-        &request,
-        &prepared,
-        Some(&identity),
-        Some(prepared.prev_share_blockhash()),
+    let refused = one(answer_frame(&request, Ok(build()), false));
+    assert_eq!(refused[..3], [0x52, 0x50, REQUEST_PAYOUT_OUTPUTS_ERROR]);
+    let mut payload = refused[6..].to_vec();
+    let error = RequestPayoutOutputsError::from_bytes(&mut payload).unwrap();
+    assert_eq!(error.error_code.as_utf8_or_hex(), PAYOUT_OUTPUTS_TOO_LARGE);
+
+    let frames = answer_frame(&request, Ok(build()), true).unwrap();
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0][..3], [0x52, 0x50, PAYOUT_OUTPUTS_CHUNK]);
+    let mut chunk_payload = frames[0][6..].to_vec();
+    let chunk = PayoutOutputsChunk::from_bytes(&mut chunk_payload).unwrap();
+    assert_eq!(chunk.request_id, 1);
+    assert_eq!(frames[1][..3], [0x52, 0x50, REQUEST_PAYOUT_OUTPUTS_SUCCESS]);
+    let mut success_payload = frames[1][6..].to_vec();
+    let success = RequestPayoutOutputsSuccess::from_bytes(&mut success_payload).unwrap();
+    let mut rebuilt = chunk.coinbase_tx_outputs_chunk.as_bytes().to_vec();
+    rebuilt.extend_from_slice(success.coinbase_tx_outputs.as_bytes());
+    assert_eq!(rebuilt, outputs);
+
+    let verified = verify_answer_frame(1, request.height, Ok(build()), true).unwrap();
+    assert_eq!(verified.len(), 2);
+    assert_eq!(verified[0], frames[0]);
+    assert_eq!(verified[1][2], VERIFY_PAYOUT_OUTPUTS_SUCCESS);
+    assert_eq!(verified[1][6..], frames[1][6..]);
+}
+
+/// The `0x5052` `0x07` frame of CHIP-2026-12's conformance vectors.
+#[test]
+fn a_payout_outputs_chunk_encodes_as_the_chip_vector() {
+    let outputs =
+        hex::decode("01a0860100000000001976a914aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa88ac")
+            .unwrap();
+    let payload = binary_sv2::to_bytes(PayoutOutputsChunk {
+        request_id: 12,
+        coinbase_tx_outputs_chunk: B016M::new(outputs.as_slice()).unwrap(),
+    })
+    .unwrap();
+    let frame = encode_extension_frame(
+        PAYOUT_OUTPUTS_EXTENSION,
+        PAYOUT_OUTPUTS_CHUNK,
+        false,
+        &payload,
+    )
+    .unwrap();
+    assert_eq!(
+        hex::encode(frame),
+        "5250072a00000c00000023000001a0860100000000001976a914aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa88ac"
     );
+}
 
-    assert_eq!(answered.unwrap_err(), PAYOUT_OUTPUTS_TOO_LARGE);
+/// An operator name or node subversion outside printable ASCII is a
+/// protocol error (`BCH-04`).
+#[test]
+fn request_strings_outside_printable_ascii_are_refused() {
+    fn name(bytes: &[u8]) -> Str0255<'_> {
+        Str0255::new(bytes).unwrap()
+    }
+    assert!(check_request_strings(None, &name(b" ~"), &name(b"/n:1/")).is_ok());
+    assert!(check_request_strings(None, &name(&[0x1f]), &name(b"")).is_err());
+    assert!(check_request_strings(None, &name(b""), &name(&[0x7f])).is_err());
+    assert!(check_request_strings(Some(&name(&[0x80])), &name(b""), &name(b"")).is_err());
 }
 
 #[test]
@@ -725,7 +833,11 @@ fn an_error_reply_carries_its_code() {
         test_payout_outputs_request(5, &token, template, template.coinbasevalue, &[]);
     let request = RequestPayoutOutputs::from_bytes(&mut request_bytes).unwrap();
 
-    let frame = answer_frame(&request, Err(PAYOUT_OUTPUTS_UNAVAILABLE)).unwrap();
+    let frame = one(answer_frame(
+        &request,
+        Err(PAYOUT_OUTPUTS_UNAVAILABLE),
+        false,
+    ));
 
     assert_eq!(frame[..3], [0x52, 0x50, REQUEST_PAYOUT_OUTPUTS_ERROR]);
     let mut payload = frame[6..].to_vec();
@@ -993,4 +1105,127 @@ fn verify_payout_outputs_pays_paying_share_alone_on_pays_no_entry() {
     .unwrap();
     assert_eq!(verified.outputs(), expected.outputs());
     assert_eq!(verified.prefix, expected.prefix);
+}
+
+/// Decode the payload of the CHIP vector `$hex` as `$ty`, run `$check` on
+/// it, encode it again and check the whole frame comes back byte for byte
+/// under extension `0x5052` and message type `$message_type`.
+macro_rules! round_trips {
+    ($ty:ty, $hex:expr, $message_type:expr, $check:expr) => {{
+        let frame = hex::decode($hex).unwrap();
+        assert_eq!(frame[2], $message_type);
+        let mut payload = frame[6..].to_vec();
+        let message = <$ty>::from_bytes(&mut payload).unwrap();
+        let check: &dyn Fn(&$ty) = &$check;
+        check(&message);
+        let payload = binary_sv2::to_bytes(message).unwrap();
+        assert_eq!(
+            encode_extension_frame(PAYOUT_OUTPUTS_EXTENSION, $message_type, false, &payload)
+                .unwrap(),
+            frame
+        );
+    }};
+}
+
+/// The CHIP-2026-12 conformance frames of `0x5052` `0x00` to `0x06` decode
+/// to their vector fields and encode back byte for byte; `0x03` is the
+/// frame this node sends.
+#[test]
+fn the_payout_messages_round_trip_the_chip_vectors() {
+    const SUCCESS_TAIL: &str = "0100000002000000feffffff83a30e00230001a0860100000000001976a914aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa88ac0e0384a30e095032506f6f6c424348";
+    let request = "5250005700000c000000080102030405060708205fa0120000000084a30e003333333333333333333333333333333333333333333333333333333333333333ffff001d040384a30e06506f6f6c4f700d2f4b6e7574683a312e392e302f";
+    round_trips!(
+        RequestPayoutOutputs,
+        request,
+        REQUEST_PAYOUT_OUTPUTS,
+        |request: &RequestPayoutOutputs| {
+            assert_eq!(request.request_id, 12);
+            assert_eq!(
+                request.mining_job_token.as_bytes(),
+                &[1, 2, 3, 4, 5, 6, 7, 8]
+            );
+            assert_eq!(request.available_payout_value, 312_500_000);
+            assert_eq!(request.height, 959_364);
+            assert_eq!(request.prev_hash.as_bytes(), &[0x33; 32]);
+            assert_eq!(request.nbits, 0x1d00_ffff);
+            assert_eq!(
+                request.coinbase_script_head.as_bytes(),
+                &[0x03, 0x84, 0xa3, 0x0e]
+            );
+            assert_eq!(request.operator_name.as_utf8_or_hex(), "PoolOp");
+            assert_eq!(request.node_subversion.as_utf8_or_hex(), "/Knuth:1.9.0/");
+            assert!(
+                check_request_strings(None, &request.operator_name, &request.node_subversion)
+                    .is_ok()
+            );
+        }
+    );
+    for (prefix, message_type, request_id) in [
+        ("5250014800000c000000", REQUEST_PAYOUT_OUTPUTS_SUCCESS, 12),
+        ("5250054800000d000000", VERIFY_PAYOUT_OUTPUTS_SUCCESS, 13),
+    ] {
+        round_trips!(
+            RequestPayoutOutputsSuccess,
+            format!("{prefix}{SUCCESS_TAIL}").as_str(),
+            message_type,
+            |success: &RequestPayoutOutputsSuccess| {
+                assert_eq!(success.request_id, request_id);
+                assert_eq!(success.flags, EXACT_OUTPUTS);
+                assert_eq!(success.coinbase_tx_version, DECLARED_COINBASE_VERSION);
+                assert_eq!(
+                    success.coinbase_tx_input_n_sequence,
+                    DECLARED_COINBASE_SEQUENCE
+                );
+                assert_eq!(success.coinbase_tx_locktime, 959_363);
+                assert_eq!(
+                    hex::encode(success.coinbase_tx_outputs.as_bytes()),
+                    "01a0860100000000001976a914aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa88ac"
+                );
+                assert_eq!(
+                    hex::encode(success.coinbase_prefix.as_bytes()),
+                    "0384a30e095032506f6f6c424348"
+                );
+            }
+        );
+    }
+    for (hex, message_type, request_id, code) in [
+        (
+            "5250021900000c000000147374616c652d7061796f75742d6f757470757473",
+            REQUEST_PAYOUT_OUTPUTS_ERROR,
+            12,
+            STALE_PAYOUT_OUTPUTS,
+        ),
+        (
+            "5250061300000d0000000e756e6b6e6f776e2d616e63686f72",
+            VERIFY_PAYOUT_OUTPUTS_ERROR,
+            13,
+            UNKNOWN_ANCHOR,
+        ),
+    ] {
+        round_trips!(
+            RequestPayoutOutputsError,
+            hex,
+            message_type,
+            |error: &RequestPayoutOutputsError| {
+                assert_eq!(error.request_id, request_id);
+                assert_eq!(error.error_code.as_utf8_or_hex(), code);
+            }
+        );
+    }
+    assert_eq!(hex::encode(stale_frame().unwrap()), "525003000000");
+    let verify = "5250048e00000d00000008010203040506070836626974636f696e636173683a71706d3271737a6e686b7332337a373632396d6d73367334637765663734766377767932326764783661205fa0120000000084a30e003333333333333333333333333333333333333333333333333333333333333333ffff001d040384a30e06506f6f6c4f700d2f4b6e7574683a312e392e302f";
+    round_trips!(
+        VerifyPayoutOutputs,
+        verify,
+        VERIFY_PAYOUT_OUTPUTS,
+        |verify: &VerifyPayoutOutputs| {
+            assert_eq!(verify.request_id, 13);
+            assert_eq!(
+                verify.user_identifier.as_utf8_or_hex(),
+                "bitcoincash:qpm2qsznhks23z7629mms6s4cwef74vcwvy22gdx6a"
+            );
+            assert_eq!(verify.available_payout_value, 312_500_000);
+            assert_eq!(verify.node_subversion.as_utf8_or_hex(), "/Knuth:1.9.0/");
+        }
+    );
 }

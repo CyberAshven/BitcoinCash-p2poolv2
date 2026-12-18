@@ -758,7 +758,7 @@ fn payouts_at_scale_by_miner_class() {
                     (
                         tree.payees().len(),
                         tree.node_count(),
-                        tree.total_fee(1).unwrap(),
+                        tree.total_fee(1_000).unwrap(),
                     )
                 });
             let fee_each = if tree_count == 0 {

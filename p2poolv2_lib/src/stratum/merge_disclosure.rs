@@ -110,11 +110,22 @@ pub fn extensions_payload(request: u16, extensions: &[u16]) -> Vec<u8> {
 }
 
 /// A `RequestExtensions.Error` payload: the request id, the `unsupported`
-/// types, and an empty list of required types, as this node requires no
-/// extension.
+/// types, and an empty list of required types, for a connection that may go
+/// on without any of them.
 pub fn extensions_error_payload(request: u16, unsupported: &[u16]) -> Vec<u8> {
+    extensions_required_error_payload(request, unsupported, &[])
+}
+
+/// A `RequestExtensions.Error` payload naming the `required` types without
+/// which the server does not serve the connection, as well as the
+/// `unsupported` ones it was asked for.
+pub fn extensions_required_error_payload(
+    request: u16,
+    unsupported: &[u16],
+    required: &[u16],
+) -> Vec<u8> {
     let mut bytes = extensions_payload(request, unsupported);
-    bytes.extend_from_slice(&0u16.to_le_bytes());
+    bytes.extend_from_slice(&extensions_payload(0, required)[2..]);
     bytes
 }
 
