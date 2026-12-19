@@ -842,6 +842,69 @@ fn a_bch_share_chain_environment_override_is_refused() {
     });
 }
 
+/// The sample config sets no `sv2_backward_compatible`, so nothing is
+/// marked as ignored.
+#[test]
+fn a_config_without_sv2_backward_compatible_marks_nothing_ignored() {
+    let config = Config::load("../config.sample.toml").unwrap();
+    assert!(!config.ignored_sv2_backward_compatible);
+}
+
+/// `sv2_backward_compatible` is no longer a setting. A config that still
+/// sets it loads, and the key is marked as ignored so the node can warn.
+#[test]
+fn a_config_that_still_sets_sv2_backward_compatible_loads_and_marks_it_ignored() {
+    let sample = std::fs::read_to_string("../config.sample.toml")
+        .unwrap()
+        .replace("\r\n", "\n");
+    let with_retired_key = sample.replace(
+        "\nbitcoin_cash_network = \"chipnet\"\n",
+        "\nbitcoin_cash_network = \"chipnet\"\nsv2_backward_compatible = true\n",
+    );
+    assert_ne!(with_retired_key, sample);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, with_retired_key).unwrap();
+
+    let config = Config::load(path.to_str().unwrap()).unwrap();
+
+    assert!(config.ignored_sv2_backward_compatible);
+}
+
+/// A false value is ignored and marked the same way: the key itself is
+/// what the node warns about.
+#[test]
+fn a_config_that_sets_sv2_backward_compatible_false_marks_it_ignored() {
+    let sample = std::fs::read_to_string("../config.sample.toml")
+        .unwrap()
+        .replace("\r\n", "\n");
+    let with_retired_key = sample.replace(
+        "\nbitcoin_cash_network = \"chipnet\"\n",
+        "\nbitcoin_cash_network = \"chipnet\"\nsv2_backward_compatible = false\n",
+    );
+    assert_ne!(with_retired_key, sample);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, with_retired_key).unwrap();
+
+    let config = Config::load(path.to_str().unwrap()).unwrap();
+
+    assert!(config.ignored_sv2_backward_compatible);
+}
+
+/// The environment override of the retired key is ignored and marked too.
+#[test]
+fn an_sv2_backward_compatible_environment_override_is_marked_ignored() {
+    with_var(
+        "P2POOL_STRATUM__SV2_BACKWARD_COMPATIBLE",
+        Some("true"),
+        || {
+            let config = Config::load("../config.sample.toml").unwrap();
+            assert!(config.ignored_sv2_backward_compatible);
+        },
+    );
+}
+
 #[test]
 fn a_config_without_submit_nodes_has_no_extra_nodes() {
     let config = Config::load("../config.sample.toml").unwrap();

@@ -20,8 +20,8 @@ use super::noise::NoiseTransport;
 use super::payout_outputs::{PAYOUT_OUTPUTS_EXTENSION, VERIFY_PAYOUT_OUTPUTS};
 use super::printable::check_printable;
 use super::session::{
-    JobRegistry, PoolTransactionCache, Sv2Connection, Sv2Message, encode_extension_frame,
-    large_templates_required_frame,
+    JobRegistry, PoolTransactionCache, Sv2Connection, Sv2Message, WithoutLargeTemplates,
+    encode_extension_frame,
 };
 use crate::accounting::payout::AnchorWeights;
 use crate::config::Sv2Authority;
@@ -45,6 +45,7 @@ use mining_sv2::{
     MESSAGE_TYPE_SUBMIT_SHARES_STANDARD, SetCustomMiningJob,
 };
 use std::future;
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -103,6 +104,12 @@ pub async fn bind(hostname: &str, port: u16) -> Result<TcpListenerSet, std::io::
 /// Each connection holds a permit from `connection_limit`, the semaphore the
 /// SV1 server takes its own permits from, so the two ports share one
 /// connection cap. A connection arriving with no permit left is closed.
+///
+/// On a Bitcoin Cash node a Job Declaration connection, and a Mining
+/// connection that selects its own work, is served only once it negotiates
+/// the large templates extension (`0x4C54`); each one refused for want of it
+/// is logged as a warning naming its address
+/// (`Sv2Connection::refuse_without_large_templates`).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve<ShutdownSignal>(
     mut listener: TcpListenerSet,
@@ -113,24 +120,12 @@ pub(crate) async fn serve<ShutdownSignal>(
     authority: Option<Sv2Authority>,
     anchor_weights: Option<Arc<dyn AnchorWeights>>,
     takes_coinbase_only: bool,
-    backward_compatible: bool,
     mut shutdown: watch::Receiver<ShutdownSignal>,
 ) where
     ShutdownSignal: Send + Sync + 'static,
 {
-    if backward_compatible && merge_mining.is_some() {
-        warn!(
-            "sv2_backward_compatible is set: Job Declaration and work-selection Mining \
-             connections without the large templates extension (0x4C54) are served, and \
-             their templates of more than 65,535 transactions, replies of more than \
-             16,777,215 bytes and coinbase fields of more than 65,535 bytes will fail. \
-             Turn it off once every client negotiates 0x4C54."
-        );
-    }
     let registry = Arc::new(Mutex::new(
-        JobRegistry::new(pool_transactions, merge_mining)
-            .with_coinbase_only(takes_coinbase_only)
-            .with_backward_compatible(backward_compatible),
+        JobRegistry::new(pool_transactions, merge_mining).with_coinbase_only(takes_coinbase_only),
     ));
     loop {
         tokio::select! {
@@ -151,6 +146,7 @@ pub(crate) async fn serve<ShutdownSignal>(
                         });
                         tokio::spawn(handle_connection(
                             stream,
+                            peer,
                             permit,
                             Arc::clone(&registry),
                             connection_mining,
@@ -169,7 +165,9 @@ pub(crate) async fn serve<ShutdownSignal>(
 
 /// Serve one connection until it closes, fails, or the listener stops.
 ///
-/// `_permit` is the connection's place under the shared cap, released when
+/// `peer` is the client's address, which a refusal for want of the large
+/// templates extension names in its warning. `_permit` is the connection's
+/// place under the shared cap, released when
 /// this returns. A Noise handshake that does not finish within
 /// [`HANDSHAKE_TIMEOUT`] closes the connection, so an idle socket cannot
 /// hold a permit before it has proven it speaks SV2. After that a connection
@@ -179,6 +177,7 @@ pub(crate) async fn serve<ShutdownSignal>(
 #[allow(clippy::too_many_arguments)]
 async fn handle_connection<ShutdownSignal>(
     mut stream: TcpStream,
+    peer: SocketAddr,
     _permit: OwnedSemaphorePermit,
     registry: Arc<Mutex<JobRegistry>>,
     mining: Option<Sv2Mining>,
@@ -208,7 +207,7 @@ async fn handle_connection<ShutdownSignal>(
         }
         None => None,
     };
-    let mut connection = Sv2Connection::new(registry);
+    let mut connection = Sv2Connection::new(registry).with_peer(peer);
     let (mut template_rx, mut channels) = match mining {
         Some(services) => (
             Some(services.template_rx),
@@ -343,7 +342,9 @@ fn is_work(extension_type: u16, message_type: u8) -> bool {
 /// connection on a Bitcoin Cash node must ask for `0x4C54`
 /// (`Sv2Connection::requires_large_templates`, CHIP-2026-12 Serving Bitcoin
 /// Cash): one that does not gets `RequestExtensions.Error` requiring it,
-/// grants nothing, and is closed after the answer. Otherwise, when a request
+/// grants nothing, is logged as a warning naming its address and what it
+/// asked for (`Sv2Connection::refuse_without_large_templates`), and is
+/// closed after the answer. Otherwise, when a request
 /// asks for extensions and none is granted, the answer is
 /// `RequestExtensions.Error` with all of them unsupported and none required,
 /// as the negotiation requires; the client mines on without them. A request
@@ -372,8 +373,11 @@ fn negotiate_extensions(
             .copied()
             .filter(|id| !supported(id))
             .collect::<Vec<_>>();
-        connection.negotiated(false);
-        return Ok(vec![large_templates_required_frame(request, &unsupported)?]);
+        return Ok(vec![connection.refuse_without_large_templates(
+            request,
+            &unsupported,
+            WithoutLargeTemplates::Requested(&asked),
+        )?]);
     }
     let mut granted = Vec::with_capacity(4);
     if let Some(channels) = channels.as_deref_mut()
@@ -403,7 +407,7 @@ fn negotiate_extensions(
         }
         granted.push(LARGE_TEMPLATES_EXTENSION);
     }
-    connection.negotiated(granted.contains(&LARGE_TEMPLATES_EXTENSION));
+    connection.negotiated();
     if granted.is_empty() && !asked.is_empty() {
         return Ok(vec![encode_extension_frame(
             EXTENSIONS_NEGOTIATION,
@@ -523,7 +527,9 @@ async fn handle_messages(
                 .unwrap_or_default();
             if !connection.can_select_work() {
                 custom_job_error(&request, "work-selection-not-negotiated")?
-            } else if let Some(refusal) = connection.large_templates_refusal()? {
+            } else if let Some(refusal) =
+                connection.large_templates_refusal("SetCustomMiningJob")?
+            {
                 vec![refusal]
             } else if let Some(channels) = channels.as_mut() {
                 match connection.take_declared_job(request.token.as_bytes()) {

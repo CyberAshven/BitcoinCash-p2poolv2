@@ -9,7 +9,7 @@ use crate::shares::bch_asert::{BCH_POW_LIMIT_BITS, BchAsert};
 use crate::shares::bch_headers::tests::ten_minute_header;
 use crate::stratum::work::gbt::start_gbt;
 use crate::stratum::work::template_trigger::merge_template_triggers;
-use crate::test_utils::bch_template_transaction;
+use crate::test_utils::{TestLog, bch_template_transaction};
 use bitcoin::block::Version;
 use bitcoin::consensus::serialize;
 use bitcoin::{CompactTarget, Target, TxMerkleNode};
@@ -1179,32 +1179,11 @@ async fn the_relay_is_not_held_up_by_a_first_walk() {
     assert_eq!(held.lock().unwrap().headers.len(), 60);
 }
 
-/// What tracing writes, for tests that read the log.
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Log {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// A node reporting a next interval P2Pool does not work out gets an error
 /// in the log, and P2Pool keeps its own value: the node is never followed.
 #[tokio::test]
 async fn a_disagreeing_node_report_is_logged_and_ignored() {
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let (log, _capture) = TestLog::capture();
     let chain = chain_from_first_block(4, 0);
     let server = bchn(&chain[3], &[]).await;
     for (height, header) in at_heights(&chain) {
@@ -1237,7 +1216,7 @@ async fn a_disagreeing_node_report_is_logged_and_ignored() {
         held.lock().unwrap().headers[&chain[3].block_hash()],
         known(3, chain[3])
     );
-    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let logged = log.text();
     assert!(logged.contains("ERROR"), "{logged}");
     assert!(
         logged.contains("next_target_time 60") && logged.contains("works out 600"),
@@ -1554,13 +1533,7 @@ async fn walks_across_mainnets_activation_agree_however_they_start() {
 /// walked header is stored again with them, and the disagreement is logged.
 #[tokio::test]
 async fn a_walk_reaching_a_known_header_keeps_the_values_worked_up_from_it() {
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .with_ansi(false)
-        .finish();
-    let _default = tracing::subscriber::set_default(subscriber);
+    let (log, _capture) = TestLog::capture();
     let chain = chain_from_first_block(40, 0);
     let served = at_heights(&chain);
     let server = bchn_reporting(&served, Some(39 * 600 + 540)).await;
@@ -1590,6 +1563,6 @@ async fn a_walk_reaching_a_known_header_keeps_the_values_worked_up_from_it() {
             known(height as u32, *header)
         );
     }
-    let logged = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let logged = log.text();
     assert!(logged.contains("keeps the values worked up"), "{logged}");
 }

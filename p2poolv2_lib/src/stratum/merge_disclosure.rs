@@ -36,6 +36,7 @@
 use crate::shares::auxpow::TOKEN_SPLIT_PREIMAGE_LENGTH;
 use crate::stratum::work::merge_tokens::{MinerTokenJob, TokenWin};
 use serde_json::{Value, json};
+use std::fmt;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -83,19 +84,53 @@ const LOG_QUEUE_LINES: usize = 1024;
 /// exactly one.
 pub fn requested_extensions(payload: &[u8]) -> Option<(u16, Vec<u16>)> {
     let request = u16::from_le_bytes(payload.get(..2)?.try_into().ok()?);
-    let count = usize::from(u16::from_le_bytes(payload.get(2..4)?.try_into().ok()?));
-    let list = payload.get(4..)?;
-    if list.len() != 2 * count {
-        return None;
+    let (extensions, rest) = extension_sequence(payload.get(2..)?)?;
+    rest.is_empty().then_some((request, extensions))
+}
+
+/// What a `RequestExtensions.Error` payload says: its request id, the
+/// extension types it calls unsupported and the ones it requires, as
+/// [`extensions_required_error_payload`] writes them. `None` when the
+/// payload is not exactly one.
+pub fn refused_extensions(payload: &[u8]) -> Option<(u16, Vec<u16>, Vec<u16>)> {
+    let request = u16::from_le_bytes(payload.get(..2)?.try_into().ok()?);
+    let (unsupported, rest) = extension_sequence(payload.get(2..)?)?;
+    let (required, rest) = extension_sequence(rest)?;
+    rest.is_empty().then_some((request, unsupported, required))
+}
+
+/// The `SEQ0_64K[U16]` of extension types at the start of `bytes`, and the
+/// bytes after it. `None` when `bytes` is shorter than the sequence.
+fn extension_sequence(bytes: &[u8]) -> Option<(Vec<u16>, &[u8])> {
+    let count = usize::from(u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?));
+    let end = 2 + 2 * count;
+    let list = bytes.get(2..end)?;
+    let extensions = list
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .collect();
+    Some((extensions, &bytes[end..]))
+}
+
+/// Extension types as a log line names them: `0x4D4D, 0x5052`, or `none`
+/// for an empty list.
+pub struct ExtensionIds<'a>(pub &'a [u16]);
+
+impl fmt::Display for ExtensionIds<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.0.is_empty() {
+            return write!(formatter, "none");
+        }
+        for (index, extension) in self.0.iter().enumerate() {
+            if index > 0 {
+                write!(formatter, ", ")?;
+            }
+            write!(formatter, "0x{extension:04X}")?;
+        }
+        Ok(())
     }
-    Some((
-        request,
-        list.as_chunks::<2>()
-            .0
-            .iter()
-            .map(|pair| u16::from_le_bytes(*pair))
-            .collect(),
-    ))
 }
 
 /// A `RequestExtensions` or `RequestExtensions.Success` payload.

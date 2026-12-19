@@ -99,9 +99,6 @@ pub struct Sv2Listener {
     /// Whether a Job Declaration connection may use Coinbase-Only mode
     /// (`sv2_coinbase_only`, on a share chain with the found-block rule).
     pub takes_coinbase_only: bool,
-    /// Whether connections without the large templates extension are
-    /// served (`sv2_backward_compatible`).
-    pub backward_compatible: bool,
 }
 
 /// Builder for StratumServer to avoid dependency on StratumConfig
@@ -491,7 +488,6 @@ impl StratumServer {
                 sv2.authority,
                 sv2.anchor_weights,
                 sv2.takes_coinbase_only,
-                sv2.backward_compatible,
                 sv2_stop_receiver,
             ));
         }
