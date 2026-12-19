@@ -174,10 +174,6 @@ genesis re-pin.
   granted too, and get `payout-outputs-too-large` without it. Every chunk
   sequence follows the CHIP Chunking Rules, with the page and chunk caps and
   the `max_coinbase_size` check before anything is allocated.
-- `[stratum] sv2_backward_compatible` (default `false`): serves Job
-  Declaration connections, Mining connections that set their own jobs, and
-  Template Providers that do not negotiate `0x4C54`, with a warning, while
-  clients catch up.
 - I2P peers on the share chain: with `[network] i2p_sam` set to an I2P
   router's SAM bridge, the node dials `/garlic32/<address>` peers through it,
   as Bitcoin Core's `-i2psam`, and with `listen_i2p` (on by default) accepts
@@ -458,8 +454,13 @@ genesis re-pin.
   Cash): one that does not gets `RequestExtensions.Error` requiring it and is
   closed. Coinbase-Only connections are granted `0x4C54` for `0x0A` and
   chunked `0x5052` replies. A Template Provider that does not grant `0x4C54`
-  is no longer used. Set `sv2_backward_compatible` to keep the old behaviour
-  during the transition.
+  is no longer used. There is no setting to serve them without it: each
+  refusal logs a warning that names the client's address, its role and what
+  it sent (extensions without `0x4C54`, no extension, or a message before
+  `RequestExtensions`), and a refused Template Provider is logged with its
+  address and its answer. A config that still sets `[stratum]
+  sv2_backward_compatible` loads, and the node warns at start that the key is
+  ignored.
 - Every `STR0_255` the node receives, and the `0x0002` worker name, must be
   printable ASCII (`0x20` to `0x7E`); any other byte closes the connection.
   A worker name that is not UTF-8 used to refuse the share only.

@@ -16,8 +16,12 @@ use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::net::Ipv6Addr;
 #[cfg(any(test, feature = "test-utils"))]
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 #[cfg(any(test, feature = "test-utils"))]
 use tempfile::{TempDir, tempdir};
+#[cfg(test)]
+use tracing::subscriber::DefaultGuard;
 
 // Imports for TestShareBlockBuilder and related helpers (available with test-utils feature)
 #[cfg(any(test, feature = "test-utils"))]
@@ -3485,6 +3489,44 @@ pub const TRADE_SELLER_SECRET_KEY: [u8; 32] = [0x5e; 32];
 pub const TRADE_BUYER_SECRET_KEY: [u8; 32] = [0xb7; 32];
 /// The secret whose SHA256 locks both legs of a trade.
 pub const TRADE_SECRET: [u8; 32] = [0x42; 32];
+
+/// What tracing writes while a test holds the guard of [`TestLog::capture`],
+/// for tests that read the log. The capture covers the test's own thread,
+/// which runs every task of a `#[tokio::test]`.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub struct TestLog(Arc<Mutex<Vec<u8>>>);
+
+#[cfg(test)]
+impl TestLog {
+    /// Capture what this thread logs until the returned guard drops.
+    pub fn capture() -> (Self, DefaultGuard) {
+        let log = Self::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        (log, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// Everything logged so far.
+    pub fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+#[cfg(test)]
+impl std::io::Write for TestLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// A Bitcoin Cash script machine run opcode by opcode over the actual bytes;
 /// see the module documentation.

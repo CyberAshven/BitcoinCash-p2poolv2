@@ -31,7 +31,8 @@ use crate::accounting::payout::AnchorWeights;
 use crate::shares::auxpow::Disclosure;
 use crate::shares::merge_mining::MergeMiningCommitment;
 use crate::stratum::merge_disclosure::{
-    EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS_ERROR, extensions_required_error_payload,
+    EXTENSIONS_NEGOTIATION, ExtensionIds, REQUEST_EXTENSIONS_ERROR,
+    extensions_required_error_payload,
 };
 use crate::stratum::parse_password::{
     log_unknown_options, parse_miner_donation, parse_miner_payout_level, split_user_identity,
@@ -78,10 +79,12 @@ use mining_sv2::{
     SetCustomMiningJobError,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
-use tracing::debug;
+use tracing::{debug, warn};
 
 const PROTOCOL_VERSION: u16 = 2;
 /// The error a declaration whose coinbase the node refuses gets, as
@@ -413,10 +416,6 @@ pub struct JobRegistry {
     tokens: HashMap<Vec<u8>, JobToken>,
     /// Whether Coinbase-Only declarations are taken, from every client.
     takes_coinbase_only: bool,
-    /// Whether connections without the large templates extension are
-    /// served (CHIP-2026-12 Backward Compatibility), or refused with
-    /// `RequestExtensions.Error` requiring it (Serving Bitcoin Cash).
-    backward_compatible: bool,
     /// Bytes of declarations the connections keep for `PushSolution`.
     solvable_bytes: Arc<AtomicUsize>,
     /// The id the next connection gets ([`Self::new_session_id`]).
@@ -433,7 +432,6 @@ impl JobRegistry {
             merge_mining,
             tokens: HashMap::with_capacity(8),
             takes_coinbase_only: true,
-            backward_compatible: false,
             solvable_bytes: Arc::new(AtomicUsize::new(0)),
             next_session_id: 0,
         }
@@ -449,15 +447,6 @@ impl JobRegistry {
     /// whose operator turned the mode off, takes it from no one.
     pub(crate) fn with_coinbase_only(mut self, takes: bool) -> Self {
         self.takes_coinbase_only = takes;
-        self
-    }
-
-    /// Serve Job Declaration and work-selection Mining connections that do
-    /// not negotiate the large templates extension (`0x4C54`), as
-    /// CHIP-2026-12 Backward Compatibility allows by explicit configuration
-    /// while clients catch up. Without it such a connection is refused.
-    pub(crate) fn with_backward_compatible(mut self, serves: bool) -> Self {
-        self.backward_compatible = serves;
         self
     }
 
@@ -647,6 +636,9 @@ pub struct Sv2Connection {
     /// or a refusal for want of the large templates extension. The listener
     /// closes the connection once it has written the reply.
     closing: bool,
+    /// The client's address, which the warning a refusal for want of the
+    /// large templates extension logs names ([`Self::with_peer`]).
+    peer: Option<SocketAddr>,
 }
 
 impl Sv2Connection {
@@ -675,7 +667,15 @@ impl Sv2Connection {
             declared_suffixes: ChunkSequences::new(MAX_OPEN_COINBASE_SEQUENCES),
             negotiated: false,
             closing: false,
+            peer: None,
         }
+    }
+
+    /// Name `peer`, the client's address, in the warning this connection
+    /// logs if it is refused for want of the large templates extension.
+    pub(crate) fn with_peer(mut self, peer: SocketAddr) -> Self {
+        self.peer = Some(peer);
+        self
     }
 
     /// Accept `incoming` and return the response frames it completed.
@@ -747,9 +747,10 @@ impl Sv2Connection {
             .is_some()
     }
 
-    /// Whether CHIP-2026-12 Serving Bitcoin Cash covers this connection: a
-    /// Job Declaration connection in either mode, or a Mining connection
-    /// that selects its own work, on a Bitcoin Cash node.
+    /// Whether this connection must negotiate the large templates extension
+    /// before it is served, as CHIP-2026-12 Serving Bitcoin Cash asks: a Job
+    /// Declaration connection in either mode, or a Mining connection that
+    /// selects its own work, on a Bitcoin Cash node.
     ///
     /// A Full-Template declaration needs `0x4C54` for templates past the
     /// core limits. A P2Pool coinbase pays its miners directly and can reach
@@ -757,58 +758,66 @@ impl Sv2Connection {
     /// carries, so a Coinbase-Only declarator and the Mining connection that
     /// installs its jobs need it too (Job Declaration Mode Granting Rules,
     /// rule 4).
-    fn large_templates_needed(&self) -> bool {
+    pub(crate) fn requires_large_templates(&self) -> bool {
         (self.mode.is_some() || self.can_select_work()) && self.bitcoin_cash()
     }
 
-    /// Whether this connection must negotiate the large templates extension
-    /// before it is served: [`Self::large_templates_needed`], on a node not
-    /// configured for backward-compatible serving.
-    pub(crate) fn requires_large_templates(&self) -> bool {
-        self.large_templates_needed()
-            && !self
-                .registry
-                .lock()
-                .expect("job registry lock")
-                .backward_compatible
+    /// Record that a `RequestExtensions` was answered with the extensions
+    /// granted. A refusal for want of the large templates extension is
+    /// recorded by [`Self::refuse_without_large_templates`] instead.
+    pub(crate) fn negotiated(&mut self) {
+        self.negotiated = true;
     }
 
-    /// Record that a `RequestExtensions` was answered, granting the large
-    /// templates extension or not. A connection that
-    /// [`Self::requires_large_templates`] and was not granted it is refused:
-    /// the refusal is final, and the connection closes after the answer. One
-    /// served backward-compatibly without it logs the warning CHIP-2026-12
-    /// Backward Compatibility asks for.
-    pub(crate) fn negotiated(&mut self, granted_large_templates: bool) {
+    /// Refuse this connection for want of the large templates extension
+    /// (`0x4C54`): `RequestExtensions.Error` for `request`, listing the
+    /// `unsupported` extensions it asked for and requiring `0x4C54`
+    /// (CHIP-2026-12 Serving Bitcoin Cash). The refusal is final, and the
+    /// connection closes after the answer.
+    ///
+    /// Each refusal is logged as a warning that names the client's address
+    /// and what it `sent` instead, so the operator of the client can see why
+    /// its connection ended: its software has to ask for `0x4C54`.
+    pub(crate) fn refuse_without_large_templates(
+        &mut self,
+        request: u16,
+        unsupported: &[u16],
+        sent: WithoutLargeTemplates<'_>,
+    ) -> Result<Vec<u8>, String> {
         self.negotiated = true;
-        if granted_large_templates || !self.large_templates_needed() {
-            return;
-        }
-        if self.requires_large_templates() {
-            self.closing = true;
-        } else {
-            tracing::warn!(
-                "Serving a Stratum V2 connection without the large templates extension \
-                 (0x4C54): templates of more than 65,535 transactions, replies of more than \
-                 16,777,215 bytes and coinbase fields of more than 65,535 bytes will fail on it"
-            );
-        }
+        self.closing = true;
+        let peer = self
+            .peer
+            .map_or_else(|| "an unknown address".to_string(), |peer| peer.to_string());
+        let role = match self.mode {
+            Some(JobDeclarationMode::FullTemplate) => "Full-Template Job Declaration",
+            Some(JobDeclarationMode::CoinbaseOnly) => "Coinbase-Only Job Declaration",
+            None => "work-selection Mining",
+        };
+        warn!(
+            "Refused the Stratum V2 {role} connection from {peer}: it {sent}. This node serves \
+             Job Declaration and work-selection Mining connections only with the large \
+             templates extension (0x4C54), which a client asks for with RequestExtensions after \
+             SetupConnection (CHIP-2026-12 Serving Bitcoin Cash)"
+        );
+        large_templates_required_frame(request, unsupported)
     }
 
     /// The refusal a connection that must negotiate `0x4C54` gets when it
-    /// asks for a token or installs a custom job with no `RequestExtensions`
-    /// before: `RequestExtensions.Error` with request id 0 and `0x4C54`
-    /// required (`NEG-03`). The connection closes after it. `None` when the
-    /// connection may go on.
-    pub(crate) fn large_templates_refusal(&mut self) -> Result<Option<Vec<u8>>, String> {
-        if self.large_templates || self.negotiated || !self.large_templates_needed() {
+    /// sends `message`, asking for a token or installing a custom job, with
+    /// no `RequestExtensions` before: `RequestExtensions.Error` with request
+    /// id 0 and `0x4C54` required (`NEG-03`), logged as
+    /// [`Self::refuse_without_large_templates`] logs it. The connection
+    /// closes after it. `None` when the connection may go on.
+    pub(crate) fn large_templates_refusal(
+        &mut self,
+        message: &'static str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if self.large_templates || self.negotiated || !self.requires_large_templates() {
             return Ok(None);
         }
-        self.negotiated(false);
-        if !self.closing {
-            return Ok(None);
-        }
-        Ok(Some(large_templates_required_frame(0, &[])?))
+        self.refuse_without_large_templates(0, &[], WithoutLargeTemplates::Message(message))
+            .map(Some)
     }
 
     /// Grant the large templates extension (`0x4C54`) on a Bitcoin Cash node
@@ -1345,7 +1354,7 @@ impl Sv2Connection {
         identity: Option<PayoutIdentity>,
     ) -> Result<Vec<Vec<u8>>, String> {
         let mode = self.mode.ok_or("job token requested before setup")?;
-        if let Some(refusal) = self.large_templates_refusal()? {
+        if let Some(refusal) = self.large_templates_refusal("AllocateMiningJobToken")? {
             return Ok(vec![refusal]);
         }
         let (_, options) = split_user_identity(user_identifier);
@@ -1934,15 +1943,38 @@ pub(crate) fn encode_extension_frame(
     Ok(frame)
 }
 
+/// What a client that must negotiate the large templates extension
+/// (`0x4C54`) sent instead, as the warning its refusal logs words it
+/// ([`Sv2Connection::refuse_without_large_templates`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum WithoutLargeTemplates<'a> {
+    /// A `RequestExtensions` for these extensions, `0x4C54` not among them;
+    /// empty when it asked for none.
+    Requested(&'a [u16]),
+    /// This message, with no `RequestExtensions` before it.
+    Message(&'static str),
+}
+
+impl fmt::Display for WithoutLargeTemplates<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Requested([]) => write!(formatter, "requested no extension"),
+            Self::Requested(extensions) => write!(
+                formatter,
+                "requested {} without 0x4C54",
+                ExtensionIds(extensions)
+            ),
+            Self::Message(message) => write!(formatter, "sent {message} without RequestExtensions"),
+        }
+    }
+}
+
 /// `RequestExtensions.Error` for request `request`, listing the
 /// `unsupported` extensions it asked for and requiring the large templates
 /// extension (`0x4C54`), without which a Bitcoin Cash node does not serve a
 /// Job Declaration or work-selection Mining connection (CHIP-2026-12 Serving
 /// Bitcoin Cash).
-pub(crate) fn large_templates_required_frame(
-    request: u16,
-    unsupported: &[u16],
-) -> Result<Vec<u8>, String> {
+fn large_templates_required_frame(request: u16, unsupported: &[u16]) -> Result<Vec<u8>, String> {
     encode_extension_frame(
         EXTENSIONS_NEGOTIATION,
         REQUEST_EXTENSIONS_ERROR,

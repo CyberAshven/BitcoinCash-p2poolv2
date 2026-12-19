@@ -181,8 +181,9 @@ transactions arrive in `ProvideMissingTransactions.Success`. A template past
 65,535 transactions or one 16 MiB frame, and a coinbase suffix past 65,535
 bytes, needs the
 [large templates extension](architecture/sv2-large-templates-extension.md),
-which every Job Declaration connection must negotiate unless
-`sv2_backward_compatible` is set.
+which every Job Declaration connection must negotiate. One that does not
+gets `RequestExtensions.Error` requiring it, is closed, and is logged with a
+warning that names its address and what it sent.
 Declared transactions, in all connections together, may take two blocks at
 the published template's size limit, and at least 64 MiB.
 
