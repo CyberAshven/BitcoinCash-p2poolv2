@@ -383,7 +383,7 @@ split_edit!(split_fee_only, true, |bytes: &mut Vec<u8>| bytes[1..35]
     .fill(0));
 
 macro_rules! share_case {
-    ($name:ident,$reward:expr,$donation:expr,$fee:expr,$num:expr,$tokens:expr,$expected:expr) => {
+    ($name:ident,$reward:expr,$donation:expr,$fee:expr,$expected:expr) => {
         #[test]
         fn $name() {
             let stack = ok(FunctionCaller::new("chipnet").call(
@@ -392,32 +392,28 @@ macro_rules! share_case {
                     big_numeric(&safa::BigInt::from_u64($reward)),
                     numeric($donation),
                     numeric($fee),
-                    big_numeric(&safa::BigInt::from_u64($num)),
-                    big_numeric(&safa::BigInt::from_u64($tokens)),
                 ],
             ));
             let expected: [u64; 3] = $expected;
             assert_eq!(stack_number(&stack[0]).to_u64().unwrap(), expected[2]);
             assert_eq!(stack_number(&stack[1]).to_u64().unwrap(), expected[0]);
             assert_eq!(stack_number(&stack[2]).to_u64().unwrap(), expected[1]);
-            let shares = safa::split_shares($reward, $donation, $fee, $num as u128, $tokens);
+            let shares = safa::split_shares($reward, $donation, $fee);
             assert_eq!([shares.donation, shares.fee, shares.miner], expected);
         }
     };
 }
-share_case!(shares_one_all, 1, 10000, 10000, 1000, 1, [1, 0, 0]);
-share_case!(shares_one_9999, 1, 9999, 9999, 1000, 1, [0, 0, 1]);
-share_case!(shares_99_all, 99, 10000, 10000, 1000, 1, [99, 0, 0]);
-share_case!(shares_99_9999, 99, 9999, 9999, 1000, 1, [98, 0, 1]);
-share_case!(shares_100_all, 100, 10000, 10000, 1000, 1, [100, 0, 0]);
-share_case!(shares_100_9999, 100, 9999, 9999, 1000, 1, [99, 0, 1]);
+share_case!(shares_one_all, 1, 10000, 10000, [1, 0, 0]);
+share_case!(shares_one_9999, 1, 9999, 9999, [0, 0, 1]);
+share_case!(shares_99_all, 99, 10000, 10000, [99, 0, 0]);
+share_case!(shares_99_9999, 99, 9999, 9999, [98, 0, 1]);
+share_case!(shares_100_all, 100, 10000, 10000, [100, 0, 0]);
+share_case!(shares_100_9999, 100, 9999, 9999, [99, 0, 1]);
 share_case!(
     shares_max_all,
     i64::MAX as u64,
     10000,
     10000,
-    1000,
-    1,
     [i64::MAX as u64, 0, 0]
 );
 share_case!(
@@ -425,95 +421,141 @@ share_case!(
     i64::MAX as u64,
     9999,
     9999,
-    1000,
-    1,
     [9222449699651090329, 922244969965109, 92233720369]
 );
-share_case!(shares_99_small_rates, 99, 100, 200, 1000, 1, [0, 1, 98]);
+share_case!(shares_99_small_rates, 99, 100, 200, [0, 1, 98]);
+share_case!(shares_whole_donation, 1000000, 10000, 500, [1000000, 0, 0]);
+share_case!(shares_golden, 1000000, 100, 100, [10000, 9900, 980100]);
+share_case!(shares_half, 1001, 5000, 10000, [500, 501, 0]);
+share_case!(shares_no_split, 77, 0, 0, [0, 0, 77]);
+// With no market every share above 0 is paid, however small.
+share_case!(shares_small_donation_paid, 99900, 100, 0, [999, 0, 98901]);
 share_case!(
-    shares_whole_donation,
-    1000000,
-    10000,
-    500,
-    1000,
-    1,
-    [1000000, 0, 0]
-);
-share_case!(
-    shares_golden,
-    1000000,
-    100,
-    100,
-    1000,
-    1,
-    [10000, 9900, 980100]
-);
-share_case!(shares_half, 1001, 5000, 10000, 1000, 1, [500, 501, 0]);
-share_case!(shares_no_split, 77, 0, 0, 1000, 1, [0, 0, 77]);
-share_case!(
-    shares_dust_donation,
-    99900,
-    100,
-    0,
-    1000000,
-    1000000,
-    [0, 0, 99900]
-);
-share_case!(
-    shares_exact_minimum,
-    100000,
-    100,
-    0,
-    1000000,
-    1000000,
-    [1000, 0, 99000]
-);
-share_case!(
-    shares_drop_donation_preserves_fee,
+    shares_small_donation_and_fee_paid,
     99900,
     100,
     200,
-    1000000,
-    1000000,
-    [0, 1978, 97922]
+    [999, 1978, 96923]
 );
-share_case!(
-    shares_no_tokens,
-    1000000,
-    100,
-    200,
-    1000000,
-    0,
-    [0, 0, 1000000]
-);
-share_case!(
-    shares_golden_one_sat,
-    1000000,
-    100,
-    100,
-    1000000,
-    1000000,
-    [10000, 9900, 980100]
-);
-share_case!(
-    shares_small_one_sat,
-    50000,
-    100,
-    100,
-    1000000,
-    1000000,
-    [0, 0, 50000]
-);
-#[test]
-fn share_value_boundary() {
+share_case!(shares_small_both_paid, 50000, 100, 100, [500, 495, 49005]);
+share_case!(shares_one_token_donation, 100, 100, 0, [1, 0, 99]);
+share_case!(shares_donation_rounds_to_zero, 99, 100, 0, [0, 0, 99]);
+
+/// Function 18 against [`safa::Emission::reward`] for `emission`, on each
+/// side of every era line `supply >> n` and at 0 and 1 token, with the
+/// operation cost budget of the smallest claim (a 1,639-byte unlock): the
+/// late eras halve up to 33 times.
+fn check_reward_function(emission: safa::Emission) {
     let caller = FunctionCaller::new("chipnet");
-    assert_eq!(
-        stack_number(&ok(caller.call(18, &[numeric(999), numeric(1000000), numeric(1000000)]))[0]),
-        number(0)
+    let half = emission.supply_per_thread >> 1;
+    let mut amounts = vec![0, 1, emission.supply_per_thread];
+    for era in 0..64 {
+        let line = emission.supply_per_thread >> era;
+        amounts.extend([line.saturating_sub(1), line, line.saturating_add(1)]);
+    }
+    for tokens in amounts {
+        let stack = ok(caller.call_with_unlock(
+            18,
+            &[
+                big_numeric(&safa::BigInt::from_u64(tokens)),
+                big_numeric(&safa::BigInt::from_u64(half)),
+                big_numeric(&safa::BigInt::from_u64(emission.first_reward)),
+            ],
+            1639,
+        ));
+        assert_eq!(stack.len(), 1, "{tokens} tokens");
+        assert_eq!(
+            stack_number(&stack[0]),
+            number(emission.reward(tokens) as i64),
+            "{tokens} tokens"
+        );
+    }
+}
+#[test]
+fn reward_function_matches_bitcoin_emission() {
+    check_reward_function(safa::Emission::BITCOIN_ON_FOUR_THREADS);
+}
+#[test]
+fn reward_function_matches_test_emission() {
+    check_reward_function(TEST_EMISSION);
+}
+#[test]
+fn reward_function_matches_one_token_emission() {
+    check_reward_function(safa::Emission {
+        supply_per_thread: 2,
+        first_reward: 1,
+    });
+}
+#[test]
+fn reward_halves_at_each_era_line() {
+    let emission = safa::Emission::BITCOIN_ON_FOUR_THREADS;
+    // 50 tokens (8 decimals) a claim while the vault holds more than half.
+    assert_eq!(emission.reward(525_000_000_000_000), 5_000_000_000);
+    assert_eq!(emission.reward(262_500_000_000_001), 5_000_000_000);
+    assert_eq!(emission.reward(262_500_000_000_000), 2_500_000_000);
+    assert_eq!(emission.reward(131_250_000_000_001), 2_500_000_000);
+    assert_eq!(emission.reward(131_250_000_000_000), 1_250_000_000);
+    // 5,000,000,000 >> 32 is 1 and >> 33 is 0: the emission ends after era 32.
+    let era_33 = emission.supply_per_thread >> 33;
+    assert_eq!(emission.reward(era_33 + 1), 1);
+    assert_eq!(emission.reward(era_33), 0);
+    assert_eq!(emission.reward(0), 0);
+}
+#[test]
+fn era_zero_takes_52_500_claims_per_thread() {
+    // 210,000 claims across four threads to the first halving, as Bitcoin's
+    // 210,000 blocks.
+    let emission = safa::Emission::BITCOIN_ON_FOUR_THREADS;
+    let mut tokens = emission.supply_per_thread;
+    let mut claims = 0u64;
+    while emission.reward(tokens) == emission.first_reward {
+        tokens -= emission.first_reward;
+        claims += 1;
+    }
+    assert_eq!(claims, 52_500);
+    assert_eq!(tokens, emission.supply_per_thread / 2);
+}
+#[test]
+fn emission_refuses_a_reward_above_half_the_supply() {
+    assert!(
+        safa::Emission {
+            supply_per_thread: 3,
+            first_reward: 2,
+        }
+        .check(4)
+        .is_err()
     );
-    assert_eq!(
-        stack_number(&ok(caller.call(18, &[numeric(1000), numeric(1000000), numeric(1000000)]))[0]),
-        number(1000)
+    assert!(
+        safa::Emission {
+            supply_per_thread: 4,
+            first_reward: 2,
+        }
+        .check(4)
+        .is_ok()
+    );
+    assert!(
+        safa::Emission {
+            supply_per_thread: 2,
+            first_reward: 0,
+        }
+        .check(4)
+        .is_err()
+    );
+    assert!(
+        safa::Emission {
+            supply_per_thread: i64::MAX as u64 / 4 + 1,
+            first_reward: 1,
+        }
+        .check(4)
+        .is_err()
+    );
+    assert!(
+        safa::Emission {
+            supply_per_thread: i64::MAX as u64 / 4,
+            first_reward: 1,
+        }
+        .check(4)
+        .is_ok()
     );
 }
 

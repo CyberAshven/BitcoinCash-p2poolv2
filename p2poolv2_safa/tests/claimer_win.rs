@@ -10,7 +10,7 @@ use p2poolv2_safa::claimer::config::VaultPoint;
 use p2poolv2_safa::claimer::wins::{
     ClaimError, build_win_claim, candidates, parse_win, resolve_script, resolve_split,
 };
-use p2poolv2_safa::{SplitCommitment, Vault, create_covenant, hash256, split_preimage};
+use p2poolv2_safa::{Emission, SplitCommitment, Vault, create_covenant, hash256, split_preimage};
 use serde_json::{Value, json};
 use test_utils::deployed_covenant;
 
@@ -197,7 +197,7 @@ fn absent_split_requires_no_scripts() {
 fn real_pool_win_builds_and_verifies_against_deployed_tsafa_vault() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let deployment = json!({
-        "network": "chipnet", "threads": 4, "virtual_sats": "84000000000",
+        "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "category": CATEGORY_DISPLAY,
     });
     let vault = Vault {
@@ -260,10 +260,10 @@ fn real_pool_win_builds_and_verifies_against_deployed_tsafa_vault() {
 fn real_win_cannot_claim_a_vault_of_the_current_covenant() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let deployment = json!({
-        "network": "chipnet", "threads": 4, "virtual_sats": "84000000000",
+        "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "category": CATEGORY_DISPLAY,
     });
-    let current = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+    let current = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
     assert_ne!(current.lock_hash, deployed_covenant().lock_hash);
     let vault = Vault {
         category: hex::decode(CATEGORY_DISPLAY).unwrap(),
@@ -293,7 +293,7 @@ fn real_win_cannot_claim_a_vault_of_the_current_covenant() {
 fn real_win_against_another_thread_state_is_invalid() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let deployment = json!({
-        "network": "chipnet", "threads": 4, "virtual_sats": "84000000000",
+        "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "category": CATEGORY_DISPLAY,
     });
     let vault = Vault {
@@ -324,7 +324,7 @@ fn real_win_against_another_thread_state_is_invalid() {
 fn real_win_against_another_state_of_the_same_thread_is_invalid() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let deployment = json!({
-        "network": "chipnet", "threads": 4, "virtual_sats": "84000000000",
+        "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "category": CATEGORY_DISPLAY,
     });
     let vault = Vault {
@@ -355,7 +355,7 @@ fn real_win_against_another_state_of_the_same_thread_is_invalid() {
 fn real_win_can_claim_an_amm_moved_vault_with_the_same_commitment() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let deployment = json!({
-        "network": "chipnet", "threads": 4, "virtual_sats": "84000000000",
+        "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "category": CATEGORY_DISPLAY,
     });
     let vault = Vault {
@@ -396,7 +396,7 @@ fn real_win_can_claim_an_amm_moved_vault_with_the_same_commitment() {
 fn underfunded_vault_still_drops_a_win_committed_to_another_state() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let deployment = json!({
-        "network":"chipnet", "threads":4, "virtual_sats":"84000000000",
+        "network":"chipnet", "threads":4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "category":CATEGORY_DISPLAY,
     });
     let vault = Vault {
@@ -426,7 +426,7 @@ fn underfunded_vault_still_drops_a_win_committed_to_another_state() {
 fn depleted_token_reserve_still_drops_a_win_committed_to_another_state() {
     let win = parse_win(LIVE_WIN, CATEGORY_WIRE).unwrap().unwrap();
     let deployment = json!({
-        "network":"chipnet", "threads":4, "virtual_sats":"84000000000",
+        "network":"chipnet", "threads":4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "category":CATEGORY_DISPLAY,
     });
     let vault = Vault {

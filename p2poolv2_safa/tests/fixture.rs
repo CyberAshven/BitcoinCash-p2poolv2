@@ -31,11 +31,18 @@ fn rebuild_pickaxe_claim() -> Rebuilt {
     let covenant = safa::create_covenant(
         deployment["network"].as_str().unwrap(),
         deployment["threads"].as_u64().unwrap() as u32,
-        deployment["virtual_sats"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
+        safa::Emission {
+            supply_per_thread: deployment["supply_per_thread"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+            first_reward: deployment["first_reward"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        },
     )
     .unwrap();
     let vault = Vault {

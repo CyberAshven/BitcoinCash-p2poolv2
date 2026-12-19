@@ -19,6 +19,7 @@ use p2poolv2_safa::{
     self as safa, BigInt, BuiltClaim, Covenant, Leaf, Outpoint, Proof, Split, State, TreeLeaf,
     Vault,
 };
+pub use p2poolv2_safa::{Economics, Emission};
 
 pub fn number(value: i64) -> BigInt {
     BigInt::from_i64(value)
@@ -32,8 +33,15 @@ pub fn uint32(value: u32) -> Vec<u8> {
 pub fn p2pkh(byte: u8) -> Vec<u8> {
     [&[0x76, 0xa9, 0x14][..], &[byte; 20], &[0x88, 0xac]].concat()
 }
+/// The tests' emission: the default scenario's vault holds all of
+/// `supply_per_thread`, so its claim pays the whole first reward, 1,000,000
+/// tokens, the golden split's amount.
+pub const TEST_EMISSION: Emission = Emission {
+    supply_per_thread: 420_000_000_000,
+    first_reward: 1_000_000,
+};
 pub fn covenant() -> Covenant {
-    safa::create_covenant("chipnet", 4, 42_000_000_000).unwrap()
+    safa::create_covenant("chipnet", 4, TEST_EMISSION).unwrap()
 }
 /// The covenant the chipnet tSAFA vaults were created with on 2026-10-29,
 /// read back from its recorded redeem script. It counts every block as ten
@@ -44,11 +52,13 @@ pub fn deployed_covenant() -> Covenant {
     safa::covenant_from_redeem_script(
         deployment["network"].as_str().unwrap(),
         deployment["threads"].as_u64().unwrap() as u32,
-        deployment["virtual_sats"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
+        Economics::Market {
+            virtual_sats: deployment["virtual_sats"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        },
         hex::decode(record["params"]["redeem_script"].as_str().unwrap()).unwrap(),
     )
 }
@@ -67,9 +77,6 @@ pub fn deployed_library() -> Vec<u8> {
         .collect();
     assert_eq!(starts.len(), 1, "one main body");
     script[..starts[0] + 3].to_vec()
-}
-pub fn one_sat() -> Covenant {
-    safa::create_covenant("chipnet", 4, 419_998_000_000).unwrap()
 }
 pub fn category() -> Vec<u8> {
     safa::hash256(b"tSAFA test category")
@@ -141,7 +148,19 @@ impl FunctionCaller {
         identifier: u64,
         arguments: &[Vec<u8>],
     ) -> AuthenticationProgramStateBch2026 {
-        let mut script = self.library.clone();
+        self.call_with_unlock(identifier, arguments, 0)
+    }
+    /// [`Self::call`] with an unlocking push of `unlock` bytes, which the
+    /// script drops: a claim's unlocking bytecode sets its operation cost
+    /// budget, so this runs a function with the budget of a claim that size.
+    pub fn call_with_unlock(
+        &self,
+        identifier: u64,
+        arguments: &[Vec<u8>],
+        unlock: usize,
+    ) -> AuthenticationProgramStateBch2026 {
+        let mut script = if unlock == 0 { Vec::new() } else { vec![0x75] };
+        script.extend_from_slice(&self.library);
         for argument in arguments {
             script.extend(encode_data_push(argument));
         }
@@ -149,10 +168,14 @@ impl FunctionCaller {
             identifier,
         ))));
         script.push(0x8a);
+        let mut transaction = bare_transaction();
+        if unlock > 0 {
+            transaction.inputs[0].unlocking_bytecode = encode_data_push(&vec![0; unlock - 3]);
+        }
         let mut state = self.machine.evaluate(
             &AuthenticationProgramCommon {
                 input_index: 0,
-                transaction: bare_transaction(),
+                transaction,
                 source_outputs: vec![Output {
                     locking_bytecode: script,
                     value_satoshis: 0,
@@ -603,11 +626,12 @@ pub fn raw_claim(
     claim
 }
 
-pub fn trade(vault: &Output, cash_in: u64, tokens_out: u64) -> BuiltClaim {
+/// A top-up of `vault`: the same state and tokens, `cash_in` more
+/// satoshis from a giver, whose change is free.
+pub fn top_up(vault: &Output, cash_in: u64) -> BuiltClaim {
     let mut claim = default_scenario().claim;
     let mut next = vault.clone();
     next.value_satoshis += cash_in;
-    token_mut(&mut next).amount -= tokens_out;
     claim.source_outputs = vec![
         vault.clone(),
         Output {
@@ -624,10 +648,10 @@ pub fn trade(vault: &Output, cash_in: u64, tokens_out: u64) -> BuiltClaim {
                 outpoint_transaction_hash: safa::hash256(b"vault outpoint"),
                 outpoint_index: 0,
                 sequence_number: u32::MAX,
-                unlocking_bytecode: safa::market_unlocking_bytecode(&covenant()),
+                unlocking_bytecode: safa::top_up_unlocking_bytecode(&covenant()),
             },
             Input {
-                outpoint_transaction_hash: safa::hash256(b"buyer"),
+                outpoint_transaction_hash: safa::hash256(b"giver"),
                 outpoint_index: 0,
                 sequence_number: u32::MAX,
                 unlocking_bytecode: vec![],
@@ -638,11 +662,7 @@ pub fn trade(vault: &Output, cash_in: u64, tokens_out: u64) -> BuiltClaim {
             Output {
                 locking_bytecode: p2pkh(0x77),
                 value_satoshis: 1000,
-                token: Some(Token {
-                    category: token(vault).category.clone(),
-                    amount: tokens_out,
-                    nft: None,
-                }),
+                token: None,
             },
         ],
     };

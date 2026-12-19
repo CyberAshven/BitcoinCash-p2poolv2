@@ -10,8 +10,12 @@
 //
 // Double-brace placeholders are deployment parameters that covenant.rs fills in
 // before compiling: the network's ASERT anchor and band, its pinned switch to
-// shorter blocks (CHIP-2025-03), the thread count, the AMM's virtual satoshis
-// and the fee constant K.
+// shorter blocks (CHIP-2025-03), the thread count, each thread's emission (half
+// its genesis supply and its first reward) and the fee constant K.
+//
+// There is no market: a spend that keeps the state is a top-up, which keeps
+// the tokens and adds at least 8,000 satoshis, so the vault holds only its
+// seed and what others give it to pay claims.
 //
 // The functions are the covenant's building blocks; the tests run each one
 // alone against the format's golden vectors. Stack effects are written
@@ -263,32 +267,37 @@
 > <16> OP_DEFINE
 
 // Function 17: the shares of a reward R: d = R * d_bps / 10000, then
-// f = (R - d) * f_bps / 10000; a share worth under 1,000 satoshis at the AMM
-// price goes to the miner, and dropping it never changes the other.
-// [R d_bps f_bps num tokens] -> [miner donation fee], num = cash + virtual
+// f = (R - d) * f_bps / 10000, and the miner keeps R - d - f. Every share
+// above 0 is paid: with no market there is no price to call one too small.
+// [R d_bps f_bps] -> [miner donation fee]
 <
-    OP_TOALTSTACK OP_TOALTSTACK
     OP_2 OP_PICK OP_ROT OP_MUL <10000> OP_DIV
     OP_2 OP_PICK OP_OVER OP_SUB
     OP_ROT OP_MUL <10000> OP_DIV
-    OP_FROMALTSTACK OP_FROMALTSTACK
-    OP_2DUP OP_TOALTSTACK OP_TOALTSTACK
-    <18> OP_INVOKE
-    OP_SWAP OP_FROMALTSTACK OP_FROMALTSTACK
-    <18> OP_INVOKE OP_SWAP
     OP_ROT OP_2 OP_PICK OP_SUB OP_OVER OP_SUB
     OP_ROT OP_ROT
 > <17> OP_DEFINE
 
-// Function 18: keep a share worth at least 1,000 satoshis, x * num / tokens;
-// an AMM holding no tokens prices nothing.
-// [x num tokens] -> [x or 0]
+// Function 18: a claim's reward, Bitcoin's schedule counted by the thread's
+// own claims: the first reward while the vault holds more than half its genesis
+// supply, then halved each time what it holds halves again. Only a claim
+// lowers the vault's tokens, so a thread nobody claims keeps its reward. It
+// reaches 0, which the claim refuses, once the first reward is shifted out.
+// half is half the genesis supply; both are the deployment's emission.
+// [tokens half first_reward] -> [reward]
 <
-    OP_ROT OP_DUP OP_TOALTSTACK
-    OP_ROT OP_MUL OP_SWAP
-    OP_DUP OP_IF OP_DIV OP_ELSE OP_2DROP OP_0 OP_ENDIF
-    <1000> OP_GREATERTHANOREQUAL
-    OP_FROMALTSTACK OP_SWAP OP_NOTIF OP_DROP OP_0 OP_ENDIF
+    OP_BEGIN
+        // tokens half reward: halve both while reward > 0 and tokens <= half.
+        OP_DUP OP_0 OP_GREATERTHAN
+        OP_3 OP_PICK OP_3 OP_PICK OP_LESSTHANOREQUAL OP_BOOLAND
+        OP_DUP OP_IF
+            OP_TOALTSTACK
+            OP_1 OP_RSHIFTNUM OP_SWAP OP_1 OP_RSHIFTNUM OP_SWAP
+            OP_FROMALTSTACK
+        OP_ENDIF
+        OP_NOT
+    OP_UNTIL
+    OP_NIP OP_NIP
 > <18> OP_DEFINE
 
 // Function 19: output idx pays amount fungible tokens of the vault's category,
@@ -345,10 +354,10 @@ OP_DUP OP_INPUTINDEX OP_OUTPUTTOKENCATEGORY OP_EQUALVERIFY
 OP_INPUTINDEX OP_UTXOTOKENCOMMITMENT OP_SIZE <16> OP_NUMEQUALVERIFY
 OP_INPUTINDEX OP_OUTPUTTOKENCOMMITMENT OP_EQUAL
 OP_IF
-    // Market: the state is unchanged and the virtual constant product holds.
-    OP_INPUTINDEX OP_OUTPUTVALUE <{{VIRTUAL_SATS}}> OP_ADD OP_INPUTINDEX OP_OUTPUTTOKENAMOUNT OP_MUL
-    OP_INPUTINDEX OP_UTXOVALUE <{{VIRTUAL_SATS}}> OP_ADD OP_INPUTINDEX OP_UTXOTOKENAMOUNT OP_MUL
-    OP_GREATERTHANOREQUAL OP_VERIFY
+    // Top-up: the state and the tokens are unchanged and the vault gains at
+    // least 8,000 satoshis. Nothing else can take its satoshis.
+    OP_INPUTINDEX OP_OUTPUTTOKENAMOUNT OP_INPUTINDEX OP_UTXOTOKENAMOUNT OP_NUMEQUALVERIFY
+    OP_INPUTINDEX OP_OUTPUTVALUE OP_INPUTINDEX OP_UTXOVALUE <8000> OP_ADD OP_GREATERTHANOREQUAL OP_VERIFY
 OP_ELSE
     // Claim. Unlocking arguments: split preimage (69 bytes or empty),
     // payout_hash, AuxProof v2. The vault is the only input, so index 0.
@@ -408,13 +417,12 @@ OP_ELSE
     OP_0 OP_OUTPUTTOKENCOMMITMENT OP_EQUALVERIFY
     OP_2DROP OP_DROP
     // split payout: the reward and the vault's remainder.
-    OP_0 OP_UTXOTOKENAMOUNT <420000> OP_DIV
+    OP_0 OP_UTXOTOKENAMOUNT <{{HALF_SUPPLY}}> <{{FIRST_REWARD}}> <18> OP_INVOKE
     OP_DUP OP_0 OP_GREATERTHAN OP_VERIFY
     OP_0 OP_UTXOTOKENAMOUNT OP_OVER OP_SUB OP_0 OP_OUTPUTTOKENAMOUNT OP_NUMEQUALVERIFY
     OP_2 OP_PICK <15> OP_INVOKE
     OP_TOALTSTACK OP_SWAP OP_TOALTSTACK
     OP_ROT OP_DROP
-    OP_0 OP_UTXOVALUE <{{VIRTUAL_SATS}}> OP_ADD OP_0 OP_UTXOTOKENAMOUNT
     <17> OP_INVOKE
     // split payout miner donation fee: outputs 1.. in that order.
     OP_1
