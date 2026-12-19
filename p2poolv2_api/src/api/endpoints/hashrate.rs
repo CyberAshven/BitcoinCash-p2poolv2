@@ -11,6 +11,7 @@ use crate::api::dashboard::history::{self, HashrateHistory, Sample};
 use crate::api::dashboard::online_counts_from_metrics;
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
+use crate::api::store_read::run_store_read;
 use axum::{
     Json, Router,
     extract::{Query, State},
@@ -148,16 +149,15 @@ async fn hashrate(
             let app = Arc::clone(&state.app);
             let now = history::unix_now();
             let local = metrics.local_submission_hashrate(now);
-            let pool = tokio::task::spawn_blocking(move || {
+            let pool = run_store_read(&state.app.store_reads, move || {
                 let shares = history::newest_shares(&app, history::POOL_HASHRATE_SHARES);
                 let points: Vec<(u32, bitcoin::CompactTarget)> = shares
                     .iter()
                     .map(|share| (share.timestamp, share.bits))
                     .collect();
-                history::share_chain_hashrate(&points, now)
+                Ok(history::share_chain_hashrate(&points, now))
             })
-            .await
-            .unwrap_or_default();
+            .await?;
             let (miners_online, workers_online) = online_counts_from_metrics(&metrics);
             HashratePoint {
                 time: 0,

@@ -4,9 +4,10 @@
 
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
+use crate::api::store_read::run_store_read_json;
 use axum::{
-    Json,
     extract::{Query, State},
+    response::Response,
 };
 use bitcoin::BlockHash;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
@@ -96,15 +97,17 @@ impl FoundBlockResponse {
 /// back (the response carries it as display text), or a store read that
 /// fails, leaves the tag `None`, the same answer a pruned body gives, rather
 /// than failing the whole list.
-fn attach_coinbase_tags(response: &mut [FoundBlockResponse], state: &AppState) {
+fn attach_coinbase_tags(
+    response: &mut [FoundBlockResponse],
+    chain_store_handle: &ChainStoreHandle,
+) {
     for block in response.iter_mut() {
         block.coinbase_tag = block
             .share_blockhash
             .parse::<BlockHash>()
             .ok()
             .and_then(|hash| {
-                state
-                    .chain_store_handle
+                chain_store_handle
                     .get_share_coinbase_tag(&hash)
                     .ok()
                     .flatten()
@@ -121,25 +124,27 @@ fn attach_coinbase_tags(response: &mut [FoundBlockResponse], state: &AppState) {
 /// so the cost of a request stays bounded as the list grows. Without it,
 /// every found block is returned: the dashboards count, page and look up
 /// blocks by hash in the whole list.
+///
+/// Reads the store on a blocking thread and answers 503 when the API
+/// is at its store read limit.
 pub(crate) async fn found_blocks(
     State(state): State<Arc<AppState>>,
     Query(query): Query<FoundBlocksQuery>,
-) -> Result<Json<Vec<FoundBlockResponse>>, ApiError> {
+) -> Result<Response, ApiError> {
+    let chain_store_handle = state.chain_store_handle.clone();
     let cash_network = state.app_config.cash_network;
     let Some(num) = query.num else {
-        let found_blocks = state
-            .chain_store_handle
-            .get_found_blocks()
-            .map_err(|error| {
+        return run_store_read_json(&state.store_reads, move || {
+            let found_blocks = chain_store_handle.get_found_blocks().map_err(|error| {
                 ApiError::ServerError(format!("Failed to read found blocks: {error}"))
             })?;
-        let mut response: Vec<FoundBlockResponse> = found_blocks
-            .iter()
-            .map(|block| FoundBlockResponse::new(block, cash_network, &state.chain_store_handle))
-            .collect();
-        response.sort_by_key(|block| std::cmp::Reverse(block.bitcoin_height));
-        attach_coinbase_tags(&mut response, &state);
-        return Ok(Json(response));
+            Ok(newest_first(
+                &found_blocks,
+                cash_network,
+                &chain_store_handle,
+            ))
+        })
+        .await;
     };
 
     if !(1..=MAX_NUM_FOUND_BLOCKS_IN_RESPONSE).contains(&num) {
@@ -148,19 +153,21 @@ pub(crate) async fn found_blocks(
         )));
     }
 
-    // The response carries no total, so the walk stops at the last block
-    // returned: the scan limit is `num` too.
-    let latest_found_blocks = state
-        .chain_store_handle
-        .get_latest_found_blocks(num as usize, num as usize)
-        .map_err(|error| ApiError::ServerError(format!("Failed to read found blocks: {error}")))?;
-    let mut response: Vec<FoundBlockResponse> = latest_found_blocks
-        .found_blocks
-        .iter()
-        .map(|block| FoundBlockResponse::new(block, cash_network, &state.chain_store_handle))
-        .collect();
-    attach_coinbase_tags(&mut response, &state);
-    Ok(Json(response))
+    run_store_read_json(&state.store_reads, move || {
+        // The response carries no total, so the walk stops at the last block
+        // returned: the scan limit is `num` too.
+        let latest_found_blocks = chain_store_handle
+            .get_latest_found_blocks(num as usize, num as usize)
+            .map_err(|error| {
+                ApiError::ServerError(format!("Failed to read found blocks: {error}"))
+            })?;
+        Ok(newest_first(
+            &latest_found_blocks.found_blocks,
+            cash_network,
+            &chain_store_handle,
+        ))
+    })
+    .await
 }
 
 /// Returns the pool blocks BCHN accepted that a Bitcoin Cash reorganisation
@@ -169,26 +176,45 @@ pub(crate) async fn found_blocks(
 /// A block BCHN reorganises back to moves back to `/found_blocks`.
 pub(crate) async fn orphaned_blocks(
     State(state): State<Arc<AppState>>,
-) -> Result<Json<Vec<FoundBlockResponse>>, ApiError> {
+) -> Result<Response, ApiError> {
+    let chain_store_handle = state.chain_store_handle.clone();
     let cash_network = state.app_config.cash_network;
-    let orphaned_blocks = state
-        .chain_store_handle
-        .get_orphaned_found_blocks()
-        .map_err(|error| {
-            ApiError::ServerError(format!("Failed to read orphaned blocks: {error}"))
-        })?;
-    let mut response: Vec<FoundBlockResponse> = orphaned_blocks
+    run_store_read_json(&state.store_reads, move || {
+        let orphaned_blocks = chain_store_handle
+            .get_orphaned_found_blocks()
+            .map_err(|error| {
+                ApiError::ServerError(format!("Failed to read orphaned blocks: {error}"))
+            })?;
+        Ok(newest_first(
+            &orphaned_blocks,
+            cash_network,
+            &chain_store_handle,
+        ))
+    })
+    .await
+}
+
+/// The response rows of `blocks`, highest bitcoin height first, each with its
+/// coinbase tag.
+fn newest_first(
+    blocks: &[FoundBlock],
+    cash_network: Option<BchShareNetwork>,
+    chain_store_handle: &ChainStoreHandle,
+) -> Vec<FoundBlockResponse> {
+    let mut response: Vec<FoundBlockResponse> = blocks
         .iter()
-        .map(|block| FoundBlockResponse::new(block, cash_network, &state.chain_store_handle))
+        .map(|block| FoundBlockResponse::new(block, cash_network, chain_store_handle))
         .collect();
     response.sort_by_key(|block| std::cmp::Reverse(block.bitcoin_height));
-    attach_coinbase_tags(&mut response, &state);
-    Ok(Json(response))
+    attach_coinbase_tags(&mut response, chain_store_handle);
+    response
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
+    use crate::api::test_utils::response_json;
 
     use bitcoin::BlockHash;
     use p2poolv2_lib::accounting::stats::metrics;
@@ -238,14 +264,16 @@ mod tests {
             donation_bp: 0,
             pplns_window: None,
             out_of_band: None,
+            store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
         });
 
-        let Json(response) = found_blocks(State(state), Query(FoundBlocksQuery { num: None }))
+        let response = found_blocks(State(state), Query(FoundBlocksQuery { num: None }))
             .await
             .unwrap();
+        let response = response_json(response).await;
 
-        assert_eq!(response.len(), 1);
-        assert_eq!(response[0].coinbase_tag.as_deref(), Some("P2Poolv2"));
+        assert_eq!(response.as_array().unwrap().len(), 1);
+        assert_eq!(response[0]["coinbase_tag"], "P2Poolv2");
     }
 
     /// A pruned share body takes its tag with it: the header alone does not
@@ -289,14 +317,16 @@ mod tests {
             donation_bp: 0,
             pplns_window: None,
             out_of_band: None,
+            store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
         });
 
-        let Json(response) = found_blocks(State(state), Query(FoundBlocksQuery { num: None }))
+        let response = found_blocks(State(state), Query(FoundBlocksQuery { num: None }))
             .await
             .unwrap();
+        let response = response_json(response).await;
 
-        assert_eq!(response.len(), 1);
-        let body = serde_json::to_value(&response[0]).unwrap();
-        assert!(body["coinbase_tag"].is_null());
+        assert_eq!(response.as_array().unwrap().len(), 1);
+        let row = response[0].as_object().unwrap();
+        assert!(row["coinbase_tag"].is_null());
     }
 }

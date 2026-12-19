@@ -47,7 +47,10 @@ const APPEND_PAGE: u32 = 100;
 /// instead of each walking the store. It is the only lock taken on this
 /// path, and the store reads under it take none of the API's locks, so it
 /// cannot deadlock. Never hold it across an `.await`: call `read` from a
-/// blocking thread.
+/// blocking thread, and not in one of the API's read slots
+/// ([`crate::api::store_read`]): the lock already lets one read at a time
+/// reach the store, and a request waiting for it would keep its slot from
+/// every other reader.
 #[derive(Default)]
 pub(crate) struct ShareSeriesCache {
     series: Mutex<Series>,

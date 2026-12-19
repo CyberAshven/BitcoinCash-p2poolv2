@@ -203,6 +203,34 @@ thread. These do NOT need `spawn_blocking` because:
 Write operations correctly use async channels to the StoreWriter thread
 because they involve compaction-visible mutations and batch commits.
 
+This rule covers the P2P request path. The REST API follows the
+Electrum pattern instead: API traffic must never leave shares waiting
+to be processed, and its handlers include range scans of up to 1000
+rows. API store reads, and the JSON serialisation of their responses,
+go through `run_store_read` (`p2poolv2_api/src/api/store_read.rs`), and
+the dashboard's pages use the same slots:
+
+- The read runs on a `spawn_blocking` thread, so it never holds a
+  tokio worker.
+- At most `MAX_CONCURRENT_STORE_READS` (4) run at once. This bounds the
+  CPU, block cache and disk the API takes from the StoreWriter. The
+  slot moves into the blocking task, so it is held until the read
+  returns even if the client has gone.
+- A request that waits more than `STORE_READ_WAIT` (2s) for a slot gets
+  503 with `Retry-After`. `/metrics` leaves out its store-backed
+  series instead, and `/health` does not read the store at all.
+- Four readers take no slot, because each already lets one read at a
+  time reach the store, and a request waiting for its turn there would
+  keep a slot from every other reader: the PPLNS window behind `/miner`
+  and `/miners` (`MinerWindowSource`), the sharechain chart's shares
+  (`ShareSeriesCache`, behind `/sharechain` and the overview's
+  sharechain tab), what out-of-band transactions brought in
+  (`/out_of_band/mined`), and the once-a-minute sampler of the hashrate
+  history. They run on blocking threads too.
+- `/miner`, `/miners` and `/jd_prepare` look up the share the node mines
+  on in place, and `/share_transaction` the outputs a transaction spends:
+  single keys, as the request handlers above read them.
+
 ## BCH Storage and Memory Budget (2026-10-30)
 
 These are planning estimates, not disk or cache measurements, in decimal

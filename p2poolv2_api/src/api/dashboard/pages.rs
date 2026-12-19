@@ -97,6 +97,15 @@ impl Auto {
             _ => Auto::On,
         }
     }
+
+    /// Seconds until the overview reloads itself, or the error page shown in
+    /// its place; none while auto is off.
+    pub(crate) fn refresh_seconds(self) -> Option<u32> {
+        match self {
+            Auto::On => Some(OVERVIEW_REFRESH_SECONDS),
+            Auto::Off => None,
+        }
+    }
 }
 
 /// Rows on one page of a long table.
@@ -1619,13 +1628,12 @@ pub(crate) fn overview(view: &Overview) -> Html {
             }
         }
     };
-    let refresh = matches!(view.auto, Auto::On).then_some(OVERVIEW_REFRESH_SECONDS);
     layout(
         &view.site,
         "Dashboard",
         Tab::Dashboard,
         &[],
-        refresh,
+        view.auto.refresh_seconds(),
         Some(view.auto),
         Some(view.range_key),
         &series_arg,
@@ -2368,8 +2376,9 @@ pub(crate) fn signin(site: &Site) -> Html {
     )
 }
 
-/// A page for a request the dashboard could not answer.
-pub(crate) fn error(site: &Site, message: &str) -> Html {
+/// A page for a request the dashboard could not answer, which reloads
+/// itself after `refresh` seconds if it stands in for a page that does.
+pub(crate) fn error(site: &Site, message: &str, refresh: Option<u32>) -> Html {
     let body = html! {
         div.toast role="alert" { (message) }
         div.panel {
@@ -2383,7 +2392,7 @@ pub(crate) fn error(site: &Site, message: &str) -> Html {
         "Not available",
         Tab::None,
         &[dashboard_crumb(), Crumb::here("Not available")],
-        None,
+        refresh,
         None,
         None,
         "",

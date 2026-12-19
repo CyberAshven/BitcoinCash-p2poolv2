@@ -29,10 +29,11 @@ use crate::api::auth::is_operator;
 use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
 use crate::api::endpoints::miner::miner_report;
 use crate::api::endpoints::share::build_share_output;
-use crate::api::error::ApiError;
+use crate::api::error::{ApiError, RETRY_AFTER_SECONDS};
 use crate::api::server::{AppState, WebOptions, hide_peer_addresses};
+use crate::api::store_read::run_store_read;
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use axum::{Extension, Router};
@@ -159,19 +160,25 @@ fn html(markup: MaudHtml) -> Response {
     Html(markup.into_string()).into_response()
 }
 
-/// Run a synchronous store read on a blocking thread.
+/// Run a synchronous store read on a blocking thread, in one of the read
+/// slots the dashboard shares with the REST API ([`run_store_read`]).
 async fn read_store<T: Send + 'static>(
     state: &Arc<AppState>,
     read: impl FnOnce(&AppState) -> T + Send + 'static,
 ) -> Result<T, ApiError> {
-    let state = Arc::clone(state);
-    tokio::task::spawn_blocking(move || read(&state))
-        .await
-        .map_err(|error| ApiError::ServerError(format!("Store read failed: {error}")))
+    let reader = Arc::clone(state);
+    run_store_read(&state.store_reads, move || Ok(read(&reader))).await
 }
 
-/// An error as a dashboard page with the matching status.
+/// An error as a dashboard page with the matching status. A 503 says when
+/// to ask again, as the REST API's does.
 fn error_page(state: &AppState, error: ApiError) -> Response {
+    reloading_error_page(state, error, None)
+}
+
+/// [`error_page`] in place of a page that reloads itself: it reloads after
+/// `refresh` seconds, so one busy moment does not end the reloading.
+fn reloading_error_page(state: &AppState, error: ApiError, refresh: Option<u32>) -> Response {
     let (status, message) = match error {
         ApiError::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
         ApiError::Forbidden(message) => (StatusCode::FORBIDDEN, message),
@@ -179,7 +186,15 @@ fn error_page(state: &AppState, error: ApiError) -> Response {
         ApiError::ServiceUnavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
         ApiError::ServerError(message) => (StatusCode::INTERNAL_SERVER_ERROR, message),
     };
-    (status, html(pages::error(&site(state), &message))).into_response()
+    let page = html(pages::error(&site(state), &message, refresh));
+    let mut response = (status, page).into_response();
+    if status == StatusCode::SERVICE_UNAVAILABLE {
+        response.headers_mut().insert(
+            header::RETRY_AFTER,
+            HeaderValue::from_static(RETRY_AFTER_SECONDS),
+        );
+    }
+    response
 }
 
 /// A `?page=` query, counted from 1, plus the overview's `?auto=` toggle,
@@ -630,7 +645,7 @@ async fn overview(
     .await;
     let ((tip_height, _, shares), pool_hashrate, blocks) = match chain {
         Ok(chain) => chain,
-        Err(error) => return error_page(state, error),
+        Err(error) => return reloading_error_page(state, error, auto.refresh_seconds()),
     };
     let miners = local_miners(state).await;
     let (miners_online, workers_online) = online_counts(&miners);
@@ -691,9 +706,10 @@ async fn overview(
         let oldest_sample = samples
             .get(samples.len().saturating_sub(range_sample_count(range_key)))
             .map(|sample| sample.time);
-        read_store(state, move |state| {
+        let reader = Arc::clone(state);
+        tokio::task::spawn_blocking(move || {
             cache.read(
-                state,
+                reader.as_ref(),
                 range_window_secs(range_key),
                 oldest_sample,
                 <[ShareSeriesItem]>::to_vec,

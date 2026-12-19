@@ -79,6 +79,7 @@ async fn build_test_state_on(
         donation_bp: 0,
         pplns_window: None,
         out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     })
 }
 
@@ -120,6 +121,35 @@ async fn test_metrics_endpoint_without_a_weak_pool_omits_its_series() {
 
     assert!(!exposition.contains("weak_pool_size"));
     assert!(!exposition.contains("weak_shares_refused_total"));
+}
+
+#[tokio::test]
+async fn test_metrics_omits_store_series_when_store_reads_saturated() {
+    let node_handle = NodeHandle::new_for_test();
+    let (state, _temp_dir) = build_test_state(node_handle).await;
+    state
+        .chain_store_handle
+        .init_or_setup_genesis(TestShareBlockBuilder::new().nonce(0xe9695791).build())
+        .await
+        .unwrap();
+
+    //* One read slot with a short wait, held by the test, as when the
+    //* API is already serving its limit of reads.
+    let mut saturated_state = (*state).clone();
+    saturated_state.store_reads = StoreReadLimit::new(1, Duration::from_millis(10));
+    let _held = saturated_state
+        .store_reads
+        .permits()
+        .acquire_owned()
+        .await
+        .unwrap();
+
+    let exposition = metrics(State(Arc::new(saturated_state))).await;
+
+    //* The scrape still answers with the series that need no store
+    //* read, and leaves out the found blocks series it could not read.
+    assert!(exposition.contains("p2p_connected_peers 0\n"));
+    assert!(!exposition.contains("found_blocks_total"));
 }
 
 /// R is carried in units of 1/1024 and C likewise: 2048 is a ratio of 2,
@@ -456,6 +486,7 @@ async fn test_metrics_endpoint_exposes_coinbase_split() {
         donation_bp: 0,
         pplns_window: None,
         out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
 
     let response_body = metrics(State(state)).await;
@@ -569,6 +600,7 @@ async fn build_auth_test_state() -> (Arc<AppState>, tempfile::TempDir, String) {
         donation_bp: 0,
         pplns_window: None,
         out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
     (state, temp_dir, base64_credentials)
 }
@@ -901,6 +933,7 @@ async fn test_cors_headers_present_when_enabled() {
         donation_bp: 0,
         pplns_window: None,
         out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
 
     let app = build_router(state.clone(), state.app_config.clone());

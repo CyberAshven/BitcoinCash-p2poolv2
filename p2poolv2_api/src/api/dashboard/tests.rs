@@ -1,6 +1,7 @@
 use super::history::Sample;
 use super::*;
 use crate::api::server::{AppConfig, WebOptions, build_router_with_history};
+use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, header};
 use p2poolv2_lib::accounting::payout::simple_pplns::SimplePplnsShare;
@@ -16,6 +17,7 @@ use p2poolv2_lib::test_utils::{
     PUBKEY_G, TestShareBlockBuilder, build_confirmed_test_chain, genesis_for_tests,
     seed_confirmed_test_chain, setup_test_chain_store_handle,
 };
+use std::time::Duration;
 use tower::ServiceExt;
 
 async fn build_state(
@@ -57,6 +59,7 @@ async fn build_state(
         donation_bp: 0,
         pplns_window: None,
         out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
     (state, store_dir, metrics_dir)
 }
@@ -165,6 +168,75 @@ async fn get_with_history(
         String::from_utf8_lossy(&bytes).into_owned(),
         headers,
     )
+}
+
+/// A page that reads the store takes one of the API's read slots, so with
+/// none free it answers 503 instead of adding to the load, and says when to
+/// ask again.
+#[tokio::test]
+async fn a_page_answers_503_when_no_read_slot_is_free() {
+    let (state, _store_dir, _metrics_dir) = build_state(None, None).await;
+    let mut saturated_state = (*state).clone();
+    saturated_state.store_reads = StoreReadLimit::new(1, Duration::from_millis(10));
+    let _held = saturated_state
+        .store_reads
+        .permits()
+        .acquire_owned()
+        .await
+        .unwrap();
+
+    let (status, body, headers) = get(&Arc::new(saturated_state), "/dashboard/blocks").await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers.get(header::RETRY_AFTER).unwrap(),
+        RETRY_AFTER_SECONDS
+    );
+    assert!(body.contains("API is busy, retry shortly"));
+    assert!(!body.contains("http-equiv=\"refresh\""));
+}
+
+/// The overview reloads itself, so its error page does too: one busy moment
+/// must not end the refresh of a dashboard left open on a screen.
+#[tokio::test]
+async fn the_overview_keeps_its_refresh_when_no_read_slot_is_free() {
+    let (state, _store_dir, _metrics_dir) = build_state(None, None).await;
+    let mut saturated_state = (*state).clone();
+    saturated_state.store_reads = StoreReadLimit::new(1, Duration::from_millis(10));
+    let _held = saturated_state
+        .store_reads
+        .permits()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let saturated_state = Arc::new(saturated_state);
+
+    let (status, body, _) = get(&saturated_state, "/dashboard").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("<meta http-equiv=\"refresh\" content=\"30\">"));
+
+    let (status, body, _) = get(&saturated_state, "/dashboard?auto=off").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!body.contains("http-equiv=\"refresh\""));
+}
+
+/// The sharechain series waits for its cache's own lock, so it takes no read
+/// slot, and it answers while the others are all in use.
+#[tokio::test]
+async fn the_sharechain_series_answers_when_no_read_slot_is_free() {
+    let (state, _store_dir, _metrics_dir) = build_state(None, None).await;
+    let mut saturated_state = (*state).clone();
+    saturated_state.store_reads = StoreReadLimit::new(1, Duration::from_millis(10));
+    let _held = saturated_state
+        .store_reads
+        .permits()
+        .acquire_owned()
+        .await
+        .unwrap();
+
+    let (status, _, _) = get(&Arc::new(saturated_state), "/sharechain").await;
+
+    assert_eq!(status, StatusCode::OK);
 }
 
 fn public() -> WebOptions {

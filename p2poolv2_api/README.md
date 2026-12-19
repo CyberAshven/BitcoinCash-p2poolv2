@@ -651,7 +651,10 @@ HTTP status codes used:
 - `403` -- One of the node's own routes, on a public node with no login
   configured ([Authentication](#authentication))
 - `500` -- Internal server error
-- `503` -- Not ready yet (for example the PPLNS window is still loading)
+- `503` -- Not ready yet (for example the PPLNS window is still loading), or
+  busy: the node answers at most four requests that read its store at a
+  time, and this one waited two seconds for its turn. `Retry-After` gives
+  the seconds to wait before asking again
 
 ## CLI access
 
