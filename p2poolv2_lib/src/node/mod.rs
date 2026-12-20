@@ -1615,6 +1615,7 @@ mod tests {
             },
             electrum: ElectrumConfig::default(),
             out_of_band: Default::default(),
+            ignored_sv2_backward_compatible: false,
         };
         config.network = network_config;
 
@@ -1794,6 +1795,7 @@ mod tests {
             },
             electrum: ElectrumConfig::default(),
             out_of_band: Default::default(),
+            ignored_sv2_backward_compatible: false,
         }
     }
 

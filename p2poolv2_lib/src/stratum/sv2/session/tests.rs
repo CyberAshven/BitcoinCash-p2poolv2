@@ -5,17 +5,19 @@ use crate::config::Chain;
 use crate::shares::chain::chain_store_handle::{ConfirmedHeaderResult, MockChainStoreHandle};
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::store::writer::StoreError;
+use crate::stratum::merge_disclosure::MERGE_DISCLOSURE_EXTENSION;
 use crate::stratum::sv2::large_templates::{
     LARGE_TEMPLATES_EXTENSION, PROVIDE_MISSING_TRANSACTIONS_POSITIONS,
     ProvideMissingTransactionsPositions,
 };
 use crate::stratum::sv2::payout_outputs::{
-    INVALID_MINING_JOB_TOKEN, REQUEST_PAYOUT_OUTPUTS_ERROR, REQUEST_PAYOUT_OUTPUTS_SUCCESS,
-    RequestPayoutOutputsError, RequestPayoutOutputsSuccess, UNKNOWN_ANCHOR,
-    VERIFY_PAYOUT_OUTPUTS_ERROR, VERIFY_PAYOUT_OUTPUTS_SUCCESS, VERIFY_RATE_LIMITED,
+    INVALID_MINING_JOB_TOKEN, PAYOUT_OUTPUTS_EXTENSION, REQUEST_PAYOUT_OUTPUTS_ERROR,
+    REQUEST_PAYOUT_OUTPUTS_SUCCESS, RequestPayoutOutputsError, RequestPayoutOutputsSuccess,
+    UNKNOWN_ANCHOR, VERIFY_PAYOUT_OUTPUTS_ERROR, VERIFY_PAYOUT_OUTPUTS_SUCCESS,
+    VERIFY_RATE_LIMITED,
 };
 use crate::test_utils::{
-    TEST_DECLARED_COINBASE_TAG, TestShareBlockBuilder, test_bch_prepared,
+    TEST_DECLARED_COINBASE_TAG, TestLog, TestShareBlockBuilder, test_bch_prepared,
     test_bch_prepared_anchored, test_bch_prepared_for_template, test_declared_script_head,
     test_payout_outputs_request, test_share_chain_id, test_verify_payout_outputs_request,
 };
@@ -45,10 +47,10 @@ fn withdrawing_the_template_clears_job_declaration_work() {
 fn registry() -> Arc<Mutex<JobRegistry>> {
     let cache = PoolTransactionCache::new();
     cache.set_prepared(test_bch_prepared());
-    Arc::new(Mutex::new(
-        JobRegistry::new(cache, Some(MergeMiningCommitment::empty()))
-            .with_backward_compatible(true),
-    ))
+    Arc::new(Mutex::new(JobRegistry::new(
+        cache,
+        Some(MergeMiningCommitment::empty()),
+    )))
 }
 
 /// A declared coinbase's bytes after the extranonce whose only output is
@@ -137,6 +139,7 @@ fn full_template_reorders_revealed_transactions_into_ctor() {
         setup(1, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut connection);
     assert_eq!(decode_success_flags(&setup_response[0]), 0);
 
     let allocate = accept_message(
@@ -260,11 +263,13 @@ fn two_connections_reusing_a_request_id_keep_their_own_transactions() {
         setup(1, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut first_connection);
     accept_message(
         &mut second_connection,
         setup(1, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut second_connection);
     let first_allocate = accept_message(
         &mut first_connection,
         AllocateMiningJobToken {
@@ -377,6 +382,7 @@ fn a_second_declaration_with_a_pending_request_id_is_rejected() {
         setup(1, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut connection);
     let first_allocate = accept_message(
         &mut connection,
         AllocateMiningJobToken {
@@ -482,10 +488,10 @@ fn response_payload(frame: &[u8]) -> Vec<u8> {
 fn coinbase_only_keeps_transactions_private_and_rejects_declare() {
     let cache = PoolTransactionCache::new();
     cache.set_prepared(test_bch_prepared());
-    let shared = Arc::new(Mutex::new(
-        JobRegistry::new(cache, Some(MergeMiningCommitment::empty()))
-            .with_backward_compatible(true),
-    ));
+    let shared = Arc::new(Mutex::new(JobRegistry::new(
+        cache,
+        Some(MergeMiningCommitment::empty()),
+    )));
 
     let mut declaration = Sv2Connection::new(Arc::clone(&shared));
     let setup_response = accept_message(
@@ -493,6 +499,7 @@ fn coinbase_only_keeps_transactions_private_and_rejects_declare() {
         setup(0, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut declaration);
     assert_eq!(decode_success_flags(&setup_response[0]), 0);
     let allocate = accept_message(
         &mut declaration,
@@ -624,6 +631,7 @@ fn allocations_are_unpredictable_and_bounded() {
         setup(0, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut connection);
     let first = connection.on_allocate(1, "miner", None).unwrap();
     let second = connection.on_allocate(2, "miner", None).unwrap();
     let mut first_payload = response_payload(&first[0]);
@@ -685,6 +693,7 @@ fn allocated_donation(user_identifier: &str) -> Result<Option<u16>, String> {
         setup(0, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut connection);
     let allocated = connection.on_allocate(1, user_identifier, None)?;
     let mut payload = response_payload(&allocated[0]);
     let allocated = AllocateMiningJobTokenSuccess::from_bytes(&mut payload).unwrap();
@@ -753,6 +762,7 @@ fn declare_with_leaves(suffix: &[u8], excess_data: &[u8]) -> Vec<u8> {
         setup(1, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut connection);
     let allocate = accept_message(
         &mut connection,
         AllocateMiningJobToken {
@@ -890,6 +900,7 @@ fn a_ninth_outstanding_payout_set_closes_the_connection() {
         setup(0, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut connection);
     assert!(connection.grant_payout_outputs());
     let identity = PayoutIdentity {
         payout: bitcoin::Address::p2pkh(
@@ -952,6 +963,7 @@ fn a_payout_request_for_a_used_token_is_refused() {
         setup(0, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut connection);
     assert!(connection.grant_payout_outputs());
     let identity = PayoutIdentity {
         payout: bitcoin::Address::p2pkh(
@@ -1002,6 +1014,7 @@ fn a_granted_allocation_reserves_room_for_the_answered_outputs() {
             setup(0, Protocol::JobDeclarationProtocol),
             MESSAGE_TYPE_SETUP_CONNECTION,
         );
+        negotiate_large_templates(connection);
         let allocated = connection
             .on_allocate(1, "miner", Some(identity.clone()))
             .unwrap();
@@ -1017,6 +1030,7 @@ fn a_granted_allocation_reserves_room_for_the_answered_outputs() {
         setup(0, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut connection);
     assert!(connection.grant_payout_outputs());
     let (token, reserved) = allocate(&mut connection);
     assert_eq!(reserved.len(), plain.len() + 3);
@@ -1137,15 +1151,16 @@ fn issuer_and_verifier_frames() -> (Vec<u8>, Vec<u8>) {
     let identity = requesting_identity();
     let cache = PoolTransactionCache::new();
     cache.set_prepared(prepared);
-    let mut issuer = Sv2Connection::new(Arc::new(Mutex::new(
-        JobRegistry::new(cache, Some(MergeMiningCommitment::empty()))
-            .with_backward_compatible(true),
-    )));
+    let mut issuer = Sv2Connection::new(Arc::new(Mutex::new(JobRegistry::new(
+        cache,
+        Some(MergeMiningCommitment::empty()),
+    ))));
     accept_message(
         &mut issuer,
         setup(0, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut issuer);
     assert!(issuer.grant_payout_outputs());
     let allocated = issuer
         .on_allocate(1, "miner", Some(identity.clone()))
@@ -1351,6 +1366,7 @@ fn full_template_declarator(
         setup(1, Protocol::JobDeclarationProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut connection);
     let allocate = accept_message(
         &mut connection,
         AllocateMiningJobToken {
@@ -1585,9 +1601,7 @@ fn registry_taking_coinbase_only(takes: bool) -> Arc<Mutex<JobRegistry>> {
     let cache = PoolTransactionCache::new();
     cache.set_prepared(test_bch_prepared());
     Arc::new(Mutex::new(
-        JobRegistry::new(cache, Some(MergeMiningCommitment::empty()))
-            .with_backward_compatible(true)
-            .with_coinbase_only(takes),
+        JobRegistry::new(cache, Some(MergeMiningCommitment::empty())).with_coinbase_only(takes),
     ))
 }
 
@@ -1723,10 +1737,10 @@ fn registry_with_size_limit(size_limit: u64) -> Arc<Mutex<JobRegistry>> {
     template.sizelimit = size_limit;
     let cache = PoolTransactionCache::new();
     cache.set_prepared(test_bch_prepared_for_template(template));
-    Arc::new(Mutex::new(
-        JobRegistry::new(cache, Some(MergeMiningCommitment::empty()))
-            .with_backward_compatible(true),
-    ))
+    Arc::new(Mutex::new(JobRegistry::new(
+        cache,
+        Some(MergeMiningCommitment::empty()),
+    )))
 }
 
 /// A Full-Template Job Declaration connection on `shared` with a token
@@ -1935,10 +1949,12 @@ fn a_token_request_without_large_templates_is_refused() {
 /// With `0x4C54` negotiated, the same request gets its token.
 #[test]
 fn a_token_request_with_large_templates_is_served() {
+    let (log, _capture) = TestLog::capture();
     let shared = serving_registry(None);
-    let mut connection = job_declaration_connection(&shared, 1);
+    let mut connection =
+        job_declaration_connection(&shared, 1).with_peer("192.0.2.7:4321".parse().unwrap());
     assert!(connection.grant_large_templates());
-    connection.negotiated(true);
+    connection.negotiated();
     let frames = accept_message(
         &mut connection,
         AllocateMiningJobToken {
@@ -1952,6 +1968,7 @@ fn a_token_request_with_large_templates_is_served() {
         MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN_SUCCESS
     );
     assert!(!connection.is_closing());
+    assert!(!log.text().contains("Refused"), "{}", log.text());
 }
 
 /// A Mining connection that selects its own work installs custom jobs only
@@ -1966,7 +1983,10 @@ fn only_a_work_selection_mining_connection_must_negotiate_large_templates() {
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
     assert!(selecting.requires_large_templates());
-    let refusal = selecting.large_templates_refusal().unwrap().unwrap();
+    let refusal = selecting
+        .large_templates_refusal("SetCustomMiningJob")
+        .unwrap()
+        .unwrap();
     assert_eq!(hex::encode(refusal), REQUIRED_LARGE_TEMPLATES);
     assert!(selecting.is_closing());
 
@@ -1977,18 +1997,108 @@ fn only_a_work_selection_mining_connection_must_negotiate_large_templates() {
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
     assert!(!plain.requires_large_templates());
-    assert!(plain.large_templates_refusal().unwrap().is_none());
+    assert!(
+        plain
+            .large_templates_refusal("SetCustomMiningJob")
+            .unwrap()
+            .is_none()
+    );
 }
 
-/// `NEG-04`: a node configured for backward-compatible serving serves a
-/// connection that never negotiated `0x4C54`.
+/// A token request with no `RequestExtensions` before it is refused with a
+/// warning that names the client's address, its role and the message it
+/// sent, so the operator of the client can see why it was closed.
 #[test]
-fn backward_compatible_serving_takes_a_connection_without_large_templates() {
-    let mut connection = job_declaration_connection(&registry(), 1);
-    assert!(!connection.requires_large_templates());
-    assert!(connection.large_templates_refusal().unwrap().is_none());
-    connection.negotiated(false);
-    assert!(!connection.is_closing());
+fn a_token_request_before_request_extensions_logs_a_warning_naming_the_peer() {
+    let (log, _capture) = TestLog::capture();
+    let shared = serving_registry(None);
+    let mut connection =
+        job_declaration_connection(&shared, 1).with_peer("192.0.2.7:4321".parse().unwrap());
+
+    let frames = connection
+        .on_allocate(1, "miner", Some(requesting_identity()))
+        .unwrap();
+
+    assert_eq!(hex::encode(&frames[0]), REQUIRED_LARGE_TEMPLATES);
+    let logged = log.text();
+    assert!(logged.contains("WARN"), "{logged}");
+    assert!(
+        logged.contains(
+            "Refused the Stratum V2 Full-Template Job Declaration connection from 192.0.2.7:4321: it sent AllocateMiningJobToken without RequestExtensions"
+        ),
+        "{logged}"
+    );
+}
+
+/// A custom job on a work-selection Mining connection with no
+/// `RequestExtensions` before it is refused with the same warning.
+#[test]
+fn a_custom_job_before_request_extensions_logs_a_warning_naming_the_peer() {
+    let (log, _capture) = TestLog::capture();
+    let mut selecting =
+        Sv2Connection::new(serving_registry(None)).with_peer("[2001:db8::7]:3336".parse().unwrap());
+    accept_message(
+        &mut selecting,
+        setup(WORK_SELECTION_FLAG, Protocol::MiningProtocol),
+        MESSAGE_TYPE_SETUP_CONNECTION,
+    );
+
+    assert!(
+        selecting
+            .large_templates_refusal("SetCustomMiningJob")
+            .unwrap()
+            .is_some()
+    );
+
+    let logged = log.text();
+    assert!(
+        logged.contains(
+            "Refused the Stratum V2 work-selection Mining connection from [2001:db8::7]:3336: it sent SetCustomMiningJob without RequestExtensions"
+        ),
+        "{logged}"
+    );
+}
+
+/// A refusal of a `RequestExtensions` without `0x4C54` names what it asked
+/// for; one that asked for nothing says so.
+#[test]
+fn a_refusal_names_the_extensions_asked_for_without_large_templates() {
+    let (log, _capture) = TestLog::capture();
+    let shared = serving_registry(None);
+    let mut asked_others =
+        job_declaration_connection(&shared, 0).with_peer("192.0.2.8:5000".parse().unwrap());
+    let mut asked_none =
+        job_declaration_connection(&shared, 1).with_peer("192.0.2.9:5000".parse().unwrap());
+
+    asked_others
+        .refuse_without_large_templates(
+            3,
+            &[],
+            WithoutLargeTemplates::Requested(&[
+                MERGE_DISCLOSURE_EXTENSION,
+                PAYOUT_OUTPUTS_EXTENSION,
+            ]),
+        )
+        .unwrap();
+    asked_none
+        .refuse_without_large_templates(4, &[], WithoutLargeTemplates::Requested(&[]))
+        .unwrap();
+
+    assert!(asked_others.is_closing());
+    assert!(asked_none.is_closing());
+    let logged = log.text();
+    assert!(
+        logged.contains(
+            "Coinbase-Only Job Declaration connection from 192.0.2.8:5000: it requested 0x4D4D, 0x5052 without 0x4C54"
+        ),
+        "{logged}"
+    );
+    assert!(
+        logged.contains(
+            "Full-Template Job Declaration connection from 192.0.2.9:5000: it requested no extension"
+        ),
+        "{logged}"
+    );
 }
 
 /// `CO-02`: `0x01` and `0x05` on a Coinbase-Only connection close it even
@@ -2171,14 +2281,13 @@ fn a_declared_coinbase_past_its_largest_size_closes_the_connection() {
 
 /// `CB-09`: a token whose outputs pass 65,535 bytes gets them as
 /// `AllocateMiningJobToken.CoinbaseOutputs` chunks then the Success's tail
-/// on a connection with `0x4C54`. In backward-compatible serving without
-/// it, there is no way to carry them and the connection closes.
+/// on a connection with `0x4C54`.
 #[test]
 fn token_outputs_past_a_core_field_go_out_in_chunks() {
     let shared = serving_registry(Some(2_000));
     let mut connection = job_declaration_connection(&shared, 0);
     assert!(connection.grant_large_templates());
-    connection.negotiated(true);
+    connection.negotiated();
     let frames = accept_message(
         &mut connection,
         AllocateMiningJobToken {
@@ -2206,23 +2315,6 @@ fn token_outputs_past_a_core_field_go_out_in_chunks() {
     rebuilt.extend_from_slice(success.coinbase_outputs.as_bytes());
     let outputs: Vec<TxOut> = deserialize(&rebuilt).unwrap();
     assert!(outputs.len() >= 2_000);
-
-    let cache = PoolTransactionCache::new();
-    cache.set_prepared(crate::test_utils::test_bch_prepared_with_payee_count(2_000));
-    let compatible = Arc::new(Mutex::new(
-        JobRegistry::new(cache, Some(MergeMiningCommitment::empty()))
-            .with_backward_compatible(true),
-    ));
-    let mut without = job_declaration_connection(&compatible, 0);
-    let frame = encode_message(
-        AllocateMiningJobToken {
-            user_identifier: "miner".try_into().unwrap(),
-            request_id: 5,
-        },
-        MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
-    )
-    .unwrap();
-    assert!(without.accept(&frame).is_err());
 }
 
 /// A declaration of more than 65,535 transactions: a page, then the core
@@ -2281,9 +2373,13 @@ fn a_large_template_is_asked_for_in_batches_and_takes_partial_replies() {
     assert_eq!(stored, expected);
 }
 
+/// A Bitcoin connection cannot negotiate `0x4C54`, which a Bitcoin Cash
+/// connection must, so a partial reply on it closes the connection.
 #[test]
-fn a_partial_reply_without_large_templates_closes_the_connection() {
-    let shared = registry();
+fn a_partial_reply_without_large_templates_closes_a_bitcoin_connection() {
+    let cache = PoolTransactionCache::new();
+    cache.set_prepared(test_bch_prepared());
+    let shared = Arc::new(Mutex::new(JobRegistry::new(cache, None)));
     let (mut connection, token) = large_template_declarator(&shared, false);
     let transactions = (0..3).map(transaction_with_lock).collect::<Vec<_>>();
     declare(&mut connection, &token, &wtxid_bytes(&transactions)).unwrap();
@@ -2357,6 +2453,14 @@ fn job_declaration_connection(shared: &Arc<Mutex<JobRegistry>>, flags: u32) -> S
     connection
 }
 
+/// Negotiate the large templates extension on `connection`, as every
+/// Bitcoin Cash Job Declaration or work-selection Mining client must before
+/// it is served (CHIP-2026-12 Serving Bitcoin Cash).
+fn negotiate_large_templates(connection: &mut Sv2Connection) {
+    assert!(connection.grant_large_templates());
+    connection.negotiated();
+}
+
 /// Allocate a token on `connection` and return its bytes.
 fn allocate_token(connection: &mut Sv2Connection, request_id: u32) -> Vec<u8> {
     let allocated = connection
@@ -2399,7 +2503,9 @@ fn declare_ready(
 fn two_connections_each_hold_their_own_tokens() {
     let shared = registry();
     let mut first = job_declaration_connection(&shared, 0);
+    negotiate_large_templates(&mut first);
     let mut second = job_declaration_connection(&shared, 0);
+    negotiate_large_templates(&mut second);
     let mut tokens = Vec::with_capacity(2 * MAX_SESSION_JOB_TOKENS);
     for request_id in 0..MAX_SESSION_JOB_TOKENS as u32 {
         tokens.push(allocate_token(&mut first, request_id));
@@ -2424,6 +2530,7 @@ fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
     let mut connections = Vec::with_capacity(MAX_JOB_TOKENS / MAX_SESSION_JOB_TOKENS);
     for _ in 0..MAX_JOB_TOKENS / MAX_SESSION_JOB_TOKENS {
         let mut connection = job_declaration_connection(&shared, 0);
+        negotiate_large_templates(&mut connection);
         for request_id in 0..MAX_SESSION_JOB_TOKENS as u32 {
             allocate_token(&mut connection, request_id);
         }
@@ -2431,6 +2538,7 @@ fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
     }
     assert_eq!(shared.lock().unwrap().tokens.len(), MAX_JOB_TOKENS);
     let mut refused = job_declaration_connection(&shared, 0);
+    negotiate_large_templates(&mut refused);
     assert_eq!(
         refused.on_allocate(1, "miner", None).unwrap_err(),
         "job token limit reached"
@@ -2443,6 +2551,7 @@ fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
         MAX_JOB_TOKENS - MAX_SESSION_JOB_TOKENS
     );
     let mut admitted = job_declaration_connection(&shared, 0);
+    negotiate_large_templates(&mut admitted);
     allocate_token(&mut admitted, 1);
 }
 
@@ -2453,6 +2562,7 @@ fn a_closed_connection_frees_its_tokens_for_the_registry_bound() {
 fn a_token_dropped_at_the_limit_gets_invalid_mining_job_token() {
     let shared = registry();
     let mut connection = job_declaration_connection(&shared, 1);
+    negotiate_large_templates(&mut connection);
     assert!(connection.grant_payout_outputs());
     let prepared = test_bch_prepared();
     let template = prepared.template();
@@ -2492,6 +2602,7 @@ fn a_token_dropped_at_the_limit_gets_invalid_mining_job_token() {
         setup(WORK_SELECTION_FLAG, Protocol::MiningProtocol),
         MESSAGE_TYPE_SETUP_CONNECTION,
     );
+    negotiate_large_templates(&mut mining);
     assert_eq!(
         mining.take_declared_job(&dropped).err().as_deref(),
         Some("invalid-mining-job-token")
@@ -2518,6 +2629,7 @@ fn a_token_dropped_at_the_limit_gets_invalid_mining_job_token() {
 fn a_connection_with_no_open_token_drops_its_oldest_declaration() {
     let shared = registry();
     let mut connection = job_declaration_connection(&shared, 1);
+    negotiate_large_templates(&mut connection);
     let prefix = pushed_coinbase_prefix();
     let suffix = empty_commitment_suffix();
     // The oldest token waits for its transaction, as declaration 9.

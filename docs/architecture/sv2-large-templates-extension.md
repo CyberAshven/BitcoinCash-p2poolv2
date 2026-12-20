@@ -34,13 +34,14 @@ A P2Pool node on Bitcoin Cash serves a connection only once it negotiated
   answer within the wait fails the connection with an error that names
   `0x4C54`, and the node reconnects with its usual backoff. It never goes
   on in standard Template Distribution by its own choice.
-- `sv2_backward_compatible = true` (default `false`) is the transition
-  setting of CHIP-2026-12 Backward Compatibility. With it the node serves
-  connections that did not negotiate `0x4C54`, and takes templates from a
-  provider that does not grant it, and logs at connect time that templates
-  with more than 65,535 transactions, replies larger than 16,777,215 bytes
-  and coinbase fields of more than 65,535 bytes fail there. A new
-  deployment leaves it off.
+- Each refusal logs a warning. For a client it names the address, the
+  role (Full-Template or Coinbase-Only Job Declaration, or work-selection
+  Mining) and what the client sent: extensions without `0x4C54`, no
+  extension, or a message before `RequestExtensions`. For a provider it
+  names the address and its answer. There is no setting to serve or take
+  templates without `0x4C54` (CHIP-2026-12 Backward Compatibility, rule 4).
+  A config that still sets `sv2_backward_compatible` loads, and the node
+  warns at start that the key is ignored.
 - A frame of `0x4C54` (wire `0x4C54` or `0xCC54`), `0x5052` or `0x4D4D` on
   a connection that was not granted that extension closes the connection
   (Handshake Rules, rule 5).
@@ -204,8 +205,8 @@ Chunking Rules (`large_templates::split_chunks`, `ChunkSequences`):
   64 MiB, so it follows ABLA
   ([Full-Template](../bch-job-declaration.md#full-template)).
 
-Without the extension (only with `sv2_backward_compatible`) nothing
-changes. A client that cannot declare a template within the standard
+Without the extension a Bitcoin Cash node serves no Job Declaration
+connection. A client that cannot declare a template within the standard
 limits logs why and mines that template solo; it never sends a malformed
 message.
 
@@ -232,9 +233,10 @@ so their wire `extension_type` is `0xCC54`:
 - `0x07` chunks go to an extended channel before the `NewExtendedMiningJob`
   with the same channel and job id, when the coinbase suffix is more than
   65,535 bytes. A standard channel never gets them; its `NewMiningJob`
-  carries only the merkle root. Without `0x4C54` (only with
-  `sv2_backward_compatible`) an extended channel whose coinbase suffix
-  passes 65,535 bytes is closed with `coinbase-too-large`, as before.
+  carries only the merkle root. Without `0x4C54`, which a Mining
+  connection that does not select its own work need not ask for, an
+  extended channel whose coinbase suffix passes 65,535 bytes is closed with
+  `coinbase-too-large`, as before.
 - The coinbase prefix stays in its core `B0_64K` field: there is no chunk
   message for it, and a P2Pool prefix is far shorter.
 
@@ -262,9 +264,7 @@ client never has to ask.
   required_extensions SEQ0_64K[U16]`).
 - A provider may ignore `RequestExtensions`. The client waits a bounded
   time. A P2Pool node then fails the connection with an error that names
-  `0x4C54`, unless `sv2_backward_compatible` is set: then it carries on
-  with standard Template Distribution and sends
-  `CoinbaseOutputConstraints`.
+  `0x4C54`, and logs a warning with the provider's address and its answer.
 - Without the extension a template too large for
   `RequestTransactionData.Success` is still announced, and a request for
   its transactions gets `RequestTransactionData.Error` `template-too-large`

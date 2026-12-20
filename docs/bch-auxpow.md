@@ -263,7 +263,8 @@ is not valid (at most 1 MiB). It reads the file again whenever its
 modification time changes, so the tool that claims a token can write the
 new state hash; a changed file that is broken keeps the last good tokens
 and logs why. No file ships with the node, since a vault's state changes
-with every claim. tSAFA is deployed on chipnet; its parameters are in
+with every claim. tSAFA was deployed on chipnet with an earlier covenant;
+it and the next deployment's parameters are in
 [the SAFA tool's README](../p2poolv2_safa/README.md#chipnet-tsafa-deployment).
 
 **Each miner's root.** Every pool-built job (Stratum V1, and Stratum V2
@@ -435,9 +436,12 @@ CHIP-2025-03's ticks from the same pinned switch as the header gate, with a
 fallback after 4,032 ten-minute blocks' worth of ticks without a claim),
 eases the target by the ticks since the last claim, binds that height with
 `OP_CHECKLOCKTIMEVERIFY` (the lock height's ticks in 600-tick units,
-rounded up), and pays the split to scripts of at most 35 bytes. The vault
-is the claim's only input: it pays the fee from its own cash, `S` to `3S`
-satoshis for `S` bytes of claim bound, and keeps at least 800 satoshis.
+rounded up), and pays its era's reward, halved by the tokens already
+claimed, split to scripts of at most 35 bytes. The vault is the claim's
+only input: it pays the fee from its own cash, `S` to `3S` satoshis for
+`S` bytes of claim bound, and keeps at least 800 satoshis. The vault holds
+no market: anyone can top it up with at least 8,000 satoshis, and only a
+claim takes anything out.
 Threads, parameters, tests and the chipnet tSAFA deployment are in its
 README; a run against BCHN with a real P2Pool coinbase and an independent
 review are open

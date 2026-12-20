@@ -3,7 +3,7 @@ use crate::config::Sv2Authority;
 use crate::stratum::sv2::large_templates::{MAX_CORE_FIELD, MAX_IDS_PER_MESSAGE};
 use crate::stratum::sv2::sort_ctor;
 use crate::test_utils::{
-    TestSocksProxy, TestSv2Server, bch_template_transaction, test_coinbase_transaction,
+    TestLog, TestSocksProxy, TestSv2Server, bch_template_transaction, test_coinbase_transaction,
     test_sv2_authority, test_tdp_new_template, test_tdp_set_new_prev_hash,
     test_tdp_transaction_data, test_tdp_transactions_page, test_template_with_transactions,
 };
@@ -72,8 +72,10 @@ fn a_future_template_waits_for_its_set_new_prev_hash() {
     ));
 }
 
+/// The provider granted `0x4C54`, so a template's transactions are pushed
+/// after its `NewTemplate`: the node asks for none.
 #[test]
-fn a_new_template_with_transactions_asks_for_them() {
+fn a_new_template_with_transactions_asks_for_none() {
     let template: BlockTemplate = serde_json::from_str(CHIPNET_TEMPLATE).unwrap();
     let mut session = ProviderSession::default();
     let actions = session
@@ -82,12 +84,7 @@ fn a_new_template_with_transactions_asks_for_them() {
             &mut to_bytes(test_tdp_new_template(9, true, &template)).unwrap(),
         )
         .unwrap();
-    let request = encode_frame(
-        RequestTransactionData { template_id: 9 },
-        MESSAGE_TYPE_REQUEST_TRANSACTION_DATA,
-    )
-    .unwrap();
-    assert_eq!(actions, vec![SessionAction::Send(request)]);
+    assert!(actions.is_empty());
 }
 
 #[test]
@@ -234,13 +231,7 @@ fn a_new_parent_drops_templates_for_the_old_one() {
             &mut to_bytes(test_tdp_set_new_prev_hash(7, &regtest)).unwrap(),
         )
         .unwrap();
-    let stale = session
-        .on_message(
-            MESSAGE_TYPE_REQUEST_TRANSACTION_DATA_SUCCESS,
-            &mut to_bytes(test_tdp_transaction_data(6, &chipnet)).unwrap(),
-        )
-        .unwrap();
-    assert!(stale.is_empty());
+    assert!(!session.pending.contains_key(&6));
 }
 
 #[test]
@@ -276,13 +267,7 @@ fn a_published_template_drops_older_pending_templates() {
         newer.as_slice(),
         [SessionAction::Ready(ready)] if ready.announced.template_id == 7
     ));
-    let older = session
-        .on_message(
-            MESSAGE_TYPE_REQUEST_TRANSACTION_DATA_SUCCESS,
-            &mut to_bytes(test_tdp_transaction_data(6, &chipnet)).unwrap(),
-        )
-        .unwrap();
-    assert!(older.is_empty());
+    assert!(!session.pending.contains_key(&6));
 }
 
 #[test]
@@ -314,8 +299,10 @@ fn a_transaction_data_error_drops_the_template() {
     assert!(activated.is_empty());
 }
 
+/// A pushed transaction that does not decode ends the connection, as any
+/// malformed message does.
 #[test]
-fn a_malformed_transaction_drops_the_template() {
+fn a_malformed_pushed_transaction_ends_the_connection() {
     let template: BlockTemplate = serde_json::from_str(CHIPNET_TEMPLATE).unwrap();
     let mut session = ProviderSession::default();
     session
@@ -330,27 +317,18 @@ fn a_malformed_transaction_drops_the_template() {
             &mut to_bytes(test_tdp_set_new_prev_hash(9, &template)).unwrap(),
         )
         .unwrap();
-    let malformed = session
-        .on_message(
-            MESSAGE_TYPE_REQUEST_TRANSACTION_DATA_SUCCESS,
-            &mut to_bytes(RequestTransactionDataSuccessOwned {
-                template_id: 9,
-                excess_data: Vec::new().try_into().unwrap(),
-                transaction_list: vec![vec![0xff, 0x00].try_into().unwrap()]
-                    .try_into()
-                    .unwrap(),
-            })
-            .unwrap(),
-        )
-        .unwrap();
-    assert!(malformed.is_empty());
-    let retried = session
-        .on_message(
-            MESSAGE_TYPE_REQUEST_TRANSACTION_DATA_SUCCESS,
-            &mut to_bytes(test_tdp_transaction_data(9, &template)).unwrap(),
-        )
-        .unwrap();
-    assert!(retried.is_empty());
+    let malformed = session.on_message(
+        MESSAGE_TYPE_REQUEST_TRANSACTION_DATA_SUCCESS,
+        &mut to_bytes(RequestTransactionDataSuccessOwned {
+            template_id: 9,
+            excess_data: Vec::new().try_into().unwrap(),
+            transaction_list: vec![vec![0xff, 0x00].try_into().unwrap()]
+                .try_into()
+                .unwrap(),
+        })
+        .unwrap(),
+    );
+    assert!(malformed.is_err());
 }
 
 #[test]
@@ -994,15 +972,12 @@ fn submit_solution_carries_the_header_fields_and_the_coinbase() {
         },
         txdata: vec![test_coinbase_transaction(1)],
     };
-    let frames = submit_solution_frames(
-        &Solution {
-            template_id: 77,
-            height: 102,
-            max_coinbase_size: CHAIN_MAX_TX_SIZE,
-            block: block.clone(),
-        },
-        true,
-    )
+    let frames = submit_solution_frames(&Solution {
+        template_id: 77,
+        height: 102,
+        max_coinbase_size: CHAIN_MAX_TX_SIZE,
+        block: block.clone(),
+    })
     .unwrap();
     // A coinbase that fits the core field sends no chunk.
     assert_eq!(frames.len(), 1);
@@ -1084,25 +1059,19 @@ fn coinbase_of_solution_frames(frames: &[Vec<u8>], template_id: u64) -> Vec<u8> 
     coinbase
 }
 
-/// A coinbase of 65,535 bytes fits `SubmitSolution` alone, with or without
-/// the large templates extension; one byte more needs `0x08` chunks, which
-/// only a connection that negotiated the extension sends.
+/// A coinbase of 65,535 bytes fits `SubmitSolution` alone; one byte more
+/// needs `0x08` chunks of the large templates extension.
 #[test]
-fn a_coinbase_past_65_535_bytes_goes_in_chunks_only_with_large_templates() {
+fn a_coinbase_past_65_535_bytes_goes_in_chunks() {
     let fits = block_with_coinbase_of(MAX_CORE_FIELD);
-    for large_templates in [false, true] {
-        let frames = submit_solution_frames(
-            &Solution {
-                template_id: 1,
-                height: 102,
-                max_coinbase_size: CHAIN_MAX_TX_SIZE,
-                block: fits.clone(),
-            },
-            large_templates,
-        )
-        .unwrap();
-        assert_eq!(frames.len(), 1);
-    }
+    let frames = submit_solution_frames(&Solution {
+        template_id: 1,
+        height: 102,
+        max_coinbase_size: CHAIN_MAX_TX_SIZE,
+        block: fits,
+    })
+    .unwrap();
+    assert_eq!(frames.len(), 1);
     let past = block_with_coinbase_of(MAX_CORE_FIELD + 1);
     let solution = Solution {
         template_id: 1,
@@ -1110,8 +1079,7 @@ fn a_coinbase_past_65_535_bytes_goes_in_chunks_only_with_large_templates() {
         max_coinbase_size: CHAIN_MAX_TX_SIZE,
         block: past.clone(),
     };
-    assert!(submit_solution_frames(&solution, false).is_none());
-    let frames = submit_solution_frames(&solution, true).unwrap();
+    let frames = submit_solution_frames(&solution).unwrap();
     assert_eq!(frames.len(), 2);
     assert_eq!(
         coinbase_of_solution_frames(&frames, 1),
@@ -1131,7 +1099,7 @@ fn a_chunked_coinbase_is_bounded_by_the_templates_max_coinbase_size() {
         max_coinbase_size: size as u64,
         block: block.clone(),
     };
-    let frames = submit_solution_frames(&at_limit, true).unwrap();
+    let frames = submit_solution_frames(&at_limit).unwrap();
     assert_eq!(
         coinbase_of_solution_frames(&frames, 5),
         serialize(&block.txdata[0])
@@ -1140,7 +1108,7 @@ fn a_chunked_coinbase_is_bounded_by_the_templates_max_coinbase_size() {
         max_coinbase_size: size as u64 - 1,
         ..at_limit
     };
-    assert!(submit_solution_frames(&below, true).is_none());
+    assert!(submit_solution_frames(&below).is_none());
 }
 
 /// A coinbase of Bitcoin Cash's largest transaction size goes in one chunk
@@ -1148,15 +1116,12 @@ fn a_chunked_coinbase_is_bounded_by_the_templates_max_coinbase_size() {
 #[test]
 fn a_coinbase_of_the_chain_limit_goes_in_one_chunk() {
     let block = block_with_coinbase_of(CHAIN_MAX_TX_SIZE as usize);
-    let frames = submit_solution_frames(
-        &Solution {
-            template_id: 9,
-            height: 102,
-            max_coinbase_size: CHAIN_MAX_TX_SIZE,
-            block: block.clone(),
-        },
-        true,
-    )
+    let frames = submit_solution_frames(&Solution {
+        template_id: 9,
+        height: 102,
+        max_coinbase_size: CHAIN_MAX_TX_SIZE,
+        block: block.clone(),
+    })
     .unwrap();
     assert_eq!(frames.len(), 2);
     assert_eq!(
@@ -1198,7 +1163,6 @@ async fn templates_flow_from_an_unencrypted_provider_and_solutions_flow_back() {
             password: "pass".to_string(),
         },
         notify_tx,
-        true,
     )
     .await
     .unwrap();
@@ -1215,7 +1179,7 @@ async fn templates_flow_from_an_unencrypted_provider_and_solutions_flow_back() {
             },
         )
         .await;
-    server.answer_extensions(&[]).await;
+    server.answer_extensions(&[LARGE_TEMPLATES_EXTENSION]).await;
     let mut constraints_payload = server
         .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
         .await;
@@ -1236,9 +1200,6 @@ async fn templates_flow_from_an_unencrypted_provider_and_solutions_flow_back() {
             test_tdp_set_new_prev_hash(41, &fixture),
         )
         .await;
-    let mut request_payload = server.receive(MESSAGE_TYPE_REQUEST_TRANSACTION_DATA).await;
-    let request = RequestTransactionData::from_bytes(&mut request_payload).unwrap();
-    assert_eq!(request.template_id, 41);
     server
         .send_message(
             MESSAGE_TYPE_REQUEST_TRANSACTION_DATA_SUCCESS,
@@ -1319,7 +1280,7 @@ async fn serve_one_template(
             },
         )
         .await;
-    server.answer_extensions(&[]).await;
+    server.answer_extensions(&[LARGE_TEMPLATES_EXTENSION]).await;
     server
         .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
         .await;
@@ -1335,7 +1296,6 @@ async fn serve_one_template(
             test_tdp_set_new_prev_hash(template_id, fixture),
         )
         .await;
-    server.receive(MESSAGE_TYPE_REQUEST_TRANSACTION_DATA).await;
     server
         .send_message(
             MESSAGE_TYPE_REQUEST_TRANSACTION_DATA_SUCCESS,
@@ -1360,7 +1320,7 @@ fn start_keep_connected(
     let bitcoind = BitcoindRpcClient::new(&rpc.uri(), "user", "pass").unwrap();
     let (notify_tx, notify_rx) = mpsc::channel(8);
     tokio::spawn(async move {
-        keep_connected(&provider, &bitcoind, &notify_tx, lost_contact_after, true).await;
+        keep_connected(&provider, &bitcoind, &notify_tx, lost_contact_after).await;
     });
     notify_rx
 }
@@ -1466,7 +1426,6 @@ async fn a_noise_provider_signed_by_the_pinned_key_sends_templates() {
             password: "pass".to_string(),
         },
         notify_tx,
-        true,
     )
     .await
     .unwrap();
@@ -1481,7 +1440,7 @@ async fn a_noise_provider_signed_by_the_pinned_key_sends_templates() {
             },
         )
         .await;
-    server.answer_extensions(&[]).await;
+    server.answer_extensions(&[LARGE_TEMPLATES_EXTENSION]).await;
     server
         .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
         .await;
@@ -1523,10 +1482,9 @@ async fn a_provider_signed_by_another_authority_is_refused() {
         network: BitcoinCashNetwork::Regtest,
         proxy: None,
     };
-    let mut silent_providers = HashSet::with_capacity(1);
     let (_server, opened) = tokio::join!(
         TestSv2Server::accept(&listener, Some(&authority)),
-        open_connection(&provider, &mut silent_providers, true)
+        open_connection(&provider)
     );
     let Err(refused) = opened else {
         panic!("a provider with another authority was accepted");
@@ -1557,11 +1515,7 @@ async fn a_refused_setup_connection_ends_the_connection() {
             .await;
         server
     };
-    let mut silent_providers = HashSet::with_capacity(1);
-    let (_server, opened) = tokio::join!(
-        refuse,
-        open_connection(&provider, &mut silent_providers, true)
-    );
+    let (_server, opened) = tokio::join!(refuse, open_connection(&provider));
     let Err(refused) = opened else {
         panic!("a refused setup opened the connection");
     };
@@ -1637,154 +1591,11 @@ async fn a_slow_setup_gets_a_longer_wait_for_the_extensions_answer() {
             .await;
         server
     };
-    let mut silent_providers = HashSet::with_capacity(1);
-    let (_server, opened) = tokio::join!(
-        slow,
-        open_connection(&provider, &mut silent_providers, true)
+    let (_server, opened) = tokio::join!(slow, open_connection(&provider));
+    assert!(
+        opened.is_ok(),
+        "the slow provider's connection did not open"
     );
-    let Ok((_, _, session, _)) = opened else {
-        panic!("the slow provider's connection did not open");
-    };
-    assert!(session.push.is_some());
-    assert!(silent_providers.is_empty());
-}
-
-/// A provider that does not answer `RequestExtensions` costs its first
-/// connection the wait, at least 250 ms, and is not asked again: the next
-/// connection declares its coinbase output constraints right after
-/// `SetupConnection.Success`.
-#[tokio::test]
-async fn a_silent_provider_is_not_asked_for_extensions_again() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let provider = TemplateProvider {
-        address: listener.local_addr().unwrap().to_string(),
-        authority_public_key: None,
-        network: BitcoinCashNetwork::Regtest,
-        proxy: None,
-    };
-    let mut silent_providers = HashSet::with_capacity(1);
-    let ignore = async {
-        let mut server = TestSv2Server::accept(&listener, None).await;
-        server.receive(MESSAGE_TYPE_SETUP_CONNECTION).await;
-        server
-            .send_message(
-                MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS,
-                SetupConnectionSuccess {
-                    used_version: 2,
-                    flags: 0,
-                },
-            )
-            .await;
-        let answered = Instant::now();
-        server
-            .receive_extension(EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS)
-            .await;
-        server
-            .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
-            .await;
-        assert!(answered.elapsed() >= MIN_EXTENSIONS_WAIT);
-        server
-    };
-    let (_first, opened) = tokio::join!(
-        ignore,
-        open_connection(&provider, &mut silent_providers, true)
-    );
-    let Ok((_, _, session, _)) = opened else {
-        panic!("the silent provider's first connection did not open");
-    };
-    assert!(session.push.is_none());
-    assert!(silent_providers.contains(&provider.address));
-
-    let standard = async {
-        let mut server = TestSv2Server::accept(&listener, None).await;
-        server.receive(MESSAGE_TYPE_SETUP_CONNECTION).await;
-        server
-            .send_message(
-                MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS,
-                SetupConnectionSuccess {
-                    used_version: 2,
-                    flags: 0,
-                },
-            )
-            .await;
-        server
-            .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
-            .await;
-        server
-    };
-    let (_second, opened) = tokio::join!(
-        standard,
-        open_connection(&provider, &mut silent_providers, true)
-    );
-    let Ok((_, _, session, _)) = opened else {
-        panic!("the silent provider's second connection did not open");
-    };
-    assert!(session.push.is_none());
-}
-
-/// A provider that answers `RequestExtensions`, even with a refusal, is
-/// asked again on its next connection.
-#[tokio::test]
-async fn an_answering_provider_is_asked_for_extensions_on_every_connection() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let provider = TemplateProvider {
-        address: listener.local_addr().unwrap().to_string(),
-        authority_public_key: None,
-        network: BitcoinCashNetwork::Regtest,
-        proxy: None,
-    };
-    let mut silent_providers = HashSet::with_capacity(1);
-    let refuse = async {
-        let mut server = TestSv2Server::accept(&listener, None).await;
-        server.receive(MESSAGE_TYPE_SETUP_CONNECTION).await;
-        server
-            .send_message(
-                MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS,
-                SetupConnectionSuccess {
-                    used_version: 2,
-                    flags: 0,
-                },
-            )
-            .await;
-        server.answer_extensions(&[]).await;
-        server
-            .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
-            .await;
-        server
-    };
-    let (_first, opened) = tokio::join!(
-        refuse,
-        open_connection(&provider, &mut silent_providers, true)
-    );
-    assert!(opened.is_ok());
-    assert!(silent_providers.is_empty());
-
-    let grant = async {
-        let mut server = TestSv2Server::accept(&listener, None).await;
-        server.receive(MESSAGE_TYPE_SETUP_CONNECTION).await;
-        server
-            .send_message(
-                MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS,
-                SetupConnectionSuccess {
-                    used_version: 2,
-                    flags: 0,
-                },
-            )
-            .await;
-        server.answer_extensions(&[LARGE_TEMPLATES_EXTENSION]).await;
-        server
-            .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
-            .await;
-        server
-    };
-    let (_second, opened) = tokio::join!(
-        grant,
-        open_connection(&provider, &mut silent_providers, true)
-    );
-    let Ok((_, _, session, _)) = opened else {
-        panic!("the answering provider's second connection did not open");
-    };
-    assert!(session.push.is_some());
 }
 
 /// A provider that sets up a connection and answers `RequestExtensions`
@@ -1805,11 +1616,14 @@ async fn set_up_granting(listener: &TcpListener, granted: &[u16]) -> TestSv2Serv
     server
 }
 
-/// Without `sv2_backward_compatible`, a provider that does not grant the
-/// large templates extension fails the connection with an error that names
-/// it (CHIP-2026-12 Serving Bitcoin Cash, rule 4); one that grants it opens.
+/// A provider that does not grant the large templates extension fails the
+/// connection with an error that names it (CHIP-2026-12 Serving Bitcoin
+/// Cash, rule 4), and a warning that names the provider's address and its
+/// answer; it is asked again on the next connection, and one that grants it
+/// opens without a warning.
 #[tokio::test]
 async fn a_provider_that_refuses_large_templates_fails_the_connection() {
+    let (log, _capture) = TestLog::capture();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = TemplateProvider {
         address: listener.local_addr().unwrap().to_string(),
@@ -1817,16 +1631,19 @@ async fn a_provider_that_refuses_large_templates_fails_the_connection() {
         network: BitcoinCashNetwork::Regtest,
         proxy: None,
     };
-    let mut silent_providers = HashSet::with_capacity(1);
-    let (_server, opened) = tokio::join!(
-        set_up_granting(&listener, &[]),
-        open_connection(&provider, &mut silent_providers, false)
-    );
+    let (_server, opened) =
+        tokio::join!(set_up_granting(&listener, &[]), open_connection(&provider));
     let Err(refused) = opened else {
         panic!("a provider without 0x4C54 was served");
     };
     assert!(refused.contains("0x4C54"), "{refused}");
     assert!(refused.contains("did not grant"), "{refused}");
+    let warning = format!(
+        "Refused the Template Provider at {}: it answered RequestExtensions.Success for request id 1 granting none",
+        provider.address
+    );
+    assert!(log.text().contains("WARN"), "{}", log.text());
+    assert!(log.text().contains(&warning), "{}", log.text());
 
     let grant = async {
         let mut server = set_up_granting(&listener, &[LARGE_TEMPLATES_EXTENSION]).await;
@@ -1835,21 +1652,22 @@ async fn a_provider_that_refuses_large_templates_fails_the_connection() {
             .await;
         server
     };
-    let (_server, opened) = tokio::join!(
-        grant,
-        open_connection(&provider, &mut silent_providers, false)
+    let (_server, opened) = tokio::join!(grant, open_connection(&provider));
+    assert!(opened.is_ok(), "a provider that grants 0x4C54 was refused");
+    assert_eq!(
+        log.text().matches("Refused the Template Provider").count(),
+        1,
+        "{}",
+        log.text()
     );
-    let Ok((_, _, session, _)) = opened else {
-        panic!("a provider that grants 0x4C54 was refused");
-    };
-    assert!(session.push.is_some());
 }
 
-/// Without `sv2_backward_compatible`, a provider that does not answer
-/// `RequestExtensions` within the wait fails the connection with an error
-/// that names `0x4C54`, and is asked again on the next connection.
+/// A provider that does not answer `RequestExtensions` within the wait
+/// fails the connection with an error that names `0x4C54` and a warning that
+/// names the provider's address, and is asked again on the next connection.
 #[tokio::test]
 async fn a_provider_that_does_not_answer_fails_the_connection_and_is_asked_again() {
+    let (log, _capture) = TestLog::capture();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let provider = TemplateProvider {
         address: listener.local_addr().unwrap().to_string(),
@@ -1857,7 +1675,6 @@ async fn a_provider_that_does_not_answer_fails_the_connection_and_is_asked_again
         network: BitcoinCashNetwork::Regtest,
         proxy: None,
     };
-    let mut silent_providers = HashSet::with_capacity(1);
     let ignore = async {
         let mut server = TestSv2Server::accept(&listener, None).await;
         server.receive(MESSAGE_TYPE_SETUP_CONNECTION).await;
@@ -1875,16 +1692,17 @@ async fn a_provider_that_does_not_answer_fails_the_connection_and_is_asked_again
             .await;
         server
     };
-    let (_server, opened) = tokio::join!(
-        ignore,
-        open_connection(&provider, &mut silent_providers, false)
-    );
+    let (_server, opened) = tokio::join!(ignore, open_connection(&provider));
     let Err(refused) = opened else {
         panic!("a provider that did not answer was served");
     };
     assert!(refused.contains("0x4C54"), "{refused}");
     assert!(refused.contains("did not answer"), "{refused}");
-    assert!(silent_providers.is_empty());
+    let warning = format!(
+        "Refused the Template Provider at {}: it did not answer RequestExtensions within",
+        provider.address
+    );
+    assert!(log.text().contains(&warning), "{}", log.text());
 
     let grant = async {
         let mut server = set_up_granting(&listener, &[LARGE_TEMPLATES_EXTENSION]).await;
@@ -1893,38 +1711,8 @@ async fn a_provider_that_does_not_answer_fails_the_connection_and_is_asked_again
             .await;
         server
     };
-    let (_server, opened) = tokio::join!(
-        grant,
-        open_connection(&provider, &mut silent_providers, false)
-    );
+    let (_server, opened) = tokio::join!(grant, open_connection(&provider));
     assert!(opened.is_ok());
-}
-
-/// An answer to `RequestExtensions` that comes after the wait is ignored:
-/// the connection stays standard and still asks for each template's
-/// transactions.
-#[test]
-fn a_late_answer_to_request_extensions_is_ignored() {
-    let fixture: BlockTemplate = serde_json::from_str(CHIPNET_TEMPLATE).unwrap();
-    let mut session = ProviderSession::with_unanswered_extensions();
-    let late = session
-        .dispatch(Sv2Message {
-            channel_message: false,
-            extension_type: EXTENSIONS_NEGOTIATION,
-            message_type: REQUEST_EXTENSIONS_SUCCESS,
-            payload: extensions_payload(1, &[LARGE_TEMPLATES_EXTENSION]),
-        })
-        .unwrap();
-    assert!(late.is_empty());
-    assert!(session.push.is_none());
-    assert!(!session.extensions_unanswered);
-    let announced = session
-        .on_message(
-            MESSAGE_TYPE_NEW_TEMPLATE,
-            &mut to_bytes(test_tdp_new_template(9, true, &fixture)).unwrap(),
-        )
-        .unwrap();
-    assert!(matches!(announced.as_slice(), [SessionAction::Send(_)]));
 }
 
 /// A provider that lists `0x4C54` in its `RequestExtensions.Success` grants
@@ -1955,8 +1743,7 @@ async fn a_provider_that_lists_large_templates_grants_them() {
     assert!(early_messages.is_empty());
 }
 
-/// A `RequestExtensions.Success` without `0x4C54` leaves the connection
-/// standard.
+/// A `RequestExtensions.Success` without `0x4C54` does not grant it.
 #[tokio::test]
 async fn a_success_without_large_templates_refuses_them() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1979,10 +1766,17 @@ async fn a_success_without_large_templates_refuses_them() {
         )
     );
     assert_eq!(asked, vec![LARGE_TEMPLATES_EXTENSION]);
-    assert_eq!(answer.unwrap(), ExtensionAnswer::Refused);
+    assert_eq!(
+        answer.unwrap(),
+        ExtensionAnswer::LeftOut {
+            request_id: 1,
+            granted: Vec::new(),
+        }
+    );
 }
 
-/// A `RequestExtensions.Error` leaves the connection standard.
+/// A `RequestExtensions.Error` refuses the extension, and the warning
+/// words it with both of its lists.
 #[tokio::test]
 async fn a_request_extensions_error_refuses_large_templates() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2023,13 +1817,26 @@ async fn a_request_extensions_error_refuses_large_templates() {
             SETUP_TIMEOUT
         )
     );
-    assert_eq!(answer.unwrap(), ExtensionAnswer::Refused);
+    let answer = answer.unwrap();
+    assert_eq!(
+        answer,
+        ExtensionAnswer::Refused {
+            request_id: 1,
+            unsupported: vec![LARGE_TEMPLATES_EXTENSION],
+            required: Vec::new(),
+        }
+    );
+    assert_eq!(
+        answer.to_string(),
+        "answered RequestExtensions.Error for request id 1 with unsupported 0x4C54 and required none"
+    );
 }
 
 /// A provider may ignore `RequestExtensions`. The node waits its bounded
-/// time, then carries on standard, keeping what the provider sent meanwhile.
+/// time, then takes it as unanswered, keeping what the provider sent
+/// meanwhile.
 #[tokio::test]
-async fn a_provider_that_does_not_answer_leaves_the_connection_standard() {
+async fn a_provider_that_does_not_answer_is_unanswered_after_the_wait() {
     let fixture: BlockTemplate = serde_json::from_str(REGTEST_TEMPLATE).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut stream = TcpStream::connect(listener.local_addr().unwrap())
@@ -2061,14 +1868,16 @@ async fn a_provider_that_does_not_answer_leaves_the_connection_standard() {
             Duration::from_millis(500),
         )
     );
-    assert_eq!(answer.unwrap(), ExtensionAnswer::Unanswered);
+    assert_eq!(
+        answer.unwrap(),
+        ExtensionAnswer::Unanswered(Duration::from_millis(500))
+    );
     assert_eq!(early_messages.len(), 1);
     assert_eq!(early_messages[0].message_type, MESSAGE_TYPE_NEW_TEMPLATE);
 }
 
-/// Without the large templates extension a `0x4C54` frame ends the
-/// connection, and so does a frame of `0x5052` or `0x4D4D`, which Template
-/// Distribution never grants (CHIP-2026-12 Handshake Rules, rule 5).
+/// A frame of `0x5052` or `0x4D4D`, which Template Distribution never
+/// grants, ends the connection (CHIP-2026-12 Handshake Rules, rule 5).
 #[test]
 fn a_frame_of_an_extension_not_granted_ends_the_connection() {
     let fixture: BlockTemplate = serde_json::from_str(CHIPNET_TEMPLATE).unwrap();
@@ -2077,11 +1886,7 @@ fn a_frame_of_an_extension_not_granted_ends_the_connection() {
         &fixture.decode_transactions().unwrap(),
     ))
     .unwrap();
-    for extension_type in [
-        LARGE_TEMPLATES_EXTENSION,
-        PAYOUT_OUTPUTS_EXTENSION,
-        MERGE_DISCLOSURE_EXTENSION,
-    ] {
+    for extension_type in [PAYOUT_OUTPUTS_EXTENSION, MERGE_DISCLOSURE_EXTENSION] {
         let mut session = ProviderSession::default();
         let refused = session
             .dispatch(Sv2Message {
@@ -2128,7 +1933,7 @@ fn a_large_templates_frame_with_the_channel_bit_ends_the_connection() {
 /// A session that negotiated large templates, with template 1 announced on
 /// its parent and nothing of its push yet.
 fn announced_session(fixture: &BlockTemplate) -> ProviderSession {
-    let mut session = ProviderSession::with_large_templates();
+    let mut session = ProviderSession::default();
     session
         .on_message(
             MESSAGE_TYPE_NEW_TEMPLATE,
@@ -2472,7 +2277,7 @@ fn a_full_push_of_more_than_65_535_transactions_rebuilds_the_template() {
         .collect::<Vec<_>>();
     sort_ctor(&mut transactions);
     let large = test_template_with_transactions(&fixture, &transactions);
-    let mut session = ProviderSession::with_large_templates();
+    let mut session = ProviderSession::default();
     let announced = session
         .on_message(
             MESSAGE_TYPE_NEW_TEMPLATE,
@@ -2518,7 +2323,7 @@ fn a_full_push_of_more_than_65_535_transactions_rebuilds_the_template() {
 fn a_delta_on_the_same_tip_rebuilds_the_template_from_the_base() {
     let fixture: BlockTemplate = serde_json::from_str(CHIPNET_TEMPLATE).unwrap();
     let base = fixture.decode_transactions().unwrap();
-    let mut session = ProviderSession::with_large_templates();
+    let mut session = ProviderSession::default();
     session
         .on_message(
             MESSAGE_TYPE_NEW_TEMPLATE,
@@ -2599,7 +2404,7 @@ fn a_delta_on_a_new_tip_builds_on_the_last_complete_template() {
     let base = fixture.decode_transactions().unwrap();
     let mut next_tip = fixture.clone();
     next_tip.previousblockhash = BlockHash::from_byte_array([7; 32]).to_string();
-    let mut session = ProviderSession::with_large_templates();
+    let mut session = ProviderSession::default();
     session
         .on_message(
             MESSAGE_TYPE_NEW_TEMPLATE,
@@ -2722,7 +2527,7 @@ fn a_delta_on_a_new_tip_builds_on_the_last_complete_template() {
 fn a_delta_with_a_wrong_kept_bitmap_fails_verification() {
     let fixture: BlockTemplate = serde_json::from_str(CHIPNET_TEMPLATE).unwrap();
     let base = fixture.decode_transactions().unwrap();
-    let mut session = ProviderSession::with_large_templates();
+    let mut session = ProviderSession::default();
     session
         .on_message(
             MESSAGE_TYPE_NEW_TEMPLATE,
@@ -2781,7 +2586,7 @@ fn a_delta_with_a_wrong_kept_bitmap_fails_verification() {
 fn a_delta_with_wrong_added_transactions_fails_verification() {
     let fixture: BlockTemplate = serde_json::from_str(CHIPNET_TEMPLATE).unwrap();
     let base = fixture.decode_transactions().unwrap();
-    let mut session = ProviderSession::with_large_templates();
+    let mut session = ProviderSession::default();
     session
         .on_message(
             MESSAGE_TYPE_NEW_TEMPLATE,
@@ -2843,7 +2648,7 @@ fn a_delta_with_wrong_added_transactions_fails_verification() {
 #[test]
 fn a_kept_bitmap_that_does_not_fit_the_base_breaks_the_connection() {
     let fixture: BlockTemplate = serde_json::from_str(CHIPNET_TEMPLATE).unwrap();
-    let mut session = ProviderSession::with_large_templates();
+    let mut session = ProviderSession::default();
     session
         .on_message(
             MESSAGE_TYPE_NEW_TEMPLATE,
@@ -2903,7 +2708,7 @@ fn a_kept_bitmap_that_does_not_fit_the_base_breaks_the_connection() {
 fn a_new_template_before_the_success_drops_the_partial_push() {
     let fixture: BlockTemplate = serde_json::from_str(CHIPNET_TEMPLATE).unwrap();
     let base = fixture.decode_transactions().unwrap();
-    let mut session = ProviderSession::with_large_templates();
+    let mut session = ProviderSession::default();
     session
         .on_message(
             MESSAGE_TYPE_NEW_TEMPLATE,
@@ -3004,7 +2809,7 @@ fn a_new_template_before_the_success_drops_the_partial_push() {
 fn a_delta_after_a_dropped_push_breaks_the_connection() {
     let fixture: BlockTemplate = serde_json::from_str(CHIPNET_TEMPLATE).unwrap();
     let base = fixture.decode_transactions().unwrap();
-    let mut session = ProviderSession::with_large_templates();
+    let mut session = ProviderSession::default();
     session
         .on_message(
             MESSAGE_TYPE_NEW_TEMPLATE,
@@ -3274,7 +3079,6 @@ async fn an_extended_channel_block_on_a_provided_template_returns_as_submit_solu
             password: "pass".to_string(),
         },
         notify_tx,
-        true,
     )
     .await
     .unwrap();
@@ -3289,7 +3093,7 @@ async fn an_extended_channel_block_on_a_provided_template_returns_as_submit_solu
             },
         )
         .await;
-    server.answer_extensions(&[]).await;
+    server.answer_extensions(&[LARGE_TEMPLATES_EXTENSION]).await;
     server
         .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
         .await;
@@ -3433,7 +3237,6 @@ async fn a_reconnect_moves_the_client_to_the_provider_it_names() {
             password: "pass".to_string(),
         },
         notify_tx,
-        true,
     )
     .await
     .unwrap();
@@ -3448,7 +3251,9 @@ async fn a_reconnect_moves_the_client_to_the_provider_it_names() {
             },
         )
         .await;
-    redirecting.answer_extensions(&[]).await;
+    redirecting
+        .answer_extensions(&[LARGE_TEMPLATES_EXTENSION])
+        .await;
     redirecting
         .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
         .await;
@@ -3503,7 +3308,6 @@ async fn the_successor_of_a_block_this_node_found_is_published_without_a_parent_
             password: "pass".to_string(),
         },
         notify_tx,
-        true,
     )
     .await
     .unwrap();
@@ -3518,7 +3322,7 @@ async fn the_successor_of_a_block_this_node_found_is_published_without_a_parent_
             },
         )
         .await;
-    server.answer_extensions(&[]).await;
+    server.answer_extensions(&[LARGE_TEMPLATES_EXTENSION]).await;
     server
         .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
         .await;
@@ -3619,7 +3423,6 @@ async fn a_provider_that_grants_large_templates_pushes_each_template() {
             password: "pass".to_string(),
         },
         notify_tx,
-        false,
     )
     .await
     .unwrap();
@@ -3766,7 +3569,7 @@ async fn accept_and_set_up(listener: &TcpListener, authority: &Sv2Authority) -> 
             },
         )
         .await;
-    server.answer_extensions(&[]).await;
+    server.answer_extensions(&[LARGE_TEMPLATES_EXTENSION]).await;
     server
         .receive(MESSAGE_TYPE_COINBASE_OUTPUT_CONSTRAINTS)
         .await;
@@ -3788,12 +3591,11 @@ async fn a_provider_behind_a_proxy_is_reached_by_its_name_through_the_proxy() {
         network: BitcoinCashNetwork::Regtest,
         proxy: Some(proxy.address.clone()),
     };
-    let mut silent_providers = HashSet::with_capacity(1);
     let mut usernames = Vec::with_capacity(2);
     for _ in 0..2 {
         let (_server, opened) = tokio::join!(
             accept_and_set_up(&listener, &authority),
-            open_connection(&provider, &mut silent_providers, true)
+            open_connection(&provider)
         );
         assert!(opened.is_ok(), "{:?}", opened.err());
         let request = proxy.next_request().await;
@@ -3822,8 +3624,7 @@ async fn a_proxy_that_cannot_reach_the_provider_is_not_bypassed() {
         network: BitcoinCashNetwork::Regtest,
         proxy: Some(proxy.address.clone()),
     };
-    let mut silent_providers = HashSet::with_capacity(1);
-    let Err(refused) = open_connection(&provider, &mut silent_providers, true).await else {
+    let Err(refused) = open_connection(&provider).await else {
         panic!("a connection opened although the proxy refused it");
     };
     assert!(refused.contains("connection refused"), "{refused}");

@@ -98,7 +98,14 @@ pub async fn run_claimer(options: Options) -> Result<(), String> {
         network: covenant.network.clone(),
         category: category_display.clone(),
         threads: covenant.threads,
-        virtual_sats: covenant.virtual_sats,
+        supply_per_thread: covenant
+            .economics
+            .emission()
+            .map_or(0, |emission| emission.supply_per_thread),
+        first_reward: covenant
+            .economics
+            .emission()
+            .map_or(0, |emission| emission.first_reward),
         origin: config.vault.clone(),
     };
     match &journal.deployment {

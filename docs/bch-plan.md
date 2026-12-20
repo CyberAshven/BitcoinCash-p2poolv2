@@ -129,7 +129,9 @@ move most BCH hashrate to the share chain.
       A coinbase pays each window share's weight to the holder of its payout
       right (`payout-holder`).
     - **SAFA.** Experimental, tested in the BCH VM (`p2poolv2_safa`), with a
-      test token on chipnet.
+      test token on chipnet. The covenant holds no market: rewards halve by
+      the tokens claimed, and the vaults' cash pays claim fees, topped up
+      by anyone.
     - **Licence.** P2Pool v1's code is held under AGPL-3.0, so copying it is
       allowed. The fork is distributed under AGPL-3.0, and upstream P2Poolv2
       files keep their MIT/Apache-2.0 notices.

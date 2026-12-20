@@ -131,11 +131,13 @@ the pool, "B" implements the share chain itself.
   for the answer, and fails the connection with an error that names
   `0x4C54` when the provider refuses, leaves it out or does not answer. It
   never goes on in standard Template Distribution by its own choice.
-- **`sv2_backward_compatible` is a transition setting.** With it (default
-  off) the reference serves connections and takes templates without
-  `0x4C54`, and logs at connect time that templates with more than 65,535
-  transactions, replies larger than 16,777,215 bytes and coinbase fields of
-  more than 65,535 bytes fail there (CHIP-2026-12 Backward Compatibility).
+- **The reference has no setting to serve without `0x4C54`.** It logs a
+  warning for each refusal that names the client's address, its role and
+  what it sent (extensions without `0x4C54`, no extension, or a message
+  before `RequestExtensions`), and for a provider its address and its
+  answer, so the operator can see why the connection was closed. An old
+  config that still sets `sv2_backward_compatible` loads, and the node
+  warns at start that the key is ignored.
 - **A node that merge-mines no token still grants `0x4D4D`.** No job then
   commits a root, so no `JobLeaves` or `WinProof` follows; a client that
   asked loses nothing.

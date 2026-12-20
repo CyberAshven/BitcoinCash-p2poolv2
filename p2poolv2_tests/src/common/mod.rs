@@ -77,6 +77,7 @@ pub fn default_test_config() -> Config {
         },
         electrum: ElectrumConfig::default(),
         out_of_band: Default::default(),
+        ignored_sv2_backward_compatible: false,
     }
 }
 

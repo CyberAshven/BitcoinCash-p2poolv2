@@ -212,7 +212,7 @@ Template Distribution client (any role):
 - [ ] Asks a Template Provider for `0x4C54` before
       `CoinbaseOutputConstraints`; after a bounded wait without an answer,
       or on a refusal, fails the connection with an error that names
-      `0x4C54` (unless configured for backward-compatible serving).
+      `0x4C54`, and logs the provider's address and its answer.
 - [ ] Checks every `TemplateLimits` (`0x09`) and uses its bounds; closes on
       a zero limit, inconsistent limits, a `template_id` that is not the
       latest, or a `0x09` after the push started.
