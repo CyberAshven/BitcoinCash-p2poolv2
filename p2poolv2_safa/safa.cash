@@ -96,33 +96,17 @@
 > <5> OP_DEFINE
 
 // Function 6: BCHN's CalculateASERT with CHIP-2025-03's ticks, integer for
-// integer: a truncating division for the exponent, a flooring shift for its
-// integer part, the cubic for the fraction, the ratio of the anchor block's
-// interval to the new block's, then the clamps to [1, powLimit]. tick_delta
-// is the parent's ticks less the anchor's. next_interval divides
-// anchor_interval, as the CHIP's schedule keeps it. Numbers here do not wrap
-// at 256 bits, so a product past 2^256 is clamped to powLimit, which is what
-// the CHIP's reference returns there.
+// integer: Function 23's exponential scaling, then the ratio of the anchor
+// block's interval to the new block's and the clamps to [1, powLimit].
+// tick_delta is the parent's ticks less the anchor's. next_interval divides
+// anchor_interval, as the CHIP's schedule keeps it.
 // [reference time_diff tick_delta half_life anchor_interval next_interval] -> [target]
 <
     OP_OVER OP_SWAP OP_DIV OP_TOALTSTACK
     OP_SWAP OP_TOALTSTACK
-    OP_ADD OP_SUB <65536> OP_MUL
-    OP_FROMALTSTACK OP_DIV
-    OP_DUP <16> OP_RSHIFTNUM
-    OP_TUCK <65536> OP_MUL OP_SUB
-    OP_DUP OP_DUP OP_MUL
-    OP_2DUP OP_MUL <5127> OP_MUL
-    OP_SWAP <971821376> OP_MUL OP_ADD
-    OP_SWAP <195766423245049> OP_MUL OP_ADD <140737488355328> OP_ADD
-    <48> OP_RSHIFTNUM <65536> OP_ADD
-    OP_ROT OP_MUL
-    OP_SWAP <16> OP_SUB
-    OP_DUP OP_0 OP_LESSTHANOREQUAL OP_IF
-        OP_NEGATE <256> OP_MIN OP_RSHIFTNUM
-    OP_ELSE
-        <256> OP_MIN OP_LSHIFTNUM
-    OP_ENDIF
+    OP_ADD OP_SUB
+    OP_FROMALTSTACK
+    <23> OP_INVOKE
     OP_FROMALTSTACK OP_MUL
     OP_1 OP_MAX <{{POW_LIMIT}}> OP_MIN
 > <6> OP_DEFINE
@@ -344,6 +328,40 @@
     OP_SWAP <{{ANCHOR_INTERVAL}}> OP_MUL OP_ADD
 > <22> OP_DEFINE
 
+// Function 23: BCHN aserti3-2d's fixed-point exponential scaling,
+// reference * 2^(delta / half_life), with truncating division for the
+// 16-bit fixed-point exponent, flooring shift for its integer part, and
+// the cubic polynomial for the fraction. Shifts are clamped to 256 bits;
+// callers clamp the result to their target range.
+// [reference delta half_life] -> [scaled]
+<
+    OP_SWAP <65536> OP_MUL OP_SWAP OP_DIV
+    OP_DUP <16> OP_RSHIFTNUM
+    OP_TUCK <65536> OP_MUL OP_SUB
+    OP_DUP OP_DUP OP_MUL
+    OP_2DUP OP_MUL <5127> OP_MUL
+    OP_SWAP <971821376> OP_MUL OP_ADD
+    OP_SWAP <195766423245049> OP_MUL OP_ADD <140737488355328> OP_ADD
+    <48> OP_RSHIFTNUM <65536> OP_ADD
+    OP_ROT OP_MUL
+    OP_SWAP <16> OP_SUB
+    OP_DUP OP_0 OP_LESSTHANOREQUAL OP_IF
+        OP_NEGATE <256> OP_MIN OP_RSHIFTNUM
+    OP_ELSE
+        <256> OP_MIN OP_LSHIFTNUM
+    OP_ENDIF
+> <23> OP_DEFINE
+
+// Function 24: a claim's token target from SplitCap-ASERT, scaling the
+// state's expanded target by 2^((dt - ideal) / TOKEN_ASERT_HALF_LIFE),
+// clamped to [1, MAX_TOKEN_TARGET], and encoded as canonical 4-byte bits.
+// [target dt ideal] -> [bits4]
+<
+    OP_SUB <{{TOKEN_ASERT_HALF_LIFE}}> <23> OP_INVOKE
+    OP_1 OP_MAX <{{MAX_TOKEN_TARGET}}> OP_MIN
+    <4> OP_INVOKE
+> <24> OP_DEFINE
+
 // == main ==
 // Every spend returns the vault: the same locking bytecode, category and
 // mutable NFT at the input's own output index, with a 16-byte state.
@@ -360,11 +378,12 @@ OP_IF
     OP_INPUTINDEX OP_OUTPUTVALUE OP_INPUTINDEX OP_UTXOVALUE <8000> OP_ADD OP_GREATERTHANOREQUAL OP_VERIFY
 OP_ELSE
     // Claim. Unlocking arguments: split preimage (69 bytes or empty),
-    // payout_hash, AuxProof v2. The vault is the only input, so index 0.
+    // payout_hash, leaf_bits (4-byte canonical target committed in the leaf),
+    // AuxProof v2. The vault is the only input, so index 0.
     OP_TXINPUTCOUNT OP_1 OP_NUMEQUALVERIFY
     OP_SIZE <{{FEE_K}}> OP_ADD OP_TOALTSTACK
     <1> OP_INVOKE
-    // split payout header h salt aux head tail branch
+    // split payout leaf_bits header h salt aux head tail branch
     OP_2 OP_PICK <2> OP_INVOKE
     OP_DUP <500000000> OP_LESSTHAN OP_VERIFY
     // ... H: the claim is locked to its coinbase block's ticks.
@@ -374,28 +393,36 @@ OP_ELSE
     // ticks from the state's block to the coinbase's.
     OP_2DUP OP_GREATERTHAN OP_VERIFY
     <22> OP_INVOKE OP_OVER <22> OP_INVOKE OP_SWAP OP_SUB
-    // ... H dt: the claim target eases by min(dt, 288 x 600) / (threads x 600),
-    // 288 ten-minute blocks' worth of ticks at most.
-    OP_DUP <172800> OP_MIN <5000> OP_MUL <{{THREAD_TICKS}}> OP_DIV <5000> OP_ADD
+    // ... H dt: SplitCap-ASERT with a 6-hour half-life. The claim target uses
+    // the uncapped dt; the next state caps dt at 1 day. When dt <= 86400 both
+    // match and Function 24 runs once.
     OP_0 OP_UTXOTOKENCOMMITMENT <8> OP_SPLIT OP_NIP <4> OP_SPLIT OP_DROP <3> OP_INVOKE
-    OP_MUL <10000> OP_DIV OP_1 OP_MAX <{{MAX_TOKEN_TARGET}}> OP_MIN
-    <4> OP_INVOKE
-    // ... H dt bits: rebuild the leaf from introspection.
-    <11> OP_PICK <15> OP_INVOKE OP_2DROP OP_2DROP
+    OP_OVER <{{TOKEN_STATE_CAP_TICKS}}> OP_GREATERTHAN OP_IF
+        OP_DUP OP_2 OP_PICK <{{THREAD_TICKS}}> <24> OP_INVOKE
+        OP_SWAP <{{TOKEN_STATE_CAP_TICKS}}> <{{THREAD_TICKS}}> <24> OP_INVOKE
+    OP_ELSE
+        OP_OVER <{{THREAD_TICKS}}> <24> OP_INVOKE OP_DUP
+    OP_ENDIF
+    // ... H dt claim_bits next_bits: leaf_bits must be canonical 4-byte bits
+    // at or harder than claim_bits; next_bits goes into the next state.
+    <11> OP_PICK OP_SIZE <4> OP_NUMEQUALVERIFY <3> OP_INVOKE
+    OP_ROT <3> OP_INVOKE OP_LESSTHANOREQUAL OP_VERIFY
+    // ... H dt next_bits: rebuild the leaf from introspection with leaf_bits.
+    <12> OP_PICK <15> OP_INVOKE OP_2DROP OP_2DROP
     OP_0 OP_UTXOTOKENCATEGORY <32> OP_SPLIT OP_DROP
     OP_0 OP_UTXOBYTECODE OP_HASH256
     OP_0 OP_UTXOTOKENCOMMITMENT OP_HASH256
-    <14> OP_PICK <5> OP_PICK <5> OP_ROLL
+    <15> OP_PICK <15> OP_PICK <5> OP_ROLL
     <14> OP_INVOKE
-    // ... bits leaf: slot, root, output 0, coinbase, merkle root.
+    // ... next_bits leaf: slot, root, output 0, coinbase, merkle root.
     OP_0 OP_UTXOTOKENCATEGORY <32> OP_SPLIT OP_DROP
     <9> OP_PICK <11> OP_PICK <9> OP_INVOKE
     <8> OP_ROLL <10> OP_INVOKE
     <8> OP_ROLL <8> OP_ROLL <11> OP_INVOKE
     <6> OP_ROLL OP_SWAP <6> OP_ROLL <6> OP_ROLL <12> OP_INVOKE
-    // split payout header H dt bits merkle
+    // split payout leaf_bits header H dt next_bits merkle
     <4> OP_PICK <36> OP_SPLIT OP_NIP <32> OP_SPLIT OP_DROP OP_EQUALVERIFY
-    OP_3 OP_PICK OP_OVER <3> OP_INVOKE <13> OP_INVOKE
+    OP_3 OP_PICK <5> OP_ROLL <3> OP_INVOKE <13> OP_INVOKE
     // BCH only: the header's nBits in the ASERT band, or the fallback band.
     OP_3 OP_PICK <72> OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP
     <4> OP_PICK <68> OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP

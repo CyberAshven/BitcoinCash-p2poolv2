@@ -170,11 +170,19 @@ impl Journal {
     }
 }
 
-/// Replace only the matching token's SAFA state; preserve every other JSON field.
-pub fn rewrite_token_state(path: &Path, category_wire: &str, state: &str) -> Result<bool, String> {
+/// Replace only the matching token's `state_hash` and `target_bits`; preserve
+/// every other JSON field. Refuses tokens that still carry a legacy `safa`
+/// object.
+pub fn rewrite_token_state(
+    path: &Path,
+    category_wire: &str,
+    state_hash: &str,
+    target_bits: &str,
+) -> Result<bool, String> {
     let _token_lock = lock_state_file(path)?;
     let category = from_hex(category_wire, Some(32), "token category")?;
-    from_hex(state, Some(16), "token state")?;
+    from_hex(state_hash, Some(32), "token state_hash")?;
+    from_hex(target_bits, Some(4), "token target_bits")?;
     let mut document = read_json(path)?;
     let tokens = document
         .get_mut("tokens")
@@ -195,14 +203,19 @@ pub fn rewrite_token_state(path: &Path, category_wire: &str, state: &str) -> Res
     if matches.len() != 1 {
         return Err("token file must contain exactly one matching category".into());
     }
-    let safa = tokens[matches[0]]
-        .get_mut("safa")
-        .and_then(|value| value.as_object_mut())
-        .ok_or("matching token must contain a safa object")?;
-    if safa.get("state").and_then(|value| value.as_str()) == Some(state) {
+    let token = tokens[matches[0]]
+        .as_object_mut()
+        .ok_or("matching token must be a JSON object")?;
+    if token.contains_key("safa") {
+        return Err("matching token must not contain a legacy safa object".into());
+    }
+    if token.get("state_hash").and_then(|value| value.as_str()) == Some(state_hash)
+        && token.get("target_bits").and_then(|value| value.as_str()) == Some(target_bits)
+    {
         Ok(false)
     } else {
-        safa.insert("state".into(), state.into());
+        token.insert("state_hash".into(), state_hash.into());
+        token.insert("target_bits".into(), target_bits.into());
         let bytes = serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
         atomic_write(path, &bytes)?;
         Ok(true)
@@ -285,16 +298,31 @@ mod tests {
         let path = directory.path().join("tokens.json");
         let category = "11".repeat(32);
         let original = json!({"owner":"operator","tokens":[
-            {"category":category,"lock_hash":"unchanged","safa":{"threads":4,"state":"00".repeat(16),"custom":42},"unknown":[1,2]},
-            {"category":"22".repeat(32),"safa":{"state":"33".repeat(16),"threads":63},"keep":true}
+            {"category":category,"lock_hash":"unchanged","state_hash":"00".repeat(32),"target_bits":"2000ffff","custom":42,"unknown":[1,2]},
+            {"category":"22".repeat(32),"state_hash":"33".repeat(32),"target_bits":"1d00ffff","keep":true}
         ]});
         fs::write(&path, original.to_string()).unwrap();
-        assert!(rewrite_token_state(&path, &category, &"44".repeat(16)).unwrap());
+        assert!(rewrite_token_state(&path, &category, &"44".repeat(32), "1f123456").unwrap());
         let changed: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         let mut expected = original;
-        expected["tokens"][0]["safa"]["state"] = json!("44".repeat(16));
+        expected["tokens"][0]["state_hash"] = json!("44".repeat(32));
+        expected["tokens"][0]["target_bits"] = json!("1f123456");
         assert_eq!(changed, expected);
-        assert!(!rewrite_token_state(&path, &category, &"44".repeat(16)).unwrap());
+        assert!(!rewrite_token_state(&path, &category, &"44".repeat(32), "1f123456").unwrap());
+    }
+
+    #[test]
+    fn token_rewrite_rejects_legacy_safa_object_without_mutating_file() {
+        let directory = tempdir().unwrap();
+        let path = directory.path().join("tokens.json");
+        let category = "11".repeat(32);
+        let bytes = json!({"tokens":[
+            {"category":category,"safa":{"threads":4,"state":"00".repeat(16)}}
+        ]})
+        .to_string();
+        fs::write(&path, &bytes).unwrap();
+        assert!(rewrite_token_state(&path, &category, &"44".repeat(32), "2000ffff").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
     }
 
     #[test]
@@ -303,12 +331,12 @@ mod tests {
         let path = directory.path().join("tokens.json");
         let category = "11".repeat(32);
         let bytes = json!({"tokens":[
-            {"category":category,"safa":{"state":"00".repeat(16)}},
-            {"category":category,"safa":{"state":"22".repeat(16)}}
+            {"category":category,"state_hash":"00".repeat(32),"target_bits":"2000ffff"},
+            {"category":category,"state_hash":"22".repeat(32),"target_bits":"2000ffff"}
         ]})
         .to_string();
         fs::write(&path, &bytes).unwrap();
-        assert!(rewrite_token_state(&path, &category, &"44".repeat(16)).is_err());
+        assert!(rewrite_token_state(&path, &category, &"44".repeat(32), "2000ffff").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), bytes);
     }
 
@@ -317,14 +345,16 @@ mod tests {
         let directory = tempdir().unwrap();
         let path = directory.path().join("tokens.json");
         let category = "11".repeat(32);
-        let original =
-            json!({"tokens":[{"category":category,"safa":{"state":"00".repeat(16)}}]}).to_string();
+        let original = json!({"tokens":[
+            {"category":category,"state_hash":"00".repeat(32),"target_bits":"2000ffff"}
+        ]})
+        .to_string();
         fs::write(&path, &original).unwrap();
         let first_writer = lock_state_file(&path).unwrap();
-        assert!(rewrite_token_state(&path, &category, &"22".repeat(16)).is_err());
+        assert!(rewrite_token_state(&path, &category, &"22".repeat(32), "1f00ffff").is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), original);
         drop(first_writer);
-        assert!(rewrite_token_state(&path, &category, &"22".repeat(16)).unwrap());
+        assert!(rewrite_token_state(&path, &category, &"22".repeat(32), "1f00ffff").unwrap());
     }
 
     #[test]

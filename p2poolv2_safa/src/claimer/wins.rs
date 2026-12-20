@@ -27,6 +27,8 @@ pub struct Win {
     pub payout_hash: String,
     pub proof: String,
     pub split: String,
+    #[serde(default)]
+    pub target_bits: Option<String>,
     pub time: u64,
 }
 
@@ -63,6 +65,9 @@ pub fn parse_win(line: &[u8], category_wire: &str) -> Result<Option<Win>, String
     let split = from_hex(&win.split, None, "split")?;
     parse_split(&split)?;
     win.split = hex::encode(split);
+    if let Some(target_bits) = &win.target_bits {
+        win.target_bits = Some(hex::encode(from_hex(target_bits, Some(4), "target_bits")?));
+    }
     win.height()?;
     Ok(Some(win))
 }
@@ -178,7 +183,7 @@ pub fn build_win_claim(
         from_hex(&win.payout_hash, Some(32), "payout_hash").map_err(ClaimError::Invalid)?;
     let payout_script = resolve_script(&payout_hash, payout_scripts)?;
     let split = resolve_split(&win.split, split_scripts)?;
-    let input = json!({
+    let mut input = json!({
         "outpoint": {"txid": outpoint.txid, "vout": outpoint.vout},
         "vault": {
             "value_sats": vault.value.to_string(),
@@ -190,6 +195,9 @@ pub fn build_win_claim(
         "proof": win.proof,
         "fee_rate": fee_rate,
     });
+    if let Some(target_bits) = &win.target_bits {
+        input["leaf_target_bits"] = json!(target_bits);
+    }
     match claim(covenant, deployment, &input) {
         Ok(claim) => Ok(claim),
         Err(message) => {
@@ -221,12 +229,15 @@ fn verify_state_commitment(
         None,
         "proof",
     )?)?;
-    let job = json!({
+    let mut job = json!({
         "vault_commitment":input["vault"]["commitment"],
         "height":coinbase_height(&proof.head)?,
         "payout_script":input["payout_script"],
         "split":input["split"],
     });
+    if let Some(target_bits) = input["leaf_target_bits"].as_str() {
+        job["leaf_target_bits"] = json!(target_bits);
+    }
     let leaf = leaf(covenant, deployment, &job)?;
     let leaf_hash = from_hex(
         leaf["leaf_hash"].as_str().ok_or("leaf has no hash")?,

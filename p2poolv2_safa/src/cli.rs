@@ -14,8 +14,8 @@ use serde_json::{Value, json};
 
 use crate::{
     BuiltClaim, Covenant, Emission, Funding, GenesisOptions, MAX_THREADS, MIN_THREADS, Outpoint,
-    Split, Vault, build_claim, build_genesis, claim_leaf, create_covenant, from_hex, hash256,
-    vault_address, verify_transaction,
+    Split, Vault, build_claim_with_leaf_target, build_genesis, claim_leaf_with_target,
+    create_covenant, from_hex, hash256, vault_address, verify_transaction,
 };
 
 pub const USAGE: &str = "usage: safa params deployment.json | leaf deployment.json job.json | work deployment.json job.json | unlock deployment.json claim.json | claim deployment.json claim.json | genesis genesis.json | verify deployment.json claim.json | claimer claimer.json [--once] [--dry-run]";
@@ -193,12 +193,18 @@ pub(crate) fn leaf(covenant: &Covenant, deployment: &Value, job: &Value) -> Resu
         token_amount: 0,
         commitment: bytes(&job["vault_commitment"], Some(16), "vault_commitment")?,
     };
-    let info = claim_leaf(
+    let leaf_target_bits = if job["leaf_target_bits"].is_null() {
+        None
+    } else {
+        Some(bits(&job["leaf_target_bits"], "leaf_target_bits")?)
+    };
+    let info = claim_leaf_with_target(
         covenant,
         &vault,
         &bytes(&job["payout_script"], None, "payout_script")?,
         split.as_ref(),
         integer(&job["height"], "height")?,
+        leaf_target_bits,
     )?;
     let mut token = json!({
         "category": hex::encode(&info.leaf.category),
@@ -222,6 +228,7 @@ pub(crate) fn leaf(covenant: &Covenant, deployment: &Value, job: &Value) -> Resu
         "split_preimage": hex::encode(info.preimage),
         "height_delta": info.height_delta,
         "tick_delta": info.tick_delta,
+        "next_target_bits": format!("{:08x}", info.next_target_bits),
     }))
 }
 
@@ -246,12 +253,18 @@ fn built_claim(
     } else {
         Some(integer(&input["locktime"], "locktime")?)
     };
-    build_claim(
+    let leaf_target_bits = if input["leaf_target_bits"].is_null() {
+        None
+    } else {
+        Some(bits(&input["leaf_target_bits"], "leaf_target_bits")?)
+    };
+    build_claim_with_leaf_target(
         covenant,
         &outpoint,
         &vault,
         &bytes(&input["payout_script"], None, "payout_script")?,
         split.as_ref(),
+        leaf_target_bits,
         &bytes(&input["proof"], None, "proof")?,
         fee_rate(input)?,
         locktime,
@@ -278,6 +291,7 @@ pub(crate) fn claim(
         "fee_sats": built.fee.to_string(),
         "coinbase_height": built.plan.height,
         "target_bits": format!("{:08x}", built.plan.target_bits),
+        "next_target_bits": format!("{:08x}", built.plan.next_target_bits),
         "reward": built.plan.reward.to_string(),
         "shares": {
             "miner": built.plan.shares.miner.to_string(),
