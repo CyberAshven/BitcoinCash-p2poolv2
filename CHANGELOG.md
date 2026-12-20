@@ -449,6 +449,14 @@ genesis re-pin.
 
 ### Changed
 
+- The fork's licence is recorded where tools read it: a root `LICENSE`
+  holds the AGPL-3.0 text, every crate's `Cargo.toml` and the Docker images
+  say `AGPL-3.0-or-later`, and the fork's own source files carry the
+  `AGPL-3.0-or-later` SPDX header. Files from upstream P2Poolv2, and files
+  holding code its contributors gave under upstream's terms, keep
+  `MIT OR Apache-2.0` with `LICENSE-MIT` and `LICENSE-APACHE`. The README
+  always said AGPL-3.0; the root licence file had gone with upstream's
+  relicence merge.
 - A Job Declaration connection in either mode, or a Mining connection that
   sets its own jobs, must negotiate `0x4C54` (CHIP-2026-12 Serving Bitcoin
   Cash): one that does not gets `RequestExtensions.Error` requiring it and is

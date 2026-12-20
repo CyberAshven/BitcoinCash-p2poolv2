@@ -101,7 +101,7 @@ COPY config-docker.sample.toml /etc/p2poolv2/config.toml
 
 LABEL org.opencontainers.image.source=https://github.com/CyberAshven/BitcoinCash-p2poolv2
 LABEL org.opencontainers.image.description="P2Poolv2 for Bitcoin Cash: a peer-to-peer mining pool where miners coordinate directly and are paid in the coinbase of every block the pool finds."
-LABEL org.opencontainers.image.licenses="MIT OR Apache-2.0"
+LABEL org.opencontainers.image.licenses="AGPL-3.0-or-later"
 
 USER p2pool
 

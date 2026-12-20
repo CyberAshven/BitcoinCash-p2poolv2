@@ -12,10 +12,10 @@ targets = [
 ]
 
 [licenses]
-# P2Poolv2 ships under MIT OR Apache-2.0, so a dependency licence must permit
-# redistributing the linked work under either of those. That means permissive
-# only: any copyleft licence (GPL, AGPL, LGPL, MPL) is disqualifying, a
-# stricter bar than the AGPL era. Every entry below was observed in the tree.
+# The fork ships under AGPL-3.0-or-later (LICENSE); files from upstream
+# P2Poolv2 keep MIT OR Apache-2.0. Dependencies stay permissive, so linking
+# them never adds terms beyond the fork's own. Every entry below was observed
+# in the tree.
 allow = [
     "MIT",
     "Apache-2.0",

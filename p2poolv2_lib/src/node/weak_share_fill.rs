@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Shares relayed with their weak shares listed by hash
 //! (`Message::ShareWithWeakHashes`, or `Message::ShareWithoutPayouts` once
