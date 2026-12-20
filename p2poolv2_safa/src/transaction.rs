@@ -10,12 +10,11 @@ use libauth::{
 };
 
 use crate::{
-    Covenant, Input, LOCKTIME_THRESHOLD, Leaf, MAX_FEE_RATE, MAX_PAYOUT_SCRIPT_BYTES,
+    Covenant, Economics, Input, LOCKTIME_THRESHOLD, Leaf, MAX_FEE_RATE, MAX_PAYOUT_SCRIPT_BYTES,
     MAX_SPLIT_BPS, MAX_UNLOCKING_BYTES, MIN_FEE_RATE, Nft, NonFungibleTokenCapability, OUTPUT_SATS,
-    Output, Proof, REWARD_DIVISOR, Shares, SplitCommitment, State, Token, TransactionCommon,
-    claim_target_bits, coinbase_height, decode_header_bits, decode_proof, decode_state,
-    encode_state, hash256, leaf_hash, network_parameters, read_uint32, split_ext, split_preimage,
-    split_shares,
+    Output, Proof, Shares, SplitCommitment, State, Token, TransactionCommon, claim_target_bits,
+    coinbase_height, decode_header_bits, decode_proof, decode_state, encode_state, hash256,
+    leaf_hash, network_parameters, read_uint32, split_ext, split_preimage,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -165,9 +164,15 @@ pub fn plan_claim(
     let parts = decode_proof(proof)?;
     let height = coinbase_height(&parts.head)?;
     let info = claim_leaf(covenant, vault, payout, split, height)?;
-    let reward = vault.token_amount / REWARD_DIVISOR;
+    let reward = covenant.economics.reward(vault.token_amount);
     if reward == 0 {
-        return Err("the vault has too few tokens for a reward".into());
+        // A market vault could buy tokens back; a vault of this covenant
+        // only ever loses them, so its emission is over for good.
+        return Err(match covenant.economics {
+            Economics::Market { .. } => "the vault has too few tokens for a reward",
+            Economics::Halving(_) => "the thread's emission is over: its reward has halved to 0",
+        }
+        .into());
     }
     let shares = match split {
         None => Shares {
@@ -179,11 +184,11 @@ pub fn plan_claim(
             if split.donation_bps > MAX_SPLIT_BPS || split.fee_bps > MAX_SPLIT_BPS {
                 return Err("a split slot is not canonical".into());
             }
-            split_shares(
+            covenant.economics.shares(
                 reward,
                 split.donation_bps,
                 split.fee_bps,
-                u128::from(vault.value) + u128::from(covenant.virtual_sats),
+                vault.value,
                 vault.token_amount,
             )
         }
@@ -236,8 +241,8 @@ pub fn plan_claim(
     })
 }
 
-/// A market spend unlocks with the redeem script alone.
-pub fn market_unlocking_bytecode(covenant: &Covenant) -> Vec<u8> {
+/// A top-up unlocks with the redeem script alone.
+pub fn top_up_unlocking_bytecode(covenant: &Covenant) -> Vec<u8> {
     encode_data_push(&covenant.redeem_script)
 }
 
@@ -388,7 +393,6 @@ pub struct Funding {
 pub struct GenesisOptions {
     pub funding: Funding,
     pub change_locking_bytecode: Vec<u8>,
-    pub supply_per_thread: u64,
     pub seed_sats: u64,
     pub start_height: u32,
     pub target_bits: u32,
@@ -418,11 +422,11 @@ pub fn build_genesis(
     if decode_header_bits(options.ref_bits).is_none() {
         return Err("ref_bits must be a valid nBits at most powLimit".into());
     }
-    if options.supply_per_thread < REWARD_DIVISOR
-        || u128::from(options.supply_per_thread) * u128::from(covenant.threads) > i64::MAX as u128
-    {
-        return Err("supply_per_thread must give a reward and fit the 2^63 - 1 token limit".into());
-    }
+    let emission = covenant
+        .economics
+        .emission()
+        .ok_or("genesis creates vaults of this covenant only, never of the retired market one")?;
+    emission.check(covenant.threads)?;
     if options.seed_sats < 10_000 {
         return Err("seed_sats must be at least 10,000 satoshis per thread".into());
     }
@@ -436,7 +440,7 @@ pub fn build_genesis(
             value_satoshis: options.seed_sats,
             token: Some(Token {
                 category: options.funding.txid.clone(),
-                amount: options.supply_per_thread,
+                amount: emission.supply_per_thread,
                 nft: Some(Nft {
                     capability: NonFungibleTokenCapability::Mutable,
                     commitment: encode_state(&State {
