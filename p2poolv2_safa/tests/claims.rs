@@ -93,6 +93,7 @@ fn whole_donation_still_binds_payout_hash() {
         &scenario.covenant,
         &scenario.claim.plan.preimage,
         &safa::hash256(&p2pkh(0x99)),
+        scenario.claim.plan.target_bits,
         &scenario.proof,
     );
     refuses(&changed);
@@ -268,6 +269,7 @@ fn theft_cannot_redirect_miner_even_with_matching_payout_hash() {
         &scenario.covenant,
         &scenario.claim.plan.preimage,
         &safa::hash256(&p2pkh(0x99)),
+        scenario.claim.plan.target_bits,
         &scenario.proof,
     );
     refuses(&changed);
@@ -341,6 +343,7 @@ fn split_preimage_cannot_be_withheld() {
         &scenario.covenant,
         &[],
         &scenario.claim.plan.payout_hash,
+        scenario.claim.plan.target_bits,
         &scenario.proof,
     );
     refuses(&changed);
@@ -369,6 +372,7 @@ fn split_preimage_cannot_be_rewritten() {
         &scenario.covenant,
         &preimage,
         &scenario.claim.plan.payout_hash,
+        scenario.claim.plan.target_bits,
         &scenario.proof,
     );
     refuses(&changed);
@@ -481,7 +485,7 @@ macro_rules! deployed_claim {
             // Ten blocks since the state, each eased as a ten-minute block,
             // in the leaf and in the next state.
             let blocks = $height - options.state.height;
-            let target_bits = safa::claim_target_bits(
+            let target_bits = safa::legacy_claim_target_bits(
                 options.state.target_bits,
                 600 * u64::from(blocks),
                 options.covenant.threads,
@@ -882,14 +886,14 @@ fn two_threads_back_to_back_claim_hardens_target() {
     options.state.target_bits = 0x1f00_ffff;
     let scenario = scenario(options).unwrap();
     accepts(&scenario.claim);
-    let expected = safa::expand_token_target(0x1f00_ffff)
-        .unwrap()
-        .mul(&number(7500))
-        .div_mod(&number(10000))
-        .0;
-    assert_eq!(
-        scenario.claim.plan.target_bits,
-        safa::encode_token_target(&expected).unwrap()
+    let expected = safa::claim_target_bits(0x1f00_ffff, 600, 2).unwrap();
+    assert_eq!(scenario.claim.plan.target_bits, expected);
+    assert_eq!(scenario.claim.plan.next_target_bits, expected);
+    assert!(
+        safa::expand_token_target(expected)
+            .unwrap()
+            .cmp(&safa::expand_token_target(0x1f00_ffff).unwrap())
+            .is_lt()
     );
 }
 #[test]
@@ -921,15 +925,14 @@ macro_rules! easing_case {
             options.state.target_bits = 0x1f00_ffff;
             let scenario = scenario(options).unwrap();
             accepts(&scenario.claim);
-            let factor = number(($delta.min(288) * 5000 / 4 + 5000) as i64);
-            let expected = safa::expand_token_target(0x1f00_ffff)
-                .unwrap()
-                .mul(&factor)
-                .div_mod(&number(10000))
-                .0;
+            let ticks = 600 * u64::from($delta);
             assert_eq!(
                 scenario.claim.plan.target_bits,
-                safa::encode_token_target(&expected).unwrap()
+                safa::claim_target_bits(0x1f00_ffff, ticks, 4).unwrap()
+            );
+            assert_eq!(
+                scenario.claim.plan.next_target_bits,
+                safa::next_state_target_bits(0x1f00_ffff, ticks, 4).unwrap()
             );
         }
     };
@@ -937,8 +940,8 @@ macro_rules! easing_case {
 easing_case!(target_eases_after_one, 1u32);
 easing_case!(target_eases_after_four, 4u32);
 easing_case!(target_eases_after_100, 100u32);
-easing_case!(target_eases_after_288, 288u32);
-easing_case!(target_easing_caps_at_288, 5000u32);
+easing_case!(target_eases_after_144, 144u32);
+easing_case!(target_eases_after_145, 145u32);
 /// A claim on a chipnet header at `height`, dated a minute a block from
 /// block 332,460 and carrying the nBits ASERT gives it there, on a state at
 /// `state_height`.
@@ -959,11 +962,8 @@ fn one_minute_claim(state_height: u32, height: u32) -> ScenarioOptions {
     options.state.height = state_height;
     options
 }
-/// After chipnet's switch the target eases by the ticks since the state's
-/// block, 60 a block, with the cap at 288 ten-minute blocks' worth (172,800
-/// ticks): a claim a minute after the last eases by a tenth of what one ten
-/// minutes after it does, and the target holds still at one claim per
-/// `threads x 600` ticks, as it did at one per `threads` ten-minute blocks.
+/// After chipnet's switch SplitCap-ASERT uses ticks, 60 a block: the claim
+/// target is uncapped while the next state caps `dt` at 86,400 ticks (1 day).
 macro_rules! easing_after_switch {
     ($name:ident,$state_height:expr,$height:expr,$ticks:expr) => {
         #[test]
@@ -975,15 +975,13 @@ macro_rules! easing_after_switch {
             let scenario = scenario(options).unwrap();
             accepts(&scenario.claim);
             let ticks: u64 = $ticks;
-            let factor = number((ticks.min(172_800) * 5000 / (4 * 600) + 5000) as i64);
-            let expected = safa::expand_token_target(0x1f00_ffff)
-                .unwrap()
-                .mul(&factor)
-                .div_mod(&number(10000))
-                .0;
             assert_eq!(
                 scenario.claim.plan.target_bits,
-                safa::encode_token_target(&expected).unwrap()
+                safa::claim_target_bits(0x1f00_ffff, ticks, 4).unwrap()
+            );
+            assert_eq!(
+                scenario.claim.plan.next_target_bits,
+                safa::next_state_target_bits(0x1f00_ffff, ticks, 4).unwrap()
             );
         }
     };
@@ -1008,18 +1006,18 @@ easing_after_switch!(
     10 * 600 + 10 * 60
 );
 easing_after_switch!(
-    target_easing_caps_at_172800_ticks,
+    target_next_state_caps_at_86400_ticks,
     332_450,
-    335_330,
-    172_800
+    333_890,
+    86_400
 );
 easing_after_switch!(
-    target_easing_cap_holds_far_after,
+    target_next_state_caps_one_minute_beyond_86400,
     332_450,
-    340_000,
-    7_550 * 60
+    333_891,
+    86_460
 );
-/// A leaf eased by blocks instead of ticks, as the covenant did before, is
+/// A leaf eased by blocks instead of ticks, as the retired covenant did, is
 /// refused: one one-minute block is not a ten-minute block's easing.
 #[test]
 fn leaf_eased_by_blocks_after_the_switch_is_refused() {
@@ -1030,6 +1028,224 @@ fn leaf_eased_by_blocks_after_the_switch_is_refused() {
         Some(safa::claim_target_bits(0x2000_ffff, 60, 4).unwrap())
     );
     refuses(&scenario(options).unwrap().claim);
+}
+macro_rules! token_asert_vm_case {
+    ($name:ident,$bits:expr,$dt:expr,$threads:expr) => {
+        #[test]
+        fn $name() {
+            let caller = FunctionCaller::new("chipnet");
+            let target = safa::expand_token_target($bits).unwrap();
+            let result = ok(caller.call(
+                24,
+                &[
+                    big_numeric(&target),
+                    numeric($dt),
+                    numeric(i64::from($threads) * 600),
+                ],
+            ));
+            let expected = safa::claim_target_bits($bits, $dt as u64, $threads).unwrap();
+            assert_eq!(result[0], uint32(expected));
+        }
+    };
+}
+token_asert_vm_case!(token_asert_vm_dt_60, 0x1f00_ffff, 60, 4);
+token_asert_vm_case!(token_asert_vm_dt_600, 0x1f00_ffff, 600, 4);
+token_asert_vm_case!(token_asert_vm_dt_2340, 0x1f00_ffff, 2_340, 4);
+token_asert_vm_case!(token_asert_vm_dt_2400, 0x1f00_ffff, 2_400, 4);
+token_asert_vm_case!(token_asert_vm_dt_2460, 0x1f00_ffff, 2_460, 4);
+token_asert_vm_case!(token_asert_vm_dt_86399, 0x1f00_ffff, 86_399, 4);
+token_asert_vm_case!(token_asert_vm_dt_86400, 0x1f00_ffff, 86_400, 4);
+token_asert_vm_case!(token_asert_vm_dt_86401, 0x1f00_ffff, 86_401, 4);
+token_asert_vm_case!(token_asert_vm_dt_14d, 0x1c00_ffff, 14 * 86_400, 4);
+token_asert_vm_case!(token_asert_vm_hard_clamp, 0x0300_0001, 0, 63);
+token_asert_vm_case!(token_asert_vm_easy_clamp, 0x207f_ffff, 86_400, 2);
+
+#[test]
+fn leaf_target_exact_and_plus_one_boundary() {
+    let exact = default_scenario();
+    accepts(&exact.claim);
+    let plus_one = exact.claim.plan.target_bits + 1;
+    assert!(safa::expand_token_target(plus_one).is_ok());
+    refuses(
+        &scenario(ScenarioOptions {
+            leaf_target_bits: Some(plus_one),
+            ..Default::default()
+        })
+        .unwrap()
+        .claim,
+    );
+}
+#[test]
+fn stale_harder_leaf_target_accepted_but_next_state_keeps_t_next() {
+    let harder = safa::claim_target_bits(0x2000_ffff, 600, 4).unwrap();
+    let built = scenario(ScenarioOptions {
+        leaf_target_bits: Some(harder),
+        ..Default::default()
+    })
+    .unwrap();
+    assert!(
+        safa::expand_token_target(harder)
+            .unwrap()
+            .cmp(&safa::expand_token_target(built.claim.plan.next_target_bits).unwrap())
+            .is_lt()
+    );
+    accepts(&built.claim);
+    let mut wrong_state = built.claim.clone();
+    let mut state = wrong_state.plan.next_state.clone();
+    state[8..12].copy_from_slice(&harder.to_le_bytes());
+    *commitment_mut(&mut wrong_state.transaction.outputs[0]) = state;
+    refuses(&wrong_state);
+}
+#[test]
+fn outage_above_state_cap_uses_uncapped_claim_and_capped_next_state() {
+    let mut at_cap = ScenarioOptions::default();
+    at_cap.state.height = block_height() - 144;
+    at_cap.state.target_bits = 0x1f00_ffff;
+    let built_at_cap = scenario(at_cap).unwrap();
+    assert_eq!(
+        built_at_cap.claim.plan.target_bits,
+        built_at_cap.claim.plan.next_target_bits
+    );
+    accepts(&built_at_cap.claim);
+
+    let mut options = ScenarioOptions::default();
+    options.state.height = block_height() - 145;
+    options.state.target_bits = 0x1f00_ffff;
+    let built = scenario(options).unwrap();
+    let claim_bits = safa::claim_target_bits(0x1f00_ffff, 145 * 600, 4).unwrap();
+    let next_bits = safa::next_state_target_bits(0x1f00_ffff, 145 * 600, 4).unwrap();
+    assert_ne!(claim_bits, next_bits);
+    assert_eq!(built.claim.plan.target_bits, claim_bits);
+    assert_eq!(built.claim.plan.next_target_bits, next_bits);
+    accepts(&built.claim);
+    let mut uncapped_state = built.claim.clone();
+    let mut state = uncapped_state.plan.next_state.clone();
+    state[8..12].copy_from_slice(&claim_bits.to_le_bytes());
+    *commitment_mut(&mut uncapped_state.transaction.outputs[0]) = state;
+    refuses(&uncapped_state);
+}
+#[test]
+fn noncanonical_and_five_byte_leaf_bits_are_refused() {
+    let built = default_scenario();
+    let mut noncanonical = built.claim.clone();
+    set_unlock_raw_leaf_bits(
+        &mut noncanonical,
+        &built.covenant,
+        &built.claim.plan.preimage,
+        &built.claim.plan.payout_hash,
+        &0x2080_0000u32.to_le_bytes(),
+        &built.proof,
+    );
+    refuses(&noncanonical);
+    let mut five_byte = built.claim.clone();
+    let mut extended = built.claim.plan.target_bits.to_le_bytes().to_vec();
+    extended.push(0);
+    set_unlock_raw_leaf_bits(
+        &mut five_byte,
+        &built.covenant,
+        &built.claim.plan.preimage,
+        &built.claim.plan.payout_hash,
+        &extended,
+        &built.proof,
+    );
+    refuses(&five_byte);
+}
+#[test]
+fn header_meeting_t_claim_but_above_leaf_target_is_refused() {
+    let harder = 0x2000_0100;
+    let mut options = ScenarioOptions::default();
+    let vault = Vault {
+        category: options.category.clone(),
+        value: options.value,
+        token_amount: options.token_amount,
+        commitment: safa::encode_state(&options.state).unwrap(),
+    };
+    let mut leaf = safa::claim_leaf(
+        &options.covenant,
+        &vault,
+        &options.payout,
+        options.split.as_ref(),
+        options.height,
+    )
+    .unwrap();
+    let t_claim = safa::expand_token_target(leaf.target_bits).unwrap();
+    let leaf_target = safa::expand_token_target(harder).unwrap();
+    assert!(leaf_target.cmp(&t_claim).is_lt());
+    leaf.leaf.target_bits = harder;
+    leaf.target_bits = harder;
+    leaf.leaf_hash = safa::leaf_hash(&leaf.leaf).unwrap();
+    let leaves = vec![
+        safa::TreeLeaf {
+            category: leaf.leaf.category.clone(),
+            hash: leaf.leaf_hash.clone(),
+        },
+        safa::TreeLeaf {
+            category: vec![0x30; 32],
+            hash: safa::hash256(&[0xa0, 0]),
+        },
+    ];
+    let tree = safa::build_tree(&leaves).unwrap();
+    let coinbase = make_coinbase(
+        options.height,
+        &safa::commitment_output(&tree.root, tree.height, tree.salt),
+        &options.payouts,
+        None,
+    );
+    let coinbase_branch = vec![safa::hash256(&[0xbb, 0])];
+    let root = safa::coinbase_merkle_root(&coinbase.coinbase, &coinbase_branch);
+    let mut header = [
+        &0x2000_0000u32.to_le_bytes()[..],
+        &[0x55; 32],
+        &root,
+        &options.time.to_le_bytes(),
+        &options.bits.to_le_bytes(),
+        &[0; 4],
+    ]
+    .concat();
+    let nonce = (0u32..)
+        .find(|nonce| {
+            header[76..80].copy_from_slice(&nonce.to_le_bytes());
+            let hash = safa::BigInt::from_bytes_le(&safa::hash256(&header));
+            hash.cmp(&leaf_target).is_gt() && hash.cmp(&t_claim).is_le()
+        })
+        .unwrap();
+    header[76..80].copy_from_slice(&nonce.to_le_bytes());
+    let proof = safa::encode_proof(&safa::Proof {
+        header,
+        height: tree.height,
+        salt: tree.salt,
+        aux_branch: tree.branches[0].clone(),
+        head: coinbase.head,
+        tail: coinbase.tail,
+        coinbase_branch,
+    })
+    .unwrap();
+    options.leaf_target_bits = Some(harder);
+    let mut claim = safa::build_claim(
+        &options.covenant,
+        &Outpoint {
+            txid: safa::hash256(b"vault outpoint"),
+            vout: 0,
+        },
+        &vault,
+        &options.payout,
+        None,
+        &proof,
+        1,
+        None,
+    )
+    .unwrap();
+    let preimage = claim.plan.preimage.clone();
+    let payout_hash = claim.plan.payout_hash.clone();
+    set_unlock(
+        &mut claim,
+        &options.covenant,
+        &preimage,
+        &payout_hash,
+        harder,
+        &proof,
+    );
+    refuses(&claim);
 }
 /// After chipnet's switch the fallback band opens 4,032 ten-minute blocks'
 /// worth of ticks after the state's block: 40,320 one-minute blocks, not
@@ -1232,7 +1448,7 @@ fn full_10000_byte_unlock_passes() {
     );
     // The largest coinbase a claim carries at the deepest branches.
     let proof = safa::decode_proof(&scenario.proof).unwrap();
-    assert_eq!(proof.head.len() + 53 + proof.tail.len(), 7129);
+    assert_eq!(proof.head.len() + 53 + proof.tail.len(), 7077);
     accepts(&scenario.claim);
 }
 #[test]
@@ -1247,7 +1463,7 @@ fn metrics_empty_branches() {
         ..Default::default()
     })
     .unwrap();
-    metrics(&scenario.claim, (1639, 126_260, 1_344_000, 41, 840));
+    metrics(&scenario.claim, (1691, 140_594, 1_385_600, 41, 866));
     assert!(scenario.covenant.redeem_script.len() < 1500);
 }
 #[test]
@@ -1260,7 +1476,7 @@ fn metrics_split() {
         })
         .unwrap()
         .claim,
-        (1773, 140_413, 1_451_200, 54, 907),
+        (1825, 154_748, 1_492_800, 54, 933),
     );
 }
 #[test]
@@ -1274,7 +1490,7 @@ fn metrics_deepest() {
         })
         .unwrap()
         .claim,
-        (3021, 264_883, 2_449_600, 156, 1531),
+        (3073, 279_217, 2_491_200, 156, 1557),
     );
 }
 #[test]
@@ -1290,14 +1506,14 @@ fn metrics_deepest_fallback() {
     options.state.ref_bits = 0x1b04_04cb;
     metrics(
         &scenario(options).unwrap().claim,
-        (3021, 274_493, 2_449_600, 156, 1531),
+        (3073, 297_246, 2_491_200, 156, 1557),
     );
 }
 #[test]
 fn metrics_full_unlock() {
     metrics(
         &full_unlock(10000).unwrap().claim,
-        (10000, 376_539, 8_032_800, 265, 5020),
+        (10000, 390_006, 8_032_800, 264, 5020),
     );
 }
 #[test]
@@ -1313,13 +1529,13 @@ fn metrics_bitcoin_emission_first_and_last_era() {
     };
     metrics(
         &scenario(options(emission.supply_per_thread)).unwrap().claim,
-        (1675, 127_132, 1_372_800, 43, 858),
+        (1727, 141_467, 1_414_400, 43, 884),
     );
     metrics(
         &scenario(options((emission.supply_per_thread >> 33) + 1))
             .unwrap()
             .claim,
-        (1675, 198_296, 1_372_800, 43, 858),
+        (1727, 212_631, 1_414_400, 43, 884),
     );
     // The smallest claim, no other token, in the last era.
     metrics(
@@ -1329,6 +1545,6 @@ fn metrics_bitcoin_emission_first_and_last_era() {
         })
         .unwrap()
         .claim,
-        (1643, 197_474, 1_347_200, 41, 842),
+        (1695, 211_808, 1_388_800, 41, 868),
     );
 }

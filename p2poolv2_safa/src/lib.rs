@@ -35,16 +35,17 @@ pub const MARKET_MIN_SHARE_SATS: u64 = 1_000;
 /// asks: the only spend besides a claim, so nobody can take a vault's
 /// satoshis and moving its outpoint costs 8,000 that stay in it.
 pub const TOP_UP_MIN_SATS: u64 = 8_000;
-/// A claim's target eases by at most this many ticks since the thread's
-/// state: 288 ten-minute blocks, two days (CHIP-2025-03 counts block time in
-/// ticks, 600 a ten-minute block and 60 a one-minute one).
+/// The retired market covenant's target-easing cap in ticks: 288 ten-minute
+/// blocks, two days (CHIP-2025-03 counts block time in ticks, 600 a ten-minute
+/// block and 60 a one-minute one).
 pub const EASE_CAP_TICKS: u64 = 288 * 600;
-/// The fewest threads a deployment may have. A thread takes at most one
-/// claim per block, so on ten-minute blocks the ticks since its last claim
-/// are at least 600, and with one thread the easing factor
-/// `min(dt, 172800) * 5000 / (threads * 600) + 5000` is then at least 10000:
-/// the target could ease but never harden. (Claims a one-minute block apart
-/// harden it even with one thread, ×0.55; the minimum stays 2.)
+/// SplitCap-ASERT's half-life in ticks: six hours.
+pub const TOKEN_ASERT_HALF_LIFE_TICKS: u64 = 21_600;
+/// SplitCap-ASERT's next-state tick cap: one day. A claim's own target uses
+/// the uncapped ticks since the state; the target written to the next state
+/// caps those ticks here.
+pub const TOKEN_STATE_CAP_TICKS: u64 = 86_400;
+/// The fewest threads a deployment may have.
 pub const MIN_THREADS: u32 = 2;
 pub const MAX_THREADS: u32 = 63;
 /// The fallback band applies from this many ticks after the state's block:
@@ -58,5 +59,9 @@ pub const MAX_UNLOCKING_BYTES: usize = 10_000;
 pub const MIN_FEE_RATE: u32 = 1;
 pub const MAX_FEE_RATE: u32 = 3;
 pub const LOCKTIME_THRESHOLD: u32 = 500_000_000;
-/// Maximum transaction bytes besides the proof, redeem script, and its push.
-pub const CLAIM_FIXED_BYTES: usize = 577;
+/// Maximum transaction bytes besides the proof, redeem script, and its push
+/// for this covenant (includes the 4-byte `leaf_bits` push and its length).
+pub const CLAIM_FIXED_BYTES: usize = 582;
+/// Maximum transaction bytes besides the proof, redeem script, and its push
+/// for the retired market covenant (2026-10-29 chipnet, 3-argument unlock).
+pub const LEGACY_CLAIM_FIXED_BYTES: usize = 577;

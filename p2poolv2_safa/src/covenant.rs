@@ -13,9 +13,10 @@ use libauth::{
 };
 
 use crate::{
-    BigInt, CLAIM_FIXED_BYTES, Input, MARKET_REWARD_DIVISOR, MAX_THREADS, MIN_THREADS, Output,
-    Shares, TransactionCommon, hash256, market_split_shares, max_token_target, pow_limit,
-    set_compact, split_shares,
+    BigInt, CLAIM_FIXED_BYTES, Input, LEGACY_CLAIM_FIXED_BYTES, MARKET_REWARD_DIVISOR, MAX_THREADS,
+    MIN_THREADS, Output, Shares, TOKEN_ASERT_HALF_LIFE_TICKS, TOKEN_STATE_CAP_TICKS,
+    TransactionCommon, hash256, market_split_shares, max_token_target, pow_limit, set_compact,
+    split_shares,
 };
 
 pub const SOURCE: &str = include_str!("../safa.cash");
@@ -344,6 +345,11 @@ fn library_source(parameters: &NetworkParameters) -> Result<String, String> {
             ("HARD_DIVISOR", parameters.hard_divisor.to_string()),
             ("EASY_NUMERATOR", parameters.easy_numerator.to_string()),
             ("EASY_DENOMINATOR", parameters.easy_denominator.to_string()),
+            (
+                "TOKEN_ASERT_HALF_LIFE",
+                TOKEN_ASERT_HALF_LIFE_TICKS.to_string(),
+            ),
+            ("MAX_TOKEN_TARGET", max_token_target().to_string()),
         ],
     )
 }
@@ -447,16 +453,17 @@ pub fn create_covenant(
                 ),
                 ("HALF_SUPPLY", (emission.supply_per_thread >> 1).to_string()),
                 ("FIRST_REWARD", emission.first_reward.to_string()),
-                ("MAX_TOKEN_TARGET", max_token_target().to_string()),
+                ("TOKEN_STATE_CAP_TICKS", TOKEN_STATE_CAP_TICKS.to_string()),
             ],
         )?;
         let redeem_script = compile_cash_asm(&format!("{library}\n{main}"))?;
-        let next = fee_constant(&redeem_script);
+        let economics = Economics::Halving(emission);
+        let next = fee_constant(economics, &redeem_script);
         if next == fee_k {
             return Ok(covenant_from_redeem_script(
                 network,
                 threads,
-                Economics::Halving(emission),
+                economics,
                 redeem_script,
             ));
         }
@@ -467,8 +474,12 @@ pub fn create_covenant(
 
 /// The fee constant K a redeem script was compiled with: the claim's fixed
 /// bytes, the script and its push.
-fn fee_constant(redeem_script: &[u8]) -> usize {
-    CLAIM_FIXED_BYTES + push_prefix_length(redeem_script.len()) + redeem_script.len()
+fn fee_constant(economics: Economics, redeem_script: &[u8]) -> usize {
+    let fixed = match economics {
+        Economics::Halving(_) => CLAIM_FIXED_BYTES,
+        Economics::Market { .. } => LEGACY_CLAIM_FIXED_BYTES,
+    };
+    fixed + push_prefix_length(redeem_script.len()) + redeem_script.len()
 }
 
 /// The covenant of a deployment from its redeem script, as
@@ -489,7 +500,7 @@ pub fn covenant_from_redeem_script(
         network: network.into(),
         threads,
         economics,
-        fee_k: fee_constant(&redeem_script),
+        fee_k: fee_constant(economics, &redeem_script),
         redeem_script,
         lock_hash: hash256(&locking_bytecode),
         locking_bytecode,

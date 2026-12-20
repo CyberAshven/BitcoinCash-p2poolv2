@@ -140,7 +140,7 @@ fn rebuilt_pickaxe_tsafa_claim_reproduces_verified_transaction() {
     assert_eq!(output, expected["result"]);
     assert_eq!(
         output["txid"],
-        "8913041025ed3ed8be09b34404de4d9e1161c822deb7d0265ce36bc084e131cb"
+        "04043a5c8fac84a9c2a6c874ee1931b63eef039e7a14d4bc1ef33206d8fba8aa"
     );
 }
 

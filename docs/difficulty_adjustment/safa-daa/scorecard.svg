@@ -1,0 +1,192 @@
+<svg width="1040" height="456" viewBox="0 0 1040 456" xmlns="http://www.w3.org/2000/svg">
+<rect x="0" y="0" width="1040" height="456" fill="#FFFFFF"/>
+<text x="20" y="29" font-family="sans-serif" font-size="18" font-weight="700" fill="#111827">Five-Dimension DAA Trade-Off Scorecard (lower is better)</text>
+<text x="20" y="50" font-family="sans-serif" font-size="12.5" fill="#4B5563">1-minute CHIP-2025-03 blocks (60 ticks/block), 4 threads (ideal = 2,400 ticks / 40 min per thread). Red bars highlight severe trade-offs.</text>
+<text x="236" y="76" font-family="sans-serif" font-size="11.5" font-weight="700" fill="#1F2937">S1 Jitter (std log2 T)</text>
+<text x="394" y="76" font-family="sans-serif" font-size="11.5" font-weight="700" fill="#1F2937">S2 100x Spike (+claims)</text>
+<text x="552" y="76" font-family="sans-serif" font-size="11.5" font-weight="700" fill="#1F2937">S3 Merc Adv (ratio)</text>
+<text x="710" y="76" font-family="sans-serif" font-size="11.5" font-weight="700" fill="#1F2937">S5 14d Burst (+claims)</text>
+<text x="868" y="76" font-family="sans-serif" font-size="11.5" font-weight="700" fill="#1F2937">S6 Crash Stall (hours)</text>
+<line x1="616.0" y1="84" x2="616.0" y2="396" stroke="#DC2626" stroke-width="1.4" stroke-dasharray="4,3"/>
+<text x="616.0" y="411" text-anchor="middle" font-family="sans-serif" font-size="10.5" font-weight="600" fill="#DC2626">1.0x parity (above = profitable)</text>
+<rect x="12" y="86" width="1016" height="27" rx="4" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1"/>
+<text x="224" y="104" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="700" fill="#065F46">SplitCap-ASERT (6h, state 1d)</text>
+<rect x="236" y="93" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="93" width="31.1" height="14" rx="3" fill="#059669"/>
+<text x="337" y="104" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.276</text>
+<rect x="394" y="93" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="93" width="16.1" height="14" rx="3" fill="#059669"/>
+<text x="495" y="104" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+60.5</text>
+<rect x="552" y="93" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="552" y="93" width="56.4" height="14" rx="3" fill="#059669"/>
+<text x="653" y="104" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.88x</text>
+<rect x="710" y="93" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="93" width="6.3" height="14" rx="3" fill="#059669"/>
+<text x="811" y="104" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+34.0</text>
+<rect x="868" y="93" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="93" width="11.8" height="14" rx="3" fill="#059669"/>
+<text x="969" y="104" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">17.2h</text>
+<text x="224" y="132" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="500" fill="#111827">SplitCap-ASERT (12h, state 2d)</text>
+<rect x="236" y="121" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="121" width="21.6" height="14" rx="3" fill="#0284c7"/>
+<text x="337" y="132" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.191</text>
+<rect x="394" y="121" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="121" width="30.0" height="14" rx="3" fill="#0284c7"/>
+<text x="495" y="132" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+112.5</text>
+<rect x="552" y="121" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="552" y="121" width="49.7" height="14" rx="3" fill="#0284c7"/>
+<text x="653" y="132" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.78x</text>
+<rect x="710" y="121" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="121" width="11.6" height="14" rx="3" fill="#0284c7"/>
+<text x="811" y="132" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+62.8</text>
+<rect x="868" y="121" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="121" width="18.4" height="14" rx="3" fill="#0284c7"/>
+<text x="969" y="132" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">26.8h</text>
+<rect x="12" y="142" width="1016" height="27" rx="4" fill="#F9FAFB"/>
+<text x="224" y="160" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="500" fill="#111827">PerClaim-ASERT (4h, cap 2d)</text>
+<rect x="236" y="149" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="149" width="38.9" height="14" rx="3" fill="#2563eb"/>
+<text x="337" y="160" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.345</text>
+<rect x="394" y="149" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="149" width="10.9" height="14" rx="3" fill="#2563eb"/>
+<text x="495" y="160" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+41.0</text>
+<rect x="552" y="149" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="552" y="149" width="57.8" height="14" rx="3" fill="#2563eb"/>
+<text x="653" y="160" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.90x</text>
+<rect x="710" y="149" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="149" width="13.0" height="14" rx="3" fill="#2563eb"/>
+<text x="811" y="160" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+70.5</text>
+<rect x="868" y="149" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="149" width="9.4" height="14" rx="3" fill="#2563eb"/>
+<text x="969" y="160" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">13.7h</text>
+<text x="224" y="188" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="500" fill="#111827">PerClaim-ASERT (6h, cap 2d)</text>
+<rect x="236" y="177" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="177" width="31.1" height="14" rx="3" fill="#0d9488"/>
+<text x="337" y="188" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.276</text>
+<rect x="394" y="177" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="177" width="16.1" height="14" rx="3" fill="#0d9488"/>
+<text x="495" y="188" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+60.5</text>
+<rect x="552" y="177" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="552" y="177" width="56.4" height="14" rx="3" fill="#0d9488"/>
+<text x="653" y="188" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.88x</text>
+<rect x="710" y="177" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="177" width="12.9" height="14" rx="3" fill="#0d9488"/>
+<text x="811" y="188" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+70.0</text>
+<rect x="868" y="177" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="177" width="11.8" height="14" rx="3" fill="#0d9488"/>
+<text x="969" y="188" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">17.2h</text>
+<rect x="12" y="198" width="1016" height="27" rx="4" fill="#F9FAFB"/>
+<text x="224" y="216" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="500" fill="#111827">PerClaim-ASERT (1h, cap 6h)</text>
+<rect x="236" y="205" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="205" width="79.8" height="14" rx="3" fill="#7c3aed"/>
+<text x="337" y="216" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.707</text>
+<rect x="394" y="205" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="205" width="2.9" height="14" rx="3" fill="#7c3aed"/>
+<text x="495" y="216" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+10.9</text>
+<rect x="552" y="205" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="552" y="205" width="74.5" height="14" rx="3" fill="#DC2626"/>
+<text x="653" y="216" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">1.16x</text>
+<rect x="710" y="205" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="205" width="2.9" height="14" rx="3" fill="#7c3aed"/>
+<text x="811" y="216" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+8.3</text>
+<rect x="868" y="205" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="205" width="4.2" height="14" rx="3" fill="#7c3aed"/>
+<text x="969" y="216" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">6.1h</text>
+<text x="224" y="244" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="500" fill="#111827">SAFA-linear</text>
+<rect x="236" y="233" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="233" width="87.4" height="14" rx="3" fill="#d97706"/>
+<text x="337" y="244" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.774</text>
+<rect x="394" y="233" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="233" width="2.9" height="14" rx="3" fill="#d97706"/>
+<text x="495" y="244" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+3.2</text>
+<rect x="552" y="233" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="552" y="233" width="86.7" height="14" rx="3" fill="#DC2626"/>
+<text x="653" y="244" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">1.35x</text>
+<rect x="710" y="233" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="233" width="2.9" height="14" rx="3" fill="#d97706"/>
+<text x="811" y="244" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+1.4</text>
+<rect x="868" y="233" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="233" width="8.6" height="14" rx="3" fill="#d97706"/>
+<text x="969" y="244" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">12.6h</text>
+<rect x="12" y="254" width="1016" height="27" rx="4" fill="#F9FAFB"/>
+<text x="224" y="272" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="500" fill="#111827">Asym-ASERT (4h/12h, cap 2d)</text>
+<rect x="236" y="261" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="261" width="32.9" height="14" rx="3" fill="#db2777"/>
+<text x="337" y="272" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.291</text>
+<rect x="394" y="261" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="261" width="9.1" height="14" rx="3" fill="#db2777"/>
+<text x="495" y="272" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+34.0</text>
+<rect x="552" y="261" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<text x="558" y="272" font-family="sans-serif" font-size="10.5" fill="#6B7280">N/A (0% on)</text>
+<rect x="710" y="261" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="261" width="2.9" height="14" rx="3" fill="#db2777"/>
+<text x="811" y="272" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+15.2</text>
+<rect x="868" y="261" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="261" width="20.8" height="14" rx="3" fill="#db2777"/>
+<text x="969" y="272" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">30.4h</text>
+<text x="224" y="300" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="500" fill="#111827">Anchored-ASERT (6h)</text>
+<rect x="236" y="289" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="289" width="31.3" height="14" rx="3" fill="#dc2626"/>
+<text x="337" y="300" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.277</text>
+<rect x="394" y="289" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="289" width="16.1" height="14" rx="3" fill="#dc2626"/>
+<text x="495" y="300" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+60.4</text>
+<rect x="552" y="289" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="552" y="289" width="55.0" height="14" rx="3" fill="#dc2626"/>
+<text x="653" y="300" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.86x</text>
+<rect x="710" y="289" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="289" width="92.5" height="14" rx="3" fill="#DC2626"/>
+<text x="811" y="300" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+501.0</text>
+<rect x="868" y="289" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="289" width="11.8" height="14" rx="3" fill="#dc2626"/>
+<text x="969" y="300" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">17.3h</text>
+<rect x="12" y="310" width="1016" height="27" rx="4" fill="#F9FAFB"/>
+<text x="224" y="328" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="500" fill="#111827">Anchored-ASERT (2d)</text>
+<rect x="236" y="317" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="317" width="10.5" height="14" rx="3" fill="#991b1b"/>
+<text x="337" y="328" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.093</text>
+<rect x="394" y="317" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="317" width="87.5" height="14" rx="3" fill="#DC2626"/>
+<text x="495" y="328" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+328.3</text>
+<rect x="552" y="317" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<text x="558" y="328" font-family="sans-serif" font-size="10.5" fill="#6B7280">N/A (0% on)</text>
+<rect x="710" y="317" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="317" width="64.4" height="14" rx="3" fill="#DC2626"/>
+<text x="811" y="328" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+348.9</text>
+<rect x="868" y="317" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="317" width="40.6" height="14" rx="3" fill="#DC2626"/>
+<text x="969" y="328" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">59.2h</text>
+<text x="224" y="356" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="500" fill="#111827">PerClaim-ASERT (2d, cap 2d)</text>
+<rect x="236" y="345" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="345" width="10.5" height="14" rx="3" fill="#64748b"/>
+<text x="337" y="356" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.093</text>
+<rect x="394" y="345" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="345" width="87.7" height="14" rx="3" fill="#DC2626"/>
+<text x="495" y="356" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+329.0</text>
+<rect x="552" y="345" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<text x="558" y="356" font-family="sans-serif" font-size="10.5" fill="#6B7280">N/A (0% on)</text>
+<rect x="710" y="345" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="345" width="4.6" height="14" rx="3" fill="#64748b"/>
+<text x="811" y="356" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+25.0</text>
+<rect x="868" y="345" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="345" width="42.6" height="14" rx="3" fill="#DC2626"/>
+<text x="969" y="356" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">62.1h</text>
+<rect x="12" y="366" width="1016" height="27" rx="4" fill="#F9FAFB"/>
+<text x="224" y="384" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="500" fill="#111827">CW-144 (2017 BCH ref)</text>
+<rect x="236" y="373" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="236" y="373" width="12.3" height="14" rx="3" fill="#9333ea"/>
+<text x="337" y="384" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.109</text>
+<rect x="394" y="373" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="394" y="373" width="75.0" height="14" rx="3" fill="#DC2626"/>
+<text x="495" y="384" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+281.3</text>
+<rect x="552" y="373" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="552" y="373" width="49.6" height="14" rx="3" fill="#9333ea"/>
+<text x="653" y="384" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">0.78x</text>
+<rect x="710" y="373" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="710" y="373" width="7.9" height="14" rx="3" fill="#9333ea"/>
+<text x="811" y="384" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">+42.7</text>
+<rect x="868" y="373" width="96" height="14" rx="3" fill="#E5E7EB"/>
+<rect x="868" y="373" width="88.1" height="14" rx="3" fill="#DC2626"/>
+<text x="969" y="384" font-family="sans-serif" font-size="11" font-weight="600" fill="#1F2937">128.5h</text>
+<text x="20" y="442" font-family="sans-serif" font-size="11" fill="#6B7280">Highlighted row: selected design SplitCap-ASERT (HL = 6h, state cap = 1d). CW-144 is a historical benchmark only (cannot fit in a 40-byte CashTokens NFT).</text>
+</svg>

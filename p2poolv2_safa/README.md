@@ -47,14 +47,10 @@ cargo safa params deployment.json
 
 A deployment has 2 to 63 `threads` vaults. Compilation and the genesis
 command reject 1, and 64 or more. A thread takes at most one claim per
-block, so on ten-minute blocks a claim is at least 600 ticks after the
-last, and with one thread the easing factor is then never below 1 and the
-target could never harden: a claim in the block after the last keeps it
-(×1), while 2 threads harden it ×0.75 and 4 threads ×0.625 (on one-minute
-blocks a claim in the next block hardens more: ×0.55, ×0.525 and
-×0.5125). With 288 threads the capped easing factor never exceeds 1, so a
-hardened vault cannot recover; the stricter 63-thread maximum leaves room
-for recovery before the cap of 288 ten-minute blocks' worth of ticks. Each vault is
+block; with SplitCap-ASERT's 6-hour half-life (below), a claim one
+ten-minute block after the last hardens the target by about 4.7% (with 4
+threads, `ideal = 2,400` ticks) and a claim one one-minute block after it
+by about 7.2%. Each vault is
 a P2SH32 output of the covenant holding fungible tokens, satoshis, and one
 mutable NFT of the token category whose 16-byte commitment is the thread's
 state:
@@ -73,9 +69,10 @@ No minting NFT exists, so no thread can be added after genesis.
 
 ## The claim
 
-A claim spends exactly one input, the vault, with three unlocking pushes
+A claim spends exactly one input, the vault, with four unlocking pushes
 before the redeem script: the split preimage (69 bytes, or empty for none),
-`payout_hash` (32 bytes) and the proof (canonical `AuxProof` v2:
+`payout_hash` (32 bytes), `leaf_bits` (4-byte canonical compact target
+committed in the leaf), and the proof (canonical `AuxProof` v2:
 `"CTMP" 02 | header | h | salt | aux_branch | cb_head | cb_tail | d |
 cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
 
@@ -91,27 +88,29 @@ cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
    coinbase's own block or before it, and is final at most ten one-minute
    blocks after it. It requires `state_height < H`, so a height is never
    reused;
-2. eases the state's target by the chain time since the last claim, the
-   SAFA draft's DAA counted in ticks with its age capped at 288 ten-minute
-   blocks' worth: with `dt` the ticks from block `state_height` to block
-   `H` by the pinned switch,
-   `target × (⌊min(dt, 172,800) × 5000 / (threads × 600)⌋ + 5000) / 10000`,
-   clamped to 1 and `0x7fffff << 232`, rounded down to canonical token
-   bits (`3 ≤ exp ≤ 32`, `0 < mantissa < 0x800000`). While blocks are ten
-   minutes `dt` is `600 × (H − state_height)` and this is the draft's
-   `⌊min(H − state_height, 288) × 5000 / threads⌋`. These bits are the
-   claim's target and the next state's;
+2. adjusts the state's target using **SplitCap-ASERT** (Functions 23 and 24,
+   reusing Function 6's fixed-point cubic `2^x`,
+   [DAA analysis](../docs/difficulty_adjustment/safa-daa-analysis.md)): with
+   `dt` the ticks from block `state_height` to block `H` by the pinned
+   switch, `ideal = threads × 600` ticks and `half_life = 21,600` ticks
+   (6 hours), `T_claim` scales the expanded state target by
+   `2^((dt − ideal) / half_life)` (uncapped `dt`), while `T_next` caps `dt`
+   at `86,400` ticks (1 day). Both clamp to `[1, 0x7fffff << 232]` and
+   round down to canonical token bits (`3 ≤ exp ≤ 32`,
+   `0 < mantissa < 0x800000`). When `dt ≤ 86,400`, `T_claim == T_next` and
+   Function 24 runs once. It verifies `leaf_bits` is 4 canonical bytes
+   with `expand(leaf_bits) ≤ expand(T_claim)`;
 3. rebuilds the 169-byte leaf from introspection: the category (wire
    order), `HASH256` of the vault's locking bytecode, `HASH256` of its
-   current commitment, `payout_hash`, the claim's target bits and `ext`
+   current commitment, `payout_hash`, `leaf_bits` and `ext`
    (zero, or `SHA256` of the revealed split preimage, checked canonical);
 4. finds the slot `u32le(SHA256(02 ‖ salt ‖ category)[0..4]) mod 2^h`,
    folds the aux branch with `SHA256(01 ‖ left ‖ right)`, rebuilds the
    53-byte output 0 `OP_RETURN "CTMM" 02 root h salt`, hashes
    `cb_head ‖ output 0 ‖ cb_tail` (a tail of at least 4 bytes), folds the
    coinbase branch at index 0 to the header's merkle root, and requires
-   `HASH256(header)`, read as an unsigned number, to be at most the claim's
-   target. The header's own nBits never set the token's target;
+   `HASH256(header)`, read as an unsigned number, to be at most
+   `expand(leaf_bits)`. The header's own nBits never set the token's target;
 5. checks the header's nBits against BCH's aserti3-2d at `H`, as BCHN's
    `CalculateASERT` computes it with CHIP-2025-03's ticks (a truncating
    division for the exponent, a flooring shift for its integer part, BCHN's
@@ -142,8 +141,8 @@ cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
      easy side, as `docs/merge-mining.md` says. Its `min(⌊Δh / 288⌋, 4)` is
      always 4 from `Δh = 4,032` (where `⌊Δh / 288⌋` is already 14), so the
      covenant shifts by a constant 4;
-6. writes the next state: the same thread, `H`, the claim's target bits and
-   the header's nBits;
+6. writes the next state: the same thread, `H`, `T_next` (never
+   `leaf_bits`) and the header's nBits;
 7. pays the reward of the vault's era (Function 18): with `supply` and
    `first_reward` the deployment's constants, a vault holding `T` tokens
    with `supply >> (n + 1) < T ≤ supply >> n` is in era `n` and pays
@@ -163,13 +162,15 @@ cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
    (there is no other input), and the vault output keeps at least the
    800-satoshi token dust, so a claim never leaves a vault that will not
    relay. `S = K + |proof|`, with
-   `K = 580 + redeem script length`: the most bytes the claim has besides
-   the proof (version, input, outpoint, a 3-byte unlocking length,
-   sequence, output count, the 104-byte vault output, three 87-byte token
-   outputs to scripts of at most 35 bytes, lock time, the split, payout
-   and proof push overheads, the redeem script and its push) plus the
-   53-byte commitment output the proof leaves out, as agreed. The claim's
-   real size is always below `S`, so 1 sat/byte relays.
+   `K = 585 + redeem script length` (`CLAIM_FIXED_BYTES = 582` plus the
+   3-byte push prefix; the retired market covenant used `577`): the most
+   bytes the claim has besides the proof (version, input, outpoint, a
+   3-byte unlocking length, sequence, output count, the 104-byte vault
+   output, three 87-byte token outputs to scripts of at most 35 bytes, lock
+   time, the split, payout, 4-byte `leaf_bits` and proof push overheads,
+   the redeem script and its push) plus the 53-byte commitment output the
+   proof leaves out, as agreed. The claim's real size is always below `S`,
+   so 1 sat/byte relays.
 
 Work jobs and donation work carry `ext = 0`: their leaves pay one script
 (the donation's or the operator's) as the miner, with no split.
@@ -210,30 +211,30 @@ first era; the last three use Bitcoin's (below):
 
 | Claim | Unlocking bytes | Op-cost / limit | Hash iterations / limit |
 |---|---|---|---|
-| `h` 0, `d` 0, no split | 1,639 | 126,260 / 1,344,000 | 41 / 840 |
-| `h` 1, `d` 1, split | 1,773 | 140,413 / 1,451,200 | 54 / 907 |
-| `h` 16, `d` 25, split | 3,021 | 264,883 / 2,449,600 | 156 / 1,531 |
-| `h` 16, `d` 25, split, fallback band | 3,021 | 274,493 / 2,449,600 | 156 / 1,531 |
-| `h` 16, `d` 25, split, 10,000-byte unlock | 10,000 | 376,539 / 8,032,800 | 265 / 5,020 |
-| Bitcoin's emission, first era, `h` 1, `d` 0 | 1,675 | 127,132 / 1,372,800 | 43 / 858 |
-| Bitcoin's emission, last era, `h` 1, `d` 0 | 1,675 | 198,296 / 1,372,800 | 43 / 858 |
-| Bitcoin's emission, last era, `h` 0, `d` 0 | 1,643 | 197,474 / 1,347,200 | 41 / 842 |
+| `h` 0, `d` 0, no split | 1,691 | 140,594 / 1,385,600 | 41 / 866 |
+| `h` 1, `d` 1, split | 1,825 | 154,748 / 1,492,800 | 54 / 933 |
+| `h` 16, `d` 25, split | 3,073 | 279,217 / 2,491,200 | 156 / 1,557 |
+| `h` 16, `d` 25, split, fallback band | 3,073 | 297,246 / 2,491,200 | 156 / 1,557 |
+| `h` 16, `d` 25, split, 10,000-byte unlock | 10,000 | 390,006 / 8,032,800 | 264 / 5,020 |
+| Bitcoin's emission, first era, `h` 1, `d` 0 | 1,727 | 141,467 / 1,414,400 | 43 / 884 |
+| Bitcoin's emission, last era, `h` 1, `d` 0 | 1,727 | 212,631 / 1,414,400 | 43 / 884 |
+| Bitcoin's emission, last era, `h` 0, `d` 0 | 1,695 | 211,808 / 1,388,800 | 41 / 868 |
 
 Function 18 halves once for each era, so a claim in the last era, 32
 halvings in, costs about 71,000 more than one in the first. The redeem
-script is 1,412 bytes on chipnet and on mainnet with 4 threads and
-Bitcoin's emission (it varies by a few bytes with the constants), so K is
-1,992. The highest share measured is the smallest claim in the last era:
-14.7% of the operation-cost limit. The deepest claim uses 10.2% of the
-hashing limit. The largest coinbase a claim can carry is the 10,000-byte
-unlocking limit less the redeem script, the other pushes and the proof's
-other parts: 7,129 bytes at the deepest branches (`h` 16, `d` 25),
-measured. P2Pool's token shares keep the coinbase within 3,072 bytes.
+script is 1,459 bytes on chipnet with 4 threads and Bitcoin's emission (it
+varies by a few bytes with the constants), so K is 2,044. The highest share
+measured is the smallest claim in the last era: 15.3% of the operation-cost
+limit. The deepest claim uses 10.0% of the hashing limit. The largest
+coinbase a claim can carry is the 10,000-byte unlocking limit less the
+redeem script, the other pushes and the proof's other parts: 7,077 bytes at
+the deepest branches (`h` 16, `d` 25), measured. P2Pool's token shares keep
+the coinbase within 3,072 bytes.
 
-Removing the market took the AMM's trade rule and its share pricing out of
-the redeem script: with the halving loop and the top-up rule in their
-place it is 25 bytes shorter than the market covenant compiled for the
-same chipnet pin (1,437 bytes, K 2,017).
+Switching from the draft's linear rule to SplitCap-ASERT with `leaf_bits`
+adds 47 bytes over the no-market linear covenant (1,412 bytes, K 1,992) and
+22 bytes over the market covenant compiled for the same chipnet pin (1,437
+bytes, K 2,017), because Function 23 reuses the fixed-point cubic `2^x`.
 
 ## What the tests check
 
@@ -341,15 +342,16 @@ cargo safa claimer claimer.json               # follow a vault and claim pool wi
 the reward of era 0, at most half the supply. A deployment with
 `virtual_sats` belongs to the retired market covenant and is refused.
 
-`leaf` takes `{"vault_commitment","height","payout_script","split"}`, where
-`split` is optional: `{"donation_bps","donation_script","fee_bps","fee_script"}`.
+`leaf` takes `{"vault_commitment","height","payout_script","split","leaf_target_bits"}`, where
+`split` and `leaf_target_bits` (8 hex digits, at or harder than `T_claim`)
+are optional; `split` is `{"donation_bps","donation_script","fee_bps","fee_script"}`.
 Its `token` object is the JSON that `p2poolv2_cli bch-auxpow build` and
-`verify` read. The target eases with the height, so a miner asks for the
-leaf of the height it mines; `height_delta` and `tick_delta` are the
-blocks and the ticks since the state that it eased by.
+`verify` read. The target adjusts with height, so a miner asks for the
+leaf of the height it mines; `height_delta`, `tick_delta` and
+`next_target_bits` report the span and the next-state target.
 
-`claim` takes `{"outpoint":{"txid","vout"},"vault":{"value_sats","token_amount","commitment"},"payout_script","split","proof","fee_rate","locktime"}`
-(`fee_rate` 1 to 3, default 1; `locktime` defaults to the coinbase
+`claim` takes `{"outpoint":{"txid","vout"},"vault":{"value_sats","token_amount","commitment"},"payout_script","split","leaf_target_bits","proof","fee_rate","locktime"}`
+(`leaf_target_bits` defaults to `T_claim`; `fee_rate` 1 to 3, default 1; `locktime` defaults to the coinbase
 block's lock height, which is the lowest the covenant takes: the block
 height while blocks are ten minutes, see
 [one-minute blocks](#one-minute-blocks-chip-2025-03)). It refuses a claim the covenant would refuse. The transaction needs
@@ -443,9 +445,11 @@ win on a thread whose emission is over is dropped.
 
 The claimer saves a prepared transaction before `sendrawtransaction`.
 Success immediately moves its vault to the claim's output 0 and atomically
-updates only the matching token entry's `safa.state`, without waiting for
-confirmation. Every externally observed commitment change also updates
-that state. Other tokens and fields are preserved. Writes use a flushed
+updates only the matching token entry's generic `state_hash` and
+`target_bits` (the next height's `T_claim`), without waiting for
+confirmation. Legacy entries carrying a `safa` object are refused. Every
+externally observed commitment change also updates those fields. Other
+tokens and fields are preserved. Writes use a flushed
 temporary file in the same directory and atomic replacement, so P2Pool's
 mtime reload never reads a partial file. A stable token-file sidecar lock
 serializes updates from claimers for different categories. A rejection triggers chain
@@ -675,9 +679,9 @@ redeem script, K, locking bytecode and `lock_hash` before any funding; the
 tests check it reproduces byte for byte. The covenant does not depend on
 the category, so the real funding txid changes only the leaves.
 
-For these parameters the covenant has a 1,412-byte redeem script (K
-1,992), `lock_hash` `34e6ebeb…b48391` and the address
-`bchtest:rv3hzhdt8zuxgyzsdtjx5at2hyzm8vjzyqhrhamas7y634d8hg6gcacreh44s`,
+For these parameters the covenant has a 1,459-byte redeem script (K
+2,044), `lock_hash` `35b00c2d…c2d8ea` and the address
+`bchtest:rvr3w62wuddg8csk82gaee6np7r5a008mxkq4pr72l2rwhu9hwgxwks4skzv4`,
 with chipnet's one-minute switch pinned. Use the regenerated fixture
 before any genesis: a deployed covenant cannot be replaced. Proofs built for another `lock_hash`
 must be rebuilt and mined again, because the leaf, root, coinbase and
@@ -696,9 +700,9 @@ cargo safa claim deployment.json p2poolv2_safa/test_data/tsafa-chipnet-claim.jso
 ```
 
 The command verifies the complete transaction in the standard BCH 2026 VM:
-txid `8913041025ed3ed8be09b34404de4d9e1161c822deb7d0265ce36bc084e131cb`,
-2,157 bytes, a 2,248-satoshi fee within a 2,248-byte size bound, height
-329,001 and target `2001bffe`. Its 5,000,000,000-unit reward pays
+txid `04043a5c8fac84a9c2a6c874ee1931b63eef039e7a14d4bc1ef33206d8fba8aa`,
+2,209 bytes, a 2,300-satoshi fee within a 2,300-byte size bound, height
+329,001 and target `20011f5e` (`next_target_bits` `20011f5e`). Its 5,000,000,000-unit reward pays
 4,900,500,000 to the miner, 50,000,000 to the donation and 49,500,000 to
 the fee recipient. This is an offline VM check; it was not broadcast or
 accepted by BCHN.
@@ -708,8 +712,8 @@ at least 8,001,155 satoshis: 4 × 2,000,000 for the vaults, a 609-satoshi
 genesis fee at 1 sat/byte (609 bytes, estimated with the largest P2PKH
 signature, a 73-byte ECDSA one, and its key) and 546 satoshis of change.
 0.081 tBCH (8,100,000 satoshis) leaves 99,391 in change. Its txid becomes
-the token category. Each claim then costs its vault `S` (1,992 plus the
-proof, so about 5,300 satoshis for a 3,000-byte coinbase) plus 800
+the token category. Each claim then costs its vault `S` (2,044 plus the
+proof, so about 5,350 satoshis for a 3,000-byte coinbase) plus 800
 satoshis per token output: about 260 to 330 claims per thread, a week or
 so at the DAA's pace, before the seed runs out, estimated, unless someone
 [tops the vault up](#top-ups).
