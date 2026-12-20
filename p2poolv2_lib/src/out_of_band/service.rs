@@ -739,7 +739,8 @@ impl OutOfBand {
     }
 
     /// Hold again the payloads the `undone` blocks had mined. Returns the
-    /// payloads pushed out of a full store to make room.
+    /// payloads pushed out of a full store to make room, and any held
+    /// envelope payloads beaten by a re-held envelope.
     fn hold_again(&mut self, undone: &HashSet<BlockHash>) -> Vec<HeldPayload> {
         let mut pushed = Vec::new();
         let (again, kept): (Vec<Mined>, Vec<Mined>) = std::mem::take(&mut self.mined)
@@ -748,6 +749,17 @@ impl OutOfBand {
         self.mined = kept;
         for mined in again {
             let id = mined.payload.payload.id();
+            let commit = (mined.payload.route == Route::Envelope)
+                .then(|| self.envelopes.get(&id).copied())
+                .flatten();
+            if commit.is_some()
+                && let Ok(held_losers) = self.beats_held(&mined.payload.payload, commit)
+                && !held_losers.is_empty()
+                && mined.payload.payload.size() <= self.held.max_bytes()
+            {
+                let losers = self.drop_held_losers(id, &held_losers);
+                pushed.extend(losers);
+            }
             match self.held.hold(mined.payload) {
                 Ok(out) => {
                     info!(
@@ -874,24 +886,148 @@ impl OutOfBand {
     }
 
     /// Check and hold `raw`. A payload that came in an envelope must match
-    /// an open commit, and keeps that commit's expiry.
+    /// an open commit, and keeps that commit's expiry and draw priority.
     async fn submit(&mut self, raw: &[Vec<u8>], route: Route) -> Result<Accepted, Refused> {
         let payload =
             Payload::from_raw(raw).map_err(|error| Refused::NotAPayload(error.to_string()))?;
-        let id = payload.id();
         let commit = match route {
             Route::Envelope => Some(self.open_commit(&payload)?),
             Route::Local | Route::Note => None,
         };
-        let outcome = self.take(payload, route).await;
-        // Kept with the envelope's route: held, waiting or without a
-        // verdict. A payload kept by another route keeps that route.
-        if let Some(commit) = commit
-            && self.route_of(&id) == Some(Route::Envelope)
-        {
-            self.envelopes.insert(id, commit);
+        self.take(payload, route, commit).await
+    }
+
+    /// Check whether `payload` (with `commit` if it came by envelope) can
+    /// replace every conflicting held payload. Returns the held losers to
+    /// drop if all are beaten, or refuses with the first unbeaten conflict.
+    fn beats_held(&self, payload: &Payload, commit: Option<Commit>) -> Result<Vec<Txid>, Refused> {
+        let own_id = payload.id();
+        if self.held.get(&own_id).is_some() {
+            return Err(Refused::Held(HoldError::AlreadyHeld(own_id).to_string()));
         }
-        outcome
+        let conflicting = self.held.conflicting(payload);
+        for conflict_id in &conflicting {
+            let Some(conflict) = self.held.get(conflict_id) else {
+                continue;
+            };
+            let beaten = matches!(
+                (commit, conflict.route, self.envelopes.get(conflict_id)),
+                (Some(incoming_commit), Route::Envelope, Some(held_commit))
+                    if incoming_commit.beats(held_commit)
+            );
+            if !beaten {
+                let fallback = self
+                    .held
+                    .check(payload)
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| format!("{conflict_id} is held already"));
+                return Err(self.conflict_refusal(commit, *conflict_id, conflict.route, fallback));
+            }
+        }
+        Ok(conflicting)
+    }
+
+    /// Check whether `payload` (with `commit` if it came by envelope) can
+    /// replace every conflicting unspent waiting payload. Returns the
+    /// waiting losers to drop if all are beaten.
+    fn beats_waiting(
+        &self,
+        payload: &Payload,
+        commit: Option<Commit>,
+    ) -> Result<Vec<Txid>, Refused> {
+        let conflicting = self.waiting_payloads.conflicting_unspent(payload);
+        for conflict_id in &conflicting {
+            let Some(conflict) = self.waiting_payloads.get(conflict_id) else {
+                continue;
+            };
+            let beaten = matches!(
+                (commit, conflict.payload.route, self.envelopes.get(conflict_id)),
+                (Some(incoming_commit), Route::Envelope, Some(waiting_commit))
+                    if incoming_commit.beats(waiting_commit)
+            );
+            if !beaten {
+                let fallback = format!("{conflict_id} waits already for the same coin");
+                return Err(self.conflict_refusal(
+                    commit,
+                    *conflict_id,
+                    conflict.payload.route,
+                    fallback,
+                ));
+            }
+        }
+        Ok(conflicting)
+    }
+
+    /// Describe why `conflict_id` blocks an incoming payload.
+    fn conflict_refusal(
+        &self,
+        incoming: Option<Commit>,
+        conflict_id: Txid,
+        conflict_route: Route,
+        fallback: String,
+    ) -> Refused {
+        if let (Some(incoming_commit), Route::Envelope, Some(existing_commit)) =
+            (incoming, conflict_route, self.envelopes.get(&conflict_id))
+        {
+            if incoming_commit.block == existing_commit.block {
+                return Refused::Held(format!("{conflict_id} won the same-block draw"));
+            }
+            if existing_commit.height < incoming_commit.height {
+                return Refused::Held(format!("{conflict_id} was committed in an earlier block"));
+            }
+        }
+        Refused::Held(fallback)
+    }
+
+    /// Whether every unbeaten conflict of `payload` in `self.held` is an
+    /// envelope whose commit beats `commit`.
+    fn beaten_by_held_envelopes(&self, payload: &Payload, commit: Option<Commit>) -> bool {
+        let Some(incoming_commit) = commit else {
+            return false;
+        };
+        let conflicting = self.held.conflicting(payload);
+        if conflicting.is_empty() {
+            return false;
+        }
+        conflicting.iter().all(|conflict_id| {
+            let Some(conflict) = self.held.get(conflict_id) else {
+                return false;
+            };
+            if conflict.route != Route::Envelope {
+                return false;
+            }
+            let Some(held_commit) = self.envelopes.get(conflict_id) else {
+                return false;
+            };
+            incoming_commit.beats(held_commit) || held_commit.beats(&incoming_commit)
+        })
+    }
+
+    /// Remove `loser_ids` from `self.held` without putting them into
+    /// `waiting_payloads`, forgetting their envelopes if unused.
+    fn drop_held_losers(&mut self, winner: Txid, loser_ids: &[Txid]) -> Vec<HeldPayload> {
+        let mut dropped = Vec::with_capacity(loser_ids.len());
+        for loser_id in loser_ids {
+            if let Some(loser) = self.held.remove(loser_id) {
+                info!("Dropped held payload {loser_id}: beaten by envelope {winner}");
+                self.forget_envelope_if_unused(loser_id);
+                dropped.push(loser);
+            }
+        }
+        dropped
+    }
+
+    /// Forget the envelope commit for `id` when `id` is neither kept by
+    /// envelope nor remembered as mined.
+    fn forget_envelope_if_unused(&mut self, id: &Txid) {
+        let is_mined = self
+            .mined
+            .iter()
+            .any(|mined| mined.payload.payload.id() == *id);
+        if self.route_of(id) != Some(Route::Envelope) && !is_mined {
+            self.envelopes.remove(id);
+        }
     }
 
     /// The open commit naming `payload`, which must claim its size.
@@ -939,6 +1075,8 @@ impl OutOfBand {
         };
         for commit in envelope::read_commits(&transactions, tip, height, &self.settings.envelope) {
             if let Some(kept) = self.envelopes.get_mut(&commit.note.id) {
+                // Keep the original confirming block and height so an
+                // expiry-extending commit does not forfeit earlier priority.
                 kept.note.expiry = kept.note.expiry.max(commit.note.expiry);
             }
             self.commits.insert(commit.note.id, commit);
@@ -989,10 +1127,14 @@ impl OutOfBand {
     }
 
     /// Check and hold `payload`.
-    async fn take(&mut self, payload: Payload, route: Route) -> Result<Accepted, Refused> {
-        self.held
-            .check(&payload)
-            .map_err(|error| Refused::Held(error.to_string()))?;
+    async fn take(
+        &mut self,
+        payload: Payload,
+        route: Route,
+        commit: Option<Commit>,
+    ) -> Result<Accepted, Refused> {
+        self.beats_held(&payload, commit)?;
+        self.beats_waiting(&payload, commit)?;
         let id = payload.id();
         if let Some(waiting) = self.waiting_payloads.get(&id) {
             return Err(match waiting.spent {
@@ -1010,7 +1152,7 @@ impl OutOfBand {
         match self.first_look(payload.clone(), route, seen).await {
             Ok(checked) => {
                 self.unchecked.remove(&id);
-                self.place(checked).await
+                self.place(checked, commit).await
             }
             Err(Refused::NoVerdict(reason)) => {
                 let kept = self.keep_unchecked(Unchecked {
@@ -1019,6 +1161,12 @@ impl OutOfBand {
                     seen,
                     tries: 0,
                 });
+                if kept
+                    && let Some(commit) = commit
+                    && self.route_of(&id) == Some(Route::Envelope)
+                {
+                    self.envelopes.insert(id, commit);
+                }
                 Err(Refused::NoVerdict(if kept {
                     format!("{reason}; kept and checked again with the next template")
                 } else {
@@ -1027,6 +1175,7 @@ impl OutOfBand {
             }
             Err(refused) => {
                 self.unchecked.remove(&id);
+                self.forget_envelope_if_unused(&id);
                 // The payment came first: the payload is refused, and the
                 // proof warns the payment's receiver all the same, since
                 // the payload may have gone to other miners too.
@@ -1131,22 +1280,50 @@ impl OutOfBand {
         )
     }
 
-    /// Hold `checked`, a payload that passed its first look, pushing out
-    /// payloads paying less per byte, which then wait; or keep it waiting
-    /// when the store is full of payloads paying as much or more.
-    async fn place(&mut self, checked: (HeldPayload, u64)) -> Result<Accepted, Refused> {
+    /// Hold `checked`, a payload that passed its first look, dropping any
+    /// conflicting envelope rivals it beats (with clean jobs if in work),
+    /// pushing out payloads paying less per byte, which then wait; or keep
+    /// it waiting when the store is full of payloads paying as much or more.
+    async fn place(
+        &mut self,
+        checked: (HeldPayload, u64),
+        commit: Option<Commit>,
+    ) -> Result<Accepted, Refused> {
         let (held, bar) = checked;
+        let id = held.payload.id();
+        let size = held.payload.size();
+        if size > self.held.max_bytes() {
+            return Err(Refused::Held(
+                HoldError::LargerThanStore {
+                    size,
+                    cap: self.held.max_bytes(),
+                }
+                .to_string(),
+            ));
+        }
+        let held_losers = self.beats_held(&held.payload, commit)?;
+        let waiting_losers = self.beats_waiting(&held.payload, commit)?;
         let mut accepted = Accepted {
-            id: held.payload.id(),
+            id,
             txids: held.payload.txids().to_vec(),
-            size: held.payload.size(),
+            size,
             fee: held.fee,
             bar,
             check_ms: held.check_time.as_millis() as u64,
             placed: Placed::Held,
         };
+        let dropped_losers = self.drop_held_losers(id, &held_losers);
+        for loser_id in &waiting_losers {
+            if self.waiting_payloads.remove(loser_id).is_some() {
+                info!("Forgot waiting payload {loser_id}: beaten by envelope {id}");
+                self.forget_envelope_if_unused(loser_id);
+            }
+        }
         match self.held.hold(held.clone()) {
             Ok(pushed) => {
+                if let Some(commit) = commit {
+                    self.envelopes.insert(id, commit);
+                }
                 info!(
                     "Holding payload {} ({} bytes, fee {} sat, bar {bar} sat, checked in {} ms)",
                     accepted.id, accepted.size, accepted.fee, accepted.check_ms
@@ -1158,15 +1335,24 @@ impl OutOfBand {
                     );
                     self.wait(payload.clone(), None);
                 }
-                self.after_removal(&pushed).await;
+                let mut removed = Vec::with_capacity(dropped_losers.len() + pushed.len());
+                removed.extend(dropped_losers);
+                removed.extend(pushed);
+                self.after_removal(&removed).await;
                 Ok(accepted)
             }
             Err(HoldError::Full) => {
+                if let Some(commit) = commit {
+                    self.envelopes.insert(id, commit);
+                }
                 info!(
                     "Payload {} waits: the store is full of payloads paying as much per byte or more",
                     accepted.id
                 );
                 self.wait(held, None);
+                if !dropped_losers.is_empty() {
+                    self.after_removal(&dropped_losers).await;
+                }
                 accepted.placed = Placed::Waiting;
                 Ok(accepted)
             }
@@ -1193,19 +1379,25 @@ impl OutOfBand {
             let Some(waiting) = self.waiting_payloads.get(&id).cloned() else {
                 continue;
             };
-            match self.held.check(&waiting.payload.payload) {
-                Ok(()) => {}
-                Err(HoldError::AlreadyHeld(_)) => {
-                    self.waiting_payloads.remove(&id);
+            let commit = (waiting.payload.route == Route::Envelope)
+                .then(|| self.envelopes.get(&id).copied())
+                .flatten();
+            let held_losers = match self.beats_held(&waiting.payload.payload, commit) {
+                Ok(losers) => losers,
+                Err(_) => {
+                    if self.held.get(&id).is_some()
+                        || self.beaten_by_held_envelopes(&waiting.payload.payload, commit)
+                    {
+                        self.waiting_payloads.remove(&id);
+                        self.forget_envelope_if_unused(&id);
+                    }
                     continue;
                 }
-                // First seen holds: it waits while the payload seen first
-                // holds the coin.
-                Err(_) => continue,
-            }
+            };
             if let Some(spent) = waiting.spent {
                 if self.spend_is_final(&spent, now) {
                     self.waiting_payloads.remove(&id);
+                    self.forget_envelope_if_unused(&id);
                     info!("Forgot payload {id}: the spend of {} is final", spent.coin);
                     continue;
                 }
@@ -1225,7 +1417,18 @@ impl OutOfBand {
                     }
                 }
             }
-            if !self.held.has_room_for(waiting.payload.payload.size()) {
+            let freed: u64 = held_losers
+                .iter()
+                .filter_map(|loser_id| self.held.get(loser_id))
+                .map(|loser| loser.payload.size())
+                .sum();
+            if self
+                .held
+                .bytes()
+                .saturating_sub(freed)
+                .saturating_add(waiting.payload.payload.size())
+                > self.held.max_bytes()
+            {
                 continue;
             }
             let fee = match self.judge(&waiting.payload.payload).await {
@@ -1252,6 +1455,7 @@ impl OutOfBand {
                 }
                 Err(refused) => {
                     self.waiting_payloads.remove(&id);
+                    self.forget_envelope_if_unused(&id);
                     info!("Forgot waiting payload {id}: {refused}");
                     continue;
                 }
@@ -1264,26 +1468,63 @@ impl OutOfBand {
             );
             if fee < bar {
                 self.waiting_payloads.remove(&id);
+                self.forget_envelope_if_unused(&id);
                 info!("Forgot waiting payload {id}: fee {fee} sat is under the bar of {bar} sat");
+                continue;
+            }
+            let Ok(held_losers) = self.beats_held(&waiting.payload.payload, commit) else {
+                continue;
+            };
+            let freed: u64 = held_losers
+                .iter()
+                .filter_map(|loser_id| self.held.get(loser_id))
+                .map(|loser| loser.payload.size())
+                .sum();
+            if self
+                .held
+                .bytes()
+                .saturating_sub(freed)
+                .saturating_add(waiting.payload.payload.size())
+                > self.held.max_bytes()
+            {
                 continue;
             }
             let Some(waiting) = self.waiting_payloads.remove(&id) else {
                 continue;
             };
+            let dropped_losers = self.drop_held_losers(id, &held_losers);
             match self.held.hold(HeldPayload {
                 fee,
                 ..waiting.payload
             }) {
-                Ok(_) => info!("Holding payload {id} after waiting"),
-                Err(error) => info!("Forgot waiting payload {id}: {error}"),
+                Ok(_) => {
+                    info!("Holding payload {id} after waiting");
+                    if !dropped_losers.is_empty() {
+                        self.after_removal(&dropped_losers).await;
+                    }
+                }
+                Err(error) => {
+                    self.forget_envelope_if_unused(&id);
+                    info!("Forgot waiting payload {id}: {error}");
+                    if !dropped_losers.is_empty() {
+                        self.after_removal(&dropped_losers).await;
+                    }
+                }
             }
         }
         for id in self.unchecked.in_look_order() {
             let Some(unchecked) = self.unchecked.get(&id).cloned() else {
                 continue;
             };
-            if self.held.check(&unchecked.payload).is_err() || self.waiting_payloads.contains(&id) {
+            let commit = (unchecked.route == Route::Envelope)
+                .then(|| self.envelopes.get(&id).copied())
+                .flatten();
+            if self.beats_held(&unchecked.payload, commit).is_err()
+                || self.beats_waiting(&unchecked.payload, commit).is_err()
+                || self.waiting_payloads.contains(&id)
+            {
                 self.unchecked.remove(&id);
+                self.forget_envelope_if_unused(&id);
                 continue;
             }
             match self
@@ -1292,7 +1533,8 @@ impl OutOfBand {
             {
                 Ok(checked) => {
                     self.unchecked.remove(&id);
-                    if let Err(refused) = self.place(checked).await {
+                    if let Err(refused) = self.place(checked, commit).await {
+                        self.forget_envelope_if_unused(&id);
                         info!("Forgot payload {id} after its check: {refused}");
                     }
                 }
@@ -1306,6 +1548,7 @@ impl OutOfBand {
                 }
                 Err(refused) => {
                     self.unchecked.remove(&id);
+                    self.forget_envelope_if_unused(&id);
                     info!("Payload {id} refused after waiting for a verdict: {refused}");
                 }
             }

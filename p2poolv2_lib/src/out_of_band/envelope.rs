@@ -28,7 +28,7 @@
 //! [`Payload::id`]: crate::out_of_band::payload::Payload::id
 
 use crate::out_of_band::payload::MIN_TRANSACTION_SIZE;
-use bitcoin::hashes::Hash;
+use bitcoin::hashes::{Hash, sha256d};
 use bitcoin::opcodes::all::OP_RETURN;
 use bitcoin::{BlockHash, ScriptBuf, Transaction, Txid};
 use std::collections::HashSet;
@@ -126,6 +126,19 @@ impl Note {
     }
 }
 
+/// The key that settles two envelope payloads committed in the same block
+/// that spend the same coin: double SHA-256 of the confirming block hash and
+/// the payload id ([`Payload::id`]), both in internal byte order. Compared
+/// byte by byte, the lower key wins.
+///
+/// [`Payload::id`]: crate::out_of_band::payload::Payload::id
+pub fn draw_key(block: BlockHash, id: Txid) -> [u8; 32] {
+    let mut bytes = [0u8; 64];
+    bytes[..32].copy_from_slice(block.as_byte_array());
+    bytes[32..].copy_from_slice(id.as_byte_array());
+    sha256d::Hash::hash(&bytes).to_byte_array()
+}
+
 /// A commit a block confirmed, open for its payload's bytes until the next
 /// block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +151,25 @@ pub struct Commit {
     pub block: BlockHash,
     /// That block's height.
     pub height: u32,
+}
+
+impl Commit {
+    /// This commit's same-block draw key ([`draw_key`]).
+    pub fn draw_key(&self) -> [u8; 32] {
+        draw_key(self.block, self.note.id)
+    }
+
+    /// Whether this commit beats `other` on a shared coin or transaction:
+    /// an earlier block beats a later one, and within the same block the
+    /// lower draw key wins. Different blocks at the same height leave the
+    /// existing payload standing.
+    pub fn beats(&self, other: &Self) -> bool {
+        if self.block == other.block {
+            self.draw_key() < other.draw_key()
+        } else {
+            self.height < other.height
+        }
+    }
 }
 
 /// The commits of `transactions`, the block `block` at `height`, that this

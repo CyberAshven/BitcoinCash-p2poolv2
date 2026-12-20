@@ -139,3 +139,25 @@ fn one_that_got_no_verdict_again_goes_behind_the_others() {
     set.get_mut(&first).unwrap().tries += 1;
     assert_eq!(set.in_look_order(), vec![second, first]);
 }
+
+#[test]
+fn conflicting_unspent_skips_spent_waiting_payloads() {
+    let mut set = WaitingSet::new(DEFAULT_MAX_WAITING_BYTES);
+    let unspent = waiting(1, 10_000, 0);
+    let unspent_id = unspent.payload.payload.id();
+    let mut spent_entry = waiting(2, 10_000, 1);
+    spent_entry.spent = Some(Spent {
+        coin: coin(2, 0),
+        ticks: 600,
+        at: Instant::now(),
+    });
+    set.keep(unspent);
+    set.keep(spent_entry);
+
+    let rival = Payload::from_transactions(vec![
+        tx(&[coin(1, 0)], &[2_000]),
+        tx(&[coin(2, 0)], &[2_000]),
+    ])
+    .unwrap();
+    assert_eq!(set.conflicting_unspent(&rival), vec![unspent_id]);
+}

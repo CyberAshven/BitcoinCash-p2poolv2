@@ -178,3 +178,31 @@ fn seen_numbers_go_up() {
     assert_eq!(set.next_seen(), 0);
     assert_eq!(set.next_seen(), 1);
 }
+
+#[test]
+fn conflicting_returns_every_distinct_held_payload_sharing_a_coin_or_tx() {
+    let mut set = HeldSet::new(DEFAULT_MAX_HELD_BYTES);
+    let first = held(vec![tx(&[coin(1, 0)], &[1_000])], 10_000, Route::Note, 0);
+    let second = held(vec![tx(&[coin(2, 0)], &[1_000])], 10_000, Route::Note, 1);
+    let first_id = first.payload.id();
+    let second_id = second.payload.id();
+    set.hold(first.clone()).unwrap();
+    set.hold(second).unwrap();
+
+    // Rival spends both coins twice over: each held payload appears once.
+    let rival = Payload::from_transactions(vec![
+        tx(&[coin(1, 0)], &[2_000]),
+        tx(&[coin(2, 0)], &[2_000]),
+    ])
+    .unwrap();
+    let mut expected = vec![first_id, second_id];
+    expected.sort();
+    assert_eq!(set.conflicting(&rival), expected);
+    // A payload does not conflict with itself.
+    assert!(set.conflicting(&first.payload).is_empty());
+    // A package containing the held transaction conflicts with it by txid.
+    let child = tx(&[OutPoint::new(first_id, 0)], &[500]);
+    let package =
+        Payload::from_transactions(vec![first.payload.transactions()[0].clone(), child]).unwrap();
+    assert_eq!(set.conflicting(&package), vec![first_id]);
+}

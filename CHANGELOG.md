@@ -202,7 +202,10 @@ genesis re-pin.
   `envelope_max_claimed_bytes_per_block` a block, highest burn first) and
   takes the bytes they name at `POST /out_of_band` with `"envelope": true`
   until the next block, at the envelope's bar, dropping them once the
-  expiry passes. On by
+  expiry passes. Between rival envelopes on one coin, the earlier commit block
+  holds, and inside one block the lowest double SHA-256 of the confirming
+  block hash and payload id wins, dropping a held loser with clean jobs once
+  the winner passes every check. On by
   default with
   `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
   under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`

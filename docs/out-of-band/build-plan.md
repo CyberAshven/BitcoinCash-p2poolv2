@@ -156,9 +156,16 @@ Judging a payload:
       nothing, at most 25 transactions. (PR #297)
 - [x] Two payloads on one coin handed to one node: the first seen holds.
       (PR #297)
-- [ ] Two payloads on one coin: the earlier block holds; inside one block,
+- [x] Two payloads on one coin: the earlier block holds; inside one block,
       the lowest hash of (confirming block hash, txid) among rivals whose bytes
       arrived in time and passed every check.
+      (`envelope::draw_key` and `Commit::beats`, PR #297: double SHA-256 of
+      the 32-byte internal confirming block hash and 32-byte internal payload
+      id, compared byte by byte, lower wins; a rival displaces a held loser
+      only after passing every check including the bar, dropping the loser
+      with clean jobs and forgetting it; a later commit extending expiry keeps
+      the original confirming block and height; BCHN regtest test
+      `node_regtest_out_of_band_settles_same_block_rivals_by_draw`.)
 
 Templates:
 

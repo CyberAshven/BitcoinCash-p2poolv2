@@ -5,7 +5,7 @@
 use super::*;
 use crate::out_of_band::envelope::{EnvelopeSettings, Note};
 use crate::out_of_band::test_support::{
-    coin, commit_tx, other_script, signed, signing_key, template, tx,
+    coin, commit_tx, other_script, p2pkh_unlock, signed, signing_key, template, tx, tx_with,
 };
 use async_trait::async_trait;
 use bitcoin::consensus::serialize;
@@ -1668,4 +1668,542 @@ async fn an_envelope_payload_without_a_verdict_keeps_its_expiry() {
     }
     assert_eq!(service.status().unchecked, 0);
     assert!(service.envelopes.is_empty());
+}
+
+fn payload_note(payload: &Payload, expiry: u32) -> Note {
+    Note {
+        id: payload.id(),
+        size: payload.size() as u32,
+        expiry,
+    }
+}
+
+async fn submit_raw_by(
+    service: &mut OutOfBand,
+    raw: Vec<Vec<u8>>,
+    route: Route,
+) -> Result<Accepted, Refused> {
+    let (reply, answer) = oneshot::channel();
+    assert!(
+        service
+            .on_command(OutOfBandCmd::Submit { raw, route, reply })
+            .await
+    );
+    answer.await.unwrap()
+}
+
+/// Two spends of `coin` with fees such that the same-block draw on `block`
+/// picks the lower-fee spend (`winner`) over the higher-fee one (`loser`).
+fn draw_pair(block: BlockHash, spent: OutPoint) -> (Transaction, Transaction) {
+    let loser = tx(&[spent], &[1_000]);
+    let loser_key = envelope::draw_key(block, loser.compute_txid());
+    for output_value in 1_000_000..1_010_000 {
+        let winner = tx(&[spent], &[output_value]);
+        if envelope::draw_key(block, winner.compute_txid()) < loser_key {
+            return (winner, loser);
+        }
+    }
+    panic!("no winner found in range");
+}
+
+#[tokio::test]
+async fn an_earlier_commit_block_holds_over_a_later_one_even_for_a_higher_fee() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let first = tx(&[coin(1, 0)], &[1_000_000]);
+    let rival = tx(&[coin(1, 0)], &[1_000]);
+    block_with_commits(
+        &node,
+        200,
+        vec![commit_tx(coin(9, 0), note_for(&first, 210), 10_000)],
+    );
+    block_with_commits(
+        &node,
+        201,
+        vec![commit_tx(coin(10, 0), note_for(&rival, 210), 10_000)],
+    );
+    let (mut service, _received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    assert_eq!(
+        submit_by(&mut service, &first, Route::Envelope)
+            .await
+            .unwrap()
+            .placed,
+        Placed::Held
+    );
+    on_block(&mut service, 201).await;
+    let proposals = node.proposals();
+    let refused = submit_by(&mut service, &rival, Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, Refused::Held(ref reason) if reason.contains("earlier block")),
+        "{refused:?}"
+    );
+    assert_eq!(node.proposals(), proposals);
+    assert_eq!(
+        service.held.spending(&coin(1, 0)).unwrap().payload.id(),
+        first.compute_txid()
+    );
+}
+
+#[tokio::test]
+async fn a_same_block_draw_winner_arriving_first_refuses_the_loser_without_a_proposal() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (winner, loser) = draw_pair(block_hash(200), coin(1, 0));
+    block_with_commits(
+        &node,
+        200,
+        vec![
+            commit_tx(coin(9, 0), note_for(&winner, 210), 10_000),
+            commit_tx(coin(10, 0), note_for(&loser, 210), 10_000),
+        ],
+    );
+    let (mut service, _received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    submit_by(&mut service, &winner, Route::Envelope)
+        .await
+        .unwrap();
+    let proposals = node.proposals();
+    let refused = submit_by(&mut service, &loser, Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, Refused::Held(ref reason) if reason.contains("same-block draw")),
+        "{refused:?}"
+    );
+    assert_eq!(node.proposals(), proposals);
+    assert_eq!(
+        service.held.spending(&coin(1, 0)).unwrap().payload.id(),
+        winner.compute_txid()
+    );
+}
+
+#[tokio::test]
+async fn a_same_block_draw_winner_arriving_second_drops_the_loser_with_clean_jobs() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (winner, loser) = draw_pair(block_hash(200), coin(1, 0));
+    block_with_commits(
+        &node,
+        200,
+        vec![
+            commit_tx(coin(9, 0), note_for(&winner, 210), 10_000),
+            commit_tx(coin(10, 0), note_for(&loser, 210), 10_000),
+        ],
+    );
+    let (mut service, mut received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    submit_by(&mut service, &loser, Route::Envelope)
+        .await
+        .unwrap();
+    assert_eq!(service.status().in_work, 1);
+    sent(&mut received);
+
+    let accepted = submit_by(&mut service, &winner, Route::Envelope)
+        .await
+        .unwrap();
+    assert_eq!(accepted.id, winner.compute_txid());
+    assert_eq!(accepted.placed, Placed::Held);
+    let commands = sent(&mut received);
+    assert!(commands.iter().any(
+        |command| matches!(command, NotifyCmd::Drop { dropped, .. } if dropped == &vec![loser.compute_txid()])
+    ));
+    assert!(filled_with(&commands, winner.compute_txid()));
+    assert_eq!(service.status().held, 1);
+    assert_eq!(service.status().waiting, 0);
+    assert!(!service.envelopes.contains_key(&loser.compute_txid()));
+    assert!(service.envelopes.contains_key(&winner.compute_txid()));
+
+    // Resubmitting the loser fails immediately with no proposal.
+    let proposals = node.proposals();
+    let refused = submit_by(&mut service, &loser, Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Refused::Held(_)), "{refused:?}");
+    assert_eq!(node.proposals(), proposals);
+}
+
+#[tokio::test]
+async fn a_same_block_draw_winner_that_fails_checks_or_the_bar_leaves_the_loser_held() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (winner, loser) = draw_pair(block_hash(200), coin(1, 0));
+    block_with_commits(
+        &node,
+        200,
+        vec![
+            commit_tx(coin(9, 0), note_for(&winner, 210), 10_000),
+            commit_tx(coin(10, 0), note_for(&loser, 210), 10_000),
+        ],
+    );
+    let (mut service, _received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    submit_by(&mut service, &loser, Route::Envelope)
+        .await
+        .unwrap();
+
+    // Invalid script leaves the loser held.
+    node.invalid.lock().unwrap().insert(winner.compute_txid());
+    assert!(matches!(
+        submit_by(&mut service, &winner, Route::Envelope).await,
+        Err(Refused::Invalid(_))
+    ));
+    assert_eq!(
+        service.held.spending(&coin(1, 0)).unwrap().payload.id(),
+        loser.compute_txid()
+    );
+
+    // Fee under the bar leaves the loser held.
+    node.invalid.lock().unwrap().remove(&winner.compute_txid());
+    service.settings.bar.ordinary_fee_per_kb = 100_000_000;
+    assert!(matches!(
+        submit_by(&mut service, &winner, Route::Envelope).await,
+        Err(Refused::UnderBar { .. })
+    ));
+    assert_eq!(
+        service.held.spending(&coin(1, 0)).unwrap().payload.id(),
+        loser.compute_txid()
+    );
+
+    // Late bytes after the next block leave the loser held.
+    service.settings.bar.ordinary_fee_per_kb = 1_000;
+    block_with_commits(&node, 201, Vec::new());
+    on_block(&mut service, 201).await;
+    assert!(matches!(
+        submit_by(&mut service, &winner, Route::Envelope).await,
+        Err(Refused::Envelope(_))
+    ));
+    assert_eq!(
+        service.held.spending(&coin(1, 0)).unwrap().payload.id(),
+        loser.compute_txid()
+    );
+}
+
+#[tokio::test]
+async fn a_rival_that_beats_one_held_payload_but_loses_to_another_drops_neither() {
+    let node = Arc::new(
+        FakeNode::default()
+            .with_coin(coin(1, 0), COIN_VALUE)
+            .with_coin(coin(2, 0), COIN_VALUE),
+    );
+    let block = block_hash(200);
+    // Find a two-input rival whose draw key lies between two single-input held spends.
+    let rival = tx(&[coin(1, 0), coin(2, 0)], &[1_000]);
+    let rival_key = envelope::draw_key(block, rival.compute_txid());
+    let mut beaten = None;
+    let mut stronger = None;
+    for value in 2_000..10_000 {
+        let candidate = tx(&[coin(1, 0)], &[value]);
+        if envelope::draw_key(block, candidate.compute_txid()) > rival_key {
+            beaten = Some(candidate);
+            break;
+        }
+    }
+    for value in 2_000..10_000 {
+        let candidate = tx(&[coin(2, 0)], &[value]);
+        if envelope::draw_key(block, candidate.compute_txid()) < rival_key {
+            stronger = Some(candidate);
+            break;
+        }
+    }
+    let beaten = beaten.unwrap();
+    let stronger = stronger.unwrap();
+    block_with_commits(
+        &node,
+        200,
+        vec![
+            commit_tx(coin(9, 0), note_for(&beaten, 210), 10_000),
+            commit_tx(coin(10, 0), note_for(&stronger, 210), 10_000),
+            commit_tx(coin(11, 0), note_for(&rival, 210), 10_000),
+        ],
+    );
+    let (mut service, _received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    submit_by(&mut service, &beaten, Route::Envelope)
+        .await
+        .unwrap();
+    submit_by(&mut service, &stronger, Route::Envelope)
+        .await
+        .unwrap();
+    let proposals = node.proposals();
+    let refused = submit_by(&mut service, &rival, Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Refused::Held(_)), "{refused:?}");
+    assert_eq!(node.proposals(), proposals);
+    assert!(service.held.get(&beaten.compute_txid()).is_some());
+    assert!(service.held.get(&stronger.compute_txid()).is_some());
+}
+
+#[tokio::test]
+async fn an_envelope_never_displaces_a_local_or_note_payload_and_vice_versa() {
+    let node = Arc::new(
+        FakeNode::default()
+            .with_coin(coin(1, 0), COIN_VALUE)
+            .with_coin(coin(2, 0), COIN_VALUE),
+    );
+    let local = tx(&[coin(1, 0)], &[2_000]);
+    let envelope_over_local = tx(&[coin(1, 0)], &[1_000]);
+    let envelope_first = tx(&[coin(2, 0)], &[2_000]);
+    let note_over_envelope = tx(&[coin(2, 0)], &[1_000]);
+    block_with_commits(
+        &node,
+        200,
+        vec![
+            commit_tx(coin(9, 0), note_for(&envelope_over_local, 210), 10_000),
+            commit_tx(coin(10, 0), note_for(&envelope_first, 210), 10_000),
+        ],
+    );
+    let (mut service, _received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+
+    submit_by(&mut service, &local, Route::Local).await.unwrap();
+    assert!(matches!(
+        submit_by(&mut service, &envelope_over_local, Route::Envelope).await,
+        Err(Refused::Held(_))
+    ));
+    assert_eq!(
+        service.held.spending(&coin(1, 0)).unwrap().payload.id(),
+        local.compute_txid()
+    );
+
+    submit_by(&mut service, &envelope_first, Route::Envelope)
+        .await
+        .unwrap();
+    assert!(matches!(
+        submit_by(&mut service, &note_over_envelope, Route::Note).await,
+        Err(Refused::Held(_))
+    ));
+    assert_eq!(
+        service.held.spending(&coin(2, 0)).unwrap().payload.id(),
+        envelope_first.compute_txid()
+    );
+}
+
+#[tokio::test]
+async fn a_later_commit_extending_expiry_keeps_the_original_commit_block_priority() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let first = tx(&[coin(1, 0)], &[1_000_000]);
+    let rival = tx(&[coin(1, 0)], &[1_000]);
+    block_with_commits(
+        &node,
+        200,
+        vec![commit_tx(coin(9, 0), note_for(&first, 205), 10_000)],
+    );
+    block_with_commits(
+        &node,
+        201,
+        vec![
+            commit_tx(coin(10, 0), note_for(&first, 210), 10_000),
+            commit_tx(coin(11, 0), note_for(&rival, 210), 10_000),
+        ],
+    );
+    let (mut service, _received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    submit_by(&mut service, &first, Route::Envelope)
+        .await
+        .unwrap();
+    on_block(&mut service, 201).await;
+    assert_eq!(
+        service.envelopes.get(&first.compute_txid()).unwrap().height,
+        200
+    );
+    assert_eq!(
+        service
+            .envelopes
+            .get(&first.compute_txid())
+            .unwrap()
+            .note
+            .expiry,
+        210
+    );
+    let refused = submit_by(&mut service, &rival, Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, Refused::Held(ref reason) if reason.contains("earlier block")),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_same_block_draw_winner_without_a_verdict_displaces_the_loser_on_second_look() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (winner, loser) = draw_pair(block_hash(200), coin(1, 0));
+    block_with_commits(
+        &node,
+        200,
+        vec![
+            commit_tx(coin(9, 0), note_for(&winner, 210), 10_000),
+            commit_tx(coin(10, 0), note_for(&loser, 210), 10_000),
+        ],
+    );
+    block_with_commits(&node, 201, Vec::new());
+    let (mut service, mut received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    submit_by(&mut service, &loser, Route::Envelope)
+        .await
+        .unwrap();
+
+    *node.no_verdict.lock().unwrap() = true;
+    assert!(matches!(
+        submit_by(&mut service, &winner, Route::Envelope).await,
+        Err(Refused::NoVerdict(_))
+    ));
+    assert_eq!(service.status().unchecked, 1);
+    assert_eq!(service.status().held, 1);
+    assert!(service.envelopes.contains_key(&winner.compute_txid()));
+    sent(&mut received);
+
+    *node.no_verdict.lock().unwrap() = false;
+    // Same tip: loser is still in live work, so second_looks drops it with clean jobs.
+    on_block(&mut service, 200).await;
+    let commands = sent(&mut received);
+    assert!(commands.iter().any(
+        |command| matches!(command, NotifyCmd::Drop { dropped, .. } if dropped == &vec![loser.compute_txid()])
+    ));
+    assert!(filled_with(&commands, winner.compute_txid()));
+    assert_eq!(service.status().unchecked, 0);
+    assert_eq!(service.status().held, 1);
+    assert!(!service.envelopes.contains_key(&loser.compute_txid()));
+}
+
+#[tokio::test]
+async fn a_waiting_draw_winner_blocks_a_higher_fee_loser_and_vice_versa() {
+    let node = Arc::new(
+        FakeNode::default()
+            .with_coin(coin(1, 0), COIN_VALUE)
+            .with_coin(coin(2, 0), COIN_VALUE),
+    );
+    let blocker = tx(&[coin(2, 0)], &[500]);
+    let (winner, loser) = draw_pair(block_hash(200), coin(1, 0));
+    block_with_commits(
+        &node,
+        200,
+        vec![
+            commit_tx(coin(9, 0), note_for(&winner, 210), 10_000),
+            commit_tx(coin(10, 0), note_for(&loser, 210), 10_000),
+        ],
+    );
+    let (mut service, _received) = service_with(Arc::clone(&node), one_payload_store());
+    on_block(&mut service, 200).await;
+    submit_by(&mut service, &blocker, Route::Local)
+        .await
+        .unwrap();
+    // Winner has lower fee than blocker, so it goes to waiting.
+    assert_eq!(
+        submit_by(&mut service, &winner, Route::Envelope)
+            .await
+            .unwrap()
+            .placed,
+        Placed::Waiting
+    );
+    // Loser pays more than winner, but the waiting winner blocks it.
+    let proposals = node.proposals();
+    let refused = submit_by(&mut service, &loser, Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, Refused::Held(ref reason) if reason.contains("same-block draw")),
+        "{refused:?}"
+    );
+    assert_eq!(node.proposals(), proposals);
+
+    // Opposite order: a held loser is dropped with clean jobs even when the
+    // larger draw winner has lower fee per byte than the remaining payload
+    // and lands in waiting.
+    let loser_key = envelope::draw_key(block_hash(200), loser.compute_txid());
+    let mut big_winner = tx_with(&[coin(1, 0)], &p2pkh_unlock(0x41), &[1_000_000], 250);
+    for value in 1_000_000..1_010_000 {
+        let candidate = tx_with(&[coin(1, 0)], &p2pkh_unlock(0x41), &[value], 250);
+        if envelope::draw_key(block_hash(200), candidate.compute_txid()) < loser_key {
+            big_winner = candidate;
+            break;
+        }
+    }
+    let big_size = Payload::from_transactions(vec![big_winner.clone()])
+        .unwrap()
+        .size();
+    let node_two = Arc::new(
+        FakeNode::default()
+            .with_coin(coin(1, 0), COIN_VALUE)
+            .with_coin(coin(2, 0), COIN_VALUE),
+    );
+    block_with_commits(
+        &node_two,
+        200,
+        vec![
+            commit_tx(coin(9, 0), note_for(&big_winner, 210), 10_000),
+            commit_tx(coin(10, 0), note_for(&loser, 210), 10_000),
+        ],
+    );
+    let (mut service, mut received) = service_with(
+        Arc::clone(&node_two),
+        OutOfBandSettings {
+            max_held_bytes: big_size,
+            ..settings()
+        },
+    );
+    on_block(&mut service, 200).await;
+    submit_by(&mut service, &blocker, Route::Local)
+        .await
+        .unwrap();
+    submit_by(&mut service, &loser, Route::Envelope)
+        .await
+        .unwrap();
+    sent(&mut received);
+    let accepted = submit_by(&mut service, &big_winner, Route::Envelope)
+        .await
+        .unwrap();
+    assert_eq!(accepted.placed, Placed::Waiting);
+    assert!(service.held.get(&loser.compute_txid()).is_none());
+    let commands = sent(&mut received);
+    assert!(commands.iter().any(
+        |command| matches!(command, NotifyCmd::Drop { dropped, .. } if dropped == &vec![loser.compute_txid()])
+    ));
+}
+
+#[tokio::test]
+async fn same_block_draw_works_for_a_package_using_its_package_hash() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let block = block_hash(200);
+    let parent = tx(&[coin(1, 0)], &[4_000_000]);
+    let child = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[3_000_000]);
+    let package = Payload::from_transactions(vec![parent.clone(), child.clone()]).unwrap();
+    let package_key = envelope::draw_key(block, package.id());
+    let mut single_loser = tx(&[coin(1, 0)], &[1_000]);
+    for value in 1_000..10_000 {
+        let candidate = tx(&[coin(1, 0)], &[value]);
+        if envelope::draw_key(block, candidate.compute_txid()) > package_key {
+            single_loser = candidate;
+            break;
+        }
+    }
+    assert_ne!(package.id(), parent.compute_txid());
+    block_with_commits(
+        &node,
+        200,
+        vec![
+            commit_tx(coin(9, 0), payload_note(&package, 210), 10_000),
+            commit_tx(coin(10, 0), note_for(&single_loser, 210), 10_000),
+        ],
+    );
+    let (mut service, mut received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    submit_by(&mut service, &single_loser, Route::Envelope)
+        .await
+        .unwrap();
+    sent(&mut received);
+    let accepted = submit_raw_by(
+        &mut service,
+        vec![serialize(&parent), serialize(&child)],
+        Route::Envelope,
+    )
+    .await
+    .unwrap();
+    assert_eq!(accepted.id, package.id());
+    assert_eq!(accepted.placed, Placed::Held);
+    assert!(service.held.get(&single_loser.compute_txid()).is_none());
+    let commands = sent(&mut received);
+    assert!(commands.iter().any(
+        |command| matches!(command, NotifyCmd::Drop { dropped, .. } if dropped == &vec![single_loser.compute_txid()])
+    ));
 }

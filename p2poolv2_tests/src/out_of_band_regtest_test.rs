@@ -39,13 +39,13 @@ use bitcoin::hex::DisplayHex;
 use bitcoin::script::{Builder, PushBytesBuf};
 use bitcoin::transaction::Version;
 use bitcoin::{
-    Amount, Network, NetworkKind, OutPoint, PrivateKey, ScriptBuf, Sequence, Transaction, TxIn,
-    TxOut, Txid, Witness,
+    Amount, BlockHash, Network, NetworkKind, OutPoint, PrivateKey, ScriptBuf, Sequence,
+    Transaction, TxIn, TxOut, Txid, Witness,
 };
 use bitcoindrpc::BitcoinRpcConfig;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
-use p2poolv2_lib::out_of_band::envelope::{EnvelopeSettings, Note};
+use p2poolv2_lib::out_of_band::envelope::{EnvelopeSettings, Note, draw_key};
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
 use p2poolv2_lib::out_of_band::kept::{DEFAULT_MAX_UNCHECKED_BYTES, DEFAULT_MAX_WAITING_BYTES};
 use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
@@ -529,6 +529,158 @@ async fn node_regtest_out_of_band_takes_envelope_bytes_after_their_commit() {
             .txdata
             .iter()
             .any(|transaction| transaction.compute_txid() == payload.compute_txid())
+    );
+}
+
+/// Two rival envelope commits for the same coin mined in one block are
+/// settled by the same-block draw: when the draw winner arrives second, it
+/// drops the held loser with clean jobs and takes its place. A third rival
+/// committed in the next block is refused while the earlier payload holds.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_settles_same_block_rivals_by_draw() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let (commit_a, commit_b, commit_value) = two_coins(&node).await;
+    let (commit_c, payload_coin, value) = two_coins(&node).await;
+    let spend_a = refused_spend(payload_coin, value);
+    let spend_b = refused_spend(payload_coin, value - 5_000);
+    let spend_c = refused_spend(payload_coin, value - 10_000);
+    assert_ne!(spend_a.compute_txid(), spend_b.compute_txid());
+
+    let next = next_block(&node).await;
+    let burned = 100_000;
+    let make_commit = |commit_coin: OutPoint, coin_value: u64, payload: &Transaction| {
+        let note = Note {
+            id: payload.compute_txid(),
+            size: u32::try_from(serialize(payload).len()).unwrap(),
+            expiry: u32::try_from(next.height).unwrap() + 10,
+        };
+        spend(
+            commit_coin,
+            vec![
+                TxOut {
+                    value: Amount::from_sat(burned),
+                    script_pubkey: note.script(),
+                },
+                TxOut {
+                    value: Amount::from_sat(coin_value - burned - 10_000),
+                    script_pubkey: anyone_can_spend(),
+                },
+            ],
+        )
+    };
+    let tx_commit_a = make_commit(commit_a, commit_value, &spend_a);
+    let tx_commit_b = make_commit(commit_b, commit_value, &spend_b);
+    call(
+        &node,
+        "sendrawtransaction",
+        vec![json!(serialize_hex(&tx_commit_a))],
+    )
+    .await;
+    call(
+        &node,
+        "sendrawtransaction",
+        vec![json!(serialize_hex(&tx_commit_b))],
+    )
+    .await;
+    mine(&node, 1).await;
+
+    let best = call(&node, "getbestblockhash", Vec::new()).await;
+    let block_hash = BlockHash::from_str(best.as_str().unwrap()).unwrap();
+    let (winner, loser) = if draw_key(block_hash, spend_a.compute_txid())
+        < draw_key(block_hash, spend_b.compute_txid())
+    {
+        (spend_a, spend_b)
+    } else {
+        (spend_b, spend_a)
+    };
+
+    let (handle, input, mut output) = start_service(None);
+    let next = next_block(&node).await;
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+
+    handle
+        .submit(vec![serialize(&loser)], Route::Envelope)
+        .await
+        .unwrap();
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected the loser in a filled template");
+    };
+    assert_eq!(txids(&filled), vec![loser.compute_txid().to_string()]);
+
+    let accepted = handle
+        .submit(vec![serialize(&winner)], Route::Envelope)
+        .await
+        .unwrap();
+    assert_eq!(accepted.id, winner.compute_txid());
+    let NotifyCmd::Drop { dropped, .. } = received(&mut output).await else {
+        panic!("expected clean jobs dropping the draw loser");
+    };
+    assert_eq!(dropped, vec![loser.compute_txid()]);
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected the winner in a filled template");
+    };
+    assert_eq!(txids(&filled), vec![winner.compute_txid().to_string()]);
+
+    // A third rival committed in a later block is refused while the earlier
+    // block payload holds.
+    let tx_commit_c = make_commit(commit_c, value, &spend_c);
+    call(
+        &node,
+        "sendrawtransaction",
+        vec![json!(serialize_hex(&tx_commit_c))],
+    )
+    .await;
+    mine(&node, 1).await;
+    let next = next_block(&node).await;
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected the winner to remain in the template");
+    };
+    assert_eq!(txids(&filled), vec![winner.compute_txid().to_string()]);
+
+    let refused = handle
+        .submit(vec![serialize(&spend_c)], Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            p2poolv2_lib::out_of_band::service::Refused::Held(ref reason) if reason.contains("earlier block")
+        ),
+        "{refused:?}"
+    );
+    let output_value = TxOut {
+        value: Amount::from_sat(filled.coinbasevalue),
+        script_pubkey: burn_script(),
+    };
+    let block = submit_block(
+        &node,
+        &next,
+        coinbase(next.height, vec![output_value]),
+        filled.decode_transactions().unwrap(),
+    )
+    .await;
+    assert!(
+        block
+            .txdata
+            .iter()
+            .any(|transaction| transaction.compute_txid() == winner.compute_txid())
     );
 }
 

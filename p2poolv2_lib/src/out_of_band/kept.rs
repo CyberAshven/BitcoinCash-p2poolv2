@@ -19,7 +19,7 @@ use crate::out_of_band::bar::Route;
 use crate::out_of_band::held::HeldPayload;
 use crate::out_of_band::payload::Payload;
 use bitcoin::{OutPoint, Txid};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tokio::time::Instant;
 
 /// Bytes of waiting payloads one node keeps, as in the lab.
@@ -118,6 +118,42 @@ impl WaitingSet {
                 .spends()
                 .any(|coin| coins.contains(&coin))
         })
+    }
+
+    /// The distinct unspent waiting payloads other than `payload` itself
+    /// that share a transaction or a spent coin with `payload`, sorted by id.
+    pub fn conflicting_unspent(&self, payload: &Payload) -> Vec<Txid> {
+        let own_id = payload.id();
+        let mut txids = HashSet::with_capacity(payload.txids().len());
+        for txid in payload.txids() {
+            txids.insert(*txid);
+        }
+        let mut coins = HashSet::with_capacity(payload.input_count());
+        for coin in payload.spends() {
+            coins.insert(coin);
+        }
+        let mut ids: Vec<Txid> = self
+            .payloads
+            .iter()
+            .filter(|(id, waiting)| {
+                **id != own_id
+                    && waiting.spent.is_none()
+                    && (waiting
+                        .payload
+                        .payload
+                        .txids()
+                        .iter()
+                        .any(|txid| txids.contains(txid))
+                        || waiting
+                            .payload
+                            .payload
+                            .spends()
+                            .any(|coin| coins.contains(&coin)))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort();
+        ids
     }
 
     /// Keep `waiting`, replacing what was kept for the same id, then forget

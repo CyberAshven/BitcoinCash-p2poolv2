@@ -208,3 +208,66 @@ fn only_output_zero_of_a_transaction_that_is_not_the_coinbase_counts() {
     assert!(coinbase.is_coinbase());
     assert!(read(&[coinbase, second], &settings).is_empty());
 }
+
+#[test]
+fn draw_key_is_double_sha256_of_block_hash_and_payload_id_in_internal_order() {
+    let confirming_block = BlockHash::from_byte_array([0xaa; 32]);
+    let id = Txid::from_byte_array([0x55; 32]);
+    let mut preimage = [0u8; 64];
+    preimage[..32].copy_from_slice(confirming_block.as_byte_array());
+    preimage[32..].copy_from_slice(id.as_byte_array());
+    let expected = sha256d::Hash::hash(&preimage).to_byte_array();
+    assert_eq!(draw_key(confirming_block, id), expected);
+    let commit = Commit {
+        note: Note {
+            id,
+            size: 100,
+            expiry: HEIGHT + 5,
+        },
+        burned: 1_000,
+        block: confirming_block,
+        height: HEIGHT,
+    };
+    assert_eq!(commit.draw_key(), expected);
+}
+
+#[test]
+fn an_earlier_commit_block_beats_a_later_one_and_same_block_uses_the_draw() {
+    let block_a = BlockHash::from_byte_array([0x11; 32]);
+    let block_b = BlockHash::from_byte_array([0x22; 32]);
+    let id_one = Txid::from_byte_array([0x01; 32]);
+    let id_two = Txid::from_byte_array([0x02; 32]);
+    let make = |block: BlockHash, height: u32, id: Txid| Commit {
+        note: Note {
+            id,
+            size: 100,
+            expiry: height + 5,
+        },
+        burned: 1_000,
+        block,
+        height,
+    };
+    let earlier = make(block_a, HEIGHT - 1, id_one);
+    let current = make(block_b, HEIGHT, id_two);
+    let later = make(block_a, HEIGHT + 1, id_one);
+    assert!(earlier.beats(&current));
+    assert!(!current.beats(&earlier));
+    assert!(current.beats(&later));
+    assert!(!later.beats(&current));
+    // Different block at the same height leaves the existing payload standing.
+    let sibling = make(block_a, HEIGHT, id_one);
+    assert!(!sibling.beats(&current));
+    assert!(!current.beats(&sibling));
+    // Same commit does not beat itself.
+    assert!(!current.beats(&current));
+    // Same block: strictly lower draw key wins.
+    let one = make(block_a, HEIGHT, id_one);
+    let two = make(block_a, HEIGHT, id_two);
+    if one.draw_key() < two.draw_key() {
+        assert!(one.beats(&two));
+        assert!(!two.beats(&one));
+    } else {
+        assert!(two.beats(&one));
+        assert!(!one.beats(&two));
+    }
+}

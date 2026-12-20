@@ -263,10 +263,13 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   expiry height), takes those burning at least the node's price for their
   size, highest burn first up to a cap on claimed bytes a block, and takes
   the bytes they name until the next block, at the envelope's bar; a
-  payload leaves once its expiry passes. On BCHN regtest a mined commit
-  lets its refused transaction in and the next block mines it.
-- Not built yet: two payloads on one coin settled by the earlier commit or
-  the draw, proofs for conflicts named by envelope commits, notes and
+  payload leaves once its expiry passes. Between rival envelopes on one coin,
+  the earlier commit block holds, and inside one block the lowest double
+  SHA-256 of the confirming block hash and payload id wins, dropping a held
+  loser with clean jobs once the winner passes every check. On BCHN regtest a
+  mined commit lets its refused transaction in and the next block mines it,
+  and same-block rivals settle by the draw.
+- Not built yet: proofs for conflicts named by envelope commits, notes and
   passing envelope bytes between pool nodes, and the operator pages. The order
   is in [Build plan](build-plan.md).
 

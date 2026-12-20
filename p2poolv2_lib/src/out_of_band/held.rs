@@ -139,6 +139,11 @@ impl HeldSet {
         self.bytes
     }
 
+    /// The store's cap in bytes.
+    pub fn max_bytes(&self) -> u64 {
+        self.max_bytes
+    }
+
     /// The held payload with id `id`.
     pub fn get(&self, id: &Txid) -> Option<&HeldPayload> {
         self.payloads.get(id)
@@ -161,6 +166,26 @@ impl HeldSet {
         let seen = self.next_seen;
         self.next_seen += 1;
         seen
+    }
+
+    /// The distinct held payloads other than `payload` itself that share a
+    /// transaction or a spent coin with `payload`, sorted by id.
+    pub fn conflicting(&self, payload: &Payload) -> Vec<Txid> {
+        let own_id = payload.id();
+        let mut ids: Vec<Txid> = payload
+            .txids()
+            .iter()
+            .filter_map(|txid| self.by_txid.get(txid).copied())
+            .chain(
+                payload
+                    .spends()
+                    .filter_map(|coin| self.by_coin.get(&coin).copied()),
+            )
+            .filter(|id| *id != own_id)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
     }
 
     /// Whether `payload` could be held as things stand: none of its
