@@ -281,13 +281,16 @@ button (link:.github/FUNDING.yml[.github/FUNDING.yml]) links there.
 === License
 
 The fork, as distributed, is licensed under the GNU Affero General Public
-License, version 3 (AGPL-3.0): see decision 13 in
-link:docs/bch-plan.md[docs/bch-plan.md].
+License, version 3 or later (AGPL-3.0-or-later, link:LICENSE[LICENSE]): see
+decision 13 in link:docs/bch-plan.md[docs/bch-plan.md]. Every crate's
+`Cargo.toml` says so, and the fork's own files carry the
+`AGPL-3.0-or-later` SPDX header.
 
-Files that come from upstream P2Poolv2 keep their notices: either the
-Apache License, Version 2.0 (link:LICENSE-APACHE[LICENSE-APACHE]) or the MIT
-license (link:LICENSE-MIT[LICENSE-MIT]), at your option.
+Files that come from upstream P2Poolv2, or hold code its contributors gave
+under upstream's terms, keep their notices: either the Apache License,
+Version 2.0 (link:LICENSE-APACHE[LICENSE-APACHE]) or the MIT license
+(link:LICENSE-MIT[LICENSE-MIT]), at your option. Their SPDX header says
+`MIT OR Apache-2.0`.
 
-`p2poolv2_tui`, ported from upstream's PDM, is licensed under AGPL-3.0 or
-later, as PDM is (link:p2poolv2_tui/LICENSE[p2poolv2_tui/LICENSE], which
-holds the AGPL-3.0 text).
+`p2poolv2_tui`, ported from upstream's PDM, is AGPL-3.0-or-later as PDM is
+(link:p2poolv2_tui/LICENSE[p2poolv2_tui/LICENSE]).

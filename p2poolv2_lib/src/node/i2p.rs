@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! I2P peers through an I2P router's SAM bridge (`[network] i2p_sam`), as
 //! Bitcoin Core's `-i2psam` and `-i2pacceptincoming` do (`src/i2p.cpp`).

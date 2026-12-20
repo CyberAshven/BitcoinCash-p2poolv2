@@ -5,7 +5,7 @@ under `/dashboard/assets/`.
 
 | File | Source | Licence |
 |---|---|---|
-| `dashboard.css` | CashDragon0's dashboard design, PR #8 | MIT OR Apache-2.0, as the rest of the repository |
+| `dashboard.css` | CashDragon0's dashboard design, PR #8 | MIT OR Apache-2.0, as contributed |
 | `pages.css` | Additions for the pages the node renders in Rust, for the Rust/WASM dashboard and for the landing page in `website/`. Its landing page rules are adapted from the [P2Poolv2 website](https://github.com/p2poolv2/website) (MIT, see `website/LICENSE-MIT`) | MIT OR Apache-2.0 |
 | `pico.min.css` | [Pico CSS](https://picocss.com) v2.1.1 | MIT, in `PICO-LICENSE.txt` |
 | `ubuntu-400.woff2`, `ubuntu-700.woff2` | [Ubuntu font family](https://design.ubuntu.com/font) | Ubuntu Font Licence 1.0, in `UBUNTU-FONT-LICENCE.txt` |

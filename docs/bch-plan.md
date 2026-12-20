@@ -130,9 +130,13 @@ move most BCH hashrate to the share chain.
       right (`payout-holder`).
     - **SAFA.** Experimental, tested in the BCH VM (`p2poolv2_safa`), with a
       test token on chipnet.
-    - **Licence.** P2Pool v1's code is held under AGPL-3.0, so copying it is
-      allowed. The fork is distributed under AGPL-3.0, and upstream P2Poolv2
-      files keep their MIT/Apache-2.0 notices.
+    - **Licence.** The fork is distributed under AGPL-3.0-or-later (root
+      `LICENSE`, every crate's `Cargo.toml`), the maintainer's choice from
+      the start of the fork. Upstream P2Poolv2 files, and files holding code
+      its contributors gave under upstream's terms, keep their MIT/Apache-2.0
+      notices. P2Pool v1 (forrestv/p2pool, jtoomim/p2pool) is GPL-3.0, and
+      GPLv3 section 13 allows combining it into this AGPL-3.0 work, so its
+      code may be ported.
     - **Independent clients.** Stratum V2 and Job Declaration tests against
       other software and devices are run by the developers.
 14. **Coinbase payouts: the hybrid payout** (PRs #30 and #33, a share-chain
