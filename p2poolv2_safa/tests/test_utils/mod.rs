@@ -433,7 +433,7 @@ impl Default for ScenarioOptions {
                 thread: 1,
                 height: block_height() - 10,
                 target_bits: 0x2000_ffff,
-                ref_bits: block_bits(),
+                ref_bits: None,
             },
             value: 2_000_000,
             token_amount: 420_000_000_000,
@@ -608,7 +608,7 @@ pub fn raw_claim(
         thread: 1,
         height: state_height,
         target_bits: 0x2000_ffff,
-        ref_bits: block_bits(),
+        ref_bits: None,
     })
     .unwrap();
     // The ticks the covenant eases by; a refused height above or at the
@@ -654,7 +654,6 @@ pub fn raw_claim(
         &commitment[..4],
         &height.to_le_bytes(),
         &next_target_bits.to_le_bytes(),
-        &header[72..76],
     ]
     .concat();
     claim.source_outputs[0]
