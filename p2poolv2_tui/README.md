@@ -210,4 +210,6 @@ are the base of the modules here; each file says what it ports.
 
 This crate is licensed under the GNU Affero General Public License v3.0 or
 later, as PDM is: see [LICENSE](LICENSE). Every source file carries its
-SPDX header. The rest of the workspace stays MIT or Apache-2.0.
+SPDX header. The rest of the workspace is AGPL-3.0-or-later too (the
+root [LICENSE](../LICENSE)); its files from upstream P2Poolv2 keep MIT or
+Apache-2.0.

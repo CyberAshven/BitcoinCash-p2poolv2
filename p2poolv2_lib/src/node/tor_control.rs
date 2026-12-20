@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Tor's control port: the node makes itself an onion service, as Bitcoin
 //! Cash Node does with `-listenonion` (`src/torcontrol.cpp`).

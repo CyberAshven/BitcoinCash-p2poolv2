@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Launch a swarm of no-PoW sim nodes against one shared BCHN regtest node.
 //! Replaces `load-tests/sim/run-swarm.sh`.

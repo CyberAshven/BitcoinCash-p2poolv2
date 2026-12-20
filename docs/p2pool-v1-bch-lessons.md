@@ -20,9 +20,8 @@ BCH-specific parameters; this page lists what it learned there.
 forrestv/p2pool and jtoomim/p2pool are GPL-3.0. This fork is AGPL-3.0
 (decision 13 in [bch-plan.md](bch-plan.md)), and GPLv3 section 13 allows
 GPL-3.0 code to be combined into an AGPL-3.0 work, so v1 logic may be ported
-into Rust, not only its ideas. Ported code waits until the workspace
-metadata (`Cargo.toml`, still `MIT OR Apache-2.0`) switches to AGPL, and
-carries a notice naming the
+into Rust, not only its ideas. The workspace metadata (`Cargo.toml`) is
+AGPL-3.0-or-later, and ported code carries a notice naming the
 source file and commit and crediting Forrest Voight, Jonathan Toomim and the
 other v1 contributors. The lessons taken below were reimplemented in Rust,
 not ported (decision 10).

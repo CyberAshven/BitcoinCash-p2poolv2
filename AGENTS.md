@@ -200,7 +200,7 @@ diff.
 | `p2poolv2_sim` | No-PoW load-test simulation binary (feature-gated with `sim`) |
 | `p2poolv2_tools` | Developer tools: sim swarm harness (`cargo sim`), mock bitcoind, log analysers, the SV2 CPU miner; see `docs/tooling.md` |
 | `bitcoindrpc` | JSON-RPC 1.0 client for Bitcoin Core |
-| `p2poolv2_tui` | Terminal UI for a Bitcoin Cash node and its BCHN, ported from upstream's PDM; AGPL-3.0-or-later, unlike the rest of the workspace |
+| `p2poolv2_tui` | Terminal UI for a Bitcoin Cash node and its BCHN, ported from upstream's PDM; AGPL-3.0-or-later, as PDM is |
 | `p2poolv2_safa` | SAFA AuxPoW covenant tool (`cargo safa`): compiles the covenant and checks claims in libauth-rs's BCH 2026 VM; AGPL-3.0-or-later; see `p2poolv2_safa/README.md` |
 
 ## Key entry points in p2poolv2_lib

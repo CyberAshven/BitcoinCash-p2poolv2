@@ -44,7 +44,7 @@ COPY --from=builder /usr/local/bin/sv2_cpu_miner /usr/local/bin/sv2_cpu_miner
 
 LABEL org.opencontainers.image.source=https://github.com/CyberAshven/BitcoinCash-p2poolv2
 LABEL org.opencontainers.image.description="Stratum V2 CPU miner for P2Poolv2 regtest and test networks."
-LABEL org.opencontainers.image.licenses="MIT OR Apache-2.0"
+LABEL org.opencontainers.image.licenses="AGPL-3.0-or-later"
 
 USER nobody
 

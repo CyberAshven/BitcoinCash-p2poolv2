@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Offline payout comparison: upstream's fixed PPLNS window against the
 //! Bitcoin Cash window sized by block difficulty, and two ideas from P2Pool
