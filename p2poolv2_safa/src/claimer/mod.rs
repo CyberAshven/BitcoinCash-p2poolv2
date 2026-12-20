@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::cli::{covenant_of, read_json};
 use crate::{
-    Covenant, Economics, Vault, claim_target_bits, decode_state, from_hex, hash256,
+    Covenant, Economics, Vault, claim_target_bits, decode_state_for, from_hex, hash256,
     legacy_claim_target_bits, network_parameters,
 };
 
@@ -216,8 +216,12 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
         if !self.dry_run
             && let Some(state_hex) = &self.journal.commitment
         {
-            let state_bytes = from_hex(state_hex, Some(16), "journal commitment")?;
-            let state = decode_state(&state_bytes)?;
+            let state_bytes = from_hex(
+                state_hex,
+                Some(self.covenant.state_len()),
+                "journal commitment",
+            )?;
+            let state = decode_state_for(&self.covenant.economics, &state_bytes)?;
             let height = tip.saturating_add(1).max(state.height.saturating_add(1));
             let tick_delta = network_parameters(&self.covenant.network)?
                 .tick_delta(state.height, height)
@@ -325,7 +329,7 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
     }
 
     async fn claim_next(&mut self, vault: &Vault, tip: u32) -> Result<(), String> {
-        let height = decode_state(&vault.commitment)?.height;
+        let height = decode_state_for(&self.covenant.economics, &vault.commitment)?.height;
         self.drop_stale_wins(height)?;
         // A claim is locked to its coinbase block's ticks: a win waits until
         // that lock is final in the next block, up to ten one-minute blocks.

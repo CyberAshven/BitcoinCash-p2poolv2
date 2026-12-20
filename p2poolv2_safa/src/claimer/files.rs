@@ -138,7 +138,8 @@ impl Journal {
                 serde_json::from_slice(&bytes).map_err(|_| "invalid claimer journal")?;
             journal.vault.validate()?;
             if let Some(commitment) = &journal.commitment {
-                from_hex(commitment, Some(16), "journal commitment")?;
+                let bytes = from_hex(commitment, None, "journal commitment")?;
+                crate::decode_state(&bytes)?;
             }
             Ok(journal)
         } else {

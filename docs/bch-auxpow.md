@@ -429,17 +429,18 @@ state, the claim's payout and revealed `leaf_target_bits`, and the split's
 `ext`), checks `leaf_target <= T_claim` and the header's work against
 `leaf_target`, folds both branches, checks the header's nBits against ASERT
 at the coinbase's BIP34 height (the band above, in CHIP-2025-03's ticks
-from the same pinned switch as the header gate, with a fallback after 4,032
-ten-minute blocks' worth of ticks without a claim), adjusts the target with
+from the same pinned switch as the header gate), adjusts the target with
 SplitCap-ASERT (6-hour half-life, 1-day next-state cap,
 [DAA analysis](difficulty_adjustment/safa-daa-analysis.md)), binds that
 height with `OP_CHECKLOCKTIMEVERIFY` (the lock height's ticks in 600-tick
 units, rounded up), and pays its era's reward, halved by the tokens already
 claimed, split to scripts of at most 35 bytes. The vault is the claim's
-only input: it pays the fee from its own cash, `S` to `3S` satoshis for
-`S` bytes of claim bound, and keeps at least 800 satoshis. The vault holds
-no market: anyone can top it up with at least 8,000 satoshis, and only a
-claim takes anything out.
+only input: it pays the fee from its own cash, `0` to `3S` satoshis for
+`S` bytes of claim bound, and each share output carries `0` to `800`
+satoshis with no hardcoded floor on the surviving vault (current builders
+default to `1..=3` sat/byte and `800`-satoshi outputs and vault floor). The
+vault holds no market: anyone can top it up by strictly increasing its
+satoshis (at least 1 whole satoshi), and only a claim takes anything out.
 Threads, parameters, tests and the chipnet tSAFA deployment are in its
 README; a run against BCHN with a real P2Pool coinbase and an independent
 review are open

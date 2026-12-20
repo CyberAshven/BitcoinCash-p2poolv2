@@ -23,7 +23,9 @@ pub use libauth::{Input, Nft, NonFungibleTokenCapability, Output, Token, Transac
 pub use targets::*;
 pub use transaction::*;
 
-/// Satoshis on each token payout and the minimum surviving vault.
+/// Per-output satoshi cap on each share output and default relay value used
+/// by current builders (covenant permits 0 to 800 satoshis per share output
+/// and no hardcoded floor on the surviving vault).
 pub const OUTPUT_SATS: u64 = 800;
 /// The retired market covenant (2026-10-29 chipnet): a claim paid this
 /// fraction of its vault's tokens, rounded down.
@@ -31,10 +33,11 @@ pub const MARKET_REWARD_DIVISOR: u64 = 420_000;
 /// The retired market covenant: a split share worth less than this at the
 /// vault's AMM price stayed with the miner.
 pub const MARKET_MIN_SHARE_SATS: u64 = 1_000;
-/// The fewest satoshis a top-up adds to a vault, as the PHOTON oracle path
-/// asks: the only spend besides a claim, so nobody can take a vault's
-/// satoshis and moving its outpoint costs 8,000 that stay in it.
-pub const TOP_UP_MIN_SATS: u64 = 8_000;
+/// The fewest whole satoshis a top-up adds to a vault: strict `>` keeps the
+/// vault gaining value even under TXv5 truncation, while the live relay fee
+/// on the top-up transaction (which pushes the full redeem script) scales
+/// spam cost with the network's minimum relay fee.
+pub const TOP_UP_MIN_SATS: u64 = 1;
 /// The retired market covenant's target-easing cap in ticks: 288 ten-minute
 /// blocks, two days (CHIP-2025-03 counts block time in ticks, 600 a ten-minute
 /// block and 60 a one-minute one).
@@ -48,8 +51,14 @@ pub const TOKEN_STATE_CAP_TICKS: u64 = 86_400;
 /// The fewest threads a deployment may have.
 pub const MIN_THREADS: u32 = 2;
 pub const MAX_THREADS: u32 = 63;
-/// The fallback band applies from this many ticks after the state's block:
-/// 4,032 ten-minute blocks, four weeks.
+/// Vault state commitment length for this covenant:
+/// `thread (4) | height (4) | target_bits (4)`.
+pub const STATE_BYTES: usize = 12;
+/// Vault state commitment length for the retired 2026-10-29 market covenant:
+/// `thread (4) | height (4) | target_bits (4) | ref_bits (4)`.
+pub const LEGACY_STATE_BYTES: usize = 16;
+/// Retired market covenant only: the fallback band applied from this many
+/// ticks after the state's block (4,032 ten-minute blocks, four weeks).
 pub const FALLBACK_TICKS: u64 = 4_032 * 600;
 pub const MAX_PAYOUT_SCRIPT_BYTES: usize = 35;
 pub const MAX_TREE_HEIGHT: u8 = 16;
@@ -60,8 +69,9 @@ pub const MIN_FEE_RATE: u32 = 1;
 pub const MAX_FEE_RATE: u32 = 3;
 pub const LOCKTIME_THRESHOLD: u32 = 500_000_000;
 /// Maximum transaction bytes besides the proof, redeem script, and its push
-/// for this covenant (includes the 4-byte `leaf_bits` push and its length).
-pub const CLAIM_FIXED_BYTES: usize = 582;
+/// for this covenant (12-byte state commitment, 4-byte `leaf_bits` push and
+/// its length).
+pub const CLAIM_FIXED_BYTES: usize = 578;
 /// Maximum transaction bytes besides the proof, redeem script, and its push
 /// for the retired market covenant (2026-10-29 chipnet, 3-argument unlock).
 pub const LEGACY_CLAIM_FIXED_BYTES: usize = 577;

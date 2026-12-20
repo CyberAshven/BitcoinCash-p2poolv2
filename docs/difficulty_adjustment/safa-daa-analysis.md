@@ -18,8 +18,8 @@ unless noted). These are simulation estimates from the model described under
 > **Status note:** The decisions below (`SplitCap-ASERT`, `leaf_target <= T_claim`,
 > and removing built-in SAFA mode from `p2poolv2_lib`) are **implemented** in
 > `p2poolv2_safa/safa.cash` and `p2poolv2_lib`. The compiled chipnet covenant
-> is `1,459` bytes (`K = 2,044`), and the smallest last-era claim runs at
-> `211,808 / 1,388,800` op-cost (`15.3%` of limit).
+> is `1,394` bytes (`K = 1,975`), and the smallest last-era claim runs at
+> `208,294 / 1,336,800` op-cost (`15.6%` of limit).
 
 ## In short
 
@@ -64,7 +64,7 @@ unless noted). These are simulation estimates from the model described under
 | # | Area | Decision | Status |
 |---|---|---|---|
 | 1 | Token DAA | Adopt **`SplitCap-ASERT (HL = 6h, state cap = 1d)`**: uncapped `T_claim` for live claims, `min(dt, 86,400)` when computing `T_next` stored in the vault state. | Implemented |
-| 2 | Covenant structure | **Keep a single covenant.** One `safa.cash` P2SH32 redeem script (`1,459` bytes, `K = 2,044`), one 16-byte NFT commitment per thread vault, one UTXO per thread. Extracts Function 23 (the cubic `2^x`) shared by Function 6 and Function 24. | Implemented |
+| 2 | Covenant structure | **Keep a single covenant.** One `safa.cash` P2SH32 redeem script (`1,394` bytes, `K = 1,975`), one 12-byte NFT commitment per thread vault, one UTXO per thread. Extracts Function 23 (the cubic `2^x`) shared by Function 6 and Function 24, and drops the 4-week DAA fallback and `ref_bits`. | Implemented |
 | 3 | Race-free generic leaves | Pass 4-byte `leaf_target_bits` in the claim unlock. Covenant verifies `expand(leaf_target_bits) <= T_claim` and `HASH256(header) <= expand(leaf_target_bits)`, builds the leaf with `leaf_target_bits`, and always writes `T_next` (never `leaf_target_bits`) to the next state. | Implemented |
 | 4 | P2Pool decoupling | Remove built-in `safa` mode (`SafaThread`, `SafaJson`, `safa_claim_target_bits`, `TokenSet::at_height`) from `p2poolv2_lib/src/stratum/work/merge_tokens.rs`. Keep P2Pool strictly generic (`category`, `lock_hash`, `state_hash`, `target_bits`, `max_height`). | Implemented |
 | 5 | Time basis (CHIP-2025-03) | Keep height-derived ticks via the pinned switch block (600 ticks/block before, 60 after), not header timestamps or time-domain `nLockTime`. | In force in `p2poolv2_safa` |
@@ -90,8 +90,7 @@ for this covenant:
    has reached the coinbase's BIP34 height (enforcing one claim per height and
    blocking future-height claims). Switching to time mode drops that guarantee.
 3. Every top-up creates a new vault UTXO, which resets relative locktime (CSV)
-   age; anyone could pay 8,000 satoshis to freeze easing and block the
-   4-week ASERT fallback.
+   age; anyone could top up with 1 satoshi (plus relay fee) to freeze easing.
 
 Converting BIP34 height to ticks via the pinned switch block matches what
 CHIP-2025-03 height locks already mean (units of 600 ticks) and keeps the DAA
@@ -101,14 +100,13 @@ immune to miner-chosen timestamps.
 
 The selected design **remains a single covenant**: one P2SH32 redeem script
 compiled from `p2poolv2_safa/safa.cash`, one UTXO per thread vault, and the
-same 16-byte mutable NFT commitment:
+same 12-byte mutable NFT commitment:
 
 ```text
 off  len  field
 0    4    thread        u32 LE, fixed at genesis
 4    4    state_height  u32 LE, coinbase height of last claim
 8    4    target_bits   u32 LE, stored vault target (from T_next)
-12   4    ref_bits      u32 LE, nBits of last claim's header (fallback reference)
 ```
 
 No second contract, sidecar state UTXO, or new P2Pool message is needed. The
@@ -486,10 +484,44 @@ hit the `+108.0` ceiling; under private 1-minute chaining (`1m-chain`),
   all summary tables average 10 to 20 Common-Random-Numbers seeds.
 - **Measured contract cost.** Implemented in `p2poolv2_safa/safa.cash` and
   measured in `libauth-rs` BCH 2026 VM (chipnet, 4 threads, Bitcoin's
-  emission): redeem script `1,459` bytes (`+47` bytes over v3 linear's
-  `1,412`), `K = 2,044`, smallest last-era claim `211,808 / 1,388,800`
-  op-cost (`15.3%`), deepest claim `156 / 1,557` hash iterations (`10.0%`).
+  emission): redeem script `1,394` bytes (`-18` bytes vs v3 linear's
+  `1,412` and `-65` bytes vs `1,459` with the 4-week fallback), `K = 1,975`,
+  smallest last-era claim `208,294 / 1,336,800` op-cost (`15.6%`), deepest
+  claim `155 / 1,524` hash iterations (`10.2%`).
 - **Reproducibility.** Per repository language rules (`AGENTS.md`), no Python
   scripts were committed to the repository. The simulation and SVG generator
   ran offline using Python 3.13 stdlib against the exact integer constants of
   `p2poolv2_safa/src/targets.rs` and `p2poolv2_safa/safa.cash`.
+
+## Related covenant design decisions
+
+Following community feedback on future BCH fee markets, fractional satoshis,
+and the 4-week DAA fallback, three additional covenant simplifications are
+implemented alongside `SplitCap-ASERT`:
+
+- **Drop the 4-week DAA fallback and `ref_bits`.** Under `aserti3-2d`, real
+  headers stay inside Function 7's band even after outages or hashrate crashes.
+  After a block-interval speedup, the fallback's `+10%` easy edge rejects real
+  headers anyway; if BCH ever replaces ASERT outright, a 4-week wait limits
+  emission to roughly one claim per thread every four weeks (~4,000 years per
+  era), while a shorter wait would allow `>> 4` (16x harder per claim) to reach
+  BTC-level difficulty in about two claims. Removing it shrinks vault state
+  from 16 bytes to 12 bytes (`[thread4 | height4 | target_bits4]`).
+- **Keep vault-funded single-input claims (`OP_TXINPUTCOUNT == 1`).** Miners
+  do not fund claim inputs; the vault pays its own claim fees and output dust
+  from its seed and top-ups.
+- **Separate consensus upper bounds from 2026 relay policy floors.** Hardcoded
+  2026 policy minimums are removed from `safa.cash` while upper drain caps
+  remain unchanged: `0 <= fee <= 3S`, `0 <= share_sats <= 800`, no hardcoded
+  vault output floor (`>= 0` by consensus), and top-ups use strict
+  `OP_OUTPUTVALUE > OP_UTXOVALUE` (`TOP_UP_MIN_SATS = 1`, replacing an
+  arbitrary 8,000-satoshi constant). Every top-up must push the full ~1,394-byte
+  redeem script (~1,650-byte transaction), so the network's live relay fee
+  scales spam cost dynamically with `minrelaytxfee` and fractional satoshis.
+  Under TXv5 (`https://github.com/bitjson/bch-txv5`), `OP_UTXOVALUE` and
+  `OP_OUTPUTVALUE` return truncated whole satoshis (while
+  `OP_UTXOVALUEPRECISE` and `OP_OUTPUTVALUEPRECISE` expose exact units):
+  strict `>` prevents sub-satoshi shaving on top-ups, and the `3S` claim cap
+  holds to within a few satoshis. Current builders (`build_claim*`) keep safe
+  2026 relay defaults (`fee_rate` 1..=3, `output_sats = 800`,
+  `min_vault_sats = 800`).

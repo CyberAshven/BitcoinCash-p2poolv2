@@ -507,6 +507,17 @@ pub fn covenant_from_redeem_script(
     }
 }
 
+impl Covenant {
+    /// NFT commitment width enforced by this covenant: 12 bytes for the
+    /// current covenant and 16 bytes for the retired market covenant.
+    pub fn state_len(&self) -> usize {
+        match self.economics {
+            Economics::Halving(_) => crate::STATE_BYTES,
+            Economics::Market { .. } => crate::LEGACY_STATE_BYTES,
+        }
+    }
+}
+
 /// Encode the token-aware P2SH32 vault address for this deployment.
 pub fn vault_address(covenant: &Covenant) -> Result<String, String> {
     let parameters = network_parameters(&covenant.network)?;

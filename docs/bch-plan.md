@@ -131,9 +131,12 @@ move most BCH hashrate to the share chain.
     - **SAFA.** Experimental, tested in the BCH VM (`p2poolv2_safa`), with a
       test token on chipnet. The covenant holds no market: rewards halve by
       the tokens claimed, and the vaults' cash pays claim fees, topped up
-      by anyone. Implemented as a single covenant (`1,459` bytes, `K = 2,044`)
-      with `SplitCap-ASERT` (6-hour half-life, 1-day state cap),
-      `leaf_target <= T_claim`, and built-in SAFA mode removed from P2Pool
+      by anyone. Implemented as a single covenant (`1,394` bytes, `K = 1,975`,
+      12-byte state) with `SplitCap-ASERT` (6-hour half-life, 1-day state cap),
+      `leaf_target <= T_claim`, no 4-week DAA fallback, no hardcoded 2026
+      satoshi floors (`0 <= fee <= 3S`, `0 <= share_sats <= 800`, no vault
+      floor, top-up strictly greater than input value), and built-in SAFA mode
+      removed from P2Pool
       ([difficulty_adjustment/safa-daa-analysis.md](difficulty_adjustment/safa-daa-analysis.md)).
     - **Licence.** The fork is distributed under AGPL-3.0-or-later (root
       `LICENSE`, every crate's `Cargo.toml`), the maintainer's choice from

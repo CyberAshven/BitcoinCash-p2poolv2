@@ -594,52 +594,37 @@ fn asert_rejects_anchor_height() {
 }
 
 #[test]
-fn fallback_band_edges_and_height_gate() {
+fn legacy_fallback_band_edges_and_height_gate() {
     let reference = safa::set_compact(0x1804_dafe).unwrap();
-    let caller = FunctionCaller::new("chipnet");
     let hard = reference.shr(4);
     let harder = hard.sub(&number(1).shl(160));
     let easy = reference.mul(&number(11)).div_mod(&number(10)).0;
     let easier = reference.mul(&number(12)).div_mod(&number(10)).0;
-    assert_eq!(
-        stack_number(
-            &ok(caller.call(
-                8,
-                &[uint32(safa::get_compact(&reference)), uint32(0x1804_dafe)]
-            ))[0]
-        ),
-        number(1)
-    );
-    assert_eq!(
-        stack_number(
-            &ok(caller.call(8, &[uint32(safa::get_compact(&hard)), uint32(0x1804_dafe)]))[0]
-        ),
-        number(1)
-    );
-    assert_eq!(
-        stack_number(
-            &ok(caller.call(
-                8,
-                &[uint32(safa::get_compact(&harder)), uint32(0x1804_dafe)]
-            ))[0]
-        ),
-        number(0)
-    );
-    assert_eq!(
-        stack_number(
-            &ok(caller.call(8, &[uint32(safa::get_compact(&easy)), uint32(0x1804_dafe)]))[0]
-        ),
-        number(1)
-    );
-    assert_eq!(
-        stack_number(
-            &ok(caller.call(
-                8,
-                &[uint32(safa::get_compact(&easier)), uint32(0x1804_dafe)]
-            ))[0]
-        ),
-        number(0)
-    );
+    assert!(safa::fallback_band_ok(
+        safa::get_compact(&reference),
+        0x1804_dafe,
+        4_032 * 600
+    ));
+    assert!(safa::fallback_band_ok(
+        safa::get_compact(&hard),
+        0x1804_dafe,
+        4_032 * 600
+    ));
+    assert!(!safa::fallback_band_ok(
+        safa::get_compact(&harder),
+        0x1804_dafe,
+        4_032 * 600
+    ));
+    assert!(safa::fallback_band_ok(
+        safa::get_compact(&easy),
+        0x1804_dafe,
+        4_032 * 600
+    ));
+    assert!(!safa::fallback_band_ok(
+        safa::get_compact(&easier),
+        0x1804_dafe,
+        4_032 * 600
+    ));
     // From 4,032 ten-minute blocks' worth of ticks: 4,032 ten-minute blocks,
     // or 40,320 one-minute ones.
     for (tick_delta, applies) in [
