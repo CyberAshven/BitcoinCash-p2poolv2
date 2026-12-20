@@ -13,9 +13,8 @@ use libauth::{
 };
 
 use crate::{
-    BigInt, CLAIM_FIXED_BYTES, Input, MARKET_REWARD_DIVISOR, MAX_THREADS, MIN_THREADS, Output,
-    Shares, TransactionCommon, hash256, market_split_shares, max_token_target, pow_limit,
-    set_compact, split_shares,
+    BigInt, CLAIM_FIXED_BYTES, Input, MAX_THREADS, MIN_THREADS, Output, TransactionCommon, hash256,
+    max_token_target, pow_limit, set_compact,
 };
 
 pub const SOURCE: &str = include_str!("../safa.cash");
@@ -155,120 +154,11 @@ pub fn network_parameters(network: &str) -> Result<NetworkParameters, String> {
     }
 }
 
-/// A thread's emission, compiled into its covenant: Bitcoin's schedule,
-/// counted by the thread's own claims instead of by blocks.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Emission {
-    /// Fungible tokens each vault holds at genesis.
-    pub supply_per_thread: u64,
-    /// A claim's reward while its vault holds more than half of
-    /// `supply_per_thread`.
-    pub first_reward: u64,
-}
-
-impl Emission {
-    /// Bitcoin's numbers on four threads: 50 tokens (at 8 decimals) a claim
-    /// and 21,000,000 in all, so 210,000 claims across the threads reach
-    /// each halving. The chipnet tSAFA deployments use it.
-    pub const BITCOIN_ON_FOUR_THREADS: Emission = Emission {
-        supply_per_thread: 525_000_000_000_000,
-        first_reward: 5_000_000_000,
-    };
-
-    /// The reward of a claim on a vault holding `tokens`, as the covenant's
-    /// Function 18 computes it: `first_reward` while the vault holds more
-    /// than half its genesis supply, halved each time what it holds halves
-    /// again. Only claims lower a vault's tokens, so a thread nobody claims
-    /// keeps its reward. 0 once `first_reward` is shifted out: the emission
-    /// is over and the covenant refuses the claim.
-    pub fn reward(&self, tokens: u64) -> u64 {
-        let mut half = self.supply_per_thread >> 1;
-        let mut reward = self.first_reward;
-        while reward > 0 && tokens <= half {
-            half >>= 1;
-            reward >>= 1;
-        }
-        reward
-    }
-
-    /// Refuse an emission whose reward could reach a vault's last tokens or
-    /// whose supply would not fit a category.
-    pub fn check(&self, threads: u32) -> Result<(), String> {
-        if self.first_reward == 0 {
-            return Err("first_reward must be at least 1".into());
-        }
-        // Era n pays first_reward >> n while the vault holds more than
-        // supply >> (n + 1), which is at least first_reward >> n, so a
-        // claim always leaves tokens in its vault.
-        if self.supply_per_thread / 2 < self.first_reward {
-            return Err("supply_per_thread must be at least twice first_reward".into());
-        }
-        if u128::from(self.supply_per_thread) * u128::from(threads) > i64::MAX as u128 {
-            return Err("supply_per_thread times threads must fit the 2^63 - 1 token limit".into());
-        }
-        Ok(())
-    }
-}
-
-/// What a deployment's claims pay, as compiled into its covenant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Economics {
-    /// This `safa.cash`: Bitcoin's schedule counted by claims, no market,
-    /// and a top-up as the only other spend.
-    Halving(Emission),
-    /// The retired market covenant of the 2026-10-29 chipnet deployment:
-    /// each claim pays 1/420,000 of its vault, and a split share worth under
-    /// 1,000 satoshis at the vault's AMM price (`virtual_sats` its virtual
-    /// reserve) stays with the miner. Only read back from that deployment's
-    /// recorded redeem script, so its real wins still replay; never compiled.
-    Market { virtual_sats: u64 },
-}
-
-impl Economics {
-    /// The reward of a claim on a vault holding `tokens`; 0 refuses it.
-    pub fn reward(&self, tokens: u64) -> u64 {
-        match self {
-            Economics::Halving(emission) => emission.reward(tokens),
-            Economics::Market { .. } => tokens / MARKET_REWARD_DIVISOR,
-        }
-    }
-
-    /// The shares of `reward` for a split, on a vault holding `value`
-    /// satoshis and `tokens` tokens before the claim.
-    pub fn shares(
-        &self,
-        reward: u64,
-        donation_bps: u16,
-        fee_bps: u16,
-        value: u64,
-        tokens: u64,
-    ) -> Shares {
-        match self {
-            Economics::Halving(_) => split_shares(reward, donation_bps, fee_bps),
-            Economics::Market { virtual_sats } => market_split_shares(
-                reward,
-                donation_bps,
-                fee_bps,
-                u128::from(value) + u128::from(*virtual_sats),
-                tokens,
-            ),
-        }
-    }
-
-    /// The emission, for a deployment of this `safa.cash`.
-    pub fn emission(&self) -> Option<Emission> {
-        match self {
-            Economics::Halving(emission) => Some(*emission),
-            Economics::Market { .. } => None,
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Covenant {
     pub network: String,
     pub threads: u32,
-    pub economics: Economics,
+    pub virtual_sats: u64,
     pub fee_k: usize,
     pub redeem_script: Vec<u8>,
     pub locking_bytecode: Vec<u8>,
@@ -419,18 +309,16 @@ fn push_prefix_length(length: usize) -> usize {
 }
 
 /// Compile a deployment, iterating until its size-dependent fee constant settles.
-pub fn create_covenant(
-    network: &str,
-    threads: u32,
-    emission: Emission,
-) -> Result<Covenant, String> {
+pub fn create_covenant(network: &str, threads: u32, virtual_sats: u64) -> Result<Covenant, String> {
     let library = library_source(&network_parameters(network)?)?;
     if !(MIN_THREADS..=MAX_THREADS).contains(&threads) {
         return Err(format!(
             "threads must be an integer from {MIN_THREADS} to {MAX_THREADS}"
         ));
     }
-    emission.check(threads)?;
+    if virtual_sats > (1u64 << 62) {
+        return Err("virtual_sats must be from 0 to 2^62".into());
+    }
     let (_, main) = SOURCE
         .split_once(MAIN_MARKER)
         .ok_or("safa.cash has no main marker")?;
@@ -445,8 +333,7 @@ pub fn create_covenant(
                     "THREAD_TICKS",
                     (u64::from(threads) * u64::from(BCH_BLOCK_SPACING)).to_string(),
                 ),
-                ("HALF_SUPPLY", (emission.supply_per_thread >> 1).to_string()),
-                ("FIRST_REWARD", emission.first_reward.to_string()),
+                ("VIRTUAL_SATS", virtual_sats.to_string()),
                 ("MAX_TOKEN_TARGET", max_token_target().to_string()),
             ],
         )?;
@@ -456,7 +343,7 @@ pub fn create_covenant(
             return Ok(covenant_from_redeem_script(
                 network,
                 threads,
-                Economics::Halving(emission),
+                virtual_sats,
                 redeem_script,
             ));
         }
@@ -478,7 +365,7 @@ fn fee_constant(redeem_script: &[u8]) -> usize {
 pub fn covenant_from_redeem_script(
     network: &str,
     threads: u32,
-    economics: Economics,
+    virtual_sats: u64,
     redeem_script: Vec<u8>,
 ) -> Covenant {
     let mut locking_bytecode = Vec::with_capacity(35);
@@ -488,7 +375,7 @@ pub fn covenant_from_redeem_script(
     Covenant {
         network: network.into(),
         threads,
-        economics,
+        virtual_sats,
         fee_k: fee_constant(&redeem_script),
         redeem_script,
         lock_hash: hash256(&locking_bytecode),

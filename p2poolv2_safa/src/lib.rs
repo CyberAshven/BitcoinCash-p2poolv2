@@ -23,18 +23,12 @@ pub use libauth::{Input, Nft, NonFungibleTokenCapability, Output, Token, Transac
 pub use targets::*;
 pub use transaction::*;
 
+/// A claim pays this fraction of the vault's tokens, rounded down.
+pub const REWARD_DIVISOR: u64 = 420_000;
 /// Satoshis on each token payout and the minimum surviving vault.
 pub const OUTPUT_SATS: u64 = 800;
-/// The retired market covenant (2026-10-29 chipnet): a claim paid this
-/// fraction of its vault's tokens, rounded down.
-pub const MARKET_REWARD_DIVISOR: u64 = 420_000;
-/// The retired market covenant: a split share worth less than this at the
-/// vault's AMM price stayed with the miner.
-pub const MARKET_MIN_SHARE_SATS: u64 = 1_000;
-/// The fewest satoshis a top-up adds to a vault, as the PHOTON oracle path
-/// asks: the only spend besides a claim, so nobody can take a vault's
-/// satoshis and moving its outpoint costs 8,000 that stay in it.
-pub const TOP_UP_MIN_SATS: u64 = 8_000;
+/// Split payouts below this AMM value remain with the miner.
+pub const MIN_SHARE_SATS: u64 = 1_000;
 /// A claim's target eases by at most this many ticks since the thread's
 /// state: 288 ten-minute blocks, two days (CHIP-2025-03 counts block time in
 /// ticks, 600 a ten-minute block and 60 a one-minute one).

@@ -50,7 +50,7 @@ fn claim_without_split_pays_whole_reward() {
 #[test]
 fn golden_split_claim_pays_pickaxe_amounts_and_scripts() {
     let scenario = scenario(ScenarioOptions {
-        covenant: covenant(),
+        covenant: one_sat(),
         split: Some(split()),
         ..Default::default()
     })
@@ -76,7 +76,7 @@ fn whole_donation_still_binds_payout_hash() {
     donation.fee_bps = 0;
     donation.fee_locking_bytecode.clear();
     let scenario = scenario(ScenarioOptions {
-        covenant: covenant(),
+        covenant: one_sat(),
         split: Some(donation),
         ..Default::default()
     })
@@ -98,9 +98,7 @@ fn whole_donation_still_binds_payout_hash() {
     refuses(&changed);
 }
 #[test]
-fn small_donation_is_paid_and_the_fee_counts_after_it() {
-    // With no market there is no price to call a share too small: 0.99%
-    // of the reward is paid, and the fee is taken from what it left.
+fn dust_donation_stays_with_miner_without_growing_fee() {
     let mut small = split();
     small.donation_bps = 99;
     small.fee_bps = 200;
@@ -113,24 +111,35 @@ fn small_donation_is_paid_and_the_fee_counts_after_it() {
     assert_eq!(
         scenario.claim.plan.shares,
         Shares {
-            miner: 970298,
-            donation: 9900,
+            miner: 980198,
+            donation: 0,
             fee: 19802
         }
     );
-    assert_eq!(scenario.claim.transaction.outputs.len(), 4);
+    assert_eq!(scenario.claim.transaction.outputs.len(), 3);
     assert_eq!(
         scenario.claim.transaction.outputs[2].locking_bytecode,
-        p2pkh(0xd0)
+        p2pkh(0xfe)
     );
-    let mut kept = scenario.claim.clone();
-    kept.transaction.outputs.remove(2);
-    token_mut(&mut kept.transaction.outputs[1]).amount += 9900;
-    kept.transaction.outputs[0].value_satoshis += 800;
-    refuses(&kept);
+    let mut paid = scenario.claim.clone();
+    paid.transaction.outputs.insert(
+        2,
+        Output {
+            locking_bytecode: p2pkh(0xd0),
+            value_satoshis: 800,
+            token: Some(Token {
+                category: category(),
+                amount: 9900,
+                nft: None,
+            }),
+        },
+    );
+    token_mut(&mut paid.transaction.outputs[1]).amount -= 9900;
+    paid.transaction.outputs[0].value_satoshis -= 800;
+    refuses(&paid);
     let mut grown = scenario.claim.clone();
-    token_mut(&mut grown.transaction.outputs[1]).amount -= 1;
-    token_mut(&mut grown.transaction.outputs[3]).amount += 1;
+    token_mut(&mut grown.transaction.outputs[1]).amount -= 9900;
+    token_mut(&mut grown.transaction.outputs[2]).amount += 9900;
     refuses(&grown);
 }
 
@@ -279,7 +288,7 @@ macro_rules! split_attack {
             let mut split = split();
             split.fee_bps = 200;
             let mut claim = scenario(ScenarioOptions {
-                covenant: covenant(),
+                covenant: one_sat(),
                 split: Some(split),
                 ..Default::default()
             })
@@ -330,7 +339,7 @@ split_attack!(
 #[test]
 fn split_preimage_cannot_be_withheld() {
     let scenario = scenario(ScenarioOptions {
-        covenant: covenant(),
+        covenant: one_sat(),
         split: Some(split()),
         ..Default::default()
     })
@@ -350,7 +359,7 @@ fn split_preimage_cannot_be_rewritten() {
     let mut split = split();
     split.fee_bps = 200;
     let scenario = scenario(ScenarioOptions {
-        covenant: covenant(),
+        covenant: one_sat(),
         split: Some(split),
         ..Default::default()
     })
@@ -648,7 +657,7 @@ macro_rules! mainnet_claim {
         fn $name() {
             let pair = MAINNET_PAIRS[8];
             let mut options = ScenarioOptions {
-                covenant: safa::create_covenant("mainnet", 4, TEST_EMISSION).unwrap(),
+                covenant: safa::create_covenant("mainnet", 4, 42_000_000_000).unwrap(),
                 height: pair.0 + 1,
                 time: header_time(pair.2),
                 bits: $bits,
@@ -857,7 +866,7 @@ fn fee_rate_four_refused_by_builder() {
 #[test]
 fn thread_63_claims_last_thread_and_eases_target() {
     let mut options = ScenarioOptions {
-        covenant: safa::create_covenant("chipnet", 63, TEST_EMISSION).unwrap(),
+        covenant: safa::create_covenant("chipnet", 63, 42_000_000_000).unwrap(),
         ..Default::default()
     };
     options.state.thread = 62;
@@ -874,7 +883,7 @@ fn thread_63_claims_last_thread_and_eases_target() {
 #[test]
 fn two_threads_back_to_back_claim_hardens_target() {
     let mut options = ScenarioOptions {
-        covenant: safa::create_covenant("chipnet", 2, TEST_EMISSION).unwrap(),
+        covenant: safa::create_covenant("chipnet", 2, 42_000_000_000).unwrap(),
         ..Default::default()
     };
     options.state.thread = 0;
@@ -894,23 +903,23 @@ fn two_threads_back_to_back_claim_hardens_target() {
 }
 #[test]
 fn chipnet_one_thread_refused() {
-    assert!(safa::create_covenant("chipnet", 1, TEST_EMISSION).is_err());
+    assert!(safa::create_covenant("chipnet", 1, 42_000_000_000).is_err());
 }
 #[test]
 fn mainnet_one_thread_refused() {
-    assert!(safa::create_covenant("mainnet", 1, TEST_EMISSION).is_err());
+    assert!(safa::create_covenant("mainnet", 1, 42_000_000_000).is_err());
 }
 #[test]
 fn chipnet_64_threads_refused() {
-    assert!(safa::create_covenant("chipnet", 64, TEST_EMISSION).is_err());
+    assert!(safa::create_covenant("chipnet", 64, 42_000_000_000).is_err());
 }
 #[test]
 fn chipnet_288_threads_refused() {
-    assert!(safa::create_covenant("chipnet", 288, TEST_EMISSION).is_err());
+    assert!(safa::create_covenant("chipnet", 288, 42_000_000_000).is_err());
 }
 #[test]
 fn mainnet_64_threads_refused() {
-    assert!(safa::create_covenant("mainnet", 64, TEST_EMISSION).is_err());
+    assert!(safa::create_covenant("mainnet", 64, 42_000_000_000).is_err());
 }
 macro_rules! easing_case {
     ($name:ident,$delta:expr) => {
@@ -1070,23 +1079,29 @@ fn leaf_cannot_claim_easier_target() {
     );
 }
 #[test]
-fn top_up_of_8000_satoshis_keeps_the_claim_proof() {
+fn market_trade_preserves_product_and_claim_proof() {
     let scenario = default_scenario();
     let vault = &scenario.claim.source_outputs[0];
-    let valid = top_up(vault, safa::TOP_UP_MIN_SATS);
+    let numerator = u128::from(vault.value_satoshis + scenario.covenant.virtual_sats);
+    let cash = 1_000_000u64;
+    let fair = token(vault).amount
+        - ((numerator * u128::from(token(vault).amount) + numerator + u128::from(cash) - 1)
+            / (numerator + u128::from(cash))) as u64;
+    let valid = trade(vault, cash, fair);
     accepts(&valid);
-    let topped = &valid.transaction.outputs[0];
+    refuses(&trade(vault, cash, fair + 1));
+    let traded = &valid.transaction.outputs[0];
     let claim = safa::build_claim(
         &scenario.covenant,
         &Outpoint {
-            txid: safa::hash256(b"topped-up vault"),
+            txid: safa::hash256(b"traded vault"),
             vout: 0,
         },
         &Vault {
             category: category(),
-            value: topped.value_satoshis,
-            token_amount: token(topped).amount,
-            commitment: token(topped).nft.as_ref().unwrap().commitment.clone(),
+            value: traded.value_satoshis,
+            token_amount: token(traded).amount,
+            commitment: token(traded).nft.as_ref().unwrap().commitment.clone(),
         },
         &p2pkh(0x12),
         None,
@@ -1096,117 +1111,6 @@ fn top_up_of_8000_satoshis_keeps_the_claim_proof() {
     )
     .unwrap();
     accepts(&claim);
-}
-#[test]
-fn top_up_of_7999_satoshis_is_refused() {
-    let vault = &default_scenario().claim.source_outputs[0];
-    refuses(&top_up(vault, safa::TOP_UP_MIN_SATS - 1));
-}
-#[test]
-fn top_up_cannot_take_satoshis() {
-    let vault = &default_scenario().claim.source_outputs[0];
-    let mut taking = top_up(vault, safa::TOP_UP_MIN_SATS);
-    taking.transaction.outputs[0].value_satoshis = vault.value_satoshis - 1;
-    refuses(&taking);
-}
-#[test]
-fn top_up_cannot_take_a_token() {
-    let vault = &default_scenario().claim.source_outputs[0];
-    let mut taking = top_up(vault, safa::TOP_UP_MIN_SATS);
-    token_mut(&mut taking.transaction.outputs[0]).amount -= 1;
-    taking.transaction.outputs[1].token = Some(Token {
-        category: token(vault).category.clone(),
-        amount: 1,
-        nft: None,
-    });
-    refuses(&taking);
-}
-#[test]
-fn top_up_cannot_add_a_token() {
-    // The vault's tokens set its reward, so nobody may change them but a claim.
-    let vault = &default_scenario().claim.source_outputs[0];
-    let mut adding = top_up(vault, safa::TOP_UP_MIN_SATS);
-    adding.source_outputs[1].token = Some(Token {
-        category: token(vault).category.clone(),
-        amount: 1,
-        nft: None,
-    });
-    token_mut(&mut adding.transaction.outputs[0]).amount += 1;
-    refuses(&adding);
-}
-#[test]
-fn top_up_cannot_move_the_vault() {
-    let vault = &default_scenario().claim.source_outputs[0];
-    let mut moving = top_up(vault, safa::TOP_UP_MIN_SATS);
-    moving.transaction.outputs[0].locking_bytecode = p2pkh(0x99);
-    refuses(&moving);
-}
-#[test]
-fn claim_after_the_last_halving_is_refused() {
-    // Era 1 of the test emission pays 500,000; once the first reward is
-    // shifted out the covenant and the builder both refuse.
-    let half = TEST_EMISSION.supply_per_thread / 2;
-    let era_one = scenario(ScenarioOptions {
-        token_amount: half,
-        ..Default::default()
-    })
-    .unwrap();
-    accepts(&era_one.claim);
-    assert_eq!(era_one.claim.plan.reward, 500_000);
-    let before_line = scenario(ScenarioOptions {
-        token_amount: half + 1,
-        ..Default::default()
-    })
-    .unwrap();
-    assert_eq!(before_line.claim.plan.reward, 1_000_000);
-    accepts(&before_line.claim);
-    let last = TEST_EMISSION.supply_per_thread >> 20;
-    assert_eq!(TEST_EMISSION.reward(last + 1), 1);
-    assert_eq!(TEST_EMISSION.reward(last), 0);
-    let final_era = scenario(ScenarioOptions {
-        token_amount: last + 1,
-        ..Default::default()
-    })
-    .unwrap();
-    assert_eq!(final_era.claim.plan.reward, 1);
-    accepts(&final_era.claim);
-    let ended = scenario(ScenarioOptions {
-        token_amount: last,
-        ..Default::default()
-    });
-    assert!(ended.is_err());
-}
-#[test]
-fn bitcoin_emission_last_era_fits_the_smallest_claim() {
-    // 32 halvings, the most a claim runs: 50 tokens shifted to 1.
-    let emission = Emission::BITCOIN_ON_FOUR_THREADS;
-    let last = emission.supply_per_thread >> 33;
-    let options = |token_amount| ScenarioOptions {
-        covenant: safa::create_covenant("chipnet", 4, emission).unwrap(),
-        token_amount,
-        coinbase_depth: 0,
-        ..Default::default()
-    };
-    let final_era = scenario(options(last + 1)).unwrap();
-    assert_eq!(final_era.claim.plan.reward, 1);
-    accepts(&final_era.claim);
-    let first_era = scenario(options(emission.supply_per_thread)).unwrap();
-    assert_eq!(first_era.claim.plan.reward, 5_000_000_000);
-    accepts(&first_era.claim);
-    assert!(scenario(options(last)).is_err());
-}
-#[test]
-fn claim_cannot_pay_the_previous_era_reward() {
-    let mut claim = scenario(ScenarioOptions {
-        token_amount: TEST_EMISSION.supply_per_thread / 2,
-        ..Default::default()
-    })
-    .unwrap()
-    .claim;
-    accepts(&claim);
-    token_mut(&mut claim.transaction.outputs[1]).amount += 500_000;
-    token_mut(&mut claim.transaction.outputs[0]).amount -= 500_000;
-    refuses(&claim);
 }
 #[test]
 fn deepest_proof_passes() {
@@ -1232,7 +1136,7 @@ fn full_10000_byte_unlock_passes() {
     );
     // The largest coinbase a claim carries at the deepest branches.
     let proof = safa::decode_proof(&scenario.proof).unwrap();
-    assert_eq!(proof.head.len() + 53 + proof.tail.len(), 7129);
+    assert_eq!(proof.head.len() + 53 + proof.tail.len(), 7100);
     accepts(&scenario.claim);
 }
 #[test]
@@ -1247,20 +1151,20 @@ fn metrics_empty_branches() {
         ..Default::default()
     })
     .unwrap();
-    metrics(&scenario.claim, (1639, 126_260, 1_344_000, 41, 840));
+    metrics(&scenario.claim, (1668, 130_270, 1_367_200, 41, 854));
     assert!(scenario.covenant.redeem_script.len() < 1500);
 }
 #[test]
 fn metrics_split() {
     metrics(
         &scenario(ScenarioOptions {
-            covenant: covenant(),
+            covenant: one_sat(),
             split: Some(split()),
             ..Default::default()
         })
         .unwrap()
         .claim,
-        (1773, 140_413, 1_451_200, 54, 907),
+        (1802, 144_561, 1_474_400, 54, 921),
     );
 }
 #[test]
@@ -1274,7 +1178,7 @@ fn metrics_deepest() {
         })
         .unwrap()
         .claim,
-        (3021, 264_883, 2_449_600, 156, 1531),
+        (3050, 266_164, 2_472_800, 154, 1545),
     );
 }
 #[test]
@@ -1290,45 +1194,13 @@ fn metrics_deepest_fallback() {
     options.state.ref_bits = 0x1b04_04cb;
     metrics(
         &scenario(options).unwrap().claim,
-        (3021, 274_493, 2_449_600, 156, 1531),
+        (3050, 275_774, 2_472_800, 154, 1545),
     );
 }
 #[test]
 fn metrics_full_unlock() {
     metrics(
         &full_unlock(10000).unwrap().claim,
-        (10000, 376_539, 8_032_800, 265, 5020),
-    );
-}
-#[test]
-fn metrics_bitcoin_emission_first_and_last_era() {
-    // Era 0 halves nothing; the last era, 32 halvings, costs the most,
-    // and the smallest claim in it uses the largest share of the limit.
-    let emission = Emission::BITCOIN_ON_FOUR_THREADS;
-    let options = |token_amount| ScenarioOptions {
-        covenant: safa::create_covenant("chipnet", 4, emission).unwrap(),
-        token_amount,
-        coinbase_depth: 0,
-        ..Default::default()
-    };
-    metrics(
-        &scenario(options(emission.supply_per_thread)).unwrap().claim,
-        (1675, 127_132, 1_372_800, 43, 858),
-    );
-    metrics(
-        &scenario(options((emission.supply_per_thread >> 33) + 1))
-            .unwrap()
-            .claim,
-        (1675, 198_296, 1_372_800, 43, 858),
-    );
-    // The smallest claim, no other token, in the last era.
-    metrics(
-        &scenario(ScenarioOptions {
-            other_tokens: 0,
-            ..options((emission.supply_per_thread >> 33) + 1)
-        })
-        .unwrap()
-        .claim,
-        (1643, 197_474, 1_347_200, 41, 842),
+        (10000, 377_444, 8_032_800, 263, 5020),
     );
 }

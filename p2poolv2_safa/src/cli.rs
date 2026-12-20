@@ -13,8 +13,8 @@ use libauth::runtime::number::number_to_string;
 use serde_json::{Value, json};
 
 use crate::{
-    BuiltClaim, Covenant, Emission, Funding, GenesisOptions, MAX_THREADS, MIN_THREADS, Outpoint,
-    Split, Vault, build_claim, build_genesis, claim_leaf, create_covenant, from_hex, hash256,
+    BuiltClaim, Covenant, Funding, GenesisOptions, MAX_THREADS, MIN_THREADS, Outpoint, Split,
+    Vault, build_claim, build_genesis, claim_leaf, create_covenant, from_hex, hash256,
     vault_address, verify_transaction,
 };
 
@@ -124,26 +124,11 @@ pub(crate) fn covenant_of(deployment: &Value) -> Result<Covenant, String> {
         .as_str()
         .ok_or("network must be mainnet or chipnet")?;
     let threads = integer(&deployment["threads"], "threads")?;
-    if !deployment["virtual_sats"].is_null() {
-        return Err(
-            "virtual_sats belongs to the retired market covenant; a deployment now names supply_per_thread and first_reward".into(),
-        );
-    }
     create_covenant(
         network,
         threads,
-        Emission {
-            supply_per_thread: amount(&deployment["supply_per_thread"], "supply_per_thread")?,
-            first_reward: amount(&deployment["first_reward"], "first_reward")?,
-        },
+        amount(&deployment["virtual_sats"], "virtual_sats")?,
     )
-}
-
-fn emission_of(covenant: &Covenant) -> Result<Emission, String> {
-    covenant
-        .economics
-        .emission()
-        .ok_or_else(|| "the retired market covenant has no emission".into())
 }
 
 fn category_of(deployment: &Value) -> Result<Vec<u8>, String> {
@@ -173,8 +158,7 @@ fn params(deployment: &Value) -> Result<Value, String> {
     Ok(json!({
         "network": covenant.network,
         "threads": covenant.threads,
-        "supply_per_thread": emission_of(&covenant)?.supply_per_thread.to_string(),
-        "first_reward": emission_of(&covenant)?.first_reward.to_string(),
+        "virtual_sats": covenant.virtual_sats.to_string(),
         "redeem_script": hex::encode(&covenant.redeem_script),
         "redeem_script_bytes": covenant.redeem_script.len(),
         "fee_k": covenant.fee_k,
@@ -310,6 +294,7 @@ fn genesis(input: &Value) -> Result<Value, String> {
         &GenesisOptions {
             funding: funding.clone(),
             change_locking_bytecode: bytes(&input["change_script"], None, "change_script")?,
+            supply_per_thread: amount(&input["supply_per_thread"], "supply_per_thread")?,
             seed_sats: amount(&input["seed_sats"], "seed_sats")?,
             start_height: integer(&input["start_height"], "start_height")?,
             target_bits: bits(&input["target_bits"], "target_bits")?,
@@ -345,8 +330,7 @@ fn genesis(input: &Value) -> Result<Value, String> {
         "deployment": {
             "network": covenant.network,
             "threads": covenant.threads,
-            "supply_per_thread": emission_of(&covenant)?.supply_per_thread.to_string(),
-            "first_reward": emission_of(&covenant)?.first_reward.to_string(),
+            "virtual_sats": covenant.virtual_sats.to_string(),
             "category": input["funding"]["txid"],
         },
         "vault_address": vault_address(&covenant)?,

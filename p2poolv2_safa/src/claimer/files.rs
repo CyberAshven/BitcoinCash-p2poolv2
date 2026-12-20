@@ -54,12 +54,7 @@ pub struct DeploymentIdentity {
     pub network: String,
     pub category: String,
     pub threads: u32,
-    /// A journal of the retired market covenant has neither, so it never
-    /// matches a deployment of this one.
-    #[serde(default)]
-    pub supply_per_thread: u64,
-    #[serde(default)]
-    pub first_reward: u64,
+    pub virtual_sats: u64,
     pub origin: VaultPoint,
 }
 
@@ -397,8 +392,7 @@ mod tests {
             network: "chipnet".into(),
             category: "77".repeat(32),
             threads: 4,
-            supply_per_thread: 525_000_000_000_000,
-            first_reward: 5_000_000_000,
+            virtual_sats: 84_000_000_000,
             origin: start.clone(),
         };
         journal.deployment = Some(identity.clone());

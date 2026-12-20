@@ -193,9 +193,6 @@ pub fn build_win_claim(
     match claim(covenant, deployment, &input) {
         Ok(claim) => Ok(claim),
         Err(message) => {
-            // A vault short of satoshis waits for a top-up; a retired market
-            // vault short of tokens waited for a trade. A thread whose
-            // emission is over never pays again, so its win is invalid.
             if message == "the vault cannot pay the claim fee and outputs and keep 800 satoshis"
                 || message == "the vault has too few tokens for a reward"
             {
