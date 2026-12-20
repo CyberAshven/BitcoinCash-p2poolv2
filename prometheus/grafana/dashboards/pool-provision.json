@@ -533,7 +533,7 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "description": "Only Bitcoin Cash blocks this node can decipher from the share chain are shown: blocks carried by confirmed shares and their uncles, recorded as the node runs and rebuilt when a node syncs. Blocks found before the current share chain started are not shown. The block hash links to a Bitcoin Cash explorer for the node's network (Blockchair on mainnet, chipnet.imaginary.cash on chipnet; regtest has none): use it to check that a block is still on the main chain.",
+      "description": "Only Bitcoin Cash blocks this node can decipher from the share chain are shown: blocks carried by confirmed shares and their uncles, recorded as the node runs and rebuilt when a node syncs. Blocks found before the current share chain started are not shown. The table lists the newest 100; Blocks found counts all of them. The block hash links to a Bitcoin Cash explorer for the node's network (Blockchair on mainnet, chipnet.imaginary.cash on chipnet; regtest has none): use it to check that a block is still on the main chain.",
       "fieldConfig": {
         "defaults": {
           "custom": {

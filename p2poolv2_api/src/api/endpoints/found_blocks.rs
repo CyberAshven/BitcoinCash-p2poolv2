@@ -115,10 +115,10 @@ fn attach_coinbase_tags(
     }
 }
 
-/// Returns the bitcoin blocks found by the pool, newest first. The same data
-/// `/metrics` exposes as `found_block_time_seconds`, as JSON, plus each
-/// find's coinbase tag read from its stored share body (`coinbase_tag`,
-/// `null` once that body was pruned).
+/// Returns the bitcoin blocks found by the pool, newest first: the data
+/// `/metrics` exposes for the newest ones as `found_block_time_seconds`, as
+/// JSON, plus each find's coinbase tag read from its stored share body
+/// (`coinbase_tag`, `null` once that body was pruned).
 ///
 /// With `num`, only the `num` most recent blocks are read from the store,
 /// so the cost of a request stays bounded as the list grows. Without it,
@@ -172,7 +172,8 @@ pub(crate) async fn found_blocks(
 
 /// Returns the pool blocks BCHN accepted that a Bitcoin Cash reorganisation
 /// later took out of its best chain, newest first, in the same form as
-/// `/found_blocks`. `/metrics` exposes them as `orphaned_block_time_seconds`.
+/// `/found_blocks`. `/metrics` exposes the newest ones as
+/// `orphaned_block_time_seconds`.
 /// A block BCHN reorganises back to moves back to `/found_blocks`.
 pub(crate) async fn orphaned_blocks(
     State(state): State<Arc<AppState>>,

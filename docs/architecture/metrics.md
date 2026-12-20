@@ -42,7 +42,7 @@ organise/confirm -> MetricsActor (effort, weak shares carried) -|
                                                                  |
 JobTracker (latest job template) --- live read at scrape -------+--> GET /metrics
 confirmed chain work (get_total_work) --- live read at scrape --|
-FoundBlocks CF (get_found_blocks) --- live read at scrape ------|
+FoundBlocks CF (get_latest_found_blocks) --- live read ---------|
 node actor (Command::GetP2pHealth) --- live read at scrape -----|
 weak pool (NodeHandle::weak_pool_stats) --- live read at scrape |
 confirmed tip header (R and C) --- live read at scrape ---------|
@@ -67,9 +67,9 @@ series count bounded:
   new name past that counts as the channel's own worker. The names are
   local to this node, like every worker name.
 - Block hashes are exposed only through `found_block_time_seconds`,
-  one series per block the pool has found. Blocks are rare, so
-  this stays small while letting Grafana list every block with explorer
-  links.
+  `found_block_effort` and `orphaned_block_time_seconds`, each with at most
+  100 series per scrape (`MAX_FOUND_BLOCK_METRICS`). Grafana can link each
+  displayed block to a block explorer.
 
 ## Metric reference
 
@@ -163,8 +163,13 @@ still ends its round for `work_since_last_block`, as the live counter reset
 when the node accepted it; nobody was paid by it, since a coinbase that is
 not in the best chain never matures.
 
-- **Not limited by Prometheus retention.** Every scrape carries the full
-  list, so an instant query always shows every found block.
+- **Recent blocks.** Each scrape exposes gauges for the latest 100
+  entries by Bitcoin Cash height. The store counts all keys for
+  `found_blocks_total` and decodes only the entries it returns.
+  The limit affects the Grafana table and leaves the full history in
+  the store, which `/found_blocks` and the dashboard's blocks page read.
+  `orphaned_block_time_seconds` keeps the same limit, and
+  `orphaned_blocks_total` counts every orphan.
 
 The stratum submit handler still submits the block on a local find; what
 each node answered is counted in `found_block_submissions_total` (below).

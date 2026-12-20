@@ -537,6 +537,10 @@ async fn health_check() -> String {
 /// node has stopped; the scrape then omits the P2P series rather than hang.
 const P2P_HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Maximum number of individual blocks in a Prometheus scrape: the newest
+/// found ones, and as many orphaned ones.
+const MAX_FOUND_BLOCK_METRICS: usize = 100;
+
 async fn metrics(State(state): State<Arc<AppState>>) -> String {
     //  Get base metrics
     let mut pool_metrics = state.metrics_handle.get_metrics().await;
@@ -567,9 +571,9 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
 
     //* Every store-backed series comes from one gated read on a blocking
     //* thread. When the API is at its read limit the scrape still answers,
-    //* without these series, like the P2P health timeout below. The lists of
-    //* blocks grow without bound, so their exposition is also built on the
-    //* blocking thread while the read slot is held.
+    //* without these series, like the P2P health timeout below.
+    //* Count every key for the lifetime counter, but decode only the
+    //* most recent blocks for the individual gauges.
     let chain_store_handle = state.chain_store_handle.clone();
     let network = state.app_config.network;
     let store_series = run_store_read(&state.store_reads, move || {
@@ -577,8 +581,8 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
             .is_current()
             .then(|| chain_store_handle.get_total_work());
         let found_blocks = chain_store_handle
-            .get_found_blocks()
-            .map(|found_blocks| found_blocks_exposition(&found_blocks, network));
+            .get_latest_found_blocks(MAX_FOUND_BLOCK_METRICS, usize::MAX)
+            .map(|blocks| found_blocks_exposition(&blocks.found_blocks, blocks.counted, network));
         let orphaned_blocks = chain_store_handle
             .get_orphaned_found_blocks()
             .map(|orphaned_blocks| orphaned_blocks_exposition(&orphaned_blocks, network));
@@ -677,26 +681,31 @@ fn tip_weak_ratio_and_band_cap_exposition(tip: &ShareHeader) -> String {
     output
 }
 
-/// Exposition for the bitcoin blocks found by the pool.
+/// Exposition for the bitcoin blocks found by the pool. The store
+/// returns the newest blocks first. Emit them in ascending height order.
 ///
-/// Emits a counter of all found blocks and one gauge line per block, set to
+/// Emits a counter of all found blocks and one gauge per supplied block, set to
 /// its bitcoin header time and labeled with blockhash, height, miner and the
 /// bitcoin network so Grafana can list the blocks and link each to the block
 /// explorer for that network. The network label uses bitcoin core's names
 /// (main, testnet4, signet, regtest). The counter only falls when a block
 /// leaves BCHN's best chain: it then moves to [`orphaned_blocks_exposition`].
 ///
-/// A block whose acceptance kept an effort snapshot also gets a
+/// A supplied block whose acceptance kept an effort snapshot also gets a
 /// `found_block_effort` line: the work since the previous find over the
 /// difficulty of the header that claimed it, a ratio of about 1.0 at the
 /// expected effort so Grafana multiplies by 100 for a percent. Blocks
 /// accepted before snapshots were kept emit no line at all rather than a
 /// zero that would read as no effort spent.
-fn found_blocks_exposition(found_blocks: &[FoundBlock], network: bitcoin::Network) -> String {
+fn found_blocks_exposition(
+    found_blocks: &[FoundBlock],
+    total: usize,
+    network: bitcoin::Network,
+) -> String {
     let mut output = String::with_capacity(256 + found_blocks.len() * 256);
     output.push_str("# HELP found_blocks_total Total number of blocks found by the pool\n");
     output.push_str("# TYPE found_blocks_total counter\n");
-    output.push_str(&format!("found_blocks_total {}\n", found_blocks.len()));
+    output.push_str(&format!("found_blocks_total {total}\n"));
     output.push_str(
         "# HELP found_block_time_seconds Header time of a block found by the pool, labeled with blockhash, height, miner (payout address) and network\n",
     );
@@ -706,7 +715,7 @@ fn found_blocks_exposition(found_blocks: &[FoundBlock], network: bitcoin::Networ
     );
     output.push_str("# TYPE found_block_effort gauge\n");
     let network_name = network.to_core_arg();
-    for found_block in found_blocks {
+    for found_block in found_blocks.iter().rev() {
         output.push_str(&format!(
             "found_block_time_seconds{{blockhash=\"{}\",height=\"{}\",miner=\"{}\",network=\"{}\"}} {}\n",
             found_block.bitcoin_blockhash,
@@ -733,13 +742,18 @@ fn found_blocks_exposition(found_blocks: &[FoundBlock], network: bitcoin::Networ
 }
 
 /// Exposition for the pool blocks BCHN accepted that a Bitcoin Cash
-/// reorganisation later took out of its best chain: a count, and one gauge
-/// line per block set to its header time, labeled like
+/// reorganisation later took out of its best chain, lowest height first: a
+/// count of them all, and for the [`MAX_FOUND_BLOCK_METRICS`] highest one
+/// gauge line each, set to its header time and labeled like
 /// `found_block_time_seconds`. The count over the count plus
 /// `found_blocks_total` is the pool's orphan rate. A block BCHN reorganises
 /// back to leaves this list and is found again.
 fn orphaned_blocks_exposition(orphaned_blocks: &[FoundBlock], network: bitcoin::Network) -> String {
-    let mut output = String::with_capacity(256 + orphaned_blocks.len() * 192);
+    let oldest_listed = orphaned_blocks
+        .len()
+        .saturating_sub(MAX_FOUND_BLOCK_METRICS);
+    let listed_blocks = &orphaned_blocks[oldest_listed..];
+    let mut output = String::with_capacity(256 + listed_blocks.len() * 192);
     output.push_str(
         "# HELP orphaned_blocks_total Blocks found by the pool that BCHN accepted and a reorganisation took out of its best chain\n",
     );
@@ -753,7 +767,7 @@ fn orphaned_blocks_exposition(orphaned_blocks: &[FoundBlock], network: bitcoin::
     );
     output.push_str("# TYPE orphaned_block_time_seconds gauge\n");
     let network_name = network.to_core_arg();
-    for orphaned_block in orphaned_blocks {
+    for orphaned_block in listed_blocks {
         output.push_str(&format!(
             "orphaned_block_time_seconds{{blockhash=\"{}\",height=\"{}\",miner=\"{}\",network=\"{}\"}} {}\n",
             orphaned_block.bitcoin_blockhash,

@@ -375,8 +375,8 @@ The top-level values are the newest sample (read live before the first one).
 
 ### GET /found_blocks
 
-Bitcoin blocks found by the pool, newest first. The same data `/metrics`
-exposes as `found_block_time_seconds`.
+Bitcoin blocks found by the pool, newest first. `/metrics` exposes the
+newest 100 of them as `found_block_time_seconds`.
 
 | Parameter | Default | Range | Meaning |
 |---|---|---|---|
@@ -404,7 +404,7 @@ reorganisation took out of it moves to `/orphaned_blocks`.
 
 Blocks found by the pool that the node accepted and a Bitcoin Cash
 reorganisation later took out of its best chain, newest first, in the same
-form as `/found_blocks`. The same data `/metrics` exposes as
+form as `/found_blocks`. `/metrics` exposes the newest 100 of them as
 `orphaned_block_time_seconds`. The node checks each accepted block again
 whenever its best block changes, until it has finalized the block's height;
 a block it reorganises back to returns to `/found_blocks`.
