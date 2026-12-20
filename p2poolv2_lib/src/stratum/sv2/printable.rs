@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! `STR0_255` holds printable ASCII only: bytes `0x20` to `0x7E`.
 //!

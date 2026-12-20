@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //* Weak-work credit tests. Each loads a short Bitcoin Cash chain into the
 //* window through `update` and reads the distribution anchored at its tip,

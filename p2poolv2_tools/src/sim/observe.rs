@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! A live snapshot of a running sim swarm: each node's tip height and hash
 //! (from its log, which a busy node cannot time out), peer count (from the
