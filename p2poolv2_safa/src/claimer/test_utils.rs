@@ -18,7 +18,7 @@ use super::chain::ChainRpc;
 use super::config::{Config, RpcConfig, VaultPoint};
 use super::files::{Journal, PendingClaim};
 use super::wins::{Win, build_win_claim, parse_win};
-use crate::{Covenant, Vault, covenant_from_redeem_script};
+use crate::{Covenant, Economics, Vault, covenant_from_redeem_script};
 
 pub(super) const CATEGORY: &str =
     "1e642d4ed9a0a44b3153a3f1fda841906eb1c9a2ce9daa2f85641ddd3e8700fe";
@@ -40,7 +40,9 @@ pub(super) fn deployed_covenant() -> Covenant {
     covenant_from_redeem_script(
         "chipnet",
         4,
-        84_000_000_000,
+        Economics::Market {
+            virtual_sats: 84_000_000_000,
+        },
         hex::decode(record["params"]["redeem_script"].as_str().unwrap()).unwrap(),
     )
 }
@@ -123,7 +125,7 @@ pub(super) fn runtime_fixture(client: FakeRpc, dry_run: bool) -> RuntimeFixture 
         journal: directory.path().join("journal.json"),
     };
     let deployment = json!({"network":"chipnet", "threads":4,
-        "virtual_sats":"84000000000", "category":CATEGORY});
+        "supply_per_thread": "525000000000000", "first_reward": "5000000000", "category":CATEGORY});
     let covenant = deployed_covenant();
     let vault = Vault {
         category: hex::decode(CATEGORY).unwrap(),

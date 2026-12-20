@@ -7,8 +7,8 @@
 use std::collections::HashSet;
 
 use crate::{
-    BigInt, LOCKTIME_THRESHOLD, MAX_COINBASE_BRANCH, MAX_SPLIT_BPS, MAX_TREE_HEIGHT,
-    MIN_SHARE_SATS, expand_token_target,
+    BigInt, LOCKTIME_THRESHOLD, MARKET_MIN_SHARE_SATS, MAX_COINBASE_BRANCH, MAX_SPLIT_BPS,
+    MAX_TREE_HEIGHT, expand_token_target,
 };
 
 /// Decode a strictly hexadecimal field and optionally require its byte length.
@@ -330,29 +330,43 @@ pub struct Shares {
     pub fee: u64,
 }
 
-/// Split the reward donation-first, returning sub-threshold shares to the miner.
+/// Split the reward donation-first: `d = R * d_bps / 10000`, then
+/// `f = (R - d) * f_bps / 10000`, and the miner keeps the rest. Every share
+/// above 0 is paid; with no market there is no price to call one too small.
 /// Rates must have been checked as canonical basis-point values (at most 10,000).
-pub fn split_shares(
-    reward: u64,
-    donation_bps: u16,
-    fee_bps: u16,
-    numerator: u128,
-    tokens: u64,
-) -> Shares {
+pub fn split_shares(reward: u64, donation_bps: u16, fee_bps: u16) -> Shares {
     assert!(
         donation_bps <= MAX_SPLIT_BPS && fee_bps <= MAX_SPLIT_BPS,
         "canonical split rates required"
     );
     let donation = (u128::from(reward) * u128::from(donation_bps) / 10_000) as u64;
     let fee = (u128::from(reward - donation) * u128::from(fee_bps) / 10_000) as u64;
+    Shares {
+        miner: reward - donation - fee,
+        donation,
+        fee,
+    }
+}
+
+/// [`split_shares`] as the retired market covenant computed them: a share
+/// worth less than 1,000 satoshis at the AMM price `share * numerator /
+/// tokens` (`numerator` its cash plus virtual reserve) went to the miner.
+pub fn market_split_shares(
+    reward: u64,
+    donation_bps: u16,
+    fee_bps: u16,
+    numerator: u128,
+    tokens: u64,
+) -> Shares {
+    let shares = split_shares(reward, donation_bps, fee_bps);
     let keep = |share: u64| {
         let valuable = u128::from(share)
             .checked_mul(numerator)
-            .is_none_or(|value| value >= u128::from(tokens) * u128::from(MIN_SHARE_SATS));
+            .is_none_or(|value| value >= u128::from(tokens) * u128::from(MARKET_MIN_SHARE_SATS));
         if tokens > 0 && valuable { share } else { 0 }
     };
-    let donation = keep(donation);
-    let fee = keep(fee);
+    let donation = keep(shares.donation);
+    let fee = keep(shares.fee);
     Shares {
         miner: reward - donation - fee,
         donation,

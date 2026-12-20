@@ -590,7 +590,7 @@ const SAFA_STATE: &str = "0500000028050500ffff0020ee06311a";
 /// covenant's lock hash) with `threads` and `state`, and `extra` fields.
 fn safa_token_json(threads: u32, state: &str, extra: &str) -> String {
     format!(
-        r#"{{"tokens":[{{"category":"201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201","lock_hash":"fce2f3db5ec3eda92e71d6e67a6bb5aa5f0a7b540162b1f6cc199c6287d58814","safa":{{"threads":{threads},"state":"{state}"}}{extra}}}]}}"#
+        r#"{{"tokens":[{{"category":"201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201","lock_hash":"34add61966003a7c36f0184701c976c93cd0bd4d37fb3c212c1c0f10b9b89676","safa":{{"threads":{threads},"state":"{state}"}}{extra}}}]}}"#
     )
 }
 
@@ -618,7 +618,12 @@ fn a_safa_vault_s_leaf_follows_its_thread_at_each_height() {
         hex::encode(set.tokens()[0].state_hash),
         "8811e65fbf63635a1b24f5f09611c25ab1f0021fe40ab06e8156f02cde5a6978"
     );
-    let covenant = p2poolv2_safa::create_covenant("chipnet", 63, 42_000_000_000).unwrap();
+    let covenant = p2poolv2_safa::create_covenant(
+        "chipnet",
+        63,
+        p2poolv2_safa::Emission::BITCOIN_ON_FOUR_THREADS,
+    )
+    .unwrap();
     assert_eq!(covenant.lock_hash, set.tokens()[0].lock_hash);
     let vault = p2poolv2_safa::Vault {
         category: (1..=32).collect(),
@@ -637,7 +642,7 @@ fn a_safa_vault_s_leaf_follows_its_thread_at_each_height() {
     let next_job = next_height.miner_job(&p2pkh(0x12), split);
     assert_eq!(
         hex::encode(next_job.entries[0].leaf.hash()),
-        "afff20dfcfcfad9cdd9255752e5540d4f57f617563f6bd9f0c5abf6a8f7d8539"
+        "a9f47f75145e917bfd8ff5cc74a5380c05dd10061ca36a58bbbd890169d977d6"
     );
     let next_tool =
         p2poolv2_safa::claim_leaf(&covenant, &vault, &p2pkh(0x12), Some(&tool_split), 329_001)
@@ -654,7 +659,7 @@ fn a_safa_vault_s_leaf_follows_its_thread_at_each_height() {
     let capped_job = capped_height.miner_job(&p2pkh(0x12), split);
     assert_eq!(
         hex::encode(capped_job.entries[0].leaf.hash()),
-        "fea4c5ca99e85121c956599b913e9be6c4dcdc20fc6502def7e857f9009baebe"
+        "aefbf207d0ba593c5d04a62f8725cc339dfdc381d876727520f238dcee0387d7"
     );
     let capped_tool =
         p2poolv2_safa::claim_leaf(&covenant, &vault, &p2pkh(0x12), Some(&tool_split), 329_300)
