@@ -49,10 +49,13 @@ use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::bar::{BarSettings, Route};
 use crate::out_of_band::envelope::{self, Commit, EnvelopeSettings};
 use crate::out_of_band::held::{HeldPayload, HeldSet, HoldError};
-use crate::out_of_band::kept::{Spent, Unchecked, UncheckedSet, Waiting, WaitingSet};
+use crate::out_of_band::kept::{
+    DEFAULT_MAX_RECENT_SPEND_BYTES, RecentSpends, Spent, Unchecked, UncheckedSet, Waiting,
+    WaitingSet,
+};
 use crate::out_of_band::node::{ChainBlock, OutOfBandNode, Verdict};
 use crate::out_of_band::payload::Payload;
-use crate::out_of_band::proof::{DoubleSpendProof, ProofError};
+use crate::out_of_band::proof::{DoubleSpendProof, ProofError, verify_p2pkh_spend};
 use crate::out_of_band::proposal::proposal_block;
 use crate::out_of_band::rules::{self, Coin};
 use crate::out_of_band::template::{Room, with_payloads};
@@ -352,6 +355,9 @@ pub struct OutOfBand {
     commits: HashMap<Txid, Commit>,
     /// The commit each payload kept here came in, for its expiry.
     envelopes: HashMap<Txid, Commit>,
+    /// Recent public mempool transactions, so envelope bytes arriving
+    /// between template refreshes still find their conflicting payment.
+    recent_spends: RecentSpends,
 }
 
 impl OutOfBand {
@@ -384,6 +390,7 @@ impl OutOfBand {
             proven: VecDeque::new(),
             commits: HashMap::new(),
             envelopes: HashMap::new(),
+            recent_spends: RecentSpends::new(DEFAULT_MAX_RECENT_SPEND_BYTES),
         }
     }
 
@@ -405,16 +412,21 @@ impl OutOfBand {
         if self.proven.contains(&coin) {
             return;
         }
-        let from_template;
+        let from_cache;
         let public = match public {
             Some(public) => public,
-            None => match self.template_spender(coin) {
+            None => match self
+                .recent_spends
+                .spending(&coin)
+                .cloned()
+                .or_else(|| self.template_spender(coin))
+            {
                 Some(found) => {
-                    from_template = found;
-                    &from_template
+                    from_cache = found;
+                    &from_cache
                 }
                 None => {
-                    debug!("No double-spend proof for {coin}: no template holds its public spend");
+                    debug!("No double-spend proof for {coin}: no public spend is known");
                     return;
                 }
             },
@@ -427,8 +439,8 @@ impl OutOfBand {
         }) else {
             return;
         };
-        let coin_script = match self.node.confirmed_coin(coin).await {
-            Ok(Some(found)) => found.script_pubkey,
+        let found_coin = match self.node.confirmed_coin(coin).await {
+            Ok(Some(found)) => found,
             Ok(None) => {
                 debug!("No double-spend proof for {coin}: its spend is mined");
                 return;
@@ -438,7 +450,28 @@ impl OutOfBand {
                 return;
             }
         };
-        match DoubleSpendProof::build(coin, &coin_script, ours, public) {
+        if !found_coin.script_pubkey.is_p2pkh() {
+            return;
+        }
+        if let Err(error) =
+            verify_p2pkh_spend(ours, coin, found_coin.value, &found_coin.script_pubkey)
+        {
+            info!(
+                "No double-spend proof for {coin}: payload {} did not verify: {error}",
+                payload.id()
+            );
+            return;
+        }
+        if let Err(error) =
+            verify_p2pkh_spend(public, coin, found_coin.value, &found_coin.script_pubkey)
+        {
+            info!(
+                "No double-spend proof for {coin}: public spend {} did not verify: {error}",
+                public.compute_txid()
+            );
+            return;
+        }
+        match DoubleSpendProof::build(coin, &found_coin.script_pubkey, ours, public) {
             Ok(proof) => {
                 self.proven.push_back(coin);
                 if self.proven.len() > MAX_PROVEN_COINS {
@@ -456,6 +489,19 @@ impl OutOfBand {
             }
             Err(ProofError::NotP2pkh | ProofError::SameTransaction) => {}
             Err(error) => info!("No double-spend proof for {coin}: {error}"),
+        }
+    }
+
+    /// Send double-spend proofs for every external input of `payload` that
+    /// is spent in the mempool.
+    async fn prove_lost_race(&mut self, payload: &Payload) {
+        if self.proofs.is_none() {
+            return;
+        }
+        for coin in payload.external_inputs() {
+            if matches!(self.node.coin(coin).await, Ok(None)) {
+                self.prove(payload, coin, None).await;
+            }
         }
     }
 
@@ -487,6 +533,7 @@ impl OutOfBand {
                 listening
             }
             OutOfBandCmd::PublicSpend(public) => {
+                self.recent_spends.record(public.clone());
                 let coins: Vec<OutPoint> = public
                     .input
                     .iter()
@@ -498,10 +545,16 @@ impl OutOfBand {
                     .spending(&coins)
                     .map(|waiting| waiting.payload.payload.clone())
                     .collect();
+                let unchecked: Vec<Payload> = self
+                    .unchecked
+                    .spending(&coins)
+                    .map(|unchecked| unchecked.payload.clone())
+                    .collect();
                 for payload in removed
                     .iter()
                     .map(|held| &held.payload)
                     .chain(waiting.iter())
+                    .chain(unchecked.iter())
                 {
                     for coin in payload.spends().filter(|coin| coins.contains(coin)) {
                         self.prove(payload, coin, Some(&public)).await;
@@ -802,7 +855,7 @@ impl OutOfBand {
                 "Dropped held payload {}: a coin it spends is spent",
                 payload.payload.id()
             );
-            if let Some(coin) = payload.payload.spends().find(|coin| spent.contains(coin)) {
+            for coin in payload.payload.spends().filter(|coin| spent.contains(coin)) {
                 self.prove(&payload.payload, coin, None).await;
             }
         }
@@ -1073,6 +1126,7 @@ impl OutOfBand {
                 return;
             }
         };
+        self.recent_spends.remove_mined(&transactions);
         for commit in envelope::read_commits(&transactions, tip, height, &self.settings.envelope) {
             if let Some(kept) = self.envelopes.get_mut(&commit.note.id) {
                 // Keep the original confirming block and height so an
@@ -1179,10 +1233,8 @@ impl OutOfBand {
                 // The payment came first: the payload is refused, and the
                 // proof warns the payment's receiver all the same, since
                 // the payload may have gone to other miners too.
-                if matches!(refused, Refused::LostRace(_))
-                    && let Some(coin) = self.spent_coin(&payload).await
-                {
-                    self.prove(&payload, coin, None).await;
+                if matches!(refused, Refused::LostRace(_)) {
+                    self.prove_lost_race(&payload).await;
                 }
                 Err(refused)
             }
@@ -1527,6 +1579,7 @@ impl OutOfBand {
                 self.forget_envelope_if_unused(&id);
                 continue;
             }
+            let payload_for_proof = unchecked.payload.clone();
             match self
                 .first_look(unchecked.payload, unchecked.route, unchecked.seen)
                 .await
@@ -1549,6 +1602,9 @@ impl OutOfBand {
                 Err(refused) => {
                     self.unchecked.remove(&id);
                     self.forget_envelope_if_unused(&id);
+                    if matches!(refused, Refused::LostRace(_)) {
+                        self.prove_lost_race(&payload_for_proof).await;
+                    }
                     info!("Payload {id} refused after waiting for a verdict: {refused}");
                 }
             }
@@ -1593,13 +1649,10 @@ impl OutOfBand {
                         info!(
                             "Dropped held payload {id}: the node's template holds a public spend of its coins"
                         );
-                        let shared = payload
-                            .payload
-                            .external_inputs()
-                            .into_iter()
-                            .find_map(|coin| Some((coin, self.template_spender(coin)?)));
-                        if let Some((coin, public)) = shared {
-                            self.prove(&payload.payload, coin, Some(&public)).await;
+                        for coin in payload.payload.external_inputs() {
+                            if let Some(public) = self.template_spender(coin) {
+                                self.prove(&payload.payload, coin, Some(&public)).await;
+                            }
                         }
                         let coin = self.spent_coin(&payload.payload).await;
                         self.wait(payload.clone(), coin);

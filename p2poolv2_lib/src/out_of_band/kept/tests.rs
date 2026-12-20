@@ -161,3 +161,73 @@ fn conflicting_unspent_skips_spent_waiting_payloads() {
     .unwrap();
     assert_eq!(set.conflicting_unspent(&rival), vec![unspent_id]);
 }
+
+#[test]
+fn recent_spends_indexes_every_input_and_evicts_oldest_at_the_cap() {
+    let first = tx(&[coin(1, 0), coin(1, 1)], &[1_000]);
+    let second = tx(&[coin(2, 0)], &[1_000]);
+    let third = tx(&[coin(3, 0)], &[1_000]);
+    let first_size = serialize(&first).len() as u64;
+    let second_size = serialize(&second).len() as u64;
+    let third_size = serialize(&third).len() as u64;
+
+    // Exact cap holds both first and second.
+    let mut cache = RecentSpends::new(first_size + second_size);
+    cache.record(first.clone());
+    cache.record(second.clone());
+    assert_eq!(cache.len(), 2);
+    assert_eq!(cache.bytes(), first_size + second_size);
+    assert_eq!(cache.spending(&coin(1, 0)), Some(&first));
+    assert_eq!(cache.spending(&coin(1, 1)), Some(&first));
+    assert_eq!(cache.spending(&coin(2, 0)), Some(&second));
+
+    // One byte over cap evicts the oldest transaction and all its inputs.
+    let mut tight = RecentSpends::new(first_size + second_size + third_size - 1);
+    tight.record(first.clone());
+    tight.record(second.clone());
+    tight.record(third.clone());
+    assert_eq!(tight.len(), 2);
+    assert!(tight.spending(&coin(1, 0)).is_none());
+    assert!(tight.spending(&coin(1, 1)).is_none());
+    assert_eq!(tight.spending(&coin(2, 0)), Some(&second));
+    assert_eq!(tight.spending(&coin(3, 0)), Some(&third));
+}
+
+#[test]
+fn recent_spends_removes_mined_transactions_and_ignores_duplicates_and_oversized() {
+    let first = tx(&[coin(1, 0)], &[1_000]);
+    let first_size = serialize(&first).len() as u64;
+    let mut cache = RecentSpends::new(first_size);
+    cache.record(first.clone());
+    cache.record(first.clone());
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.bytes(), first_size);
+
+    // Larger than cap is ignored without evicting what fits.
+    let bigger = tx(&[coin(2, 0), coin(2, 1)], &[1_000]);
+    assert!(serialize(&bigger).len() as u64 > first_size);
+    cache.record(bigger);
+    assert_eq!(cache.len(), 1);
+    assert_eq!(cache.spending(&coin(1, 0)), Some(&first));
+
+    cache.remove_mined(std::slice::from_ref(&first));
+    assert!(cache.is_empty());
+    assert_eq!(cache.bytes(), 0);
+    assert!(cache.spending(&coin(1, 0)).is_none());
+}
+
+#[test]
+fn unchecked_set_spending_finds_payloads_spending_the_coins() {
+    let mut set = UncheckedSet::new(DEFAULT_MAX_UNCHECKED_BYTES);
+    let first = unchecked(1, 0);
+    let second = unchecked(2, 1);
+    let first_id = first.payload.id();
+    set.keep(first);
+    set.keep(second);
+
+    let matches: Vec<Txid> = set
+        .spending(&[coin(1, 0), coin(9, 0)])
+        .map(|entry| entry.payload.id())
+        .collect();
+    assert_eq!(matches, vec![first_id]);
+}

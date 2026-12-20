@@ -266,12 +266,15 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   payload leaves once its expiry passes. Between rival envelopes on one coin,
   the earlier commit block holds, and inside one block the lowest double
   SHA-256 of the confirming block hash and payload id wins, dropping a held
-  loser with clean jobs once the winner passes every check. On BCHN regtest a
-  mined commit lets its refused transaction in and the next block mines it,
-  and same-block rivals settle by the draw.
-- Not built yet: proofs for conflicts named by envelope commits, notes and
-  passing envelope bytes between pool nodes, and the operator pages. The order
-  is in [Build plan](build-plan.md).
+  loser with clean jobs once the winner passes every check. Envelope bytes
+  that conflict with the live mempool (cached between templates) or a template
+  verify both P2PKH signatures locally and send the double-spend proof even
+  when the payload is refused as a lost race or sits unchecked. On BCHN
+  regtest a mined commit lets its refused transaction in and the next block
+  mines it, same-block rivals settle by the draw, and a conflicting envelope
+  puts the proof on BCHN byte for byte.
+- Not built yet: notes and passing envelope bytes between pool nodes, and the
+  operator pages. The order is in [Build plan](build-plan.md).
 
 ## Picking up this work
 

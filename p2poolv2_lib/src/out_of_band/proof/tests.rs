@@ -8,6 +8,9 @@ use crate::out_of_band::test_support::{
 };
 use crate::shares::bch_sighash::signature_hash;
 use crate::shares::bch_trade::TradeKey;
+use crate::test_utils::TRADE_SELLER_SECRET_KEY;
+use bitcoin::script::{Builder, PushBytesBuf};
+use bitcoin::secp256k1::{Message, Secp256k1, SecretKey};
 use bitcoin::{ScriptBuf, Sequence};
 
 const VALUE: u64 = 50_000;
@@ -309,5 +312,80 @@ fn a_signature_no_node_takes_in_a_proof_gets_none() {
     assert_eq!(
         DoubleSpendProof::build(spent, &script, &payment, &no_signature),
         Err(ProofError::NoSignature(1))
+    );
+}
+
+#[test]
+fn verify_p2pkh_spend_accepts_a_valid_schnorr_and_ecdsa_spend() {
+    let spent = coin(1, 0);
+    let script = key().p2pkh_script();
+    let schnorr = signed(tx(&[spent], &[1_000]), 0);
+    assert_eq!(verify_p2pkh_spend(&schnorr, spent, VALUE, &script), Ok(()));
+
+    let mut ecdsa = tx(&[spent], &[2_000]);
+    let sighash_type = SighashType::from_byte(0x41).unwrap();
+    let digest = signature_hash(&ecdsa, 0, script.as_bytes(), VALUE, sighash_type).unwrap();
+    let secp = Secp256k1::signing_only();
+    let secret = SecretKey::from_slice(&TRADE_SELLER_SECRET_KEY).unwrap();
+    let mut signature = secp.sign_ecdsa(&Message::from_digest(digest), &secret);
+    signature.normalize_s();
+    let mut encoded = signature.serialize_der().to_vec();
+    encoded.push(0x41);
+    ecdsa.input[0].script_sig = Builder::new()
+        .push_slice(PushBytesBuf::try_from(encoded).unwrap())
+        .push_slice(PushBytesBuf::try_from(key().public_key().to_vec()).unwrap())
+        .into_script();
+    assert_eq!(verify_p2pkh_spend(&ecdsa, spent, VALUE, &script), Ok(()));
+}
+
+#[test]
+fn verify_p2pkh_spend_refuses_bad_signature_wrong_value_wrong_key_and_extra_push() {
+    let spent = coin(1, 0);
+    let script = key().p2pkh_script();
+    let valid = signed(tx(&[spent], &[1_000]), 0);
+
+    // Wrong coin value invalidates the sighash digest.
+    assert!(matches!(
+        verify_p2pkh_spend(&valid, spent, VALUE + 1, &script),
+        Err(ProofError::InvalidSignature(_))
+    ));
+
+    // Tampered signature byte fails verification.
+    let mut tampered = valid.clone();
+    let mut sig_bytes = tampered.input[0].script_sig.to_bytes();
+    sig_bytes[1] ^= 0x01;
+    tampered.input[0].script_sig = ScriptBuf::from_bytes(sig_bytes);
+    assert!(matches!(
+        verify_p2pkh_spend(&tampered, spent, VALUE, &script),
+        Err(ProofError::InvalidSignature(_))
+    ));
+
+    // Wrong public key hash does not match the coin.
+    let other_script_p2pkh =
+        ScriptBuf::new_p2pkh(&bitcoin::PubkeyHash::from_byte_array([0x42; 20]));
+    assert!(matches!(
+        verify_p2pkh_spend(&valid, spent, VALUE, &other_script_p2pkh),
+        Err(ProofError::InvalidSignature(_))
+    ));
+
+    // Extra trailing push in scriptSig is rejected.
+    let mut extra = valid;
+    let mut extra_bytes = extra.input[0].script_sig.to_bytes();
+    extra_bytes.push(0x51);
+    extra.input[0].script_sig = ScriptBuf::from_bytes(extra_bytes);
+    assert!(matches!(
+        verify_p2pkh_spend(&extra, spent, VALUE, &script),
+        Err(ProofError::InvalidSignature(_))
+    ));
+
+    // Non-P2PKH locking script is refused.
+    assert_eq!(
+        verify_p2pkh_spend(
+            &signed(tx(&[spent], &[1_000]), 0),
+            spent,
+            VALUE,
+            &other_script()
+        ),
+        Err(ProofError::NotP2pkh)
     );
 }

@@ -205,7 +205,10 @@ genesis re-pin.
   expiry passes. Between rival envelopes on one coin, the earlier commit block
   holds, and inside one block the lowest double SHA-256 of the confirming
   block hash and payload id wins, dropping a held loser with clean jobs once
-  the winner passes every check. On by
+  the winner passes every check. Recent public spends are cached (4 MB) and
+  both P2PKH signatures are verified locally before any proof is sent, so
+  envelope bytes conflicting with the mempool send proofs on every conflicting
+  input even when refused as a lost race or sitting unchecked. On by
   default with
   `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
   under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`

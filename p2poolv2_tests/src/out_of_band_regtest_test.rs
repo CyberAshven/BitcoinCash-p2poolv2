@@ -774,3 +774,117 @@ async fn dsproof_regtest_a_public_spend_of_a_held_coin_reaches_the_node() {
     };
     assert_eq!(dropped, vec![payload.compute_txid()]);
 }
+
+/// An envelope commit mined on chain names a refused P2PKH spend that
+/// conflicts with a standard payment already in the node mempool (and fed
+/// live while the template stays empty). When the envelope bytes arrive,
+/// the service refuses them as a lost race, verifies both signatures, sends
+/// the double-spend proof to the node, and BCHN keeps it byte for byte.
+#[tokio::test]
+#[ignore = "needs a BCHN regtest node: set P2POOL_TEST_NODE_RPC_URL and P2POOL_TEST_NODE_P2P_ADDRESS"]
+async fn dsproof_regtest_an_envelope_conflicting_with_the_mempool_sends_a_proof() {
+    let node = regtest_node();
+    let address = std::env::var("P2POOL_TEST_NODE_P2P_ADDRESS")
+        .expect("set P2POOL_TEST_NODE_P2P_ADDRESS to the regtest node's P2P address");
+    mine(&node, 1).await;
+    let (commit_coin, _, commit_value) = two_coins(&node).await;
+    let (coin, value) = p2pkh_coin(&node).await;
+
+    let payload = signed(refused_spend(coin, value), value);
+    let next = next_block(&node).await;
+    let note = Note {
+        id: payload.compute_txid(),
+        size: u32::try_from(serialize(&payload).len()).unwrap(),
+        expiry: u32::try_from(next.height).unwrap() + 10,
+    };
+    let burned = 100_000;
+    let commit = spend(
+        commit_coin,
+        vec![
+            TxOut {
+                value: Amount::from_sat(burned),
+                script_pubkey: note.script(),
+            },
+            TxOut {
+                value: Amount::from_sat(commit_value - burned - 10_000),
+                script_pubkey: anyone_can_spend(),
+            },
+        ],
+    );
+    call(
+        &node,
+        "sendrawtransaction",
+        vec![json!(serialize_hex(&commit))],
+    )
+    .await;
+    mine(&node, 1).await;
+
+    let (proofs_tx, proofs_rx) = mpsc::channel(8);
+    tokio::spawn(send_proofs(
+        proofs_rx,
+        address,
+        network_magic(Some(BitcoinCashNetwork::Regtest), Network::Regtest),
+        DEFAULT_PROOF_MESSAGE.to_string(),
+    ));
+    let (handle, input, mut output) = start_service(Some(proofs_tx));
+    let next = next_block(&node).await;
+    // Empty template: the public payment is known only via PublicSpend.
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+
+    let public = signed(
+        spend(
+            coin,
+            vec![TxOut {
+                value: Amount::from_sat(value - 10_000),
+                script_pubkey: key().p2pkh_script(),
+            }],
+        ),
+        value,
+    );
+    call(
+        &node,
+        "sendrawtransaction",
+        vec![json!(serialize_hex(&public))],
+    )
+    .await;
+    handle.public_spend(public.clone());
+
+    let refused = handle
+        .submit(vec![serialize(&payload)], Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            p2poolv2_lib::out_of_band::service::Refused::LostRace(_)
+        ),
+        "{refused:?}"
+    );
+
+    let expected = DoubleSpendProof::build(coin, &key().p2pkh_script(), &payload, &public)
+        .unwrap()
+        .to_bytes()
+        .to_lower_hex_string();
+    let public_txid = public.compute_txid().to_string();
+    let mut kept = None;
+    for _ in 0..60 {
+        if let Ok(found) = node
+            .request::<serde_json::Value>("getdsproof", vec![json!(public_txid), json!(1)])
+            .await
+            && !found.is_null()
+        {
+            kept = Some(found);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let kept = kept.expect("the node kept no double-spend proof for the payment");
+    assert_eq!(kept["hex"], expected);
+    assert_eq!(kept["txid"], public_txid);
+}

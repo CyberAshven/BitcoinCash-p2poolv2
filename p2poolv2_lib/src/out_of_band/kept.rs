@@ -18,8 +18,9 @@
 use crate::out_of_band::bar::Route;
 use crate::out_of_band::held::HeldPayload;
 use crate::out_of_band::payload::Payload;
-use bitcoin::{OutPoint, Txid};
-use std::collections::{HashMap, HashSet};
+use bitcoin::consensus::serialize;
+use bitcoin::{OutPoint, Transaction, Txid};
+use std::collections::{HashMap, HashSet, VecDeque};
 use tokio::time::Instant;
 
 /// Bytes of waiting payloads one node keeps, as in the lab.
@@ -27,6 +28,10 @@ pub const DEFAULT_MAX_WAITING_BYTES: u64 = 8_000_000;
 
 /// Bytes of payloads without a verdict one node keeps, as in the lab.
 pub const DEFAULT_MAX_UNCHECKED_BYTES: u64 = 8_000_000;
+
+/// Bytes of recent public mempool spends kept so an envelope arriving
+/// between template refreshes can still build a double-spend proof.
+pub const DEFAULT_MAX_RECENT_SPEND_BYTES: u64 = 4_000_000;
 
 /// A coin found spent, and where the chain was then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +270,13 @@ impl UncheckedSet {
         self.payloads.get_mut(id)
     }
 
+    /// The unchecked payloads that spend any of `coins`.
+    pub fn spending<'a>(&'a self, coins: &'a [OutPoint]) -> impl Iterator<Item = &'a Unchecked> {
+        self.payloads
+            .values()
+            .filter(|unchecked| unchecked.payload.spends().any(|coin| coins.contains(&coin)))
+    }
+
     /// Keep `unchecked` unless it is kept already, then forget the oldest
     /// (first seen first) while the store is over its cap. Returns the ids
     /// forgotten, which may include `unchecked`'s own.
@@ -307,6 +319,107 @@ impl UncheckedSet {
             .iter()
             .map(|unchecked| unchecked.payload.id())
             .collect()
+    }
+}
+
+/// Recent public mempool transactions indexed by the coins they spend, so
+/// that an envelope arriving before the next template still finds its
+/// conflicting payment and builds a double-spend proof.
+#[derive(Debug, Clone)]
+pub struct RecentSpends {
+    by_txid: HashMap<Txid, (Transaction, u64)>,
+    by_coin: HashMap<OutPoint, Txid>,
+    order: VecDeque<Txid>,
+    bytes: u64,
+    max_bytes: u64,
+}
+
+impl RecentSpends {
+    /// An empty cache keeping at most `max_bytes` of serialized transactions.
+    pub fn new(max_bytes: u64) -> Self {
+        Self {
+            by_txid: HashMap::new(),
+            by_coin: HashMap::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+            max_bytes,
+        }
+    }
+
+    /// How many transactions are kept.
+    pub fn len(&self) -> usize {
+        self.by_txid.len()
+    }
+
+    /// Whether none is kept.
+    pub fn is_empty(&self) -> bool {
+        self.by_txid.is_empty()
+    }
+
+    /// Total serialized bytes kept.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    /// Record `transaction`, evicting oldest entries first if needed to fit
+    /// within `max_bytes`. Duplicates and transactions larger than the cap
+    /// are ignored.
+    pub fn record(&mut self, transaction: Transaction) {
+        let txid = transaction.compute_txid();
+        if self.by_txid.contains_key(&txid) {
+            return;
+        }
+        let size = serialize(&transaction).len() as u64;
+        if size > self.max_bytes {
+            return;
+        }
+        while self.bytes.saturating_add(size) > self.max_bytes {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.remove_txid(&oldest);
+        }
+        for input in &transaction.input {
+            self.by_coin.insert(input.previous_output, txid);
+        }
+        self.bytes += size;
+        self.by_txid.insert(txid, (transaction, size));
+        self.order.push_back(txid);
+    }
+
+    /// A cached transaction spending `coin`, if any.
+    pub fn spending(&self, coin: &OutPoint) -> Option<&Transaction> {
+        self.by_coin
+            .get(coin)
+            .and_then(|txid| self.by_txid.get(txid))
+            .map(|(transaction, _)| transaction)
+    }
+
+    /// Forget any cached transactions that were mined in `transactions`.
+    pub fn remove_mined(&mut self, transactions: &[Transaction]) {
+        let mut removed_any = false;
+        for transaction in transactions {
+            let txid = transaction.compute_txid();
+            if self.remove_txid(&txid) {
+                removed_any = true;
+            }
+        }
+        if removed_any {
+            self.order.retain(|txid| self.by_txid.contains_key(txid));
+        }
+    }
+
+    fn remove_txid(&mut self, txid: &Txid) -> bool {
+        let Some((transaction, size)) = self.by_txid.remove(txid) else {
+            return false;
+        };
+        for input in &transaction.input {
+            if self.by_coin.get(&input.previous_output) == Some(txid) {
+                self.by_coin.remove(&input.previous_output);
+            }
+        }
+        self.bytes -= size;
+        true
     }
 }
 

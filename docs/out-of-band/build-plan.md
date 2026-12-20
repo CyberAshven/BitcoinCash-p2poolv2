@@ -202,8 +202,15 @@ Protecting 0-conf:
       node gives the name, so it is the `double_spend_proof_message` setting,
       default `dsproof-beta` (`p2poolv2_lib/src/out_of_band/proof.rs`;
       BCHN regtest test `dsproof_regtest`). (PR #297)
-- [ ] Do the same when a newly read envelope commit names a transaction that
+- [x] Do the same when a newly read envelope commit names a transaction that
       conflicts with the mempool.
+      (PR #297: commits carry no inputs or signatures, so proofs fire as soon
+      as the envelope bytes arrive or while they sit unchecked; the service
+      caches live `PublicSpend` transactions (`RecentSpends`, 4 MB), checks
+      every conflicting input across held, waiting, unchecked and lost-race
+      paths, and verifies both P2PKH signatures locally
+      (`proof::verify_p2pkh_spend`) before sending; BCHN regtest test
+      `dsproof_regtest_an_envelope_conflicting_with_the_mempool_sends_a_proof`.)
 
 Evidence:
 

@@ -2207,3 +2207,216 @@ async fn same_block_draw_works_for_a_package_using_its_package_hash() {
         |command| matches!(command, NotifyCmd::Drop { dropped, .. } if dropped == &vec![single_loser.compute_txid()])
     ));
 }
+
+#[tokio::test]
+async fn an_envelope_conflicting_with_a_payment_in_the_template_sends_a_proof() {
+    let node = node_with_p2pkh_coin(coin(1, 0));
+    let payload = p2pkh_spend(coin(1, 0), 1_000);
+    let public = p2pkh_spend(coin(1, 0), 2_000);
+    node.spend(&coin(1, 0));
+    block_with_commits(
+        &node,
+        200,
+        vec![commit_tx(coin(9, 0), note_for(&payload, 210), 10_000)],
+    );
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    let mut next = template(&[(public.clone(), 500)]);
+    next.previousblockhash = block_hash(200).to_string();
+    next.height = 201;
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(next),
+        })
+        .await;
+    assert!(matches!(
+        submit_by(&mut service, &payload, Route::Envelope).await,
+        Err(Refused::LostRace(_))
+    ));
+    let sent = proofs_sent(&mut proofs);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0],
+        DoubleSpendProof::build(coin(1, 0), &signing_key().p2pkh_script(), &payload, &public)
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn an_envelope_conflicting_with_a_recent_public_spend_sends_a_proof_before_the_next_template()
+{
+    let node = node_with_p2pkh_coin(coin(1, 0));
+    let payload = p2pkh_spend(coin(1, 0), 1_000);
+    let public = p2pkh_spend(coin(1, 0), 2_000);
+    block_with_commits(
+        &node,
+        200,
+        vec![commit_tx(coin(9, 0), note_for(&payload, 210), 10_000)],
+    );
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    // Template is empty: the public spend arrives only over PublicSpend.
+    on_block(&mut service, 200).await;
+    node.spend(&coin(1, 0));
+    service
+        .on_command(OutOfBandCmd::PublicSpend(public.clone()))
+        .await;
+
+    assert!(matches!(
+        submit_by(&mut service, &payload, Route::Envelope).await,
+        Err(Refused::LostRace(_))
+    ));
+    let sent = proofs_sent(&mut proofs);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0],
+        DoubleSpendProof::build(coin(1, 0), &signing_key().p2pkh_script(), &payload, &public)
+            .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn an_envelope_with_a_forged_signature_sends_no_proof() {
+    let node = node_with_p2pkh_coin(coin(1, 0));
+    let mut forged = p2pkh_spend(coin(1, 0), 1_000);
+    let mut script_bytes = forged.input[0].script_sig.to_bytes();
+    script_bytes[1] ^= 0xff;
+    forged.input[0].script_sig = ScriptBuf::from_bytes(script_bytes);
+    let public = p2pkh_spend(coin(1, 0), 2_000);
+    node.spend(&coin(1, 0));
+    block_with_commits(
+        &node,
+        200,
+        vec![commit_tx(coin(9, 0), note_for(&forged, 210), 10_000)],
+    );
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    service.on_command(OutOfBandCmd::PublicSpend(public)).await;
+    assert!(matches!(
+        submit_by(&mut service, &forged, Route::Envelope).await,
+        Err(Refused::LostRace(_))
+    ));
+    assert!(proofs_sent(&mut proofs).is_empty());
+}
+
+#[tokio::test]
+async fn a_payload_with_a_mined_first_input_still_proves_a_second_mempool_conflict() {
+    let node = Arc::new(FakeNode::default().with_locked_coin(
+        coin(2, 0),
+        COIN_VALUE,
+        signing_key().p2pkh_script(),
+    ));
+    // Input 0 is already gone from the chain (mined); input 1 is P2PKH spent
+    // in the mempool.
+    let mut payload = tx(&[coin(1, 0), coin(2, 0)], &[1_000]);
+    payload = signed(payload, 1, COIN_VALUE);
+    let public = p2pkh_spend(coin(2, 0), 2_000);
+    node.spend(&coin(2, 0));
+    block_with_commits(
+        &node,
+        200,
+        vec![commit_tx(coin(9, 0), note_for(&payload, 210), 10_000)],
+    );
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    service
+        .on_command(OutOfBandCmd::PublicSpend(public.clone()))
+        .await;
+    assert!(matches!(
+        submit_by(&mut service, &payload, Route::Envelope).await,
+        Err(Refused::LostRace(_))
+    ));
+    let sent = proofs_sent(&mut proofs);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].coin(), coin(2, 0));
+}
+
+#[tokio::test]
+async fn an_envelope_without_a_verdict_sends_a_proof_on_public_spend_and_on_second_look() {
+    // Path 1: PublicSpend arrives while the envelope sits in unchecked.
+    let node = node_with_p2pkh_coin(coin(1, 0));
+    let payload = p2pkh_spend(coin(1, 0), 1_000);
+    let public = p2pkh_spend(coin(1, 0), 2_000);
+    block_with_commits(
+        &node,
+        200,
+        vec![commit_tx(coin(9, 0), note_for(&payload, 210), 10_000)],
+    );
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    *node.no_verdict.lock().unwrap() = true;
+    assert!(matches!(
+        submit_by(&mut service, &payload, Route::Envelope).await,
+        Err(Refused::NoVerdict(_))
+    ));
+    assert_eq!(service.status().unchecked, 1);
+    node.spend(&coin(1, 0));
+    service
+        .on_command(OutOfBandCmd::PublicSpend(public.clone()))
+        .await;
+    assert_eq!(proofs_sent(&mut proofs).len(), 1);
+
+    // Path 2: No PublicSpend arrived earlier; the conflict is found in the
+    // template on second look of the unchecked envelope.
+    let node_two = node_with_p2pkh_coin(coin(2, 0));
+    let payload_two = p2pkh_spend(coin(2, 0), 1_000);
+    let public_two = p2pkh_spend(coin(2, 0), 2_000);
+    block_with_commits(
+        &node_two,
+        200,
+        vec![commit_tx(coin(9, 0), note_for(&payload_two, 210), 10_000)],
+    );
+    let (mut service_two, _received_two, mut proofs_two) = proving_service(Arc::clone(&node_two));
+    on_block(&mut service_two, 200).await;
+    *node_two.no_verdict.lock().unwrap() = true;
+    assert!(matches!(
+        submit_by(&mut service_two, &payload_two, Route::Envelope).await,
+        Err(Refused::NoVerdict(_))
+    ));
+    *node_two.no_verdict.lock().unwrap() = false;
+    node_two.spend(&coin(2, 0));
+    let mut next = template(&[(public_two, 500)]);
+    next.previousblockhash = block_hash(200).to_string();
+    next.height = 201;
+    service_two
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(next),
+        })
+        .await;
+    assert_eq!(service_two.status().unchecked, 0);
+    assert_eq!(proofs_sent(&mut proofs_two).len(), 1);
+}
+
+#[tokio::test]
+async fn an_envelope_package_conflicting_with_the_mempool_sends_a_proof() {
+    let node = node_with_p2pkh_coin(coin(1, 0));
+    let parent = p2pkh_spend(coin(1, 0), 4_000_000);
+    let child = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[3_000_000]);
+    let package = Payload::from_transactions(vec![parent.clone(), child.clone()]).unwrap();
+    let public = p2pkh_spend(coin(1, 0), 2_000);
+    node.spend(&coin(1, 0));
+    block_with_commits(
+        &node,
+        200,
+        vec![commit_tx(coin(9, 0), payload_note(&package, 210), 10_000)],
+    );
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    service
+        .on_command(OutOfBandCmd::PublicSpend(public.clone()))
+        .await;
+    assert!(matches!(
+        submit_raw_by(
+            &mut service,
+            vec![serialize(&parent), serialize(&child)],
+            Route::Envelope
+        )
+        .await,
+        Err(Refused::LostRace(_))
+    ));
+    let sent = proofs_sent(&mut proofs);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0],
+        DoubleSpendProof::build(coin(1, 0), &signing_key().p2pkh_script(), &parent, &public)
+            .unwrap()
+    );
+}

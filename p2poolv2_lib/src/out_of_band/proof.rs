@@ -20,10 +20,11 @@
 //! that sets `SIGHASH_UTXOS`. A node scores every invalid proof against the
 //! peer that sent it, so nothing is built that BCHN would refuse.
 
+use crate::shares::bch_script::{p2pkh_hash, verify_signature};
 use crate::shares::bch_sighash::{CommittedHashes, SighashError, SighashType};
 use bitcoin::consensus::Encodable;
 use bitcoin::consensus::encode::VarInt;
-use bitcoin::hashes::{Hash, sha256d};
+use bitcoin::hashes::{Hash, hash160, sha256d};
 use bitcoin::script::Instruction;
 use bitcoin::{OutPoint, Script, Transaction};
 use std::cmp::Ordering;
@@ -54,6 +55,68 @@ pub enum ProofError {
     /// The two spends commit to the same things with the same signature.
     #[error("the two spends carry the same signature over the same data")]
     SameSpender,
+    /// A spend's unlocking script or signature does not verify against the coin.
+    #[error("spend does not verify against the coin: {0}")]
+    InvalidSignature(String),
+}
+
+/// Check that `transaction` validly spends the P2PKH `coin` worth
+/// `coin_value` satoshis locked by `coin_script`, so a proof built from it
+/// cannot score the sender as a bad peer.
+pub fn verify_p2pkh_spend(
+    transaction: &Transaction,
+    coin: OutPoint,
+    coin_value: u64,
+    coin_script: &Script,
+) -> Result<(), ProofError> {
+    let pubkey_hash = p2pkh_hash(coin_script.as_bytes()).ok_or(ProofError::NotP2pkh)?;
+    let (input_index, input) = transaction
+        .input
+        .iter()
+        .enumerate()
+        .find(|(_, input)| input.previous_output == coin)
+        .ok_or(ProofError::NotSpending(0))?;
+    let mut instructions = input.script_sig.instructions();
+    let signature = match instructions.next() {
+        Some(Ok(Instruction::PushBytes(bytes))) if !bytes.is_empty() => bytes.as_bytes(),
+        _ => return Err(ProofError::NoSignature(0)),
+    };
+    let public_key = match instructions.next() {
+        Some(Ok(Instruction::PushBytes(bytes))) => bytes.as_bytes(),
+        _ => {
+            return Err(ProofError::InvalidSignature(
+                "missing public key push".to_string(),
+            ));
+        }
+    };
+    if instructions.next().is_some() {
+        return Err(ProofError::InvalidSignature(
+            "unexpected extra script data".to_string(),
+        ));
+    }
+    let key_ok = matches!(
+        (public_key.len(), public_key.first()),
+        (33, Some(0x02 | 0x03)) | (65, Some(0x04))
+    );
+    if !key_ok {
+        return Err(ProofError::InvalidSignature(
+            "invalid public key encoding".to_string(),
+        ));
+    }
+    if hash160::Hash::hash(public_key).as_byte_array() != pubkey_hash {
+        return Err(ProofError::InvalidSignature(
+            "public key does not match coin hash".to_string(),
+        ));
+    }
+    verify_signature(
+        transaction,
+        input_index,
+        coin_script.as_bytes(),
+        coin_value,
+        signature,
+        public_key,
+    )
+    .map_err(|error| ProofError::InvalidSignature(error.to_string()))
 }
 
 /// One spend of the coin, as a proof carries it.
