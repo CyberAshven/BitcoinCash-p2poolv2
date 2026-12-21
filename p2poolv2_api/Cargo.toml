@@ -29,7 +29,7 @@ serde_json = { workspace = true }
 time = { workspace = true }
 subtle = "2"
 tower-http = { version = "0.7", features = ["cors", "fs", "compression-gzip"] }
-maud = "0.27"
+maud = "0.28"
 
 [dev-dependencies]
 p2poolv2_lib = { workspace = true, features = ["test-utils"] }
