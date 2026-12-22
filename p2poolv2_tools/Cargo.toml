@@ -25,6 +25,7 @@ out-of-band-lab = ["dep:hex", "dep:p2poolv2_lib", "dep:tempfile"]
 
 [[bin]]
 name = "out_of_band_lab"
+path = "src/bin/out_of_band_lab.rs"
 required-features = ["out-of-band-lab"]
 
 [dependencies]
