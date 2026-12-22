@@ -10,6 +10,7 @@ sv2-cpu-miner = "run --release --package p2poolv2_tools --bin sv2_cpu_miner --"
 tcp-monitor = "run --release --package p2poolv2_tools --bin tcp_monitor --"
 nostr-relay = "run --release --package p2poolv2_tools --bin nostr_relay --"
 pool-diagnose = "run --release --package p2poolv2_tools --bin pool_diagnose --"
+out-of-band-lab = "run --release --package p2poolv2_tools --features out-of-band-lab --bin out_of_band_lab --"
 netsim = "run --release --package p2poolv2_netsim --bin netsim --"
 # A one-shot generator, so a debug build is enough.
 donate-qr = "run --package p2poolv2_tools --bin donate_qr --"

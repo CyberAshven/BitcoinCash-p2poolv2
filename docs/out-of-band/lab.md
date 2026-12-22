@@ -1,7 +1,8 @@
 # Lab results
 
 What toorik2's regtest lab proved for the envelope path, with the measured
-numbers. Everything on this page comes from
+numbers. Everything on this page but the section on
+[the lab in Rust](#the-lab-in-rust) comes from
 [gitlab.com/layer1-cash-group/bch-relay-envelope](https://gitlab.com/layer1-cash-group/bch-relay-envelope)
 at `main` `dddc9e9` (11 December 2026) unless it says otherwise. Run it again
 before relying on a number, and update this page with the new commit.
@@ -16,7 +17,50 @@ before relying on a number, and update this page with the new commit.
 
 It is lab code in Python, written to test the rules, not something a miner
 should run. It has run on regtest and loopback only: not on chipnet or
-mainnet, and not inside this repository.
+mainnet. Its experiments that still match the design run in this repository
+in Rust.
+
+## The lab in Rust
+
+`cargo out-of-band-lab run` starts three throwaway BCHN regtest nodes in the
+lab's row (builder, relay, far), loopback only, with
+`-acceptnonstdtxn=0`, cookie authentication and random ports, runs the node's
+own out-of-band service on the builder with its proposals checked on the
+relay, prints a report and removes the nodes. It takes `--bitcoind PATH` (or
+`BITCOIND_BIN`, or `bitcoind` on `PATH`), `--output FILE` for JSON and
+`--upgrade-2027` for one-minute blocks on a BCHN build that has them; the
+report says which block interval the node used.
+
+| Experiment | What must happen |
+|---|---|
+| `refused_op_return_mined_and_propagated` | A 1,000-byte data output, refused by all three nodes, is mined and reaches far |
+| `dust_and_oversized_payloads` | The same for a 1-satoshi output and a transaction of 102,489 bytes |
+| `proposal_fee_and_script_boundaries` | A failing script is refused; a proposal claiming the exact fee passes and one satoshi more is `bad-cb-amount` |
+| `package_all_or_nothing` | A parent paying nothing and a child paying for both are mined together; a child first, an overspending child and a parent already held are refused |
+| `envelope_commit_burn_and_deadlines` | The burned output never becomes a coin; bytes in time are mined, bytes a block late refused |
+| `same_block_rival_envelopes_draw` | The draw's winner displaces the held loser; a rival committed a block later is refused |
+| `reorg_reholds_mined_payload` | A two-block reorg undoes a mined payload; the service holds it again and it is mined again |
+| `public_spend_dsproof_relay_to_shop` | A payment drops the held payload, and far has the double-spend proof (`getdsproofscore` 0) |
+| `payment_first_envelope_dsproof_relay` | The same when the payment comes before the envelope's bytes |
+| `sighash_utxos_refused_and_no_dsproof` | A P2PKH input signed with `SIGHASH_UTXOS` is refused, though valid; a double spend signed so leaves the payment at score 1 |
+
+On 22 December 2026 all ten passed in three runs of three on BCHN v29.2.0
+with ten-minute blocks, and in one run of one on a BCHN v29.2.1 build with
+one-minute blocks (`--upgrade-2027`, 1,000 blocks to mature a coinbase). The
+102,489-byte payload took 6 ms to check, and the proof reached far 113 to
+282 ms after the service saw the payment.
+
+`cargo out-of-band-lab cost-bar` prints the bar for the lab's five
+transaction profiles with ten-minute and one-minute blocks, from the
+service's own formula. It replaces `cost_bar.py`.
+
+The same rules run as integration tests against one node
+(`p2poolv2_tests/src/out_of_band_regtest_test.rs`), and the nightly run does
+both on BCHN.
+
+Not ported: chunks, which the design dropped; the offline cases and fuzz runs,
+whose rules the service's unit tests cover one step either side of each
+limit; and the Knuth runs, which wait for a Knuth with block proposals.
 
 ## The setup
 

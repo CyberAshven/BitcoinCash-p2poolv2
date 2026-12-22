@@ -57,7 +57,8 @@ months.
       bytes deadline, same-block draw, one commit per transaction, package
       hash, one-week lookback for slots, and the stale-job finding, all taken
       into [Design](design.md). (lab `dddc9e9`)
-- [ ] Lab: two payloads on one coin in the same block, settled by the draw.
+- [x] Lab: two payloads on one coin in the same block, settled by the draw.
+      (PR #297: `same_block_rival_envelopes_draw` in `cargo out-of-band-lab`.)
 - [x] toorik2's `PROPOSAL.md` brought in line with [Design](design.md): two
       ways in (share-key ticket and envelope, no coin bond), packages allowed,
       no fee ranking inside a block. Marked superseded, pointing here.
@@ -214,9 +215,13 @@ Protecting 0-conf:
 
 Evidence:
 
-- [ ] Port the lab's experiments to Rust: integration tests and a regtest
+- [x] Port the lab's experiments to Rust: integration tests and a regtest
       harness in `p2poolv2_tools`, following
-      `.agents/skills/bch-e2e-evidence`.
+      `.agents/skills/bch-e2e-evidence`. (PR #297: `cargo out-of-band-lab`,
+      ten experiments on three BCHN nodes, 10 of 10 with ten-minute blocks on
+      BCHN 29.2.0 and with one-minute blocks on a BCHN 29.2.1 build; eight
+      integration tests on one node; both in the nightly run, BCHN only until
+      Knuth has block proposals. [What each proves](lab.md#the-lab-in-rust).)
 - [x] Every rule tested one step either side of its limit (input cap, block
       check-time room, package size, expiry, bytes deadline, 65 bytes).
       (PR #297: `rules`, `template`, `payload`, `envelope` and `service`

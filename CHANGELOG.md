@@ -213,6 +213,9 @@ genesis re-pin.
   `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
   under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`
   shows what is held. Design and remaining work: `docs/out-of-band/`.
+- `cargo out-of-band-lab`: the out-of-band service's experiments on three
+  throwaway BCHN regtest nodes, with ten-minute or one-minute blocks, and the
+  cost bar for both (`docs/out-of-band/lab.md`). The nightly run includes it.
 - Stratum V2 follows CHIP-2026-12 for large templates and large coinbases
   (`0x4C54`). Job Declaration takes `DeclareMiningJob.CoinbaseSuffix` (`0x05`)
   and sends `AllocateMiningJobToken.CoinbaseOutputs` (`0x0A`); Mining takes

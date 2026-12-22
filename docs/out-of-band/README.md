@@ -297,9 +297,10 @@ directory alone, without the conversations that produced it.
    `.agents/skills/bch-share-chain-rules`. Nothing in the plan needs one.
 
 The repository allows only Rust (see `AGENTS.md`), so the Python lab stays in
-toorik2's repository and is pinned here by commit. Its port to Rust belongs in
-`p2poolv2_tools` and in the integration tests (see the out-of-band service in
-the build plan).
+toorik2's repository and is pinned here by commit. Its port to Rust is
+`cargo out-of-band-lab` in `p2poolv2_tools`
+([Lab results](lab.md#the-lab-in-rust)) and the integration tests in
+`p2poolv2_tests/src/out_of_band_regtest_test.rs`.
 
 ## Where the source material lives
 

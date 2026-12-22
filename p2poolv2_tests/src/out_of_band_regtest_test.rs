@@ -32,27 +32,33 @@ use crate::payout_tree_regtest_test::{
     NextBlock, burn_script, call, coinbase, mine, next_block, regtest_node, submit_block,
 };
 use bitcoin::absolute::LockTime;
-use bitcoin::blockdata::opcodes::OP_TRUE;
+use bitcoin::block::{Header, Version as BlockVersion};
 use bitcoin::blockdata::opcodes::all::{OP_DROP, OP_RETURN};
+use bitcoin::blockdata::opcodes::{OP_FALSE, OP_TRUE};
+use bitcoin::consensus::Encodable;
 use bitcoin::consensus::encode::{serialize, serialize_hex};
+use bitcoin::hashes::{Hash, sha256d};
 use bitcoin::hex::DisplayHex;
 use bitcoin::script::{Builder, PushBytesBuf};
 use bitcoin::transaction::Version;
 use bitcoin::{
-    Amount, BlockHash, Network, NetworkKind, OutPoint, PrivateKey, ScriptBuf, Sequence,
-    Transaction, TxIn, TxOut, Txid, Witness,
+    Amount, Block, BlockHash, CompactTarget, Network, NetworkKind, OutPoint, PrivateKey, ScriptBuf,
+    Sequence, Transaction, TxIn, TxMerkleNode, TxOut, Txid, Witness,
 };
-use bitcoindrpc::BitcoinRpcConfig;
+use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
 use p2poolv2_lib::out_of_band::envelope::{EnvelopeSettings, Note, draw_key};
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
 use p2poolv2_lib::out_of_band::kept::{DEFAULT_MAX_UNCHECKED_BYTES, DEFAULT_MAX_WAITING_BYTES};
 use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
+use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::proof::{DEFAULT_PROOF_MESSAGE, DoubleSpendProof, send_proofs};
-use p2poolv2_lib::out_of_band::rules::DEFAULT_MAX_INPUTS;
+use p2poolv2_lib::out_of_band::proposal::{canonical_order, proposal_block};
+use p2poolv2_lib::out_of_band::rules::{DEFAULT_MAX_INPUTS, SIGHASH_UTXOS};
 use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandSettings, run_out_of_band};
 use p2poolv2_lib::out_of_band::template::Room;
+use p2poolv2_lib::shares::bch_schnorr;
 use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
 use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
@@ -107,8 +113,12 @@ fn spend(coin: OutPoint, output: Vec<TxOut>) -> Transaction {
     }
 }
 
+fn fee_for(value: u64) -> u64 {
+    FEE.min(value / 4)
+}
+
 /// A spend of `coin`, worth `value`, with a 1,000-byte data output that
-/// default relay refuses, paying [`FEE`].
+/// default relay refuses, paying [`fee_for`]`(value)`.
 fn refused_spend(coin: OutPoint, value: u64) -> Transaction {
     let data = PushBytesBuf::try_from(vec![0x6f; DATA_BYTES]).unwrap();
     spend(
@@ -122,7 +132,7 @@ fn refused_spend(coin: OutPoint, value: u64) -> Transaction {
                     .into_script(),
             },
             TxOut {
-                value: Amount::from_sat(value - FEE),
+                value: Amount::from_sat(value - fee_for(value)),
                 script_pubkey: anyone_can_spend(),
             },
         ],
@@ -290,8 +300,9 @@ async fn node_regtest_out_of_band_mines_a_refused_transaction() {
         .submit(vec![serialize(&first)], Route::Local)
         .await
         .unwrap();
+    let fee = fee_for(value);
     assert_eq!(accepted.id, first.compute_txid());
-    assert_eq!(accepted.fee, FEE);
+    assert_eq!(accepted.fee, fee);
     assert!(
         accepted.bar <= accepted.fee,
         "bar {} over fee {}",
@@ -302,7 +313,7 @@ async fn node_regtest_out_of_band_mines_a_refused_transaction() {
         panic!("expected the filled template");
     };
     assert_eq!(txids(&filled), vec![first.compute_txid().to_string()]);
-    assert_eq!(filled.coinbasevalue, plain.coinbasevalue + FEE);
+    assert_eq!(filled.coinbasevalue, plain.coinbasevalue + fee);
     assert!(filled.provided.is_none());
 
     // A block on the filled template claiming its whole coinbase value is
@@ -545,9 +556,10 @@ async fn node_regtest_out_of_band_settles_same_block_rivals_by_draw() {
     mine(&node, 1).await;
     let (commit_a, commit_b, commit_value) = two_coins(&node).await;
     let (commit_c, payload_coin, value) = two_coins(&node).await;
-    let spend_a = refused_spend(payload_coin, value);
-    let spend_b = refused_spend(payload_coin, value - 5_000);
-    let spend_c = refused_spend(payload_coin, value - 10_000);
+    let fee = fee_for(value);
+    let spend_a = refused_spend_with_fee(payload_coin, value, fee);
+    let spend_b = refused_spend_with_fee(payload_coin, value, fee + 5_000);
+    let spend_c = refused_spend_with_fee(payload_coin, value, fee + 10_000);
     assert_ne!(spend_a.compute_txid(), spend_b.compute_txid());
 
     let next = next_block(&node).await;
@@ -887,4 +899,796 @@ async fn dsproof_regtest_an_envelope_conflicting_with_the_mempool_sends_a_proof(
     let kept = kept.expect("the node kept no double-spend proof for the payment");
     assert_eq!(kept["hex"], expected);
     assert_eq!(kept["txid"], public_txid);
+}
+
+/// Number of P2SH outputs used to push a consensus-valid transaction past the
+/// 100 kB standard relay limit (`tx-size`).
+const OVERSIZED_OUTPUTS: usize = 3_200;
+
+/// Value of each output in [`oversized_spend`], safely above the P2SH dust
+/// floor (540 sat).
+const OVERSIZED_OUTPUT_VALUE: u64 = 1_000;
+
+/// Standard `SIGHASH_ALL | SIGHASH_FORKID | SIGHASH_UTXOS` sighash byte.
+const SIGHASH_ALL_FORKID_UTXOS: u8 = 0x41 | SIGHASH_UTXOS;
+
+fn bad_unlock() -> ScriptBuf {
+    Builder::new().push_opcode(OP_FALSE).into_script()
+}
+
+fn data_output() -> TxOut {
+    let data = PushBytesBuf::try_from(vec![0x6f; DATA_BYTES]).unwrap();
+    TxOut {
+        value: Amount::ZERO,
+        script_pubkey: Builder::new()
+            .push_opcode(OP_RETURN)
+            .push_slice(data)
+            .into_script(),
+    }
+}
+
+fn refused_spend_with_fee(coin: OutPoint, value: u64, fee: u64) -> Transaction {
+    spend(
+        coin,
+        vec![
+            data_output(),
+            TxOut {
+                value: Amount::from_sat(value - fee),
+                script_pubkey: anyone_can_spend(),
+            },
+        ],
+    )
+}
+
+fn dust_spend(coin: OutPoint, value: u64, fee: u64) -> Transaction {
+    spend(
+        coin,
+        vec![
+            TxOut {
+                value: Amount::from_sat(1),
+                script_pubkey: anyone_can_spend(),
+            },
+            TxOut {
+                value: Amount::from_sat(value - fee - 1),
+                script_pubkey: anyone_can_spend(),
+            },
+        ],
+    )
+}
+
+fn oversized_spend(coin: OutPoint, value: u64, fee: u64) -> Transaction {
+    let total_small = OVERSIZED_OUTPUTS as u64 * OVERSIZED_OUTPUT_VALUE;
+    let mut outputs = Vec::with_capacity(OVERSIZED_OUTPUTS + 1);
+    let script = anyone_can_spend();
+    for _ in 0..OVERSIZED_OUTPUTS {
+        outputs.push(TxOut {
+            value: Amount::from_sat(OVERSIZED_OUTPUT_VALUE),
+            script_pubkey: script.clone(),
+        });
+    }
+    outputs.push(TxOut {
+        value: Amount::from_sat(value - total_small - fee),
+        script_pubkey: script,
+    });
+    spend(coin, outputs)
+}
+
+fn encode_into<T: Encodable>(value: &T, bytes: &mut Vec<u8>) {
+    value
+        .consensus_encode(bytes)
+        .expect("encoding into a Vec does not fail");
+}
+
+/// Sign input 0 of a single-input P2PKH transaction with
+/// `SIGHASH_ALL | SIGHASH_FORKID | SIGHASH_UTXOS` (`0x61`), using BCH Schnorr.
+fn sign_p2pkh_sighash_utxos(mut transaction: Transaction, value: u64) -> Transaction {
+    let signing_key = key();
+    let script_code = signing_key.p2pkh_script();
+    let spent_utxo = TxOut {
+        value: Amount::from_sat(value),
+        script_pubkey: script_code.clone(),
+    };
+    let mut prevouts_bytes = Vec::with_capacity(36);
+    encode_into(&transaction.input[0].previous_output, &mut prevouts_bytes);
+    let hash_prevouts = sha256d::Hash::hash(&prevouts_bytes);
+
+    let mut utxos_bytes = Vec::with_capacity(40);
+    encode_into(&spent_utxo, &mut utxos_bytes);
+    let hash_utxos = sha256d::Hash::hash(&utxos_bytes);
+
+    let mut seq_bytes = Vec::with_capacity(4);
+    seq_bytes.extend_from_slice(
+        &transaction.input[0]
+            .sequence
+            .to_consensus_u32()
+            .to_le_bytes(),
+    );
+    let hash_sequences = sha256d::Hash::hash(&seq_bytes);
+
+    let mut outputs_bytes = Vec::with_capacity(transaction.output.len() * 34);
+    for output in &transaction.output {
+        encode_into(output, &mut outputs_bytes);
+    }
+    let hash_outputs = sha256d::Hash::hash(&outputs_bytes);
+
+    let mut preimage = Vec::with_capacity(200);
+    preimage.extend_from_slice(&transaction.version.0.to_le_bytes());
+    preimage.extend_from_slice(hash_prevouts.as_byte_array());
+    preimage.extend_from_slice(hash_utxos.as_byte_array());
+    preimage.extend_from_slice(hash_sequences.as_byte_array());
+    encode_into(&transaction.input[0].previous_output, &mut preimage);
+    encode_into(
+        &bitcoin::consensus::encode::VarInt::from(script_code.len()),
+        &mut preimage,
+    );
+    preimage.extend_from_slice(script_code.as_bytes());
+    preimage.extend_from_slice(&value.to_le_bytes());
+    preimage.extend_from_slice(
+        &transaction.input[0]
+            .sequence
+            .to_consensus_u32()
+            .to_le_bytes(),
+    );
+    preimage.extend_from_slice(hash_outputs.as_byte_array());
+    preimage.extend_from_slice(&transaction.lock_time.to_consensus_u32().to_le_bytes());
+    preimage.extend_from_slice(&u32::from(SIGHASH_ALL_FORKID_UTXOS).to_le_bytes());
+    let digest = sha256d::Hash::hash(&preimage).to_byte_array();
+
+    let sig = bch_schnorr::sign(&TRADE_SELLER_SECRET_KEY, &digest).unwrap();
+    let mut sig_with_type = Vec::with_capacity(65);
+    sig_with_type.extend_from_slice(&sig);
+    sig_with_type.push(SIGHASH_ALL_FORKID_UTXOS);
+    transaction.input[0].script_sig = Builder::new()
+        .push_slice(PushBytesBuf::try_from(sig_with_type).unwrap())
+        .push_slice(PushBytesBuf::try_from(signing_key.public_key().to_vec()).unwrap())
+        .into_script();
+    transaction
+}
+
+/// Mine one coinbase splitting its subsidy across `scripts`, then mature it.
+/// Returns the created outpoints and their equal value.
+async fn many_coins(node: &BitcoindRpcClient, scripts: Vec<ScriptBuf>) -> (Vec<OutPoint>, u64) {
+    let next = next_block(node).await;
+    let value = next.coinbase_value / scripts.len() as u64;
+    let mut outputs = Vec::with_capacity(scripts.len());
+    for script_pubkey in scripts {
+        outputs.push(TxOut {
+            value: Amount::from_sat(value),
+            script_pubkey,
+        });
+    }
+    let paying = coinbase(next.height, outputs);
+    submit_block(node, &next, paying.clone(), Vec::new()).await;
+    mine(node, 100).await;
+    let txid = paying.compute_txid();
+    let coins = (0..paying.output.len())
+        .map(|index| OutPoint::new(txid, index as u32))
+        .collect();
+    (coins, value)
+}
+
+fn build_side_block(
+    parent: BlockHash,
+    height: u64,
+    time: u32,
+    bits: CompactTarget,
+    tag: &str,
+) -> Block {
+    let coinbase_tx = Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: vec![TxIn {
+            previous_output: OutPoint::null(),
+            script_sig: Builder::new()
+                .push_int(height as i64)
+                .push_slice(
+                    <&bitcoin::script::PushBytes>::try_from(format!("oob reorg {tag}").as_bytes())
+                        .unwrap(),
+                )
+                .into_script(),
+            sequence: Sequence::MAX,
+            witness: Witness::new(),
+        }],
+        output: vec![TxOut {
+            value: Amount::from_sat((50 * 100_000_000u64) >> (height / 150)),
+            script_pubkey: burn_script(),
+        }],
+    };
+    let mut block = Block {
+        header: Header {
+            version: BlockVersion::from_consensus(0x2000_0000),
+            prev_blockhash: parent,
+            merkle_root: TxMerkleNode::all_zeros(),
+            time,
+            bits,
+            nonce: 0,
+        },
+        txdata: vec![coinbase_tx],
+    };
+    block.header.merkle_root = block.compute_merkle_root().unwrap();
+    while block.header.validate_pow(block.header.target()).is_err() {
+        block.header.nonce += 1;
+    }
+    block
+}
+
+async fn submit_side(node: &BitcoindRpcClient, block: &Block) {
+    let verdict = call(node, "submitblock", vec![json!(serialize_hex(block))]).await;
+    assert!(
+        verdict.is_null() || verdict == "inconclusive",
+        "the node refused the side block: {verdict}"
+    );
+}
+
+/// Lab experiment 22: a package of two refused transactions (zero-fee parent
+/// and a child that pays for both) is checked by one proposal and mined
+/// together in canonical order. Child-first, child-alone, overspending child,
+/// bad-script child, and a child whose parent is already held are all refused
+/// cleanly without leaving half a package held or double-counting fees.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_mines_a_package_and_refuses_a_bad_child() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let (coins, value) = many_coins(&node, vec![anyone_can_spend(), anyone_can_spend()]).await;
+    let first_coin = coins[0];
+    let second_coin = coins[1];
+    let fee = value / 4;
+
+    let parent = refused_spend_with_fee(first_coin, value, 0);
+    let child = refused_spend_with_fee(OutPoint::new(parent.compute_txid(), 1), value, fee);
+    let refused = node
+        .request::<serde_json::Value>("sendrawtransaction", vec![json!(serialize_hex(&parent))])
+        .await;
+    assert!(refused.is_err(), "the node took a non-standard parent");
+
+    let (handle, input, mut output) = start_service(None);
+    let next = next_block(&node).await;
+    let plain = Arc::new(template_on(&next));
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::clone(&plain),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+
+    // Child first is rejected as not a payload.
+    let err = handle
+        .submit(vec![serialize(&child), serialize(&parent)], Route::Local)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            p2poolv2_lib::out_of_band::service::Refused::NotAPayload(_)
+        ),
+        "{err:?}"
+    );
+
+    // Child alone cannot find its unmined parent coin.
+    let err = handle
+        .submit(vec![serialize(&child)], Route::Local)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            p2poolv2_lib::out_of_band::service::Refused::LostRace(_)
+        ),
+        "{err:?}"
+    );
+
+    // Overspending child fails all or nothing.
+    let overspending_child = spend(
+        OutPoint::new(parent.compute_txid(), 1),
+        vec![
+            data_output(),
+            TxOut {
+                value: Amount::from_sat(value + 1),
+                script_pubkey: anyone_can_spend(),
+            },
+        ],
+    );
+    let err = handle
+        .submit(
+            vec![serialize(&parent), serialize(&overspending_child)],
+            Route::Local,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, p2poolv2_lib::out_of_band::service::Refused::Rules(_)),
+        "{err:?}"
+    );
+    assert_eq!(handle.status().await.unwrap().held, 0);
+
+    // Bad-script child fails the single block proposal; parent is not held.
+    let mut bad_child = refused_spend_with_fee(OutPoint::new(parent.compute_txid(), 1), value, fee);
+    bad_child.input[0].script_sig = bad_unlock();
+    let err = handle
+        .submit(
+            vec![serialize(&parent), serialize(&bad_child)],
+            Route::Local,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, p2poolv2_lib::out_of_band::service::Refused::Invalid(_)),
+        "{err:?}"
+    );
+    assert_eq!(handle.status().await.unwrap().held, 0);
+
+    // Zero-fee parent plus paying child pass together and are mined in CTOR order.
+    let expected_id = Payload::from_transactions(vec![parent.clone(), child.clone()])
+        .unwrap()
+        .id();
+    let accepted = handle
+        .submit(vec![serialize(&parent), serialize(&child)], Route::Local)
+        .await
+        .unwrap();
+    assert_eq!(accepted.id, expected_id);
+    assert_eq!(
+        accepted.txids,
+        vec![parent.compute_txid(), child.compute_txid()]
+    );
+    assert_eq!(accepted.fee, fee);
+
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected filled template with package");
+    };
+    let mut expected_order = vec![parent.clone(), child.clone()];
+    canonical_order(&mut expected_order);
+    let expected_txids: Vec<String> = expected_order
+        .iter()
+        .map(|tx| tx.compute_txid().to_string())
+        .collect();
+    assert_eq!(txids(&filled), expected_txids);
+    assert_eq!(filled.coinbasevalue, plain.coinbasevalue + fee);
+
+    let output_value = TxOut {
+        value: Amount::from_sat(filled.coinbasevalue),
+        script_pubkey: burn_script(),
+    };
+    let block = submit_block(
+        &node,
+        &next,
+        coinbase(next.height, vec![output_value]),
+        filled.decode_transactions().unwrap(),
+    )
+    .await;
+    assert!(
+        block
+            .txdata
+            .iter()
+            .any(|tx| tx.compute_txid() == parent.compute_txid())
+    );
+    assert!(
+        block
+            .txdata
+            .iter()
+            .any(|tx| tx.compute_txid() == child.compute_txid())
+    );
+    let confirmed = call(
+        &node,
+        "gettxout",
+        vec![
+            json!(child.compute_txid().to_string()),
+            json!(1),
+            json!(false),
+        ],
+    )
+    .await;
+    assert_eq!(confirmed["confirmations"], 1);
+
+    // Advance tip so the mined package clears.
+    let next = next_block(&node).await;
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+    assert_eq!(handle.status().await.unwrap().held, 0);
+
+    // A package whose parent is already held is refused without double-counting fees.
+    let parent_two = refused_spend_with_fee(second_coin, value, fee);
+    let child_two = refused_spend_with_fee(
+        OutPoint::new(parent_two.compute_txid(), 1),
+        value - fee,
+        fee,
+    );
+    handle
+        .submit(vec![serialize(&parent_two)], Route::Local)
+        .await
+        .unwrap();
+    received(&mut output).await;
+    let err = handle
+        .submit(
+            vec![serialize(&parent_two), serialize(&child_two)],
+            Route::Local,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, p2poolv2_lib::out_of_band::service::Refused::Held(_)),
+        "{err:?}"
+    );
+    let status = handle.status().await.unwrap();
+    assert_eq!((status.held, status.held_fees), (1, fee));
+}
+
+/// Relay and consensus boundaries proven on BCHN: 1-satoshi dust and >100 kB
+/// transactions are refused by relay and mined through the service; a bad
+/// unlocking script fails proposal validation; claiming +1 satoshi over the
+/// subsidy plus fee fails `validate_block_proposal` with `bad-cb-amount`; a
+/// consensus-valid P2PKH `SIGHASH_UTXOS` spend is refused by rules before
+/// proposal; an envelope commit burn output never enters the UTXO set and
+/// bytes arriving after the next block are refused.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_checks_policy_and_consensus_boundaries() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let (coins, value) = many_coins(
+        &node,
+        vec![
+            anyone_can_spend(),
+            anyone_can_spend(),
+            anyone_can_spend(),
+            anyone_can_spend(),
+            key().p2pkh_script(),
+        ],
+    )
+    .await;
+    let dust_coin = coins[0];
+    let oversized_coin = coins[1];
+    let bad_coin = coins[2];
+    let commit_coin = coins[3];
+    let utxos_coin = coins[4];
+    let fee = value / 4;
+
+    let (handle, input, mut output) = start_service(None);
+    let next = next_block(&node).await;
+    let plain = Arc::new(template_on(&next));
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::clone(&plain),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+
+    // 1-satoshi dust output: refused by relay, accepted and mined.
+    let dust = dust_spend(dust_coin, value, fee);
+    assert!(
+        node.request::<serde_json::Value>("sendrawtransaction", vec![json!(serialize_hex(&dust))])
+            .await
+            .is_err(),
+        "the node took a dust transaction"
+    );
+    // Bad unlocking script: refused at proposal validation.
+    let mut bad = refused_spend_with_fee(bad_coin, value, fee);
+    bad.input[0].script_sig = bad_unlock();
+    let err = handle
+        .submit(vec![serialize(&bad)], Route::Local)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err, p2poolv2_lib::out_of_band::service::Refused::Invalid(_)),
+        "{err:?}"
+    );
+
+    // +/-1 satoshi proposal boundary directly against the node.
+    let exact_proposal =
+        proposal_block(&plain, vec![dust.clone()], plain.coinbasevalue + fee).unwrap();
+    assert!(node.validate_block_proposal(&exact_proposal).await.is_ok());
+    let over_proposal =
+        proposal_block(&plain, vec![dust.clone()], plain.coinbasevalue + fee + 1).unwrap();
+    match node.validate_block_proposal(&over_proposal).await {
+        Err(BitcoindRpcError::ProposalRejected { reason }) => {
+            assert!(
+                reason.contains("bad-cb-amount"),
+                "unexpected reason: {reason}"
+            );
+        }
+        other => panic!("expected bad-cb-amount, got {other:?}"),
+    }
+
+    // Consensus-valid P2PKH SIGHASH_UTXOS spend: node accepts it in a
+    // proposal, service refuses it by rule before any proposal runs.
+    let sighash_utxos_tx =
+        sign_p2pkh_sighash_utxos(refused_spend_with_fee(utxos_coin, value, fee), value);
+    let utxos_proposal = proposal_block(
+        &plain,
+        vec![sighash_utxos_tx.clone()],
+        plain.coinbasevalue + fee,
+    )
+    .unwrap();
+    assert!(
+        node.validate_block_proposal(&utxos_proposal).await.is_ok(),
+        "SIGHASH_UTXOS transaction must be consensus-valid"
+    );
+    let err = handle
+        .submit(vec![serialize(&sighash_utxos_tx)], Route::Local)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            p2poolv2_lib::out_of_band::service::Refused::Rules(ref reason)
+                if reason.contains("SIGHASH_UTXOS")
+        ),
+        "{err:?}"
+    );
+
+    // Over 100 kB payload: refused by relay, accepted with dust and mined.
+    let oversized = oversized_spend(oversized_coin, value, fee);
+    assert!(serialize(&oversized).len() > 100_000);
+    assert!(
+        node.request::<serde_json::Value>(
+            "sendrawtransaction",
+            vec![json!(serialize_hex(&oversized))]
+        )
+        .await
+        .is_err(),
+        "the node took an oversized transaction"
+    );
+    handle
+        .submit(vec![serialize(&dust)], Route::Local)
+        .await
+        .unwrap();
+    received(&mut output).await;
+    handle
+        .submit(vec![serialize(&oversized)], Route::Local)
+        .await
+        .unwrap();
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected filled template with dust and oversized payloads");
+    };
+    assert_eq!(filled.coinbasevalue, plain.coinbasevalue + fee * 2);
+    submit_block(
+        &node,
+        &next,
+        coinbase(
+            next.height,
+            vec![TxOut {
+                value: Amount::from_sat(filled.coinbasevalue),
+                script_pubkey: burn_script(),
+            }],
+        ),
+        filled.decode_transactions().unwrap(),
+    )
+    .await;
+    let dust_out = call(
+        &node,
+        "gettxout",
+        vec![
+            json!(dust.compute_txid().to_string()),
+            json!(0),
+            json!(false),
+        ],
+    )
+    .await;
+    assert_eq!(dust_out["confirmations"], 1);
+    let oversized_out = call(
+        &node,
+        "gettxout",
+        vec![
+            json!(oversized.compute_txid().to_string()),
+            json!(0),
+            json!(false),
+        ],
+    )
+    .await;
+    assert_eq!(oversized_out["confirmations"], 1);
+
+    // Envelope burned output never enters UTXO set, and bytes arriving after
+    // the next block miss their deadline.
+    let late_payload = refused_spend_with_fee(bad_coin, value, fee);
+    let next = next_block(&node).await;
+    let burned = 100_000;
+    let note = Note {
+        id: late_payload.compute_txid(),
+        size: u32::try_from(serialize(&late_payload).len()).unwrap(),
+        expiry: u32::try_from(next.height).unwrap() + 10,
+    };
+    let commit = spend(
+        commit_coin,
+        vec![
+            TxOut {
+                value: Amount::from_sat(burned),
+                script_pubkey: note.script(),
+            },
+            TxOut {
+                value: Amount::from_sat(value - burned - 10_000),
+                script_pubkey: anyone_can_spend(),
+            },
+        ],
+    );
+    call(
+        &node,
+        "sendrawtransaction",
+        vec![json!(serialize_hex(&commit))],
+    )
+    .await;
+    mine(&node, 1).await;
+    let burned_out = call(
+        &node,
+        "gettxout",
+        vec![
+            json!(commit.compute_txid().to_string()),
+            json!(0),
+            json!(false),
+        ],
+    )
+    .await;
+    assert!(
+        burned_out.is_null(),
+        "burned OP_RETURN entered the UTXO set"
+    );
+    let change_out = call(
+        &node,
+        "gettxout",
+        vec![
+            json!(commit.compute_txid().to_string()),
+            json!(1),
+            json!(false),
+        ],
+    )
+    .await;
+    assert_eq!(change_out["confirmations"], 1);
+
+    // Mine one more block without the payload so the commit expires.
+    mine(&node, 1).await;
+    let next = next_block(&node).await;
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+    let err = handle
+        .submit(vec![serialize(&late_payload)], Route::Envelope)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            p2poolv2_lib::out_of_band::service::Refused::Envelope(_)
+        ),
+        "{err:?}"
+    );
+}
+
+/// When a reorganisation takes a block carrying a mined payload off the
+/// active chain, BCHN does not return the refused payload to its mempool,
+/// and the service holds it again on the next template and mines it on the
+/// new branch.
+#[tokio::test]
+#[ignore = "needs a BCHN regtest node that reorganises onto a branch submitted over submitblock"]
+async fn reorg_regtest_out_of_band_reholds_mined_payload_after_reorg() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let (coins, value) = many_coins(&node, vec![anyone_can_spend()]).await;
+    let coin = coins[0];
+    let fee = value / 4;
+
+    let payload = refused_spend_with_fee(coin, value, fee);
+    let (handle, input, mut output) = start_service(None);
+    let next_a = next_block(&node).await;
+    let anchor = next_a.previous;
+    let reorg_height = next_a.height;
+    let reorg_time = next_a.time;
+    let reorg_bits = next_a.bits;
+
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next_a)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+
+    handle
+        .submit(vec![serialize(&payload)], Route::Local)
+        .await
+        .unwrap();
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected filled template");
+    };
+    assert_eq!(txids(&filled), vec![payload.compute_txid().to_string()]);
+    submit_block(
+        &node,
+        &next_a,
+        coinbase(
+            next_a.height,
+            vec![TxOut {
+                value: Amount::from_sat(filled.coinbasevalue),
+                script_pubkey: burn_script(),
+            }],
+        ),
+        filled.decode_transactions().unwrap(),
+    )
+    .await;
+
+    // Next tip sees the payload mined and clears it from held.
+    let next_after = next_block(&node).await;
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next_after)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+    assert_eq!(handle.status().await.unwrap().held, 0);
+
+    // Submit a two-block competing branch that reorganises the tip.
+    let rival_one = build_side_block(anchor, reorg_height, reorg_time + 1, reorg_bits, "one");
+    let rival_two = build_side_block(
+        rival_one.block_hash(),
+        reorg_height + 1,
+        reorg_time + 2,
+        reorg_bits,
+        "two",
+    );
+    submit_side(&node, &rival_one).await;
+    let verdict = call(&node, "submitblock", vec![json!(serialize_hex(&rival_two))]).await;
+    assert!(verdict.is_null(), "node refused longer rival: {verdict}");
+    let best = call(&node, "getbestblockhash", Vec::new()).await;
+    assert_eq!(
+        best.as_str(),
+        Some(rival_two.block_hash().to_string().as_str())
+    );
+
+    let mempool = call(&node, "getrawmempool", Vec::new()).await;
+    assert_eq!(mempool.as_array().unwrap().len(), 0);
+
+    // The service re-holds the orphaned payload and places it in the new tip template.
+    let next_new = next_block(&node).await;
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next_new)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+    let NotifyCmd::SendToAll { template: refilled } = received(&mut output).await else {
+        panic!("expected refilled template after reorg");
+    };
+    assert_eq!(txids(&refilled), vec![payload.compute_txid().to_string()]);
+    assert_eq!(handle.status().await.unwrap().held, 1);
+
+    submit_block(
+        &node,
+        &next_new,
+        coinbase(
+            next_new.height,
+            vec![TxOut {
+                value: Amount::from_sat(refilled.coinbasevalue),
+                script_pubkey: burn_script(),
+            }],
+        ),
+        refilled.decode_transactions().unwrap(),
+    )
+    .await;
+    let confirmed = call(
+        &node,
+        "gettxout",
+        vec![
+            json!(payload.compute_txid().to_string()),
+            json!(1),
+            json!(false),
+        ],
+    )
+    .await;
+    assert_eq!(confirmed["confirmations"], 1);
 }

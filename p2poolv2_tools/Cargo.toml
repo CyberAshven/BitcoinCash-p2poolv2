@@ -17,6 +17,16 @@ publish.workspace = true
 [package.metadata.dist]
 dist = false
 
+[features]
+default = []
+# Out-of-band regtest lab harness: pulls in p2poolv2_lib, so default tool
+# builds (sim_harness, nostr_relay, sv2_cpu_miner) stay light.
+out-of-band-lab = ["dep:hex", "dep:p2poolv2_lib", "dep:tempfile"]
+
+[[bin]]
+name = "out_of_band_lab"
+required-features = ["out-of-band-lab"]
+
 [dependencies]
 # The Stratum V2 CPU miner, on the reference implementation's crates at the
 # versions p2poolv2_lib uses.
@@ -32,8 +42,10 @@ bitcoindrpc = { workspace = true }
 time = { workspace = true, features = ["local-offset"] }
 clap = { workspace = true }
 glob = "0.3"
+hex = { workspace = true, optional = true }
 memchr = "2"
 p2poolv2_config = { workspace = true }
+p2poolv2_lib = { path = "../p2poolv2_lib", optional = true }
 p2poolv2_wallet = { workspace = true }
 # The landing page's donation QR codes. No image or font crates: the SVG is
 # written by hand from the module grid.
@@ -44,6 +56,7 @@ regex = "1"
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+tempfile = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 # The test Nostr relay (nostr_relay), as the node connects to relays.
