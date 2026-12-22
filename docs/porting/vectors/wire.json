@@ -1,6 +1,6 @@
 {
   "description": "Wire test vectors for the Bitcoin Cash share chain request-response protocol (docs/porting/spec/02-wire-messages.md section 11). Every entry is asserted by a test in p2poolv2_lib/src/node/messages/tests.rs named after the entry: wire_vector_<name> for frames, wire_vector_must_fail_<name> for must_fail.",
-  "source_commit": "5e6be0b64b69f713c2294d749d8a98f88eaa4976",
+  "source_commit": "744f8ec07137970a729a89b420c177ad82f23724",
   "fields": {
     "inputs": "Hashes used to build the frames, in display order (the order explorers and the Rust tests write them). On the wire each hash is reversed (internal order).",
     "frames.<name>.message": "The message the frame carries, in the notation of the spec table.",

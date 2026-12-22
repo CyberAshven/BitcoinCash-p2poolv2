@@ -17,7 +17,7 @@ share and share transaction inside these messages are in
 [03](03-share-format.md); when each message is sent is in
 [08](08-sync-and-relay.md).
 
-Source of truth: commit `1224d8ac` (branch `alpha`). All paths are relative
+Source of truth: commit `744f8ec0` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding
@@ -734,8 +734,16 @@ parentheses give the older round-trip test that uses the same inputs.
 | `inventory_weak_share_hashes_zero_hash` | `Inventory` weak share hashes `[Z]` (`:430`, count 1) | `23000000` `4063e901` `000201` + 32 zero bytes |
 | `handshake_height_42_tip_h5` | `Handshake` height 42, tip `H5` (`:594`) | `25000000` `02fcf3af` `082a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a708600000000` |
 | `handshake_height_0_tip_zero` | `Handshake` height 0, tip `Z` (`:619`) | `25000000` `58d4943c` `0800000000` + 32 zero bytes |
-| `handshake_message_version_1_height_42_tip_h5` | `HandshakeWithMessageVersion` version 1, height 42, tip `H5` (what a Bitcoin Cash node sends) | `29000000` `dcd847a2` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001000000` |
+| `handshake_message_version_1_height_42_tip_h5` | `HandshakeWithMessageVersion` version 1, height 42, tip `H5` | `29000000` `dcd847a2` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001000000` |
+| `handshake_message_version_2_height_42_tip_h5` | `HandshakeWithMessageVersion` version 2, height 42, tip `H5` (what a Bitcoin Cash node sends) | `29000000` `68f5abae` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000002000000` |
 | `ack` | `Ack` (`:639`) | `01000000` `2ad16b18` `09` |
+| `out_of_band_get_notes` | `OutOfBand` `GetNotes` | `02000000` `a10d5233` `1200` |
+| `out_of_band_notes_none` | `OutOfBand` `Notes`, none | `03000000` `f7df2229` `120100` |
+| `out_of_band_notes_one` | `OutOfBand` `Notes`, one: the claim `chipnet_note_compressed_key`, below | `96000000` `b77dbcb5` `120101` + the 147 bytes of its `encoded` |
+| `out_of_band_inventory_t` | `OutOfBand` `Inventory` `[T]` | `23000000` `e7b64618` `1202014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
+| `out_of_band_get_payload_t_offset_262144` | `OutOfBand` `GetPayload` `T`, offset 262,144 | `26000000` `380f6381` `12034e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d200000400` |
+| `out_of_band_payload_t_offset_262144` | `OutOfBand` `Payload` `T`, size 262,149, offset 262,144, its last 5 bytes `0102030405` | `30000000` `c0fc87bb` `12044e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d20500040000000400050102030405` |
+| `out_of_band_not_found_t` | `OutOfBand` `NotFound` `T` | `22000000` `734b53db` `12054e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 
 Payloads that MUST fail to decode. The first column names the entry in
 `must_fail`; each named entry is asserted by `wire_vector_must_fail_<name>`.
@@ -753,11 +761,23 @@ decoded as protocol version 1.1.0.
 | `get_carried_weak_shares_641_hashes`, `carried_weak_shares_641_weak_shares` | `0e` + hash + CompactSize 641 (`fd8102`) + 641 hashes; the same with `0f` | More than 640 weak hashes or weak shares | `test_carried_weak_shares_request_and_answer_round_trip`, `:979` |
 | `share_headers_621_branches` | `04` + CompactSize 621 (`fd6d02`) + 621 empty branches (`00` each) + header count `00` | Branch table above 620 | `test_share_header_batch_decode_rejects_branch_table_over_limit`, `:1031` (620 accepted, `:1045`) |
 | `share_headers_branch_index_outside_table` | `04` `00` `01` `0000`: 0 branches and one header naming branch 0. The decoder reads the branch index before the header, so it refuses the batch before any header byte | Branch index outside the table | `test_share_header_batch_decode_rejects_branch_index_outside_table`, `:1013` |
+| `out_of_band_unknown_kind` | `12ff` | `OutOfBand` kind 255 (section 6.16) | |
+| `out_of_band_257_notes`, `out_of_band_257_ids` | `1201` or `1202` + CompactSize 257 (`fd0101`) + 257 x 147, or 257 x 32, zero bytes | More than 256 notes or ids | |
+| `out_of_band_payload_one_byte_over` | `1204` + `T` + size 262,145 + offset 0 + CompactSize 262,145 (`fe01000400`) + 262,145 zero bytes | More than 262,144 payload bytes | |
+| `out_of_band_note_unknown_purpose` | `12010101ff` + 145 zero bytes | Claim purpose 255 | |
 | (none) | `ShareWithoutPayouts` whose coinbase has outputs, whose share carries weak shares whole, or whose header is not a Bitcoin Cash one | Section 6.15 | `test_share_without_payouts_decode_refuses_malformed_shares`, `:877` |
 
 The `ShareWithoutPayouts` row has no entry in `wire.json`: its bytes contain
 a whole share built by `TestShareBlockBuilder`, as the next paragraph
 explains.
+
+Signed claims (section 6.16) have vectors of their own in
+[out_of_band.json](../vectors/out_of_band.json): two whole claims, one with
+each form of public key and one for each of chipnet and mainnet, with the
+share key, the 50 signed bytes, the digest, the key hash and the signature;
+and five encodings that MUST fail to decode. Each entry is asserted by
+`claim_vector_<name>` or `claim_vector_must_fail_<name>` in
+`lib/out_of_band/note/tests.rs`.
 
 Messages that contain a share header or share block (4, 5, 10 to 13, 15,
 16) have no hex here: their test inputs come from `TestShareBlockBuilder`,

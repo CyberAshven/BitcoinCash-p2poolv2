@@ -1,6 +1,6 @@
 {
-  "description": "Signed claim vectors for out-of-band notes (docs/porting/spec/02-wire-messages.md section 6.12). Every entry is asserted by a test in p2poolv2_lib/src/out_of_band/note/tests.rs named after the entry: claim_vector_<name> for claims, claim_vector_must_fail_<name> for must_fail.",
-  "source_commit": "TO_FILL",
+  "description": "Signed claim vectors for out-of-band notes (docs/porting/spec/02-wire-messages.md section 6.16). Every entry is asserted by a test in p2poolv2_lib/src/out_of_band/note/tests.rs named after the entry: claim_vector_<name> for claims, claim_vector_must_fail_<name> for must_fail.",
+  "source_commit": "744f8ec07137970a729a89b420c177ad82f23724",
   "fields": {
     "claims.<name>.network": "The network whose genesis share hash (genesis.json) goes into the digest.",
     "claims.<name>.secret_key": "The share key, 32 bytes big-endian. A test key: anyone can spend what it holds.",
