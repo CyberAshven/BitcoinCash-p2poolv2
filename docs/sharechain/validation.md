@@ -187,11 +187,11 @@ the header, in header sync and block receipt too: on Bitcoin the header
 adds its uncles' work as soon as it is organised, and on either chain a
 header that breaks the rules must not become a candidate.
 
-On Bitcoin Cash, in the payout zone, full validation also holds each uncle's
-header to the rules it would face as a share and that need the store: the
-share-version vote and, from version 2 on, the token check against its own
-known block (`validate_uncle_headers`). During header
-sync an uncle arrives before the share that names it, since nodes send
+On Bitcoin Cash, in the payout zone, full validation also holds an uncle's
+header to the rules it would face as a share and that need the store, where
+the share or the uncle follows version 2 or newer: the share-version vote
+and, for a version 2 uncle, the token check against its own known block
+(`validate_uncle_headers`). During header sync an uncle arrives before the share that names it, since nodes send
 headers height by height and an uncle is lower than its nephew.
 
 ## Weak shares follow the rules (Bitcoin Cash)
@@ -323,11 +323,13 @@ Every share, uncle and weak share is held to the rules of the version in its
 own header, whenever it is checked. Bitcoin Cash nodes see none of this: a
 version 2 block is an ordinary Bitcoin Cash block.
 
-The vote is checked before a share is stored, relayed or served, in header
-sync and block receipt as well as in full validation. A node disconnects a
-peer that pushes it a share of a version it does not implement, so a node
-that passed on a share switching without the votes would lose every peer
-still on the old version.
+For a share of version 2 or newer the vote is checked before the share is
+stored, relayed or served, in header sync and block receipt as well as in
+full validation. A node disconnects a peer that pushes it a share of a
+version it does not implement, so a node that passed on a share switching
+without the votes would lose every peer still on the old version. A version 1
+share is checked in full validation only, as nodes without version 2 do, so
+both agree on which shares they store until the vote carries.
 
 Operators vote by upgrading: a node's shares desire the newest version its
 binary implements, with nothing to configure. The upgrade watch

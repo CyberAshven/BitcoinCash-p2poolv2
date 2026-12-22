@@ -16,7 +16,7 @@ of a token share. The field layouts these rules read are in
 [05](05-validation.md). How work is summed for fork choice and PPLNS credit
 is in [05](05-validation.md) and [07](07-pplns-accounting.md).
 
-Source of truth: commit `abea3dd9` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
+Source of truth: commit `b486e74f` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 All arithmetic in this section is integer arithmetic. A port MUST NOT use
 floating point in any rule below. The only floating-point code in this area
@@ -116,7 +116,7 @@ in each place:
 
 | Comparison | Kind | Source |
 |---|---|---|
-| `asert_bits` equals the ASERT result | compact `u32` equality | `validate_with_pool_difficulty`, `lib/shares/validation/mod.rs:2231` (the check at line 2247) |
+| `asert_bits` equals the ASERT result | compact `u32` equality | `validate_with_pool_difficulty`, `lib/shares/validation/mod.rs:2241` (the check at line 2257) |
 | A weak share's `bits` equals its `asert_bits` | compact `u32` equality | `validate_weak_share_header_for_target`, `lib/shares/validation/weak_shares.rs:500` |
 | Is a share mined at its minimum (`is_at_minimum`) | compact `u32` equality | `lib/shares/weak.rs:323` |
 | Band bounds, `wanted_bits` signals | decoded 256-bit targets | section 3 |
@@ -318,7 +318,7 @@ Notes for implementers:
 
 A share MUST carry `asert_bits` equal, as a `u32`, to the result of 2.3
 from its parent. If it does not, it is invalid (`validate_with_pool_difficulty`,
-`lib/shares/validation/mod.rs:2235`). A weak share MUST meet the same
+`lib/shares/validation/mod.rs:2245`). A weak share MUST meet the same
 condition from its own parent (`lib/shares/validation/weak_shares.rs:518`).
 The share's own `bits` may be harder than `asert_bits`, within the band
 (section 3). Its proof of work is checked against `decode_compact(bits)`.

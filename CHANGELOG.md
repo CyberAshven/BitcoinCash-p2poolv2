@@ -178,9 +178,10 @@ genesis re-pin.
   - a token share is checked by the block it builds on instead of a switch
     height pinned in the release, so token shares keep working on mainnet
     after the 2027-05-15 switch to one-minute blocks without another release.
-- A share's version is checked against the vote before the share is stored,
-  relayed or served, and full validation checks the version and token header
-  of every uncle a share names.
+- A share of version 2 or newer is checked against the vote before it is
+  stored, relayed or served, and full validation checks the version and token
+  header of every uncle such a share names. Version 1 shares are checked as
+  before.
 - Stratum V2 follows CHIP-2026-12 for large templates and large coinbases
   (`0x4C54`). Job Declaration takes `DeclareMiningJob.CoinbaseSuffix` (`0x05`)
   and sends `AllocateMiningJobToken.CoinbaseOutputs` (`0x0A`); Mining takes

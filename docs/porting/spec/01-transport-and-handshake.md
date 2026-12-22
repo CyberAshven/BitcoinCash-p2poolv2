@@ -13,7 +13,7 @@ connection limits a joining peer meets. The bytes of each message are in
 [02](02-wire-messages.md); what a node does with a peer's tip after the
 handshake is in [08](08-sync-and-relay.md).
 
-Source of truth: commit `abea3dd9` (branch `alpha`). All paths are relative
+Source of truth: commit `b486e74f` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. The stack

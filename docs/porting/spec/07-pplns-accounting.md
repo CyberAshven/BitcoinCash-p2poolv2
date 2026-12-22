@@ -16,7 +16,7 @@ from them and compares it byte for byte
 ([06-coinbase-and-commitments.md](06-coinbase-and-commitments.md),
 section 9).
 
-Source of truth: commit `abea3dd9` (branch `alpha`). All paths are relative
+Source of truth: commit `b486e74f` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 All arithmetic in this section is on unsigned integers. "u128" means a
@@ -28,7 +28,7 @@ means overflow is an error. Divisions round down unless stated.
 
 A window is computed for one paying share S, the share whose coinbase it
 pays. Its inputs (`validate_bitcoin_payout`,
-`lib/shares/validation/mod.rs:1778`; `PayingBlock`,
+`lib/shares/validation/mod.rs:1788`; `PayingBlock`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:115`):
 
 | Input | Source |
@@ -248,7 +248,7 @@ credit and gives no nephew bonus (`resolve_uncle_entries`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:3268-3270`). On a
 validated chain this does not happen, because validation requires every
 uncle's metadata to be stored before it accepts the nephew
-(`validate_uncle_positions`, `lib/shares/validation/mod.rs:1279-1285`,
+(`validate_uncle_positions`, `lib/shares/validation/mod.rs:1289-1295`,
 a recoverable error otherwise).
 
 ### 5.2 Weak shares
@@ -384,7 +384,7 @@ if fee cut exists:      W[fee address]      += w * f * (10000 - d)
 The three parts sum to `w × 10^8`, so nothing is rounded before the
 coinbase split. The fee comes off what the donation leaves. d and f MUST
 each be at most 1,000 (`validate_payout_cuts`,
-`lib/shares/validation/mod.rs:1697`; there is no combined cap). The
+`lib/shares/validation/mod.rs:1707`; there is no combined cap). The
 donation address is whatever the share header carries; since the
 `donation-any-address` rule tag segment (2026-12-17) any payout address is
 valid.
