@@ -470,6 +470,7 @@ mod tests {
     use super::*;
     use crate::shares::bch_genesis;
     use crate::shares::bch_genesis::MINI_ANCHOR_TARGET;
+    use crate::shares::canonical_compact::is_canonical_compact;
     use crate::shares::share_block::{MAX_POOL_TARGET, ShareBlock};
     use crate::test_utils::mine_at_constant_hashrate;
     use bitcoin::hashes::Hash;
@@ -1348,6 +1349,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["1c384bd7"];
         assert_eq!(vector["compact"], "0x1c384bd7");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x1c38_4bd7))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x1c38_4bd7));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(
@@ -1361,6 +1366,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["1d00ffff"];
         assert_eq!(vector["compact"], "0x1d00ffff");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x1d00_ffff))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x1d00_ffff));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(
@@ -1374,6 +1383,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["1c400000"];
         assert_eq!(vector["compact"], "0x1c400000");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x1c40_0000))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x1c40_0000));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(
@@ -1387,6 +1400,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["1d004000"];
         assert_eq!(vector["compact"], "0x1d004000");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x1d00_4000))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x1d00_4000));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(
@@ -1400,6 +1417,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["04923456"];
         assert_eq!(vector["compact"], "0x04923456");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x0492_3456))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x0492_3456));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(target, Target::ZERO);
@@ -1411,6 +1432,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["01003456"];
         assert_eq!(vector["compact"], "0x01003456");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x0100_3456))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x0100_3456));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(target, Target::ZERO);
@@ -1422,6 +1447,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["01123456"];
         assert_eq!(vector["compact"], "0x01123456");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x0112_3456))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x0112_3456));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(
@@ -1435,6 +1464,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["02123456"];
         assert_eq!(vector["compact"], "0x02123456");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x0212_3456))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x0212_3456));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(
@@ -1448,6 +1481,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["03123456"];
         assert_eq!(vector["compact"], "0x03123456");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x0312_3456))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x0312_3456));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(
@@ -1461,6 +1498,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["04123456"];
         assert_eq!(vector["compact"], "0x04123456");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x0412_3456))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x0412_3456));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(
@@ -1474,6 +1515,10 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["01800000"];
         assert_eq!(vector["compact"], "0x01800000");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x0180_0000))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x0180_0000));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(
@@ -1487,12 +1532,65 @@ mod tests {
         let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
         let vector = &vectors["compact"]["05009234"];
         assert_eq!(vector["compact"], "0x05009234");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x0500_9234))
+        );
         let target = Target::from_compact(CompactTarget::from_consensus(0x0500_9234));
         assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
         assert_eq!(
             vector["reencoded"],
             format!("{:#010x}", target.to_compact_lossy().to_consensus())
         );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_1d008000() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["1d008000"];
+        assert_eq!(vector["compact"], "0x1d008000");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x1d00_8000))
+        );
+        let target = Target::from_compact(CompactTarget::from_consensus(0x1d00_8000));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_1e000080() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["1e000080"];
+        assert_eq!(vector["compact"], "0x1e000080");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x1e00_0080))
+        );
+        let target = Target::from_compact(CompactTarget::from_consensus(0x1e00_0080));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(
+            vector["reencoded"],
+            format!("{:#010x}", target.to_compact_lossy().to_consensus())
+        );
+    }
+
+    #[test]
+    fn difficulty_vector_compact_00000000() {
+        let vectors: serde_json::Value = serde_json::from_str(DIFFICULTY_VECTORS).unwrap();
+        let vector = &vectors["compact"]["00000000"];
+        assert_eq!(vector["compact"], "0x00000000");
+        assert_eq!(
+            vector["canonical"],
+            is_canonical_compact(CompactTarget::from_consensus(0x0000_0000))
+        );
+        let target = Target::from_compact(CompactTarget::from_consensus(0x0000_0000));
+        assert_eq!(vector["target"], hex::encode(target.to_be_bytes()));
+        assert_eq!(target, Target::ZERO);
+        assert!(vector.get("reencoded").is_none());
     }
 
     /// The arguments every share ASERT vector shares are the Bitcoin Cash

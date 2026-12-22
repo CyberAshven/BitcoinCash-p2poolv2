@@ -215,7 +215,12 @@ network, and on every **token share's** bitcoin header, with the node's
 `bitcoin_cash_network`: at the header gate peers run
 (`validate_header_on_arrival`), and again in
 `validate_share_block`, which a share the node mined itself reaches
-without that gate. A node builds no token job on a template whose nBits
+without that gate. The gate reads no store and counts ticks by the network's
+pinned switch heights, so it checks only shares that follow share version 1.
+`validate_share_block` counts them from the known block the share builds on,
+and from share version 2 on that is the only check, so the share chain needs
+no pin for mainnet's switch
+([Share validation](sharechain/validation.md#share-versions-follow-a-vote)). A node builds no token job on a template whose nBits
 fail the band at its height and `curtime`; it mines that template without
 tokens. Stratum V2 checks a declared token job's nBits and requested
 minimum time before proposal validation or installation
@@ -429,7 +434,7 @@ state, the claim's payout and revealed `leaf_target_bits`, and the split's
 `ext`), checks `leaf_target <= T_claim` and the header's work against
 `leaf_target`, folds both branches, checks the header's nBits against ASERT
 at the coinbase's BIP34 height (the band above, in CHIP-2025-03's ticks
-from the same pinned switch as the header gate), adjusts the target with
+from the same pinned switch as the header gate of share version 1), adjusts the target with
 SplitCap-ASERT (6-hour half-life, 1-day next-state cap,
 [DAA analysis](difficulty_adjustment/safa-daa-analysis.md)), binds that
 height with `OP_CHECKLOCKTIMEVERIFY` (the lock height's ticks in 600-tick

@@ -93,7 +93,8 @@ A share in the window can still earn nothing. Its weight is kept for
 sizing the window, but it is paid only when its BCH prev is on a paid chain
 or one block off it: the paying chain (`bch-prev-1off-ticks`), and, while
 the paying chain holds less than half of the window's work, also the
-window's main chain (`main-chain-half`). A share that found a block is paid
+window's main chain (`main-chain-half`), which from share version 2 on has to
+hold more than half of that work. A share that found a block is paid
 only when a paid chain holds that block (`found-block-on-chain`); see
 [Mining on the current chain](current-chain.md). The genesis share keeps its place in the window for sizing and work, but is
 never paid; if no entry in the window is paid at all, the block pays the

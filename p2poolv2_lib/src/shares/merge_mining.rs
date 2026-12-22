@@ -39,7 +39,8 @@ use serde::{Deserialize, Serialize};
 /// `-ticks`: the ASERT check of a token share computes its target from the
 /// CHIP-2025-03 ticks and next interval of the block the share builds on,
 /// its known header's where block validation has it and the network's pins
-/// by height at the header gate. `docs/sharechain/rule-history.md` lists the
+/// by height at the header gate, which checks only version 1 token shares
+/// (`shares::share_version`). `docs/sharechain/rule-history.md` lists the
 /// earlier segments.
 pub const BCH_MERGE_MINING_RULE_TAG: &str = "mm2-roots-asert8-ticks";
 

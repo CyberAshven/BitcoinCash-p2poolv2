@@ -3,6 +3,7 @@ use crate::accounting::payout::sharechain_pplns::PplnsWindow;
 use crate::accounting::payout::{AnchorWeights, ShareChainWeights};
 use crate::config::Chain;
 use crate::shares::chain::chain_store_handle::{ConfirmedHeaderResult, MockChainStoreHandle};
+use crate::shares::share_version::BCH_SHARE_VERSION;
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::store::writer::StoreError;
 use crate::stratum::merge_disclosure::MERGE_DISCLOSURE_EXTENSION;
@@ -1143,7 +1144,7 @@ fn issuer_and_verifier_frames() -> (Vec<u8>, Vec<u8>) {
         .to_consensus();
     let prev_hash = BlockHash::from_str(&template.previousblockhash).unwrap();
     let weights = issuer_window
-        .weights_at(anchor, nbits, prev_hash)
+        .weights_at(anchor, nbits, prev_hash, BCH_SHARE_VERSION)
         .expect("the issuer's window pays the share");
     let prepared = test_bch_prepared_anchored(anchor, weights);
     let template = &prepared.template().clone();

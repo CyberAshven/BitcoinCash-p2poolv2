@@ -6,11 +6,11 @@ constant, genesis share or job token layout changed, when, and in which
 pull request. `CHANGELOG.md` lists the same changes from an operator's side.
 The Bitcoin share chain follows upstream P2Poolv2 and is not listed here.
 
-Every rule change so far has been a flag day: every node upgrades together
-and starts from a fresh share-chain store. The share-version vote
-(`shares::share_version`) is in place for later changes, but during the
-alpha each change has shipped with a new segment and a fresh store instead.
-Operators delete only the store directory: `payout_trees/` beside it keeps a
+Every rule change up to 2026-12-17 was a flag day: every node upgraded
+together and started from a fresh share-chain store. Share version 2 is the
+first change to go by the share-version vote (`shares::share_version`)
+instead: it keeps the protocol string and the store
+([Share versions](#share-versions)). On a flag day operators delete only the store directory: `payout_trees/` beside it keeps a
 copy of every payout tree still waiting, which the node puts back into the
 fresh store (`node/payout_tree_folder.rs`). Before deleting the store, check
 that the folder holds a `<coinbase txid>.tree` file for every tree the old
@@ -189,6 +189,19 @@ needed a new store all the same, and #32 added a byte to each stored output.
 | `GENESIS_WEAK_RATIO_MULTIPLE` | `R_MAX` (4096, then 256) | 32 | 2026-11-16 | #118 |
 | `BCH_PRUNE_DEPTH` | 2 x `BCH_PAYOUT_DEPTH` | 2 x `BCH_PAYOUT_DEPTH` + `WEAK_DEPTH`, so a syncing node fetches the summaries its payouts read | 2026-11-16 | #132 |
 
+## Share versions
+
+Rules that a vote activates, by the version of the share that follows them.
+The segments above are the rules of version 1.
+
+| Version | Implemented | Rules it changes | PR |
+| --- | --- | --- | --- |
+| 1 | 2026-10-24 | The rule set every share chain starts at. | #33 |
+| 2 | 2026-12-23 | A window's main chain is paid only when it holds more than half of the window's work ([#325](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/325)). `bits` and `wanted_bits` are canonical compact targets ([#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261)). A token share is checked by the known block it builds on, not by pinned switch heights ([#260](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/260)). | #349 |
+
+A chain switches at the first share that 60% of the vote span's work allows,
+so each chain has its own switch height and none is written here.
+
 ## Genesis shares
 
 The genesis share's hash names the share chain in every protocol string.
@@ -230,3 +243,4 @@ version from the one before
 | `sharechain-spec-1` | 2026-12-12 | 23 rule tag segments: the list above without `uncle-coinbase`, `main-chain-half` and `donation-any-address`, and with `genesis-last-resort` in place of `genesis-unpaid`; message tag `messages-by-handshake`; message version 1; share version 1; store format 14; job token layout 5 | First version: sections 01 to 09, `bch-sv2-extensions.md` and every vector. |
 | `sharechain-spec-2` | 2026-12-17 | The rule tag gains `donation-any-address` (24 rule segments); message version 1; share version 1; store format 14; job token layout 5 | Append `/donation-any-address` to the rule tag ([01](../porting/spec/01-transport-and-handshake.md) section 2.4), and stop requiring the built-in donation key: a donation may pay any payout address ([03](../porting/spec/03-share-format.md) section 2.4, [05](../porting/spec/05-validation.md) A5, [06](../porting/spec/06-coinbase-and-commitments.md) section 9, [07](../porting/spec/07-pplns-accounting.md) section 7). The vectors are unchanged. |
 | `sharechain-spec-3` | 2026-12-17 | Adds `uncle-coinbase` and `main-chain-half`, replaces `genesis-last-resort` with `genesis-unpaid` (26 rule segments); store format 15; rest unchanged | Section 01 rule tags; section 05 C2 (`PaysNoEntry`) and C7b (`uncle-coinbase`); section 06 window error handling and the share transaction root the coinbase rebuild takes; section 07 step 4 main-chain fallback, step 6 `genesis-unpaid`, and `pplns.json` vectors `bch_main_chain_fallback` and `bch_paying_share_alone`. |
+| `sharechain-spec-4` | 2026-12-23 | Protocol string, store format 15, message version 1 and job token layout 5 unchanged; share version 2, activated by the vote | Implement version 2 beside version 1 and set `desired_version` to 2: canonical `bits` and `wanted_bits` ([04](../porting/spec/04-difficulty.md) sections 1.5 and 3.3, `canonical` in `difficulty.json`); the majority main chain ([07](../porting/spec/07-pplns-accounting.md) section 6 step 4, `bch_main_chain_by_share_version` in `pplns.json`); token shares by their known BCH prev ([05](../porting/spec/05-validation.md) A11, V9). From version 2 on, and not below it: check the vote before storing, relaying or serving a share (R10, H9) and check uncle headers (V11b). The genesis share keeps `desired_version` 1 ([03](../porting/spec/03-share-format.md) section 9). |

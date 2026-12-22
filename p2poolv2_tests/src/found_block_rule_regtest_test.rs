@@ -59,6 +59,7 @@ use p2poolv2_lib::config::{BitcoinCashNetwork, Chain, PayoutAddress};
 use p2poolv2_lib::shares::bch_genesis;
 use p2poolv2_lib::shares::bch_headers::{BchHeaderRules, KnownBchHeader};
 use p2poolv2_lib::shares::share_block::ShareBlock;
+use p2poolv2_lib::shares::share_version::BCH_SHARE_VERSION;
 use p2poolv2_lib::test_utils::{TestShareBlockBuilder, setup_test_chain_store_handle};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
@@ -285,7 +286,11 @@ async fn node_regtest_found_block_rule_pays_only_blocks_on_the_paying_chain() {
         .for_chain(Chain::BitcoinCash)
         .with_bch_header_rules(Some(rules));
     window.update(&store).unwrap();
-    let paying = PayingBlock::new(bitcoin_block_difficulty(next.bits, NETWORK), next.previous);
+    let paying = PayingBlock::new(
+        bitcoin_block_difficulty(next.bits, NETWORK),
+        next.previous,
+        BCH_SHARE_VERSION,
+    );
     let weights = window
         .get_weights_from_start_hash(tip_share.block_hash(), paying, &store)
         .unwrap();

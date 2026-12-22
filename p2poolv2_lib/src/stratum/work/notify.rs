@@ -23,7 +23,6 @@ use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_version::{ShareVersion, next_share_version};
 use crate::shares::transaction_pool::ShareTransactionPool;
-use crate::shares::validation::tally_share_version_votes;
 use crate::shares::weak::{
     WEAK_DEPTH, WeakShare, keep_within_asks, next_weak_ratio, parent_weak_target, weak_share_asks,
 };
@@ -80,13 +79,16 @@ pub(crate) struct NotifyContext {
 /// chain uses both on Bitcoin Cash, to size the window and pick the work it
 /// pays, which is why they must come from the template: the share's header
 /// carries the template's bits and previous block, so a validator reading
-/// them from the header resolves the same window. On Bitcoin the share chain
-/// window is `PPLNS_WINDOW_SHARES` deep and ignores them.
+/// them from the header resolves the same window. It also uses
+/// `share_version`, the version the template's shares follow, for the rule
+/// that picks the window's main chain. On Bitcoin the share chain window is
+/// `PPLNS_WINDOW_SHARES` deep and ignores all three.
 ///
 /// Returns `Err` if the payout distribution cannot be resolved.
 fn build_output_distribution(
     template: &BlockTemplate,
     anchor: bitcoin::BlockHash,
+    share_version: u32,
     context: &mut NotifyContext,
 ) -> Result<CoinbasePayouts, WorkError> {
     let total_amount = bitcoin::Amount::from_sat(template.coinbasevalue);
@@ -108,7 +110,7 @@ fn build_output_distribution(
         .get_output_distribution(
             &context.chain_store_handle,
             anchor,
-            PayingBlock::new(bitcoin_difficulty, bch_prev),
+            PayingBlock::new(bitcoin_difficulty, bch_prev, share_version),
             total_amount,
             &context.config,
         )
@@ -164,7 +166,9 @@ fn build_prepared_notify(
             })?;
         let share_version =
             next_share_version(mining_base.share_version.version, parent.height, || {
-                tally_share_version_votes(tip, &context.chain_store_handle)
+                context
+                    .chain_store_handle
+                    .tally_share_version_votes(&tip, parent.height)
             })
             .map_err(|error| WorkError {
                 message: format!("Failed to tally the share version vote: {error}"),
@@ -207,12 +211,14 @@ fn build_prepared_notify(
         //* Anchor the payout on the same `tip` we commit as prev_share_blockhash
         //* below, so a confirmed-chain advance between reads cannot make the
         //* coinbase pay a window inconsistent with its declared prev.
-        let output_distribution = build_output_distribution(&template, tip, context)?;
+        let output_distribution =
+            build_output_distribution(&template, tip, share_version.version, context)?;
         let pays_paying_share_alone = context.payout.pays_paying_share_alone();
         let weights = context.payout.pplns_weights();
         let merge_tokens = context.merge_tokens.as_mut().and_then(TokenFile::current);
         let (output_distribution, merge_tokens) = merge_token_payouts(
             &template,
+            share_version.version,
             output_distribution,
             weights.as_ref(),
             merge_tokens,
@@ -405,13 +411,16 @@ fn bch_share_rate_limit(template: &BlockTemplate, pool_hashrate: f64) -> Option<
 /// The payouts of jobs that merge-mine `merge_tokens` for every miner, and
 /// the tokens they carry.
 ///
-/// Every such job's share is a token share, so its coinbase follows the
+/// Every such job's share is a token share, following `share_version`, whose
+/// header must pass the check peers make of it
+/// ([`template_meets_token_asert`]), and its coinbase follows the
 /// token share's limit (`PayoutSplit::for_chain`): the same weights, cuts
 /// and amounts, split again at that limit, as each validator rebuilds them.
 /// Without the window's weights (a node that has not built one yet) the
 /// split cannot be redone, and the template is mined without tokens.
 fn merge_token_payouts(
     template: &BlockTemplate,
+    share_version: u32,
     output_distribution: CoinbasePayouts,
     weights: Option<&PplnsWeights>,
     merge_tokens: Option<Arc<TokenSet>>,
@@ -420,9 +429,12 @@ fn merge_token_payouts(
     let Some(merge_tokens) = merge_tokens else {
         return Ok((output_distribution, None));
     };
-    if let Err(reason) =
-        template_meets_token_asert(template, &context.config, &context.chain_store_handle)
-    {
+    if let Err(reason) = template_meets_token_asert(
+        template,
+        share_version,
+        &context.config,
+        &context.chain_store_handle,
+    ) {
         warn!(
             "Template at height {} fails the ASERT band token shares must meet ({reason}); it is mined without merge-mined tokens",
             template.height
@@ -448,15 +460,14 @@ fn merge_token_payouts(
     Ok((payouts, Some(merge_tokens)))
 }
 
-/// Whether a token share mined on `template` would pass the ASERT checks
-/// peers run on token shares (`validate_token_share_asert`): its nBits after
-/// its previous block, with its `curtime` standing in for the header's time.
-/// Peers check it at the header gate with the network's pins by height, and
-/// in block validation with the previous block's own ticks and interval, so
-/// it must pass both: the second where this node knows that block's header.
-/// A network without an ASERT anchor (regtest, scalenet) always passes.
+/// Whether a token share of `share_version` mined on `template` would pass the
+/// ASERT checks peers run on token shares (`validate_token_share_asert`,
+/// [`BchAsert::check_token_share_bits`]): its nBits after its previous block,
+/// with its `curtime` standing in for the header's time. A network without an
+/// ASERT anchor (regtest, scalenet) always passes.
 fn template_meets_token_asert(
     template: &BlockTemplate,
+    share_version: u32,
     config: &StratumConfig<crate::config::Parsed>,
     chain_store_handle: &ChainStoreHandle,
 ) -> Result<(), String> {
@@ -465,8 +476,6 @@ fn template_meets_token_asert(
     };
     let bits = bitcoin::pow::CompactTarget::from_unprefixed_hex(&template.bits)
         .map_err(|error| format!("template bits {}: {error}", template.bits))?;
-    let height = u64::from(template.height);
-    asert.check_header_bits(bits, template.curtime, height, None)?;
     let prev = template
         .previousblockhash
         .parse::<bitcoin::BlockHash>()
@@ -474,12 +483,13 @@ fn template_meets_token_asert(
     let known_prev = chain_store_handle
         .get_bch_header(&prev)
         .map_err(|error| format!("reading header {prev}: {error}"))?;
-    match known_prev {
-        Some(known) => {
-            asert.check_header_bits(bits, template.curtime, height, Some(known.tick_info()))
-        }
-        None => Ok(()),
-    }
+    asert.check_token_share_bits(
+        share_version,
+        bits,
+        template.curtime,
+        u64::from(template.height),
+        known_prev.map(|known| known.tick_info()),
+    )
 }
 
 /// The address a miner's own `donation=` choice pays: the node's configured
@@ -708,6 +718,7 @@ mod tests {
     use crate::pool_difficulty::AsertParent;
     use crate::shares::bch_asert::{U256, get_compact};
     use crate::shares::bch_headers::KnownBchHeader;
+    use crate::shares::share_version::{SHARE_VERSION_VOTE_DEPTH, VersionTally};
     #[cfg(feature = "stratum-v1")]
     use crate::stratum::messages::Notify;
     use crate::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
@@ -720,10 +731,12 @@ mod tests {
     use crate::test_utils::genesis_for_tests;
     use crate::test_utils::make_test_share_address;
     use crate::test_utils::test_share_chain_id;
+    use crate::test_utils::token_share_header_after_mainnet_switch;
     use bitcoin::CompactTarget;
     use bitcoin::CompressedPublicKey;
     use bitcoin::hashes::Hash;
     use bitcoin::{Address, Amount, Network, ScriptBuf, TxOut};
+    use mockall::predicate::eq;
     use p2poolv2_wallet::bch_share::BchShareNetwork;
     use std::collections::HashMap;
     use std::str::FromStr;
@@ -1843,23 +1856,23 @@ mod tests {
         let unknown = store_knowing_bch(None);
 
         template.bits = format!("{:08x}", get_compact(computed).to_consensus());
-        template_meets_token_asert(&template, &config, &unknown).unwrap();
+        template_meets_token_asert(&template, 1, &config, &unknown).unwrap();
         template.bits = format!(
             "{:08x}",
             get_compact(computed / U256::from(16)).to_consensus()
         );
         assert!(
-            template_meets_token_asert(&template, &config, &unknown)
+            template_meets_token_asert(&template, 1, &config, &unknown)
                 .unwrap_err()
                 .contains("harder")
         );
         config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
-        template_meets_token_asert(&template, &config, &unknown).unwrap();
+        template_meets_token_asert(&template, 1, &config, &unknown).unwrap();
     }
 
-    /// Peers check a token share at the header gate by the pins and in block
-    /// validation by its previous block's own ticks: a template must pass
-    /// both. Here the known previous block has a one-minute next block where
+    /// Peers check a version 1 token share at the header gate by the pins and
+    /// in block validation by its previous block's own ticks: a template must
+    /// pass both. Here the known previous block has a one-minute next block where
     /// the pins say ten minutes, so the pins' nBits are ten times harder than
     /// the known block requires, past the band, and the template gets no
     /// tokens.
@@ -1891,15 +1904,176 @@ mod tests {
             ticks: pinned.ticks,
             next_interval: pinned.next_interval,
         };
-        template_meets_token_asert(&template, &config, &store_knowing_bch(Some(same))).unwrap();
+        template_meets_token_asert(&template, 1, &config, &store_knowing_bch(Some(same))).unwrap();
         let one_minute = KnownBchHeader {
             next_interval: 60,
             ..same
         };
         assert!(
-            template_meets_token_asert(&template, &config, &store_knowing_bch(Some(one_minute)))
+            template_meets_token_asert(&template, 1, &config, &store_knowing_bch(Some(one_minute)))
                 .unwrap_err()
                 .contains("harder")
+        );
+    }
+
+    /// Mainnet after its switch, which no release pins: a job whose shares
+    /// follow version 2 is checked by the known previous block alone and
+    /// keeps its tokens, where peers' gates would refuse a version 1 one.
+    #[test]
+    fn version_two_token_jobs_follow_the_known_previous_block_alone() {
+        let data = include_str!(
+            "../../../../p2poolv2_tests/test_data/gbt/regtest/ckpool/one-txn/gbt.json"
+        );
+        let mut template: BlockTemplate = serde_json::from_str(data).unwrap();
+        let (header, prev) = token_share_header_after_mainnet_switch();
+        template.height = header.bitcoin_height as u32;
+        template.curtime = header.bitcoin_header.time;
+        template.bits = format!("{:08x}", header.bitcoin_header.bits.to_consensus());
+        let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+        config.bitcoin_cash_network = Some(BitcoinCashNetwork::Mainnet);
+        let known = store_knowing_bch(Some(KnownBchHeader {
+            height: template.height - 1,
+            header: header.bitcoin_header,
+            ticks: prev.ticks,
+            next_interval: prev.next_interval,
+        }));
+
+        template_meets_token_asert(&template, 2, &config, &known).unwrap();
+        assert!(
+            template_meets_token_asert(&template, 1, &config, &known)
+                .unwrap_err()
+                .contains("easier")
+        );
+    }
+
+    /// Peers wait for the block a version 2 token share builds on, so a job
+    /// carries no tokens until this node knows that block's header.
+    #[test]
+    fn version_two_token_jobs_wait_for_the_previous_blocks_header() {
+        let data = include_str!(
+            "../../../../p2poolv2_tests/test_data/gbt/regtest/ckpool/one-txn/gbt.json"
+        );
+        let mut template: BlockTemplate = serde_json::from_str(data).unwrap();
+        let (header, _) = token_share_header_after_mainnet_switch();
+        template.height = header.bitcoin_height as u32;
+        template.curtime = header.bitcoin_header.time;
+        template.bits = format!("{:08x}", header.bitcoin_header.bits.to_consensus());
+        let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+        config.bitcoin_cash_network = Some(BitcoinCashNetwork::Mainnet);
+
+        let error = template_meets_token_asert(&template, 2, &config, &store_knowing_bch(None))
+            .unwrap_err();
+        assert!(error.contains("not known yet"), "{error}");
+    }
+
+    /// Once 95% of the votes below the mining base want version 2, the next
+    /// job's shares follow it: the window is asked for a version 2 share's
+    /// payouts, and the share commitment carries the version.
+    #[tokio::test]
+    async fn a_job_follows_version_two_once_the_vote_carries_it() {
+        let genesis = genesis_for_tests();
+        let genesis_hash = genesis.block_hash();
+        let work = genesis.header.get_work();
+        let mut tally = VersionTally::default();
+        (0..95).for_each(|_| tally.add(2, work));
+        (0..5).for_each(|_| tally.add(1, work));
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_get_mining_base_and_uncles()
+            .returning(move || Ok((genesis_hash, vec![])));
+        chain_store_handle.expect_get_asert_parent().returning(|_| {
+            let header = genesis_for_tests().header;
+            Ok(AsertParent::from_header(
+                &header,
+                SHARE_VERSION_VOTE_DEPTH,
+                header.time,
+            ))
+        });
+        chain_store_handle
+            .expect_get_share_header()
+            .returning(|_| Ok(genesis_for_tests().header));
+        chain_store_handle
+            .expect_get_confirmed_headers_in_range()
+            .returning(|_, _| Ok(vec![]));
+        chain_store_handle
+            .expect_tally_share_version_votes()
+            .with(eq(genesis_hash), eq(SHARE_VERSION_VOTE_DEPTH))
+            .times(1)
+            .returning(move |_, _| Ok(tally.clone()));
+
+        let miner = PayoutAddress::from(Address::p2sh_from_hash(
+            bitcoin::ScriptHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        ));
+        let mut config = StratumConfig::new_for_test_default();
+        config.chain = crate::config::Chain::BitcoinCash;
+        config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        config.bootstrap_address = miner.cashaddr(BchShareNetwork::Regtest).unwrap();
+        let config = config.parse().unwrap();
+
+        let weights = paying_share_alone_weights(&miner, None, None, None, None).unwrap();
+        let window_weights = weights.clone();
+        let mut payout = MockPayoutDistribution::default();
+        payout.expect_pays_paying_share_alone().returning(|| false);
+        payout
+            .expect_pplns_weights()
+            .returning(move || Some(window_weights.clone()));
+        payout
+            .expect_get_output_distribution()
+            .withf(|_, _, paying_block, _, _| paying_block.share_version == 2)
+            .times(1)
+            .returning(move |_, _, _, amount, _| {
+                build_pplns_outputs(
+                    amount.to_sat(),
+                    &weights,
+                    &None,
+                    None,
+                    &None,
+                    None,
+                    PayoutSplit::for_chain(crate::config::Chain::BitcoinCash, false),
+                )
+            });
+        let tracker = start_tracker_actor();
+        let mut context = NotifyContext {
+            chain_store_handle,
+            config,
+            coinbase_tag: NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            pool_difficulty: pool_difficulty::PoolDifficulty::new(
+                genesis.header.bits,
+                genesis.header.time,
+                0,
+            ),
+            payout: Box::new(payout),
+            pool_transactions: PoolTransactionCache::new(),
+            share_transaction_pool: None,
+            tracker: tracker.clone(),
+            merge_tokens: None,
+            weak_pool: None,
+        };
+        let template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap();
+
+        let prepared = build_prepared_notify(&Arc::new(template), true, &mut context).unwrap();
+
+        let (job_id, _coinbase2) = insert_miner_job(
+            &prepared,
+            Some(&miner),
+            Some(p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh(
+                [0x22; 20],
+            )),
+            None,
+            None,
+            &tracker,
+        );
+        let commitment = tracker.get_job(job_id).unwrap().share_commitment.unwrap();
+        assert_eq!(
+            commitment.share_version,
+            ShareVersion {
+                version: 2,
+                desired_version: 2,
+            }
         );
     }
 }
