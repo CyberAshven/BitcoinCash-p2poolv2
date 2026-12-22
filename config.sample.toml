@@ -415,6 +415,13 @@ port = 46884
 # P2P message, so the payment's receiver is warned. No node_p2p_address, no
 # proofs.
 # double_spend_proof_message = "dsproof-beta"
+# The pool's nodes pass these transactions on to each other when a note
+# announces them, signed with a share key that found shares in the last week.
+# This node signs its own notes ("announce": "fast" on the API) with the key in
+# this file, in WIF: the key of the share address your shares are owned by. It
+# can also spend those shares, so let only the node read the file. Without it
+# the node still takes and passes on the pool's transactions.
+# share_key_path = "/etc/p2poolv2/share-key.wif"
 
 # Electrum wallet server: Electrum JSON-RPC over plain TCP, serving the share
 # chain queries to your own wallet. Off unless enabled. It binds localhost and has no

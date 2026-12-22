@@ -2188,6 +2188,12 @@ pub struct OutOfBandConfig {
     /// setting for when it drops `-beta`.
     #[serde(default = "default_out_of_band_double_spend_proof_message")]
     pub double_spend_proof_message: String,
+    /// The file with the share key this node signs its own notes with, in
+    /// WIF: the key of the share address (`p2pool:`) its miner's shares are
+    /// owned by. Without it the node announces nothing with a note of its
+    /// own (`"announce": "fast"`); it still takes and passes on the pool's.
+    #[serde(default)]
+    pub share_key_path: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -2272,6 +2278,7 @@ impl Default for OutOfBandConfig {
             envelope_price_per_kb: default_out_of_band_envelope_price_per_kb(),
             envelope_max_claimed_bytes_per_block: default_out_of_band_max_held_bytes(),
             double_spend_proof_message: default_out_of_band_double_spend_proof_message(),
+            share_key_path: None,
         }
     }
 }

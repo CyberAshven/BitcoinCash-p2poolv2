@@ -13,6 +13,8 @@ use bitcoin::{Block, ScriptBuf, Transaction};
 use std::collections::HashSet;
 use std::sync::Mutex;
 
+mod news;
+
 /// A node that knows `coins`, finds a proposal holding any of `invalid`
 /// invalid, knows which txids each block mined and the parent and height
 /// of each block in `parents`, and has every block on its active chain but
@@ -202,17 +204,7 @@ fn template_txids(template: &BlockTemplate) -> Vec<String> {
 }
 
 async fn submit(service: &mut OutOfBand, transaction: &Transaction) -> Result<Accepted, Refused> {
-    let (reply, answer) = oneshot::channel();
-    assert!(
-        service
-            .on_command(OutOfBandCmd::Submit {
-                raw: vec![serialize(transaction)],
-                route: Route::Local,
-                reply,
-            })
-            .await
-    );
-    answer.await.unwrap()
+    submit_raw_by(service, vec![serialize(transaction)], Route::Local).await
 }
 
 #[tokio::test]
@@ -366,7 +358,7 @@ async fn a_payload_with_no_template_yet_is_kept_and_held_with_the_first_template
     let (mut service, _received) = service(Arc::clone(&node));
     let payload = tx(&[coin(1, 0)], &[1_000]);
     match submit(&mut service, &payload).await {
-        Err(Refused::NoVerdict(reason)) => assert!(reason.contains("kept"), "{reason}"),
+        Err(Refused::NoVerdict { kept, reason }) => assert!(kept, "{reason}"),
         other => panic!("{other:?}"),
     }
     assert_eq!(service.status().unchecked, 1);
@@ -391,7 +383,7 @@ async fn a_payload_the_node_gives_no_verdict_on_is_checked_again_until_it_answer
     let payload = tx(&[coin(1, 0)], &[1_000]);
     assert!(matches!(
         submit(&mut service, &payload).await,
-        Err(Refused::NoVerdict(_))
+        Err(Refused::NoVerdict { .. })
     ));
     // Still no answer: still kept, one more try counted.
     service.on_template_command(next()).await;
@@ -869,7 +861,7 @@ async fn withdraw_passes_on_and_forgets_the_template() {
     ));
     assert!(matches!(
         submit(&mut service, &tx(&[coin(1, 0)], &[1_000])).await,
-        Err(Refused::NoVerdict(_))
+        Err(Refused::NoVerdict { .. })
     ));
 }
 
@@ -885,6 +877,7 @@ async fn a_template_is_passed_on_while_a_proposal_runs_and_filled_after() {
         out_of_band_input,
         out_of_band_output,
         commands,
+        None,
         None,
     ));
     let first = Arc::new(template(&[]));
@@ -1449,17 +1442,7 @@ async fn submit_by(
     transaction: &Transaction,
     route: Route,
 ) -> Result<Accepted, Refused> {
-    let (reply, answer) = oneshot::channel();
-    assert!(
-        service
-            .on_command(OutOfBandCmd::Submit {
-                raw: vec![serialize(transaction)],
-                route,
-                reply,
-            })
-            .await
-    );
-    answer.await.unwrap()
+    submit_raw_by(service, vec![serialize(transaction)], route).await
 }
 
 /// A service on block 200, whose commit names `payload`, a spend of
@@ -1547,6 +1530,43 @@ async fn envelope_bytes_must_be_the_size_the_commit_claims() {
             .await
             .is_ok()
     );
+}
+
+/// Whoever burns more for the same id under a false size voids nothing, and
+/// such a commit later does not put the expiry off.
+#[tokio::test]
+async fn a_commit_with_a_false_size_changes_nothing() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let payload = tx(&[coin(1, 0)], &[1_000]);
+    let size = serialize(&payload).len() as u32;
+    let claims = |seed: u8, size: u32, expiry: u32, burned: u64| {
+        let note = Note {
+            size,
+            ..note_for(&payload, expiry)
+        };
+        commit_tx(coin(seed, 0), note, burned)
+    };
+    block_with_commits(
+        &node,
+        200,
+        vec![
+            claims(9, size - 1, 210, 30_000),
+            claims(10, size, 202, 10_000),
+            claims(11, size + 1, 210, 20_000),
+        ],
+    );
+    block_with_commits(&node, 201, vec![claims(12, size + 1, 210, 10_000)]);
+    block_with_commits(&node, 202, Vec::new());
+    let (mut service, _received) = service(Arc::clone(&node));
+    on_block(&mut service, 200).await;
+    assert_eq!(service.commits.len(), 3);
+    submit_by(&mut service, &payload, Route::Envelope)
+        .await
+        .unwrap();
+    on_block(&mut service, 201).await;
+    assert_eq!(service.status().held, 1);
+    on_block(&mut service, 202).await;
+    assert_eq!(service.status().held, 0);
 }
 
 #[tokio::test]
@@ -1659,7 +1679,7 @@ async fn an_envelope_payload_without_a_verdict_keeps_its_expiry() {
     let refused = submit_by(&mut service, &payload, Route::Envelope)
         .await
         .unwrap_err();
-    assert!(matches!(refused, Refused::NoVerdict(_)), "{refused:?}");
+    assert!(matches!(refused, Refused::NoVerdict { .. }), "{refused:?}");
     assert_eq!(service.status().unchecked, 1);
     assert_eq!(service.envelopes.len(), 1);
     for n in [201, 202] {
@@ -1683,10 +1703,24 @@ async fn submit_raw_by(
     raw: Vec<Vec<u8>>,
     route: Route,
 ) -> Result<Accepted, Refused> {
+    submit_payload(service, Payload::from_raw(&raw).unwrap(), route, None).await
+}
+
+async fn submit_payload(
+    service: &mut OutOfBand,
+    payload: Payload,
+    route: Route,
+    claim: Option<Claim>,
+) -> Result<Accepted, Refused> {
     let (reply, answer) = oneshot::channel();
     assert!(
         service
-            .on_command(OutOfBandCmd::Submit { raw, route, reply })
+            .on_command(OutOfBandCmd::Submit {
+                payload,
+                route,
+                claim,
+                reply: Some(reply),
+            })
             .await
     );
     answer.await.unwrap()
@@ -2046,7 +2080,7 @@ async fn a_same_block_draw_winner_without_a_verdict_displaces_the_loser_on_secon
     *node.no_verdict.lock().unwrap() = true;
     assert!(matches!(
         submit_by(&mut service, &winner, Route::Envelope).await,
-        Err(Refused::NoVerdict(_))
+        Err(Refused::NoVerdict { .. })
     ));
     assert_eq!(service.status().unchecked, 1);
     assert_eq!(service.status().held, 1);
@@ -2345,7 +2379,7 @@ async fn an_envelope_without_a_verdict_sends_a_proof_on_public_spend_and_on_seco
     *node.no_verdict.lock().unwrap() = true;
     assert!(matches!(
         submit_by(&mut service, &payload, Route::Envelope).await,
-        Err(Refused::NoVerdict(_))
+        Err(Refused::NoVerdict { .. })
     ));
     assert_eq!(service.status().unchecked, 1);
     node.spend(&coin(1, 0));
@@ -2369,7 +2403,7 @@ async fn an_envelope_without_a_verdict_sends_a_proof_on_public_spend_and_on_seco
     *node_two.no_verdict.lock().unwrap() = true;
     assert!(matches!(
         submit_by(&mut service_two, &payload_two, Route::Envelope).await,
-        Err(Refused::NoVerdict(_))
+        Err(Refused::NoVerdict { .. })
     ));
     *node_two.no_verdict.lock().unwrap() = false;
     node_two.spend(&coin(2, 0));

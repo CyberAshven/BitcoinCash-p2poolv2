@@ -1,0 +1,69 @@
+{
+  "description": "Signed claim vectors for out-of-band notes (docs/porting/spec/02-wire-messages.md section 6.12). Every entry is asserted by a test in p2poolv2_lib/src/out_of_band/note/tests.rs named after the entry: claim_vector_<name> for claims, claim_vector_must_fail_<name> for must_fail.",
+  "source_commit": "TO_FILL",
+  "fields": {
+    "claims.<name>.network": "The network whose genesis share hash (genesis.json) goes into the digest.",
+    "claims.<name>.secret_key": "The share key, 32 bytes big-endian. A test key: anyone can spend what it holds.",
+    "claims.<name>.id": "The payload's id, in display order. Reversed (internal order) in signed_bytes.",
+    "claims.<name>.fee, size, expiry": "The claimed fee in satoshis, the size in bytes and the last height the payload may be mined at.",
+    "claims.<name>.signed_bytes": "The first 50 bytes of the claim: what the key signs.",
+    "claims.<name>.digest": "SHA-256 of: SHA-256 of the ASCII text p2poolv2/out-of-band/claim, twice, the genesis share hash in internal order, signed_bytes.",
+    "claims.<name>.public_key": "The share key's SEC1 public key, as it stands in the claim.",
+    "claims.<name>.key_hash": "HASH160 of public_key: the miner_address of the key's shares.",
+    "claims.<name>.signature": "The Bitcoin Cash Schnorr signature of digest, with the RFC 6979 nonce BCHN uses (additional data Schnorr+SHA256 and two spaces). A verifier takes any valid signature.",
+    "claims.<name>.encoded": "The whole claim: signed_bytes, public_key, signature.",
+    "must_fail.<name>.encoded": "Bytes a decoder MUST refuse, for the reason given."
+  },
+  "claims": {
+    "chipnet_note_compressed_key": {
+      "network": "chipnet",
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "id": "d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e",
+      "fee": 1904695,
+      "size": 974144,
+      "expiry": 332600,
+      "signed_bytes": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500",
+      "digest": "bf5b70fd790fb45a4302bbdb74f1448263bc1b2f1925220f629b57c0f5ef0cd8",
+      "public_key": "035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
+      "signature": "9e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76"
+    },
+    "mainnet_note_uncompressed_key": {
+      "network": "mainnet",
+      "secret_key": "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7",
+      "id": "d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e",
+      "fee": 360000,
+      "size": 1000,
+      "expiry": 950000,
+      "signed_bytes": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2407e050000000000e8030000f07e0e00",
+      "digest": "2c1cf39a20fb10ceebc2c006c6720ae3a859f2766e0fbebd387491cde114c1e7",
+      "public_key": "045c87e84ce348701797e190282507897370f48448f3ab45f821b98f153b8f9f802aa1bd586cf902909b1a035c59237fc77addb5214b7584a1687167598a23fb9c",
+      "key_hash": "0c42a789149ac2af2de63846e762c60c95d06642",
+      "signature": "60b913026d664868fabbb47be108231f52e06d962e517884c7393d9f5722e7dc90a209230f6bbc16fc82631e822d416e28057bdb8ad4f4169e5c9e436f0ca438",
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2407e050000000000e8030000f07e0e00045c87e84ce348701797e190282507897370f48448f3ab45f821b98f153b8f9f802aa1bd586cf902909b1a035c59237fc77addb5214b7584a1687167598a23fb9c60b913026d664868fabbb47be108231f52e06d962e517884c7393d9f5722e7dc90a209230f6bbc16fc82631e822d416e28057bdb8ad4f4169e5c9e436f0ca438"
+    }
+  },
+  "must_fail": {
+    "unknown_version": {
+      "encoded": "02004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+      "reason": "claim version 2 does not exist"
+    },
+    "unknown_purpose": {
+      "encoded": "01ff4e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+      "reason": "claim purpose 255 does not exist"
+    },
+    "public_key_prefix_05": {
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500055f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+      "reason": "a SEC1 public key starts with 02, 03 or 04"
+    },
+    "one_byte_short": {
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b",
+      "reason": "the signature ends one byte early"
+    },
+    "one_byte_long": {
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b7600",
+      "reason": "a byte is left over after the claim"
+    }
+  }
+}

@@ -57,7 +57,7 @@ fn a_spent_or_unknown_coin_is_a_lost_race() {
     let payload = payload(vec![tx(&[coin(1, 0)], &[1_000])]);
     let refusal = judge(&payload, &spent, DEFAULT_MAX_INPUTS).unwrap_err();
     assert_eq!(refusal, Refusal::MissingOrSpent(coin(1, 0)));
-    assert!(refusal.is_lost_race());
+    assert!(matches!(refusal, Refusal::MissingOrSpent(_)));
     let refusal = judge(&payload, &HashMap::new(), DEFAULT_MAX_INPUTS).unwrap_err();
     assert_eq!(refusal, Refusal::MissingOrSpent(coin(1, 0)));
 }
@@ -79,7 +79,7 @@ fn a_mempool_coin_outside_the_package_is_refused() {
     )
     .unwrap_err();
     assert_eq!(refusal, Refusal::Unconfirmed(coin(1, 0)));
-    assert!(!refusal.is_lost_race());
+    assert!(!matches!(refusal, Refusal::MissingOrSpent(_)));
 }
 
 #[test]

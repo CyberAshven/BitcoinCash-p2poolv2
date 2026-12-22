@@ -55,8 +55,9 @@ transaction profiles with ten-minute and one-minute blocks, from the
 service's own formula. It replaces `cost_bar.py`.
 
 The same rules run as integration tests against one node
-(`p2poolv2_tests/src/out_of_band_regtest_test.rs`), and the nightly run does
-both on BCHN.
+(`p2poolv2_tests/src/out_of_band_regtest_test.rs`), one of them with two pool
+nodes that pass each other a note's payload and an envelope's, and the
+nightly run does both on BCHN.
 
 Not ported: chunks, which the design dropped; the offline cases and fuzz runs,
 whose rules the service's unit tests cover one step either side of each

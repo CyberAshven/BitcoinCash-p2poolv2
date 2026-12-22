@@ -4,10 +4,13 @@
 
 //! Transactions and templates for the service's tests.
 
-use crate::out_of_band::bar::Route;
+use crate::out_of_band::bar::{BarSettings, Route};
 use crate::out_of_band::envelope::Note;
 use crate::out_of_band::held::HeldPayload;
+use crate::out_of_band::notes::NotesNetwork;
+use crate::out_of_band::notes::book::NotesSettings;
 use crate::out_of_band::payload::Payload;
+use crate::out_of_band::service::{News, OutOfBandCmd, OutOfBandHandle};
 use crate::shares::bch_trade::TradeKey;
 use crate::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
 use crate::test_utils::TRADE_SELLER_SECRET_KEY;
@@ -17,11 +20,26 @@ use bitcoin::hashes::Hash;
 use bitcoin::script::{Builder, PushBytesBuf};
 use bitcoin::transaction::Version;
 use bitcoin::{
-    Amount, NetworkKind, OutPoint, PrivateKey, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Txid,
-    WPubkeyHash, Witness,
+    Amount, BlockHash, CompactTarget, NetworkKind, OutPoint, PrivateKey, ScriptBuf, Sequence,
+    Transaction, TxIn, TxOut, Txid, WPubkeyHash, Witness,
 };
 use std::collections::HashMap;
 use std::time::Duration;
+use tokio::sync::mpsc;
+
+/// The notes of a node that signs with `key`, not running yet, with what
+/// the service tells its news to and what the service is asked.
+pub fn notes_network(key: Option<TradeKey>) -> (NotesNetwork, News, mpsc::Receiver<OutOfBandCmd>) {
+    let (service, commands) = OutOfBandHandle::new();
+    let settings = NotesSettings {
+        genesis: BlockHash::from_byte_array([0x11; 32]),
+        bar: BarSettings::default(),
+        max_payload_bytes: 2_000_000,
+    };
+    let ceiling = CompactTarget::from_consensus(0x1d00_ffff);
+    let (network, news) = NotesNetwork::new(service, settings, ceiling, key);
+    (network, news, commands)
+}
 
 /// A coin of a confirmed transaction made up from `seed`.
 pub fn coin(seed: u8, vout: u32) -> OutPoint {

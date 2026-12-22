@@ -216,6 +216,25 @@ genesis re-pin.
 - `cargo out-of-band-lab`: the out-of-band service's experiments on three
   throwaway BCHN regtest nodes, with ten-minute or one-minute blocks, and the
   cost bar for both (`docs/out-of-band/lab.md`). The nightly run includes it.
+- Pool nodes tell each other about out-of-band transactions, so one handed to
+  one node can be mined in the blocks of all of them. A note names the
+  transaction, its fee, its size and the last height it may be mined at,
+  signed with a share key that found shares in the last week (60,480 share
+  heights, 100 deep, weak shares and uncles included). An envelope needs no
+  note: its commit in the newest block speaks for the bytes until the next
+  one. A node offers its peers only what it checked itself, and they fetch it
+  in parts on the connection they already have. With `[out_of_band]
+  share_key_path` the node signs the notes of what it is handed with
+  `"announce": "fast"`; `p2poolv2_cli out-of-band sign-note` signs one where
+  the key is kept, for `"note"` in the same request. A key may lose two notes
+  for each weak share's worth of work in the week, and a false claim pauses it
+  for a week. A peer that sends a bad signature, wrong bytes or nothing three
+  times in a row is not listened to about these transactions for a day, while
+  shares go on. `GET /out_of_band` shows the peers, what is queued and offered
+  and the key's allowance. P2P message version 2 (`OutOfBand`, type 18), sent
+  only to peers that read it: nodes on version 1 keep peering, and no
+  share-chain rule changes (porting specification 02 section 6.16 and 08
+  section 12a, `sharechain-spec-4`).
 - Stratum V2 follows CHIP-2026-12 for large templates and large coinbases
   (`0x4C54`). Job Declaration takes `DeclareMiningJob.CoinbaseSuffix` (`0x05`)
   and sends `AllocateMiningJobToken.CoinbaseOutputs` (`0x0A`); Mining takes

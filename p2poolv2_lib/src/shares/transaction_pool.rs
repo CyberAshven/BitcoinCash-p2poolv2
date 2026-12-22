@@ -32,6 +32,7 @@ use crate::shares::share_block::ShareTransaction;
 use crate::shares::validation::{BCH_MAX_SHARE_SIGCHECKS, TXS_COUNT_LIMIT};
 use crate::store::transaction_store::{PrevoutCheck, PrevoutRejection};
 use crate::store::writer::StoreError;
+use crate::utils::token_bucket::TokenBucket;
 use bitcoin::{Amount, BlockHash, OutPoint, Transaction, TxOut, Txid};
 use libp2p::PeerId;
 use std::cmp::Ordering;
@@ -66,8 +67,6 @@ pub const RELAY_CHANNEL_CAPACITY: usize = 256;
 /// Most shares between the confirmed tip and a mining base whose spends
 /// selection checks. A longer branch gets no pool transactions.
 const MAX_BRANCH_WALK: usize = 100;
-/// Milli-tokens in one token of the peer rate limiter.
-const MILLIS_PER_TOKEN: u64 = 1_000;
 
 /// Where a transaction came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -251,37 +250,6 @@ impl PartialEq for Priority {
 
 impl Eq for Priority {}
 
-/// Token bucket for transactions from peers, in milli-tokens.
-#[derive(Debug, Clone, Copy)]
-struct TokenBucket {
-    milli_tokens: u64,
-    refilled_at_millis: u64,
-}
-
-impl TokenBucket {
-    fn full(now_millis: u64) -> Self {
-        Self {
-            milli_tokens: PEER_TRANSACTION_BURST * MILLIS_PER_TOKEN,
-            refilled_at_millis: now_millis,
-        }
-    }
-
-    /// Take one token if there is one, after refilling for the time passed.
-    fn try_take(&mut self, now_millis: u64) -> bool {
-        let elapsed = now_millis.saturating_sub(self.refilled_at_millis);
-        self.milli_tokens = self
-            .milli_tokens
-            .saturating_add(elapsed.saturating_mul(PEER_TRANSACTIONS_PER_SECOND))
-            .min(PEER_TRANSACTION_BURST * MILLIS_PER_TOKEN);
-        self.refilled_at_millis = self.refilled_at_millis.max(now_millis);
-        if self.milli_tokens < MILLIS_PER_TOKEN {
-            return false;
-        }
-        self.milli_tokens -= MILLIS_PER_TOKEN;
-        true
-    }
-}
-
 /// The pool's in-memory state. Every method is bounded by the pool's limits
 /// and reads no store.
 #[derive(Debug)]
@@ -317,7 +285,11 @@ impl PoolState {
             total_bytes: 0,
             next_sequence: 0,
             recently_confirmed: VecDeque::with_capacity(limits.max_recently_confirmed),
-            peer_tokens: TokenBucket::full(now_millis),
+            peer_tokens: TokenBucket::full(
+                PEER_TRANSACTIONS_PER_SECOND,
+                PEER_TRANSACTION_BURST,
+                now_millis,
+            ),
         }
     }
 
@@ -1287,7 +1259,7 @@ mod tests {
 
     #[test]
     fn the_peer_rate_limit_refuses_past_the_burst_and_refills_with_time() {
-        let mut bucket = TokenBucket::full(0);
+        let mut bucket = PoolState::new(PoolLimits::default(), 0).peer_tokens;
         let admitted_in_burst = (0..PEER_TRANSACTION_BURST + 5)
             .filter(|_| bucket.try_take(0))
             .count() as u64;

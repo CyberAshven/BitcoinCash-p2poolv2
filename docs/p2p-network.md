@@ -56,6 +56,14 @@ on only with a coinbase whose txid matches the header's coinbase proof. A
 share it cannot rebuild yet (parent or window missing) is fetched whole,
 never refused. Sync and block requests send shares whole.
 
+Nodes on message version 2 also pass on out-of-band payloads: Bitcoin Cash
+transactions that consensus allows and default relay refuses, each announced
+by a note signed with a share key or by an envelope's commit in the newest
+block ([out-of-band](out-of-band/README.md),
+[porting spec 08](porting/spec/08-sync-and-relay.md) section 12a). A node
+offers its peers only the payloads it checked itself. Nodes on message
+version 1 never see these messages and miss no share.
+
 Take seven nodes, A to G, connected in a mesh. Several links carry shares
 at once, because more than one node can find a share at the same time:
 

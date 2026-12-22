@@ -13,6 +13,9 @@
 //! An envelope's commit, a standard transaction, is mined, and the bytes it
 //! names are taken only once it is in the tip.
 //!
+//! Two pool nodes on the regtest node trade a note and an envelope's bytes
+//! over the real P2P stack, and each payload is mined in the other's block.
+//!
 //! The node must refuse non-standard transactions (BCHN's
 //! `-acceptnonstdtxn=0`). The tests need a regtest node and are ignored by
 //! default; run them as the payout tree tests are run:
@@ -28,6 +31,7 @@
 //! it sends the proof as a peer and asks `getdsproof` whether the node took
 //! it. Run it with `-E 'test(dsproof_regtest)'`.
 
+use crate::out_of_band_notes_test::{PoolNode, notes_network, share_chain};
 use crate::payout_tree_regtest_test::{
     NextBlock, burn_script, call, coinbase, mine, next_block, regtest_node, submit_block,
 };
@@ -46,20 +50,25 @@ use bitcoin::{
     Sequence, Transaction, TxIn, TxMerkleNode, TxOut, Txid, Witness,
 };
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
+use p2poolv2_lib::address::share_owner::ShareOwner;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
 use p2poolv2_lib::out_of_band::envelope::{EnvelopeSettings, Note, draw_key};
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
 use p2poolv2_lib::out_of_band::kept::{DEFAULT_MAX_UNCHECKED_BYTES, DEFAULT_MAX_WAITING_BYTES};
 use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
+use p2poolv2_lib::out_of_band::notes::Announce;
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::proof::{DEFAULT_PROOF_MESSAGE, DoubleSpendProof, send_proofs};
 use p2poolv2_lib::out_of_band::proposal::{canonical_order, proposal_block};
 use p2poolv2_lib::out_of_band::rules::{DEFAULT_MAX_INPUTS, SIGHASH_UTXOS};
-use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandSettings, run_out_of_band};
+use p2poolv2_lib::out_of_band::service::{
+    News, OutOfBandCmd, OutOfBandHandle, OutOfBandSettings, run_out_of_band,
+};
 use p2poolv2_lib::out_of_band::template::Room;
 use p2poolv2_lib::shares::bch_schnorr;
 use p2poolv2_lib::shares::bch_trade::TradeKey;
+use p2poolv2_lib::shares::share_block::ShareBlock;
 use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
 use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
@@ -78,6 +87,9 @@ const DATA_BYTES: usize = 1_000;
 
 /// The fee each refused transaction pays, well over the bar.
 const FEE: u64 = 100_000_000;
+
+/// What each commit burns, well over the node's price for its payload.
+const BURNED: u64 = 100_000;
 
 /// The script a test coin's P2SH hash commits to. Anyone can spend it with
 /// no signature: `OP_1 OP_1 OP_DROP` leaves one true item, and its push is
@@ -139,6 +151,30 @@ fn refused_spend(coin: OutPoint, value: u64) -> Transaction {
     )
 }
 
+/// The commit that names `payload`, burning [`BURNED`] of `coin`, worth
+/// `value`. The payload may be mined for ten blocks from the one at
+/// `next_height`, the first that can hold the commit.
+fn commit_to(payload: &Transaction, coin: OutPoint, value: u64, next_height: u64) -> Transaction {
+    let note = Note {
+        id: payload.compute_txid(),
+        size: u32::try_from(serialize(payload).len()).unwrap(),
+        expiry: u32::try_from(next_height).unwrap() + 10,
+    };
+    spend(
+        coin,
+        vec![
+            TxOut {
+                value: Amount::from_sat(BURNED),
+                script_pubkey: note.script(),
+            },
+            TxOut {
+                value: Amount::from_sat(value - BURNED - 10_000),
+                script_pubkey: anyone_can_spend(),
+            },
+        ],
+    )
+}
+
 /// The template the node would serve on its tip, with no transactions.
 fn template_on(next: &NextBlock) -> BlockTemplate {
     let mut template: BlockTemplate = serde_json::from_str(BCHN_TEMPLATE).unwrap();
@@ -177,6 +213,19 @@ fn start_service(
     mpsc::Sender<NotifyCmd>,
     mpsc::Receiver<NotifyCmd>,
 ) {
+    let (handle, commands) = OutOfBandHandle::new();
+    let (input, output) = run_service(commands, proofs, None);
+    (handle, input, output)
+}
+
+/// Run the service on the regtest node with `commands`, sending its proofs
+/// to `proofs` and telling its news to `news`. Returns its template input
+/// and output.
+fn run_service(
+    commands: mpsc::Receiver<OutOfBandCmd>,
+    proofs: Option<mpsc::Sender<DoubleSpendProof>>,
+    news: Option<News>,
+) -> (mpsc::Sender<NotifyCmd>, mpsc::Receiver<NotifyCmd>) {
     let rpc = BitcoinRpcConfig {
         url: std::env::var("P2POOL_TEST_NODE_RPC_URL").unwrap(),
         username: std::env::var("P2POOL_TEST_NODE_RPC_USER").unwrap_or_default(),
@@ -192,7 +241,6 @@ fn start_service(
         network: BitcoinCashNetwork::Regtest,
         envelope: EnvelopeSettings::default(),
     };
-    let (handle, commands) = OutOfBandHandle::new();
     let (input, out_of_band_input) = mpsc::channel(16);
     let (out_of_band_output, output) = mpsc::channel(16);
     tokio::spawn(run_out_of_band(
@@ -202,8 +250,77 @@ fn start_service(
         out_of_band_output,
         commands,
         proofs,
+        news,
     ));
-    (handle, input, output)
+    (input, output)
+}
+
+/// A pool node with the service on the regtest node.
+struct Member {
+    pool: PoolNode,
+    templates: mpsc::Sender<NotifyCmd>,
+    jobs: mpsc::Receiver<NotifyCmd>,
+}
+
+impl Member {
+    /// Start one on `chain` that listens on `port`, dials the nodes on
+    /// `dials` and signs its own notes with `key`.
+    async fn start(port: u16, dials: &[u16], chain: &[ShareBlock], key: Option<TradeKey>) -> Self {
+        let (service, commands) = OutOfBandHandle::new();
+        let (network, news) = notes_network(chain, service, key);
+        let (templates, jobs) = run_service(commands, None, Some(news));
+        Self {
+            pool: PoolNode::start(port, dials, chain, network).await,
+            templates,
+            jobs,
+        }
+    }
+
+    /// Give the service the node's template for `next`, which its first job
+    /// passes on as it is.
+    async fn work_on(&mut self, next: &NextBlock) {
+        self.templates
+            .send(NotifyCmd::SendToAll {
+                template: Arc::new(template_on(next)),
+            })
+            .await
+            .unwrap();
+        assert!(
+            matches!(received(&mut self.jobs).await, NotifyCmd::SendToAll { template } if template.transactions.is_empty())
+        );
+    }
+
+    /// The next job, which mines `payload` and nothing else.
+    async fn job_with(&mut self, payload: &Transaction) -> Arc<BlockTemplate> {
+        let NotifyCmd::SendToAll { template } = received(&mut self.jobs).await else {
+            panic!("expected a job with the payload");
+        };
+        assert_eq!(txids(&template), vec![payload.compute_txid().to_string()]);
+        template
+    }
+}
+
+/// Mine the block of `job` on `next`, with `beside` in it, claiming all the
+/// job's fees.
+async fn mine_job(
+    node: &BitcoindRpcClient,
+    next: &NextBlock,
+    job: &BlockTemplate,
+    beside: Option<Transaction>,
+) {
+    let output = TxOut {
+        value: Amount::from_sat(job.coinbasevalue),
+        script_pubkey: burn_script(),
+    };
+    let mut transactions = job.decode_transactions().unwrap();
+    transactions.extend(beside);
+    submit_block(
+        node,
+        next,
+        coinbase(next.height, vec![output]),
+        transactions,
+    )
+    .await;
 }
 
 /// The key the P2PKH test coin is locked to.
@@ -460,25 +577,7 @@ async fn node_regtest_out_of_band_takes_envelope_bytes_after_their_commit() {
 
     // The commit is standard: the node relays it, and the next block mines
     // it with its burned output.
-    let note = Note {
-        id: payload.compute_txid(),
-        size: u32::try_from(serialize(&payload).len()).unwrap(),
-        expiry: u32::try_from(next.height).unwrap() + 10,
-    };
-    let burned = 100_000;
-    let commit = spend(
-        commit_coin,
-        vec![
-            TxOut {
-                value: Amount::from_sat(burned),
-                script_pubkey: note.script(),
-            },
-            TxOut {
-                value: Amount::from_sat(value - burned - 10_000),
-                script_pubkey: anyone_can_spend(),
-            },
-        ],
-    );
+    let commit = commit_to(&payload, commit_coin, value, next.height);
     let taken = call(
         &node,
         "sendrawtransaction",
@@ -543,6 +642,70 @@ async fn node_regtest_out_of_band_takes_envelope_bytes_after_their_commit() {
     );
 }
 
+/// Two pool nodes, each with its own service. A refused transaction that
+/// one operator sends with a note reaches the other node, whose service
+/// checks it for itself, and is mined in a block of the other node's work.
+/// That block holds an envelope's commit, and the bytes it names travel the
+/// same way into the next block.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_another_pool_node_mines_what_one_announces() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let (coins, value) = many_coins(&node, vec![anyone_can_spend(); 3]).await;
+    let noted = refused_spend(coins[0], value);
+    let enveloped = refused_spend(coins[1], value);
+
+    let chain = share_chain(ShareOwner::CashP2pkh(key().pubkey_hash()));
+    let mut first = Member::start(7907, &[], &chain, Some(key())).await;
+    let mut second = Member::start(7908, &[7907], &chain, None).await;
+    let next = next_block(&node).await;
+    first.work_on(&next).await;
+    second.work_on(&next).await;
+    first.pool.wait_until_it_can_announce().await;
+
+    let submitted = first
+        .pool
+        .notes
+        .submit(vec![serialize(&noted)], Announce::Fast)
+        .await
+        .unwrap();
+    assert_eq!(submitted.accepted.fee, fee_for(value));
+    assert_eq!(submitted.not_announced, None);
+    first.job_with(&noted).await;
+    let job = second.job_with(&noted).await;
+    let commit = commit_to(&enveloped, coins[2], value, next.height);
+    mine_job(&node, &next, &job, Some(commit)).await;
+
+    // The note's payload is mined, so neither node offers it any more.
+    let next = next_block(&node).await;
+    first.work_on(&next).await;
+    second.work_on(&next).await;
+    for member in [&first, &second] {
+        member
+            .pool
+            .wait_for("nothing offered", |status| status.live == 0)
+            .await;
+    }
+
+    let submitted = first
+        .pool
+        .notes
+        .submit(vec![serialize(&enveloped)], Announce::Envelope)
+        .await
+        .unwrap();
+    assert_eq!(submitted.accepted.fee, fee_for(value));
+    assert_eq!(submitted.not_announced, None);
+    first.job_with(&enveloped).await;
+    let job = second.job_with(&enveloped).await;
+    mine_job(&node, &next, &job, None).await;
+
+    first.pool.stop().await;
+    second.pool.stop().await;
+}
+
 /// Two rival envelope commits for the same coin mined in one block are
 /// settled by the same-block draw: when the draw winner arrives second, it
 /// drops the held loser with clean jobs and takes its place. A third rival
@@ -562,30 +725,9 @@ async fn node_regtest_out_of_band_settles_same_block_rivals_by_draw() {
     let spend_c = refused_spend_with_fee(payload_coin, value, fee + 10_000);
     assert_ne!(spend_a.compute_txid(), spend_b.compute_txid());
 
-    let next = next_block(&node).await;
-    let burned = 100_000;
-    let make_commit = |commit_coin: OutPoint, coin_value: u64, payload: &Transaction| {
-        let note = Note {
-            id: payload.compute_txid(),
-            size: u32::try_from(serialize(payload).len()).unwrap(),
-            expiry: u32::try_from(next.height).unwrap() + 10,
-        };
-        spend(
-            commit_coin,
-            vec![
-                TxOut {
-                    value: Amount::from_sat(burned),
-                    script_pubkey: note.script(),
-                },
-                TxOut {
-                    value: Amount::from_sat(coin_value - burned - 10_000),
-                    script_pubkey: anyone_can_spend(),
-                },
-            ],
-        )
-    };
-    let tx_commit_a = make_commit(commit_a, commit_value, &spend_a);
-    let tx_commit_b = make_commit(commit_b, commit_value, &spend_b);
+    let next_height = next_block(&node).await.height;
+    let tx_commit_a = commit_to(&spend_a, commit_a, commit_value, next_height);
+    let tx_commit_b = commit_to(&spend_b, commit_b, commit_value, next_height);
     call(
         &node,
         "sendrawtransaction",
@@ -645,7 +787,7 @@ async fn node_regtest_out_of_band_settles_same_block_rivals_by_draw() {
 
     // A third rival committed in a later block is refused while the earlier
     // block payload holds.
-    let tx_commit_c = make_commit(commit_c, value, &spend_c);
+    let tx_commit_c = commit_to(&spend_c, commit_c, value, next_height);
     call(
         &node,
         "sendrawtransaction",
@@ -804,25 +946,7 @@ async fn dsproof_regtest_an_envelope_conflicting_with_the_mempool_sends_a_proof(
 
     let payload = signed(refused_spend(coin, value), value);
     let next = next_block(&node).await;
-    let note = Note {
-        id: payload.compute_txid(),
-        size: u32::try_from(serialize(&payload).len()).unwrap(),
-        expiry: u32::try_from(next.height).unwrap() + 10,
-    };
-    let burned = 100_000;
-    let commit = spend(
-        commit_coin,
-        vec![
-            TxOut {
-                value: Amount::from_sat(burned),
-                script_pubkey: note.script(),
-            },
-            TxOut {
-                value: Amount::from_sat(commit_value - burned - 10_000),
-                script_pubkey: anyone_can_spend(),
-            },
-        ],
-    );
+    let commit = commit_to(&payload, commit_coin, commit_value, next.height);
     call(
         &node,
         "sendrawtransaction",
@@ -1200,7 +1324,7 @@ async fn node_regtest_out_of_band_mines_a_package_and_refuses_a_bad_child() {
         .await
         .unwrap_err();
     assert!(
-        matches!(err, p2poolv2_lib::out_of_band::service::Refused::Rules(_)),
+        matches!(err, p2poolv2_lib::out_of_band::service::Refused::Invalid(_)),
         "{err:?}"
     );
     assert_eq!(handle.status().await.unwrap().held, 0);
@@ -1492,25 +1616,7 @@ async fn node_regtest_out_of_band_checks_policy_and_consensus_boundaries() {
     // the next block miss their deadline.
     let late_payload = refused_spend_with_fee(bad_coin, value, fee);
     let next = next_block(&node).await;
-    let burned = 100_000;
-    let note = Note {
-        id: late_payload.compute_txid(),
-        size: u32::try_from(serialize(&late_payload).len()).unwrap(),
-        expiry: u32::try_from(next.height).unwrap() + 10,
-    };
-    let commit = spend(
-        commit_coin,
-        vec![
-            TxOut {
-                value: Amount::from_sat(burned),
-                script_pubkey: note.script(),
-            },
-            TxOut {
-                value: Amount::from_sat(value - burned - 10_000),
-                script_pubkey: anyone_can_spend(),
-            },
-        ],
-    );
+    let commit = commit_to(&late_payload, commit_coin, value, next.height);
     call(
         &node,
         "sendrawtransaction",

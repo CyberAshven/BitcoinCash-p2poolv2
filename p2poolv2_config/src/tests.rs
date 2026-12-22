@@ -396,6 +396,7 @@ fn out_of_band_is_on_with_the_lab_defaults_when_the_section_is_absent() {
         config.out_of_band.double_spend_proof_message,
         "dsproof-beta"
     );
+    assert_eq!(config.out_of_band.share_key_path, None);
 }
 
 #[test]
@@ -406,7 +407,8 @@ fn out_of_band_section_values_are_parsed() {
              max_held_bytes = 1000\nmax_waiting_bytes = 2000\nmax_unchecked_bytes = 3000\nmax_payloads = 2\nmax_check_ms = 50\nmax_inputs = 9\n\
              ordinary_fee_per_kb = 2000\nround_trip_ms = 50\nbandwidth_mbit = 1000\nhops = 3\n\
              margin = 1.5\nenvelope_surcharge_percent = 50\nenvelope_price_per_kb = 3000\n\
-             envelope_max_claimed_bytes_per_block = 4000\ndouble_spend_proof_message = \"dsproof\"\n",
+             envelope_max_claimed_bytes_per_block = 4000\ndouble_spend_proof_message = \"dsproof\"\n\
+             share_key_path = \"/etc/p2poolv2/share-key.wif\"\n",
             config::FileFormat::Toml,
         ))
         .build()
@@ -434,6 +436,7 @@ fn out_of_band_section_values_are_parsed() {
             envelope_price_per_kb: 3_000,
             envelope_max_claimed_bytes_per_block: 4_000,
             double_spend_proof_message: "dsproof".to_string(),
+            share_key_path: Some("/etc/p2poolv2/share-key.wif".to_string()),
         }
     );
 }

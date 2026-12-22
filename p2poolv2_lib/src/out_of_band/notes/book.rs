@@ -1,0 +1,1785 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! What this node knows of the pool's notes and envelopes, and what to do
+//! about each: the rules of [`crate::out_of_band::notes`], with no I/O.
+//!
+//! Events go in through the `on_` functions and [`NoteBook::advance`]; what
+//! to do comes out of [`NoteBook::take_actions`].
+//!
+//! A payload goes through [`Stage`]s: announced and queued, fetched chunk by
+//! chunk from one peer that announced it, checked by the service, then live:
+//! offered to the pool until it is mined, spent or expired.
+//!
+//! Who pays when something fails:
+//!
+//! - A peer whose bytes are not the payload it announced, or whose note has
+//!   a bad signature, is not listened to for [`SHUN_SPAN`]. An honest node
+//!   announces only what it holds and checked. Three payloads in a row left
+//!   undelivered do the same. The share chain's own messages with that peer
+//!   go on.
+//! - A key that signed a false claim (the bytes are no valid transaction, are
+//!   not the size the note says, or pay less) is paused for a week.
+//! - Any other failure that made this node work for nothing uses one of the
+//!   key's allowance ([`Ledger`]): a lost race, a rule or a bar this node
+//!   applies, and a payload no peer delivers.
+//! - A note's payload that turns out to be public already costs nobody.
+//!
+//! A failure that may be a peer's or this node's own gets a second chance
+//! before the key pays ([`Doubt`]): another peer may deliver the payload, and
+//! the next block may confirm a coin this node does not know yet.
+//!
+//! One payload may be announced by the notes of several keys and by the
+//! commit of an envelope. Each is judged by itself ([`Barred`]). The envelope
+//! goes first, since its bytes are late after the next block, and a live
+//! payload whose first announcement ends goes on with the next.
+
+use crate::node::messages::out_of_band::{MAX_NOTES_PER_MESSAGE, OutOfBandMessage};
+use crate::out_of_band::bar::{BarSettings, Route};
+use crate::out_of_band::envelope::{Commit, MAX_EXPIRY_AHEAD};
+use crate::out_of_band::ledger::{Allowance, Ledger};
+use crate::out_of_band::note::{Claim, KeyHash, Purpose, SignedClaim};
+use crate::out_of_band::notes::{Announce, KeyStatus, NotesStatus, Submitted};
+use crate::out_of_band::payload::{BytesError, MIN_TRANSACTION_SIZE, Payload};
+use crate::out_of_band::service::{Accepted, Fate, Refused, Settled, Tip};
+use crate::out_of_band::shelf::{CHUNK_BYTES, Chunk, Shelf};
+use crate::out_of_band::work::ShareWork;
+use crate::shares::bch_trade::TradeKey;
+use crate::utils::token_bucket::TokenBucket;
+use bitcoin::{BlockHash, Txid};
+use libp2p::PeerId;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio::time::Instant;
+use tracing::{debug, info, warn};
+
+/// Payloads announced by notes that are fetched, or wait for their check,
+/// at one time.
+pub const MAX_NOTE_FETCHES: usize = 4;
+
+/// The same for envelopes, whose bytes are late after the next block: they
+/// have room of their own, which no slow note takes up.
+pub const MAX_ENVELOPE_FETCHES: usize = 16;
+
+/// Notes waiting to be fetched, highest claimed fee first.
+pub const MAX_QUEUED_NOTES: usize = 256;
+
+/// Notes for one payload by different keys: a false claim of one key does
+/// not keep out the payload another key announced truly.
+const MAX_WANTS: usize = 5;
+
+/// Payload ids kept from one peer before this node has the block that holds
+/// their commits.
+const MAX_EARLY_IDS: usize = MAX_NOTES_PER_MESSAGE;
+
+/// Note signatures checked for one peer at once: twice what it sends when
+/// it joins.
+const SIGNATURE_BURST: u64 = 2 * MAX_NOTES_PER_MESSAGE as u64;
+
+/// Note signatures checked for one peer in a second after that. An honest
+/// peer sends one note for each payload it had checked itself.
+const SIGNATURES_PER_SECOND: u64 = 10;
+
+/// Refused payloads remembered, so none is fetched twice.
+const MAX_REFUSED: usize = 10_000;
+
+/// How long a peer has for one chunk: a request's ten seconds, and some.
+pub const CHUNK_DEADLINE: Duration = Duration::from_secs(15);
+
+/// How long a peer has for a whole payload, before what its size adds.
+const FETCH_DEADLINE: Duration = Duration::from_secs(60);
+
+/// What a payload's size adds to that: a second for each 32 KiB, which Tor
+/// and I2P keep up with.
+const FETCH_BYTES_PER_SECOND: u64 = 32 * 1024;
+
+/// How long a payload that no peer delivered waits for another peer to
+/// announce it. A node that took it tells every peer, once it has fetched
+/// and checked it itself.
+const SOURCE_WAIT: Duration = Duration::from_secs(120);
+
+/// Payloads in a row a peer leaves undelivered before it is at fault.
+const MAX_STALLS: u32 = 3;
+
+/// How long a peer at fault is not listened to.
+pub const SHUN_SPAN: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// Peers at fault remembered.
+const MAX_SHUNNED: usize = 1_000;
+
+/// How often one peer is asked for the notes it holds: a note missed while
+/// a peer was away, or before this node knew who has work, comes this way.
+pub const ASK_EVERY: Duration = Duration::from_secs(10 * 60);
+
+/// How many blocks ahead this node signs its own notes: ten fewer than
+/// others take, since their tip may be behind this node's.
+pub const OWN_NOTE_BLOCKS: u32 = MAX_EXPIRY_AHEAD - 10;
+
+/// The settings of the note book.
+#[derive(Debug, Clone)]
+pub struct NotesSettings {
+    /// The share chain's genesis hash, which every claim is signed under.
+    pub genesis: BlockHash,
+    /// The bar a note's claimed fee is held against before its payload is
+    /// fetched.
+    pub bar: BarSettings,
+    /// The largest payload the service can hold.
+    pub max_payload_bytes: u64,
+}
+
+/// What to do next.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    /// Send a message to a peer.
+    Send(PeerId, OutOfBandMessage),
+    /// Have the service check a payload.
+    Check {
+        payload: Payload,
+        route: Route,
+        claim: Option<Claim>,
+    },
+}
+
+/// Why this node wants a payload, or offers one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Want {
+    /// The operator sent it, to announce with this node's own key.
+    Own,
+    /// The operator sent it with a note signed elsewhere.
+    Given(SignedClaim),
+    /// A peer sent this note for it.
+    Note(SignedClaim),
+    /// A commit in the newest block names it.
+    Envelope(Commit),
+}
+
+impl Want {
+    /// How the service prices the payload.
+    fn route(&self) -> Route {
+        match self {
+            Self::Own | Self::Given(_) => Route::Local,
+            Self::Note(_) => Route::Note,
+            Self::Envelope(_) => Route::Envelope,
+        }
+    }
+
+    /// The note a peer sent.
+    fn peer_note(&self) -> Option<&SignedClaim> {
+        match self {
+            Self::Note(note) => Some(note),
+            _ => None,
+        }
+    }
+
+    /// The key behind the note a peer sent.
+    fn peer_key(&self) -> Option<KeyHash> {
+        self.peer_note().map(SignedClaim::key_hash)
+    }
+
+    /// The size it gives the payload.
+    fn size(&self) -> Option<u32> {
+        match self {
+            Self::Own => None,
+            Self::Given(note) | Self::Note(note) => Some(note.claim.size),
+            Self::Envelope(commit) => Some(commit.note.size),
+        }
+    }
+
+    /// What is worked on first: envelopes by the amount burned, since their
+    /// bytes are late after the next block, then notes by claimed fee.
+    fn rank(&self) -> (u8, Reverse<u64>) {
+        match self {
+            Self::Own | Self::Given(_) => (0, Reverse(0)),
+            Self::Envelope(commit) => (1, Reverse(commit.burned)),
+            Self::Note(note) => (2, Reverse(note.claim.fee)),
+        }
+    }
+}
+
+/// Which announcements of a payload are refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Barred {
+    /// All of them: it needs no miner, or can have none.
+    All,
+    /// Every note. An envelope asks for more, and may win a coin that a note
+    /// cannot.
+    Notes,
+    /// The notes of one key, which claimed what is not true of it.
+    Key(KeyHash),
+    /// Its envelope, until the next block: another commit gets its own look.
+    Envelope,
+}
+
+impl Barred {
+    fn covers(self, want: &Want) -> bool {
+        match self {
+            Self::All => true,
+            Self::Notes => !matches!(want, Want::Envelope(_)),
+            Self::Key(key) => want.peer_key() == Some(key),
+            Self::Envelope => matches!(want, Want::Envelope(_)),
+        }
+    }
+}
+
+/// A peer that serves a payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Source {
+    peer: PeerId,
+    /// The payload's size by the note this peer sent: notes may differ, and
+    /// a peer answers for its own. `None` for one that sent the id alone.
+    size: Option<u32>,
+}
+
+/// Something went wrong with a payload that may not be its key's doing. The
+/// key pays only if the payload is not taken after all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Doubt {
+    /// No peer delivered it. Another may announce it until then.
+    Undelivered { until: Instant },
+    /// A coin it spends is missing here, or a rule refused it. The peer that
+    /// took it may be a block ahead, so it is fetched and checked once more
+    /// when the next block is at this height.
+    TooEarly { next_height: u32 },
+}
+
+/// A payload being fetched.
+#[derive(Debug)]
+struct Fetch {
+    peer: PeerId,
+    /// The payload's size: by the note the peer sent, or else by its first
+    /// chunk.
+    size: Option<u32>,
+    bytes: Vec<u8>,
+    started: Instant,
+    /// When the chunk under way was asked for.
+    asked: Instant,
+}
+
+impl Fetch {
+    /// Whether the peer is too slow: with this chunk, or with the whole.
+    fn is_late(&self, now: Instant) -> bool {
+        let size = u64::from(self.size.unwrap_or(0));
+        let whole = FETCH_DEADLINE + Duration::from_secs(size.div_ceil(FETCH_BYTES_PER_SECOND));
+        now.duration_since(self.asked) >= CHUNK_DEADLINE
+            || now.duration_since(self.started) >= whole
+    }
+}
+
+/// How far a payload has come.
+#[derive(Debug)]
+enum Stage {
+    /// Waiting to be fetched.
+    Queued,
+    /// Its bytes are coming.
+    Fetching(Fetch),
+    /// Its bytes are here, waiting for the service's check.
+    Fetched(Payload),
+    /// The service is checking it.
+    Checking(Payload),
+    /// The service has no verdict yet and checks it again.
+    Unsettled(Payload),
+    /// The service took it, and it is on the shelf.
+    Live(Accepted),
+}
+
+/// Where the answer to a submission goes.
+type Reply = oneshot::Sender<Result<Submitted, Refused>>;
+
+/// A payload's place in the order of work, lowest first: what its first want
+/// comes to ([`Want::rank`]), then its arrival.
+type Rank = (u8, Reverse<u64>, u64);
+
+/// A payload this node wants, checks or offers.
+#[derive(Debug)]
+struct Entry {
+    /// Why, first come first. The first one is worked on.
+    wants: VecDeque<Want>,
+    /// Its place in the order of arrival.
+    seen: u64,
+    /// The peers that serve it.
+    sources: Vec<Source>,
+    stage: Stage,
+    /// The key whose allowance the work is held against, from the first
+    /// fetch until the payload is taken or given up.
+    begun: Option<KeyHash>,
+    /// What went wrong so far.
+    doubt: Option<Doubt>,
+    /// The operator's submissions waiting for the outcome.
+    replies: Vec<Reply>,
+}
+
+impl Entry {
+    fn add_source(&mut self, source: Source) {
+        match self
+            .sources
+            .iter_mut()
+            .find(|known| known.peer == source.peer)
+        {
+            Some(known) => known.size = known.size.or(source.size),
+            None => self.sources.push(source),
+        }
+    }
+
+    fn is_served_by(&self, peer: PeerId) -> bool {
+        self.sources.iter().any(|source| source.peer == peer)
+    }
+
+    /// Whether it is worked on as an envelope's payload.
+    fn is_envelope(&self) -> bool {
+        matches!(self.wants.front(), Some(Want::Envelope(_)))
+    }
+
+    /// Whether it waits to be fetched, with the next block at `next_height`.
+    /// An envelope is late then, so it does not wait with a note that came
+    /// too early.
+    fn is_due(&self, next_height: u32) -> bool {
+        let is_early =
+            matches!(self.doubt, Some(Doubt::TooEarly { next_height: at }) if next_height < at);
+        matches!(self.stage, Stage::Queued) && (!is_early || self.is_envelope())
+    }
+
+    /// Whether no peer serves it any more, nor may another announce it yet.
+    fn is_given_up(&self, now: Instant) -> bool {
+        let is_waiting = matches!(self.doubt, Some(Doubt::Undelivered { until }) if now < until);
+        matches!(self.stage, Stage::Queued) && self.sources.is_empty() && !is_waiting
+    }
+
+    /// Whether its payload is here or coming, not yet judged.
+    fn is_under_way(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Fetching(_) | Stage::Fetched(_) | Stage::Checking(_)
+        ) && !matches!(self.wants.front(), Some(Want::Own | Want::Given(_)))
+    }
+
+    /// Its place in the order of work.
+    fn rank(&self) -> Rank {
+        let (class, value) = self.wants.front().map_or((u8::MAX, Reverse(0)), Want::rank);
+        (class, value, self.seen)
+    }
+
+    fn answer(&mut self, outcome: &Result<Submitted, Refused>) {
+        for reply in self.replies.drain(..) {
+            // The operator may have gone.
+            let _ = reply.send(outcome.clone());
+        }
+    }
+}
+
+/// A peer that takes these messages.
+#[derive(Debug, Clone)]
+struct Peer {
+    joined: Instant,
+    /// Payloads it left undelivered since the last it delivered.
+    stalls: u32,
+    /// When it was last asked for its notes.
+    asked: Option<Instant>,
+    /// The signatures that may be checked for it.
+    signatures: TokenBucket,
+}
+
+impl Peer {
+    fn new(now: Instant) -> Self {
+        Self {
+            joined: now,
+            stalls: 0,
+            asked: None,
+            signatures: TokenBucket::full(SIGNATURES_PER_SECOND, SIGNATURE_BURST, 0),
+        }
+    }
+
+    /// Whether the signature of one more of its notes may be checked.
+    fn may_check(&mut self, now: Instant) -> bool {
+        let millis = now.duration_since(self.joined).as_millis();
+        self.signatures
+            .try_take(u64::try_from(millis).unwrap_or(u64::MAX))
+    }
+}
+
+/// The pool's notes and envelopes as this node knows them.
+pub struct NoteBook {
+    settings: NotesSettings,
+    /// The key this node signs its own notes with.
+    key: Option<TradeKey>,
+    shelf: Shelf,
+    tip: Option<Tip>,
+    /// The commits of the newest block, by what each names.
+    commits: BTreeMap<(Txid, u32), Commit>,
+    work: ShareWork,
+    ledger: Ledger,
+    peers: HashMap<PeerId, Peer>,
+    /// Peers not listened to, until when.
+    shunned: HashMap<PeerId, Instant>,
+    entries: HashMap<Txid, Entry>,
+    /// Payloads not to fetch, for whom, and the last height that holds for.
+    refused: HashMap<(Txid, Barred), u32>,
+    /// The ids each peer sent that no known commit names yet.
+    early: HashMap<PeerId, Vec<Txid>>,
+    arrivals: u64,
+    /// The announced payload the service is checking.
+    checking: Option<Txid>,
+    /// When a peer was last asked for its notes.
+    asked: Option<Instant>,
+    actions: Vec<Action>,
+}
+
+impl NoteBook {
+    /// An empty book, which offers its payloads on `shelf` and signs its own
+    /// notes with `key`, if it has one, for work counted under `work`.
+    pub fn new(
+        settings: NotesSettings,
+        key: Option<TradeKey>,
+        shelf: Shelf,
+        work: ShareWork,
+    ) -> Self {
+        Self {
+            settings,
+            key,
+            shelf,
+            tip: None,
+            commits: BTreeMap::new(),
+            work,
+            ledger: Ledger::default(),
+            peers: HashMap::new(),
+            shunned: HashMap::new(),
+            entries: HashMap::new(),
+            refused: HashMap::new(),
+            early: HashMap::new(),
+            arrivals: 0,
+            checking: None,
+            asked: None,
+            actions: Vec::new(),
+        }
+    }
+
+    /// What to do since the last call.
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.actions)
+    }
+
+    /// What the book holds.
+    pub fn status(&mut self, now: Instant) -> NotesStatus {
+        let count = |test: fn(&Stage) -> bool| {
+            self.entries
+                .values()
+                .filter(|entry| test(&entry.stage))
+                .count()
+        };
+        let queued = count(|stage| matches!(stage, Stage::Queued));
+        let under_way = count(|stage| {
+            matches!(
+                stage,
+                Stage::Fetching(_) | Stage::Fetched(_) | Stage::Checking(_) | Stage::Unsettled(_)
+            )
+        });
+        let live = count(|stage| matches!(stage, Stage::Live(_)));
+        NotesStatus {
+            peers: self.peers.len(),
+            queued,
+            under_way,
+            live,
+            own_key: self.key.as_ref().map(TradeKey::pubkey_hash).map(|key| {
+                let worth = self.work.worth(&key);
+                let allowance = self.ledger.allowance(&key, worth, now);
+                KeyStatus {
+                    key_hash: hex::encode(key),
+                    worth,
+                    lost: allowance.lost,
+                    allowance_left: allowance.left(),
+                    paused_seconds: allowance.paused.map(|paused| paused.as_secs()),
+                }
+            }),
+        }
+    }
+
+    /// Whether notes can be judged: the tip and the week's work are known.
+    fn is_ready(&self) -> bool {
+        self.tip.is_some() && self.work.is_ready()
+    }
+
+    /// The height of the next block; 0 before the first template.
+    fn next_height(&self) -> u32 {
+        self.tip.as_ref().map_or(0, |tip| tip.next_height)
+    }
+
+    /// The commit in the newest block that burned most for `id`. Others may
+    /// give it another size; which is true shows once its bytes are here.
+    fn open_commit(&self, id: &Txid) -> Option<Commit> {
+        self.commits
+            .range((*id, 0)..=(*id, u32::MAX))
+            .map(|(_, commit)| *commit)
+            .max_by_key(|commit| commit.burned)
+    }
+
+    /// Whether `commit` is in the newest block.
+    fn is_open(&self, commit: &Commit) -> bool {
+        self.commits.get(&commit.named()) == Some(commit)
+    }
+
+    /// Whether `want` has ended: its note expired, or the block after its
+    /// commit's was found. This node's own note is signed again.
+    fn is_over(&self, want: &Want) -> bool {
+        match want {
+            Want::Own => false,
+            Want::Given(note) | Want::Note(note) => note.claim.expiry < self.next_height(),
+            Want::Envelope(commit) => !self.is_open(commit),
+        }
+    }
+
+    fn send(&mut self, peer: PeerId, message: OutOfBandMessage) {
+        self.actions.push(Action::Send(peer, message));
+    }
+
+    /// `peer` takes these messages.
+    pub fn on_peer_joined(&mut self, peer: PeerId, now: Instant) {
+        self.shunned.retain(|_, until| *until > now);
+        if self.shunned.contains_key(&peer) {
+            return;
+        }
+        self.peers.insert(peer, Peer::new(now));
+        if self.is_ready() {
+            self.ask(peer, now);
+        }
+        let envelopes = self.live_envelopes();
+        if !envelopes.is_empty() {
+            self.send(peer, OutOfBandMessage::Inventory(envelopes));
+        }
+    }
+
+    /// `peer` has gone.
+    pub fn on_peer_left(&mut self, peer: PeerId, now: Instant) {
+        self.peers.remove(&peer);
+        self.forget_source(peer, now);
+    }
+
+    /// Stop listening to `peer`, which is at fault.
+    fn shun(&mut self, peer: PeerId, now: Instant, why: &str) {
+        info!("Not listening to peer {peer} about out-of-band payloads for a day: {why}");
+        self.peers.remove(&peer);
+        self.shunned.retain(|_, until| *until > now);
+        if self.shunned.len() < MAX_SHUNNED {
+            self.shunned.insert(peer, now + SHUN_SPAN);
+        }
+        self.forget_source(peer, now);
+    }
+
+    /// Fetch nothing more from `peer`.
+    fn forget_source(&mut self, peer: PeerId, now: Instant) {
+        self.early.remove(&peer);
+        let served: Vec<Txid> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.is_served_by(peer))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in served {
+            let Some(entry) = self.entries.get_mut(&id) else {
+                continue;
+            };
+            if matches!(&entry.stage, Stage::Fetching(fetch) if fetch.peer == peer) {
+                self.fetch_failed(id, peer, true, now);
+            } else {
+                entry.sources.retain(|source| source.peer != peer);
+            }
+        }
+    }
+
+    /// Ask `peer` for the notes it holds.
+    fn ask(&mut self, peer: PeerId, now: Instant) {
+        if let Some(known) = self.peers.get_mut(&peer) {
+            known.asked = Some(now);
+            self.asked = Some(now);
+            self.send(peer, OutOfBandMessage::GetNotes);
+        }
+    }
+
+    fn ask_every_peer(&mut self, now: Instant) {
+        let peers: Vec<PeerId> = self.peers.keys().copied().collect();
+        for peer in peers {
+            self.ask(peer, now);
+        }
+    }
+
+    /// The live payloads whose commit is in the newest block, which other
+    /// nodes still take.
+    fn live_envelopes(&self) -> Vec<Txid> {
+        self.entries
+            .iter()
+            .filter(|(_, entry)| matches!(entry.stage, Stage::Live(_)) && entry.is_envelope())
+            .map(|(id, _)| *id)
+            .take(MAX_NOTES_PER_MESSAGE)
+            .collect()
+    }
+
+    /// The share chain's work moved on.
+    pub fn on_work(&mut self, work: ShareWork, now: Instant) {
+        let was_ready = self.is_ready();
+        self.work = work;
+        if !was_ready && self.is_ready() {
+            self.ask_every_peer(now);
+        }
+    }
+
+    /// The service's tip moved on, or there is none.
+    pub fn on_tip(&mut self, tip: Option<Tip>, now: Instant) {
+        let was_ready = self.is_ready();
+        let height_before = self.next_height();
+        self.tip = tip;
+        let Some(tip) = &self.tip else {
+            return;
+        };
+        let next_height = tip.next_height;
+        let commits: BTreeMap<(Txid, u32), Commit> = tip
+            .commits
+            .iter()
+            .map(|commit| (commit.named(), *commit))
+            .collect();
+        if !was_ready && self.is_ready() {
+            self.ask_every_peer(now);
+        }
+        if next_height == height_before && commits == self.commits {
+            return;
+        }
+        self.commits = commits;
+        self.refused
+            .retain(|(_, barred), until| *until >= next_height && *barred != Barred::Envelope);
+        self.drop_late(now);
+        for (peer, ids) in std::mem::take(&mut self.early) {
+            for id in ids {
+                // The ids kept were for this block's commits. On the same
+                // height a rival block may still name the rest.
+                if self.open_commit(&id).is_some() || next_height == height_before {
+                    self.on_id(peer, id);
+                }
+            }
+        }
+    }
+
+    /// Drop the notes past their expiry and the envelopes whose block is no
+    /// longer the newest. A live payload goes on with the next that wants
+    /// it, and this node's own notes are signed again.
+    fn drop_late(&mut self, now: Instant) {
+        let next_height = self.next_height();
+        let ids: Vec<Txid> = self.entries.keys().copied().collect();
+        for id in ids {
+            let Some(entry) = self.entries.get(&id) else {
+                continue;
+            };
+            match &entry.stage {
+                // Their outcome is on its way, and is the first want's.
+                Stage::Checking(_) | Stage::Unsettled(_) => {}
+                Stage::Live(accepted) => {
+                    let is_over = match entry.wants.front() {
+                        Some(Want::Own) => self
+                            .shelf
+                            .note(&id)
+                            .is_none_or(|note| note.claim.expiry < next_height),
+                        Some(want) => self.is_over(want),
+                        None => true,
+                    };
+                    if !is_over {
+                        continue;
+                    }
+                    let accepted = accepted.clone();
+                    match self.next_note(&accepted, now) {
+                        Ok(note) => {
+                            self.shelf.announce_with(&id, note.clone());
+                            self.announce(&id, note);
+                        }
+                        Err(_) => self.remove(&id, now),
+                    }
+                }
+                Stage::Queued | Stage::Fetching(_) | Stage::Fetched(_) => {
+                    let over: Vec<Want> = entry
+                        .wants
+                        .iter()
+                        .filter(|want| self.is_over(want))
+                        .cloned()
+                        .collect();
+                    self.drop_wants(&id, now, |want| over.contains(want));
+                }
+            }
+        }
+    }
+
+    /// Forget the payload `id`, and stop offering it.
+    fn remove(&mut self, id: &Txid, now: Instant) {
+        self.end_work(id, now);
+        if let Some(entry) = self.entries.remove(id)
+            && matches!(entry.stage, Stage::Live(_))
+        {
+            self.shelf.remove(id);
+        }
+    }
+
+    /// The work on the payload `id` is over for the key it was held against,
+    /// which pays for it if it is still in doubt.
+    fn end_work(&mut self, id: &Txid, now: Instant) {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return;
+        };
+        let is_in_doubt = entry.doubt.take().is_some();
+        if let Some(key) = entry.begun.take() {
+            self.ledger.end(&key);
+            if is_in_doubt {
+                self.ledger.lost(&key, now);
+            }
+        }
+    }
+
+    /// Refuse the announcements of the payload `id` that `barred` covers
+    /// until the block at `until` is past.
+    fn refuse_until(&mut self, id: Txid, barred: Barred, until: u32) {
+        if self.refused.len() >= MAX_REFUSED
+            && let Some(oldest) = self
+                .refused
+                .iter()
+                .min_by_key(|(_, until)| **until)
+                .map(|(refused, _)| *refused)
+        {
+            self.refused.remove(&oldest);
+        }
+        self.refused.insert((id, barred), until);
+    }
+
+    /// Whether the payload `id` is refused from all of `barred`.
+    fn is_refused(&self, id: &Txid, barred: &[Barred]) -> bool {
+        barred
+            .iter()
+            .any(|barred| self.refused.contains_key(&(*id, *barred)))
+    }
+
+    /// `message` from `peer`: sent by itself, or an answer.
+    pub fn on_message(&mut self, peer: PeerId, message: OutOfBandMessage, now: Instant) {
+        if !self.peers.contains_key(&peer) {
+            return;
+        }
+        match message {
+            OutOfBandMessage::Notes(notes) => {
+                for note in notes {
+                    // A bad signature ends the listening.
+                    if !self.peers.contains_key(&peer) {
+                        return;
+                    }
+                    self.on_note(peer, note, now);
+                }
+            }
+            OutOfBandMessage::Inventory(ids) => {
+                for id in ids {
+                    self.on_id(peer, id);
+                }
+            }
+            OutOfBandMessage::Payload(chunk) => self.on_chunk(peer, chunk, now),
+            OutOfBandMessage::NotFound(id) => self.on_not_found(peer, id, now),
+            // Answered from the shelf before they come here.
+            OutOfBandMessage::GetNotes | OutOfBandMessage::GetPayload { .. } => {}
+        }
+    }
+
+    /// A note `peer` sent: the cheapest checks first, the signature last.
+    fn on_note(&mut self, peer: PeerId, note: SignedClaim, now: Instant) {
+        let Some(tip) = &self.tip else {
+            return;
+        };
+        let claim = note.claim;
+        if note.purpose != Purpose::Note
+            || !expiry_is_open(claim.expiry, tip.next_height)
+            || claim.size < MIN_TRANSACTION_SIZE as u32
+            || u64::from(claim.size) > self.settings.max_payload_bytes
+        {
+            return;
+        }
+        let bar = self.settings.bar.bar(
+            u64::from(claim.size),
+            Duration::ZERO,
+            tip.reward,
+            tip.interval,
+            Route::Note,
+        );
+        if claim.fee < bar {
+            debug!(
+                "Note for {} claims {} sat, under {bar} sat",
+                claim.id, claim.fee
+            );
+            return;
+        }
+        let key = note.key_hash();
+        if self.is_refused(&claim.id, &[Barred::All, Barred::Notes, Barred::Key(key)]) {
+            return;
+        }
+        let source = Source {
+            peer,
+            size: Some(claim.size),
+        };
+        let mut is_known_key = false;
+        if let Some(entry) = self.entries.get_mut(&claim.id) {
+            if matches!(entry.stage, Stage::Live(_)) {
+                return;
+            }
+            // The same note from another peer: its signature is checked.
+            if entry
+                .wants
+                .iter()
+                .any(|want| want.peer_note() == Some(&note))
+            {
+                entry.add_source(source);
+                return;
+            }
+            let keys: Vec<KeyHash> = entry.wants.iter().filter_map(Want::peer_key).collect();
+            is_known_key = keys.contains(&key);
+            if keys.len() >= MAX_WANTS && !is_known_key {
+                return;
+            }
+        }
+        if self.key_allowance(&key, now).left() == 0 {
+            debug!("Note for {} by a key with nothing left", claim.id);
+            return;
+        }
+        if !self
+            .peers
+            .get_mut(&peer)
+            .is_some_and(|known| known.may_check(now))
+        {
+            debug!("Note for {} from {peer}: it sends too many", claim.id);
+            return;
+        }
+        if !note.is_signed(self.settings.genesis) {
+            self.shun(peer, now, "it sent a note with a bad signature");
+            return;
+        }
+        if let Some(entry) = self.entries.get_mut(&claim.id) {
+            entry.add_source(source);
+            // A key's first claim is the one it is held to.
+            if !is_known_key {
+                entry.wants.push_back(Want::Note(note));
+            }
+            return;
+        }
+        self.queue(claim.id, Want::Note(note), source);
+        self.trim_queue(now);
+    }
+
+    /// The payload id `id`, which `peer` serves, from an envelope if a
+    /// commit in the newest block names it.
+    fn on_id(&mut self, peer: PeerId, id: Txid) {
+        if self.is_refused(&id, &[Barred::All, Barred::Envelope]) {
+            return;
+        }
+        let Some(commit) = self.open_commit(&id) else {
+            // Each peer has room of its own, which no other can fill.
+            let ids = self.early.entry(peer).or_default();
+            if ids.len() < MAX_EARLY_IDS && !ids.contains(&id) {
+                ids.push(id);
+            }
+            return;
+        };
+        let want = Want::Envelope(commit);
+        let source = Source { peer, size: None };
+        let Some(entry) = self.entries.get_mut(&id) else {
+            self.queue(id, want, source);
+            return;
+        };
+        if matches!(entry.stage, Stage::Live(_)) {
+            return;
+        }
+        entry.add_source(source);
+        if entry.wants.contains(&want) {
+            return;
+        }
+        match entry.stage {
+            // The check under way is for the first of them.
+            Stage::Checking(_) | Stage::Unsettled(_) => entry.wants.push_back(want),
+            _ => entry.wants.push_front(want),
+        }
+    }
+
+    fn queue(&mut self, id: Txid, want: Want, source: Source) {
+        self.insert(id, want, vec![source], Stage::Queued, Vec::new());
+    }
+
+    fn insert(
+        &mut self,
+        id: Txid,
+        want: Want,
+        sources: Vec<Source>,
+        stage: Stage,
+        replies: Vec<Reply>,
+    ) {
+        self.arrivals += 1;
+        self.entries.insert(
+            id,
+            Entry {
+                wants: VecDeque::from([want]),
+                seen: self.arrivals,
+                sources,
+                stage,
+                begun: None,
+                doubt: None,
+                replies,
+            },
+        );
+    }
+
+    /// Keep at most [`MAX_QUEUED_NOTES`] notes waiting: the one that claims
+    /// the lowest fee goes, of the keys with more notes waiting than they may
+    /// lose if there are any. A claim costs nothing until it is checked, so
+    /// without that one key could push out everyone else's.
+    fn trim_queue(&mut self, now: Instant) {
+        let queued: Vec<(Txid, KeyHash, Rank)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| matches!(entry.stage, Stage::Queued))
+            .filter_map(|(id, entry)| Some((*id, entry.wants.front()?.peer_key()?, entry.rank())))
+            .collect();
+        if queued.len() <= MAX_QUEUED_NOTES {
+            return;
+        }
+        let mut waiting: HashMap<KeyHash, u64> = HashMap::new();
+        for (_, key, _) in &queued {
+            *waiting.entry(*key).or_default() += 1;
+        }
+        waiting.retain(|key, count| *count > self.key_allowance(key, now).left());
+        if let Some((last, ..)) = queued
+            .into_iter()
+            .max_by_key(|(_, key, rank)| (waiting.contains_key(key), *rank))
+        {
+            self.remove(&last, now);
+        }
+    }
+
+    fn key_allowance(&mut self, key: &KeyHash, now: Instant) -> Allowance {
+        let worth = self.work.worth(key);
+        self.ledger.allowance(key, worth, now)
+    }
+
+    /// Whether other nodes take a note by `key` now, as far as this node
+    /// can tell.
+    fn may_announce(&mut self, key: &KeyHash, now: Instant) -> Result<(), String> {
+        let allowance = self.key_allowance(key, now);
+        if allowance.weekly == 0 {
+            return Err(
+                "the note's key has no share in the last week that is deep enough to count"
+                    .to_string(),
+            );
+        }
+        if let Some(paused) = allowance.paused {
+            return Err(format!(
+                "a false claim pauses the note's key for {} more hours",
+                paused.as_secs().div_ceil(3_600)
+            ));
+        }
+        if allowance.left() == 0 {
+            return Err(format!(
+                "the note's key lost {} notes in the last week, all its shares allow",
+                allowance.lost
+            ));
+        }
+        Ok(())
+    }
+
+    /// This node's own note for `accepted`.
+    fn sign_own(&mut self, accepted: &Accepted, now: Instant) -> Result<SignedClaim, String> {
+        let next_height = self.next_height();
+        if next_height == 0 {
+            return Err("there is no template yet".to_string());
+        }
+        let Some(key) = &self.key else {
+            return Err("this node has no share key ([out_of_band] share_key_path)".to_string());
+        };
+        let claim = Claim {
+            id: accepted.id,
+            fee: accepted.fee,
+            size: u32::try_from(accepted.size).map_err(|_| "it is too large".to_string())?,
+            expiry: next_height - 1 + OWN_NOTE_BLOCKS,
+        };
+        let note = claim
+            .sign(Purpose::Note, key, self.settings.genesis)
+            .map_err(|error| error.to_string())?;
+        self.may_announce(&note.key_hash(), now)?;
+        Ok(note)
+    }
+
+    /// The note to announce `accepted` with for `want`: none for an
+    /// envelope, whose commit announces it. An error when it cannot be
+    /// announced.
+    fn note_for(
+        &mut self,
+        want: &Want,
+        accepted: &Accepted,
+        now: Instant,
+    ) -> Result<Option<SignedClaim>, String> {
+        match want {
+            Want::Own => self.sign_own(accepted, now).map(Some),
+            Want::Given(note) => {
+                if !is_true_of(&note.claim, accepted) {
+                    return Err(format!(
+                        "its note claims {} sat for {} bytes, it pays {} sat for {}",
+                        note.claim.fee, note.claim.size, accepted.fee, accepted.size
+                    ));
+                }
+                if !expiry_is_open(note.claim.expiry, self.next_height()) {
+                    return Err(format!(
+                        "its note expires at height {}, not in the next {MAX_EXPIRY_AHEAD} blocks",
+                        note.claim.expiry
+                    ));
+                }
+                self.may_announce(&note.key_hash(), now)?;
+                Ok(Some(note.clone()))
+            }
+            Want::Note(note) => {
+                if note.claim.expiry < self.next_height() {
+                    return Err("its note has expired".to_string());
+                }
+                Ok(Some(note.clone()))
+            }
+            Want::Envelope(commit) => {
+                if !self.is_open(commit) {
+                    return Err("the block after its commit's was found".to_string());
+                }
+                Ok(None)
+            }
+        }
+    }
+
+    /// The note to announce the payload `accepted` with from now on: that of
+    /// the first of its wants it can be announced for, which drops those
+    /// before it. The first reason why not, when there is none.
+    fn next_note(
+        &mut self,
+        accepted: &Accepted,
+        now: Instant,
+    ) -> Result<Option<SignedClaim>, String> {
+        let mut why_not = None;
+        loop {
+            let first = self
+                .entries
+                .get(&accepted.id)
+                .and_then(|entry| entry.wants.front().cloned());
+            let Some(want) = first else {
+                return Err(why_not.unwrap_or_else(|| "no true note announces it".to_string()));
+            };
+            match self.note_for(&want, accepted, now) {
+                Ok(note) => return Ok(note),
+                Err(why) if want.route() == Route::Local => {
+                    info!("Payload {} is not announced: {why}", accepted.id);
+                    why_not.get_or_insert(why);
+                }
+                Err(why) => {
+                    debug!("Payload {} is not announced: {why}", accepted.id);
+                    why_not.get_or_insert(why);
+                }
+            }
+            if let Some(entry) = self.entries.get_mut(&accepted.id) {
+                entry.wants.pop_front();
+            }
+        }
+    }
+
+    /// Tell every peer about the live payload `id`, except those that told
+    /// this node of it the same way.
+    fn announce(&mut self, id: &Txid, note: Option<SignedClaim>) {
+        let has_note = note.is_some();
+        let message = match note {
+            Some(note) => OutOfBandMessage::Notes(vec![note]),
+            None => OutOfBandMessage::Inventory(vec![*id]),
+        };
+        let told: Vec<PeerId> = self
+            .entries
+            .get(id)
+            .into_iter()
+            .flat_map(|entry| &entry.sources)
+            // One that sent the id alone knows of no note.
+            .filter(|source| source.size.is_some() || !has_note)
+            .map(|source| source.peer)
+            .collect();
+        let peers: Vec<PeerId> = self
+            .peers
+            .keys()
+            .filter(|peer| !told.contains(peer))
+            .copied()
+            .collect();
+        for peer in peers {
+            self.send(peer, message.clone());
+        }
+    }
+
+    /// The operator sent `payload`, to check, hold and announce.
+    pub fn on_submission(
+        &mut self,
+        payload: Payload,
+        announce: Announce,
+        reply: Reply,
+        now: Instant,
+    ) {
+        let id = payload.id();
+        let want = match announce {
+            Announce::Fast => Want::Own,
+            Announce::With(note) => {
+                if let Err(why) = self.note_names(&note, &payload) {
+                    let _ = reply.send(Err(Refused::FalseClaim(why)));
+                    return;
+                }
+                Want::Given(note)
+            }
+            Announce::Envelope => match self.open_commit(&id) {
+                Some(commit) => Want::Envelope(commit),
+                None => {
+                    let _ = reply.send(Err(Refused::no_commit(id)));
+                    return;
+                }
+            },
+        };
+        let Some(entry) = self.entries.get_mut(&id) else {
+            let check = check_of(&want, &payload);
+            self.insert(id, want, Vec::new(), Stage::Checking(payload), vec![reply]);
+            self.actions.push(check);
+            return;
+        };
+        match &entry.stage {
+            Stage::Live(accepted) => {
+                let _ = reply.send(Ok(Submitted {
+                    accepted: accepted.clone(),
+                    not_announced: None,
+                }));
+            }
+            Stage::Checking(_) => {
+                entry.wants.push_back(want);
+                entry.replies.push(reply);
+            }
+            Stage::Unsettled(_) => {
+                entry.wants.push_back(want);
+                let _ = reply.send(Err(Refused::NoVerdict {
+                    reason: "it waits for the node's verdict already".to_string(),
+                    kept: true,
+                }));
+            }
+            Stage::Queued | Stage::Fetching(_) | Stage::Fetched(_) => {
+                self.actions.push(check_of(&want, &payload));
+                entry.wants.push_front(want);
+                entry.stage = Stage::Checking(payload);
+                entry.replies.push(reply);
+                entry.doubt = None;
+                self.end_work(&id, now);
+            }
+        }
+    }
+
+    /// Whether `note` is signed and names `payload`.
+    fn note_names(&self, note: &SignedClaim, payload: &Payload) -> Result<(), String> {
+        if note.purpose != Purpose::Note || !note.is_signed(self.settings.genesis) {
+            return Err("the note is not signed for this share chain".to_string());
+        }
+        if note.claim.id != payload.id() {
+            return Err(format!(
+                "the note names {}, the payload is {}",
+                note.claim.id,
+                payload.id()
+            ));
+        }
+        Ok(())
+    }
+
+    /// A part of a payload from `peer`.
+    fn on_chunk(&mut self, peer: PeerId, chunk: Chunk, now: Instant) {
+        let id = chunk.id;
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let Stage::Fetching(fetch) = &mut entry.stage else {
+            return;
+        };
+        if fetch.peer != peer {
+            return;
+        }
+        let is_announced = match fetch.size {
+            Some(size) => chunk.size == size,
+            // The peer sent the id alone, and those that name it may differ
+            // on its size.
+            None => {
+                self.commits.contains_key(&(id, chunk.size))
+                    || entry
+                        .wants
+                        .iter()
+                        .any(|want| want.size() == Some(chunk.size))
+            }
+        };
+        if !is_announced {
+            debug!(
+                "Payload {id} has {} bytes at {peer}, not the size announced",
+                chunk.size
+            );
+            // The commit of a rival block may give it that size.
+            self.stalled(id, peer, now);
+            return;
+        }
+        fetch.size = Some(chunk.size);
+        let left = (chunk.size as usize).saturating_sub(fetch.bytes.len());
+        if chunk.offset as usize != fetch.bytes.len() || chunk.bytes.len() != left.min(CHUNK_BYTES)
+        {
+            self.shun(peer, now, "it sent another part of a payload than asked");
+            return;
+        }
+        fetch.bytes.extend_from_slice(&chunk.bytes);
+        if fetch.bytes.len() < chunk.size as usize {
+            fetch.asked = now;
+            let offset = fetch.bytes.len() as u32;
+            self.send(peer, OutOfBandMessage::GetPayload { id, offset });
+            return;
+        }
+        if let Some(peer) = self.peers.get_mut(&peer) {
+            peer.stalls = 0;
+        }
+        match Payload::from_bytes(id, &fetch.bytes) {
+            Ok(payload) => entry.stage = Stage::Fetched(payload),
+            Err(BytesError::WrongBytes) => {
+                self.shun(peer, now, "it sent other bytes than the payload it named");
+            }
+            Err(BytesError::NotAPayload(why)) => {
+                info!("Payload {id} is none: {why}");
+                self.all_claims_false(id, now);
+                self.remove(&id, now);
+            }
+        }
+    }
+
+    /// Every note for the payload `id` is a false claim: it can never be
+    /// mined.
+    fn all_claims_false(&mut self, id: Txid, now: Instant) {
+        let Some(entry) = self.entries.get(&id) else {
+            return;
+        };
+        let until = self.last_height_wanted(&entry.wants);
+        let keys: Vec<KeyHash> = entry.wants.iter().filter_map(Want::peer_key).collect();
+        self.refuse_until(id, Barred::All, until);
+        for key in keys {
+            self.false_claim(key, now);
+        }
+    }
+
+    /// Drop the wants of the payload `id` that `is_over` finds, and the
+    /// payload with its last. The work for a key whose want is dropped is
+    /// over.
+    fn drop_wants(&mut self, id: &Txid, now: Instant, is_over: impl Fn(&Want) -> bool) {
+        let Some(entry) = self.entries.get_mut(id) else {
+            return;
+        };
+        entry.wants.retain(|want| !is_over(want));
+        if entry.wants.is_empty() {
+            self.remove(id, now);
+        } else if let Some(key) = entry.begun
+            && !entry.wants.iter().any(|want| want.peer_key() == Some(key))
+        {
+            self.end_work(id, now);
+        }
+    }
+
+    /// The last height any of `wants` wants its payload at.
+    fn last_height_wanted<'a>(&self, wants: impl IntoIterator<Item = &'a Want>) -> u32 {
+        wants
+            .into_iter()
+            .map(|want| match want {
+                Want::Note(note) | Want::Given(note) => note.claim.expiry,
+                // Late after the next block.
+                Want::Own | Want::Envelope(_) => self.next_height(),
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// `key` signed a false claim: it is paused, and what it has waiting is
+    /// dropped.
+    fn false_claim(&mut self, key: KeyHash, now: Instant) {
+        warn!(
+            "Share key {} signed a false claim: its notes are ignored for a week",
+            hex::encode(key)
+        );
+        self.ledger.false_claim(&key, now);
+        let waiting: Vec<Txid> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| matches!(entry.stage, Stage::Queued))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in waiting {
+            self.drop_wants(&id, now, |want| want.peer_key() == Some(key));
+        }
+    }
+
+    /// `peer` does not serve the payload it announced: it is mined, spent
+    /// or expired there. Nobody's fault.
+    fn on_not_found(&mut self, peer: PeerId, id: Txid, now: Instant) {
+        let is_fetched_from = self.entries.get(&id).is_some_and(
+            |entry| matches!(&entry.stage, Stage::Fetching(fetch) if fetch.peer == peer),
+        );
+        if is_fetched_from {
+            self.fetch_failed(id, peer, false, now);
+        }
+    }
+
+    /// `peer` did not deliver the payload `id` as it was announced. It is at
+    /// fault after [`MAX_STALLS`] in a row.
+    fn stalled(&mut self, id: Txid, peer: PeerId, now: Instant) {
+        let stalls = self.peers.get_mut(&peer).map_or(0, |peer| {
+            peer.stalls += 1;
+            peer.stalls
+        });
+        if stalls >= MAX_STALLS {
+            self.shun(peer, now, "it left three payloads in a row undelivered");
+        } else {
+            self.fetch_failed(id, peer, true, now);
+        }
+    }
+
+    /// `peer` did not deliver the payload `id`. The next peer that announced
+    /// it is asked. Without one, a payload the peer should have had waits a
+    /// while for another peer, and one it no longer has is dropped.
+    fn fetch_failed(&mut self, id: Txid, peer: PeerId, should_have: bool, now: Instant) {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        entry.sources.retain(|source| source.peer != peer);
+        entry.stage = Stage::Queued;
+        if should_have && entry.sources.is_empty() && entry.doubt.is_none() {
+            let until = now + SOURCE_WAIT;
+            entry.doubt = Some(Doubt::Undelivered { until });
+        }
+    }
+
+    /// What became of a payload.
+    pub fn on_settled(&mut self, settled: Settled, now: Instant) {
+        let Settled { id, fate } = settled;
+        let Some(entry) = self.entries.get(&id) else {
+            return;
+        };
+        let is_checking = matches!(entry.stage, Stage::Checking(_));
+        let is_unsettled = matches!(entry.stage, Stage::Unsettled(_));
+        let is_live = matches!(entry.stage, Stage::Live(_));
+        match fate {
+            Fate::Accepted(accepted) if is_checking || is_unsettled => {
+                self.free_check(&id);
+                self.accept(id, accepted, now);
+            }
+            Fate::Refused(refused) if is_checking || is_unsettled => {
+                self.free_check(&id);
+                self.refuse(id, refused, now);
+            }
+            // The answer to another submission of it.
+            Fate::Accepted(_) | Fate::Refused(_) => {}
+            // What it met before the check under way.
+            _ if is_checking => {}
+            Fate::LostRace if is_unsettled || is_live => self.lost_race(id, now),
+            Fate::LostRace | Fate::Mined => {
+                let until = self.last_height_wanted(&entry.wants);
+                self.settle_doubt(&id, now);
+                self.refuse_until(id, Barred::All, until);
+                self.remove(&id, now);
+            }
+            Fate::Gone if is_unsettled || is_live => self.remove(&id, now),
+            Fate::Gone => {}
+        }
+    }
+
+    /// The service has room for another check.
+    fn free_check(&mut self, id: &Txid) {
+        if self.checking == Some(*id) {
+            self.checking = None;
+        }
+    }
+
+    /// A payload the service had taken or kept lost a coin it spends: one of
+    /// its key's allowance, whatever was in doubt before.
+    fn lost_race(&mut self, id: Txid, now: Instant) {
+        self.settle_doubt(&id, now);
+        let Some(entry) = self.entries.get(&id) else {
+            return;
+        };
+        let until = self.last_height_wanted(&entry.wants);
+        let key = match entry.wants.front() {
+            Some(Want::Own) => self.key.as_ref().map(TradeKey::pubkey_hash),
+            Some(Want::Given(note) | Want::Note(note)) => Some(note.key_hash()),
+            Some(Want::Envelope(_)) | None => None,
+        };
+        if let Some(key) = key {
+            self.ledger.lost(&key, now);
+        }
+        self.refuse_until(id, Barred::All, until);
+        self.remove(&id, now);
+    }
+
+    /// The service took the payload `id`: offer it to the pool, for the
+    /// first of its wants it can be announced for.
+    fn accept(&mut self, id: Txid, accepted: Accepted, now: Instant) {
+        self.settle_doubt(&id, now);
+        self.drop_false_claims(&accepted, now);
+        let announced = self.next_note(&accepted, now);
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        entry.answer(&Ok(Submitted {
+            accepted: accepted.clone(),
+            not_announced: announced.clone().err(),
+        }));
+        let stage = std::mem::replace(&mut entry.stage, Stage::Live(accepted));
+        match (announced, stage) {
+            (Ok(note), Stage::Checking(payload) | Stage::Unsettled(payload)) => {
+                self.shelf.put(id, payload.bytes(), note.clone());
+                self.announce(&id, note);
+            }
+            _ => self.remove(&id, now),
+        }
+    }
+
+    /// The payload `accepted` shows which peers' notes for it are not true.
+    /// Their keys are paused, checked with it or not.
+    fn drop_false_claims(&mut self, accepted: &Accepted, now: Instant) {
+        let Some(entry) = self.entries.get_mut(&accepted.id) else {
+            return;
+        };
+        let mut keys = Vec::new();
+        entry.wants.retain(|want| {
+            let Some(note) = want.peer_note() else {
+                return true;
+            };
+            let is_true = is_true_of(&note.claim, accepted);
+            if !is_true {
+                keys.push(note.key_hash());
+            }
+            is_true
+        });
+        for key in keys {
+            self.false_claim(key, now);
+        }
+    }
+
+    /// There is a verdict on the payload `id`: the work on it is over, and
+    /// what went wrong before no longer counts.
+    fn settle_doubt(&mut self, id: &Txid, now: Instant) {
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.doubt = None;
+        }
+        self.end_work(id, now);
+    }
+
+    /// The service did not take the payload `id`.
+    fn refuse(&mut self, id: Txid, refused: Refused, now: Instant) {
+        if let Refused::NoVerdict { kept, .. } = refused {
+            if let Some(entry) = self.entries.get_mut(&id) {
+                entry.answer(&Err(refused));
+                entry.stage = match std::mem::replace(&mut entry.stage, Stage::Queued) {
+                    Stage::Checking(payload) => Stage::Unsettled(payload),
+                    stage => stage,
+                };
+            }
+            if !kept {
+                self.remove(&id, now);
+            }
+            return;
+        }
+        let next_height = self.next_height();
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return;
+        };
+        let Some(front) = entry.wants.front().cloned() else {
+            return;
+        };
+        let key = front.peer_key();
+        let is_second_look = matches!(entry.doubt, Some(Doubt::TooEarly { .. }));
+        if matches!(refused, Refused::LostRace(_) | Refused::Rules(_))
+            && key.is_some()
+            && entry.replies.is_empty()
+            && !is_second_look
+        {
+            debug!("Payload {id} is looked at again after the next block: {refused}");
+            entry.doubt = Some(Doubt::TooEarly {
+                next_height: next_height + 1,
+            });
+            entry.stage = Stage::Queued;
+            return;
+        }
+        let wants = entry.wants.clone();
+        self.settle_doubt(&id, now);
+        let barred = match &refused {
+            // It needs no miner, or can have none.
+            Refused::AlreadyPublic(_) | Refused::Invalid(_) | Refused::NotAPayload(_) => {
+                Some(Barred::All)
+            }
+            Refused::FalseClaim(_) => key.map(Barred::Key),
+            // Its price, its timing, a rival or a coin not known yet: its
+            // other way in gets its own look.
+            _ if matches!(front, Want::Envelope(_)) => Some(Barred::Envelope),
+            _ => Some(Barred::Notes),
+        };
+        match (&refused, key) {
+            (Refused::Invalid(_) | Refused::NotAPayload(_), _) => self.all_claims_false(id, now),
+            (Refused::FalseClaim(_), Some(key)) => self.false_claim(key, now),
+            (Refused::AlreadyPublic(_), _) | (_, None) => {}
+            (_, Some(key)) => self.ledger.lost(&key, now),
+        }
+        if let Some(barred) = barred {
+            let covered = wants.iter().filter(|want| barred.covers(want));
+            self.refuse_until(id, barred, self.last_height_wanted(covered));
+        }
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.wants.pop_front();
+            entry
+                .wants
+                .retain(|want| !barred.is_some_and(|barred| barred.covers(want)));
+        }
+        if self.check_next_want(id, now) {
+            return;
+        }
+        debug!("Payload {id} refused: {refused}");
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.answer(&Err(refused));
+        }
+        self.remove(&id, now);
+    }
+
+    /// Have the payload `id`, whose bytes are here, checked for the first
+    /// want left that is not over and whose key has room for it. Returns
+    /// false when there is none.
+    fn check_next_want(&mut self, id: Txid, now: Instant) -> bool {
+        loop {
+            let first = self
+                .entries
+                .get(&id)
+                .and_then(|entry| entry.wants.front().cloned());
+            let Some(want) = first else {
+                return false;
+            };
+            let key = want.peer_key();
+            let has_room = !self.is_over(&want)
+                && key.is_none_or(|key| self.ledger.begin(&key, self.work.worth(&key), now));
+            let Some(entry) = self.entries.get_mut(&id) else {
+                return false;
+            };
+            if !has_room {
+                entry.wants.pop_front();
+                continue;
+            }
+            entry.begun = key;
+            match std::mem::replace(&mut entry.stage, Stage::Queued) {
+                Stage::Checking(payload) | Stage::Unsettled(payload) => {
+                    let is_local = matches!(want, Want::Own | Want::Given(_));
+                    if is_local {
+                        self.actions.push(check_of(&want, &payload));
+                        entry.stage = Stage::Checking(payload);
+                    } else {
+                        entry.stage = Stage::Fetched(payload);
+                    }
+                    return true;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Move the work on at `now`: give up on late peers, then hand the
+    /// service the next payload to check and fetch what there is room for.
+    pub fn advance(&mut self, now: Instant) {
+        let late: Vec<(Txid, PeerId)> = self
+            .entries
+            .iter()
+            .filter_map(|(id, entry)| match &entry.stage {
+                Stage::Fetching(fetch) if fetch.is_late(now) => Some((*id, fetch.peer)),
+                _ => None,
+            })
+            .collect();
+        for (id, peer) in late {
+            self.stalled(id, peer, now);
+        }
+        let given_up: Vec<Txid> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.is_given_up(now))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in given_up {
+            debug!("No peer delivered payload {id}");
+            self.remove(&id, now);
+        }
+        self.check_next(now);
+        self.fetch_next(now);
+        if self.is_ready()
+            && self
+                .asked
+                .is_none_or(|asked| now.duration_since(asked) >= ASK_EVERY)
+        {
+            self.ledger.forget_old(now);
+            // The one asked longest ago, never asked first.
+            if let Some(peer) = self
+                .peers
+                .iter()
+                .min_by_key(|(id, peer)| (peer.asked, **id))
+                .map(|(id, _)| *id)
+            {
+                self.ask(peer, now);
+            }
+        }
+    }
+
+    /// Hand the service the best payload that is here, one at a time: an
+    /// operator's own submissions do not wait behind the pool's.
+    fn check_next(&mut self, now: Instant) {
+        if self.checking.is_some() {
+            return;
+        }
+        let mut here: Vec<(Rank, Txid)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| matches!(entry.stage, Stage::Fetched(_)))
+            .map(|(id, entry)| (entry.rank(), *id))
+            .collect();
+        here.sort_unstable();
+        for (_, id) in here {
+            // One fetched for an envelope may go on for a note.
+            if !self.begin_work(&id, now) {
+                continue;
+            }
+            let Some(entry) = self.entries.get_mut(&id) else {
+                continue;
+            };
+            let Some(want) = entry.wants.front() else {
+                continue;
+            };
+            if let Stage::Fetched(payload) = std::mem::replace(&mut entry.stage, Stage::Queued) {
+                self.actions.push(check_of(want, &payload));
+                entry.stage = Stage::Checking(payload);
+                self.checking = Some(id);
+                return;
+            }
+        }
+    }
+
+    /// Start fetching the best payloads there is room for: envelopes' and
+    /// notes' each have their own, and a peer sends one of either at a time.
+    fn fetch_next(&mut self, now: Instant) {
+        if !self.is_ready() {
+            return;
+        }
+        let mut under_way = [0; 2];
+        let mut busy: Vec<(PeerId, bool)> = Vec::new();
+        for entry in self.entries.values().filter(|entry| entry.is_under_way()) {
+            let is_envelope = entry.is_envelope();
+            under_way[usize::from(is_envelope)] += 1;
+            if let Stage::Fetching(fetch) = &entry.stage {
+                busy.push((fetch.peer, is_envelope));
+            }
+        }
+        let next_height = self.next_height();
+        let mut queued: Vec<(Rank, Txid)> = self
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.is_due(next_height))
+            .map(|(id, entry)| (entry.rank(), *id))
+            .collect();
+        queued.sort_unstable();
+        for (_, id) in queued {
+            let Some(entry) = self.entries.get(&id) else {
+                continue;
+            };
+            let is_envelope = entry.is_envelope();
+            let room = match is_envelope {
+                true => MAX_ENVELOPE_FETCHES,
+                false => MAX_NOTE_FETCHES,
+            };
+            if under_way[usize::from(is_envelope)] >= room {
+                continue;
+            }
+            let Some(source) = entry
+                .sources
+                .iter()
+                .filter(|source| !busy.contains(&(source.peer, is_envelope)))
+                .min_by_key(|source| {
+                    self.peers
+                        .get(&source.peer)
+                        .map_or(u32::MAX, |peer| peer.stalls)
+                })
+                .copied()
+            else {
+                continue;
+            };
+            if !self.begin_work(&id, now) {
+                continue;
+            }
+            let Some(entry) = self.entries.get_mut(&id) else {
+                continue;
+            };
+            entry.stage = Stage::Fetching(Fetch {
+                peer: source.peer,
+                size: source.size,
+                bytes: Vec::new(),
+                started: now,
+                asked: now,
+            });
+            self.send(source.peer, OutOfBandMessage::GetPayload { id, offset: 0 });
+            busy.push((source.peer, is_envelope));
+            under_way[usize::from(is_envelope)] += 1;
+        }
+    }
+
+    /// Hold the work on the payload `id` against the key whose note is the
+    /// first that wants it; an envelope's is held against none. Returns false
+    /// when that key has no room for it now. A key with nothing left leaves
+    /// the payload to the next that announced it.
+    fn begin_work(&mut self, id: &Txid, now: Instant) -> bool {
+        let Some(entry) = self.entries.get(id) else {
+            return false;
+        };
+        let key = entry.wants.front().and_then(Want::peer_key);
+        let Some(key) = key.filter(|_| entry.begun != key) else {
+            return true;
+        };
+        if self.key_allowance(&key, now).left() == 0 {
+            self.drop_wants(id, now, |want| want.peer_key() == Some(key));
+            return false;
+        }
+        let worth = self.work.worth(&key);
+        if !self.ledger.begin(&key, worth, now) {
+            return false;
+        }
+        if let Some(entry) = self.entries.get_mut(id) {
+            entry.begun = Some(key);
+        }
+        true
+    }
+}
+
+/// Whether a note expiring at `expiry` is taken when the next block is at
+/// `next_height`: it can still be mined, and it ends within
+/// [`MAX_EXPIRY_AHEAD`] blocks of the tip.
+fn expiry_is_open(expiry: u32, next_height: u32) -> bool {
+    expiry >= next_height && expiry < next_height.saturating_add(MAX_EXPIRY_AHEAD)
+}
+
+/// Whether `claim` is true of the payload `accepted`: its exact size, and a
+/// fee it pays.
+fn is_true_of(claim: &Claim, accepted: &Accepted) -> bool {
+    u64::from(claim.size) == accepted.size && claim.fee <= accepted.fee
+}
+
+/// The check `want` asks for `payload`. The operator's own claims no fee; a
+/// claim at all has a payload held already answered as held.
+fn check_of(want: &Want, payload: &Payload) -> Action {
+    let claim = match want {
+        Want::Own => u32::try_from(payload.size()).ok().map(|size| Claim {
+            id: payload.id(),
+            fee: 0,
+            size,
+            expiry: u32::MAX,
+        }),
+        Want::Given(note) | Want::Note(note) => Some(note.claim),
+        Want::Envelope(_) => None,
+    };
+    Action::Check {
+        payload: payload.clone(),
+        route: want.route(),
+        claim,
+    }
+}
+
+#[cfg(test)]
+mod tests;

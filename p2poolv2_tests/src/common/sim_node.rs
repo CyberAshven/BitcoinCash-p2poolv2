@@ -295,6 +295,7 @@ async fn start_node_handle(
         pplns_window.clone(),
         None,
         None,
+        None,
     )
     .await
     .unwrap();

@@ -875,6 +875,135 @@ Share transactions ([03-share-format.md](03-share-format.md),
 Share transactions inside a share travel with the share body; sync does
 not fetch them separately.
 
+## 12a. Out-of-band payloads
+
+Only between nodes on message version 2 ([02](02-wire-messages.md) section
+6.16), and none of it touches a share or a coinbase: a port that stays at
+message version 1 skips this section. It is how nodes pass on Bitcoin Cash
+transactions that consensus allows and default relay refuses, so that every
+node can put them in its own templates. The reasons are in
+[out-of-band/design.md](../../out-of-band/design.md); the code is
+`lib/out_of_band/notes.rs` and `lib/out_of_band/notes/book.rs`. Values are
+the reference node's policy unless a MUST says otherwise.
+
+A payload is announced in one of two ways. A **note** is a claim signed with
+a share key. An **envelope** is a commit transaction in the newest Bitcoin
+Cash block that names the payload and burns a price for it
+([the commit format](../../out-of-band/design.md#2-envelope-anyone-always-paid)).
+
+### 12a.1 What a node offers
+
+A node MUST offer its peers only payloads that it holds and that passed its
+own checks: the rules of its out-of-band service, its bar, and a block
+proposal on its Bitcoin Cash node. So a payload that fails stops at the
+first node, and a peer answers for what it announces. It MUST serve the
+bytes of a payload it offers from the moment it announces it, and stops when
+the payload is mined, loses a coin or expires. An envelope's payload is
+offered until the next block only, unless a note announces it too.
+
+| When | What is sent | To |
+|---|---|---|
+| The node takes a payload | `Notes` with its note, or `Inventory` with its id for an envelope's | Every peer that takes these messages, except those that announced it the same way |
+| A peer's handshake gives message version 2 | `GetNotes`; and `Inventory` of the envelopes' payloads it holds, if any | That peer |
+| The node first knows both the template and the last week's share work | `GetNotes` | Every such peer |
+| Every 10 minutes | `GetNotes` | The peer asked longest ago |
+
+`GetNotes` waits until the node can judge a note, so a syncing node asks for
+none. The answer lists the 256 notes that claim the highest fees. A note
+passes from node to node unchanged: it carries no hop count and names no
+sender but its key.
+
+### 12a.2 What a node takes
+
+A note is dropped without an answer or a penalty unless it passes these
+checks, the cheapest first:
+
+1. Its purpose is a note.
+2. Its expiry is the next block's height or later, and at most 1,000 blocks
+   above the tip (`MAX_EXPIRY_AHEAD`).
+3. Its size is at least 65 bytes and at most what the node can hold.
+4. Its claimed fee reaches the node's bar for that size.
+5. The payload was not refused before, for every way in or for this one, and
+   is not held already.
+6. Its key has allowance left (12a.4).
+7. The peer has signature checks left: 512 at once, then 10 a second.
+8. The signature is the key's. A bad one is the peer's fault (12a.5).
+
+An id in `Inventory` is taken when a commit in the newest block names it and
+burns the node's price. An id may come before the node has that block, so it
+keeps up to 256 ids from each peer until the next block, and drops those
+that block's commits do not name.
+
+One payload may be announced by the notes of up to five keys and by an
+envelope. Each is judged by itself: one key's false claim does not keep out
+the payload another key announced truly.
+
+### 12a.3 Fetching
+
+The node asks a peer that announced the payload for its bytes with
+`GetPayload`, each time from the offset it has reached, one request after
+another. It fetches on the connection it already has with that peer, over
+TCP, Tor or I2P alike: a note names no address to fetch from.
+
+| Fetching | Value | Source in `lib/out_of_band/notes/book.rs` |
+|---|---|---|
+| Notes' payloads being fetched or waiting for their check | 4 | `MAX_NOTE_FETCHES` |
+| Envelopes' payloads, the same | 16 | `MAX_ENVELOPE_FETCHES` |
+| At one time from one peer | 1 for a note, 1 for an envelope | `fetch_next` |
+| Time for one `GetPayload` | 15 s | `CHUNK_DEADLINE` |
+| Time for a whole payload | 60 s, and 1 s for each 32 KiB | `FETCH_DEADLINE`, `FETCH_BYTES_PER_SECOND` |
+| Notes waiting to be fetched | 256; past that the lowest claimed fee is dropped, first of the keys with more notes waiting than allowance left | `MAX_QUEUED_NOTES` |
+| Checks at one time | 1 | `check_next` |
+
+Envelopes go first, by the amount burned, because their bytes are late after
+the next block; then notes, by claimed fee. When a peer does not deliver,
+the next one that announced the payload is asked. When none is left, the
+payload waits 120 s for another peer to announce it.
+
+### 12a.4 A key's work and its allowance
+
+A note counts only if its key found shares. The work of a key is counted in
+weak shares' worth over the 60,480 share heights that end 100 below the
+confirmed tip, weak shares and uncles included, by the `miner_address` in
+each header, whoever holds the payout right since (`ShareWork`,
+`lib/out_of_band/work.rs`). Nodes on the same chain count the same.
+
+A key may send any number of notes whose payloads are mined. It loses one of
+an allowance of two for each weak share's worth when a note of its made the
+node work for nothing: the payload lost a coin to another spend, broke one
+of the node's rules, missed its bar once measured, or was never delivered.
+Notes under way never outnumber what is left. A payload that turned out to
+be public already or mined costs nothing. A false claim, one whose payload
+is no valid transaction, has another size or pays less than claimed, pauses
+the key for a week. Lost notes count for a week too.
+
+A lost coin or a broken rule may be this node's own lag, so the payload is
+fetched and checked once more after the next block before its key pays.
+
+The count is each node's own, in memory, and never sent (`Ledger`,
+`lib/out_of_band/ledger.rs`).
+
+### 12a.5 A peer at fault
+
+A peer is at fault when it sends a note with a bad signature, bytes that do
+not hash to the payload's id, or another part of a payload than it was asked
+for, or when it leaves three payloads in a row undelivered. The node then
+ignores its `OutOfBand` messages for a day. It SHOULD NOT disconnect it for
+this, and the reference node does not: they go on exchanging shares.
+
+```text
+Node A (took payload p)        Node B                         Node C
+   |-- Notes(note of p) ------>|                                |
+   |<------------------- Ack --|                                |
+   |                           | bar, key, signature            |
+   |<-- GetPayload(p, 0) ------|                                |
+   |--- Payload(p, 0) -------->|                                |
+   |<-- GetPayload(p, 262144) -|                                |
+   |--- Payload(p, 262144) --->|                                |
+   |                           | hash, rules, proposal, bar     |
+   |                           |-- Notes(note of p) ----------->|
+```
+
 ## 13. Stratum: waiting for sync
 
 With `[stratum] wait_for_chain_sync = true`, the default
@@ -912,6 +1041,9 @@ timers of this section:
 | Pending body age | 600 s | `block_receiver.rs:54` | Policy |
 | Held weak share age | 480 s | `weak_pool.rs:97` | Policy |
 | Stratum sync check | 1 s | `server.rs:389` | Policy |
+| Out-of-band notes asked for | 10 min, one peer at a time | `ASK_EVERY`, `lib/out_of_band/notes/book.rs` | Policy |
+| Out-of-band payload timeout | 15 s a request; 60 s and 1 s for each 32 KiB in all | `CHUNK_DEADLINE`, `FETCH_DEADLINE`, same file | Policy |
+| Out-of-band messages of a peer at fault ignored | 24 h | `SHUN_SPAN`, same file | Policy |
 
 What a compatible peer MUST do to interoperate:
 
@@ -931,6 +1063,8 @@ What a compatible peer MUST do to interoperate:
 - List exactly `weak_count` distinct weak share hashes in a compact relay,
   prefilling only listed ones.
 - Not relay a weak share that fails its checks.
+- On message version 2, answer every `OutOfBand` request, and offer only
+  payloads that it holds and that passed its own checks (section 12a).
 
 ## Open questions
 

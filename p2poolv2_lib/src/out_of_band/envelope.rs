@@ -25,13 +25,19 @@
 //! first, up to a cap on the bytes they claim; a commit that burns less
 //! than the node's price for the size it claims is ignored.
 //!
+//! A commit names its payload by id and size together. Those of one block
+//! that name the same are taken as one, with the most any of them burned and
+//! the latest expiry; one that gives the id another size stands beside them.
+//! So nobody voids an envelope by burning more for its id under a false size
+//! or a short expiry.
+//!
 //! [`Payload::id`]: crate::out_of_band::payload::Payload::id
 
 use crate::out_of_band::payload::MIN_TRANSACTION_SIZE;
 use bitcoin::hashes::{Hash, sha256d};
 use bitcoin::opcodes::all::OP_RETURN;
 use bitcoin::{BlockHash, ScriptBuf, Transaction, Txid};
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// The tag that starts a commit's data, as in the lab.
 pub const ENVELOPE_TAG: [u8; 4] = *b"P194";
@@ -154,6 +160,11 @@ pub struct Commit {
 }
 
 impl Commit {
+    /// What names its payload: the id and the size together.
+    pub fn named(&self) -> (Txid, u32) {
+        (self.note.id, self.note.size)
+    }
+
     /// This commit's same-block draw key ([`draw_key`]).
     pub fn draw_key(&self) -> [u8; 32] {
         draw_key(self.block, self.note.id)
@@ -177,8 +188,9 @@ impl Commit {
 /// [`MAX_EXPIRY_AHEAD`] blocks ahead, that claim at least
 /// [`MIN_TRANSACTION_SIZE`] bytes and burn at least the price of what they
 /// claim. They are taken in order of the amount burned, highest first, the
-/// earlier in the block at the same amount, one per payload, skipping any
-/// that would take the bytes claimed past the cap.
+/// earlier in the block at the same amount, skipping any that would take the
+/// bytes claimed past the cap. Those that name the same id and size count
+/// once, with the latest expiry among them.
 pub fn read_commits(
     transactions: &[Transaction],
     block: BlockHash,
@@ -208,20 +220,24 @@ pub fn read_commits(
         .collect();
     // A stable sort keeps block order at the same amount.
     commits.sort_by_key(|commit| std::cmp::Reverse(commit.burned));
-    let mut named = HashSet::new();
+    let mut taken: Vec<Commit> = Vec::new();
+    let mut named: HashMap<(Txid, u32), usize> = HashMap::new();
     let mut claimed = 0u64;
-    commits.retain(|commit| {
-        let size = u64::from(commit.note.size);
-        if named.contains(&commit.note.id)
-            || claimed.saturating_add(size) > settings.max_claimed_bytes_per_block
-        {
-            return false;
+    for commit in commits {
+        if let Some(first) = named.get(&commit.named()) {
+            let expiry = &mut taken[*first].note.expiry;
+            *expiry = (*expiry).max(commit.note.expiry);
+            continue;
         }
-        named.insert(commit.note.id);
+        let size = u64::from(commit.note.size);
+        if claimed.saturating_add(size) > settings.max_claimed_bytes_per_block {
+            continue;
+        }
         claimed += size;
-        true
-    });
-    commits
+        named.insert(commit.named(), taken.len());
+        taken.push(commit);
+    }
+    taken
 }
 
 #[cfg(test)]

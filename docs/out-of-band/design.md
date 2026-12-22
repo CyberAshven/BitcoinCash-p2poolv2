@@ -122,6 +122,11 @@ pool node.
   a list of txids would fit only six.
 - One commit per transaction. The data limit, 223 bytes, is a total over all
   data outputs, so several commits in one transaction would share it.
+- A commit names its payload by txid and size together. Commits in one block
+  that name the same are one, with the highest burn and the latest expiry
+  among them; one that gives the txid another size stands beside them. So
+  nobody voids an envelope by burning more for its txid under a false size or
+  a short expiry.
 - **The price is burned.** The sender puts the price in the data output's
   value, so nobody gets it, not even a miner who mines his own commits. It
   adds no bytes: the data output is there anyway, and the commit was 240
@@ -386,10 +391,10 @@ pay the pool.
 - Fast follows the key that did the work: the `miner_address` in each share
   header, weak shares included. Bought payout rights do not count, or Fast
   could be bought without mining.
-- Work is counted over the last week of shares (60,480 shares), below a
-  fixed depth such as the 100-share maturity point, so every listener reaches
-  the same answer. Nodes keep whole weak shares for about 14 days, so the
-  week is always there.
+- Work is counted over the last week of shares (60,480 share heights), below
+  a fixed depth, the 100-share maturity point, so every listener reaches the
+  same answer. Uncles count too. Nodes keep whole weak shares for about 14
+  days, so the week is always there.
 - An announcement made while the key had work in the last week stays valid
   until its own expiry, even if that work later ages out.
 - A key may send any number of notes. A note whose transaction is mined, or
@@ -403,6 +408,13 @@ pay the pool.
   consensus failure counts as a false claim; a signer who saw the
   transaction checked it first, so only a liar pays. Without the split, no
   one would relay for others.
+- What one listener's own settings refuse (its input cap, or its bar once the
+  check is timed) and a payload that no peer delivers use one of the
+  allowance too. That is no lie, since a signer cannot know every node's
+  settings, but it made the listener work for nothing.
+- A coin that seems spent, or a rule that seems broken, may only mean that the
+  listener is a block behind the signer. It looks once more after the next
+  block before the key pays.
 - A relayer that signed blind shifts a false-claim penalty to the asker by
   showing the asker's signed swap request for the same txid, fee and size;
   that key loses Fast instead, and a lost race uses that key's allowance.
@@ -428,8 +440,10 @@ pay the pool.
   waits, it is never refused.
 - When a transaction carried in an envelope conflicts with the mempool, the
   sidecar sends the double-spend proof as soon as it reads the envelope.
-- Announcements between pool peers are a new message. They need a message tag
-  or a protocol-version bump, not a share-chain rule change.
+- Announcements between pool peers are a new message, type 18 of P2P message
+  version 2. A node sends it only to peers that give version 2 in their
+  handshake, so older nodes never see it and keep peering. It is not a
+  share-chain rule change. See [Between pool nodes](#between-pool-nodes).
 
 ## What the out-of-band service does
 
@@ -478,6 +492,51 @@ Whatever way a transaction came in:
 - One block proposal with the whole package is the validity check.
 - All or nothing, with caps on count and bytes. The lab caps a package at 25
   transactions.
+
+### Between pool nodes
+
+How nodes pass payloads to each other, and why. The bytes, the limits and the
+order of a node's checks are in the porting specification
+([02](../porting/spec/02-wire-messages.md) section 6.16,
+[08](../porting/spec/08-sync-and-relay.md) section 12a).
+
+- **A node offers only what it took itself.** Its own service checked the
+  payload first: rules, block proposal, bar. So a payload that fails stops at
+  the first node, and an honest node can answer for everything it announces.
+- **The cheapest checks come first.** A listener drops a note for its expiry,
+  its size, its claimed fee or its key's allowance before it checks the
+  signature, and checks only so many signatures for one peer. It fetches
+  nothing before the signature holds.
+- **The listener fetches the bytes,** in parts of at most 256 KiB, on the
+  connection it already has with a peer that announced them. A note names no
+  address to fetch from, so nobody can point the pool's nodes at someone
+  else, and a peer on Tor or I2P is asked over Tor or I2P.
+- **Whoever is at fault pays.** A peer that sends a note with a bad signature,
+  bytes that are not the payload's, or nothing three times in a row is not
+  listened to about payloads for a day. Its shares still count: the
+  connection stays, and its address is not banned, since many peers can share
+  one address behind Tor or I2P. A key pays for what it signed
+  ([Ticket rules](#ticket-rules)).
+- **One false announcement does not keep a payload out.** The notes of up to
+  five keys and an envelope may announce the same payload. Each is judged by
+  itself, and a payload that one peer does not deliver is asked of the next.
+- **Envelopes first, by the amount burned,** because their bytes are late after
+  the next block; then notes, by claimed fee. Each kind has fetches of its
+  own, so slow notes do not hold up an envelope. The service checks one
+  payload of the pool's at a time, and the operator's own do not wait behind
+  them.
+- **Nodes ask for what they missed.** A node asks a peer for its notes when the
+  peer joins, and one peer every ten minutes after that.
+- **The node signs with a key its operator gives it** (`share_key_path`) and
+  never makes one. A node without a key still takes the pool's payloads and
+  passes them on. Its own notes end 990 blocks ahead, ten short of the limit
+  since other nodes may be behind it, and are signed again while the
+  transaction is still held.
+
+**Known limit.** A miner with enough work in the week can announce payloads
+that its own peers deliver slowly or not at all, and so hold up other notes
+at the nodes it connects to. Each one uses its allowance, and three in a row
+end the listening to that peer. Envelopes are not held up.
 
 ### Template sources
 
@@ -691,7 +750,9 @@ what the pool earns together.
   a mistake should last, and four weeks is too long if something goes wrong.
 - **Deadlines:** how short "a short deadline" is for the bytes of a blind
   note.
-- **Canonical bytes** for the signed announcement and the swap request.
+- **Canonical bytes** for the swap request. Those of the signed announcement
+  are settled ([02](../porting/spec/02-wire-messages.md) section 6.16), and
+  its `purpose` byte leaves room for the request.
 - **Relay swap details:** how much credit a new key starts with, the timeout
   before asking another relayer.
 - **Fast and private together,** later and only if senders ask. The node
@@ -748,3 +809,6 @@ what the pool earns together.
 | 18 Dec 2026 | Build, PR #297 | Double-spend proofs: no node gives the message name, by RPC or P2P, so it is a setting defaulting to `dsproof-beta` (BCHN, Knuth and Flowee); each proof goes to the service's own node over `node_p2p_address` on a connection of its own, ended by a ping and its pong; a proof is made only when the confirmed coin is P2PKH, as BCHN scores a peer that sends a proof it finds invalid; one proof per coin; none once the public spend is mined |
 | 20 Dec 2026 | Build, PR #297 | Rival envelopes: an earlier commit block beats a later one, and within one block the lowest double SHA-256 of the confirming block hash and the payload id (both 32 bytes in internal byte order, compared byte by byte) wins; a rival counts only once its bytes arrive on time and pass every check including the bar; a displaced loser is dropped with clean jobs and forgotten, not kept waiting; a later commit extending expiry keeps the original confirming block and height |
 | 20 Dec 2026 | Build, PR #297 | Envelope mempool proofs: commits carry no inputs or signatures, so proofs fire when the envelope bytes arrive (or while unchecked). The service caches recent public spends from the live feed (4 MB, cleared as blocks mine them) so conflicts between template refreshes still find the payment, checks every conflicting input, and verifies both P2PKH signatures locally before sending so a forged payload cannot score the node |
+| 22 Dec 2026 | Build, PR #297 | An envelope's commit names its payload by id and size together: commits in one block that name the same are one, with the highest burn and the latest expiry, and one with another size stands beside them, so a false commit voids nobody's envelope |
+| 22 Dec 2026 | Build, PR #297 | A note is a signed claim of 147 or 179 bytes: version, purpose, id, fee, size, expiry, the share key's public key and a Bitcoin Cash Schnorr signature. The signature covers the share chain's genesis hash, so a note holds on one network and is never a transaction's signature. Type 18 of P2P message version 2, so nodes on version 1 keep peering and no flag day is needed |
+| 22 Dec 2026 | Build, PR #297 | Between pool nodes: a node offers only what its own service took; the listener fetches in parts on the connection it has; a peer at fault is not listened to about payloads for a day, with no disconnection and no address ban. Work is counted over the 60,480 share heights that end 100 below the tip, uncles and weak shares included. The allowance is two for each weak share's worth, used by a lost race, by what only the listener's own settings refuse and by a payload no peer delivers, after one more look at the next block. The node signs with a key its operator supplies (`share_key_path`), or the note is signed elsewhere (`p2poolv2_cli out-of-band sign-note`) |

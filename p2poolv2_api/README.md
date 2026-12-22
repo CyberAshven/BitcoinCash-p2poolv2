@@ -50,6 +50,8 @@ their own `unauthorized` indicator.
 - [GET /payout_trees](#get-payout_trees) -- Payout trees of found blocks (Bitcoin Cash)
 - [GET /payout_tree](#get-payout_tree) -- One payout tree with its transactions (Bitcoin Cash)
 - [POST /share_transaction](#post-share_transaction) -- Submit a signed share transaction (Bitcoin Cash)
+- [POST /out_of_band](#post-out_of_band) -- Hand in a transaction default relay refuses (Bitcoin Cash)
+- [GET /out_of_band](#get-out_of_band) -- What the out-of-band service holds and trades (Bitcoin Cash)
 - [GET /peers](#get-peers) -- Connected peers
 - [GET /pplns_shares](#get-pplns_shares) -- PPLNS accounting data
 - [WebSocket /ws](#websocket-ws) -- Real-time event subscriptions
@@ -418,6 +420,47 @@ of transaction.
 **Response:** `{"txid": "...", "status": "accepted"}`, or `"already_in_pool"`
 when the node had it. A transaction that breaks a rule gets 400 with the
 rule in `error`; a Bitcoin node, which keeps no pool, answers 503.
+
+### POST /out_of_band
+
+Bitcoin Cash: hand this node a transaction, or a package of them, that
+consensus allows but default relay refuses. The node's out-of-band service
+checks it, prices it and mines it in the node's templates for its own fee
+(`docs/out-of-band/`). Always behind the login, also on a node whose share
+chain pages are public.
+
+**Request:**
+
+| Field          | Type       | Description                                         |
+|----------------|------------|-----------------------------------------------------|
+| `transactions` | `[string]` | Signed transactions, consensus serialized, in hex, parent first: one, or a package of up to 25 |
+| `announce`     | `string`   | `"fast"`: tell the pool with a note this node signs (`[out_of_band] share_key_path`) |
+| `note`         | `string`   | Tell the pool with this note, in hex, as `p2poolv2_cli out-of-band sign-note` prints it |
+| `envelope`     | `bool`     | It came in an envelope: a commit in the newest block names it |
+
+Give at most one of the last three. With none of them the transaction stays
+on this node.
+
+**Response:** `id` (the txid, or the package's hash), `txids`, `size`, `fee`,
+`bar` (the least it had to pay), `check_ms` and `placed`: `"held"`, or
+`"waiting"` while the store is full of transactions that pay as much per byte
+or more. `not_announced`, when present, says why the pool was not told of a
+transaction the node took. A refused transaction gets 400 with the reason in
+`error`. 503 means no verdict yet: the node keeps the transaction and checks
+it again with the next template, unless `error` says to send it again. A node
+without the service answers 503 too.
+
+### GET /out_of_band
+
+What the service holds: `held`, `held_bytes`, `held_fees`, `largest_fee`,
+`in_work` (in the jobs miners have now), `waiting`, `waiting_bytes`,
+`largest_waiting_fee`, `unchecked` and `unchecked_bytes` (no verdict yet).
+Under `notes`, what the node trades with the pool: `peers` that take these
+messages, and the transactions `queued`, `under_way` (being fetched or
+checked) and `live` (offered to the pool). A node with a share key adds
+`own_key`: its `key_hash`, the `worth` of its work in the last week in weak
+shares, the notes it `lost`, the `allowance_left`, and `paused_seconds` while
+a false claim pauses it. Behind the login, like the submission.
 
 ### GET /peers
 

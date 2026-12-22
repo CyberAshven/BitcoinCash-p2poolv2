@@ -188,3 +188,67 @@ fn a_transaction_without_outputs_is_refused() {
         Err(PayloadError::NoInputsOrOutputs(0))
     );
 }
+
+/// A lone transaction's bytes, and a package's one after another, make the
+/// same payload again under its id.
+#[test]
+fn a_payload_is_read_back_from_its_bytes() {
+    let parent = tx(&[coin(1, 0)], &[5_000, 4_000]);
+    let child = tx(&[OutPoint::new(parent.compute_txid(), 1)], &[3_000]);
+    for transactions in [vec![parent.clone()], vec![parent, child]] {
+        let payload = Payload::from_transactions(transactions).unwrap();
+        let bytes = payload.bytes();
+        assert_eq!(bytes.len() as u64, payload.size());
+        assert_eq!(
+            Payload::from_bytes(payload.id(), &bytes),
+            Ok(payload.clone())
+        );
+
+        // One byte more, one less or one changed: other bytes, the fault of
+        // whoever sent them.
+        let mut longer = bytes.clone();
+        longer.push(0);
+        let mut changed = bytes.clone();
+        let last = changed.len() - 1;
+        changed[last] ^= 1;
+        for wrong in [&longer[..], &bytes[..last], &changed[..], &[]] {
+            assert_eq!(
+                Payload::from_bytes(payload.id(), wrong),
+                Err(BytesError::WrongBytes)
+            );
+        }
+    }
+}
+
+/// Bytes that hash to the id and are no payload are the fault of whoever
+/// named the id.
+#[test]
+fn bytes_that_match_their_id_and_are_no_payload_are_told_apart() {
+    let junk = [0xab; 100];
+    assert_eq!(
+        Payload::from_bytes(Txid::hash(&junk), &junk),
+        Err(BytesError::NotAPayload(PayloadError::NotATransaction(0)))
+    );
+
+    // A child before its parent, under the hash of the txids in that order.
+    let parent = tx(&[coin(1, 0)], &[5_000]);
+    let child = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[3_000]);
+    let id = id_of(&[child.compute_txid(), parent.compute_txid()]);
+    let bytes = [serialize(&child), serialize(&parent)].concat();
+    assert_eq!(
+        Payload::from_bytes(id, &bytes),
+        Err(BytesError::NotAPayload(PayloadError::ChildBeforeParent(0)))
+    );
+}
+
+/// A Bitcoin witness encoding has the txids of the transaction without its
+/// witness; its bytes are not the payload's.
+#[test]
+fn a_witness_put_into_a_package_makes_other_bytes() {
+    let parent = tx(&[coin(1, 0)], &[5_000]);
+    let mut child = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[3_000]);
+    let id = id_of(&[parent.compute_txid(), child.compute_txid()]);
+    child.input[0].witness.push([1, 2, 3]);
+    let bytes = [serialize(&parent), serialize(&child)].concat();
+    assert_eq!(Payload::from_bytes(id, &bytes), Err(BytesError::WrongBytes));
+}

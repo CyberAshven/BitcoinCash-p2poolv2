@@ -289,6 +289,24 @@ pub async fn handle_request<C: Send + Sync + 'static, T: TimeProvider + Send + S
             )
             .await
         }
+        Message::OutOfBand(message) => {
+            let response = match &ctx.notes {
+                Some(notes) => notes.answer(ctx.peer, message),
+                None => message.answer_without_service(),
+            };
+            if let Err(error) = ctx
+                .swarm_tx
+                .send(SwarmSend::Response(ctx.response_channel, response))
+                .await
+            {
+                error!(
+                    "Failed to answer out-of-band message of {}: {error}",
+                    ctx.peer
+                );
+                return Err(format!("Failed to answer out-of-band message: {error}").into());
+            }
+            Ok(())
+        }
         other => {
             debug!("Unexpected request type {other}");
             Ok(())

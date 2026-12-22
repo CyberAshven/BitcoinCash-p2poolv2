@@ -197,6 +197,30 @@ impl WaitingSet {
         Some(waiting)
     }
 
+    /// Stop keeping every payload that holds one of `txids`, and return
+    /// them: a block mined them.
+    pub fn remove_holding(&mut self, txids: &[Txid]) -> Vec<HeldPayload> {
+        let mined: HashSet<Txid> = txids.iter().copied().collect();
+        let ids: Vec<Txid> = self
+            .in_look_order()
+            .into_iter()
+            .filter(|id| {
+                self.get(id).is_some_and(|waiting| {
+                    waiting
+                        .payload
+                        .payload
+                        .txids()
+                        .iter()
+                        .any(|txid| mined.contains(txid))
+                })
+            })
+            .collect();
+        ids.iter()
+            .filter_map(|id| self.remove(id))
+            .map(|waiting| waiting.payload)
+            .collect()
+    }
+
     /// The ids in the order second looks take them: first seen first, then
     /// the higher fee.
     pub fn in_look_order(&self) -> Vec<Txid> {

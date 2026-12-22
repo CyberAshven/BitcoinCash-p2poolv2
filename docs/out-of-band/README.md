@@ -12,9 +12,12 @@ This is design and code, tracked in
 [issue #194](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194).
 The out-of-band service is built into the node: a transaction handed to it is
 checked, priced and mined, and so is one whose envelope commit is in the
-newest block. Notes, and passing envelope bytes between pool nodes, are not
-built yet, and getting P2Pool running on mainnet stays first. Nothing here is a
-consensus change or a share-chain rule.
+newest block. Pool nodes tell each other about both, by a note signed with a
+share key (**Fast**, below) or by the envelope's commit, so what one node
+takes can be mined by all of them. Not built yet: the relay swap behind
+**Private**, relaying for others, a wallet handing envelope bytes to pool
+nodes by itself, and the operator pages. Getting P2Pool running on mainnet
+stays first. Nothing here is a consensus change or a share-chain rule.
 
 ## Who does what, in plain words
 
@@ -219,7 +222,7 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 | [Lab results](lab.md) | What toorik2's regtest lab proved, with the measured numbers, and how to run it again |
 | [Build plan](build-plan.md) | The work in order, as checklists. Done items link their evidence |
 
-## Status on 17 December 2026
+## Status on 22 December 2026
 
 - The design is settled in the issue body and in the
   [reply of 10 December](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7615998354).
@@ -273,8 +276,22 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   regtest a mined commit lets its refused transaction in and the next block
   mines it, same-block rivals settle by the draw, and a conflicting envelope
   puts the proof on BCHN byte for byte.
-- Not built yet: notes and passing envelope bytes between pool nodes, and the
-  operator pages. The order is in [Build plan](build-plan.md).
+- Between pool nodes: nodes on P2P message version 2 pass on the notes and the
+  envelope bytes they took, and only those. A note counts while its key found
+  shares in the last week, 100 shares deep, weak shares and uncles included.
+  A key may lose two notes for each weak share's worth of that work, and a
+  false claim pauses it for a week. With `share_key_path` set the node signs
+  the note of a transaction handed to it with `"announce": "fast"`;
+  `p2poolv2_cli out-of-band sign-note` signs one where the key is kept, for
+  `"note"`. On BCHN regtest, a note's transaction and an envelope's each go
+  from the pool node they were handed to into a block of another one's work.
+  The bytes and the limits are in the porting specification
+  ([02](../porting/spec/02-wire-messages.md) section 6.16,
+  [08](../porting/spec/08-sync-and-relay.md) section 12a).
+- Not built yet: the relay swap behind Private, relaying for others, the
+  wallet's side of an envelope (finding pool nodes and handing them the
+  bytes), and the operator pages. The order is in
+  [Build plan](build-plan.md).
 
 ## Picking up this work
 

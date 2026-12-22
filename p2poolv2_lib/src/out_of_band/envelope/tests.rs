@@ -173,26 +173,45 @@ fn commits_are_taken_by_amount_burned_up_to_the_claimed_bytes_cap() {
     assert!(read(&[commit(4, note(4, 1_000), 50_000)], &whole).is_empty());
 }
 
+/// Commits that name one payload are one, with the most any of them burned
+/// and the latest expiry: burning more for it cannot cut its time short.
 #[test]
-fn one_commit_per_payload_the_highest_burn_then_the_earliest() {
-    let settings = EnvelopeSettings::default();
-    let cheap = commit(1, note(1, 1_000), 1_000);
-    let dear = commit(2, note(1, 1_000), 2_000);
-    let commits = read(&[cheap.clone(), dear], &settings);
-    assert_eq!(commits.len(), 1);
-    assert_eq!(commits[0].burned, 2_000);
-
-    let later = Note {
-        expiry: HEIGHT + 9,
+fn commits_that_name_the_same_payload_are_one() {
+    let settings = EnvelopeSettings {
+        max_claimed_bytes_per_block: 1_000,
+        ..EnvelopeSettings::default()
+    };
+    let until = |expiry: u32| Note {
+        expiry,
         ..note(1, 1_000)
     };
-    let commits = read(&[cheap, commit(3, later, 1_000)], &settings);
+    let short = commit(1, until(HEIGHT + 1), 3_000);
+    let long = commit(2, until(HEIGHT + 9), 1_000);
+    let middle = commit(3, until(HEIGHT + 6), 2_000);
+    let commits = read(&[long, short, middle], &settings);
     assert_eq!(commits.len(), 1);
-    assert_eq!(
-        commits[0].note.expiry,
-        HEIGHT + 6,
-        "the earlier in the block"
-    );
+    assert_eq!(commits[0].burned, 3_000);
+    assert_eq!(commits[0].note, until(HEIGHT + 9));
+}
+
+/// A commit that gives an id another size names another payload: it stands
+/// beside the true one, and its bytes count too.
+#[test]
+fn a_commit_with_another_size_stands_beside_the_true_one() {
+    let truth = commit(1, note(1, 1_000), 1_000);
+    let rival = commit(2, note(1, 999), 9_000);
+    let sizes = |cap: u64| -> Vec<u32> {
+        let settings = EnvelopeSettings {
+            max_claimed_bytes_per_block: cap,
+            ..EnvelopeSettings::default()
+        };
+        read(&[truth.clone(), rival.clone()], &settings)
+            .iter()
+            .map(|commit| commit.note.size)
+            .collect()
+    };
+    assert_eq!(sizes(1_999), vec![999, 1_000]);
+    assert_eq!(sizes(1_998), vec![999]);
 }
 
 #[test]

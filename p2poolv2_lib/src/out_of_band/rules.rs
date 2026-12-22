@@ -50,14 +50,6 @@ pub enum Refusal {
     SighashUtxos { transaction: usize, input: usize },
 }
 
-impl Refusal {
-    /// Whether this is a lost race: a coin spent first. Every other refusal
-    /// shows the payload was never going to be valid.
-    pub fn is_lost_race(&self) -> bool {
-        matches!(self, Self::MissingOrSpent(_))
-    }
-}
-
 impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

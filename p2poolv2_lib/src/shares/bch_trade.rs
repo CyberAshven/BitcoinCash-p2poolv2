@@ -24,6 +24,7 @@
 //! or a secret: keys come from the owner's wallet, and the seller picks the
 //! secret.
 
+use crate::config::BitcoinCashNetwork;
 use crate::shares::bch_htlc::{HtlcContract, SECRET_LENGTH, pubkey_hash, secret_hash};
 use crate::shares::bch_schnorr::{self, SCHNORR_SIGNATURE_LENGTH};
 use crate::shares::bch_script::dust_threshold;
@@ -34,8 +35,8 @@ use bitcoin::hashes::Hash;
 use bitcoin::secp256k1::Secp256k1;
 use bitcoin::transaction::Version;
 use bitcoin::{
-    Amount, OutPoint, PrivateKey, PubkeyHash, ScriptBuf, Sequence, Transaction, TxIn, TxOut,
-    Witness,
+    Amount, NetworkKind, OutPoint, PrivateKey, PubkeyHash, ScriptBuf, Sequence, Transaction, TxIn,
+    TxOut, Witness,
 };
 
 /// `SIGHASH_ALL | SIGHASH_FORKID`: the signature commits to every input and
@@ -70,6 +71,12 @@ pub enum TradeError {
     /// The key is zero or not below the curve order, so it cannot sign.
     #[error("the key cannot sign")]
     InvalidKey,
+    /// The text is not a private key in WIF.
+    #[error("the key is not a WIF private key")]
+    NotWif,
+    /// The key is for the other kind of network.
+    #[error("the WIF key is for another network")]
+    WrongNetwork,
     /// The signature digest could not be built.
     #[error("signature digest: {0}")]
     Sighash(#[from] SighashError),
@@ -103,6 +110,22 @@ impl TradeKey {
             private_key,
             public_key,
         }
+    }
+
+    /// Read a key from `text`, a wallet's WIF export, for `network`. The
+    /// error never repeats the text.
+    pub fn from_wif(text: &str, network: BitcoinCashNetwork) -> Result<Self, TradeError> {
+        let private_key = PrivateKey::from_wif(text.trim()).map_err(|_| TradeError::NotWif)?;
+        let expected = match network {
+            BitcoinCashNetwork::Mainnet => NetworkKind::Main,
+            BitcoinCashNetwork::Chipnet
+            | BitcoinCashNetwork::Regtest
+            | BitcoinCashNetwork::Scalenet => NetworkKind::Test,
+        };
+        if private_key.network != expected {
+            return Err(TradeError::WrongNetwork);
+        }
+        Ok(Self::new(private_key))
     }
 
     /// The SEC1 public key this key signs with.
@@ -142,12 +165,21 @@ impl TradeKey {
             value.to_sat(),
             sighash_type,
         )?;
-        let signature = bch_schnorr::sign(&self.private_key.inner.secret_bytes(), &digest)
-            .ok_or(TradeError::InvalidKey)?;
+        let signature = self.sign_digest(&digest)?;
         let mut bytes = Vec::with_capacity(SIGNATURE_LENGTH);
         bytes.extend_from_slice(&signature);
         bytes.push(SIGHASH_ALL_FORKID);
         Ok(bytes)
+    }
+
+    /// A Bitcoin Cash Schnorr signature of `digest`, for the caller to give
+    /// a meaning no transaction signature has.
+    pub(crate) fn sign_digest(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<[u8; SCHNORR_SIGNATURE_LENGTH], TradeError> {
+        bch_schnorr::sign(&self.private_key.inner.secret_bytes(), digest)
+            .ok_or(TradeError::InvalidKey)
     }
 }
 
@@ -379,7 +411,7 @@ mod tests {
     use super::*;
     use crate::shares::bch_script::{verify_outputs, verify_transaction};
     use crate::test_utils::{TRADE_BUYER_SECRET_KEY, TRADE_SECRET, TRADE_SELLER_SECRET_KEY};
-    use bitcoin::{NetworkKind, Txid};
+    use bitcoin::Txid;
 
     fn seller() -> TradeKey {
         TradeKey::new(PrivateKey::from_slice(&TRADE_SELLER_SECRET_KEY, NetworkKind::Test).unwrap())
@@ -387,6 +419,39 @@ mod tests {
 
     fn buyer() -> TradeKey {
         TradeKey::new(PrivateKey::from_slice(&TRADE_BUYER_SECRET_KEY, NetworkKind::Test).unwrap())
+    }
+
+    #[test]
+    fn a_wif_key_is_read_for_its_own_network() {
+        let wif = |kind| {
+            PrivateKey::from_slice(&TRADE_SELLER_SECRET_KEY, kind)
+                .unwrap()
+                .to_wif()
+        };
+        for (kind, network, is_read) in [
+            (NetworkKind::Main, BitcoinCashNetwork::Mainnet, true),
+            (NetworkKind::Main, BitcoinCashNetwork::Chipnet, false),
+            (NetworkKind::Test, BitcoinCashNetwork::Mainnet, false),
+            (NetworkKind::Test, BitcoinCashNetwork::Chipnet, true),
+            (NetworkKind::Test, BitcoinCashNetwork::Regtest, true),
+            (NetworkKind::Test, BitcoinCashNetwork::Scalenet, true),
+        ] {
+            // As a file holds it, with a line end.
+            let read = TradeKey::from_wif(&format!("{}\n", wif(kind)), network);
+            assert_eq!(
+                read.map(|key| key.pubkey_hash()).ok(),
+                is_read.then(|| seller().pubkey_hash()),
+                "{kind:?} on {network:?}"
+            );
+        }
+        assert_eq!(
+            TradeKey::from_wif("not a key", BitcoinCashNetwork::Chipnet).err(),
+            Some(TradeError::NotWif)
+        );
+        assert_eq!(
+            TradeKey::from_wif(&wif(NetworkKind::Main), BitcoinCashNetwork::Chipnet).err(),
+            Some(TradeError::WrongNetwork)
+        );
     }
 
     #[test]

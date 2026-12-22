@@ -4,7 +4,7 @@
 
 //! A payload: one refused transaction, or a package of them, parent first.
 
-use bitcoin::consensus::{deserialize, serialize};
+use bitcoin::consensus::{deserialize, deserialize_partial, serialize};
 use bitcoin::hashes::Hash;
 use bitcoin::{OutPoint, Transaction, Txid};
 use std::collections::{HashMap, HashSet};
@@ -91,6 +91,16 @@ impl fmt::Display for PayloadError {
 }
 
 impl std::error::Error for PayloadError {}
+
+/// Why bytes a peer sent for an id are not taken.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BytesError {
+    /// They do not hash to the id: whoever sent them is at fault.
+    WrongBytes,
+    /// They hash to the id and are no payload: whoever named the id is at
+    /// fault.
+    NotAPayload(PayloadError),
+}
 
 /// One refused transaction, or a package of them in parent-to-child order.
 /// A package is all or nothing: every check and every template takes the
@@ -187,6 +197,51 @@ impl Payload {
         })
     }
 
+    /// The payload named `id` in `bytes`, its transactions one after another
+    /// as [`Self::bytes`] gives them.
+    pub fn from_bytes(id: Txid, bytes: &[u8]) -> Result<Self, BytesError> {
+        let mut transactions: Vec<Transaction> = Vec::new();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let Ok((transaction, read)) = deserialize_partial::<Transaction>(rest) else {
+                break;
+            };
+            transactions.push(transaction);
+            rest = &rest[read..];
+        }
+        // Encoding them again gives other bytes when something is left over.
+        let is_exact = transactions
+            .iter()
+            .flat_map(serialize)
+            .eq(bytes.iter().copied());
+        // A lone transaction's id is the hash of its bytes, whatever they
+        // are, so an id can name bytes that hold no transaction.
+        if Txid::hash(bytes) == id {
+            return if is_exact && transactions.len() == 1 {
+                Self::from_transactions(transactions).map_err(BytesError::NotAPayload)
+            } else {
+                Err(BytesError::NotAPayload(PayloadError::NotATransaction(0)))
+            };
+        }
+        let txids: Vec<Txid> = transactions.iter().map(Transaction::compute_txid).collect();
+        // A Bitcoin witness is not in its transaction's txid, so whoever
+        // sent the bytes may have put it there.
+        let has_witness = transactions
+            .iter()
+            .flat_map(|transaction| &transaction.input)
+            .any(|input| !input.witness.is_empty());
+        if !is_exact || has_witness || txids.len() < 2 || id_of(&txids) != id {
+            return Err(BytesError::WrongBytes);
+        }
+        Self::from_transactions(transactions).map_err(BytesError::NotAPayload)
+    }
+
+    /// The payload's transactions as one node sends them to another: each
+    /// serialized, one after the other, parent first.
+    pub fn bytes(&self) -> Vec<u8> {
+        self.transactions.iter().flat_map(serialize).collect()
+    }
+
     /// The transactions, parent first.
     pub fn transactions(&self) -> &[Transaction] {
         &self.transactions
@@ -211,16 +266,7 @@ impl Payload {
     /// txids in parent-to-child order (double SHA-256 of their internal
     /// bytes), which names the whole package as an envelope's commit does.
     pub fn id(&self) -> Txid {
-        match self.txids.as_slice() {
-            [only] => *only,
-            txids => {
-                let mut bytes = Vec::with_capacity(32 * txids.len());
-                for txid in txids {
-                    bytes.extend_from_slice(txid.as_byte_array());
-                }
-                Txid::hash(&bytes)
-            }
-        }
+        id_of(&self.txids)
     }
 
     /// Whether `txid` is one of the payload's transactions.
@@ -252,6 +298,20 @@ impl Payload {
             .iter()
             .map(|transaction| transaction.input.len())
             .sum()
+    }
+}
+
+/// The id of a payload of `txids`, parent first ([`Payload::id`]).
+fn id_of(txids: &[Txid]) -> Txid {
+    match txids {
+        [only] => *only,
+        txids => {
+            let mut bytes = Vec::with_capacity(32 * txids.len());
+            for txid in txids {
+                bytes.extend_from_slice(txid.as_byte_array());
+            }
+            Txid::hash(&bytes)
+        }
     }
 }
 

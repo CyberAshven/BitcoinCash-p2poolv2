@@ -1,0 +1,209 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+//! Starts the out-of-band service (`[out_of_band]`, `docs/out-of-band/`).
+
+use p2poolv2_lib::address::bch_share::BchShareAddress;
+use p2poolv2_lib::config::{
+    BitcoinCashNetwork, Chain, Config, Parsed, PoolMode, StratumConfig, TemplateSource,
+};
+use p2poolv2_lib::out_of_band::OutOfBandHandles;
+use p2poolv2_lib::out_of_band::bar::BarSettings;
+use p2poolv2_lib::out_of_band::envelope::EnvelopeSettings;
+use p2poolv2_lib::out_of_band::mempool_feed::start_mempool_feed;
+use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
+use p2poolv2_lib::out_of_band::notes::NotesNetwork;
+use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
+use p2poolv2_lib::out_of_band::proof::{PROOF_CHANNEL_CAPACITY, send_proofs};
+use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandSettings, run_out_of_band};
+use p2poolv2_lib::out_of_band::template::Room;
+use p2poolv2_lib::shares::bch_genesis::target_ceiling;
+use p2poolv2_lib::shares::bch_trade::TradeKey;
+use p2poolv2_lib::shares::share_block::ShareHeader;
+use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
+use p2poolv2_lib::stratum::work::notify::NotifyCmd;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::mpsc;
+use tracing::info;
+
+/// The service once it runs.
+pub(crate) struct Started {
+    /// What the template relay sends to, instead of the notifier.
+    pub(crate) templates: mpsc::Sender<NotifyCmd>,
+    /// What the API hands transactions to.
+    pub(crate) handles: OutOfBandHandles,
+    /// The part that trades transactions with the pool, for the P2P node to
+    /// run.
+    pub(crate) notes: NotesNetwork,
+}
+
+/// Start the service on a Bitcoin Cash P2Pool node whose templates hold
+/// their transactions, sending to the notifier on `notify_tx`. `None` when
+/// it is off. `genesis` is the share chain's genesis.
+///
+/// Proposals are checked on the first `[[submit_nodes]]` node when there is
+/// one and `check_on_submit_node` is set: a proposal holds BCHN's main lock
+/// while it runs.
+pub(crate) fn start(
+    config: &Config,
+    stratum_config: &StratumConfig<Parsed>,
+    bitcoin_cash_network: Option<BitcoinCashNetwork>,
+    genesis: &ShareHeader,
+    notify_tx: mpsc::Sender<NotifyCmd>,
+) -> Result<Option<Started>, String> {
+    let settings = &config.out_of_band;
+    let Some(network) = bitcoin_cash_network else {
+        return Ok(None);
+    };
+    if !settings.enabled
+        || stratum_config.chain != Chain::BitcoinCash
+        || stratum_config.mode != PoolMode::P2poolv2
+    {
+        return Ok(None);
+    }
+    if stratum_config.template_source == TemplateSource::RpcLight {
+        info!(
+            "The out-of-band service is off: with template_source = \"rpc_light\" the node keeps the template's transactions, so a block with held ones cannot be checked"
+        );
+        return Ok(None);
+    }
+    let checks = match config.submit_nodes.first() {
+        Some(submit_node) if settings.check_on_submit_node => submit_node,
+        _ => &config.bitcoinrpc,
+    };
+    let node = RpcOutOfBandNode::new(&config.bitcoinrpc, checks)
+        .map_err(|error| format!("cannot create its RPC clients: {error}"))?;
+    let bar = BarSettings {
+        ordinary_fee_per_kb: settings.ordinary_fee_per_kb,
+        round_trip: Duration::from_millis(settings.round_trip_ms),
+        bandwidth_bits_per_second: settings.bandwidth_mbit.saturating_mul(1_000_000),
+        hops: settings.hops,
+        margin: settings.margin,
+        envelope_surcharge_percent: settings.envelope_surcharge_percent,
+    };
+    let out_of_band_settings = OutOfBandSettings {
+        bar: bar.clone(),
+        room: Room {
+            max_payloads: settings.max_payloads,
+            max_check_time: Duration::from_millis(settings.max_check_ms),
+        },
+        max_inputs: settings.max_inputs,
+        max_held_bytes: settings.max_held_bytes,
+        max_waiting_bytes: settings.max_waiting_bytes,
+        max_unchecked_bytes: settings.max_unchecked_bytes,
+        network,
+        envelope: EnvelopeSettings {
+            price_per_kb: settings.envelope_price_per_kb,
+            max_claimed_bytes_per_block: settings.envelope_max_claimed_bytes_per_block,
+        },
+    };
+    let share_key = match settings.share_key_path.as_deref() {
+        Some(path) => Some(read_share_key(path, network)?),
+        None => None,
+    };
+    let (service, commands) = OutOfBandHandle::new();
+    let (notes, news) = NotesNetwork::new(
+        service.clone(),
+        NotesSettings {
+            genesis: genesis.block_hash(),
+            bar,
+            max_payload_bytes: settings.max_held_bytes,
+        },
+        target_ceiling(genesis.bits),
+        share_key,
+    );
+    if let Some(address) = settings.zmqpubrawtx.as_deref() {
+        start_mempool_feed(address, service.clone())?;
+    } else {
+        info!(
+            "The out-of-band service has no zmqpubrawtx: a public spend of a held transaction's coin is found on the next template"
+        );
+    }
+    let proofs = match stratum_config.node_p2p_address.as_deref() {
+        Some(address) => {
+            let (proofs_tx, proofs_rx) = mpsc::channel(PROOF_CHANNEL_CAPACITY);
+            tokio::spawn(send_proofs(
+                proofs_rx,
+                address.to_string(),
+                network_magic(bitcoin_cash_network, stratum_config.network),
+                settings.double_spend_proof_message.clone(),
+            ));
+            Some(proofs_tx)
+        }
+        None => {
+            info!(
+                "The out-of-band service has no node_p2p_address: no double-spend proof is sent when a public payment spends a held transaction's P2PKH coin"
+            );
+            None
+        }
+    };
+    let (templates, input) = mpsc::channel(crate::NOTIFY_CHANNEL_CAPACITY);
+    tokio::spawn(run_out_of_band(
+        Arc::new(node),
+        out_of_band_settings,
+        input,
+        notify_tx,
+        commands,
+        proofs,
+        Some(news),
+    ));
+    info!(
+        "Out-of-band service on: proposals checked on {}",
+        if std::ptr::eq(checks, &config.bitcoinrpc) {
+            "[bitcoinrpc]"
+        } else {
+            "the first [[submit_nodes]] node"
+        }
+    );
+    Ok(Some(Started {
+        templates,
+        handles: OutOfBandHandles {
+            service,
+            notes: notes.handle.clone(),
+        },
+        notes,
+    }))
+}
+
+/// The share key in the file at `path`, which signs this node's own notes.
+fn read_share_key(path: &str, network: BitcoinCashNetwork) -> Result<TradeKey, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("cannot read share_key_path {path}: {error}"))?;
+    let key = TradeKey::from_wif(&text, network)
+        .map_err(|error| format!("share_key_path {path}: {error}"))?;
+    info!(
+        "Notes of this node are signed with the key of {}: they count once it owns shares of the last week",
+        BchShareAddress::new(network.share_network(), key.pubkey_hash()).encode()
+    );
+    Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitcoin::{NetworkKind, PrivateKey};
+    use p2poolv2_lib::test_utils::TRADE_SELLER_SECRET_KEY;
+
+    #[test]
+    fn the_share_key_is_read_from_its_file() {
+        let key = PrivateKey::from_slice(&TRADE_SELLER_SECRET_KEY, NetworkKind::Test).unwrap();
+        let wif = key.to_wif();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), format!("{wif}\n")).unwrap();
+        let path = file.path().to_str().unwrap();
+        let read = read_share_key(path, BitcoinCashNetwork::Chipnet).unwrap();
+        assert_eq!(read.pubkey_hash(), TradeKey::new(key).pubkey_hash());
+
+        // An error names the file and never what is in it.
+        for (path, network, reason) in [
+            (path, BitcoinCashNetwork::Mainnet, "another network"),
+            ("no/such/file", BitcoinCashNetwork::Chipnet, "cannot read"),
+        ] {
+            let error = read_share_key(path, network).err().unwrap();
+            assert!(error.contains(reason) && error.contains(path), "{error}");
+            assert!(!error.contains(&wif), "{error}");
+        }
+    }
+}

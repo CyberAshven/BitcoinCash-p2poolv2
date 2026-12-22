@@ -4,6 +4,7 @@
 
 use super::*;
 use crate::out_of_band::test_support::{coin, held, tx};
+use bitcoin::hashes::Hash;
 
 fn waiting(seed: u8, fee: u64, seen: u64) -> Waiting {
     Waiting {
@@ -100,6 +101,30 @@ fn second_looks_take_waiting_payloads_first_seen_first_then_by_fee() {
     set.keep(first_low);
     set.keep(first_high);
     assert_eq!(set.in_look_order(), order);
+}
+
+/// A block that mines one transaction of a payload takes the payload out,
+/// and its bytes with it.
+#[test]
+fn what_a_block_mined_no_longer_waits() {
+    let mut waiting_payloads = WaitingSet::new(10 * size());
+    let ids: Vec<Txid> = (1..=3)
+        .map(|seed| {
+            let waiting = waiting(seed, 1_000, u64::from(seed));
+            let id = waiting.payload.payload.id();
+            assert!(waiting_payloads.keep(waiting).is_empty());
+            id
+        })
+        .collect();
+    let unknown = Txid::from_byte_array([0xee; 32]);
+    let mined: Vec<Txid> = waiting_payloads
+        .remove_holding(&[ids[2], unknown, ids[0]])
+        .iter()
+        .map(|payload| payload.payload.id())
+        .collect();
+    assert_eq!(mined, vec![ids[0], ids[2]]);
+    assert_eq!(waiting_payloads.in_look_order(), vec![ids[1]]);
+    assert!(waiting_payloads.remove_holding(&[unknown]).is_empty());
 }
 
 #[test]

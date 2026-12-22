@@ -1,6 +1,9 @@
 use super::*;
 use crate::accounting::payout::coinbase_budget::BCH_MAX_TX_SIZE;
 use crate::accounting::payout::payout_levels::MIN_PAYOUT_LEVEL;
+use crate::node::messages::out_of_band::MAX_NOTES_PER_MESSAGE;
+use crate::out_of_band::note::SignedClaim;
+use crate::out_of_band::shelf::{CHUNK_BYTES, Chunk};
 use crate::shares::bch_coinbase::BchCoinbase;
 use crate::shares::merge_mining::MergeMiningCommitment;
 use crate::shares::share_block::ShareTransaction;
@@ -1120,6 +1123,46 @@ fn test_share_header_batch_forged_proof_derives_a_different_root() {
 /// refusal and its reason.
 const WIRE_VECTORS: &str = include_str!("../../../../docs/porting/vectors/wire.json");
 
+/// The hash `name` of the file's inputs, in display order.
+fn wire_input(name: &str) -> String {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    vectors["inputs"][name].as_str().unwrap().to_string()
+}
+
+/// Check the frame `name` both ways: `message` is framed as the file says,
+/// and the file's frame holds `message`.
+fn check_frame(name: &str, message: Message) {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let expected = vectors["frames"][name]["frame_hex"].as_str().unwrap();
+    let mut frame = Vec::new();
+    RawMessage::new(message.clone())
+        .consensus_encode(&mut frame)
+        .unwrap();
+    assert_eq!(expected, hex::encode(&frame));
+
+    let frame = hex::decode(expected).unwrap();
+    let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
+    assert_eq!(decoded.payload, message);
+}
+
+/// Check that decoding the message payload `name` of `must_fail` fails with
+/// the error text `refusal`, and return its bytes.
+fn check_refused_payload(name: &str, refusal: &str) -> Vec<u8> {
+    let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
+    let vector = &vectors["must_fail"][name];
+    assert_eq!(vector["input"], "payload");
+    let mut bytes = hex::decode(vector["hex"].as_str().unwrap()).unwrap();
+    bytes.resize(
+        bytes.len() + vector["zero_bytes_after"].as_u64().unwrap() as usize,
+        0,
+    );
+    match Message::consensus_decode(&mut &bytes[..]) {
+        Err(encode::Error::ParseFailed(text)) => assert_eq!(text, refusal),
+        other => panic!("{name}: expected a refusal, got {other:?}"),
+    }
+    bytes
+}
+
 #[test]
 fn wire_vector_inventory_share_hashes_h5() {
     let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
@@ -1388,8 +1431,8 @@ fn wire_vector_handshake_height_0_tip_zero() {
     assert_eq!(decoded.payload, message);
 }
 
-/// What a Bitcoin Cash node sends: the handshake with its message version
-/// (`HANDSHAKE_WITH_MESSAGE_VERSION`, type 17).
+/// The handshake with a message version (`HANDSHAKE_WITH_MESSAGE_VERSION`,
+/// type 17), here the version a node without the out-of-band messages sends.
 #[test]
 fn wire_vector_handshake_message_version_1_height_42_tip_h5() {
     let vectors: serde_json::Value = serde_json::from_str(WIRE_VECTORS).unwrap();
@@ -1400,7 +1443,6 @@ fn wire_vector_handshake_message_version_1_height_42_tip_h5() {
         tip_hash,
         message_version: Some(1),
     });
-    assert_eq!(super::BCH_MESSAGE_VERSION, 1, "the vector is for version 1");
 
     let mut frame = Vec::new();
     RawMessage::new(message.clone())
@@ -1411,6 +1453,100 @@ fn wire_vector_handshake_message_version_1_height_42_tip_h5() {
     let frame = hex::decode(vector["frame_hex"].as_str().unwrap()).unwrap();
     let decoded = RawMessage::consensus_decode(&mut &frame[..]).unwrap();
     assert_eq!(decoded.payload, message);
+}
+
+/// What a Bitcoin Cash node sends: its handshake with
+/// `BCH_MESSAGE_VERSION`.
+#[test]
+fn wire_vector_handshake_message_version_2_height_42_tip_h5() {
+    assert_eq!(BCH_MESSAGE_VERSION, 2);
+    check_frame(
+        "handshake_message_version_2_height_42_tip_h5",
+        Message::Handshake(HandshakeData {
+            tip_height: 42,
+            tip_hash: BlockHash::from_str(&wire_input("H5")).unwrap(),
+            message_version: Some(BCH_MESSAGE_VERSION),
+        }),
+    );
+}
+
+#[test]
+fn wire_vector_out_of_band_get_notes() {
+    check_frame(
+        "out_of_band_get_notes",
+        Message::OutOfBand(OutOfBandMessage::GetNotes),
+    );
+}
+
+#[test]
+fn wire_vector_out_of_band_notes_none() {
+    check_frame(
+        "out_of_band_notes_none",
+        Message::OutOfBand(OutOfBandMessage::Notes(Vec::new())),
+    );
+}
+
+/// The note is the claim `chipnet_note_compressed_key` of
+/// `out_of_band.json`, which `claim_vector_` tests check field by field.
+#[test]
+fn wire_vector_out_of_band_notes_one() {
+    let claims: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../docs/porting/vectors/out_of_band.json"
+    ))
+    .unwrap();
+    let note = claims["claims"]["chipnet_note_compressed_key"]["encoded"]
+        .as_str()
+        .unwrap();
+    check_frame(
+        "out_of_band_notes_one",
+        Message::OutOfBand(OutOfBandMessage::Notes(vec![
+            SignedClaim::from_hex(note).unwrap(),
+        ])),
+    );
+}
+
+#[test]
+fn wire_vector_out_of_band_inventory_t() {
+    check_frame(
+        "out_of_band_inventory_t",
+        Message::OutOfBand(OutOfBandMessage::Inventory(vec![
+            Txid::from_str(&wire_input("T")).unwrap(),
+        ])),
+    );
+}
+
+#[test]
+fn wire_vector_out_of_band_get_payload_t_offset_262144() {
+    check_frame(
+        "out_of_band_get_payload_t_offset_262144",
+        Message::OutOfBand(OutOfBandMessage::GetPayload {
+            id: Txid::from_str(&wire_input("T")).unwrap(),
+            offset: 262_144,
+        }),
+    );
+}
+
+#[test]
+fn wire_vector_out_of_band_payload_t_offset_262144() {
+    check_frame(
+        "out_of_band_payload_t_offset_262144",
+        Message::OutOfBand(OutOfBandMessage::Payload(Chunk {
+            id: Txid::from_str(&wire_input("T")).unwrap(),
+            size: 262_149,
+            offset: 262_144,
+            bytes: vec![1, 2, 3, 4, 5],
+        })),
+    );
+}
+
+#[test]
+fn wire_vector_out_of_band_not_found_t() {
+    check_frame(
+        "out_of_band_not_found_t",
+        Message::OutOfBand(OutOfBandMessage::NotFound(
+            Txid::from_str(&wire_input("T")).unwrap(),
+        )),
+    );
 }
 
 #[test]
@@ -1676,6 +1812,44 @@ fn wire_vector_must_fail_share_headers_branch_index_outside_table() {
             "Share header names a branch outside the batch"
         ))
     ));
+}
+
+#[test]
+fn wire_vector_must_fail_out_of_band_unknown_kind() {
+    check_refused_payload("out_of_band_unknown_kind", "Invalid out-of-band message");
+}
+
+#[test]
+fn wire_vector_must_fail_out_of_band_257_notes() {
+    let bytes = check_refused_payload(
+        "out_of_band_257_notes",
+        "More out-of-band entries than one message carries",
+    );
+    // Long enough for each of the 257, so only the count refuses it.
+    assert_eq!(bytes.len(), 2 + 3 + (MAX_NOTES_PER_MESSAGE + 1) * 147);
+}
+
+#[test]
+fn wire_vector_must_fail_out_of_band_257_ids() {
+    let bytes = check_refused_payload(
+        "out_of_band_257_ids",
+        "More out-of-band entries than one message carries",
+    );
+    assert_eq!(bytes.len(), 2 + 3 + (MAX_NOTES_PER_MESSAGE + 1) * 32);
+}
+
+#[test]
+fn wire_vector_must_fail_out_of_band_payload_one_byte_over() {
+    let bytes = check_refused_payload(
+        "out_of_band_payload_one_byte_over",
+        "More payload bytes than one message carries",
+    );
+    assert_eq!(bytes.len(), 2 + 32 + 4 + 4 + 5 + CHUNK_BYTES + 1);
+}
+
+#[test]
+fn wire_vector_must_fail_out_of_band_note_unknown_purpose() {
+    check_refused_payload("out_of_band_note_unknown_purpose", "Unknown claim purpose");
 }
 
 /// The largest Bitcoin Cash share has room for 88 carried headers, fewer

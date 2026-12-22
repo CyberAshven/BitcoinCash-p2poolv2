@@ -35,7 +35,16 @@
 //! match the commit and arrive before the next block, when the commits of
 //! that block replace those of the one before. It leaves every store once
 //! the next block's height is past its expiry; a later commit for it may
-//! put the expiry off, never bring it forward.
+//! put the expiry off, never bring it forward. A commit that gives its id
+//! another size is no commit for it, and changes nothing.
+//!
+//! A payload announced by a note ([`Route::Note`]) comes with the note's
+//! claim: its size must be exact and its fee no more than the payload pays,
+//! and the payload leaves every store once its expiry is past.
+//!
+//! What becomes of each payload goes out as a [`Settled`] event, and what
+//! the next block asks of one as a [`Tip`], to the task that trades notes
+//! with the pool ([`crate::out_of_band::notes`]).
 //!
 //! A payload leaves the store when a block on the active chain mines it.
 //! The service reads every block since the last one it saw, not only the
@@ -54,22 +63,23 @@ use crate::out_of_band::kept::{
     WaitingSet,
 };
 use crate::out_of_band::node::{ChainBlock, OutOfBandNode, Verdict};
+use crate::out_of_band::note::Claim;
 use crate::out_of_band::payload::Payload;
 use crate::out_of_band::proof::{DoubleSpendProof, ProofError, verify_p2pkh_spend};
 use crate::out_of_band::proposal::proposal_block;
-use crate::out_of_band::rules::{self, Coin};
+use crate::out_of_band::rules::{self, Coin, Refusal};
 use crate::out_of_band::template::{Room, with_payloads};
 use crate::shares::bch_asert::{BCHN_FINALIZATION_TICKS, TickSchedule};
 use crate::stratum::work::block_template::BlockTemplate;
 use crate::stratum::work::notify::{NotifyCmd, NotifyReceiver, NotifySender};
 use bitcoin::{Block, BlockHash, OutPoint, Transaction, Txid};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 use tracing::{debug, info, warn};
 
@@ -79,6 +89,10 @@ const COMMAND_CAPACITY: usize = 1_024;
 /// Coins the service remembers sending a double-spend proof for, so that
 /// each gets one. A node keeps one proof per coin and ignores the rest.
 const MAX_PROVEN_COINS: usize = 1_000;
+
+/// Outputs of a payload looked up to tell whether it is itself in the chain
+/// or the public mempool, when its coins are spent.
+const MAX_OWN_OUTPUTS_LOOKED_UP: usize = 8;
 
 /// How many times one template is filled again after a payload in it is
 /// found to fail, before the plain template is left to stand.
@@ -148,17 +162,24 @@ pub enum Refused {
     Rules(String),
     /// A coin it spends is spent first: a lost race.
     LostRace(String),
-    /// The node found it invalid.
+    /// The node found it invalid, or its outputs are worth more than its
+    /// inputs.
     Invalid(String),
+    /// It came with a note whose claim is not true of it: another size, or
+    /// a fee higher than it pays.
+    FalseClaim(String),
+    /// It needs no miner any more: it is in the chain or the public mempool
+    /// itself.
+    AlreadyPublic(String),
     /// Its fee is under the bar.
     UnderBar { fee: u64, bar: u64 },
     /// It came in an envelope, but no open commit names it, or the commit
     /// claims another size.
     Envelope(String),
-    /// No verdict yet: no template, or the node did not answer. The
-    /// payload is kept and checked again with the next template, unless the
-    /// reason says to send it again.
-    NoVerdict(String),
+    /// No verdict yet: no template, or the node did not answer. A payload
+    /// that is `kept` is checked again with the next template; one that is
+    /// not has to be sent again.
+    NoVerdict { reason: String, kept: bool },
 }
 
 impl fmt::Display for Refused {
@@ -169,16 +190,99 @@ impl fmt::Display for Refused {
             Self::Rules(reason) => write!(f, "refused: {reason}"),
             Self::LostRace(reason) => write!(f, "lost race: {reason}"),
             Self::Invalid(reason) => write!(f, "invalid: {reason}"),
+            Self::FalseClaim(reason) => write!(f, "false claim: {reason}"),
+            Self::AlreadyPublic(reason) => write!(f, "needs no miner: {reason}"),
             Self::UnderBar { fee, bar } => {
                 write!(f, "fee {fee} sat is under the bar of {bar} sat")
             }
-            Self::NoVerdict(reason) => write!(f, "no verdict yet: {reason}"),
+            Self::NoVerdict { reason, kept: true } => write!(
+                f,
+                "no verdict yet: {reason}; kept and checked again with the next template"
+            ),
+            Self::NoVerdict {
+                reason,
+                kept: false,
+            } => write!(f, "no verdict yet: {reason}; not kept, send it again"),
             Self::Envelope(reason) => write!(f, "envelope: {reason}"),
         }
     }
 }
 
 impl std::error::Error for Refused {}
+
+impl Refused {
+    /// No verdict, before it is known whether the payload is kept.
+    fn no_verdict(reason: impl fmt::Display) -> Self {
+        Self::NoVerdict {
+            reason: reason.to_string(),
+            kept: false,
+        }
+    }
+
+    /// No verdict: the service is gone.
+    pub(crate) fn stopped() -> Self {
+        Self::no_verdict("the out-of-band service has stopped")
+    }
+
+    /// No commit in the newest block names the payload `id`.
+    pub(crate) fn no_commit(id: Txid) -> Self {
+        Self::Envelope(format!(
+            "no commit in the newest block names {id}; the bytes come after the commit confirms and before the next block"
+        ))
+    }
+}
+
+/// What became of a payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Fate {
+    /// It passed every check and is held, or waits for room.
+    Accepted(Accepted),
+    /// It was refused, or has no verdict yet.
+    Refused(Refused),
+    /// It was accepted, and then a coin it spends was spent first.
+    LostRace,
+    /// A block on the active chain mined it.
+    Mined,
+    /// It is no longer kept, for no fault of its own: it expired, was
+    /// pushed out of a full store, or an envelope with priority took its
+    /// coin.
+    Gone,
+}
+
+/// The news that a payload met its [`Fate`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Settled {
+    /// The payload's id.
+    pub id: Txid,
+    /// What became of it.
+    pub fate: Fate,
+}
+
+/// What the next block asks of a payload, from the newest template.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tip {
+    /// The height of the next block.
+    pub next_height: u32,
+    /// What it is worth, in satoshis: the template's coinbase value.
+    pub reward: u64,
+    /// How long it takes on average.
+    pub interval: Duration,
+    /// The envelope commits of the block before it, open for their
+    /// payloads' bytes until it is found.
+    pub commits: Vec<Commit>,
+}
+
+/// Where the service tells of its payloads and its tip.
+#[derive(Debug, Clone)]
+pub struct News {
+    /// What becomes of each payload, in the order it happens. Unbounded,
+    /// since a payload whose end is missed would be offered to peers for
+    /// good; each event is small and there are at most a few per payload.
+    pub settled: mpsc::UnboundedSender<Settled>,
+    /// The newest tip; `None` until the first template and while there is
+    /// none.
+    pub tip: watch::Sender<Option<Tip>>,
+}
 
 /// What the service holds, for the API and the dashboard.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -209,12 +313,13 @@ pub struct OutOfBandStatus {
 /// A command for the service.
 #[derive(Debug)]
 pub enum OutOfBandCmd {
-    /// Check and hold a payload: one serialized transaction each, parent
-    /// first.
+    /// Check and hold a payload, with its note's claim if it came with one.
+    /// The answer also goes out as [`Settled`].
     Submit {
-        raw: Vec<Vec<u8>>,
+        payload: Payload,
         route: Route,
-        reply: oneshot::Sender<Result<Accepted, Refused>>,
+        claim: Option<Claim>,
+        reply: Option<oneshot::Sender<Result<Accepted, Refused>>>,
     },
     /// A transaction the node has just taken, spending coins.
     PublicSpend(Transaction),
@@ -239,14 +344,39 @@ impl OutOfBandHandle {
 
     /// Check and hold `raw`, one serialized transaction each, parent first.
     pub async fn submit(&self, raw: Vec<Vec<u8>>, route: Route) -> Result<Accepted, Refused> {
+        let payload =
+            Payload::from_raw(&raw).map_err(|error| Refused::NotAPayload(error.to_string()))?;
         let (reply, answer) = oneshot::channel();
         self.commands
-            .send(OutOfBandCmd::Submit { raw, route, reply })
+            .send(OutOfBandCmd::Submit {
+                payload,
+                route,
+                claim: None,
+                reply: Some(reply),
+            })
             .await
-            .map_err(|_| Refused::NoVerdict("the out-of-band service has stopped".to_string()))?;
-        answer
+            .map_err(|_| Refused::stopped())?;
+        answer.await.map_err(|_| Refused::stopped())?
+    }
+
+    /// Have `payload` checked and held, with its note's `claim` if it came
+    /// with one. The answer comes as [`Settled`]. Returns false once the
+    /// service has stopped.
+    pub async fn submit_for_news(
+        &self,
+        payload: Payload,
+        route: Route,
+        claim: Option<Claim>,
+    ) -> bool {
+        self.commands
+            .send(OutOfBandCmd::Submit {
+                payload,
+                route,
+                claim,
+                reply: None,
+            })
             .await
-            .map_err(|_| Refused::NoVerdict("the out-of-band service has stopped".to_string()))?
+            .is_ok()
     }
 
     /// Tell the service the node has taken `transaction`. Drops the news
@@ -350,11 +480,16 @@ pub struct OutOfBand {
     proofs: Option<mpsc::Sender<DoubleSpendProof>>,
     /// The coins proofs were sent for, oldest first.
     proven: VecDeque<OutPoint>,
-    /// The commits of the newest block read, by the id they name: open for
+    /// The commits of the newest block read, by what each names: open for
     /// their payloads' bytes until the next block.
-    commits: HashMap<Txid, Commit>,
+    commits: BTreeMap<(Txid, u32), Commit>,
     /// The commit each payload kept here came in, for its expiry.
     envelopes: HashMap<Txid, Commit>,
+    /// The claim of each payload kept here that came with a note, for its
+    /// fee while it has no verdict and for its expiry.
+    claims: HashMap<Txid, Claim>,
+    /// Where payloads' fates and the tip go; `None` tells nobody.
+    news: Option<News>,
     /// Recent public mempool transactions, so envelope bytes arriving
     /// between template refreshes still find their conflicting payment.
     recent_spends: RecentSpends,
@@ -388,8 +523,10 @@ impl OutOfBand {
             looks_due: false,
             proofs: None,
             proven: VecDeque::new(),
-            commits: HashMap::new(),
+            commits: BTreeMap::new(),
             envelopes: HashMap::new(),
+            claims: HashMap::new(),
+            news: None,
             recent_spends: RecentSpends::new(DEFAULT_MAX_RECENT_SPEND_BYTES),
         }
     }
@@ -397,6 +534,76 @@ impl OutOfBand {
     /// Send double-spend proofs to `proofs`.
     pub fn send_proofs_to(&mut self, proofs: mpsc::Sender<DoubleSpendProof>) {
         self.proofs = Some(proofs);
+    }
+
+    /// Tell `news` what becomes of each payload, and of each new tip.
+    pub fn send_news_to(&mut self, news: News) {
+        self.news = Some(news);
+    }
+
+    /// Tell that the payload `id` met `fate`.
+    fn settle(&self, id: Txid, fate: Fate) {
+        if let Some(news) = &self.news {
+            // The notes task may have stopped; the service goes on alone.
+            let _ = news.settled.send(Settled { id, fate });
+        }
+    }
+
+    /// Tell of the tip the latest template builds on.
+    fn tell_tip(&self) {
+        if let Some(news) = &self.news {
+            news.tip
+                .send_replace(self.latest.as_ref().map(|template| Tip {
+                    next_height: template.height,
+                    reward: template.coinbasevalue,
+                    interval: block_interval(self.settings.network, template.mintime),
+                    commits: self.commits.values().copied().collect(),
+                }));
+        }
+    }
+
+    /// Whether `payload`, a coin of which is spent, is itself what spends
+    /// it: it is in the public mempool, or its own outputs are among the
+    /// node's coins, so a block or the mempool holds it. A payload whose
+    /// outputs are all spent or unspendable cannot be told.
+    async fn is_public_itself(&self, payload: &Payload) -> bool {
+        let in_mempool = payload.external_inputs().iter().any(|coin| {
+            self.recent_spends
+                .spending(coin)
+                .is_some_and(|public| payload.contains(&public.compute_txid()))
+        });
+        if in_mempool {
+            return true;
+        }
+        let (Some(last), Some(txid)) = (payload.transactions().last(), payload.txids().last())
+        else {
+            return false;
+        };
+        let spendable = last
+            .output
+            .iter()
+            .enumerate()
+            .filter(|(_, output)| !output.script_pubkey.is_op_return())
+            .take(MAX_OWN_OUTPUTS_LOOKED_UP);
+        for (vout, _) in spendable {
+            if let Ok(Some(_)) = self.node.coin(OutPoint::new(*txid, vout as u32)).await {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Tell that accepted payloads lost a coin: a lost race, unless the
+    /// payload itself is what spent it.
+    async fn settle_spent(&self, payloads: &[HeldPayload]) {
+        if self.news.is_none() {
+            return;
+        }
+        for held in payloads {
+            if !self.is_public_itself(&held.payload).await {
+                self.settle(held.payload.id(), Fate::LostRace);
+            }
+        }
     }
 
     /// Send the proof that `public`, a spend of `coin` the node has taken,
@@ -523,13 +730,32 @@ impl OutOfBand {
     /// Handle `command`. Returns false once the notifier has stopped.
     pub async fn on_command(&mut self, command: OutOfBandCmd) -> bool {
         match command {
-            OutOfBandCmd::Submit { raw, route, reply } => {
-                let outcome = self.submit(&raw, route).await;
+            OutOfBandCmd::Submit {
+                payload,
+                route,
+                claim,
+                reply,
+            } => {
+                let id = payload.id();
+                let outcome = self.submit(payload, route, claim).await;
+                // Sending a held payload again changes nothing about it.
+                let is_news = reply.is_none() || !matches!(&outcome, Err(Refused::Held(_)));
+                if is_news {
+                    self.settle(
+                        id,
+                        match &outcome {
+                            Ok(accepted) => Fate::Accepted(accepted.clone()),
+                            Err(refused) => Fate::Refused(refused.clone()),
+                        },
+                    );
+                }
                 let listening = match &outcome {
                     Ok(_) => self.fill_and_publish().await,
                     Err(_) => true,
                 };
-                let _ = reply.send(outcome);
+                if let Some(reply) = reply {
+                    let _ = reply.send(outcome);
+                }
                 listening
             }
             OutOfBandCmd::PublicSpend(public) => {
@@ -569,6 +795,7 @@ impl OutOfBand {
                         payload.payload.id()
                     );
                 }
+                self.settle_spent(&removed).await;
                 self.remember_spent(&removed, &coins);
                 self.after_removal(&removed).await && self.fill_and_publish().await
             }
@@ -588,6 +815,7 @@ impl OutOfBand {
                 self.latest = None;
                 self.in_work.clear();
                 self.checked = None;
+                self.tell_tip();
                 self.output.send(NotifyCmd::Withdraw).await.is_ok()
             }
             other => self.output.send(other).await.is_ok(),
@@ -623,7 +851,7 @@ impl OutOfBand {
             match BlockHash::from_str(&template.previousblockhash) {
                 Ok(tip) => {
                     removed.extend(self.follow_chain(tip).await);
-                    self.expire_envelopes(template.height);
+                    self.expire(template.height);
                     self.open_commits(tip, template.height.saturating_sub(1))
                         .await;
                 }
@@ -640,6 +868,7 @@ impl OutOfBand {
         }
         removed.extend(self.drop_spent().await);
         self.latest = Some(Arc::clone(&template));
+        self.tell_tip();
         let dropped = self.dropped_from_work(&removed);
         let sent = if !dropped.is_empty() {
             Some(NotifyCmd::Drop { template, dropped })
@@ -669,7 +898,8 @@ impl OutOfBand {
     async fn follow_chain(&mut self, tip: BlockHash) -> Vec<HeldPayload> {
         // What became final since the last tip can no longer be undone.
         self.forget_final(Instant::now());
-        let txids = !self.held.is_empty() || !self.mined.is_empty();
+        let txids =
+            !self.held.is_empty() || !self.mined.is_empty() || !self.waiting_payloads.is_empty();
         let oldest = self.chain.front().map(|entry| entry.height);
         // The new blocks, newest first, back to one already read.
         let mut new_blocks: Vec<(BlockHash, ChainBlock)> = Vec::new();
@@ -731,8 +961,12 @@ impl OutOfBand {
                 next_interval,
                 seen: now,
             };
-            for payload in self.held.remove_holding(&block.txids) {
-                info!("Held payload {} was mined in {hash}", payload.payload.id());
+            let mut mined = self.held.remove_holding(&block.txids);
+            // One waiting for room may be mined by another node.
+            mined.extend(self.waiting_payloads.remove_holding(&block.txids));
+            for payload in mined {
+                info!("Payload {} was mined in {hash}", payload.payload.id());
+                self.settle(payload.payload.id(), Fate::Mined);
                 self.mined.push(Mined {
                     block: entry.clone(),
                     payload,
@@ -859,6 +1093,7 @@ impl OutOfBand {
                 self.prove(&payload.payload, coin, None).await;
             }
         }
+        self.settle_spent(&removed).await;
         self.remember_spent(&removed, &spent);
         removed
     }
@@ -887,6 +1122,7 @@ impl OutOfBand {
             looked_at: None,
         });
         for forgotten in forgotten {
+            self.settle(forgotten, Fate::Gone);
             if forgotten == id {
                 info!("Payload {id} not kept: the waiting store is full of payloads paying more");
             } else {
@@ -938,16 +1174,83 @@ impl OutOfBand {
             .is_ok()
     }
 
-    /// Check and hold `raw`. A payload that came in an envelope must match
-    /// an open commit, and keeps that commit's expiry and draw priority.
-    async fn submit(&mut self, raw: &[Vec<u8>], route: Route) -> Result<Accepted, Refused> {
-        let payload =
-            Payload::from_raw(raw).map_err(|error| Refused::NotAPayload(error.to_string()))?;
+    /// Check and hold `payload`. One that came in an envelope must match an
+    /// open commit, and keeps that commit's expiry and draw priority; one
+    /// that came with a note must be the size its `claim` says, and keeps
+    /// the claim's expiry.
+    async fn submit(
+        &mut self,
+        payload: Payload,
+        route: Route,
+        claim: Option<Claim>,
+    ) -> Result<Accepted, Refused> {
+        let id = payload.id();
         let commit = match route {
             Route::Envelope => Some(self.open_commit(&payload)?),
             Route::Local | Route::Note => None,
         };
-        self.take(payload, route, commit).await
+        if let Some(claim) = claim {
+            if u64::from(claim.size) != payload.size() {
+                return Err(Refused::FalseClaim(format!(
+                    "the note claims {} bytes, the payload has {}",
+                    claim.size,
+                    payload.size()
+                )));
+            }
+            if let Some(kept) = self.kept_already(&id) {
+                if kept.fee < claim.fee {
+                    return Err(false_fee(&claim, kept.fee));
+                }
+                return Ok(kept);
+            }
+        }
+        if let Some(mined) = self
+            .mined
+            .iter()
+            .find(|mined| mined.payload.payload.id() == id)
+        {
+            return Err(Refused::AlreadyPublic(format!(
+                "{id} was mined in {}",
+                mined.block.hash
+            )));
+        }
+        if let Some(claim) = claim {
+            self.claims.insert(id, claim);
+        }
+        let outcome = self.take(payload, route, commit).await;
+        self.forget_claim_if_unused(&id);
+        outcome
+    }
+
+    /// The payload `id` as accepted, if it is held or waits for room: a
+    /// note for it asks for no further check.
+    fn kept_already(&self, id: &Txid) -> Option<Accepted> {
+        let (held, placed) = match self.held.get(id) {
+            Some(held) => (held, Placed::Held),
+            None => {
+                let waiting = self.waiting_payloads.get(id)?;
+                if waiting.spent.is_some() {
+                    return None;
+                }
+                (&waiting.payload, Placed::Waiting)
+            }
+        };
+        let bar = self.latest.as_ref().map_or(0, |template| {
+            self.bar(&held.payload, held.check_time, template, held.route)
+        });
+        Some(accepted(held, bar, placed))
+    }
+
+    /// Forget the claim for `id` unless the payload is kept with a note's
+    /// route or remembered as mined.
+    fn forget_claim_if_unused(&mut self, id: &Txid) {
+        let is_mined = self
+            .mined
+            .iter()
+            .any(|mined| mined.payload.payload.id() == *id);
+        if self.route_of(id) != Some(Route::Note) && !is_mined {
+            self.claims.remove(id);
+        }
     }
 
     /// Check whether `payload` (with `commit` if it came by envelope) can
@@ -1064,6 +1367,7 @@ impl OutOfBand {
         for loser_id in loser_ids {
             if let Some(loser) = self.held.remove(loser_id) {
                 info!("Dropped held payload {loser_id}: beaten by envelope {winner}");
+                self.settle(*loser_id, Fate::Gone);
                 self.forget_envelope_if_unused(loser_id);
                 dropped.push(loser);
             }
@@ -1083,22 +1387,27 @@ impl OutOfBand {
         }
     }
 
-    /// The open commit naming `payload`, which must claim its size.
+    /// The open commit naming `payload`, by its id and its size.
     fn open_commit(&self, payload: &Payload) -> Result<Commit, Refused> {
         let id = payload.id();
-        let commit = self.commits.get(&id).copied().ok_or_else(|| {
-            Refused::Envelope(format!(
-                "no commit in the newest block names {id}; the bytes come after the commit confirms and before the next block"
-            ))
-        })?;
-        if u64::from(commit.note.size) != payload.size() {
-            return Err(Refused::Envelope(format!(
-                "its commit claims {} bytes, it has {}",
-                commit.note.size,
-                payload.size()
-            )));
+        let mut other_size = None;
+        for commit in self
+            .commits
+            .range((id, 0)..=(id, u32::MAX))
+            .map(|(_, commit)| commit)
+        {
+            if u64::from(commit.note.size) == payload.size() {
+                return Ok(*commit);
+            }
+            other_size = Some(commit.note.size);
         }
-        Ok(commit)
+        Err(match other_size {
+            Some(size) => Refused::Envelope(format!(
+                "its commit claims {size} bytes, it has {}",
+                payload.size()
+            )),
+            None => Refused::no_commit(id),
+        })
     }
 
     /// The route by which the payload `id` is kept here, if it is.
@@ -1128,12 +1437,14 @@ impl OutOfBand {
         };
         self.recent_spends.remove_mined(&transactions);
         for commit in envelope::read_commits(&transactions, tip, height, &self.settings.envelope) {
-            if let Some(kept) = self.envelopes.get_mut(&commit.note.id) {
+            if let Some(kept) = self.envelopes.get_mut(&commit.note.id)
+                && kept.named() == commit.named()
+            {
                 // Keep the original confirming block and height so an
                 // expiry-extending commit does not forfeit earlier priority.
                 kept.note.expiry = kept.note.expiry.max(commit.note.expiry);
             }
-            self.commits.insert(commit.note.id, commit);
+            self.commits.insert(commit.named(), commit);
         }
         if !self.commits.is_empty() {
             info!(
@@ -1143,10 +1454,11 @@ impl OutOfBand {
         }
     }
 
-    /// Forget the payloads that came in an envelope whose expiry is before
-    /// `next_height`, the height of the next block, from every store, and
-    /// the envelopes of payloads no longer kept or mined.
-    fn expire_envelopes(&mut self, next_height: u32) {
+    /// Forget the payloads that came in an envelope or with a note whose
+    /// expiry is before `next_height`, the height of the next block, from
+    /// every store, and the envelopes and claims of payloads no longer kept
+    /// or mined.
+    fn expire(&mut self, next_height: u32) {
         let mined: HashSet<Txid> = self
             .mined
             .iter()
@@ -1169,6 +1481,20 @@ impl OutOfBand {
             }
             is_kept || mined.contains(id)
         });
+        let kept: HashSet<Txid> = self
+            .claims
+            .keys()
+            .filter(|id| self.route_of(id) == Some(Route::Note))
+            .copied()
+            .collect();
+        self.claims.retain(|id, claim| {
+            let is_kept = kept.contains(id);
+            if is_kept && claim.expiry < next_height {
+                expired.push((*id, claim.expiry));
+                return false;
+            }
+            is_kept || mined.contains(id)
+        });
         for (id, expiry) in expired {
             if self.held.remove(&id).is_some() {
                 // Its room may hold a waiting payload.
@@ -1176,7 +1502,8 @@ impl OutOfBand {
             }
             self.waiting_payloads.remove(&id);
             self.unchecked.remove(&id);
-            info!("Forgot payload {id}: its envelope expired at height {expiry}");
+            self.settle(id, Fate::Gone);
+            info!("Forgot payload {id}: it expired at height {expiry}");
         }
     }
 
@@ -1187,9 +1514,19 @@ impl OutOfBand {
         route: Route,
         commit: Option<Commit>,
     ) -> Result<Accepted, Refused> {
+        let id = payload.id();
+        // One kept without a verdict keeps the route it came by first, so a
+        // note naming an envelope's payload does not lower its bar.
+        let (route, commit) = match self.unchecked.get(&id).map(|unchecked| unchecked.route) {
+            Some(Route::Envelope) => (
+                Route::Envelope,
+                commit.or_else(|| self.envelopes.get(&id).copied()),
+            ),
+            Some(first) => (first, commit),
+            None => (route, commit),
+        };
         self.beats_held(&payload, commit)?;
         self.beats_waiting(&payload, commit)?;
-        let id = payload.id();
         if let Some(waiting) = self.waiting_payloads.get(&id) {
             return Err(match waiting.spent {
                 Some(spent) => Refused::LostRace(format!(
@@ -1208,7 +1545,7 @@ impl OutOfBand {
                 self.unchecked.remove(&id);
                 self.place(checked, commit).await
             }
-            Err(Refused::NoVerdict(reason)) => {
+            Err(Refused::NoVerdict { reason, .. }) => {
                 let kept = self.keep_unchecked(Unchecked {
                     payload,
                     route,
@@ -1221,11 +1558,7 @@ impl OutOfBand {
                 {
                     self.envelopes.insert(id, commit);
                 }
-                Err(Refused::NoVerdict(if kept {
-                    format!("{reason}; kept and checked again with the next template")
-                } else {
-                    format!("{reason}; not kept, send it again")
-                }))
+                Err(Refused::NoVerdict { reason, kept })
             }
             Err(refused) => {
                 self.unchecked.remove(&id);
@@ -1233,12 +1566,26 @@ impl OutOfBand {
                 // The payment came first: the payload is refused, and the
                 // proof warns the payment's receiver all the same, since
                 // the payload may have gone to other miners too.
-                if matches!(refused, Refused::LostRace(_)) {
-                    self.prove_lost_race(&payload).await;
-                }
-                Err(refused)
+                Err(self.settle_lost_race(&payload, refused).await)
             }
         }
+    }
+
+    /// `refused` as it stands for `payload`, whose first look it ended: for
+    /// a lost race, whether the payload itself is what spent the coin, and
+    /// if not, the double-spend proof is sent.
+    async fn settle_lost_race(&mut self, payload: &Payload, refused: Refused) -> Refused {
+        if !matches!(refused, Refused::LostRace(_)) {
+            return refused;
+        }
+        if self.is_public_itself(payload).await {
+            return Refused::AlreadyPublic(format!(
+                "{} is in the chain or the public mempool",
+                payload.id()
+            ));
+        }
+        self.prove_lost_race(payload).await;
+        refused
     }
 
     /// Keep `unchecked` for a look with the next template. Returns whether
@@ -1249,6 +1596,7 @@ impl OutOfBand {
         let forgotten = self.unchecked.keep(unchecked);
         for forgotten in &forgotten {
             if *forgotten != id {
+                self.settle(*forgotten, Fate::Gone);
                 info!("Forgot payload {forgotten} without a verdict: the store is full");
             }
         }
@@ -1266,18 +1614,23 @@ impl OutOfBand {
         let template = self
             .latest
             .clone()
-            .ok_or_else(|| Refused::NoVerdict("no template yet".to_string()))?;
+            .ok_or_else(|| Refused::no_verdict("no template yet"))?;
         let fee = self.judge(&payload).await?;
+        if let Some(claim) = self.claims.get(&payload.id())
+            && fee < claim.fee
+        {
+            return Err(false_fee(claim, fee));
+        }
         let claim = template.subsidy().saturating_add(fee);
         let block = proposal_block(&template, payload.transactions().to_vec(), claim)
-            .map_err(|error| Refused::NoVerdict(error.to_string()))?;
+            .map_err(Refused::no_verdict)?;
         let check_time = match self.propose(&block).await {
             Verdict::Valid(check_time) => check_time,
             Verdict::Invalid(reason) if reason.contains("inputs-missingorspent") => {
                 return Err(Refused::LostRace(reason));
             }
             Verdict::Invalid(reason) => return Err(Refused::Invalid(reason)),
-            Verdict::NoVerdict(reason) => return Err(Refused::NoVerdict(reason)),
+            Verdict::NoVerdict(reason) => return Err(Refused::no_verdict(reason)),
         };
         let bar = self.bar(&payload, check_time, &template, route);
         if fee < bar {
@@ -1302,15 +1655,18 @@ impl OutOfBand {
         for coin in payload.external_inputs() {
             let found =
                 self.node.coin(coin).await.map_err(|error| {
-                    Refused::NoVerdict(format!("cannot look up {coin}: {error}"))
+                    Refused::no_verdict(format!("cannot look up {coin}: {error}"))
                 })?;
             coins.insert(coin, found);
         }
         rules::judge(payload, &coins, self.settings.max_inputs).map_err(|refusal| {
-            if refusal.is_lost_race() {
-                Refused::LostRace(refusal.to_string())
-            } else {
-                Refused::Rules(refusal.to_string())
+            let reason = refusal.to_string();
+            match refusal {
+                Refusal::MissingOrSpent(_) => Refused::LostRace(reason),
+                Refusal::OutputsOverInputs => Refused::Invalid(reason),
+                Refusal::TooManyInputs { .. }
+                | Refusal::Unconfirmed(_)
+                | Refusal::SighashUtxos { .. } => Refused::Rules(reason),
             }
         })
     }
@@ -1355,18 +1711,11 @@ impl OutOfBand {
         }
         let held_losers = self.beats_held(&held.payload, commit)?;
         let waiting_losers = self.beats_waiting(&held.payload, commit)?;
-        let mut accepted = Accepted {
-            id,
-            txids: held.payload.txids().to_vec(),
-            size,
-            fee: held.fee,
-            bar,
-            check_ms: held.check_time.as_millis() as u64,
-            placed: Placed::Held,
-        };
+        let mut accepted = accepted(&held, bar, Placed::Held);
         let dropped_losers = self.drop_held_losers(id, &held_losers);
         for loser_id in &waiting_losers {
             if self.waiting_payloads.remove(loser_id).is_some() {
+                self.settle(*loser_id, Fate::Gone);
                 info!("Forgot waiting payload {loser_id}: beaten by envelope {id}");
                 self.forget_envelope_if_unused(loser_id);
             }
@@ -1437,19 +1786,18 @@ impl OutOfBand {
             let held_losers = match self.beats_held(&waiting.payload.payload, commit) {
                 Ok(losers) => losers,
                 Err(_) => {
-                    if self.held.get(&id).is_some()
-                        || self.beaten_by_held_envelopes(&waiting.payload.payload, commit)
-                    {
+                    if self.held.get(&id).is_some() {
                         self.waiting_payloads.remove(&id);
                         self.forget_envelope_if_unused(&id);
+                    } else if self.beaten_by_held_envelopes(&waiting.payload.payload, commit) {
+                        self.forget_waiting(&id);
                     }
                     continue;
                 }
             };
             if let Some(spent) = waiting.spent {
                 if self.spend_is_final(&spent, now) {
-                    self.waiting_payloads.remove(&id);
-                    self.forget_envelope_if_unused(&id);
+                    self.forget_waiting(&id);
                     info!("Forgot payload {id}: the spend of {} is final", spent.coin);
                     continue;
                 }
@@ -1485,7 +1833,7 @@ impl OutOfBand {
             }
             let fee = match self.judge(&waiting.payload.payload).await {
                 Ok(fee) => fee,
-                Err(Refused::NoVerdict(reason)) => {
+                Err(Refused::NoVerdict { reason, .. }) => {
                     debug!("No answer for waiting payload {id}: {reason}");
                     self.looks_due = true;
                     return;
@@ -1502,12 +1850,15 @@ impl OutOfBand {
                         });
                         waiting.looked_at = Some(tip.clone());
                     }
+                    if waiting.spent.is_none() {
+                        self.settle_spent(std::slice::from_ref(&waiting.payload))
+                            .await;
+                    }
                     debug!("Waiting payload {id} lost a race: {reason}");
                     continue;
                 }
                 Err(refused) => {
-                    self.waiting_payloads.remove(&id);
-                    self.forget_envelope_if_unused(&id);
+                    self.forget_waiting(&id);
                     info!("Forgot waiting payload {id}: {refused}");
                     continue;
                 }
@@ -1519,8 +1870,7 @@ impl OutOfBand {
                 waiting.payload.route,
             );
             if fee < bar {
-                self.waiting_payloads.remove(&id);
-                self.forget_envelope_if_unused(&id);
+                self.forget_waiting(&id);
                 info!("Forgot waiting payload {id}: fee {fee} sat is under the bar of {bar} sat");
                 continue;
             }
@@ -1557,6 +1907,7 @@ impl OutOfBand {
                 }
                 Err(error) => {
                     self.forget_envelope_if_unused(&id);
+                    self.settle(id, Fate::Gone);
                     info!("Forgot waiting payload {id}: {error}");
                     if !dropped_losers.is_empty() {
                         self.after_removal(&dropped_losers).await;
@@ -1571,12 +1922,19 @@ impl OutOfBand {
             let commit = (unchecked.route == Route::Envelope)
                 .then(|| self.envelopes.get(&id).copied())
                 .flatten();
-            if self.beats_held(&unchecked.payload, commit).is_err()
-                || self.beats_waiting(&unchecked.payload, commit).is_err()
-                || self.waiting_payloads.contains(&id)
-            {
+            let conflict = self
+                .beats_held(&unchecked.payload, commit)
+                .and_then(|_| self.beats_waiting(&unchecked.payload, commit))
+                .err();
+            let kept_already = self.held.get(&id).is_some() || self.waiting_payloads.contains(&id);
+            if conflict.is_some() || kept_already {
                 self.unchecked.remove(&id);
                 self.forget_envelope_if_unused(&id);
+                if let Some(conflict) = conflict
+                    && !kept_already
+                {
+                    self.settle(id, Fate::Refused(conflict));
+                }
                 continue;
             }
             let payload_for_proof = unchecked.payload.clone();
@@ -1586,12 +1944,16 @@ impl OutOfBand {
             {
                 Ok(checked) => {
                     self.unchecked.remove(&id);
-                    if let Err(refused) = self.place(checked, commit).await {
-                        self.forget_envelope_if_unused(&id);
-                        info!("Forgot payload {id} after its check: {refused}");
+                    match self.place(checked, commit).await {
+                        Ok(accepted) => self.settle(id, Fate::Accepted(accepted)),
+                        Err(refused) => {
+                            self.forget_envelope_if_unused(&id);
+                            info!("Forgot payload {id} after its check: {refused}");
+                            self.settle(id, Fate::Refused(refused));
+                        }
                     }
                 }
-                Err(Refused::NoVerdict(reason)) => {
+                Err(Refused::NoVerdict { reason, .. }) => {
                     if let Some(unchecked) = self.unchecked.get_mut(&id) {
                         unchecked.tries += 1;
                     }
@@ -1602,13 +1964,19 @@ impl OutOfBand {
                 Err(refused) => {
                     self.unchecked.remove(&id);
                     self.forget_envelope_if_unused(&id);
-                    if matches!(refused, Refused::LostRace(_)) {
-                        self.prove_lost_race(&payload_for_proof).await;
-                    }
+                    let refused = self.settle_lost_race(&payload_for_proof, refused).await;
                     info!("Payload {id} refused after waiting for a verdict: {refused}");
+                    self.settle(id, Fate::Refused(refused));
                 }
             }
         }
+    }
+
+    /// Stop keeping the waiting payload `id`.
+    fn forget_waiting(&mut self, id: &Txid) {
+        self.waiting_payloads.remove(id);
+        self.forget_envelope_if_unused(id);
+        self.settle(*id, Fate::Gone);
     }
 
     /// The first of `payload`'s coins the node does not have unspent.
@@ -1659,6 +2027,7 @@ impl OutOfBand {
                         removed.push(payload);
                     }
                 }
+                self.settle_spent(&removed).await;
                 if !self.after_removal(&removed).await {
                     return false;
                 }
@@ -1740,6 +2109,7 @@ impl OutOfBand {
                 self.latest = None;
                 self.in_work.clear();
                 self.checked = None;
+                self.tell_tip();
                 NotifyCmd::Withdraw
             }
             other => other,
@@ -1784,6 +2154,7 @@ impl OutOfBand {
                 && let Some(payload) = self.held.remove(id)
             {
                 info!("Dropped held payload {id}: {reason}");
+                self.settle(*id, Fate::Gone);
                 removed.push(payload);
             }
         }
@@ -1791,6 +2162,27 @@ impl OutOfBand {
         self.after_removal(&removed).await;
         dropped_one
     }
+}
+
+/// `held` as the service answers for it.
+fn accepted(held: &HeldPayload, bar: u64, placed: Placed) -> Accepted {
+    Accepted {
+        id: held.payload.id(),
+        txids: held.payload.txids().to_vec(),
+        size: held.payload.size(),
+        fee: held.fee,
+        bar,
+        check_ms: held.check_time.as_millis() as u64,
+        placed,
+    }
+}
+
+/// The refusal of a payload that pays `fee`, less than `claim` says.
+fn false_fee(claim: &Claim, fee: u64) -> Refused {
+    Refused::FalseClaim(format!(
+        "the note claims a fee of {} sat, the payload pays {fee}",
+        claim.fee
+    ))
 }
 
 /// How long the block of a template whose `mintime` is `mintime` takes on
@@ -1804,8 +2196,9 @@ fn block_interval(network: BitcoinCashNetwork, mintime: u32) -> Duration {
 }
 
 /// Run the service between `input`, the relay's templates, and `output`,
-/// the notifier, taking `commands` from its handles and sending
-/// double-spend proofs to `proofs`, until the relay or the notifier stops.
+/// the notifier, taking `commands` from its handles, sending double-spend
+/// proofs to `proofs` and what becomes of payloads to `news`, until the
+/// relay or the notifier stops.
 pub async fn run_out_of_band(
     node: Arc<dyn OutOfBandNode>,
     settings: OutOfBandSettings,
@@ -1813,6 +2206,7 @@ pub async fn run_out_of_band(
     output: NotifySender,
     mut commands: mpsc::Receiver<OutOfBandCmd>,
     proofs: Option<mpsc::Sender<DoubleSpendProof>>,
+    news: Option<News>,
 ) {
     /// What the service's loop waits for.
     enum Event {
@@ -1824,6 +2218,9 @@ pub async fn run_out_of_band(
     service.input = Some(input);
     if let Some(proofs) = proofs {
         service.send_proofs_to(proofs);
+    }
+    if let Some(news) = news {
+        service.send_news_to(news);
     }
     let mut taking_commands = true;
     loop {

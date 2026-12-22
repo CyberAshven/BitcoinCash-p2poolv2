@@ -337,6 +337,7 @@ pub async fn run_all(endpoints: &ClusterEndpoints, upgrade_2027: bool) -> ToolRe
         service_output,
         commands,
         Some(proofs_tx),
+        None,
     ));
 
     let min_block_time = SystemTime::now()
@@ -664,7 +665,7 @@ async fn exp_package(bench: &mut Bench) -> ToolResult<(BTreeMap<String, Value>, 
                     Route::Local,
                 )
                 .await,
-            Err(Refused::Rules(_))
+            Err(Refused::Invalid(_))
         ),
         "overspending child was not refused",
     )?;

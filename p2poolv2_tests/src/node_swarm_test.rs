@@ -116,6 +116,7 @@ async fn test_three_nodes_connectivity() {
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
         None,
         None,
+        None,
     )
     .await
     .expect("Failed to create node 1");
@@ -132,6 +133,7 @@ async fn test_three_nodes_connectivity() {
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
         None,
         None,
+        None,
     )
     .await
     .expect("Failed to create node 2");
@@ -146,6 +148,7 @@ async fn test_three_nodes_connectivity() {
         monitoring_tx3,
         notify_tx3,
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
+        None,
         None,
         None,
     )
@@ -254,6 +257,7 @@ async fn test_node_dials_peer_by_dns_name() {
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
         None,
         None,
+        None,
     )
     .await
     .expect("Failed to create node 1");
@@ -268,6 +272,7 @@ async fn test_node_dials_peer_by_dns_name() {
         monitoring_tx2,
         notify_tx2,
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
+        None,
         None,
         None,
     )
@@ -453,6 +458,7 @@ async fn test_three_nodes_share_sync() {
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
         None,
         None,
+        None,
     )
     .await
     .expect("Failed to create node 1");
@@ -471,6 +477,7 @@ async fn test_three_nodes_share_sync() {
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
         None,
         None,
+        None,
     )
     .await
     .expect("Failed to create node 2");
@@ -484,6 +491,7 @@ async fn test_three_nodes_share_sync() {
         monitoring_tx3,
         notify_tx3,
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
+        None,
         None,
         None,
     )
@@ -692,6 +700,7 @@ async fn test_share_sync_across_a_hop_by_header_sync() {
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
         None,
         None,
+        None,
     )
     .await
     .expect("Failed to create node 1");
@@ -705,6 +714,7 @@ async fn test_share_sync_across_a_hop_by_header_sync() {
         create_monitoring_event_channel(),
         notify_tx2,
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
+        None,
         None,
         None,
     )
@@ -728,6 +738,7 @@ async fn test_share_sync_across_a_hop_by_header_sync() {
         create_monitoring_event_channel(),
         notify_tx3,
         Arc::new(RwLock::new(PplnsWindow::new(bitcoin::Network::Signet))),
+        None,
         None,
         None,
     )

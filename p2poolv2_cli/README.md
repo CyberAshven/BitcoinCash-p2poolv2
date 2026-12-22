@@ -204,6 +204,35 @@ share chain (`--fee-rate`). Outputs below BCHN's dust threshold (546 for
 P2PKH, 576 for a contract) are refused. Share-chain transactions are not
 relayed or mined by nodes yet; see the status section of the design.
 
+### out-of-band
+
+Sign the note that announces a transaction default relay refuses to the pool
+([out-of-band](../docs/out-of-band/README.md)). It needs no running node or
+config file, and sends nothing. A node with `[out_of_band] share_key_path`
+signs its own notes; this is for an owner who keeps the key elsewhere.
+
+```sh
+p2poolv2_cli out-of-band sign-note --network chipnet --fee 5000 --expiry 332600 \
+  --wif-file share-key.wif <transaction hex>
+```
+
+It prints the payload's `id`, `size`, `fee` and `expiry`, the
+`share_address` of the key, and the `note` in hex. Hand the note with the
+transaction to a node's API:
+
+```sh
+curl -X POST http://127.0.0.1:46884/out_of_band -H 'Content-Type: application/json' \
+  -d '{"transactions": ["<transaction hex>"], "note": "<note hex>"}'
+```
+
+`--fee` is what the transactions pay in all: if they pay less, the pool
+ignores the key's notes for a week. `--expiry` is the last height they may be
+mined at, at most 1,000 blocks ahead. Give a package parent first; without a
+transaction argument they are read from stdin, one a line. The key is a WIF
+export of the share address your shares are owned by, read from `--wif-file`
+or a hidden prompt and never taken on the command line, and it counts once it
+found shares in the last week.
+
 ### gen-auth
 
 Generate API authentication credentials. Does not require a running

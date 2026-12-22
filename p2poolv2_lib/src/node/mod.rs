@@ -109,6 +109,10 @@ impl<T> SwarmResponseChannelTrait<T> for SwarmResponseChannel<T> {
 #[derive(Debug)]
 pub enum SwarmSend<C> {
     Request(PeerId, Message),
+    /// A request for a share-chain peer this node is connected to now,
+    /// dropped when it no longer is. `Request` would dial the peer again,
+    /// over whatever address is known for it.
+    RequestConnected(PeerId, Message),
     Response(C, Message),
     /// Broadcast a full ShareBlock to connected peers, filtering by
     /// peer_block_knowledge. The actor records each recipient so that

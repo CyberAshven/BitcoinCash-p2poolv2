@@ -73,12 +73,44 @@
       "frame_hex": "2500000058d4943c08000000000000000000000000000000000000000000000000000000000000000000000000"
     },
     "handshake_message_version_1_height_42_tip_h5": {
-      "message": "Handshake with message version 1 (type 17, what a Bitcoin Cash node sends), height 42, tip H5",
+      "message": "Handshake with message version 1 (type 17), height 42, tip H5",
       "frame_hex": "29000000dcd847a2112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001000000"
+    },
+    "handshake_message_version_2_height_42_tip_h5": {
+      "message": "Handshake with message version 2 (type 17, what a Bitcoin Cash node sends), height 42, tip H5",
+      "frame_hex": "2900000068f5abae112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000002000000"
     },
     "ack": {
       "message": "Ack",
       "frame_hex": "010000002ad16b1809"
+    },
+    "out_of_band_get_notes": {
+      "message": "OutOfBand GetNotes",
+      "frame_hex": "02000000a10d52331200"
+    },
+    "out_of_band_notes_none": {
+      "message": "OutOfBand Notes, none",
+      "frame_hex": "03000000f7df2229120100"
+    },
+    "out_of_band_notes_one": {
+      "message": "OutOfBand Notes, one: chipnet_note_compressed_key of out_of_band.json",
+      "frame_hex": "96000000b77dbcb512010101004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76"
+    },
+    "out_of_band_inventory_t": {
+      "message": "OutOfBand Inventory [T]",
+      "frame_hex": "23000000e7b646181202014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2"
+    },
+    "out_of_band_get_payload_t_offset_262144": {
+      "message": "OutOfBand GetPayload, id T, offset 262,144",
+      "frame_hex": "26000000380f638112034e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d200000400"
+    },
+    "out_of_band_payload_t_offset_262144": {
+      "message": "OutOfBand Payload, id T, size 262,149, offset 262,144, the last 5 bytes 0102030405",
+      "frame_hex": "30000000c0fc87bb12044e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d20500040000000400050102030405"
+    },
+    "out_of_band_not_found_t": {
+      "message": "OutOfBand NotFound, id T",
+      "frame_hex": "22000000734b53db12054e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2"
     }
   },
   "must_fail": {
@@ -153,6 +185,36 @@
       "hex": "0400010000",
       "zero_bytes_after": 0,
       "reason": "ShareHeaders batch with 0 branches and one header whose branch index is 0; the index is read before the header"
+    },
+    "out_of_band_unknown_kind": {
+      "input": "payload",
+      "hex": "12ff",
+      "zero_bytes_after": 0,
+      "reason": "OutOfBand kind 255 does not exist"
+    },
+    "out_of_band_257_notes": {
+      "input": "payload",
+      "hex": "1201fd0101",
+      "zero_bytes_after": 37779,
+      "reason": "more than MAX_NOTES_PER_MESSAGE (256) notes, refused before any is read"
+    },
+    "out_of_band_257_ids": {
+      "input": "payload",
+      "hex": "1202fd0101",
+      "zero_bytes_after": 8224,
+      "reason": "more than MAX_NOTES_PER_MESSAGE (256) payload ids, refused before any is read"
+    },
+    "out_of_band_payload_one_byte_over": {
+      "input": "payload",
+      "hex": "12044e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d20100040000000000fe01000400",
+      "zero_bytes_after": 262145,
+      "reason": "262,145 payload bytes, one more than CHUNK_BYTES, refused before any is read"
+    },
+    "out_of_band_note_unknown_purpose": {
+      "input": "payload",
+      "hex": "12010101ff",
+      "zero_bytes_after": 145,
+      "reason": "claim purpose 255 does not exist"
     }
   }
 }

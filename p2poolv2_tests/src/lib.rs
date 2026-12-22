@@ -21,6 +21,8 @@ mod node_swarm_test;
 #[cfg(test)]
 mod organise_pipeline_test;
 #[cfg(test)]
+mod out_of_band_notes_test;
+#[cfg(test)]
 mod out_of_band_regtest_test;
 #[cfg(test)]
 mod payout_tree_regtest_test;

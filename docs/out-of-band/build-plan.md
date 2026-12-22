@@ -219,7 +219,7 @@ Evidence:
       harness in `p2poolv2_tools`, following
       `.agents/skills/bch-e2e-evidence`. (PR #297: `cargo out-of-band-lab`,
       ten experiments on three BCHN nodes, 10 of 10 with ten-minute blocks on
-      BCHN 29.2.0 and with one-minute blocks on a BCHN 29.2.1 build; eight
+      BCHN 29.2.0 and with one-minute blocks on a BCHN 29.2.1 build; nine
       integration tests on one node; both in the nightly run, BCHN only until
       Knuth has block proposals. [What each proves](lab.md#the-lab-in-rust).)
 - [x] Every rule tested one step either side of its limit (input cap, block
@@ -232,43 +232,86 @@ Evidence:
 
 ## Notes and envelopes between pool nodes
 
-A new message between pool peers, on the links the node already has. The
-pattern to follow is `on_relay_transaction` (`p2poolv2_lib/src/node/actor.rs`).
-Peers already negotiate request-response versions
-(`SUPPORTED_PROTOCOL_VERSIONS`,
-`p2poolv2_lib/src/node/behaviour/request_response.rs`).
+A new message between pool peers, on the links the node already has: type 18,
+`OutOfBand`, of P2P message version 2. The bytes and the rules are in the
+porting specification ([02](../porting/spec/02-wire-messages.md) section 6.16,
+[08](../porting/spec/08-sync-and-relay.md) section 12a). In
+`p2poolv2_lib/src/out_of_band/`, `notes/book.rs` holds the rules and does no
+I/O, and `notes.rs` runs it between the swarm and the service. Tests named
+below are in that directory unless a file is given.
 
-- [ ] Canonical bytes of the announcement: version, txid, claimed fee, claimed
+- [x] Canonical bytes of the announcement: version, txid, claimed fee, claimed
       size, expiry, ticket. Two implementations must sign and verify the same
-      bytes.
-- [ ] Ticket check: signature by a `miner_address` key with work in the last
+      bytes. (PR #297: `note.rs`, tests
+      `the_signed_bytes_are_the_documented_layout` and
+      `the_digest_is_the_documented_one`; vectors for other implementations in
+      `docs/porting/vectors/out_of_band.json`.)
+- [x] Ticket check: signature by a `miner_address` key with work in the last
       week of shares (60,480) below the fixed depth (the 100-share maturity
-      point), weak shares included, bought payout rights excluded.
-- [ ] Any number of notes per key with work in the last week; a local
+      point), weak shares included, bought payout rights excluded. (PR #297:
+      `work.rs`, tests `a_share_counts_at_the_fixed_depth`,
+      `a_share_counts_for_the_whole_week_and_no_longer` and
+      `uncles_and_weak_shares_count_to_their_finders`.)
+- [x] Any number of notes per key with work in the last week; a local
       ledger of each key's lost races, allowed up to about two per weak share
       in the last week (from research), then Fast pauses. Per listener, with
-      a bounded queue ordered by claimed fee.
-- [ ] An announcement lives to its own expiry once accepted.
-- [ ] Fetch on the same connection, with a size cap and a timeout; no fetch URL.
-- [ ] Split penalty: a false txid or fee claim costs the signing key Fast for
+      a bounded queue ordered by claimed fee. (PR #297: `ledger.rs`, tests
+      `a_key_may_lose_two_notes_for_each_share`,
+      `notes_under_way_never_pass_the_allowance`,
+      `the_queue_keeps_the_notes_that_pay_most` and
+      `one_key_does_not_push_out_the_notes_of_others`. Two is the starting
+      point; the simulator has not confirmed it yet, see
+      [Research](#research).)
+- [x] An announcement lives to its own expiry once accepted. (PR #297: tests
+      `a_live_note_leaves_at_its_expiry` and
+      `a_notes_payload_leaves_after_its_expiry`.)
+- [x] Fetch on the same connection, with a size cap and a timeout; no fetch
+      URL. (PR #297: tests `a_large_payload_comes_in_chunks`,
+      `a_silent_peer_is_given_up_on` and
+      `a_slow_drip_ends_with_the_whole_deadline`.)
+- [x] Split penalty: a false txid or fee claim costs the signing key Fast for
       a week; a failure only because an input was spent
       (`bad-txns-inputs-missingorspent`) uses one of the key's allowance; any
-      other failure counts as a false claim.
-- [ ] Relay an accepted transaction to pool peers; never one that failed.
-- [ ] Message tag or protocol-version bump, so old nodes ignore it.
-- [ ] Tor and I2P: fetch and ban on the overlay the announcement used; no
-      clearnet retry; I2P timeouts never apply to share relay.
-- [ ] Envelope: the wallet finds pool nodes from the pool's DNS seeds and
-      sends a transaction's bytes only once its commit confirms, to a few pool
-      nodes at once, over Tor where it can; accept them before the next block
-      if the commit burns at least the node's price and the bytes hash to the
-      committed txid; pass them to pool peers.
+      other failure counts as a false claim. (PR #297: tests
+      `a_refused_payload_costs_its_key_what_it_is_to_blame_for` and
+      `a_false_claim_leaves_the_payload_to_the_next_key`. What only the
+      listener's own settings refuse, and a payload no peer delivers, use one
+      of the allowance; `a_payload_that_came_too_early_is_looked_at_again`
+      before its key pays.)
+- [x] Relay an accepted transaction to pool peers; never one that failed. (PR
+      #297: test `a_payload_that_passes_goes_on_to_the_other_peers`; over real
+      connections, `test_a_note_brings_its_payload_from_node_to_node` in
+      `p2poolv2_tests/src/out_of_band_notes_test.rs`; mined by another pool
+      node on BCHN regtest,
+      `node_regtest_out_of_band_another_pool_node_mines_what_one_announces`.)
+- [x] Message tag or protocol-version bump, so old nodes ignore it. (PR #297:
+      message version 2, sent only to peers whose handshake gives it, so the
+      protocol string stays; porting specification `sharechain-spec-4`.)
+- [x] Tor and I2P: fetch and ban on the overlay the announcement used; no
+      clearnet retry; I2P timeouts never apply to share relay. (PR #297: the
+      bytes are asked for on the connection the note came on, and a note names
+      no address; a peer at fault is known by its peer id and no address is
+      banned; the fetch deadlines are the notes' own. Not run over a real Tor
+      or I2P network yet.)
+- [x] Envelope, between pool nodes: accept a transaction's bytes before the
+      next block if the commit burns at least the node's price and the bytes
+      hash to the committed txid; pass them to pool peers. (PR #297: tests
+      `an_envelope_goes_through_the_pool_by_its_id` and
+      `an_envelope_ends_with_the_next_block`;
+      `test_an_envelopes_bytes_travel_from_node_to_node` over real
+      connections, and the BCHN regtest test above.)
+- [ ] Envelope, the wallet's side: find pool nodes from the pool's DNS seeds
+      and send a transaction's bytes only once its commit confirms, to a few
+      pool nodes at once, over Tor where it can.
 - [ ] Relay for others: announce other people's transactions with the
       miner's own key; check the transaction pays the relay price through an output
       before announcing.
-- [ ] A higher bar for transactions that came in an envelope: twice the bar by
+- [x] A higher bar for transactions that came in an envelope: twice the bar by
       default, set per node. A transaction keeps the route by which this
-      node first saw it.
+      node first saw it. (PR #297: `envelope_surcharge_percent`, tests
+      `an_envelope_pays_twice_the_bar_by_default`,
+      `a_payload_handed_in_first_keeps_its_route_and_has_no_expiry` and
+      `a_payload_without_a_verdict_keeps_its_first_route`.)
 - [ ] Relay swap: a swap request (txid, claimed fee, claimed size) signed
       with a share key that has work in the last week, sent to a relayer
       picked at random weighted by work; the relayer signs the
@@ -285,11 +328,15 @@ Peers already negotiate request-response versions
 - [ ] A blind relayer shifts a false-claim penalty, any failure but a lost
       race, and a lost race's use of the allowance, to the asker by showing
       the asker's signed swap request.
-- [ ] At the same fee, hold note transactions before envelope transactions
-      when a block's room is full.
-- [ ] Miners have the privilege: any number of notes whose transactions are
+- [x] At the same fee, hold note transactions before envelope transactions
+      when a block's room is full. (PR #297: test
+      `templates_take_the_highest_fee_per_byte_first_then_notes_then_first_seen`.)
+- [x] Miners have the privilege: any number of notes whose transactions are
       mined; about two lost races per weak share in the last week; no fixed
-      floor per key, which splitting work across keys would multiply.
+      floor per key, which splitting work across keys would multiply. (PR
+      #297: a mined note costs nothing, `a_live_payload_leaves_with_its_fate`;
+      a key with no share in the week has nothing to lose,
+      `a_note_needs_a_key_with_something_left`.)
 
 ## Operator experience
 

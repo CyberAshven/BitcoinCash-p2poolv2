@@ -14,6 +14,7 @@ pub mod dag;
 pub mod db;
 pub mod db_query;
 pub mod gen_auth;
+pub mod out_of_band;
 pub mod peers;
 pub mod peers_info;
 pub mod pplns_shares;
@@ -33,7 +34,7 @@ use std::path::Path;
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 pub struct Cli {
-    /// Path to p2poolv2 config file (not required for address, bch-share-address, bch-auxpow, bch-trade, gen-auth or --db-path commands)
+    /// Path to p2poolv2 config file (not required for address, bch-share-address, bch-auxpow, bch-trade, out-of-band, gen-auth or --db-path commands)
     #[arg(short, long, env("P2POOL_CONFIG"), global = true)]
     pub config: Option<String>,
 
@@ -171,6 +172,15 @@ pub enum Commands {
         #[command(subcommand)]
         command: bch_trade::TradeCommand,
     },
+    /// Sign the note that announces a transaction default relay refuses to
+    /// the pool, offline
+    ///
+    /// See docs/out-of-band/ for the design. The share key is read from a WIF
+    /// file or a hidden prompt and never generated.
+    OutOfBand {
+        #[command(subcommand)]
+        command: out_of_band::OutOfBandCommand,
+    },
     /// Generate API authentication credentials (salt, password, HMAC)
     GenAuth {
         /// Username for API authentication
@@ -272,6 +282,9 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
         }
         Some(Commands::BchTrade { command }) => {
             commands::bch_trade::execute(command)?;
+        }
+        Some(Commands::OutOfBand { command }) => {
+            commands::out_of_band::execute(command)?;
         }
         Some(Commands::Db { command }) => {
             let db_path = cli

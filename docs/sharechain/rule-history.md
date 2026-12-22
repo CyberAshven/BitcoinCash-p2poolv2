@@ -98,7 +98,7 @@ The rule tag's segments today, in order:
 | `found-block-on-chain` | a share that found a block is paid only on a chain holding the block | `BCH_FOUND_BLOCK_RULE_TAG` |
 | `donation-any-address` | a donation may pay any payout address; peers check only its rate | `BCH_DONATION_ANY_ADDRESS_RULE_TAG` |
 
-The message tag today is `messages-by-handshake`, with message version 1.
+The message tag today is `messages-by-handshake`, with message version 2.
 
 ## Rule segments
 
@@ -150,6 +150,13 @@ but nodes that cannot read each other's messages must not peer.
 | 2026-11-16 | `without-payouts` | A new share with large coinbase outputs is relayed without them (`ShareWithoutPayouts`). | #131 |
 | 2026-11-18 | `headers-resume` | Upstream's request-response protocol 1.1.0: a header request carries the last header the requester got (`resume_after`), and the answer serves every share at a height, paging inside a height, where 1.0.0 cuts each height at 20 shares. The segment keeps Bitcoin Cash nodes on 1.1.0 with each other. | #152 |
 | 2026-12-12 | `messages-by-handshake` | The last message flag day. The tag stops naming the messages: each node gives its message version in its handshake (message type 17, `HANDSHAKE_WITH_MESSAGE_VERSION`), and version 1 is the set `weak-by-hash/without-payouts/headers-resume` named. Later message changes raise the version and keep old and new nodes peering. | #303 |
+
+Since then a message change raises the message version
+(`BCH_MESSAGE_VERSION`) and leaves the string alone:
+
+| Date | Message version | Change | PR |
+| --- | --- | --- | --- |
+| 2026-12-22 | 2 | `OutOfBand` (message type 18): notes and the bytes of [out-of-band](../out-of-band/README.md) payloads, sent only to peers on version 2. The share chain needs none of it: a node on version 1 keeps peering and misses no share. | #297 |
 
 ## Store format
 
@@ -230,3 +237,4 @@ version from the one before
 | `sharechain-spec-1` | 2026-12-12 | 23 rule tag segments: the list above without `uncle-coinbase`, `main-chain-half` and `donation-any-address`, and with `genesis-last-resort` in place of `genesis-unpaid`; message tag `messages-by-handshake`; message version 1; share version 1; store format 14; job token layout 5 | First version: sections 01 to 09, `bch-sv2-extensions.md` and every vector. |
 | `sharechain-spec-2` | 2026-12-17 | The rule tag gains `donation-any-address` (24 rule segments); message version 1; share version 1; store format 14; job token layout 5 | Append `/donation-any-address` to the rule tag ([01](../porting/spec/01-transport-and-handshake.md) section 2.4), and stop requiring the built-in donation key: a donation may pay any payout address ([03](../porting/spec/03-share-format.md) section 2.4, [05](../porting/spec/05-validation.md) A5, [06](../porting/spec/06-coinbase-and-commitments.md) section 9, [07](../porting/spec/07-pplns-accounting.md) section 7). The vectors are unchanged. |
 | `sharechain-spec-3` | 2026-12-17 | Adds `uncle-coinbase` and `main-chain-half`, replaces `genesis-last-resort` with `genesis-unpaid` (26 rule segments); store format 15; rest unchanged | Section 01 rule tags; section 05 C2 (`PaysNoEntry`) and C7b (`uncle-coinbase`); section 06 window error handling and the share transaction root the coinbase rebuild takes; section 07 step 4 main-chain fallback, step 6 `genesis-unpaid`, and `pplns.json` vectors `bch_main_chain_fallback` and `bch_paying_share_alone`. |
+| `sharechain-spec-4` | 2026-12-22 | Message version 2; the protocol string, store format and the rest unchanged | Nothing the share chain needs: a port may stay on message version 1. To take part in out-of-band payloads, give message version 2 and implement message type 18 ([02](../porting/spec/02-wire-messages.md) sections 6.9a and 6.16, [08](../porting/spec/08-sync-and-relay.md) section 12a). New vectors: the version 2 handshake, seven `out_of_band_` frames and five payloads that must fail in `wire.json`, and signed claims in `out_of_band.json`. |

@@ -32,6 +32,11 @@
 //!   byte, with a cap on what is kept.
 //! - [`kept`]: payloads kept for another look: those that passed but are not
 //!   held (waiting), and those the node gave no verdict on.
+//! - [`note`]: the bytes a share key signs to announce a payload to the
+//!   pool, and [`work`] the work that key must have done in the last week.
+//! - [`ledger`]: what each key's notes have cost this node.
+//! - [`notes`]: the task that trades notes and payloads with the pool, and
+//!   [`shelf`] the payloads it offers.
 //! - [`template`]: a template with the held payloads inserted in canonical
 //!   order, within one block's room.
 //! - [`envelope`]: envelope commits read from each block, which name a
@@ -42,20 +47,34 @@
 //!   makes one for a transaction it refuses.
 //!
 //! Nothing here is a share-chain rule: a share carries no template
-//! transactions, so peers never see what this node puts in its blocks.
+//! transactions, so no share is judged by what its block would hold.
 
 pub mod bar;
 pub mod envelope;
 pub mod held;
 pub mod kept;
+pub mod ledger;
 pub mod mempool_feed;
 pub mod node;
+pub mod note;
+pub mod notes;
 pub mod payload;
 pub mod proof;
 pub mod proposal;
 pub mod rules;
 pub mod service;
+pub mod shelf;
 pub mod template;
+pub mod work;
 
 #[cfg(test)]
-mod test_support;
+pub(crate) mod test_support;
+
+/// The ways in to a running service, for the API.
+#[derive(Debug, Clone)]
+pub struct OutOfBandHandles {
+    /// The service alone: what is sent here stays on this node.
+    pub service: service::OutOfBandHandle,
+    /// The service and then the pool: what is sent here is announced.
+    pub notes: notes::NotesHandle,
+}

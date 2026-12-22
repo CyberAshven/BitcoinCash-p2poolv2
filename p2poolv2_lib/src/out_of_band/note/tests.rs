@@ -1,0 +1,230 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use crate::out_of_band::test_support::signing_key;
+use bitcoin::{NetworkKind, PrivateKey};
+
+fn genesis() -> BlockHash {
+    BlockHash::from_byte_array([0x11; 32])
+}
+
+fn claim() -> Claim {
+    let mut id = [0u8; 32];
+    for (index, byte) in id.iter_mut().enumerate() {
+        *byte = index as u8;
+    }
+    Claim {
+        id: Txid::from_byte_array(id),
+        fee: 0x0102_0304_0506_0708,
+        size: 0x1112_1314,
+        expiry: 0x2122_2324,
+    }
+}
+
+/// The key with an uncompressed public key.
+fn uncompressed_key() -> TradeKey {
+    let mut key = PrivateKey::from_slice(&[0x5e; 32], NetworkKind::Test).unwrap();
+    key.compressed = false;
+    TradeKey::new(key)
+}
+
+/// The bytes another implementation must sign, field by field.
+#[test]
+fn the_signed_bytes_are_the_documented_layout() {
+    let bytes = claim().signed_bytes(Purpose::Note);
+    assert_eq!(
+        hex::encode(bytes),
+        concat!(
+            "01",
+            "00",
+            "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+            "0807060504030201",
+            "14131211",
+            "24232221",
+        )
+    );
+}
+
+/// The digest is the one the module describes, built here by hand.
+#[test]
+fn the_digest_is_the_documented_one() {
+    let tag = sha256::Hash::hash(b"p2poolv2/out-of-band/claim");
+    let mut preimage = Vec::new();
+    preimage.extend_from_slice(tag.as_byte_array());
+    preimage.extend_from_slice(tag.as_byte_array());
+    preimage.extend_from_slice(&[0x11; 32]);
+    preimage.extend_from_slice(&claim().signed_bytes(Purpose::Note));
+    assert_eq!(preimage.len(), 146);
+    assert_eq!(
+        claim().digest(Purpose::Note, genesis()),
+        sha256::Hash::hash(&preimage).to_byte_array()
+    );
+}
+
+#[test]
+fn a_signed_claim_survives_its_encoding() {
+    for (key, length) in [(signing_key(), 147), (uncompressed_key(), 179)] {
+        let signed = claim().sign(Purpose::Note, &key, genesis()).unwrap();
+        assert!(signed.is_signed(genesis()));
+        assert_eq!(signed.key_hash(), key.pubkey_hash());
+        let hex = signed.to_hex();
+        assert_eq!(hex.len(), 2 * length);
+        let read = SignedClaim::from_hex(&hex).unwrap();
+        assert_eq!(read, signed);
+        assert!(read.is_signed(genesis()));
+    }
+}
+
+/// Every bit of the claim, the key and the signature counts.
+#[test]
+fn a_change_to_any_byte_breaks_the_claim() {
+    let signed = claim()
+        .sign(Purpose::Note, &signing_key(), genesis())
+        .unwrap();
+    let bytes = encode::serialize(&signed);
+    for index in 0..bytes.len() {
+        let mut changed = bytes.clone();
+        changed[index] ^= 1;
+        let still_good = encode::deserialize::<SignedClaim>(&changed)
+            .is_ok_and(|read| read.is_signed(genesis()) && read.key_hash() == signed.key_hash());
+        assert!(!still_good, "byte {index} does not count");
+    }
+}
+
+#[test]
+fn a_claim_is_for_one_share_chain() {
+    let signed = claim()
+        .sign(Purpose::Note, &signing_key(), genesis())
+        .unwrap();
+    assert!(!signed.is_signed(BlockHash::from_byte_array([0x12; 32])));
+}
+
+#[test]
+fn only_one_encoding_is_read() {
+    let signed = claim()
+        .sign(Purpose::Note, &signing_key(), genesis())
+        .unwrap();
+    let bytes = encode::serialize(&signed);
+    // The version, one below and one above.
+    for version in [0, 2] {
+        let mut changed = bytes.clone();
+        changed[0] = version;
+        assert!(encode::deserialize::<SignedClaim>(&changed).is_err());
+    }
+    // A purpose nobody has given a meaning.
+    let mut changed = bytes.clone();
+    changed[1] = 0xff;
+    assert!(encode::deserialize::<SignedClaim>(&changed).is_err());
+    // Public key prefixes other than 02, 03 and 04.
+    for prefix in [0x00, 0x01, 0x05, 0x06, 0x07] {
+        let mut changed = bytes.clone();
+        changed[CLAIM_BYTES] = prefix;
+        assert!(encode::deserialize::<SignedClaim>(&changed).is_err());
+    }
+    // One byte short, one byte long.
+    assert!(encode::deserialize::<SignedClaim>(&bytes[..bytes.len() - 1]).is_err());
+    let mut longer = bytes.clone();
+    longer.push(0);
+    assert!(encode::deserialize::<SignedClaim>(&longer).is_err());
+    assert!(SignedClaim::from_hex("zz").is_err());
+    assert!(SignedClaim::from_hex(&format!(" {}\n", hex::encode(&bytes))).is_ok());
+}
+
+/// The claim vectors published for porters, described in
+/// `docs/porting/spec/02-wire-messages.md`. Each `claim_vector_` test signs
+/// the claim from the file's fields and checks every value on the way; each
+/// `claim_vector_must_fail_` test reads the file's bytes and checks the
+/// refusal.
+const CLAIM_VECTORS: &str = include_str!("../../../../docs/porting/vectors/out_of_band.json");
+const GENESIS_VECTORS: &str = include_str!("../../../../docs/porting/vectors/genesis.json");
+
+fn claim_vectors() -> serde_json::Value {
+    serde_json::from_str(CLAIM_VECTORS).unwrap()
+}
+
+fn text(vector: &serde_json::Value) -> &str {
+    vector.as_str().unwrap()
+}
+
+/// Sign the claim `name` with its key, whose public key is written
+/// `compressed` or not, and compare each step with the file.
+fn check_claim(name: &str, compressed: bool) {
+    let vectors = claim_vectors();
+    let vector = &vectors["claims"][name];
+    let genesis_vectors: serde_json::Value = serde_json::from_str(GENESIS_VECTORS).unwrap();
+    let genesis: BlockHash =
+        text(&genesis_vectors["networks"][text(&vector["network"])]["share_hash"])
+            .parse()
+            .unwrap();
+    let secret = hex::decode(text(&vector["secret_key"])).unwrap();
+    let mut key = PrivateKey::from_slice(&secret, NetworkKind::Test).unwrap();
+    key.compressed = compressed;
+    let key = TradeKey::new(key);
+    let claim = Claim {
+        id: text(&vector["id"]).parse().unwrap(),
+        fee: vector["fee"].as_u64().unwrap(),
+        size: u32::try_from(vector["size"].as_u64().unwrap()).unwrap(),
+        expiry: u32::try_from(vector["expiry"].as_u64().unwrap()).unwrap(),
+    };
+
+    assert_eq!(
+        hex::encode(claim.signed_bytes(Purpose::Note)),
+        text(&vector["signed_bytes"])
+    );
+    assert_eq!(
+        hex::encode(claim.digest(Purpose::Note, genesis)),
+        text(&vector["digest"])
+    );
+    let signed = claim.sign(Purpose::Note, &key, genesis).unwrap();
+    assert_eq!(hex::encode(&signed.public_key), text(&vector["public_key"]));
+    assert_eq!(hex::encode(signed.key_hash()), text(&vector["key_hash"]));
+    assert_eq!(hex::encode(signed.signature), text(&vector["signature"]));
+    assert_eq!(signed.to_hex(), text(&vector["encoded"]));
+
+    let read = SignedClaim::from_hex(text(&vector["encoded"])).unwrap();
+    assert_eq!(read, signed);
+    assert!(read.is_signed(genesis));
+}
+
+fn check_refused_claim(name: &str, refusal: &str) {
+    let vectors = claim_vectors();
+    let error = SignedClaim::from_hex(text(&vectors["must_fail"][name]["encoded"])).unwrap_err();
+    assert!(error.contains(refusal), "{name}: {error}");
+}
+
+#[test]
+fn claim_vector_chipnet_note_compressed_key() {
+    check_claim("chipnet_note_compressed_key", true);
+}
+
+#[test]
+fn claim_vector_mainnet_note_uncompressed_key() {
+    check_claim("mainnet_note_uncompressed_key", false);
+}
+
+#[test]
+fn claim_vector_must_fail_unknown_version() {
+    check_refused_claim("unknown_version", "Unknown claim version");
+}
+
+#[test]
+fn claim_vector_must_fail_unknown_purpose() {
+    check_refused_claim("unknown_purpose", "Unknown claim purpose");
+}
+
+#[test]
+fn claim_vector_must_fail_public_key_prefix_05() {
+    check_refused_claim("public_key_prefix_05", "Not a SEC1 public key");
+}
+
+#[test]
+fn claim_vector_must_fail_one_byte_short() {
+    check_refused_claim("one_byte_short", "not a signed claim");
+}
+
+#[test]
+fn claim_vector_must_fail_one_byte_long() {
+    check_refused_claim("one_byte_long", "not a signed claim");
+}
