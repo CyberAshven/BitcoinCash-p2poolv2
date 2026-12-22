@@ -219,8 +219,9 @@ fn build_prepared_notify(
             context,
         )?;
 
-        //* The coinbase depends only on the template and the payouts, so
-        //* it is measured before the share's other parts are moved in.
+        //* The coinbases of this template depend only on it, the payouts
+        //* and whether the window paid no entry, so they are measured
+        //* before the share's other parts are moved in.
         let builder = PreparedNotifyParamsBuilder::new(
             Arc::clone(&template),
             output_distribution,
@@ -232,7 +233,10 @@ fn build_prepared_notify(
             merge_tokens.is_some(),
         ))
         .merge_tokens(merge_tokens)
-        .include_merge_mining(context.config.chain == crate::config::Chain::BitcoinCash);
+        .include_merge_mining(context.config.chain == crate::config::Chain::BitcoinCash)
+        .paying_share_alone(
+            pays_paying_share_alone.then(|| context.config.bootstrap_address().clone()),
+        );
 
         let trimmed = match builder.bch_block_excess()? {
             Some(excess) if round < MAX_TEMPLATE_TRIMS => template
@@ -252,9 +256,6 @@ fn build_prepared_notify(
                 .fee_address(context.config.fee_address().cloned())
                 .fee(context.config.fee)
                 .miner_donations(miner_donation_address(&context.config))
-                .paying_share_alone(
-                    pays_paying_share_alone.then(|| context.config.bootstrap_address().clone()),
-                )
                 .share_version(share_version)
                 .band_cap(band_cap)
                 .share_rate_limit(share_rate_limit)
@@ -702,6 +703,7 @@ mod tests {
     use super::*;
     use crate::accounting::OutputPair;
     use crate::accounting::payout::payout_distribution::MockPayoutDistribution;
+    use crate::accounting::payout::sharechain_pplns::pplns_window::paying_share_alone_weights;
     use crate::config::BitcoinCashNetwork;
     use crate::pool_difficulty::AsertParent;
     use crate::shares::bch_asert::{U256, get_compact};
@@ -709,7 +711,7 @@ mod tests {
     #[cfg(feature = "stratum-v1")]
     use crate::stratum::messages::Notify;
     use crate::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
-    use crate::stratum::work::coinbase::extract_outputs_from_coinbase2;
+    use crate::stratum::work::coinbase::{EXTRANONCE_SEPARATOR, extract_outputs_from_coinbase2};
     use crate::stratum::work::prepared_notify::PreparedNotifyParamsBuilder;
     #[cfg(feature = "stratum-v1")]
     use crate::stratum::work::prepared_notify::build_notify_from_prepared;
@@ -722,6 +724,7 @@ mod tests {
     use bitcoin::CompressedPublicKey;
     use bitcoin::hashes::Hash;
     use bitcoin::{Address, Amount, Network, ScriptBuf, TxOut};
+    use p2poolv2_wallet::bch_share::BchShareNetwork;
     use std::collections::HashMap;
     use std::str::FromStr;
     use tokio::sync::mpsc;
@@ -1124,6 +1127,126 @@ mod tests {
         insert_miner_job(&prepared, None, None, None, None, &tracker);
         drop(notify_tx);
         task_handle.await.unwrap();
+    }
+
+    /// When the window pays no entry, each miner's coinbase pays that miner
+    /// alone and can be larger than the node's own. A template with room for
+    /// the node's coinbase and not a byte more is trimmed, so a miner with a
+    /// larger payout script and their own donation still gets a job on it.
+    #[tokio::test]
+    async fn a_full_bch_template_keeps_room_for_a_miner_paid_alone() {
+        let mut chain_store_handle = ChainStoreHandle::default();
+        let genesis = genesis_for_tests();
+        let genesis_hash = genesis.block_hash();
+        chain_store_handle
+            .expect_get_mining_base_and_uncles()
+            .returning(move || Ok((genesis_hash, vec![])));
+        chain_store_handle.expect_get_asert_parent().returning(|_| {
+            let header = genesis_for_tests().header;
+            Ok(AsertParent::from_header(&header, 0, header.time))
+        });
+        chain_store_handle
+            .expect_get_share_header()
+            .returning(|_| Ok(genesis_for_tests().header));
+        chain_store_handle
+            .expect_get_confirmed_headers_in_range()
+            .returning(|_, _| Ok(vec![]));
+
+        // The node pays its own fee address, so its coinbase has one payout,
+        // of the smallest script. The miner's has three: their payout and
+        // the donation, both P2SH32, and the node's fee.
+        let node_payout = PayoutAddress::from(Address::p2sh_from_hash(
+            bitcoin::ScriptHash::from_byte_array([0x22; 20]),
+            Network::Regtest,
+        ));
+        let donation = PayoutAddress::p2sh32([0x33; 32], Network::Regtest);
+        let miner = PayoutAddress::p2sh32([0x44; 32], Network::Regtest);
+        let mut config = StratumConfig::new_for_test_default();
+        config.chain = crate::config::Chain::BitcoinCash;
+        config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        config.bootstrap_address = node_payout.cashaddr(BchShareNetwork::Regtest).unwrap();
+        config.fee_address = node_payout.cashaddr(BchShareNetwork::Regtest);
+        config.fee = Some(100);
+        config.donation_address = donation.cashaddr(BchShareNetwork::Regtest);
+        config.donation = Some(0);
+        let config = config.parse().unwrap();
+
+        let weights =
+            paying_share_alone_weights(&node_payout, None, None, Some(&node_payout), Some(100))
+                .unwrap();
+        let mut payout = MockPayoutDistribution::default();
+        payout.expect_pays_paying_share_alone().returning(|| true);
+        let window_weights = weights.clone();
+        payout
+            .expect_pplns_weights()
+            .returning(move || Some(window_weights.clone()));
+        payout
+            .expect_get_output_distribution()
+            .returning(move |_, _, _, amount, _| {
+                build_pplns_outputs(
+                    amount.to_sat(),
+                    &weights,
+                    &None,
+                    None,
+                    &Some(node_payout.clone()),
+                    Some(100),
+                    PayoutSplit::for_chain(crate::config::Chain::BitcoinCash, false),
+                )
+            });
+        let mut context = NotifyContext {
+            chain_store_handle,
+            config,
+            coinbase_tag: NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            pool_difficulty: pool_difficulty::PoolDifficulty::new(
+                genesis.header.bits,
+                genesis.header.time,
+                0,
+            ),
+            payout: Box::new(payout),
+            pool_transactions: PoolTransactionCache::new(),
+            share_transaction_pool: None,
+            tracker: start_tracker_actor(),
+            merge_tokens: None,
+            weak_pool: None,
+        };
+
+        let mut template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap();
+        template.transactions = (0..60)
+            .map(|index| {
+                let mut transaction = crate::test_utils::bch_template_transaction(index + 1);
+                transaction.fee = 1_000 + u64::from(index);
+                transaction
+            })
+            .collect();
+        template.coinbasevalue += 60 * 1_000 + (0..60).sum::<u64>();
+
+        // With room to spare nothing is dropped, and the miner's coinbase is
+        // larger than the node's by the most it can be: the two P2SH32
+        // outputs take it over two more SHA256 blocks.
+        let roomy = build_prepared_notify(&Arc::new(template.clone()), true, &mut context).unwrap();
+        assert_eq!(roomy.template().transactions.len(), 60);
+        let (prefix_length, suffix_length) = roomy.coinbase_part_lengths();
+        let miner_params = roomy.for_miner(Some(1_000), Some(&miner)).unwrap().unwrap();
+        let (miner_prefix_length, miner_suffix_length) = miner_params.coinbase_part_lengths();
+        assert_eq!(miner_prefix_length, prefix_length);
+        assert_eq!(miner_suffix_length, suffix_length + 128);
+
+        // The header, the count, every transaction and the node's coinbase
+        // fill the block to the byte. The trim makes room for the 128 bytes
+        // and 1,000 to spare: 9 transactions of 127 bytes.
+        let transaction_bytes: usize = template
+            .transactions
+            .iter()
+            .map(|transaction| transaction.data.len() / 2)
+            .sum();
+        let node_coinbase_bytes = prefix_length + EXTRANONCE_SEPARATOR.len() + suffix_length;
+        template.sizelimit = (80 + 1 + transaction_bytes + node_coinbase_bytes) as u64;
+        let full = build_prepared_notify(&Arc::new(template), true, &mut context).unwrap();
+        full.for_miner(Some(1_000), Some(&miner)).unwrap().unwrap();
+        assert_eq!(full.template().transactions.len(), 51);
     }
 
     /// A template with new bits on the same parent, as a test network's
