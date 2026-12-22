@@ -189,9 +189,12 @@ Miner-facing rules are in [miner-options.md](miner-options.md#donation).
   paying many miners can be larger than that. The node then drops BCHN's
   transactions with the lowest fee per byte, never one a kept transaction
   spends, until the coinbase fits with another 1,000 bytes to spare, and
-  pays the window again on the coinbase value less the dropped fees. A
-  Template Provider's template and a light template are never trimmed; one
-  that cannot fit withdraws the work until a template fits. Coinbase maturity (60,000 ticks: 100
+  pays the window again on the coinbase value less the dropped fees. When
+  the window pays no entry, each miner's coinbase pays that miner alone and
+  can be 128 bytes larger than the node's own, so a template with less room
+  than that is trimmed as well. A Template Provider's template and a light
+  template are never trimmed; one that cannot fit withdraws the work until a
+  template fits. Coinbase maturity (60,000 ticks: 100
   ten-minute or 1,000 one-minute blocks) is BCHN's rule on the payout
   outputs; the share chain keeps its own maturity for share outputs,
   `BCH_COINBASE_MATURITY` (100 shares) on Bitcoin Cash.

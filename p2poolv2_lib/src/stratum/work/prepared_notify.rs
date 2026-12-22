@@ -6,7 +6,8 @@ use super::block_template::{BlockTemplate, parse_flags};
 #[cfg(test)]
 use super::coinbase::build_bitcoin_coinbase_transaction;
 use super::coinbase::{
-    LOCKTIME_LENGTH, build_coinbase, check_bch_coinbase_limit, get_timestamp_bytes, split_coinbase,
+    LOCKTIME_LENGTH, SHA256_BLOCK_SIZE, build_coinbase, check_bch_coinbase_limit,
+    get_timestamp_bytes, split_coinbase,
 };
 use super::coinbase_tag::ShareChainId;
 use super::error::WorkError;
@@ -14,7 +15,9 @@ use super::gbt::build_merkle_branches_for_template;
 use super::merge_tokens::{MinerTokenJob, TokenSet};
 use super::tracker::{JobDetails, JobId, JobTracker};
 use crate::accounting::CoinbasePayouts;
-use crate::accounting::payout::coinbase_budget::{PayoutSplit, bch_split_for_commitment};
+use crate::accounting::payout::coinbase_budget::{
+    PayoutSplit, TREE_OUTPUT_BYTES, bch_split_for_commitment,
+};
 use crate::accounting::payout::payout_distribution::build_pplns_outputs;
 use crate::accounting::payout::payout_levels::PplnsWeights;
 use crate::accounting::payout::payout_tree::PayoutTree;
@@ -209,6 +212,19 @@ type AloneVariants = HashMap<(ScriptBuf, Option<u16>), Arc<PreparedNotifyParams>
 /// so the payout scripts clients choose cannot grow a live template
 /// without bound: the token and channel limits bound tokens, not these.
 const MAX_PAYING_SHARE_ALONE_VARIANTS: usize = 64;
+
+/// The most bytes a miner's own coinbase takes beyond the node's when the
+/// window paid no entry and each miner's coinbase pays that miner alone
+/// ([`PreparedNotifyParams::for_miner`]).
+///
+/// The operator's fee is a payee of both, so the miner's has at most two
+/// outputs the node's has not, their payout and their donation, neither
+/// larger than a P2SH32 output, as the tree output is. Both are padded to
+/// whole SHA256 blocks before the share commitment, so they differ by whole
+/// blocks. In every other window a miner's coinbase carries the node's own
+/// payouts, whatever donation they chose, and is the node's size.
+const PAYING_SHARE_ALONE_GROWTH: u64 =
+    (2 * TREE_OUTPUT_BYTES).next_multiple_of(SHA256_BLOCK_SIZE) as u64;
 
 /// Rebuilder for a Bitcoin Cash window that paid no entry
 /// (`WindowError::PaysNoEntry`): the coinbase pays only the paying share
@@ -1402,15 +1418,22 @@ impl PreparedNotifyParamsBuilder {
     }
 
     /// How many bytes a Bitcoin Cash block on this builder's template, with
-    /// the coinbase its jobs carry, is over the block size limit; `None`
-    /// when it fits, on Bitcoin, and for a template the pool never trims
-    /// ([`BlockTemplate::bch_block_excess`]).
+    /// the largest coinbase a miner's job on it carries, is over the block
+    /// size limit; `None` when it fits, on Bitcoin, and for a template the
+    /// pool never trims ([`BlockTemplate::bch_block_excess`]). The largest is
+    /// the node's own, and [`PAYING_SHARE_ALONE_GROWTH`] more when the window
+    /// paid no entry.
     pub fn bch_block_excess(&self) -> Result<Option<u64>, WorkError> {
         if !self.include_merge_mining {
             return Ok(None);
         }
+        let growth = if self.pays_paying_share_alone {
+            PAYING_SHARE_ALONE_GROWTH
+        } else {
+            0
+        };
         let (coinbase, _) = self.placeholder_coinbase()?;
-        Ok(self.template.bch_block_excess(&coinbase))
+        Ok(self.template.bch_block_excess(&coinbase, growth))
     }
 
     /// Build the PreparedNotifyParams by constructing the coinbase transaction

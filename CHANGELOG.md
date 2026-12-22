@@ -813,6 +813,13 @@ genesis re-pin.
 
 ### Fixed
 
+- A Bitcoin Cash template is trimmed when it has no room for a miner paid
+  alone. When the PPLNS window pays no entry, each miner's coinbase pays that
+  miner alone and can be 128 bytes larger than the node's own. Only the
+  node's was measured, so on a template filled closer than that a miner with
+  a larger coinbase got no job from it. BCHN always leaves 1,000 bytes, so
+  its templates were not affected. Node policy only: no share-chain rule or
+  wire change (#326).
 - A Stratum V2 connection that sends no work for 900 s is closed, counted
   from connecting and then from its last work message: a share submission,
   a custom job, a Job Declaration message, or a payout outputs or large
