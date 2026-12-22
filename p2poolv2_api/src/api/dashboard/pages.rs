@@ -19,7 +19,7 @@ use super::history::Sample;
 use crate::api::endpoints::miner::{MinerResponse, MinerShare};
 use crate::api::endpoints::share::ShareLookupOutput;
 use bitcoin::{BlockHash, CompactTarget, Target};
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
 use p2poolv2_lib::node::upgrade_watch::{UpgradeStage, UpgradeStatus};
@@ -700,17 +700,17 @@ pub(crate) fn block_href(block_hash: &str) -> String {
     format!("/dashboard/block/{}", url_component(block_hash))
 }
 
-fn miner_link(address: &str) -> Markup {
+fn miner_link(address: &str) -> Html {
     html! { a.addr href=(miner_href(address)) title=(address) { (short(address)) } }
 }
 
-fn share_link(blockhash: &str) -> Markup {
+fn share_link(blockhash: &str) -> Html {
     html! { a.addr href=(share_href(blockhash)) title=(blockhash) { (short(blockhash)) } }
 }
 
 /// A share's parent, linked to its page. The genesis share has none: its
 /// all-zero parent hash names no share, so it is not a link.
-fn parent_link(blockhash: &str) -> Markup {
+fn parent_link(blockhash: &str) -> Html {
     if blockhash.bytes().all(|byte| byte == b'0') {
         return html! { span { "none" } };
     }
@@ -719,14 +719,14 @@ fn parent_link(blockhash: &str) -> Markup {
 
 /// When a miner or worker last sent a share; one that has not sent any
 /// yet was never seen.
-fn last_seen(now: u64, then: u64) -> Markup {
+fn last_seen(now: u64, then: u64) -> Html {
     if then == 0 {
         return html! { span { "never" } };
     }
     html! { span title=(fmt_utc(then)) { (fmt_ago(now, then)) } }
 }
 
-fn ago_cell(now: u64, then: u64) -> Markup {
+fn ago_cell(now: u64, then: u64) -> Html {
     html! { td title=(fmt_utc(then)) { (fmt_ago(now, then)) } }
 }
 
@@ -749,7 +749,7 @@ fn kpi_card(
     value_class: &str,
     href: Option<&str>,
     notes: &[String],
-) -> Markup {
+) -> Html {
     let value = html! { p class=(format!("kpi-value {value_class}")) { (value) } };
     html! {
         div.kpi-card {
@@ -761,7 +761,7 @@ fn kpi_card(
 }
 
 /// One item of a details list.
-fn stat(key: &str, value: Markup) -> Markup {
+fn stat(key: &str, value: Html) -> Html {
     html! { div.stat-item { div.k { (key) } div.v { (value) } } }
 }
 
@@ -788,7 +788,7 @@ fn is_weak_share(share: &MinerShare) -> bool {
 /// script. The active range carries `active-nav` and `aria-current`. When
 /// auto-refresh is off the links keep `?auto=off`, and `series_arg` keeps the
 /// chart series toggles.
-fn range_buttons(range_key: &str, auto: Auto, series_arg: &str, chart_key: &str) -> Markup {
+fn range_buttons(range_key: &str, auto: Auto, series_arg: &str, chart_key: &str) -> Html {
     let auto_query = if matches!(auto, Auto::Off) {
         "&auto=off"
     } else {
@@ -823,7 +823,7 @@ fn series_toggles(
     range_key: &str,
     auto: Auto,
     chart_key: &str,
-) -> Markup {
+) -> Html {
     let auto_query = if matches!(auto, Auto::Off) {
         "&auto=off"
     } else {
@@ -874,7 +874,7 @@ fn sharechain_toggles(
     blocks_on: bool,
     range_key: &str,
     auto: Auto,
-) -> Markup {
+) -> Html {
     let auto_query = if matches!(auto, Auto::Off) {
         "&auto=off"
     } else {
@@ -948,7 +948,7 @@ fn chart_switch(
     weak_on: bool,
     miners_on: bool,
     workers_on: bool,
-) -> Markup {
+) -> Html {
     let auto_query = if matches!(auto, Auto::Off) {
         "&auto=off"
     } else {
@@ -1052,7 +1052,7 @@ pub(crate) fn sharechain_series(
 
 /// Previous and next links for a long table. `base` is the page's URL
 /// without its `page` parameter.
-pub(crate) fn pager(base: &str, paging: Paging) -> Markup {
+pub(crate) fn pager(base: &str, paging: Paging) -> Html {
     if paging.pages <= 1 {
         return html! {};
     }
@@ -1084,8 +1084,8 @@ pub(crate) fn layout(
     auto: Option<Auto>,
     range_key: Option<&str>,
     series_arg: &str,
-    body: Markup,
-) -> Markup {
+    body: Html,
+) -> Html {
     let range_query = range_key.map_or(String::new(), |key| format!("&range={key}"));
     html! {
         (DOCTYPE)
@@ -1197,7 +1197,7 @@ pub(crate) fn layout(
 /// a share version this node does not implement
 /// (`p2poolv2_lib::node::upgrade_watch`); `None` while there is nothing to
 /// do. `available` is a quiet notice, the later stages an urgent one.
-pub(crate) fn upgrade_banner(status: &UpgradeStatus) -> Option<Markup> {
+pub(crate) fn upgrade_banner(status: &UpgradeStatus) -> Option<Html> {
     let message = status.message.as_deref()?;
     let urgent = status.stage >= UpgradeStage::Expected;
     Some(html! {
@@ -1215,7 +1215,7 @@ fn dashboard_crumb() -> Crumb {
 }
 
 /// A plain form that opens a miner's page, for the miner page and errors.
-fn lookup_form(value: &str) -> Markup {
+fn lookup_form(value: &str) -> Html {
     html! {
         form.search-row action="/dashboard/miner" method="get" {
             div.grow {
@@ -1235,7 +1235,7 @@ fn series(samples: &[Sample], pick: fn(&Sample) -> Option<f64>) -> Vec<(u64, f64
         .collect()
 }
 
-fn blocks_table(now: u64, blocks: &[FoundBlockRow]) -> Markup {
+fn blocks_table(now: u64, blocks: &[FoundBlockRow]) -> Html {
     html! {
         div.table-x {
             table.table {
@@ -1292,7 +1292,7 @@ fn direction_label(direction: &ConnectionDirection) -> &'static str {
     }
 }
 
-pub(crate) fn overview(view: &Overview) -> Markup {
+pub(crate) fn overview(view: &Overview) -> Html {
     let (_, _, max_samples, _, period) = *RANGES
         .iter()
         .find(|(key, ..)| *key == view.range_key)
@@ -1599,7 +1599,7 @@ pub(crate) fn overview(view: &Overview) -> Markup {
     )
 }
 
-pub(crate) fn blocks(view: &BlocksView) -> Markup {
+pub(crate) fn blocks(view: &BlocksView) -> Html {
     let body = html! {
         div.panel {
             h2 { "Blocks" span.panel-note { (view.blocks_found) " in all, newest first" } }
@@ -1624,7 +1624,7 @@ pub(crate) fn blocks(view: &BlocksView) -> Markup {
     )
 }
 
-pub(crate) fn shares(view: &SharesView) -> Markup {
+pub(crate) fn shares(view: &SharesView) -> Html {
     let body = html! {
         div.panel {
             h2 {
@@ -1682,7 +1682,7 @@ pub(crate) fn shares(view: &SharesView) -> Markup {
 /// The peers page: the whole connected list the overview's panel caps, in
 /// the panel's own columns. The list is never long enough to page, so the
 /// page renders every peer the node reports.
-pub(crate) fn peers(view: &PeersView) -> Markup {
+pub(crate) fn peers(view: &PeersView) -> Html {
     let body = html! {
         div.panel {
             h2 {
@@ -1728,7 +1728,7 @@ pub(crate) fn peers(view: &PeersView) -> Markup {
     )
 }
 
-pub(crate) fn block(view: &BlockView) -> Markup {
+pub(crate) fn block(view: &BlockView) -> Html {
     let block = &view.block;
     let block_hash = block.block_hash.to_string();
     let share_hash = block.share_hash.to_string();
@@ -1771,7 +1771,7 @@ pub(crate) fn block(view: &BlockView) -> Markup {
 /// A miner's worker rows. `hashrate` adds the worker's own stratum-session
 /// figure beside State, as the miners page's table has; the miner page's
 /// table has no such column.
-fn worker_rows(now: u64, workers: &[WorkerRow], hashrate: bool) -> Markup {
+fn worker_rows(now: u64, workers: &[WorkerRow], hashrate: bool) -> Html {
     html! {
         @for worker in workers {
             div.grid-row.worker {
@@ -1789,7 +1789,7 @@ fn worker_rows(now: u64, workers: &[WorkerRow], hashrate: bool) -> Markup {
     }
 }
 
-pub(crate) fn miners(view: &MinersView) -> Markup {
+pub(crate) fn miners(view: &MinersView) -> Html {
     let first_rank = (view.paging.page - 1) * PAGE_SIZE;
     let body = html! {
         div.panel {
@@ -1845,7 +1845,7 @@ pub(crate) fn miners(view: &MinersView) -> Markup {
     )
 }
 
-pub(crate) fn miner(view: &MinerView) -> Markup {
+pub(crate) fn miner(view: &MinerView) -> Html {
     let report = &view.report;
     let base = miner_href(&report.address);
     let shares = view.paging.slice(&report.shares);
@@ -1963,7 +1963,7 @@ pub(crate) fn miner(view: &MinerView) -> Markup {
     )
 }
 
-pub(crate) fn share(view: &ShareView) -> Markup {
+pub(crate) fn share(view: &ShareView) -> Html {
     let share = &view.share;
     let header = &share.bitcoin_header;
     let owner = &share.miner_bitcoin_address;
@@ -2113,7 +2113,7 @@ fn network_name(badge: &str) -> &str {
     badge_network(badge).map_or("<network>", |_| badge)
 }
 
-pub(crate) fn help(site: &Site, host: &str) -> Markup {
+pub(crate) fn help(site: &Site, host: &str) -> Html {
     // The host the operator browsed the dashboard with: a miner on the
     // same network reaches this node at it. Absent (HTTP/1.0, or a client
     // that sent no Host header) falls back to the placeholder.
@@ -2288,7 +2288,7 @@ pub(crate) fn help(site: &Site, host: &str) -> Markup {
 }
 
 /// The landing page behind the API login: what the Admin button opens.
-pub(crate) fn signin(site: &Site) -> Markup {
+pub(crate) fn signin(site: &Site) -> Html {
     let body = html! {
         div.panel {
             div.help-section {
@@ -2332,7 +2332,7 @@ pub(crate) fn signin(site: &Site) -> Markup {
 }
 
 /// A page for a request the dashboard could not answer.
-pub(crate) fn error(site: &Site, message: &str) -> Markup {
+pub(crate) fn error(site: &Site, message: &str) -> Html {
     let body = html! {
         div.toast role="alert" { (message) }
         div.panel {

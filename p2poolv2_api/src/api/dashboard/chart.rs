@@ -18,7 +18,7 @@
 //! (1 H/s, 10 H/s, ...), capped at MAX_DECADES so a stray near-zero sample
 //! cannot crowd them.
 
-use maud::{Markup, PreEscaped, html};
+use maud::{Html, html};
 use std::collections::HashMap;
 
 /// Most points drawn per series.
@@ -112,10 +112,10 @@ pub(crate) struct Series {
 
 /// One drawn series with its markup, computed outside the `html!` block.
 struct DrawnMarkup {
-    grad: Markup,
-    area: Markup,
-    polyline: Markup,
-    dots: Vec<Markup>,
+    grad: Html,
+    area: Html,
+    polyline: Html,
+    dots: Vec<Html>,
 }
 
 /// A block the pool found, as the chart needs it: a `Block height` row in
@@ -311,7 +311,7 @@ pub(crate) fn line_chart(
     format_time: fn(u64) -> String,
     format_tick: fn(u64) -> String,
     format_edge: fn(u64) -> String,
-) -> Markup {
+) -> Html {
     line_chart_with(
         title,
         series,
@@ -352,7 +352,7 @@ pub(crate) fn line_chart_with(
     integer_classes: &[&str],
     tags: &[(&'static str, &'static str)],
     domain: &str,
-) -> Markup {
+) -> Html {
     let drawn: Vec<(&Series, Vec<(u64, f64)>)> = series
         .iter()
         .map(|line| (line, downsample(&line.points, MAX_POINTS)))
@@ -447,7 +447,8 @@ pub(crate) fn line_chart_with(
         .map(|(line, points)| {
             let grad_id = format!("fill-{}", line.class);
             let color = area_color(line.class);
-            let grad = PreEscaped(format!(
+            // XSS-SAFETY: static SVG template filled with internal series classes and numeric coordinates.
+            let grad = Html::from_already_escaped(format!(
                 concat!(
                     "<defs><linearGradient id=\"{id}\" gradientUnits=\"userSpaceOnUse\" ",
                     "x1=\"0\" y1=\"{top}\" x2=\"0\" y2=\"{baseline}\">",
@@ -479,7 +480,8 @@ pub(crate) fn line_chart_with(
                     .collect::<Vec<_>>()
                     .join(" ")
             );
-            let area = PreEscaped(format!(
+            // XSS-SAFETY: internal series class, formatted coordinates, and gradient id.
+            let area = Html::from_already_escaped(format!(
                 "<path class=\"area {class}\" d=\"{d}\" fill=\"url(#{id})\"></path>",
                 class = line.class,
                 d = area_d,
@@ -597,7 +599,7 @@ pub(crate) fn line_chart_with(
     // tracers, so a hovered tracer never covers a marker, and after the
     // gridlines, so a marker never dims under them. A slice's title names
     // its one block, or the slice's count when several share the diamond.
-    let cubes: Vec<Markup> = window_slices
+    let cubes: Vec<Html> = window_slices
         .iter()
         .enumerate()
         .map(|(position, slice)| {
@@ -639,7 +641,7 @@ pub(crate) fn line_chart_with(
         .collect();
     // Tracer circles live inside the svg, after the series, keyed to each
     // zone's nth-child index so pages.css can reveal them per hover.
-    let tracers: Vec<Markup> = zones
+    let tracers: Vec<Html> = zones
         .iter()
         .flat_map(|zone| {
             let mut circles = Vec::with_capacity(zone.nearests.len());
@@ -721,7 +723,7 @@ fn nearest_point(points: &[(u64, f64)], target: f64) -> Option<(u64, f64)> {
 struct HitZone {
     left: f64,
     at_class: &'static str,
-    tip: Markup,
+    tip: Html,
     zone: usize,
     /// Tags in tip-display order, each with its nearest sample at this zone.
     nearests: Vec<(&'static str, Option<(u64, f64)>)>,
@@ -844,7 +846,8 @@ fn hit_zones(
             HitZone {
                 left: fx / WIDTH * 100.0,
                 at_class,
-                tip: PreEscaped(tip),
+                // XSS-SAFETY: rows are built from static labels, internal classes and formatted numbers.
+                tip: Html::from_already_escaped(tip),
                 zone: index + 2,
                 nearests,
                 slices,
@@ -855,7 +858,7 @@ fn hit_zones(
 
 /// A hidden tracer circle for `zone`, drawn at a series' nearest sample;
 /// `pages.css` reveals it when that zone's hit strip is hovered.
-fn tracer_circle(class: &str, zone: usize, cx: f64, cy: f64) -> Markup {
+fn tracer_circle(class: &str, zone: usize, cx: f64, cy: f64) -> Html {
     html! {
         circle class=(format!("tracer {class}")) data-zone=(zone) cx=(format!("{cx:.1}"))
             cy=(format!("{cy:.1}")) r="1.5" {}

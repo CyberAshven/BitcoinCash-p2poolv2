@@ -36,7 +36,7 @@ use axum::{Extension, Router};
 use bitcoin::{BlockHash, Target};
 use chart::ChartBlock;
 use history::{HashrateHistory, is_block, pool_hashrate};
-use maud::Markup;
+use maud::Html as MaudHtml;
 use p2poolv2_lib::accounting::stats::metrics::{PoolMetrics, SUBMISSION_WINDOW_SECS};
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::address_display::ShareInfoDisplay;
@@ -145,7 +145,7 @@ pub(crate) fn unix_now() -> u64 {
         .unwrap_or_default()
 }
 
-fn html(markup: Markup) -> Response {
+fn html(markup: MaudHtml) -> Response {
     Html(markup.into_string()).into_response()
 }
 
