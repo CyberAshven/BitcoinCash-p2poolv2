@@ -28,7 +28,7 @@ fn share_version_encodes_in_eight_bytes_and_defaults_to_this_build() {
         ShareVersion::CURRENT,
         ShareVersion {
             version: 1,
-            desired_version: 1
+            desired_version: 2
         }
     );
     let share_version = ShareVersion {
@@ -38,6 +38,19 @@ fn share_version_encodes_in_eight_bytes_and_defaults_to_this_build() {
     let bytes = serialize(&share_version);
     assert_eq!(bytes, [1, 0, 0, 0, 4, 3, 2, 1]);
     assert_eq!(deserialize::<ShareVersion>(&bytes).unwrap(), share_version);
+}
+
+/// A genesis share's hash names its share chain, so its version bytes stay
+/// the same whatever this build implements.
+#[test]
+fn a_genesis_share_follows_and_desires_version_one() {
+    assert_eq!(
+        ShareVersion::GENESIS,
+        ShareVersion {
+            version: 1,
+            desired_version: 1
+        }
+    );
 }
 
 #[test]
@@ -86,46 +99,59 @@ fn the_parent_version_is_followed_without_a_vote() {
 }
 
 #[test]
-fn a_version_is_never_lowered_or_skipped() {
-    let lowered = ShareVersion {
-        version: 0,
-        desired_version: 1,
-    };
+fn a_version_is_never_lowered() {
     assert_eq!(
-        check_share_version(lowered, 1, 1_000_000, never).unwrap(),
+        check_share_version(ShareVersion::CURRENT, 2, 1_000_000, never).unwrap(),
         Err(ShareVersionError::NotParentOrNext {
-            version: 0,
-            parent_version: 1
+            version: 1,
+            parent_version: 2
         })
     );
 }
 
-/// Version 0 never existed; it stands in for "the version before this
-/// build's", so the switch to version 1 exercises the rule.
+/// Version 0 never existed; it stands in for a parent two versions back.
+#[test]
+fn a_version_is_never_skipped() {
+    let skipping = ShareVersion {
+        version: 2,
+        desired_version: 2,
+    };
+    assert_eq!(
+        check_share_version(skipping, 0, 1_000_000, never).unwrap(),
+        Err(ShareVersionError::NotParentOrNext {
+            version: 2,
+            parent_version: 0
+        })
+    );
+}
+
 #[test]
 fn a_switch_needs_a_full_vote_depth_and_sixty_percent_of_the_span() {
-    let switching = ShareVersion::CURRENT;
+    let switching = ShareVersion {
+        version: 2,
+        desired_version: 2,
+    };
     assert_eq!(
-        check_share_version(switching, 0, SHARE_VERSION_VOTE_DEPTH - 1, never).unwrap(),
+        check_share_version(switching, 1, SHARE_VERSION_VOTE_DEPTH - 1, never).unwrap(),
         Err(ShareVersionError::SwitchWithoutHistory {
             parent_height: SHARE_VERSION_VOTE_DEPTH - 1
         })
     );
     assert_eq!(
-        check_share_version(switching, 0, SHARE_VERSION_VOTE_DEPTH, || {
-            Ok::<_, Infallible>(tally(1, 59, 100))
+        check_share_version(switching, 1, SHARE_VERSION_VOTE_DEPTH, || {
+            Ok::<_, Infallible>(tally(2, 59, 100))
         })
         .unwrap(),
-        Err(ShareVersionError::SwitchWithoutSupport { version: 1 })
+        Err(ShareVersionError::SwitchWithoutSupport { version: 2 })
     );
-    check_share_version(switching, 0, SHARE_VERSION_VOTE_DEPTH, || {
-        Ok::<_, Infallible>(tally(1, 60, 100))
+    check_share_version(switching, 1, SHARE_VERSION_VOTE_DEPTH, || {
+        Ok::<_, Infallible>(tally(2, 60, 100))
     })
     .unwrap()
     .unwrap();
     // A store error while tallying is passed through.
     assert_eq!(
-        check_share_version(switching, 0, SHARE_VERSION_VOTE_DEPTH, || Err(
+        check_share_version(switching, 1, SHARE_VERSION_VOTE_DEPTH, || Err(
             "read failed"
         )),
         Err("read failed")
@@ -134,32 +160,40 @@ fn a_switch_needs_a_full_vote_depth_and_sixty_percent_of_the_span() {
 
 #[test]
 fn a_node_switches_at_ninety_five_percent_of_the_span() {
-    // This build implements no version past its own: it stays, untallied.
+    let stay = ShareVersion::CURRENT;
     assert_eq!(
-        next_share_version(1, 1_000_000, never).unwrap(),
-        ShareVersion::CURRENT
-    );
-    let stay = ShareVersion {
-        version: 0,
-        desired_version: MAX_SUPPORTED_SHARE_VERSION,
-    };
-    assert_eq!(
-        next_share_version(0, SHARE_VERSION_VOTE_DEPTH - 1, never).unwrap(),
+        next_share_version(1, SHARE_VERSION_VOTE_DEPTH - 1, never).unwrap(),
         stay
     );
     assert_eq!(
-        next_share_version(0, SHARE_VERSION_VOTE_DEPTH, || {
-            Ok::<_, Infallible>(tally(1, 94, 100))
+        next_share_version(1, SHARE_VERSION_VOTE_DEPTH, || {
+            Ok::<_, Infallible>(tally(2, 94, 100))
         })
         .unwrap(),
         stay
     );
     assert_eq!(
-        next_share_version(0, SHARE_VERSION_VOTE_DEPTH, || {
-            Ok::<_, Infallible>(tally(1, 95, 100))
+        next_share_version(1, SHARE_VERSION_VOTE_DEPTH, || {
+            Ok::<_, Infallible>(tally(2, 95, 100))
         })
         .unwrap(),
-        ShareVersion::CURRENT
+        ShareVersion {
+            version: 2,
+            desired_version: 2
+        }
+    );
+}
+
+/// This build implements no version past 2: a share on a version 2 parent
+/// follows it, and no votes are counted.
+#[test]
+fn a_node_at_its_newest_version_stays_there_uncounted() {
+    assert_eq!(
+        next_share_version(MAX_SUPPORTED_SHARE_VERSION, 1_000_000, never).unwrap(),
+        ShareVersion {
+            version: 2,
+            desired_version: 2
+        }
     );
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_utils::token_share_header_after_mainnet_switch;
 use bitcoin::block::Header;
 use bitcoin::consensus::deserialize;
 
@@ -310,54 +311,115 @@ fn mainnet_band_is_half_to_one_point_zero_five() {
     assert!(check(BCH_POW_LIMIT_BITS).is_err());
 }
 
-/// A token share's nBits must pass the band by the pins and by its known
-/// parent's own values, as peers check it at the header gate and in block
-/// validation. Mainnet after its switch, not pinned: a header with the nBits
-/// its one-minute parent requires passes the parent's band, but the pins
-/// count ten-minute blocks and want a target over ten times harder, so peers'
-/// gates would refuse it and it is no token share worth handing out.
+/// Mainnet after its switch, which no release pins: a header with the nBits
+/// its one-minute parent requires passes that parent's band, but the pins
+/// count ten-minute blocks and want a target over ten times harder.
 #[test]
-fn a_token_header_must_pass_both_bands_peers_check() {
-    let mainnet = BchAsert::MAINNET;
-    let height: u32 = 1_005_400;
-    // A switch after block 1,003,000.
-    let parent = TickInfo {
-        ticks: 600 * 1_003_000 + 60 * i64::from(height - 1 - 1_003_000),
-        next_interval: 60,
-    };
-    let parent_time =
-        (mainnet.anchor_parent_time + parent.ticks - 600 * i64::from(mainnet.anchor_height)) as u32;
-    let bits = mainnet.next_bits(parent, parent_time).unwrap();
-    let time = parent_time + 60;
-    let height = u64::from(height);
+fn a_header_after_an_unpinned_switch_passes_its_parent_and_not_the_pins() {
+    let (header, parent) = token_share_header_after_mainnet_switch();
+    let (bits, time) = (header.bitcoin_header.bits, header.bitcoin_header.time);
 
-    mainnet
-        .check_header_bits(bits, time, height, Some(parent))
+    BchAsert::MAINNET
+        .check_header_bits(bits, time, header.bitcoin_height, Some(parent))
         .unwrap();
     assert!(
-        mainnet
-            .check_header_bits(bits, time, height, None)
+        BchAsert::MAINNET
+            .check_header_bits(bits, time, header.bitcoin_height, None)
+            .unwrap_err()
+            .contains("easier")
+    );
+}
+
+/// Peers' gates check a version 1 token share by the pins, so such a header
+/// is no version 1 token share worth handing out, with or without its parent
+/// known.
+#[test]
+fn a_version_one_token_share_must_pass_the_pins() {
+    let (header, parent) = token_share_header_after_mainnet_switch();
+    let (bits, time) = (header.bitcoin_header.bits, header.bitcoin_header.time);
+
+    assert!(
+        BchAsert::MAINNET
+            .check_token_share_bits(1, bits, time, header.bitcoin_height, Some(parent))
             .unwrap_err()
             .contains("easier")
     );
     assert!(
-        mainnet
-            .check_header_bits_for_peers(bits, time, height, Some(parent))
-            .is_err()
+        BchAsert::MAINNET
+            .check_token_share_bits(1, bits, time, header.bitcoin_height, None)
+            .unwrap_err()
+            .contains("easier")
     );
+}
+
+/// Where the pins agree with the parent, as before any switch, a version 1
+/// token share passes both; block validation still refuses one its known
+/// parent does not allow.
+#[test]
+fn a_version_one_token_share_must_pass_its_known_parent_too() {
+    let mainnet = BchAsert::MAINNET;
+    let ten_minutes = mainnet.tick_schedule.tick_info(661_700);
+    let parent_time = (mainnet.anchor_parent_time + ten_minutes.ticks
+        - 600 * i64::from(mainnet.anchor_height)) as u32;
+    let bits = mainnet.next_bits(ten_minutes, parent_time).unwrap();
+    let time = parent_time + 600;
+
+    mainnet
+        .check_token_share_bits(1, bits, time, 661_701, Some(ten_minutes))
+        .unwrap();
+    mainnet
+        .check_token_share_bits(1, bits, time, 661_701, None)
+        .unwrap();
+    let one_minute = TickInfo {
+        next_interval: 60,
+        ..ten_minutes
+    };
     assert!(
         mainnet
-            .check_header_bits_for_peers(bits, time, height, None)
-            .is_err()
+            .check_token_share_bits(1, bits, time, 661_701, Some(one_minute))
+            .unwrap_err()
+            .contains("harder")
     );
-    // Where the pins agree with the parent, as before any switch, both pass.
-    let ten_minute = mainnet.tick_schedule.tick_info(661_700);
-    let before = (mainnet.anchor_parent_time + ten_minute.ticks
-        - 600 * i64::from(mainnet.anchor_height)) as u32;
-    let bits = mainnet.next_bits(ten_minute, before).unwrap();
-    mainnet
-        .check_header_bits_for_peers(bits, before + 600, 661_701, Some(ten_minute))
+}
+
+/// From version 2 the known parent alone decides: the pins, which would
+/// refuse this header, are not asked.
+#[test]
+fn a_version_two_token_share_must_pass_its_known_parent_alone() {
+    let (header, parent) = token_share_header_after_mainnet_switch();
+    let (bits, time) = (header.bitcoin_header.bits, header.bitcoin_header.time);
+
+    BchAsert::MAINNET
+        .check_token_share_bits(2, bits, time, header.bitcoin_height, Some(parent))
         .unwrap();
+    let ten_minutes = TickInfo {
+        next_interval: 600,
+        ..parent
+    };
+    assert!(
+        BchAsert::MAINNET
+            .check_token_share_bits(2, bits, time, header.bitcoin_height, Some(ten_minutes))
+            .unwrap_err()
+            .contains("easier")
+    );
+}
+
+/// Peers wait for the parent of a version 2 token share, so without it there
+/// is nothing to check it by: not worth handing out yet.
+#[test]
+fn a_version_two_token_share_needs_its_parent_known() {
+    let (header, _) = token_share_header_after_mainnet_switch();
+
+    let error = BchAsert::MAINNET
+        .check_token_share_bits(
+            2,
+            header.bitcoin_header.bits,
+            header.bitcoin_header.time,
+            header.bitcoin_height,
+            None,
+        )
+        .unwrap_err();
+    assert!(error.contains("not known yet"), "{error}");
 }
 
 /// Chipnet: up to eight times harder, up to eight times easier, or the

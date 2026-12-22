@@ -2,8 +2,9 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Height-one fallback (`genesis-unpaid`) and deep-reorg recovery
-//! (`main-chain-half`) against a real Bitcoin Cash regtest node.
+//! Height-one fallback (`genesis-unpaid`), deep-reorg recovery
+//! (`main-chain-half`) and the majority main chain of share version 2 against
+//! a real Bitcoin Cash regtest node.
 //!
 //! Run against a local regtest node with:
 //!
@@ -11,11 +12,13 @@
 //! P2POOL_TEST_NODE_RPC_URL=http://127.0.0.1:18443 \
 //! P2POOL_TEST_NODE_RPC_USER=user P2POOL_TEST_NODE_RPC_PASSWORD=password \
 //! cargo nextest run -p p2poolv2_tests --run-ignored only \
-//!     -E 'test(node_regtest_height_one) | test(reorg_regtest_deep_reorg)' -j 1
+//!     -E 'test(node_regtest_height_one) | test(node_regtest_three_way_split)
+//!         | test(reorg_regtest_deep_reorg)' -j 1
 //! ```
 
 use crate::found_block_rule_regtest_test::{best_at, block_on, miner, next_on, submit};
 use crate::payout_tree_regtest_test::{NextBlock, call, mine_coinbase, next_block, regtest_node};
+use bitcoin::block::Header;
 use bitcoin::consensus::encode::deserialize_hex;
 use bitcoin::{Block, BlockHash, CompactTarget, Network, ScriptBuf, Transaction};
 use bitcoindrpc::BitcoindRpcClient;
@@ -31,6 +34,7 @@ use p2poolv2_lib::shares::bch_genesis;
 use p2poolv2_lib::shares::bch_headers::{BchHeaderRules, KnownBchHeader};
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use p2poolv2_lib::shares::share_block::ShareBlock;
+use p2poolv2_lib::shares::share_version::{BCH_SHARE_VERSION, BCH_SHARE_VERSION_2};
 use p2poolv2_lib::test_utils::{TestShareBlockBuilder, setup_test_chain_store_handle};
 use serde_json::json;
 use std::collections::HashMap;
@@ -115,7 +119,11 @@ async fn node_regtest_height_one_pays_miner_never_genesis() {
         .with_bch_header_rules(Some(rules));
     window.update(&store).unwrap();
 
-    let paying = PayingBlock::new(bitcoin_block_difficulty(next.bits, NETWORK), next.previous);
+    let paying = PayingBlock::new(
+        bitcoin_block_difficulty(next.bits, NETWORK),
+        next.previous,
+        BCH_SHARE_VERSION,
+    );
     let window_result = window.get_weights_from_start_hash(genesis.block_hash(), paying, &store);
     println!("deep reorg rule: height 1 window outcome: {window_result:?}");
     assert!(matches!(
@@ -172,6 +180,244 @@ async fn node_regtest_height_one_pays_miner_never_genesis() {
         Some(next.coinbase_value)
     );
     assert_eq!(paid_amounts.get(&genesis_script), None);
+}
+
+/// A window whose work is split over the node's chain and two forks the node
+/// never sees, as when a miner withholds them; P2Pool knows their headers,
+/// which shares carry.
+///
+/// - Phase 1: the node's chain holds 1 of the 4 shares, fork F 2 and fork G 1.
+///   The block of a version 1 share also pays F, at exactly half of the work;
+///   the block of a version 2 share pays the node's chain alone.
+/// - Phase 2: one more share on F gives it 3 of 5, more than half, and the
+///   block of a version 2 share pays F too.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_three_way_split_pays_a_main_chain_by_share_version() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::with_capacity(0)).await;
+    assert_eq!(info["chain"], "regtest");
+
+    // Three branches off the node's tip T, two blocks each, so a share on one
+    // tip is two blocks off the others. Only branch C is submitted.
+    let tip = next_block(&node).await;
+    let tip_height = tip.height - 1;
+    let tip_block = read_mined_block(&node, tip.previous).await;
+    let block_f1 = block_on(&tip, "split-F1", 0, true);
+    let block_f2 = block_on(&next_on(&block_f1, tip.height + 1), "split-F2", 0, true);
+    let block_g1 = block_on(&tip, "split-G1", 0, true);
+    let block_g2 = block_on(&next_on(&block_g1, tip.height + 1), "split-G2", 0, true);
+    let block_c1 = block_on(&tip, "split-C1", 0, true);
+    assert!(submit(&node, &block_c1).await.is_null());
+    let block_c2 = block_on(&next_on(&block_c1, tip.height + 1), "split-C2", 0, true);
+    assert!(submit(&node, &block_c2).await.is_null());
+    assert_eq!(best_at(&node, tip_height + 2).await, block_c2.block_hash());
+
+    let rules = BchHeaderRules::for_network(BitcoinCashNetwork::Regtest);
+    let tick_info = rules.tick_schedule().tick_info(tip_height as u32);
+    let known_tip = KnownBchHeader {
+        height: tip_height as u32,
+        header: tip_block.header,
+        ticks: tick_info.ticks,
+        next_interval: tick_info.next_interval,
+    };
+    let mut known_headers = HashMap::with_capacity(9);
+    known_headers.insert(known_tip.block_hash(), known_tip);
+    let mut learn = |header: Header, parent: &KnownBchHeader| {
+        let known = rules
+            .known_on(header, parent, |hash| known_headers.get(hash).copied())
+            .unwrap();
+        known_headers.insert(known.block_hash(), known);
+        known
+    };
+    let known_f1 = learn(block_f1.header, &known_tip);
+    let known_f2 = learn(block_f2.header, &known_f1);
+    let known_g1 = learn(block_g1.header, &known_tip);
+    let known_g2 = learn(block_g2.header, &known_g1);
+    let known_c1 = learn(block_c1.header, &known_tip);
+    let known_c2 = learn(block_c2.header, &known_c1);
+
+    let (store, _store_dir) = setup_test_chain_store_handle(true).await;
+    store
+        .add_bch_headers(vec![
+            known_tip, known_f1, known_f2, known_g1, known_g2, known_c1, known_c2,
+        ])
+        .await
+        .unwrap();
+    let genesis = bch_genesis::build(BchShareNetwork::Regtest).unwrap();
+    store.init_or_setup_genesis(genesis.clone()).await.unwrap();
+
+    let miner_f1 = miner(0x21);
+    let miner_f2 = miner(0x22);
+    let miner_f3 = miner(0x23);
+    let miner_g = miner(0x31);
+    let miner_c = miner(0x41);
+    let share_one = add_confirmed_share(
+        &store,
+        &genesis,
+        &block_on(&next_on(&block_f2, tip.height + 2), "split-1", 0, false),
+        &miner_f1,
+        genesis.header.bits,
+        1,
+        genesis.header.time + 1,
+    )
+    .await;
+    let share_two = add_confirmed_share(
+        &store,
+        &share_one,
+        &block_on(&next_on(&block_f2, tip.height + 2), "split-2", 0, false),
+        &miner_f2,
+        genesis.header.bits,
+        2,
+        genesis.header.time + 2,
+    )
+    .await;
+    let share_three = add_confirmed_share(
+        &store,
+        &share_two,
+        &block_on(&next_on(&block_g2, tip.height + 2), "split-3", 0, false),
+        &miner_g,
+        genesis.header.bits,
+        3,
+        genesis.header.time + 3,
+    )
+    .await;
+    let share_four = add_confirmed_share(
+        &store,
+        &share_three,
+        &block_on(&next_on(&block_c2, tip.height + 2), "split-4", 0, false),
+        &miner_c,
+        genesis.header.bits,
+        4,
+        genesis.header.time + 4,
+    )
+    .await;
+    let mut window = PplnsWindow::new(NETWORK)
+        .for_chain(Chain::BitcoinCash)
+        .with_bch_header_rules(Some(rules));
+    window.update(&store).unwrap();
+
+    // Phase 1, version 1: F holds the most work, 2 of 4, and is paid.
+    let next_c3 = next_block(&node).await;
+    let weights_version_one = window
+        .get_weights_from_start_hash(
+            share_four.block_hash(),
+            PayingBlock::new(
+                bitcoin_block_difficulty(next_c3.bits, NETWORK),
+                next_c3.previous,
+                BCH_SHARE_VERSION,
+            ),
+            &store,
+        )
+        .unwrap();
+    let outputs = build_pplns_outputs(
+        next_c3.coinbase_value,
+        &weights_version_one,
+        &None,
+        None,
+        &None,
+        None,
+        PayoutSplit::for_chain(Chain::BitcoinCash, false),
+    )
+    .unwrap();
+    let (coinbase_c3, hash_c3, _) = mine_coinbase(&node, &outputs).await;
+    let paid = coinbase_amounts(&coinbase_c3);
+    println!(
+        "main chain rule: F at 2/4, version 1 block {hash_c3}: {} payees",
+        paid.len()
+    );
+    assert_eq!(paid.len(), 3);
+    assert!(paid.contains_key(&miner_c.script_pubkey()));
+    assert!(paid.contains_key(&miner_f1.script_pubkey()));
+    assert!(paid.contains_key(&miner_f2.script_pubkey()));
+
+    // Phase 1, version 2: 2 of 4 is no more than half, and only C is paid.
+    let known_c3 = learn(read_mined_block(&node, hash_c3).await.header, &known_c2);
+    store.add_bch_headers(vec![known_c3]).await.unwrap();
+    let next_c4 = next_block(&node).await;
+    assert_eq!(next_c4.previous, hash_c3);
+    let weights_version_two = window
+        .get_weights_from_start_hash(
+            share_four.block_hash(),
+            PayingBlock::new(
+                bitcoin_block_difficulty(next_c4.bits, NETWORK),
+                next_c4.previous,
+                BCH_SHARE_VERSION_2,
+            ),
+            &store,
+        )
+        .unwrap();
+    let outputs = build_pplns_outputs(
+        next_c4.coinbase_value,
+        &weights_version_two,
+        &None,
+        None,
+        &None,
+        None,
+        PayoutSplit::for_chain(Chain::BitcoinCash, false),
+    )
+    .unwrap();
+    let (coinbase_c4, hash_c4, _) = mine_coinbase(&node, &outputs).await;
+    let paid = coinbase_amounts(&coinbase_c4);
+    println!(
+        "main chain rule: F at 2/4, version 2 block {hash_c4}: {} payees",
+        paid.len()
+    );
+    assert_eq!(paid.len(), 1);
+    assert_eq!(
+        paid.get(&miner_c.script_pubkey()).copied(),
+        Some(next_c4.coinbase_value)
+    );
+
+    // Phase 2, version 2: F at 3 of 5 is paid beside C, and G is not.
+    let known_c4 = learn(read_mined_block(&node, hash_c4).await.header, &known_c3);
+    store.add_bch_headers(vec![known_c4]).await.unwrap();
+    let share_five = add_confirmed_share(
+        &store,
+        &share_four,
+        &block_on(&next_on(&block_f2, tip.height + 2), "split-5", 0, false),
+        &miner_f3,
+        genesis.header.bits,
+        5,
+        genesis.header.time + 5,
+    )
+    .await;
+    window.update(&store).unwrap();
+    let next_c5 = next_block(&node).await;
+    assert_eq!(next_c5.previous, hash_c4);
+    let weights_majority = window
+        .get_weights_from_start_hash(
+            share_five.block_hash(),
+            PayingBlock::new(
+                bitcoin_block_difficulty(next_c5.bits, NETWORK),
+                next_c5.previous,
+                BCH_SHARE_VERSION_2,
+            ),
+            &store,
+        )
+        .unwrap();
+    let outputs = build_pplns_outputs(
+        next_c5.coinbase_value,
+        &weights_majority,
+        &None,
+        None,
+        &None,
+        None,
+        PayoutSplit::for_chain(Chain::BitcoinCash, false),
+    )
+    .unwrap();
+    let (coinbase_c5, hash_c5, _) = mine_coinbase(&node, &outputs).await;
+    let paid = coinbase_amounts(&coinbase_c5);
+    println!(
+        "main chain rule: F at 3/5, version 2 block {hash_c5}: {} payees",
+        paid.len()
+    );
+    assert_eq!(paid.len(), 4);
+    assert!(paid.contains_key(&miner_c.script_pubkey()));
+    assert!(paid.contains_key(&miner_f1.script_pubkey()));
+    assert!(paid.contains_key(&miner_f2.script_pubkey()));
+    assert!(paid.contains_key(&miner_f3.script_pubkey()));
+    assert!(!paid.contains_key(&miner_g.script_pubkey()));
 }
 
 /// Deep reorg across four blocks followed by a competing six-block fork:
@@ -392,6 +638,7 @@ async fn reorg_regtest_deep_reorg_keeps_paying_and_transitions() {
     let paying_phase_1 = PayingBlock::new(
         bitcoin_block_difficulty(next_b7.bits, NETWORK),
         next_b7.previous,
+        BCH_SHARE_VERSION,
     );
     let weights_phase_1 = window
         .get_weights_from_start_hash(share_four.block_hash(), paying_phase_1, &store)
@@ -480,6 +727,7 @@ async fn reorg_regtest_deep_reorg_keeps_paying_and_transitions() {
     let paying_phase_2 = PayingBlock::new(
         bitcoin_block_difficulty(next_b8.bits, NETWORK),
         next_b8.previous,
+        BCH_SHARE_VERSION,
     );
     let weights_phase_2 = window
         .get_weights_from_start_hash(share_six.block_hash(), paying_phase_2, &store)
@@ -555,6 +803,7 @@ async fn reorg_regtest_deep_reorg_keeps_paying_and_transitions() {
     let paying_phase_3 = PayingBlock::new(
         bitcoin_block_difficulty(next_b9.bits, NETWORK),
         next_b9.previous,
+        BCH_SHARE_VERSION,
     );
     let weights_phase_3 = window
         .get_weights_from_start_hash(share_eight.block_hash(), paying_phase_3, &store)

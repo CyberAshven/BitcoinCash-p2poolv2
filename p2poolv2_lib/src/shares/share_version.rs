@@ -28,9 +28,13 @@
 //!   then reject the new shares and should upgrade.
 //!
 //! Work is each share's own (`2^256 / (target + 1)` of its share target), as
-//! the PPLNS window weighs it. Uncles are not counted. Version 1 is the rule
-//! set of the 2026-10-24 batch, and this build implements no other, so no
-//! switch can happen yet: the machinery is in place for the next rule change.
+//! the PPLNS window weighs it. Uncles are not counted.
+//!
+//! Version 1 is the rule set a share chain starts at, and version 2
+//! ([`BCH_SHARE_VERSION_2`]) the first the vote can switch to. A share, an
+//! uncle and a weak share are each held to the rules of the version in their
+//! own header, whenever they are checked, so a node that syncs the chain
+//! after a switch agrees with one that was there before it.
 
 use super::bch_asert::U256;
 use bitcoin::consensus::{Decodable, Encodable};
@@ -38,14 +42,32 @@ use bitcoin::{Target, Work};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The share rule version this build's shares follow: the 2026-10-24 rule
-/// batch on its fresh share chain.
+/// The share rule version every Bitcoin Cash share chain starts at, which its
+/// shares follow until a vote moves the chain on: the 2026-10-24 rule batch
+/// on its fresh share chain.
 pub const BCH_SHARE_VERSION: u32 = 1;
+
+/// Share rule version 2, the first a vote can switch to. A share of it, or of
+/// a newer version, follows every rule of version 1 with three changes:
+///
+/// - **Canonical targets.** Its `bits` and `wanted_bits` are each the
+///   canonical compact form of a target above zero
+///   (`shares::canonical_compact`).
+/// - **A majority main chain.** When its own Bitcoin Cash chain holds less
+///   than half of the window's work, its coinbase also pays the window's main
+///   chain only if that chain holds more than half
+///   (`PplnsWindow::paid_bch_prevs`). Version 1 pays the chain with the most
+///   work, which can be less than half.
+/// - **Token shares by their own block.** The nBits of a token share's block
+///   are checked with the ticks of the Bitcoin Cash block it builds on, once
+///   that block is known, and never with the switch heights a release pins
+///   (`DefaultShareValidator::validate_token_share_asert`).
+pub const BCH_SHARE_VERSION_2: u32 = 2;
 
 /// The newest share rule version this build implements, which its shares
 /// desire. A later rule change raises it and keeps the old rules for shares
 /// of the old version.
-pub const MAX_SUPPORTED_SHARE_VERSION: u32 = 1;
+pub const MAX_SUPPORTED_SHARE_VERSION: u32 = BCH_SHARE_VERSION_2;
 
 /// Shares below a parent that a vote reaches: three days of 10-second
 /// shares, the span P2Pool v1 on Bitcoin Cash used (its `CHAIN_LENGTH`).
@@ -79,6 +101,14 @@ impl ShareVersion {
     pub const CURRENT: Self = Self {
         version: BCH_SHARE_VERSION,
         desired_version: MAX_SUPPORTED_SHARE_VERSION,
+    };
+
+    /// What every Bitcoin Cash genesis share carries: version 1, desiring
+    /// version 1. A genesis share's hash names its share chain, so this stays
+    /// the same however many versions a build implements.
+    pub const GENESIS: Self = Self {
+        version: BCH_SHARE_VERSION,
+        desired_version: BCH_SHARE_VERSION,
     };
 }
 
@@ -237,7 +267,7 @@ pub fn check_share_version_alone(share_version: ShareVersion) -> Result<(), Shar
 
 /// The vote rule for a share whose parent follows `parent_version` at
 /// `parent_height`. `tally` counts the parent's vote span; it is asked for
-/// only when the share switches, since that walk reaches thousands of shares.
+/// only when the share switches, since the count reads thousands of headers.
 pub fn check_share_version<E>(
     share_version: ShareVersion,
     parent_version: u32,
@@ -271,8 +301,12 @@ pub fn check_share_version<E>(
 /// The version a node gives its next share on a parent following
 /// `parent_version` at `parent_height`: the next version once
 /// [`SHARE_VERSION_SWITCH_PERCENT`] of the vote span's work desires it and
-/// this build implements it, else the parent's. `tally` is asked for only
-/// when this build implements a newer version than the parent's.
+/// this build implements it, else the parent's.
+///
+/// `tally` counts the parent's vote span. It is asked for on every parent
+/// past the vote depth while this build implements a newer version than the
+/// parent's, so for every new job parent until the chain switches: a caller
+/// wants a count it keeps (`ChainStoreHandle::tally_share_version_votes`).
 pub fn next_share_version<E>(
     parent_version: u32,
     parent_height: u32,

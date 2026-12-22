@@ -36,6 +36,8 @@ mod share_payout_rights_test;
 mod share_trading_test;
 #[cfg(test)]
 mod share_transaction_relay_test;
+#[cfg(test)]
+mod share_version_vote_test;
 #[cfg(all(test, feature = "sim"))]
 mod stale_share_test;
 #[cfg(all(test, feature = "stratum-v1"))]

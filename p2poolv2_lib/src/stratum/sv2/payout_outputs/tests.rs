@@ -861,6 +861,7 @@ fn a_verify_for_an_anchor_past_the_depth_limit_is_unknown_without_the_window() {
             _anchor: BlockHash,
             _nbits: u32,
             _prev_hash: BlockHash,
+            _share_version: u32,
         ) -> Result<PplnsWeights, WindowError> {
             panic!("a too deep anchor must not reach the window");
         }
@@ -1031,6 +1032,7 @@ fn verify_payout_outputs_pays_paying_share_alone_on_pays_no_entry() {
             anchor: BlockHash,
             _nbits: u32,
             prev_hash: BlockHash,
+            _share_version: u32,
         ) -> Result<PplnsWeights, WindowError> {
             Err(WindowError::PaysNoEntry {
                 anchor,

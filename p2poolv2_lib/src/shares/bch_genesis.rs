@@ -16,6 +16,7 @@ use crate::shares::band::GENESIS_BAND_CAP;
 use crate::shares::coinbase_proof::CoinbaseProof;
 use crate::shares::genesis;
 use crate::shares::share_block::{ShareBlock, ShareHeader, ShareTransaction};
+use crate::shares::share_version::ShareVersion;
 use crate::shares::transactions::coinbase::build_sharechain_coinbase_transaction;
 use crate::shares::weak::{GENESIS_WEAK_RATIO, empty_weak_root};
 use crate::sim_overrides;
@@ -92,7 +93,7 @@ pub fn build(network: BchShareNetwork) -> Result<ShareBlock, Box<dyn Error + Sen
         coinbase_proof: CoinbaseProof::default(),
         bch_coinbase: None,
         pool_merge_mining: None,
-        share_version: crate::shares::share_version::ShareVersion::CURRENT,
+        share_version: ShareVersion::GENESIS,
         asert_bits: anchor_bits,
         wanted_bits: anchor_bits,
         band_cap: GENESIS_BAND_CAP,
