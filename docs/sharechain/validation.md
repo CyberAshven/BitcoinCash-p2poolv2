@@ -53,7 +53,12 @@ The header also carries the weak ratio `weak_ratio`, which must equal one
 step from the parent's (`next_weak_ratio` in `shares/weak.rs`; 32 at
 genesis; [the step](small-miners-design.md#6-weak-shares-that-follow-the-asks)).
 Full validation, header sync and block receipt check the band and the weak
-ratio from the parent's header alone. Bitcoin shares carry neither, and
+ratio from the parent's header alone. From share version 2 on they also
+refuse a share whose `bits` or `wanted_bits` is not the canonical compact form
+of a target above zero (`shares/canonical_compact.rs`). Version 1 takes other
+forms: one target could be written in several ways, and a `wanted_bits` with
+the sign bit set read as the hardest target there is and moved the next cap
+up by the largest step. Bitcoin shares carry neither, and
 their target must equal the computed one.
 
 ### The payout level (Bitcoin Cash)
@@ -97,9 +102,12 @@ A Bitcoin Cash share whose merge-mining commitment is not the exact empty
 one is a token share. Its Bitcoin Cash header's nBits must be within the
 band agreed with Pickaxe around what BCH's aserti3-2d gives at the
 coinbase's height: from half to 1.05 times the computed target on mainnet,
-from an eighth to 8 times, or the proof-of-work limit, on chipnet. Header
-sync, block receipt and the validation of a node's own shares run this
-check, and a node builds no token job on a template outside the band.
+from an eighth to 8 times, or the proof-of-work limit, on chipnet. Full
+validation runs this check with the ticks of the known block the share builds
+on. A token share of version 1 is also checked on arrival, by the network's
+pinned switch heights; one of version 2 is not, since only the known block
+says whether the network has switched to one-minute blocks. A node builds no
+token job its peers would refuse.
 Regtest skips it, and no-token shares are never checked: BCHN alone judges
 their blocks. See
 [Auxiliary work proofs](../bch-auxpow.md#the-asert-header-check).
@@ -177,7 +185,12 @@ or invalid.
 A node checks a share's uncles against the rules above before it organises
 the header, in header sync and block receipt too: on Bitcoin the header
 adds its uncles' work as soon as it is organised, and on either chain a
-header that breaks the rules must not become a candidate. During header
+header that breaks the rules must not become a candidate.
+
+On Bitcoin Cash, in the payout zone, full validation also holds each uncle's
+header to the rules it would face as a share and that need the store: the
+share-version vote and, from version 2 on, the token check against its own
+known block (`validate_uncle_headers`). During header
 sync an uncle arrives before the share that names it, since nodes send
 headers height by height and an uncle is lower than its nephew.
 
@@ -293,9 +306,28 @@ v1 did, instead of a flag day on a fresh chain (lessons V17;
   everyone has upgraded.
 
 The version is part of the share header and of the share commitment, so the
-proof of work binds it, and of the Job Declaration token. Version 1 is the
-rule set in force, and no node implements another yet. Bitcoin shares carry
-no version.
+proof of work binds it, and of the Job Declaration token. Bitcoin shares
+carry no version.
+
+A share chain starts at version 1. Version 2 is the first a vote can switch
+to, and changes three rules:
+
+1. the window's main chain is paid only with more than half of the window's
+   work ([Mining on the current chain](current-chain.md));
+2. `bits` and `wanted_bits` are canonical compact targets
+   ([The difficulty band](#the-difficulty-band-bitcoin-cash));
+3. a token share is checked by the known block it builds on, not by pinned
+   switch heights ([Token shares](#token-shares-pass-the-asert-header-check)).
+
+Every share, uncle and weak share is held to the rules of the version in its
+own header, whenever it is checked. Bitcoin Cash nodes see none of this: a
+version 2 block is an ordinary Bitcoin Cash block.
+
+The vote is checked before a share is stored, relayed or served, in header
+sync and block receipt as well as in full validation. A node disconnects a
+peer that pushes it a share of a version it does not implement, so a node
+that passed on a share switching without the votes would lose every peer
+still on the old version.
 
 Operators vote by upgrading: a node's shares desire the newest version its
 binary implements, with nothing to configure. The upgrade watch
@@ -317,7 +349,8 @@ A coinbase pays a share only if the Bitcoin Cash block the share builds on
 sits on the paying share's chain, or one block off it, and the paying share's
 BCH prev sizes the window. While the paying share's own chain holds less than
 half of the window's work, the coinbase also pays the work on the window's
-main chain, the chain most of that work is on. Genesis is never paid; when a
+main chain, the chain with the most of that work on it; from share version 2
+on only when that is more than half. Genesis is never paid; when a
 window pays no entry at all, the block pays the paying share itself with its
 own address and cuts. A share that builds on the all-zero hash without being
 the chain's first share is invalid; a share whose window places work on a

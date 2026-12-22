@@ -1040,6 +1040,16 @@ below what the node holds. Without it, a share could name an uncle whose
 coinbase lies and the window would pay the uncle and the nephew's bonus for a
 share no node accepts (#262).
 
+`validate_uncle_headers` does the same for the uncle's header, by the version
+the uncle follows: the share-version vote and, from version 2 on, the token
+check against its own known BCH prev. The header gate cannot decide either
+without a store.
+
+The vote also runs before any header is organised (`organise_headers`) and
+before a block is stored and relayed (`validate_header_before_storing`): a
+node on version 1 disconnects a peer that pushes it a version 2 share, so a
+share the vote refuses must not leave this node.
+
 **Selection** (`Store::find_uncles`) is node-local policy and carries none of
 that risk, so it is stricter: candidates must be `BlockValid`, skipping
 `HeaderValid`, `Invalid` and `Pending`. Every node validates our produced share the

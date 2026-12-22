@@ -65,7 +65,11 @@ A block pays the work on its own chain, the chain ending at its BCH prev, as
 today. When that is less than half of the work of the window, it also pays
 the work on the window's *main chain*: of the chains ending at the BCH prev of an
 entry, the one with the most work on it; on a tie, the one with the higher
-tip, then the one whose tip hash is smaller in internal byte order.
+tip, then the one whose tip hash is smaller in internal byte order. This is
+the rule of share version 1. From share version 2 on
+([rule history](rule-history.md#share-versions)) the main chain is paid only
+when it holds more than half of the window's work, which closes the case of
+three or more chains described below.
 
 A share whose bitcoin header found a block is paid only when that block is
 on the paying block's own chain or, when the main chain is paid, on the main

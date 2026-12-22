@@ -163,6 +163,24 @@ genesis re-pin.
 
 ### Added
 
+- Share version 2 on Bitcoin Cash, the first share-chain rule change that
+  goes by the share-version vote instead of a flag day. Upgraded nodes vote
+  for it with every share, keep peering with nodes that have not upgraded,
+  and need no fresh store. A share may follow version 2 once 60% of the work
+  about three days back voted for it, and nodes produce it at 95%; a node
+  that has not upgraded by then falls behind, and its dashboard says so
+  beforehand. Version 2 changes three rules:
+  - a block pays the window's main chain only when that chain holds more than
+    half of the window's work, so with the work split over three or more
+    chains a fork most of the pool did not mine on is no longer paid by
+    another chain's block;
+  - a share's `bits` and `wanted_bits` must be canonical compact targets;
+  - a token share is checked by the block it builds on instead of a switch
+    height pinned in the release, so token shares keep working on mainnet
+    after the 2027-05-15 switch to one-minute blocks without another release.
+- A share's version is checked against the vote before the share is stored,
+  relayed or served, and full validation checks the version and token header
+  of every uncle a share names.
 - Stratum V2 follows CHIP-2026-12 for large templates and large coinbases
   (`0x4C54`). Job Declaration takes `DeclareMiningJob.CoinbaseSuffix` (`0x05`)
   and sends `AllocateMiningJobToken.CoinbaseOutputs` (`0x0A`); Mining takes

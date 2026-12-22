@@ -533,9 +533,13 @@ mainnet switches at median time past 1,810,382,400 (2027-05-15 12:00 UTC).
 
 A covenant sees one header, so it cannot work out a median time past. It
 is compiled with the switch pinned to its block, the same pin P2Pool's
-header gate uses for a header whose parent it does not know, and its band
+header gate uses for a share that follows share version 1, and its band
 is the gate's, number for number (`p2poolv2_lib` compares them in the VM).
-A token share P2Pool accepts therefore passes the covenant's band.
+From share version 2 on P2Pool takes the ticks from the known block a token
+share builds on instead. Both count the same ticks while the covenant's pin
+is the block the network switched after, so a token share P2Pool accepts then
+passes the covenant's band. A covenant compiled without the pin refuses such
+a share after the switch.
 
 What follows from compiling the pin in:
 
@@ -549,9 +553,11 @@ What follows from compiling the pin in:
 - **Mainnet has no pin yet**, here or in P2Pool's gate, because its switch
   block does not exist yet. A mainnet covenant compiled today counts every
   block as ten minutes and stops accepting claims at the switch. `genesis`
-  refuses mainnet. Pinning the block is a share-chain rule change in
-  P2Pool (a new protocol segment) and a new covenant here, in one change;
-  a test fails if one side pins a switch the other does not.
+  refuses mainnet. Pinning the block takes a new covenant here and the same
+  pin in P2Pool, in one change; a test fails if one side pins a switch the
+  other does not. In P2Pool the pin changes the verdict only on token shares
+  of share version 1, which makes it a share-chain rule change while a chain
+  still follows that version.
 - **The 2026-10-29 chipnet deployment** has the covenant from before:
   every block ten minutes. It accepts chipnet's real blocks up to 332,451
   and, after that, only minimum-difficulty blocks (nBits `1d00ffff`):

@@ -127,14 +127,29 @@ internal byte order). An entry's work is its base weight at its own BCH prev,
 before the uncle split and cuts. After a Bitcoin Cash reorg that orphans
 every block the window was mined on, the new chain's first blocks so pay the
 work done before it rather than no one, until the new chain holds half of the
-window. The main chain is the one with the most work, not necessarily more
-than half: with the window's work on two chains a hostile fork is paid this
+window. In share version 1 the main chain is the one with the most work, not
+necessarily more than half: with the window's work on two chains a hostile fork is paid this
 way only with a majority that could rewrite the share chain itself, but with
 the work split over three or more chains the fork with the most work is paid
 below half. A share built on an old block pays the main chain too, and is
 valid: mining on an old block earns what mining on the current one earns and
 finds no block the chain keeps. Design and numbers: [Payouts that survive a
-deep reorg](reorg-safe-payouts-design.md).That first share, genesis, builds on the all-zero hash, mines nothing, and
+deep reorg](reorg-safe-payouts-design.md).
+
+**From share version 2 on the main chain needs a majority.** A paying share
+that follows version 2 pays the main chain only when that chain holds more
+than half of the window's work; exactly half is not enough. Otherwise it
+pays its own chain alone, or itself when nothing in the window is on its own
+chain. So a fork that most of the pool did not mine on is never paid by
+another chain's block, however many chains the work is split over. With the
+work on two chains both versions pay the same: a paying chain with less than
+half leaves the other more than half. The cost falls on a rare case: after a
+deep reorg that also splits the old work over three or more chains, none
+with a majority, the old work is not paid by the new chain. Only the paying
+share's version picks the rule. The vote that moves the chain to version 2
+is under [Share validation](validation.md#share-versions-follow-a-vote).
+
+The chain's first share, genesis, builds on the all-zero hash, mines nothing, and
 names a NUMS key (`shares::bch_genesis`) whose derivation is not published.
 Genesis is never paid (`genesis-unpaid`): it keeps its place and its work in
 the window, like a share off the chain, and earns nothing. Any other share
@@ -262,7 +277,17 @@ band follow the branch, also across a reorg onto a branch that switched at
 another block. Where fewer than ten ancestors are known, as for the oldest
 headers of a new store, the network's pinned activation block answers by
 height (chipnet's is 332,450, and the tests check that the median-time-past
-rule switches there); mainnet's has no pin yet.
+rule switches there); mainnet's has no pin, as its switch block does not
+exist yet.
+
+Token shares follow the known headers too. A token share that follows share
+version 2 is checked with the ticks of the block it builds on, once that
+block is known, and with no pin, so the mainnet switch needs no new release.
+In version 1 the header gate, which reads no store, also checks a token share
+by the pins and refuses one built after an unpinned switch. A mainnet share
+chain starts at version 1 and can move to version 2 only 25,920 shares, about
+three days, after its first share; until then its nodes hand out jobs without
+tokens after the switch.
 
 The Bitcoin Cash mainnet share chain is planned to start after the
 2027-05-15 12:00 UTC switch (`median time past 1810382400`), so that no
