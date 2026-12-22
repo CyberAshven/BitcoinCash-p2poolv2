@@ -373,9 +373,11 @@ async fn test_handle_share_headers_rejects_a_header_the_version_vote_refuses() {
             ))
         });
 
+    let mut header = build_valid_test_header();
+    header.share_version.version = 2;
     let result = handle_share_headers(
         peer_id,
-        share_header_batch_with_empty_branches(vec![build_valid_test_header()]),
+        share_header_batch_with_empty_branches(vec![header]),
         chain_store_handle,
         swarm_tx,
         block_fetcher_handle,
@@ -390,6 +392,54 @@ async fn test_handle_share_headers_rejects_a_header_the_version_vote_refuses() {
             .to_string()
             .contains("Invalid share version")
     );
+}
+
+/// A header claiming version 0 is kept, without a look at the vote: nodes
+/// that implement version 1 alone keep and serve it, so stopping their batch
+/// at it would leave this node behind them. Its body is refused later.
+#[tokio::test]
+async fn test_handle_share_headers_keeps_a_version_zero_header_as_older_nodes_do() {
+    let peer_id = libp2p::PeerId::random();
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle
+        .expect_organise_header()
+        .times(1)
+        .returning(|_| Ok(None));
+    chain_store_handle
+        .expect_get_candidate_blocks_missing_data()
+        .returning(|_| Ok(Vec::new()));
+    chain_store_handle
+        .expect_find_fork_point_height()
+        .returning(|_| Ok(Some(0)));
+    chain_store_handle
+        .expect_add_header_template_merkle_branches()
+        .returning(|_| Ok(()));
+    setup_chain_validation_mocks(&mut chain_store_handle);
+
+    let (swarm_tx, _swarm_rx) = mpsc::channel::<SwarmSend<oneshot::Sender<Message>>>(32);
+    let (block_fetcher_handle, _block_fetcher_rx) = block_fetcher::create_block_fetcher_channel();
+
+    let mut mock_validator = MockDefaultShareValidator::default();
+    setup_minimum_difficulty_mock(&mut mock_validator);
+    mock_validator
+        .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator.expect_validate_share_version().never();
+
+    let mut header = build_valid_test_header();
+    header.share_version.version = 0;
+    let result = handle_share_headers(
+        peer_id,
+        share_header_batch_with_empty_branches(vec![header]),
+        chain_store_handle,
+        swarm_tx,
+        block_fetcher_handle,
+        &create_candidate_changed_signal(),
+        &mock_validator,
+    )
+    .await;
+
+    assert!(result.is_ok(), "Expected Ok, got: {}", result.unwrap_err());
 }
 
 /// A header whose coinbase proof fails rejects the batch before anything

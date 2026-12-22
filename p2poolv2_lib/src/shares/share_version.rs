@@ -110,6 +110,18 @@ impl ShareVersion {
         version: BCH_SHARE_VERSION,
         desired_version: BCH_SHARE_VERSION,
     };
+
+    /// Whether a share follows a version only a vote can bring in.
+    ///
+    /// The vote on such a share is checked before the share is stored or
+    /// relayed, and on every uncle beside it. A share of version 1 or older is
+    /// checked only when its own block is validated, as nodes that implement
+    /// version 1 alone do: they store one that claims version 0, and accept a
+    /// nephew naming it, so refusing either any earlier would split the chain
+    /// before a vote carries.
+    pub fn follows_a_voted_version(&self) -> bool {
+        self.version > BCH_SHARE_VERSION
+    }
 }
 
 impl Default for ShareVersion {

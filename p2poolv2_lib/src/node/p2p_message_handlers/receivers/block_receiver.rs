@@ -517,8 +517,8 @@ impl BlockReceiver {
     /// back. Share headers never wait on it, so every node holds the same
     /// share header chain.
     ///
-    /// Last, on Bitcoin Cash, the share-version vote
-    /// (`ShareValidator::validate_share_version`): peers on an older version
+    /// Last, for a Bitcoin Cash share of version 2 or newer, the share-version
+    /// vote (`ShareValidator::validate_share_version`): peers on an older version
     /// disconnect a node that relays them a share of a newer one, so a share
     /// the vote does not allow is dropped before it is relayed.
     fn validate_header_before_storing(
@@ -530,8 +530,10 @@ impl BlockReceiver {
         self.share_validator
             .validate_uncles(&share_block.header, &self.chain_store_handle)?;
         self.validate_bch_prev_known(share_block)?;
-        self.share_validator
-            .validate_share_version(&share_block.header, &self.chain_store_handle)?;
+        if share_block.header.share_version.follows_a_voted_version() {
+            self.share_validator
+                .validate_share_version(&share_block.header, &self.chain_store_handle)?;
+        }
         Ok(())
     }
 

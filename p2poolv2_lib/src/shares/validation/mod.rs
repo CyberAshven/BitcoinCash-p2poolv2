@@ -656,12 +656,12 @@ pub trait ShareValidator {
     /// 60% of the vote span's work behind it. Bitcoin shares carry no
     /// version.
     ///
-    /// Runs before a peer's header is organised (header sync) and before its
-    /// block is stored and relayed (block receipt), as well as during block
-    /// validation. A node that does not implement a version disconnects the
-    /// peer that sends it a share of that version, so passing on a share that
-    /// switches before the vote allows it would cut this node off from every
-    /// peer still on the old version.
+    /// Runs during block validation and, for a share of version 2 or newer,
+    /// before a peer's header is organised (header sync) and before its block
+    /// is stored and relayed (block receipt). A node that does not implement a
+    /// version disconnects the peer that sends it a share of it, so passing on
+    /// a share that switches before the vote allows it would cut this node off
+    /// from every peer still on the old version.
     ///
     /// A parent header or height that is not stored yet is `Recoverable`;
     /// any other read failure is `StoreAccess`.
@@ -1167,6 +1167,11 @@ impl DefaultShareValidator {
     /// the gate's own check, by the pins, before any node stored it, and is
     /// not held to more.
     ///
+    /// Runs where the nephew or the uncle follows a version a vote brought in.
+    /// Between version 1 shares the uncle's version is not read, as on nodes
+    /// that implement version 1 alone: they accept a nephew whose uncle claims
+    /// version 0, so refusing it would split the chain before a vote carries.
+    ///
     /// The nephew takes the uncle's verdict kind: a BCH prev not known yet is
     /// `Recoverable`, a broken rule `Consensus`.
     fn validate_uncle_headers(
@@ -1189,12 +1194,17 @@ impl DefaultShareValidator {
                             "Failed to read the header of uncle {uncle_hash}: {error}"
                         )),
                     })?;
-            self.validate_uncle_header(&uncle, chain_store_handle)
-                .map_err(|error| {
-                    error.with_context(format!(
-                        "Uncle {uncle_hash} fails a header check it faces as a share"
-                    ))
-                })?;
+            //* Between version 1 shares it is accepted, as on older nodes.
+            if share.header.share_version.follows_a_voted_version()
+                || uncle.share_version.follows_a_voted_version()
+            {
+                self.validate_uncle_header(&uncle, chain_store_handle)
+                    .map_err(|error| {
+                        error.with_context(format!(
+                            "Uncle {uncle_hash} fails a header check it faces as a share"
+                        ))
+                    })?;
+            }
         }
         Ok(())
     }
@@ -3168,6 +3178,78 @@ mod tests {
             "{error}"
         );
         assert!(error.to_string().contains("vote depth"), "{error}");
+    }
+
+    /// Nodes that implement version 1 alone store a share claiming version 0,
+    /// mark it invalid once they have its body, and still accept a nephew
+    /// naming it. Until a vote carries, this node accepts that nephew too.
+    #[test]
+    fn a_version_one_nephew_of_a_version_zero_uncle_passes_as_on_older_nodes() {
+        let uncle = TestShareBlockBuilder::new()
+            .share_version(ShareVersion {
+                version: 0,
+                desired_version: 1,
+            })
+            .build()
+            .header;
+        let uncle_hash = uncle.block_hash();
+        let nephew = TestShareBlockBuilder::new()
+            .uncles(vec![uncle_hash])
+            .build();
+        assert_eq!(nephew.header.share_version.version, 1);
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_get_share_header()
+            .with(eq(uncle_hash))
+            .returning(move |_| Ok(uncle.clone()));
+
+        validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_uncle_headers(&nephew, &chain_store_handle)
+            .unwrap();
+    }
+
+    /// A version 2 nephew is refused for that uncle: every node that follows
+    /// version 2 checks it.
+    #[test]
+    fn a_version_two_nephew_of_a_version_zero_uncle_is_invalid() {
+        let uncle = TestShareBlockBuilder::new()
+            .share_version(ShareVersion {
+                version: 0,
+                desired_version: 1,
+            })
+            .build()
+            .header;
+        let uncle_hash = uncle.block_hash();
+        let nephew = TestShareBlockBuilder::new()
+            .share_version(ShareVersion {
+                version: 2,
+                desired_version: 2,
+            })
+            .uncles(vec![uncle_hash])
+            .build();
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_get_share_header()
+            .with(eq(uncle.prev_share_blockhash))
+            .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
+        chain_store_handle
+            .expect_get_share_header()
+            .with(eq(uncle_hash))
+            .returning(move |_| Ok(uncle.clone()));
+        chain_store_handle
+            .expect_get_block_metadata()
+            .returning(|_| Ok(metadata_at_height(10)));
+
+        let error = validator()
+            .for_chain(Chain::BitcoinCash)
+            .validate_uncle_headers(&nephew, &chain_store_handle)
+            .unwrap_err();
+        assert_eq!(error.kind(), FailureKind::Consensus);
+        assert!(
+            error.to_string().contains("cannot follow parent version"),
+            "{error}"
+        );
     }
 
     /// A version 2 uncle with tokens is held to the band after its own BCH

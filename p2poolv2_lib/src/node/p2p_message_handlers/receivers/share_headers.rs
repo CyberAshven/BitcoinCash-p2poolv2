@@ -200,8 +200,8 @@ impl From<ValidationError> for HeaderSyncError {
 ///     work to chain work, and on either chain a header that breaks the uncle
 ///     rules must not become a candidate, so this cannot wait for the body.
 ///     Earlier headers in the batch are already organised, so the check sees
-///     them. A Bitcoin Cash header's share version is checked against the
-///     vote here too, before the header is kept and served to other peers.
+///     them. A Bitcoin Cash header of share version 2 or newer is checked
+///     against the vote here too, before it is kept and served to peers.
 ///   - Store validated headers via organise_header (persists metadata for later
 ///     validate_with_pool_difficulty in validate_share_block)
 ///   - If any header changed the candidate chain, raise the candidate changed
@@ -329,10 +329,16 @@ async fn organise_headers(
 ) -> Result<bool, OrganiseHeadersError> {
     let mut candidate_changed = false;
     for header in share_headers {
-        if let Err(error) = share_validator
+        let checked = share_validator
             .validate_uncles(header, chain_store_handle)
-            .and_then(|()| share_validator.validate_share_version(header, chain_store_handle))
-        {
+            .and_then(|()| {
+                if header.share_version.follows_a_voted_version() {
+                    share_validator.validate_share_version(header, chain_store_handle)
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(error) = checked {
             error!(
                 "Rejecting header {} from peer {peer_id}: {error}",
                 header.block_hash()
