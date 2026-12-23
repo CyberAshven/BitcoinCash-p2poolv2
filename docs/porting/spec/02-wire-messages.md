@@ -536,6 +536,10 @@ version 1. When each is sent, and what a node takes, is in
 | 3 | `GetPayload` | Payload id (Hash), `offset` (u32 LE) | `Payload` or `NotFound` |
 | 4 | `Payload` | Payload id (Hash), `size` of the whole payload (u32 LE), `offset` (u32 LE), CompactSize length, at most 262,144, then that many bytes | `Ack`, when one is sent as a request |
 | 5 | `NotFound` | Payload id (Hash) | `Ack`, when one is sent as a request |
+| 6 | `Offer` | One signed offer, below | `Ack` |
+| 7 | `Swap` | One signed claim, purpose 1 | `Ack` |
+| 8 | `Relay` | Payload id (Hash), claimed fee (u64 LE), claimed size (u32 LE), expiry (u32 LE) | `Ack` |
+| 9 | `Declined` | Payload id (Hash) | `Ack` |
 
 An answer that is one of these is a whole message too, starting with `0x12`.
 Counts and lengths above the limits are decoding errors, checked before
@@ -559,7 +563,7 @@ the payload's end (`Shelf::chunk`, `lib/out_of_band/shelf.rs`).
 | Offset | Size | Type | Field |
 |---|---|---|---|
 | 0 | 1 | u8 | `version`, 1 |
-| 1 | 1 | u8 | `purpose`: 0, a note |
+| 1 | 1 | u8 | `purpose`: 0, a note; 1, a request to another miner to announce the payload with a note of his own |
 | 2 | 32 | Hash | Payload id |
 | 34 | 8 | u64 LE | Claimed fee, in satoshis |
 | 42 | 4 | u32 LE | Claimed size, in bytes |
@@ -583,12 +587,41 @@ transaction. The signer is known by the HASH160 of the public key as
 written, which is the `miner_address` in the headers of the shares it found
 ([03](03-share-format.md)).
 
+The purpose is inside the signed bytes, so a request is never a note. A
+receiver MUST take a claim in `Notes` only with purpose 0 and one in `Swap`
+only with purpose 1.
+
 The decoder does not check the signature. The receiver does, and holds a bad
 one against the peer that sent it ([08](08-sync-and-relay.md) section 12a).
 
+**Signed offer.** What a node does for others with its share key
+(`SignedOffer`, `lib/out_of_band/offer.rs`):
+
+| Size | Type | Field |
+|---|---|---|
+| 1 | u8 | `version`, 1 |
+| 1 | u8 | `flags`: 1, it announces payloads for miners against a signed request; 2, it announces payloads that pay it; 3, both. Any other bit is a decoding error |
+| 8 | u64 LE | With flag 2 only: the price in satoshis, at least 1 |
+| 1 | u8 | With flag 2 only: the length of the locking script the price is paid to |
+| 23, 25 or 35 | bytes | With flag 2 only: that script, one a Bitcoin Cash address stands for: P2SH20, P2PKH or P2SH32. Any other is a decoding error |
+| 33 or 65 | bytes | The share key's public key, as in a claim |
+| 64 | bytes | Signature, as in a claim, over the digest below |
+
+The digest (`Offer::digest`) covers the libp2p peer id of the node that
+makes the offer (its multihash bytes), so no other node can pass it on as its
+own:
+
+```text
+SHA-256( SHA-256(tag) || SHA-256(tag) || genesis || the bytes before the public key || peer id )
+```
+
+`tag` is here the ASCII text `p2poolv2/out-of-band/offer`. An offer with
+neither flag takes back an earlier one.
+
 A node on message version 2 that does not run the out-of-band service MUST
 still answer (`OutOfBandMessage::answer_without_service`): `GetNotes` with a
-`Notes` of none, `GetPayload` with `NotFound`, and the rest with `Ack`.
+`Notes` of none, `GetPayload` with `NotFound`, `Swap` and `Relay` with
+`Declined`, and the rest with `Ack`.
 
 ## 7. Requests and responses
 
@@ -744,6 +777,10 @@ parentheses give the older round-trip test that uses the same inputs.
 | `out_of_band_get_payload_t_offset_262144` | `OutOfBand` `GetPayload` `T`, offset 262,144 | `26000000` `380f6381` `12034e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d200000400` |
 | `out_of_band_payload_t_offset_262144` | `OutOfBand` `Payload` `T`, size 262,149, offset 262,144, its last 5 bytes `0102030405` | `30000000` `c0fc87bb` `12044e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d20500040000000400050102030405` |
 | `out_of_band_not_found_t` | `OutOfBand` `NotFound` `T` | `22000000` `734b53db` `12054e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
+| `out_of_band_offer` | `OutOfBand` `Offer`: `mainnet_offer_for_miners_and_for_pay`, below | `a7000000` `58e98622` `1206` + the 165 bytes of its `encoded` |
+| `out_of_band_swap` | `OutOfBand` `Swap`: the claim `chipnet_request_compressed_key`, below | `95000000` `f3dfbce6` `1207` + the 147 bytes of its `encoded` |
+| `out_of_band_relay_t` | `OutOfBand` `Relay` `T`, fee 1,904,695, size 974,144, expiry 332,600 | `32000000` `28616e33` `12084e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500` |
+| `out_of_band_declined_t` | `OutOfBand` `Declined` `T` | `22000000` `9fe3a239` `12094e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 
 Payloads that MUST fail to decode. The first column names the entry in
 `must_fail`; each named entry is asserted by `wire_vector_must_fail_<name>`.
@@ -771,13 +808,15 @@ The `ShareWithoutPayouts` row has no entry in `wire.json`: its bytes contain
 a whole share built by `TestShareBlockBuilder`, as the next paragraph
 explains.
 
-Signed claims (section 6.16) have vectors of their own in
-[out_of_band.json](../vectors/out_of_band.json): two whole claims, one with
-each form of public key and one for each of chipnet and mainnet, with the
-share key, the 50 signed bytes, the digest, the key hash and the signature;
-and five encodings that MUST fail to decode. Each entry is asserted by
-`claim_vector_<name>` or `claim_vector_must_fail_<name>` in
-`lib/out_of_band/note/tests.rs`.
+Signed claims and offers (section 6.16) have vectors of their own in
+[out_of_band.json](../vectors/out_of_band.json): three whole claims, two
+notes, with either form of public key and for chipnet and mainnet, and a
+request; two whole offers, without and with a price; and five claims and four
+offers that MUST fail to decode. Each whole one comes with the share key, the
+signed bytes, the digest, the key hash and the signature. The entries are
+asserted by `claim_vector_<name>` and `claim_vector_must_fail_<name>` in
+`lib/out_of_band/note/tests.rs`, and by `offer_vector_<name>` and
+`offer_vector_must_fail_<name>` in `lib/out_of_band/offer/tests.rs`.
 
 Messages that contain a share header or share block (4, 5, 10 to 13, 15,
 16) have no hex here: their test inputs come from `TestShareBlockBuilder`,

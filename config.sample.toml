@@ -422,6 +422,15 @@ port = 46884
 # can also spend those shares, so let only the node read the file. Without it
 # the node still takes and passes on the pool's transactions.
 # share_key_path = "/etc/p2poolv2/share-key.wif"
+# With a share key, this node also announces transactions for other miners, so
+# that the pool does not learn who sent them ("announce": "private" on their
+# node). Only miners with shares can ask, this node checks a transaction before
+# it signs, and others use at most half of what your key may lose in a week.
+# relay_swap = true
+# Announce anyone's transactions that pay this many satoshis to relay_address in
+# one of their own outputs. 0 is off.
+# relay_price = 0
+# relay_address = "bitcoincash:qr..."
 
 # Electrum wallet server: Electrum JSON-RPC over plain TCP, serving the share
 # chain queries to your own wallet. Off unless enabled. It binds localhost and has no

@@ -3,19 +3,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
-use crate::out_of_band::note::{Claim, Purpose};
+use crate::out_of_band::note::Purpose;
+use crate::out_of_band::offer::Offer;
 use crate::out_of_band::shelf::CHUNK_BYTES;
 use crate::out_of_band::test_support::signing_key;
 use crate::test_utils::TestSocksProxy;
 use bitcoin::hashes::Hash;
 use request_response::{Event, Message as Exchange};
 use std::net::SocketAddr;
-use tokio::sync::mpsc;
 
 /// Long enough for a loaded machine, short enough to fail a hung test.
 const PATIENT: Patience = Patience {
     greeting: Duration::from_secs(20),
     request: Duration::from_secs(20),
+    announce: Duration::from_secs(20),
     delivery: Duration::from_secs(60),
 };
 
@@ -29,6 +30,19 @@ enum Seen {
     Left,
 }
 
+/// What a [`PoolNode`] does.
+#[derive(Debug, Clone, Default)]
+struct Manners {
+    /// The message version it says it speaks.
+    version: u32,
+    /// Whether it fetches each payload it is told of.
+    asks: bool,
+    /// What it says once it has one.
+    then: Option<OutOfBandMessage>,
+    /// What it says as soon as it is reached.
+    first: Option<OutOfBandMessage>,
+}
+
 /// A pool node reduced to what a visit needs of it.
 struct PoolNode {
     address: SocketAddr,
@@ -39,7 +53,18 @@ impl PoolNode {
     /// A node that says it speaks `version` and, when it `asks`, fetches
     /// each payload it is told of.
     async fn start(version: u32, asks: bool) -> Self {
+        Self::with(|_| Manners {
+            version,
+            asks,
+            ..Manners::default()
+        })
+        .await
+    }
+
+    /// A node with the manners `of` gives the peer id it has.
+    async fn with(of: impl Fn(&PeerId) -> Manners) -> Self {
         let mut swarm = route(None).swarm(&PATIENT).unwrap();
+        let manners = of(swarm.local_peer_id());
         swarm
             .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
             .unwrap();
@@ -52,7 +77,7 @@ impl PoolNode {
         let (tell, seen) = mpsc::unbounded_channel();
         tokio::spawn(async move {
             loop {
-                Self::step(&mut swarm, version, asks, &tell).await;
+                Self::step(&mut swarm, &manners, &tell).await;
             }
         });
         Self { address, seen }
@@ -60,8 +85,7 @@ impl PoolNode {
 
     async fn step(
         swarm: &mut Swarm<RequestResponseBehaviour>,
-        version: u32,
-        asks: bool,
+        manners: &Manners,
         tell: &mpsc::UnboundedSender<Seen>,
     ) {
         let ask = |id, offset| Message::OutOfBand(OutOfBandMessage::GetPayload { id, offset });
@@ -71,9 +95,14 @@ impl PoolNode {
                 let handshake = Message::Handshake(HandshakeData {
                     tip_height: 5,
                     tip_hash: BlockHash::from_byte_array([5; 32]),
-                    message_version: Some(version),
+                    message_version: Some(manners.version),
                 });
                 swarm.behaviour_mut().send_request(&peer_id, handshake);
+                if let Some(first) = manners.first.clone() {
+                    swarm
+                        .behaviour_mut()
+                        .send_request(&peer_id, Message::OutOfBand(first));
+                }
             }
             SwarmEvent::ConnectionClosed { .. } => {
                 let _ = tell.send(Seen::Left);
@@ -89,10 +118,12 @@ impl PoolNode {
                     let id = match &told {
                         OutOfBandMessage::Notes(notes) => notes[0].claim.id,
                         OutOfBandMessage::Inventory(ids) => ids[0],
+                        OutOfBandMessage::Swap(request) => request.claim.id,
+                        OutOfBandMessage::Relay(claim) => claim.id,
                         other => panic!("a sender does not say {other:?}"),
                     };
                     let _ = tell.send(Seen::Told(told));
-                    if asks {
+                    if manners.asks {
                         swarm.behaviour_mut().send_request(&peer, ask(id, 0));
                     }
                 }
@@ -107,6 +138,11 @@ impl PoolNode {
                             .send_request(&peer, ask(chunk.id, end));
                     } else {
                         let _ = tell.send(Seen::Fetched(chunk.bytes));
+                        if let Some(then) = manners.then.clone() {
+                            swarm
+                                .behaviour_mut()
+                                .send_request(&peer, Message::OutOfBand(then));
+                        }
                     }
                 }
                 Exchange::Response { .. } => {}
@@ -137,31 +173,35 @@ impl PoolNode {
     }
 }
 
+const GENESIS: [u8; 32] = [0x11; 32];
+
 fn route(proxy: Option<String>) -> PoolRoute {
     PoolRoute {
         network: bitcoin::Network::Regtest,
         chain: Chain::BitcoinCash,
-        genesis_hash: BlockHash::from_byte_array([0x11; 32]),
+        genesis_hash: BlockHash::from_byte_array(GENESIS),
         proxy,
     }
 }
 
 const ID: [u8; 32] = [7; 32];
 
-fn note(size: usize) -> SignedClaim {
-    let claim = Claim {
+fn claim(size: usize) -> Claim {
+    Claim {
         id: Txid::from_byte_array(ID),
         fee: 1_000,
         size: size as u32,
         expiry: 900,
-    };
-    claim
-        .sign(
-            Purpose::Note,
-            &signing_key(),
-            BlockHash::from_byte_array([0x11; 32]),
-        )
-        .unwrap()
+    }
+}
+
+fn signed(claim: Claim, purpose: Purpose) -> SignedClaim {
+    let genesis = BlockHash::from_byte_array(GENESIS);
+    claim.sign(purpose, &signing_key(), genesis).unwrap()
+}
+
+fn note(size: usize) -> SignedClaim {
+    signed(claim(size), Purpose::Note)
 }
 
 fn payload(size: usize) -> Vec<u8> {
@@ -333,4 +373,133 @@ async fn a_delivery_ends_at_its_deadline() {
     assert!(outcomes.is_empty());
     assert!(begun.elapsed() >= patience.delivery);
     assert!(begun.elapsed() < PATIENT.greeting);
+}
+
+/// Asked to announce the payload with its own key, the node has the sender
+/// wait until it has, or until it says that it does not.
+#[tokio::test]
+async fn a_sender_waits_for_the_node_to_announce() {
+    let size = CHUNK_BYTES + 1;
+    let id = Txid::from_byte_array(ID);
+    let other = Claim {
+        id: Txid::from_byte_array([8; 32]),
+        ..claim(size)
+    };
+    let elsewhere = claim(size)
+        .sign(Purpose::Note, &signing_key(), BlockHash::all_zeros())
+        .unwrap();
+    let notes = |note: SignedClaim| Some(OutOfBandMessage::Notes(vec![note]));
+    let request = signed(claim(size), Purpose::Swap);
+    let swap = Parcel::with_request(payload(size), request.clone());
+    let paid = Parcel::for_pay(payload(size), claim(size));
+    for (parcel, opening, then, expected) in [
+        (
+            &swap,
+            OutOfBandMessage::Swap(request.clone()),
+            notes(note(size)),
+            Ok(()),
+        ),
+        (
+            &paid,
+            OutOfBandMessage::Relay(claim(size)),
+            notes(note(size)),
+            Ok(()),
+        ),
+        (
+            &paid,
+            OutOfBandMessage::Relay(claim(size)),
+            Some(OutOfBandMessage::Declined(id)),
+            Err(NotTaken::Declined),
+        ),
+        (
+            &swap,
+            OutOfBandMessage::Swap(request.clone()),
+            None,
+            Err(NotTaken::NotAnnounced),
+        ),
+        // The note of another payload, and one that is not signed for this
+        // share chain, are no answer.
+        (
+            &swap,
+            OutOfBandMessage::Swap(request.clone()),
+            notes(signed(other, Purpose::Note)),
+            Err(NotTaken::NotAnnounced),
+        ),
+        (
+            &swap,
+            OutOfBandMessage::Swap(request.clone()),
+            notes(elsewhere),
+            Err(NotTaken::NotAnnounced),
+        ),
+    ] {
+        let mut node = PoolNode::with(|_| Manners {
+            version: BCH_MESSAGE_VERSION,
+            asks: true,
+            then: then.clone(),
+            first: None,
+        })
+        .await;
+        let patience = Patience {
+            announce: Duration::from_millis(500),
+            ..PATIENT
+        };
+        let outcomes = send(parcel, &route(None), vec![node.multiaddr()], 1, patience).await;
+        assert_eq!(outcomes[0].1, expected);
+        node.next_peer().await;
+        assert_eq!(node.next().await, Seen::Told(opening));
+        assert!(matches!(node.next().await, Seen::Fetched(_)));
+        assert_eq!(node.next().await, Seen::Left);
+    }
+}
+
+/// A node tells what it does for others, signed for itself.
+#[tokio::test]
+async fn a_node_is_asked_for_its_offer() {
+    let genesis = BlockHash::from_byte_array(GENESIS);
+    let offer = Offer {
+        swaps: true,
+        price: None,
+    };
+    let signed_for = |peer: &PeerId| offer.clone().sign(&signing_key(), genesis, peer).unwrap();
+    let impatient = Patience {
+        request: Duration::from_millis(500),
+        ..PATIENT
+    };
+    let another = PeerId::random();
+    for case in ["its own", "another's", "none"] {
+        let node = PoolNode::with(|peer| Manners {
+            version: BCH_MESSAGE_VERSION,
+            first: match case {
+                "its own" => Some(OutOfBandMessage::Offer(signed_for(peer))),
+                "another's" => Some(OutOfBandMessage::Offer(signed_for(&another))),
+                _ => None,
+            },
+            ..Manners::default()
+        })
+        .await;
+        let asked = ask_offer(&route(None), &node.multiaddr(), impatient).await;
+        match case {
+            "its own" => assert_eq!(asked.unwrap().unwrap().offer, offer),
+            "another's" => assert_eq!(asked, Err(NotTaken::FalseOffer)),
+            _ => assert_eq!(asked, Ok(None)),
+        }
+    }
+}
+
+/// Through a proxy the seeds go by name, so that no name is looked up here.
+#[tokio::test]
+async fn seeds_go_by_name_through_a_proxy() {
+    let network = BitcoinCashNetwork::Chipnet;
+    let names = seed_nodes(network, true).await;
+    assert!(!names.is_empty());
+    let port = format!("/tcp/{}", network.default_p2p_port());
+    for name in names {
+        let name = name.to_string();
+        assert!(name.starts_with("/dns/") && name.ends_with(&port), "{name}");
+    }
+    assert!(
+        seed_nodes(BitcoinCashNetwork::Regtest, true)
+            .await
+            .is_empty()
+    );
 }

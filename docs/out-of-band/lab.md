@@ -334,7 +334,7 @@ from the block that confirmed the envelope:
 | 5% | 14 blocks | 59 blocks |
 | 20% | 4 blocks | 14 blocks |
 
-This is the quote on the "Get a tx mined" page.
+This is the quote on the "Get a transaction mined" page.
 
 ## Known limits of the envelope path
 

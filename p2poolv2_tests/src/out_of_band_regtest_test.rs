@@ -50,20 +50,19 @@ use bitcoin::{
     Sequence, Transaction, TxIn, TxMerkleNode, TxOut, Txid, Witness,
 };
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
-use p2poolv2_lib::address::share_owner::ShareOwner;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
 use p2poolv2_lib::out_of_band::envelope::{EnvelopeSettings, Note, draw_key};
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
 use p2poolv2_lib::out_of_band::kept::{DEFAULT_MAX_UNCHECKED_BYTES, DEFAULT_MAX_WAITING_BYTES};
 use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
-use p2poolv2_lib::out_of_band::notes::Announce;
+use p2poolv2_lib::out_of_band::notes::{Announce, ErrandState};
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::proof::{DEFAULT_PROOF_MESSAGE, DoubleSpendProof, send_proofs};
 use p2poolv2_lib::out_of_band::proposal::{canonical_order, proposal_block};
 use p2poolv2_lib::out_of_band::rules::{DEFAULT_MAX_INPUTS, SIGHASH_UTXOS};
 use p2poolv2_lib::out_of_band::service::{
-    News, OutOfBandCmd, OutOfBandHandle, OutOfBandSettings, run_out_of_band,
+    News, OutOfBandCmd, OutOfBandHandle, OutOfBandSettings, Placed, run_out_of_band,
 };
 use p2poolv2_lib::out_of_band::template::Room;
 use p2poolv2_lib::shares::bch_schnorr;
@@ -72,7 +71,7 @@ use p2poolv2_lib::shares::share_block::ShareBlock;
 use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
 use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
-use p2poolv2_lib::test_utils::TRADE_SELLER_SECRET_KEY;
+use p2poolv2_lib::test_utils::{TRADE_BUYER_SECRET_KEY, TRADE_SELLER_SECRET_KEY};
 use serde_json::json;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -658,7 +657,7 @@ async fn node_regtest_out_of_band_another_pool_node_mines_what_one_announces() {
     let noted = refused_spend(coins[0], value);
     let enveloped = refused_spend(coins[1], value);
 
-    let chain = share_chain(ShareOwner::CashP2pkh(key().pubkey_hash()));
+    let chain = share_chain(&[key()]);
     let mut first = Member::start(7907, &[], &chain, Some(key())).await;
     let mut second = Member::start(7908, &[7907], &chain, None).await;
     let next = next_block(&node).await;
@@ -704,6 +703,68 @@ async fn node_regtest_out_of_band_another_pool_node_mines_what_one_announces() {
 
     first.pool.stop().await;
     second.pool.stop().await;
+}
+
+/// A refused transaction one operator sends out privately is held by no
+/// service until the other node, asked to announce it, has checked it. That
+/// node mines it, and its sender gets it back with that node's note.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_another_node_mines_a_private_transaction() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let (coins, value) = many_coins(&node, vec![anyone_can_spend()]).await;
+    let private = refused_spend(coins[0], value);
+
+    let relayer_key = || {
+        TradeKey::new(PrivateKey::from_slice(&TRADE_BUYER_SECRET_KEY, NetworkKind::Test).unwrap())
+    };
+    let chain = share_chain(&[key(), relayer_key()]);
+    let mut sender = Member::start(7912, &[], &chain, Some(key())).await;
+    let mut relayer = Member::start(7913, &[7912], &chain, Some(relayer_key())).await;
+    let next = next_block(&node).await;
+    sender.work_on(&next).await;
+    relayer.work_on(&next).await;
+    for member in [&sender, &relayer] {
+        member
+            .pool
+            .wait_for("a node that announces for others", |status| {
+                status.relayers.len() == 1
+                    && status.own_key.as_ref().is_some_and(|key| key.worth > 0)
+            })
+            .await;
+    }
+
+    let raw = vec![serialize(&private)];
+    let submitted = sender.pool.notes.submit(raw, Announce::Private).await;
+    let submitted = submitted.unwrap();
+    assert_eq!(submitted.accepted.fee, fee_for(value));
+    assert_eq!(submitted.accepted.placed, Placed::WithRelayer);
+    let job = relayer.job_with(&private).await;
+    sender.job_with(&private).await;
+    let relayer_hash = relayer_key().pubkey_hash().to_lower_hex_string();
+    sender
+        .pool
+        .wait_for("its transaction announced", |status| {
+            matches!(&status.sent_through_relayers[..], [errand]
+                if errand.told == [relayer_hash.as_str()]
+                    && matches!(errand.state, ErrandState::Announced { .. }))
+        })
+        .await;
+
+    mine_job(&node, &next, &job, None).await;
+    let next = next_block(&node).await;
+    sender.work_on(&next).await;
+    sender
+        .pool
+        .wait_for("nothing left to send", |status| {
+            status.live == 0 && status.sent_through_relayers.is_empty()
+        })
+        .await;
+    sender.pool.stop().await;
+    relayer.pool.stop().await;
 }
 
 /// Two rival envelope commits for the same coin mined in one block are

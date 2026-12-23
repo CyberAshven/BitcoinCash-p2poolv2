@@ -172,8 +172,8 @@ pub enum Commands {
         #[command(subcommand)]
         command: bch_trade::TradeCommand,
     },
-    /// Sign the note that announces a transaction default relay refuses to
-    /// the pool, offline
+    /// Get a transaction that default relay refuses mined by the pool: sign
+    /// the note that announces it, write its envelope, bring it to pool nodes
     ///
     /// See docs/out-of-band/ for the design. The share key is read from a WIF
     /// file or a hidden prompt and never generated.
@@ -284,7 +284,7 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
             commands::bch_trade::execute(command)?;
         }
         Some(Commands::OutOfBand { command }) => {
-            commands::out_of_band::execute(command)?;
+            commands::out_of_band::execute(command).await?;
         }
         Some(Commands::Db { command }) => {
             let db_path = cli

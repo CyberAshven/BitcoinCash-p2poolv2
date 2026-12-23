@@ -4,11 +4,13 @@
 
 //! Transactions and templates for the service's tests.
 
+use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::bar::{BarSettings, Route};
 use crate::out_of_band::envelope::Note;
 use crate::out_of_band::held::HeldPayload;
 use crate::out_of_band::notes::NotesNetwork;
 use crate::out_of_band::notes::book::NotesSettings;
+use crate::out_of_band::offer::Offer;
 use crate::out_of_band::payload::Payload;
 use crate::out_of_band::service::{News, OutOfBandCmd, OutOfBandHandle};
 use crate::shares::bch_trade::TradeKey;
@@ -35,6 +37,8 @@ pub fn notes_network(key: Option<TradeKey>) -> (NotesNetwork, News, mpsc::Receiv
         genesis: BlockHash::from_byte_array([0x11; 32]),
         bar: BarSettings::default(),
         max_payload_bytes: 2_000_000,
+        offer: Offer::default(),
+        network: BitcoinCashNetwork::Regtest,
     };
     let ceiling = CompactTarget::from_consensus(0x1d00_ffff);
     let (network, news) = NotesNetwork::new(service, settings, ceiling, key);

@@ -252,7 +252,7 @@ async fn a_mined_payload_is_news_and_needs_no_miner_again() {
     let proposals = node.proposals();
     assert!(matches!(
         submit_note(&mut service, &payload, claim(&payload)).await,
-        Err(Refused::AlreadyPublic(_))
+        Err(Refused::AlreadyPublic { .. })
     ));
     assert_eq!(node.proposals(), proposals);
 }
@@ -304,7 +304,7 @@ async fn a_payload_in_the_chain_already_is_no_lost_race() {
             .await
             .unwrap_err();
         assert_eq!(
-            matches!(refused, Refused::AlreadyPublic(_)),
+            matches!(refused, Refused::AlreadyPublic { .. }),
             is_public,
             "{refused:?}"
         );

@@ -86,6 +86,7 @@ fn build_test_handler_parts(
         lookup_only: Default::default(),
         notes: None,
         takes_notes: Default::default(),
+        dialed: HashSet::new(),
     };
     (handler, response_worker_rx)
 }

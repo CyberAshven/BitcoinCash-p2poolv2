@@ -967,6 +967,7 @@ async fn test_out_of_band_quote() {
     use p2poolv2_lib::out_of_band::bar::BarSettings;
     use p2poolv2_lib::out_of_band::notes::NotesNetwork;
     use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
+    use p2poolv2_lib::out_of_band::offer::Offer;
     use p2poolv2_lib::out_of_band::service::{OutOfBandCmd, OutOfBandHandle, Quote, Refused};
 
     let transaction = bitcoin::Transaction {
@@ -997,6 +998,8 @@ async fn test_out_of_band_quote() {
         genesis: genesis_block(Network::Regtest).block_hash(),
         bar: BarSettings::default(),
         max_payload_bytes: 1_000_000,
+        offer: Offer::default(),
+        network: BitcoinCashNetwork::Regtest,
     };
     let ceiling = bitcoin::CompactTarget::from_consensus(0x207f_ffff);
     let (notes, _news) = NotesNetwork::new(service.clone(), settings, ceiling, None);

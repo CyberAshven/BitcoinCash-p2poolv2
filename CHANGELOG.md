@@ -238,6 +238,22 @@ genesis re-pin.
   only to peers that read it: nodes on version 1 keep peering, and no
   share-chain rule changes (porting specification 02 section 6.16 and 08
   section 12a, `sharechain-spec-5`).
+- Another miner can announce an out-of-band transaction, so that the pool does
+  not learn who sent it: `"announce": "private"` on `POST /out_of_band`, or a
+  request signed elsewhere with `out-of-band sign-note --private`. The node
+  checks the transaction, asks one connected miner at a time, drawn by work,
+  and lends that one the bytes; the miner's node checks it too and announces it
+  with its own key. Three miners learn of it at most, and what the request
+  costs falls on the key that asked. Nodes with a share key do this for each
+  other with at most half of their own allowance (`[out_of_band] relay_swap`,
+  on by default). With `relay_price` and `relay_address` a node also announces
+  anyone's transaction that pays that price in one of its outputs
+  (`"announce": "paid"`). `GET /out_of_band` shows who announces for others,
+  what was sent out and what this node relays and earned.
+- `p2poolv2_cli out-of-band commit`, `offers` and `send`: an envelope's commit
+  output, the miners that announce for others with their prices, and handing a
+  transaction to pool nodes without a node of one's own, over a SOCKS5 proxy
+  if wanted.
 - Share version 2 on Bitcoin Cash, the first share-chain rule change that
   goes by the share-version vote instead of a flag day. Upgraded nodes vote
   for it with every share, keep peering with nodes that have not upgraded,

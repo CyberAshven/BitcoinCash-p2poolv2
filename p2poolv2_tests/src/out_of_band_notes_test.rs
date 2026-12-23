@@ -6,7 +6,7 @@
 //! the real P2P stack: libp2p, Noise, the request-response codec, the
 //! per-peer service and each node's notes task.
 //!
-//! Every node holds the same share chain, on which the announcing key found
+//! Every node holds the same share chain, on which the announcing keys found
 //! the shares. The test plays the nodes' out-of-band services, which take
 //! every payload, so no Bitcoin Cash node is needed.
 
@@ -14,6 +14,7 @@ use crate::common;
 use bitcoin::absolute::LockTime;
 use bitcoin::consensus::encode::serialize;
 use bitcoin::hashes::Hash;
+use bitcoin::hex::DisplayHex;
 use bitcoin::script::PushBytesBuf;
 use bitcoin::transaction::Version;
 use bitcoin::{
@@ -30,10 +31,13 @@ use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
 use p2poolv2_lib::out_of_band::envelope::{Commit, Note};
 use p2poolv2_lib::out_of_band::note::Claim;
 use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
-use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, NotesNetwork, NotesStatus};
+use p2poolv2_lib::out_of_band::notes::{
+    Announce, ErrandState, NotesHandle, NotesNetwork, NotesStatus,
+};
+use p2poolv2_lib::out_of_band::offer::Offer;
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::service::{
-    Accepted, Fate, News, OutOfBandCmd, OutOfBandHandle, Placed, Settled, Tip,
+    Accepted, Fate, News, OutOfBandCmd, OutOfBandHandle, Placed, Quote, Settled, Tip,
 };
 use p2poolv2_lib::out_of_band::shelf::CHUNK_BYTES;
 use p2poolv2_lib::out_of_band::work::WORK_DEPTH;
@@ -42,8 +46,8 @@ use p2poolv2_lib::shares::share_block::ShareBlock;
 use p2poolv2_lib::stratum::emission::Emission;
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
 use p2poolv2_lib::test_utils::{
-    TRADE_SELLER_SECRET_KEY, TestShareBlockBuilder, confirm_test_block, genesis_for_tests,
-    setup_test_chain_store_handle,
+    TRADE_BUYER_SECRET_KEY, TRADE_SELLER_SECRET_KEY, TestShareBlockBuilder, confirm_test_block,
+    genesis_for_tests, setup_test_chain_store_handle,
 };
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -62,9 +66,13 @@ const FEE: u64 = 100_000_000;
 /// The height of the next block.
 const NEXT_HEIGHT: u32 = 100_000;
 
-/// A share chain whose shares `owner` found, one every ten seconds, the
-/// newest just now: work is counted only on a chain that is up to date.
-pub(crate) fn share_chain(owner: ShareOwner) -> Vec<ShareBlock> {
+fn trade_key(secret: [u8; 32]) -> TradeKey {
+    TradeKey::new(PrivateKey::from_slice(&secret, NetworkKind::Test).unwrap())
+}
+
+/// A share chain whose shares `keys` found in turn, one every ten seconds,
+/// the newest just now: work is counted only on a chain that is up to date.
+pub(crate) fn share_chain(keys: &[TradeKey]) -> Vec<ShareBlock> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -72,6 +80,7 @@ pub(crate) fn share_chain(owner: ShareOwner) -> Vec<ShareBlock> {
     let mut chain = vec![genesis_for_tests()];
     for height in 1..=SHARES {
         let parent = chain[chain.len() - 1].block_hash();
+        let owner = ShareOwner::CashP2pkh(keys[height as usize % keys.len()].pubkey_hash());
         chain.push(
             TestShareBlockBuilder::new()
                 .prev_share_blockhash(parent.to_string())
@@ -114,14 +123,27 @@ async fn take_every_payload(
     checked: mpsc::UnboundedSender<Checked>,
 ) {
     while let Some(command) = commands.recv().await {
-        let OutOfBandCmd::Submit {
-            payload,
-            route,
-            claim,
-            ..
-        } = command
-        else {
-            continue;
+        let (payload, route, claim) = match command {
+            OutOfBandCmd::Submit {
+                payload,
+                route,
+                claim,
+                ..
+            } => (payload, route, claim),
+            OutOfBandCmd::Quote { payload, reply } => {
+                let _ = reply.send(Ok(Quote {
+                    id: payload.id(),
+                    txids: payload.txids().to_vec(),
+                    size: payload.size(),
+                    fee: FEE,
+                    check_ms: 0,
+                    bar: 0,
+                    envelope_bar: 0,
+                    envelope_burn: 0,
+                }));
+                continue;
+            }
+            _ => continue,
         };
         let accepted = Accepted {
             id: payload.id(),
@@ -142,6 +164,7 @@ async fn take_every_payload(
 
 /// The notes part of the out-of-band service behind `service`, on `chain`,
 /// signing its own notes with `key`, and what the service tells its news to.
+/// With a key it also announces for others.
 pub(crate) fn notes_network(
     chain: &[ShareBlock],
     service: OutOfBandHandle,
@@ -151,6 +174,11 @@ pub(crate) fn notes_network(
         genesis: chain[0].block_hash(),
         bar: BarSettings::default(),
         max_payload_bytes: 2_000_000,
+        offer: Offer {
+            swaps: key.is_some(),
+            price: None,
+        },
+        network: BitcoinCashNetwork::Regtest,
     };
     let ceiling = CompactTarget::from_consensus(0x1d00_ffff);
     NotesNetwork::new(service, settings, ceiling, key)
@@ -307,9 +335,8 @@ async fn announce_to_two_nodes(
     announce: Announce,
     commits: Vec<Commit>,
 ) -> [(Route, Option<Claim>); 2] {
-    let key =
-        TradeKey::new(PrivateKey::from_slice(&TRADE_SELLER_SECRET_KEY, NetworkKind::Test).unwrap());
-    let chain = share_chain(ShareOwner::CashP2pkh(key.pubkey_hash()));
+    let key = trade_key(TRADE_SELLER_SECRET_KEY);
+    let chain = share_chain(std::slice::from_ref(&key));
     let payload = large_payload();
     let raw: Vec<Vec<u8>> = payload.transactions().iter().map(serialize).collect();
 
@@ -371,4 +398,58 @@ async fn test_an_envelopes_bytes_travel_from_node_to_node() {
     };
     let reached = announce_to_two_nodes([7904, 7905, 7906], Announce::Envelope, vec![commit]).await;
     assert_eq!(reached, [(Route::Envelope, None), (Route::Envelope, None)]);
+}
+
+/// A payload sent out privately is lent to the one node that announces for
+/// others, and comes back to its sender, and to a node behind the relayer,
+/// with the relayer's note.
+#[test_log::test(tokio::test)]
+async fn test_another_node_announces_a_private_payload() {
+    let ports = [7909, 7910, 7911];
+    let key = || trade_key(TRADE_SELLER_SECRET_KEY);
+    let relayer_key = || trade_key(TRADE_BUYER_SECRET_KEY);
+    let chain = share_chain(&[key(), relayer_key()]);
+    let payload = large_payload();
+    let raw: Vec<Vec<u8>> = payload.transactions().iter().map(serialize).collect();
+
+    let mut sender = PlayedNode::start(ports[0], &[], &chain, Some(key()), Vec::new()).await;
+    let key_of_relayer = Some(relayer_key());
+    let mut relayer =
+        PlayedNode::start(ports[1], &ports[..1], &chain, key_of_relayer, Vec::new()).await;
+    let mut watcher = PlayedNode::start(ports[2], &ports[1..2], &chain, None, Vec::new()).await;
+    sender
+        .pool
+        .wait_for("a node that announces for others", |status| {
+            status.relayers.len() == 1 && status.own_key.as_ref().is_some_and(|key| key.worth > 0)
+        })
+        .await;
+    relayer
+        .pool
+        .wait_for("both peers and work of its own", |status| {
+            status.peers == 2 && status.own_key.as_ref().is_some_and(|key| key.worth > 0)
+        })
+        .await;
+
+    let submitted = sender.pool.notes.submit(raw, Announce::Private).await;
+    let submitted = submitted.unwrap();
+    assert_eq!(submitted.accepted.placed, Placed::WithRelayer);
+    assert_eq!(submitted.not_announced, None);
+    for node in [&mut relayer, &mut sender, &mut watcher] {
+        let (received, route, claim) = node.next_checked().await;
+        assert_eq!(received, payload);
+        assert_eq!((route, claim.unwrap().fee), (Route::Note, FEE));
+    }
+    sender
+        .pool
+        .wait_for("its payload announced by the relayer", |status| {
+            let [errand] = &status.sent_through_relayers[..] else {
+                return false;
+            };
+            matches!(errand.state, ErrandState::Announced { .. })
+                && errand.told == [relayer_key().pubkey_hash().to_lower_hex_string()]
+        })
+        .await;
+    for node in [sender, relayer, watcher] {
+        node.pool.stop().await;
+    }
 }

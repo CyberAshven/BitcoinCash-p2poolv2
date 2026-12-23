@@ -1096,6 +1096,7 @@ impl Node {
                     connection_id,
                     &endpoint,
                 ) && self.outgoing_peer_target.has_target();
+                let is_dialed = endpoint.is_dialer() && !lookup;
 
                 match self
                     .connection_tracker
@@ -1113,6 +1114,9 @@ impl Node {
                             "{:?} connection {} to already connected peer {} ({} open)",
                             peer_info.direction, connection_id, peer_id, num_established
                         );
+                        if is_dialed {
+                            self.request_response_handler.set_dialed(peer_id);
+                        }
                         // A connection that is not a lookup, to a peer this
                         // node reached only through one, makes the peer a
                         // share-chain peer.
@@ -1137,6 +1141,9 @@ impl Node {
                         );
                     }
                     ConnectionAction::Accept(ref peer_info) => {
+                        if is_dialed {
+                            self.request_response_handler.set_dialed(peer_id);
+                        }
                         match build_handshake_message(
                             &self.chain_store_handle,
                             self.message_version,

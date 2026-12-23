@@ -13,11 +13,11 @@ This is design and code, tracked in
 The out-of-band service is built into the node: a transaction handed to it is
 checked, priced and mined, and so is one whose envelope commit is in the
 newest block. Pool nodes tell each other about both, by a note signed with a
-share key (**Fast**, below) or by the envelope's commit, so what one node
-takes can be mined by all of them. Not built yet: the relay swap behind
-**Private**, relaying for others, a wallet handing envelope bytes to pool
-nodes by itself, and the operator pages. Getting P2Pool running on mainnet
-stays first. Nothing here is a consensus change or a share-chain rule.
+share key or by the envelope's commit, so what one node takes can be mined by
+all of them. The note is signed with the sender's own key (**Fast**, below)
+or with another miner's (**Private**, or paid relaying). A sender without a
+node hands a transaction to the pool from the command line. Getting P2Pool
+running on mainnet stays first. Nothing here is a consensus change or a share-chain rule.
 
 ## Who does what, in plain words
 
@@ -29,7 +29,7 @@ blocks they work on and share its fee.
 
 | Who you are | What you do | What it costs you | When it is mined |
 |---|---|---|---|
-| You mine in the pool, even with one Bitaxe | Press **Private** (the default): another miner signs a note about your transaction without seeing it, and your node sends the transaction over Tor (below) | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
+| You mine in the pool, even with one Bitaxe | Press **Private** (the default): another miner checks your transaction and announces it with their own key (below) | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
 | An app that sends these often (an oracle, a DEX, a liquidity service) | Buy one Bitaxe (about $100) and you are in the row above, for years | About $100 once, then electricity | In the next block the pool finds |
 | You do not mine, but you are in a hurry | Pay a miner who relays for others to send the note for you | Their relay fee, paid through an output of your transaction, so only if it is mined; up to about what the envelope would cost you extra | In the next block the pool finds |
 | You do not mine, or you mine and want privacy | Send it as an envelope: a small commit naming your transaction; once it confirms, your wallet hands the transaction to a few pool nodes before the next block; then go offline | The envelope's price, burned (each node sets it by your transaction's size), and twice the usual minimum fee on the transaction itself | One block later (about a minute once blocks are one minute) |
@@ -117,23 +117,20 @@ nothing; otherwise it would be free spam.
 
 **Private and Fast, in plain words.** A miner gets two buttons, both free.
 
-- **Private** (the default): your node tells another miner, picked at random,
-  only your transaction's id and the fee you claim. That miner signs the note
-  without seeing the transaction, and your node then sends the transaction
-  over Tor to a few pool nodes at once. Nobody outside the pool sees it early,
-  and nothing ties it to you. Your node does the same for someone else in
-  return. The other miner cannot check what it signs, so if you lie about the
-  fee, or your transaction fails for any reason other than losing a race for
-  a coin, it shows your signed request and you lose Fast for a week, not him.
-  A lost race uses your allowance, not his.
+- **Private** (the default): your node asks another miner, picked at random
+  among the miners it is connected to. That miner's node checks your
+  transaction and announces it with its own key, so the pool sees that
+  miner's note and not yours. Your node does the same for others in return.
+  The miner it asked knows that it came from you, and sees the transaction a
+  few seconds before the rest of the pool. If you lie about the fee, or your
+  transaction breaks a rule, nothing is announced, and that miner takes
+  nothing more from your key for a week. A lost race uses your allowance.
 - **Fast**: your node signs the note with your own mining key, if you choose
-  it. When no other miner answers, your node tries Private again later or
-  offers the envelope.
+  it, and announces it at once. When no other miner takes a Private one, your
+  node says so; try again later, or use the envelope.
 
-No Tor? Private still works, and nobody outside the pool sees your
-transaction early. Without
-Tor your transaction leaves from your own node, so the nodes you connect to
-could guess it is yours. Tor is an extra, not a requirement.
+Private needs no Tor: the pool gets the transaction from the other miner, not
+from you.
 
 Only miners get either button.
 
@@ -168,9 +165,9 @@ limits how slow a valid transaction can be, and the lab's near-worst
 megabyte checked in about 140 ms. A heavy transaction pays more, and if a
 block is full it waits for the next one.
 
-**Privacy.** Mining keys carry no names. Private, the default, has another
-miner sign without seeing your transaction, and the transaction arrives over
-Tor. Fast signs with your share key. That is not your payout key, but your
+**Privacy.** Mining keys carry no names. With Private, the default, another
+miner signs, and only that miner knows that the transaction came from you.
+Fast signs with your share key. That is not your payout key, but your
 shares carry both addresses, so it ties the transaction to your payout
 address too. The envelope carries no mining key at all; its price is paid
 from coins that did not come from your mining payouts. Whatever the route,
@@ -206,9 +203,9 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 | Someone sends a flood of envelopes | Each envelope burns its price whether the transaction inside is good or not, and no miner gets it back |
 | Someone commits several versions of a spend and reveals the one that hurts | The bytes must arrive before the next block or the commit is void; two in the same block are settled by a draw, and each try burns the full price |
 | Someone sends a transaction the network would reject | The check catches it and it never reaches a block; a miner who claimed a false fee loses its notes for a while, and one that lost an honest race (an input spent first) loses only that note |
-| Someone asks other miners to pass on junk | A blind signer cannot check, so any failure except losing a race counts against the asker's signed request, and the asker loses his notes |
-| A miner takes relay swaps and never sends them | The asker sees nothing in the pool, asks another miner and drops that one |
-| Someone asks another miner to sign for a fee he will not pay | The other miner shows the signed request, and the asker loses his notes |
+| Someone asks other miners to pass on junk | The other miner's node checks before it signs, so nothing reaches the pool, and that miner takes nothing more from the asker for a week |
+| A miner takes relay swaps and never sends them | The asker sees nothing in the pool, asks another miner and leaves that one alone for a day |
+| Someone asks another miner to sign for a fee he will not pay | The other miner's check finds the real fee; nothing is announced, and that miner takes nothing more from the asker for a week |
 | Someone with no miner asks for a relay swap | Refused: only a mining key with recent work can ask |
 | A big miner splits his work across many keys | Notes and relay picks follow work, not keys, so he gains nothing |
 | A miner names an envelope transaction in a note to dodge the higher minimum | Nothing changes: a transaction keeps the route by which a node first saw it |
@@ -222,7 +219,7 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 | [Lab results](lab.md) | What toorik2's regtest lab proved, with the measured numbers, and how to run it again |
 | [Build plan](build-plan.md) | The work in order, as checklists. Done items link their evidence |
 
-## Status on 22 December 2026
+## Status on 23 December 2026
 
 - The design is settled in the issue body and in the
   [reply of 10 December](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7615998354).
@@ -291,9 +288,20 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   The bytes and the limits are in the porting specification
   ([02](../porting/spec/02-wire-messages.md) section 6.16,
   [08](../porting/spec/08-sync-and-relay.md) section 12a).
-- Not built yet: the relay swap behind Private, relaying for others, the
-  wallet's side of an envelope (finding pool nodes and handing them the
-  bytes), and the operator pages. The order is in
+- Private: `"announce": "private"` hands the transaction to another miner, who
+  checks it and announces it with his own key. Nodes with a share key do this
+  for each other unless `relay_swap` is off. On BCHN regtest, a transaction
+  sent this way is mined in a block of another node's work, and only the
+  relayer saw who asked.
+- Relaying for others: with `relay_price` and `relay_address` set, a node
+  announces a stranger's transaction that pays that price through an output.
+- From the command line, without a node: `p2poolv2_cli out-of-band commit`
+  prints the output script of an envelope's commit, `offers` lists the relayers
+  and their prices, and `send` finds pool nodes and hands them a transaction,
+  as an envelope, with a note signed elsewhere, or to a paid relayer
+  ([p2poolv2_cli](../../p2poolv2_cli/README.md#out-of-band)). `--proxy`
+  sends it all through Tor, names included.
+- Not built yet: the operator pages. The order is in
   [Build plan](build-plan.md).
 
 ## Picking up this work

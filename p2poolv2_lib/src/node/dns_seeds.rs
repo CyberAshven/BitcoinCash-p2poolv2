@@ -95,6 +95,19 @@ impl DnsSeeds {
             port,
         })
     }
+
+    /// The seeds by name, for a proxy to look up.
+    pub(crate) fn names(&self) -> Vec<Multiaddr> {
+        self.hostnames
+            .iter()
+            .map(|entry| {
+                let (hostname, port) = seed_host_and_port(entry, self.port);
+                Multiaddr::empty()
+                    .with(Protocol::Dns(hostname.into()))
+                    .with(Protocol::Tcp(port))
+            })
+            .collect()
+    }
 }
 
 /// Returns the built-in DNS seeds for a bitcoin network, or None when the

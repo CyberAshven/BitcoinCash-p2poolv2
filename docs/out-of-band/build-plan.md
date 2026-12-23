@@ -66,8 +66,8 @@ months.
 - [x] P2PKH by default: the out-of-band service takes P2PKH coins and sends
       proofs, refusing only inputs signed with `SIGHASH_UTXOS` (maintainer, 17
       December).
-- [ ] Settle the other [open questions](design.md#open-questions): lost races
-      per weak share, the deadline for a blind note's bytes.
+- [ ] Settle the other [open question](design.md#open-questions) the build
+      needs: lost races per weak share.
 - [ ] Simulator: lost races per weak share over a one-week lookback (starting
       point: about two), and how long a new Bitaxe waits for its first; the
       share of weeks with none at 10 and 100 times today's hashrate.
@@ -92,7 +92,7 @@ is fine where coins are worthless.
 
 Checks a refused transaction, prices it and puts it in this node's templates.
 It can be built and tested with transactions handed straight to the node
-(the "Get a tx mined" page or an RPC) before any message goes between pool
+(the "Get a transaction mined" page or an RPC) before any message goes between pool
 nodes. The repository is Rust only, so this is a port of the lab, not a copy.
 
 Taking transactions in:
@@ -300,34 +300,48 @@ below are in that directory unless a file is given.
       `an_envelope_ends_with_the_next_block`;
       `test_an_envelopes_bytes_travel_from_node_to_node` over real
       connections, and the BCHN regtest test above.)
-- [ ] Envelope, the wallet's side: find pool nodes from the pool's DNS seeds
+- [x] Envelope, the wallet's side: find pool nodes from the pool's DNS seeds
       and send a transaction's bytes only once its commit confirms, to a few
-      pool nodes at once, over Tor where it can.
-- [ ] Relay for others: announce other people's transactions with the
-      miner's own key; check the transaction pays the relay price through an output
-      before announcing.
+      pool nodes at once, over Tor where it can. (PR #297:
+      `p2poolv2_cli out-of-band commit` and `send`, on
+      `p2poolv2_lib/src/node/one_shot_sender.rs`. It offers the id to three
+      nodes, and each asks for the bytes once it has seen the commit confirm;
+      through a proxy the seeds are asked for by name, so nothing is looked up
+      outside it. Tests `seeds_go_by_name_through_a_proxy`,
+      `a_sender_waits_for_the_node_to_announce` and
+      `what_is_sent_goes_to_as_many_nodes_as_it_needs`.)
+- [x] Relay for others: announce other people's transactions with the
+      miner's own key; check the transaction pays the relay price through an
+      output before announcing. (PR #297: `relay_price` and `relay_address`,
+      `notes/book/relay.rs`; tests `a_payload_that_pays_is_announced`,
+      `a_payload_that_pays_less_is_not_checked`,
+      `a_look_for_nothing_is_paid_for_with_a_rest` and
+      `a_quarter_of_the_allowance_is_for_payment`.)
 - [x] A higher bar for transactions that came in an envelope: twice the bar by
       default, set per node. A transaction keeps the route by which this
       node first saw it. (PR #297: `envelope_surcharge_percent`, tests
       `an_envelope_pays_twice_the_bar_by_default`,
       `a_payload_handed_in_first_keeps_its_route_and_has_no_expiry` and
       `a_payload_without_a_verdict_keeps_its_first_route`.)
-- [ ] Relay swap: a swap request (txid, claimed fee, claimed size) signed
-      with a share key that has work in the last week, sent to a relayer
-      picked at random weighted by work; the relayer signs the
-      note blind, marked "bytes follow"; the sender's node sends the bytes
-      to a few pool nodes once it sees the note, over Tor when it has it; a local ledger per
-      key (outstanding swaps up to the key's remaining allowance, relayers that relay back
-      served first); timeout, then another relayer, then Private again later
-      or the envelope, Fast only if the miner picks it; a note whose bytes
-      never come is void after a short deadline; drop relayers that never
-      announce. On by default; Private is the default
-      button.
-- [ ] Accept the bytes of a "bytes follow" note from any peer, only for a
-      live note and only if they hash to its txid.
-- [ ] A blind relayer shifts a false-claim penalty, any failure but a lost
-      race, and a lost race's use of the allowance, to the asker by showing
-      the asker's signed swap request.
+- [x] Relay swap: a swap request (id, claimed fee, size, expiry) signed with a
+      share key that has work in the last week, sent to a relayer picked at
+      random weighted by work; the relayer fetches the bytes from the asker,
+      checks them and announces them with an ordinary note of his own; a
+      deadline, then another relayer, at most three; relayers that never
+      announce are left alone. On by default. (PR #297:
+      `notes/book/private.rs` and `notes/book/relay.rs`; tests
+      `a_payload_goes_to_one_other_miner`, `three_miners_learn_of_a_payload`,
+      `each_week_has_its_miner` and `a_payload_is_announced_for_another_miner`;
+      over real connections
+      `test_another_node_announces_a_private_payload`, and on BCHN regtest
+      `node_regtest_out_of_band_another_node_mines_a_private_transaction`.)
+- [x] What a request costs falls on the asker's key at that relayer, and what
+      a node relays is bounded by half of its own key's allowance. (PR #297:
+      tests `a_swap_uses_the_allowance_of_the_key_that_asked` and
+      `half_of_the_allowance_is_for_others`. This replaces two items of the blind relayer: bytes from any peer for a
+      "bytes follow" note, and showing the asker's request to the pool. The
+      relayer checks first, so neither is needed; see
+      [Relay swap](design.md#relay-swap).)
 - [x] At the same fee, hold note transactions before envelope transactions
       when a block's room is full. (PR #297: test
       `templates_take_the_highest_fee_per_byte_first_then_notes_then_first_seen`.)
@@ -346,7 +360,7 @@ below are in that directory unless a file is given.
 - [ ] 0-conf protections shown as always on, not as settings.
 - [ ] Dashboard figures. Decide first: pool-wide earnings, or a per-node tally
       (see the proposed change in [Design](design.md#operator-experience)).
-- [ ] "Get a tx mined" page: paste, quote from the inclusion estimate, ticket
+- [ ] "Get a transaction mined" page: paste, quote from the inclusion estimate, ticket
       picked for the sender; a miner sees whether he has Fast and his
       allowance left.
 - [ ] On that page a miner gets two buttons: Private (relay swap, the

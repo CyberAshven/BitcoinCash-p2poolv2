@@ -111,6 +111,22 @@
     "out_of_band_not_found_t": {
       "message": "OutOfBand NotFound, id T",
       "frame_hex": "22000000734b53db12054e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2"
+    },
+    "out_of_band_offer": {
+      "message": "OutOfBand Offer: mainnet_offer_for_miners_and_for_pay of out_of_band.json",
+      "frame_hex": "a700000058e9862212060103204e0000000000001976a914333333333333333333333333333333333333333388ac045c87e84ce348701797e190282507897370f48448f3ab45f821b98f153b8f9f802aa1bd586cf902909b1a035c59237fc77addb5214b7584a1687167598a23fb9c7c98b72b3154af6070a2231c550cb3a7c27932d8681f222c9f10a3bac96f4e1c5a2f9c4ac31435e176b26d042840cd178c9b71ff683fc8e67115627d3c88e5ea"
+    },
+    "out_of_band_swap": {
+      "message": "OutOfBand Swap: chipnet_request_compressed_key of out_of_band.json",
+      "frame_hex": "95000000f3dfbce6120701014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d51977807248332729f6393b60018694f013bb36889d89d0a7cc74ea0171d9736845d9dfe9ffb620f1670d59400593fd6140328c6989ea94756bfc816ba5b016fbb1590d22e8b"
+    },
+    "out_of_band_relay_t": {
+      "message": "OutOfBand Relay, id T, fee 1,904,695, size 974,144, expiry 332,600",
+      "frame_hex": "3200000028616e3312084e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500"
+    },
+    "out_of_band_declined_t": {
+      "message": "OutOfBand Declined, id T",
+      "frame_hex": "220000009fe3a23912094e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2"
     }
   },
   "must_fail": {

@@ -26,11 +26,43 @@ pub const LEDGER_SPAN: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// ledger with the first of them.
 const COUNT_SPAN: Duration = Duration::from_secs(60 * 60);
 
+/// The losses of the last [`LEDGER_SPAN`]: how many since each time, oldest
+/// first.
+#[derive(Debug, Clone, Default)]
+pub struct Losses(VecDeque<(Instant, u64)>);
+
+impl Losses {
+    /// One more, at `now`.
+    pub fn add(&mut self, now: Instant) {
+        self.forget_old(now);
+        match self.0.back_mut() {
+            Some((since, count)) if now.duration_since(*since) < COUNT_SPAN => *count += 1,
+            _ => self.0.push_back((now, 1)),
+        }
+    }
+
+    /// How many still count at `now`.
+    pub fn count(&mut self, now: Instant) -> u64 {
+        self.forget_old(now);
+        self.0.iter().map(|(_, count)| count).sum()
+    }
+
+    fn forget_old(&mut self, now: Instant) {
+        while self
+            .0
+            .front()
+            .is_some_and(|(since, _)| now.duration_since(*since) >= LEDGER_SPAN)
+        {
+            self.0.pop_front();
+        }
+    }
+}
+
 /// One key's record.
 #[derive(Debug, Clone, Default)]
 struct Record {
-    /// How many notes were lost since each time, oldest first.
-    lost: VecDeque<(Instant, u64)>,
+    /// Its notes that made this node work for nothing.
+    lost: Losses,
     /// When a false claim stops counting.
     paused_until: Option<Instant>,
     /// Its notes being fetched or checked.
@@ -39,24 +71,14 @@ struct Record {
 
 impl Record {
     fn forget_old(&mut self, now: Instant) {
-        while self
-            .lost
-            .front()
-            .is_some_and(|(since, _)| now.duration_since(*since) >= LEDGER_SPAN)
-        {
-            self.lost.pop_front();
-        }
+        self.lost.forget_old(now);
         if self.paused_until.is_some_and(|until| until <= now) {
             self.paused_until = None;
         }
     }
 
-    fn lost(&self) -> u64 {
-        self.lost.iter().map(|(_, count)| count).sum()
-    }
-
     fn is_empty(&self) -> bool {
-        self.lost.is_empty() && self.paused_until.is_none() && self.in_flight == 0
+        self.lost.0.is_empty() && self.paused_until.is_none() && self.in_flight == 0
     }
 }
 
@@ -103,7 +125,7 @@ impl Ledger {
         record.forget_old(now);
         Allowance {
             weekly,
-            lost: record.lost(),
+            lost: record.lost.count(now),
             paused: record.paused_until.map(|until| until.duration_since(now)),
         }
     }
@@ -131,12 +153,7 @@ impl Ledger {
     /// A note of `key` made this node work for nothing: one of its
     /// allowance is used.
     pub fn lost(&mut self, key: &KeyHash, now: Instant) {
-        let record = self.records.entry(*key).or_default();
-        record.forget_old(now);
-        match record.lost.back_mut() {
-            Some((since, count)) if now.duration_since(*since) < COUNT_SPAN => *count += 1,
-            _ => record.lost.push_back((now, 1)),
-        }
+        self.records.entry(*key).or_default().lost.add(now);
     }
 
     /// `key` signed a false claim: it is paused for a week.

@@ -397,6 +397,9 @@ fn out_of_band_is_on_with_the_lab_defaults_when_the_section_is_absent() {
         "dsproof-beta"
     );
     assert_eq!(config.out_of_band.share_key_path, None);
+    assert!(config.out_of_band.relay_swap);
+    assert_eq!(config.out_of_band.relay_price, 0);
+    assert_eq!(config.out_of_band.relay_address, None);
 }
 
 #[test]
@@ -408,7 +411,8 @@ fn out_of_band_section_values_are_parsed() {
              ordinary_fee_per_kb = 2000\nround_trip_ms = 50\nbandwidth_mbit = 1000\nhops = 3\n\
              margin = 1.5\nenvelope_surcharge_percent = 50\nenvelope_price_per_kb = 3000\n\
              envelope_max_claimed_bytes_per_block = 4000\ndouble_spend_proof_message = \"dsproof\"\n\
-             share_key_path = \"/etc/p2poolv2/share-key.wif\"\n",
+             share_key_path = \"/etc/p2poolv2/share-key.wif\"\n\
+             relay_swap = false\nrelay_price = 20000\nrelay_address = \"bchtest:qq\"\n",
             config::FileFormat::Toml,
         ))
         .build()
@@ -437,6 +441,9 @@ fn out_of_band_section_values_are_parsed() {
             envelope_max_claimed_bytes_per_block: 4_000,
             double_spend_proof_message: "dsproof".to_string(),
             share_key_path: Some("/etc/p2poolv2/share-key.wif".to_string()),
+            relay_swap: false,
+            relay_price: 20_000,
+            relay_address: Some("bchtest:qq".to_string()),
         }
     );
 }

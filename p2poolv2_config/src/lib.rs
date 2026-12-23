@@ -2194,6 +2194,19 @@ pub struct OutOfBandConfig {
     /// own (`"announce": "fast"`); it still takes and passes on the pool's.
     #[serde(default)]
     pub share_key_path: Option<String>,
+    /// Announce another miner's payload with this node's share key, for free,
+    /// when a miner with work asks (`"announce": "private"` on that miner's
+    /// node). That uses at most half of what this key may lose in a week.
+    /// Off without `share_key_path`.
+    #[serde(default = "default_true")]
+    pub relay_swap: bool,
+    /// Announce anyone's payload that pays this many satoshis to
+    /// `relay_address` in its own outputs. 0 is off.
+    #[serde(default)]
+    pub relay_price: u64,
+    /// The address `relay_price` is paid to.
+    #[serde(default)]
+    pub relay_address: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -2279,6 +2292,9 @@ impl Default for OutOfBandConfig {
             envelope_max_claimed_bytes_per_block: default_out_of_band_max_held_bytes(),
             double_spend_proof_message: default_out_of_band_double_spend_proof_message(),
             share_key_path: None,
+            relay_swap: true,
+            relay_price: 0,
+            relay_address: None,
         }
     }
 }

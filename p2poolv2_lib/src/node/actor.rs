@@ -938,11 +938,11 @@ impl NodeActor {
         // share chain goes on without it.
         if let Some(notes) = notes {
             node.request_response_handler.set_notes(notes.handle);
-            tokio::spawn(
-                notes
-                    .task
-                    .run(node.swarm_tx.clone(), chain_store_handle.clone()),
-            );
+            tokio::spawn(notes.task.run(
+                node.swarm_tx.clone(),
+                chain_store_handle.clone(),
+                *node.swarm.local_peer_id(),
+            ));
         }
 
         let (stopping_tx, stopping_rx) = oneshot::channel();

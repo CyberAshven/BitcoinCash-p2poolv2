@@ -171,6 +171,8 @@ pub enum Placed {
     /// Waiting: the store is full of payloads paying as much per byte or
     /// more. It is held once there is room.
     Waiting,
+    /// Not here: it goes to another miner, who announces it to the pool.
+    WithRelayer,
 }
 
 /// Why the service did not take a payload.
@@ -193,7 +195,12 @@ pub enum Refused {
     FalseClaim(String),
     /// It needs no miner any more: it is in the chain or the public mempool
     /// itself.
-    AlreadyPublic(String),
+    AlreadyPublic {
+        reason: String,
+        /// The height of the block it is in, if it is known to be in one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        mined_at: Option<u32>,
+    },
     /// Its fee is under the bar.
     UnderBar { fee: u64, bar: u64 },
     /// It came in an envelope, but no open commit names it, or the commit
@@ -203,6 +210,8 @@ pub enum Refused {
     /// that is `kept` is checked again with the next template; one that is
     /// not has to be sent again.
     NoVerdict { reason: String, kept: bool },
+    /// It was to be announced by another miner, and cannot be.
+    NotRelayed(String),
 }
 
 impl fmt::Display for Refused {
@@ -214,7 +223,7 @@ impl fmt::Display for Refused {
             Self::LostRace(reason) => write!(f, "lost race: {reason}"),
             Self::Invalid(reason) => write!(f, "invalid: {reason}"),
             Self::FalseClaim(reason) => write!(f, "false claim: {reason}"),
-            Self::AlreadyPublic(reason) => write!(f, "needs no miner: {reason}"),
+            Self::AlreadyPublic { reason, .. } => write!(f, "needs no miner: {reason}"),
             Self::UnderBar { fee, bar } => {
                 write!(f, "fee {fee} sat is under the bar of {bar} sat")
             }
@@ -227,6 +236,7 @@ impl fmt::Display for Refused {
                 kept: false,
             } => write!(f, "no verdict yet: {reason}; not kept, send it again"),
             Self::Envelope(reason) => write!(f, "envelope: {reason}"),
+            Self::NotRelayed(reason) => write!(f, "no other miner announces it: {reason}"),
         }
     }
 }
@@ -612,18 +622,22 @@ impl OutOfBand {
     /// node's coins, so a block or the mempool holds it. A payload whose
     /// outputs are all spent or unspendable cannot be told.
     async fn is_public_itself(&self, payload: &Payload) -> bool {
+        self.found_public(payload).await.is_some()
+    }
+
+    /// Where `payload` is public itself: `Some(None)` in the mempool, and
+    /// `Some` of a block's height in the chain.
+    async fn found_public(&self, payload: &Payload) -> Option<Option<u32>> {
         let in_mempool = payload.external_inputs().iter().any(|coin| {
             self.recent_spends
                 .spending(coin)
                 .is_some_and(|public| payload.contains(&public.compute_txid()))
         });
         if in_mempool {
-            return true;
+            return Some(None);
         }
-        let (Some(last), Some(txid)) = (payload.transactions().last(), payload.txids().last())
-        else {
-            return false;
-        };
+        let last = payload.transactions().last()?;
+        let txid = payload.txids().last()?;
         let spendable = last
             .output
             .iter()
@@ -631,11 +645,16 @@ impl OutOfBand {
             .filter(|(_, output)| !output.script_pubkey.is_op_return())
             .take(MAX_OWN_OUTPUTS_LOOKED_UP);
         for (vout, _) in spendable {
-            if let Ok(Some(_)) = self.node.coin(OutPoint::new(*txid, vout as u32)).await {
-                return true;
+            if let Ok(Some(coin)) = self.node.coin(OutPoint::new(*txid, vout as u32)).await {
+                // The next block is one above a coin with one confirmation.
+                let next_height = self.latest.as_ref().map(|template| template.height);
+                let mined_at = next_height
+                    .filter(|_| coin.confirmations > 0)
+                    .and_then(|height| height.checked_sub(coin.confirmations));
+                return Some(mined_at);
             }
         }
-        false
+        None
     }
 
     /// Tell that accepted payloads lost a coin: a lost race, unless the
@@ -1298,10 +1317,10 @@ impl OutOfBand {
             .iter()
             .find(|mined| mined.payload.payload.id() == *id)
         {
-            Some(mined) => Err(Refused::AlreadyPublic(format!(
-                "{id} was mined in {}",
-                mined.block.hash
-            ))),
+            Some(mined) => Err(Refused::AlreadyPublic {
+                reason: format!("{id} was mined in {}", mined.block.hash),
+                mined_at: Some(mined.block.height),
+            }),
             None => Ok(()),
         }
     }
@@ -1671,11 +1690,13 @@ impl OutOfBand {
     /// `refused` as it stands for `payload`: no race is lost to the payload
     /// itself.
     async fn unless_public_itself(&self, payload: &Payload, refused: Refused) -> Refused {
-        if matches!(refused, Refused::LostRace(_)) && self.is_public_itself(payload).await {
-            return Refused::AlreadyPublic(format!(
-                "{} is in the chain or the public mempool",
-                payload.id()
-            ));
+        if matches!(refused, Refused::LostRace(_))
+            && let Some(mined_at) = self.found_public(payload).await
+        {
+            return Refused::AlreadyPublic {
+                reason: format!("{} is in the chain or the public mempool", payload.id()),
+                mined_at,
+            };
         }
         refused
     }

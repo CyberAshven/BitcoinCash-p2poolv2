@@ -142,8 +142,8 @@ fn raw_transaction() -> Vec<u8> {
 async fn a_payload_goes_from_one_node_to_the_next() {
     const FEE: u64 = 5_000_000;
     let (mut first, mut second) = (Node::start(1), Node::start(2));
-    first.handle.peer_joined(second.peer);
-    second.handle.peer_joined(first.peer);
+    first.handle.peer_joined(second.peer, true);
+    second.handle.peer_joined(first.peer, false);
     // Both ask for what the other has: nothing yet.
     let peers = (first.peer, second.peer);
     for (node, other) in [(&mut first, peers.1), (&mut second, peers.0)] {
@@ -282,7 +282,7 @@ async fn the_status_follows_peers_and_names_the_key() {
     let node = Node::start(1);
     let peers = [PeerId::random(), PeerId::random()];
     for peer in peers {
-        node.handle.peer_joined(peer);
+        node.handle.peer_joined(peer, false);
     }
     assert_eq!(node.handle.status().await.unwrap().peers, 2);
     node.handle.peer_left(peers[0]);
@@ -377,7 +377,12 @@ async fn the_work_is_counted_once_the_share_chain_is_current() {
     let is_current = Arc::new(AtomicBool::new(false));
     let (swarm, mut swarm_rx) = mpsc::channel::<SwarmSend<()>>(64);
     let handle = network.handle;
-    tokio::spawn(network.task.run(swarm, chain(Arc::clone(&is_current))));
+    let own_peer = PeerId::random();
+    tokio::spawn(
+        network
+            .task
+            .run(swarm, chain(Arc::clone(&is_current)), own_peer),
+    );
     news.tip.send_replace(Some(Tip {
         next_height: 1_000,
         reward: 312_500_000,
@@ -385,7 +390,7 @@ async fn the_work_is_counted_once_the_share_chain_is_current() {
         commits: Vec::new(),
     }));
     let peer = PeerId::random();
-    handle.peer_joined(peer);
+    handle.peer_joined(peer, false);
     tokio::time::sleep(2 * WORK_EVERY).await;
     assert!(swarm_rx.try_recv().is_err());
     assert_eq!(handle.status().await.unwrap().own_key.unwrap().worth, 0);

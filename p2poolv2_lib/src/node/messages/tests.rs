@@ -2,7 +2,7 @@ use super::*;
 use crate::accounting::payout::coinbase_budget::BCH_MAX_TX_SIZE;
 use crate::accounting::payout::payout_levels::MIN_PAYOUT_LEVEL;
 use crate::node::messages::out_of_band::MAX_NOTES_PER_MESSAGE;
-use crate::out_of_band::note::SignedClaim;
+use crate::out_of_band::note::{Claim, SignedClaim};
 use crate::out_of_band::shelf::{CHUNK_BYTES, Chunk};
 use crate::shares::bch_coinbase::BchCoinbase;
 use crate::shares::merge_mining::MergeMiningCommitment;
@@ -1486,22 +1486,70 @@ fn wire_vector_out_of_band_notes_none() {
     );
 }
 
-/// The note is the claim `chipnet_note_compressed_key` of
-/// `out_of_band.json`, which `claim_vector_` tests check field by field.
-#[test]
-fn wire_vector_out_of_band_notes_one() {
-    let claims: serde_json::Value = serde_json::from_str(include_str!(
+/// What `out_of_band.json` has encoded under `list` and `name`, which its
+/// own tests check field by field.
+fn out_of_band_vector<T: bitcoin::consensus::Decodable>(list: &str, name: &str) -> T {
+    let vectors: serde_json::Value = serde_json::from_str(include_str!(
         "../../../../docs/porting/vectors/out_of_band.json"
     ))
     .unwrap();
-    let note = claims["claims"]["chipnet_note_compressed_key"]["encoded"]
-        .as_str()
-        .unwrap();
+    let encoded = vectors[list][name]["encoded"].as_str().unwrap();
+    bitcoin::consensus::encode::deserialize_hex(encoded).unwrap()
+}
+
+#[test]
+fn wire_vector_out_of_band_notes_one() {
+    let note = out_of_band_vector("claims", "chipnet_note_compressed_key");
     check_frame(
         "out_of_band_notes_one",
-        Message::OutOfBand(OutOfBandMessage::Notes(vec![
-            SignedClaim::from_hex(note).unwrap(),
-        ])),
+        Message::OutOfBand(OutOfBandMessage::Notes(vec![note])),
+    );
+}
+
+#[test]
+fn wire_vector_out_of_band_offer() {
+    let offer = out_of_band_vector("offers", "mainnet_offer_for_miners_and_for_pay");
+    check_frame(
+        "out_of_band_offer",
+        Message::OutOfBand(OutOfBandMessage::Offer(offer)),
+    );
+}
+
+/// The request is the claim `chipnet_request_compressed_key`, and the paid
+/// one the same claim without its first two bytes, key and signature.
+#[test]
+fn wire_vector_out_of_band_swap() {
+    let request: SignedClaim = out_of_band_vector("claims", "chipnet_request_compressed_key");
+    check_frame(
+        "out_of_band_relay_t",
+        Message::OutOfBand(OutOfBandMessage::Relay(request.claim)),
+    );
+    check_frame(
+        "out_of_band_swap",
+        Message::OutOfBand(OutOfBandMessage::Swap(request)),
+    );
+}
+
+#[test]
+fn wire_vector_out_of_band_relay_t() {
+    check_frame(
+        "out_of_band_relay_t",
+        Message::OutOfBand(OutOfBandMessage::Relay(Claim {
+            id: Txid::from_str(&wire_input("T")).unwrap(),
+            fee: 1_904_695,
+            size: 974_144,
+            expiry: 332_600,
+        })),
+    );
+}
+
+#[test]
+fn wire_vector_out_of_band_declined_t() {
+    check_frame(
+        "out_of_band_declined_t",
+        Message::OutOfBand(OutOfBandMessage::Declined(
+            Txid::from_str(&wire_input("T")).unwrap(),
+        )),
     );
 }
 

@@ -103,6 +103,8 @@ pub struct RequestResponseHandler<C: Send + Sync> {
     notes: Option<NotesHandle>,
     /// Peers whose handshake gave a message version with those messages.
     takes_notes: HashSet<PeerId>,
+    /// Peers this node dialed, other than for a lookup.
+    dialed: HashSet<PeerId>,
 }
 
 /// Implementation of ResponseChannel<Message>, used in production.
@@ -144,6 +146,7 @@ impl RequestResponseHandler<ResponseChannel<Message>> {
             lookup_only: HashSet::new(),
             notes: None,
             takes_notes: HashSet::new(),
+            dialed: HashSet::new(),
         }
     }
 
@@ -277,6 +280,11 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
         self.lookup_only.insert(peer_id);
     }
 
+    /// Mark a peer this node dialed, other than for a lookup.
+    pub fn set_dialed(&mut self, peer_id: PeerId) {
+        self.dialed.insert(peer_id);
+    }
+
     /// The peer now has a connection that is not a lookup. Returns whether it
     /// was lookup only. A peer that already sent its handshake becomes a
     /// share-chain peer, so the block fetcher is told.
@@ -295,7 +303,7 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
         if let Some(notes) = &self.notes
             && self.takes_notes.contains(peer_id)
         {
-            notes.peer_joined(*peer_id);
+            notes.peer_joined(*peer_id, self.dialed.contains(peer_id));
         }
     }
 
@@ -389,6 +397,7 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
         self.peer_handles.remove(peer_id);
         self.handshaken.remove(peer_id);
         self.lookup_only.remove(peer_id);
+        self.dialed.remove(peer_id);
         if self.takes_notes.remove(peer_id)
             && let Some(notes) = &self.notes
         {

@@ -206,9 +206,57 @@ relayed or mined by nodes yet; see the status section of the design.
 
 ### out-of-band
 
-Sign the note that announces a transaction default relay refuses to the pool
-([out-of-band](../docs/out-of-band/README.md)). It needs no running node or
-config file, and sends nothing. A node with `[out_of_band] share_key_path`
+Get a transaction that default relay refuses mined by the pool
+([out-of-band](../docs/out-of-band/README.md)). None of these commands needs a
+running node of your own or a config file. A transaction is given in hex, a
+package parent first; without an argument they are read from stdin, one a
+line.
+
+| Command | What it does | Sends anything |
+|---|---|---|
+| `commit` | Prints the output an envelope's commit needs | No |
+| `offers` | Lists the pool miners that announce for others, and their prices | Asks pool nodes |
+| `send` | Hands a transaction to pool nodes: an envelope, with a note, or for pay | Yes |
+| `sign-note` | Signs the note that announces a transaction, or with `--private` the request that another miner does | No |
+
+**An envelope, for anyone.** First make the commit:
+
+```sh
+p2poolv2_cli out-of-band commit --expiry 332600 <transaction hex>
+```
+
+It prints the payload's `id`, `size` and `expiry`, the `script` of the commit's
+first output, and `usual_burn_sats`, what that output burns at the price nodes
+ask by default. Pay that amount to the script in an ordinary transaction from
+your wallet, with that output first. Once a block has it, or before, run:
+
+```sh
+p2poolv2_cli out-of-band send --network chipnet <transaction hex>
+```
+
+It finds pool nodes by the pool's DNS seeds, or takes those given with
+`--node`, such as `/ip4/203.0.113.5/tcp/6884`. It tells three of them the id,
+and hands each the bytes when it asks for them, which it does once it has the
+commit's block. It waits up to an hour (`--wait <seconds>`). The bytes are late after
+the block that follows the commit's.
+
+**A miner who announces it for pay.** No commit, no wait for a block:
+
+```sh
+p2poolv2_cli out-of-band offers --network chipnet
+p2poolv2_cli out-of-band send --network chipnet --paid 5000 --expiry 332600 \
+  --node <a node from the list> <transaction hex>
+```
+
+`offers` shows for each node whether it announces `for_miners` and, under
+`for_pay`, its price and the address one of your transaction's outputs must pay
+it to. `--paid` is the fee your transaction pays the pool. The command ends once
+the node announced the transaction, and with an error when none did.
+
+`--proxy <host>:<port>` sends all of it through a SOCKS5 proxy such as Tor, the
+names of the seeds included.
+
+**A note, where the key is kept.** A node with `[out_of_band] share_key_path`
 signs its own notes; this is for an owner who keeps the key elsewhere.
 
 ```sh
@@ -228,7 +276,10 @@ curl -X POST http://127.0.0.1:46884/out_of_band -H 'Content-Type: application/js
 `--fee` is what the transactions pay in all: if they pay less, the pool
 ignores the key's notes for a week. `--expiry` is the last height they may be
 mined at, at most 1,000 blocks ahead. Give a package parent first; without a
-transaction argument they are read from stdin, one a line. The key is a WIF
+transaction argument they are read from stdin, one a line. With `--private` it
+signs a request instead: the node hands it to another miner, who announces the
+transaction with a note of their own. `send --note` takes either to pool nodes
+without a node of your own. The key is a WIF
 export of the share address your shares are owned by, read from `--wif-file`
 or a hidden prompt and never taken on the command line, and it counts once it
 found shares in the last week.

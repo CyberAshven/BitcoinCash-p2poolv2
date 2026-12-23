@@ -34,6 +34,8 @@
 //!   held (waiting), and those the node gave no verdict on.
 //! - [`note`]: the bytes a share key signs to announce a payload to the
 //!   pool, and [`work`] the work that key must have done in the last week.
+//! - [`offer`]: what a node does for others with its share key: announce
+//!   their payloads with notes of its own.
 //! - [`ledger`]: what each key's notes have cost this node.
 //! - [`notes`]: the task that trades notes and payloads with the pool, and
 //!   [`shelf`] the payloads it offers.
@@ -58,6 +60,7 @@ pub mod mempool_feed;
 pub mod node;
 pub mod note;
 pub mod notes;
+pub mod offer;
 pub mod payload;
 pub mod proof;
 pub mod proposal;

@@ -3,11 +3,13 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! What pool nodes say to each other about out-of-band payloads
-//! (`docs/out-of-band/`): notes, and the bytes of the payloads they and
-//! envelopes name. Message version 2.
+//! (`docs/out-of-band/`): notes, the bytes of the payloads they and
+//! envelopes name, and what one node asks another to announce for it.
+//! Message version 2.
 
 use super::Message;
-use crate::out_of_band::note::SignedClaim;
+use crate::out_of_band::note::{Claim, SignedClaim};
+use crate::out_of_band::offer::SignedOffer;
 use crate::out_of_band::shelf::{CHUNK_BYTES, Chunk};
 use bitcoin::Txid;
 use bitcoin::VarInt;
@@ -25,6 +27,10 @@ mod discriminants {
     pub const GET_PAYLOAD: u8 = 3;
     pub const PAYLOAD: u8 = 4;
     pub const NOT_FOUND: u8 = 5;
+    pub const OFFER: u8 = 6;
+    pub const SWAP: u8 = 7;
+    pub const RELAY: u8 = 8;
+    pub const DECLINED: u8 = 9;
 }
 
 /// A message about out-of-band payloads. A node with no out-of-band service
@@ -47,6 +53,21 @@ pub enum OutOfBandMessage {
     /// The peer does not serve that payload, or it has no byte at that
     /// offset.
     NotFound(Txid),
+    /// What the sender does for others with its share key. Answered with
+    /// `Ack`.
+    Offer(SignedOffer),
+    /// Announce this payload with a note of yours: a request signed by a
+    /// share key, for [`Purpose::Swap`]. Answered with `Ack`, or with
+    /// `Declined`. The peer then fetches the payload from the sender, and
+    /// its note or `Declined` says how it went.
+    ///
+    /// [`Purpose::Swap`]: crate::out_of_band::note::Purpose::Swap
+    Swap(SignedClaim),
+    /// The same for a payload that pays the peer's price.
+    Relay(Claim),
+    /// The sender does not announce the payload it was asked to. Answered
+    /// with `Ack`.
+    Declined(Txid),
 }
 
 impl OutOfBandMessage {
@@ -59,6 +80,10 @@ impl OutOfBandMessage {
             Self::GetPayload { .. } => "OutOfBand GetPayload",
             Self::Payload(_) => "OutOfBand Payload",
             Self::NotFound(_) => "OutOfBand NotFound",
+            Self::Offer(_) => "OutOfBand Offer",
+            Self::Swap(_) => "OutOfBand Swap",
+            Self::Relay(_) => "OutOfBand Relay",
+            Self::Declined(_) => "OutOfBand Declined",
         }
     }
 
@@ -67,9 +92,15 @@ impl OutOfBandMessage {
         match self {
             Self::GetNotes => Message::OutOfBand(Self::Notes(Vec::new())),
             Self::GetPayload { id, .. } => Message::OutOfBand(Self::NotFound(*id)),
-            Self::Notes(_) | Self::Inventory(_) | Self::Payload(_) | Self::NotFound(_) => {
-                Message::Ack
+            Self::Swap(SignedClaim { claim, .. }) | Self::Relay(claim) => {
+                Message::OutOfBand(Self::Declined(claim.id))
             }
+            Self::Notes(_)
+            | Self::Inventory(_)
+            | Self::Payload(_)
+            | Self::NotFound(_)
+            | Self::Offer(_)
+            | Self::Declined(_) => Message::Ack,
         }
     }
 }
@@ -117,6 +148,10 @@ impl Encodable for OutOfBandMessage {
                 Ok(len + chunk.bytes.len())
             }
             Self::NotFound(id) => Ok(NOT_FOUND.consensus_encode(w)? + id.consensus_encode(w)?),
+            Self::Offer(offer) => Ok(OFFER.consensus_encode(w)? + offer.consensus_encode(w)?),
+            Self::Swap(request) => Ok(SWAP.consensus_encode(w)? + request.consensus_encode(w)?),
+            Self::Relay(claim) => Ok(RELAY.consensus_encode(w)? + claim.consensus_encode(w)?),
+            Self::Declined(id) => Ok(DECLINED.consensus_encode(w)? + id.consensus_encode(w)?),
         }
     }
 }
@@ -152,6 +187,10 @@ impl Decodable for OutOfBandMessage {
                 }))
             }
             NOT_FOUND => Ok(Self::NotFound(Txid::consensus_decode(r)?)),
+            OFFER => Ok(Self::Offer(SignedOffer::consensus_decode(r)?)),
+            SWAP => Ok(Self::Swap(SignedClaim::consensus_decode(r)?)),
+            RELAY => Ok(Self::Relay(Claim::consensus_decode(r)?)),
+            DECLINED => Ok(Self::Declined(Txid::consensus_decode(r)?)),
             _ => Err(encode::Error::ParseFailed("Invalid out-of-band message")),
         }
     }

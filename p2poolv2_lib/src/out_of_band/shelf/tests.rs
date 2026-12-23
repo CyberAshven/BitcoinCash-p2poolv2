@@ -12,6 +12,12 @@ fn id(seed: u8) -> Txid {
     Txid::from_byte_array([seed; 32])
 }
 
+/// A peer of its own for each `seed`.
+fn peer(seed: u8) -> PeerId {
+    let key = libp2p::identity::Keypair::ed25519_from_bytes([seed; 32]).unwrap();
+    key.public().to_peer_id()
+}
+
 fn note(seed: u8, fee: u64) -> SignedClaim {
     Claim {
         id: id(seed),
@@ -32,7 +38,7 @@ fn a_payload_is_served_in_chunks() {
         shelf.put(id(1), bytes.clone(), None);
         let mut read = Vec::new();
         let mut requests = 0;
-        while let Some(chunk) = shelf.chunk(&id(1), read.len() as u32) {
+        while let Some(chunk) = shelf.chunk(&peer(1), &id(1), read.len() as u32) {
             assert_eq!(chunk.id, id(1));
             assert_eq!(chunk.size as usize, size);
             assert_eq!(chunk.offset as usize, read.len());
@@ -49,14 +55,14 @@ fn a_payload_is_served_in_chunks() {
 fn a_payload_not_offered_is_not_served() {
     let shelf = Shelf::default();
     assert!(shelf.is_empty());
-    assert_eq!(shelf.chunk(&id(1), 0), None);
+    assert_eq!(shelf.chunk(&peer(1), &id(1), 0), None);
     shelf.put(id(1), vec![1, 2, 3], None);
     assert_eq!(shelf.len(), 1);
-    assert_eq!(shelf.chunk(&id(1), 2).unwrap().bytes, vec![3]);
-    assert_eq!(shelf.chunk(&id(1), 3), None);
-    assert_eq!(shelf.chunk(&id(1), u32::MAX), None);
+    assert_eq!(shelf.chunk(&peer(1), &id(1), 2).unwrap().bytes, vec![3]);
+    assert_eq!(shelf.chunk(&peer(1), &id(1), 3), None);
+    assert_eq!(shelf.chunk(&peer(1), &id(1), u32::MAX), None);
     shelf.remove(&id(1));
-    assert_eq!(shelf.chunk(&id(1), 0), None);
+    assert_eq!(shelf.chunk(&peer(1), &id(1), 0), None);
 }
 
 #[test]
@@ -79,4 +85,33 @@ fn the_notes_that_pay_most_come_first() {
     // One not offered gets none.
     shelf.announce_with(&id(4), Some(note(4, 1)));
     assert_eq!(shelf.len(), 3);
+}
+
+/// Whoever else asks for a payload lent to one peer learns nothing of it.
+#[test]
+fn a_payload_is_lent_to_one_peer() {
+    let shelf = Shelf::default();
+    let ask = OutOfBandMessage::GetPayload {
+        id: id(1),
+        offset: 0,
+    };
+    let not_found = Some(OutOfBandMessage::NotFound(id(1)));
+    shelf.lend(id(1), vec![1, 2, 3], peer(1));
+    assert_eq!(shelf.chunk(&peer(1), &id(1), 0).unwrap().bytes, [1, 2, 3]);
+    assert_eq!(shelf.answer(&peer(2), &ask), not_found);
+    assert!(shelf.notes(10).is_empty());
+    // The next peer it is lent to is the only one again.
+    shelf.lend(id(1), vec![1, 2, 3], peer(2));
+    assert_eq!(shelf.answer(&peer(1), &ask), not_found);
+    assert!(shelf.chunk(&peer(2), &id(1), 0).is_some());
+    shelf.take_back(&id(1));
+    assert_eq!(shelf.answer(&peer(2), &ask), not_found);
+
+    // Once it is offered to all it stays so.
+    shelf.lend(id(1), vec![1, 2, 3], peer(1));
+    shelf.put(id(1), vec![1, 2, 3], Some(note(1, 500)));
+    shelf.lend(id(1), vec![1, 2, 3], peer(1));
+    shelf.take_back(&id(1));
+    assert!(shelf.chunk(&peer(2), &id(1), 0).is_some());
+    assert_eq!(shelf.notes(10), vec![note(1, 500)]);
 }

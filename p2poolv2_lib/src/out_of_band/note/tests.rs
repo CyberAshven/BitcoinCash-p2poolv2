@@ -47,6 +47,28 @@ fn the_signed_bytes_are_the_documented_layout() {
     );
 }
 
+/// A request differs from a note in one signed byte, so neither passes for
+/// the other. Sent without a key the claim has neither that byte nor the
+/// version.
+#[test]
+fn a_request_is_no_note() {
+    let note = claim().signed_bytes(Purpose::Note);
+    let request = claim().signed_bytes(Purpose::Swap);
+    assert_eq!((note[1], request[1]), (0, 1));
+    assert_eq!((note[0], &note[2..]), (request[0], &request[2..]));
+    assert_eq!(encode::serialize(&claim()), note[2..]);
+    assert_eq!(encode::deserialize::<Claim>(&note[2..]).unwrap(), claim());
+
+    let signed = claim().sign(Purpose::Swap, &signing_key(), genesis());
+    let signed = signed.unwrap();
+    assert!(signed.is_signed(genesis()));
+    let posed = SignedClaim {
+        purpose: Purpose::Note,
+        ..signed
+    };
+    assert!(!posed.is_signed(genesis()));
+}
+
 /// The digest is the one the module describes, built here by hand.
 #[test]
 fn the_digest_is_the_documented_one() {
@@ -169,18 +191,30 @@ fn check_claim(name: &str, compressed: bool) {
         expiry: u32::try_from(vector["expiry"].as_u64().unwrap()).unwrap(),
     };
 
+    let purpose = match vector["purpose"].as_u64().unwrap() {
+        0 => Purpose::Note,
+        1 => Purpose::Swap,
+        other => panic!("purpose {other}"),
+    };
+
     assert_eq!(
-        hex::encode(claim.signed_bytes(Purpose::Note)),
+        hex::encode(claim.signed_bytes(purpose)),
         text(&vector["signed_bytes"])
     );
     assert_eq!(
-        hex::encode(claim.digest(Purpose::Note, genesis)),
+        hex::encode(claim.digest(purpose, genesis)),
         text(&vector["digest"])
     );
-    let signed = claim.sign(Purpose::Note, &key, genesis).unwrap();
-    assert_eq!(hex::encode(&signed.public_key), text(&vector["public_key"]));
+    let signed = claim.sign(purpose, &key, genesis).unwrap();
+    assert_eq!(
+        hex::encode(&signed.ticket.public_key),
+        text(&vector["public_key"])
+    );
     assert_eq!(hex::encode(signed.key_hash()), text(&vector["key_hash"]));
-    assert_eq!(hex::encode(signed.signature), text(&vector["signature"]));
+    assert_eq!(
+        hex::encode(signed.ticket.signature),
+        text(&vector["signature"])
+    );
     assert_eq!(signed.to_hex(), text(&vector["encoded"]));
 
     let read = SignedClaim::from_hex(text(&vector["encoded"])).unwrap();
@@ -202,6 +236,11 @@ fn claim_vector_chipnet_note_compressed_key() {
 #[test]
 fn claim_vector_mainnet_note_uncompressed_key() {
     check_claim("mainnet_note_uncompressed_key", false);
+}
+
+#[test]
+fn claim_vector_chipnet_request_compressed_key() {
+    check_claim("chipnet_request_compressed_key", true);
 }
 
 #[test]

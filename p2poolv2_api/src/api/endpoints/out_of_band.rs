@@ -15,12 +15,19 @@
 //! again with the next template, unless the reason says to send it again.
 //!
 //! A transaction stays on this node unless the request says how the pool
-//! hears of it, in one of three ways:
+//! hears of it, in one of these ways:
 //!
 //! - `"announce": "fast"`: this node signs a note for it with its share key
 //!   (`[out_of_band] share_key_path`).
-//! - `"note"`: a note signed elsewhere, in hex, as `p2poolv2_cli
-//!   out-of-band sign-note` prints it.
+//! - `"announce": "private"`: another miner's node announces it with that
+//!   miner's key, asked with a request this node's share key signs. This node
+//!   does not hold it (`placed`: `with_relayer`); the status says how far it
+//!   has come, under `notes.sent_through_relayers`.
+//! - `"announce": "paid"`: the same for a transaction that pays another
+//!   miner's price (`notes.relayers`) in one of its outputs. It needs no
+//!   share key.
+//! - `"note"`: a note, or a request for another miner, signed elsewhere, in
+//!   hex, as `p2poolv2_cli out-of-band sign-note` prints it.
 //! - `"envelope": true`: a commit in the newest block must name it and claim
 //!   its size, and it is priced at the envelope's bar. Its bytes are late
 //!   once the next block is found.
@@ -55,6 +62,10 @@ pub(crate) const MAX_OUT_OF_BAND_REQUEST_BYTES: usize = 2 * DEFAULT_MAX_HELD_BYT
 enum AnnounceAs {
     /// With a note signed by its own share key.
     Fast,
+    /// With the note of another miner, who is asked with this node's key.
+    Private,
+    /// With the note of another miner, whom the transactions pay.
+    Paid,
 }
 
 #[derive(Deserialize)]
@@ -62,10 +73,11 @@ enum AnnounceAs {
 pub(crate) struct OutOfBandRequest {
     /// The signed transactions, consensus serialized, in hex, parent first.
     transactions: Vec<String>,
-    /// Announce them with a note of this node.
+    /// Announce them with a note of this node, or of another miner.
     #[serde(default)]
     announce: Option<AnnounceAs>,
-    /// The signed note that announces them, in hex.
+    /// The signed note that announces them, or the signed request that has
+    /// another miner do it, in hex.
     #[serde(default)]
     note: Option<String>,
     /// Whether they came in an envelope.
@@ -109,7 +121,11 @@ impl OutOfBandRequest {
     fn announce(&self) -> Result<Option<Announce>, ApiError> {
         match (self.announce, self.note.as_deref(), self.envelope) {
             (None, None, false) => Ok(None),
-            (Some(AnnounceAs::Fast), None, false) => Ok(Some(Announce::Fast)),
+            (Some(announce), None, false) => Ok(Some(match announce {
+                AnnounceAs::Fast => Announce::Fast,
+                AnnounceAs::Private => Announce::Private,
+                AnnounceAs::Paid => Announce::Paid,
+            })),
             (None, Some(note), false) => SignedClaim::from_hex(note)
                 .map(|note| Some(Announce::With(note)))
                 .map_err(|error| ApiError::BadRequest(format!("The note is {error}"))),
@@ -206,10 +222,14 @@ mod tests {
     fn a_transaction_stays_here_unless_the_request_announces_it() {
         assert_eq!(announce(""), Ok(None));
         assert_eq!(announce(r#", "envelope": false"#), Ok(None));
-        assert_eq!(
-            announce(r#", "announce": "fast""#),
-            Ok(Some(Announce::Fast))
-        );
+        for (way, expected) in [
+            ("fast", Announce::Fast),
+            ("private", Announce::Private),
+            ("paid", Announce::Paid),
+        ] {
+            let fields = format!(r#", "announce": "{way}""#);
+            assert_eq!(announce(&fields), Ok(Some(expected)));
+        }
         assert_eq!(
             announce(&format!(r#", "note": "{NOTE}""#)),
             Ok(Some(Announce::With(SignedClaim::from_hex(NOTE).unwrap())))

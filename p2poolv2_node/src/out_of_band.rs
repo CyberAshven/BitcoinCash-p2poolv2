@@ -6,7 +6,8 @@
 
 use p2poolv2_lib::address::bch_share::BchShareAddress;
 use p2poolv2_lib::config::{
-    BitcoinCashNetwork, Chain, Config, Parsed, PoolMode, StratumConfig, TemplateSource,
+    BitcoinCashNetwork, Chain, Config, OutOfBandConfig, Parsed, PoolMode, StratumConfig,
+    TemplateSource, parse_payout_address,
 };
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::BarSettings;
@@ -15,10 +16,12 @@ use p2poolv2_lib::out_of_band::mempool_feed::start_mempool_feed;
 use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
 use p2poolv2_lib::out_of_band::notes::NotesNetwork;
 use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
+use p2poolv2_lib::out_of_band::offer::{Offer, Price};
 use p2poolv2_lib::out_of_band::proof::{PROOF_CHANNEL_CAPACITY, send_proofs};
 use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandSettings, run_out_of_band};
 use p2poolv2_lib::out_of_band::template::Room;
 use p2poolv2_lib::shares::bch_genesis::target_ceiling;
+use p2poolv2_lib::shares::bch_script::dust_threshold_for_script_length;
 use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_lib::shares::share_block::ShareHeader;
 use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
@@ -103,6 +106,7 @@ pub(crate) fn start(
         Some(path) => Some(read_share_key(path, network)?),
         None => None,
     };
+    let offer = read_offer(settings, network)?;
     let (service, commands) = OutOfBandHandle::new();
     let (notes, news) = NotesNetwork::new(
         service.clone(),
@@ -110,6 +114,8 @@ pub(crate) fn start(
             genesis: genesis.block_hash(),
             bar,
             max_payload_bytes: settings.max_held_bytes,
+            offer,
+            network,
         },
         target_ceiling(genesis.bits),
         share_key,
@@ -167,6 +173,41 @@ pub(crate) fn start(
     }))
 }
 
+/// What this node does for others with its share key: nothing without one.
+fn read_offer(settings: &OutOfBandConfig, network: BitcoinCashNetwork) -> Result<Offer, String> {
+    let sats = settings.relay_price;
+    let has_key = settings.share_key_path.is_some();
+    let price = if sats == 0 {
+        None
+    } else if !has_key {
+        return Err("relay_price needs a share key (share_key_path)".to_string());
+    } else {
+        let address = settings
+            .relay_address
+            .as_deref()
+            .ok_or("relay_price needs relay_address, the address it is paid to")?;
+        let script = parse_payout_address(
+            address,
+            Chain::BitcoinCash,
+            network.legacy_network(),
+            Some(network),
+        )
+        .map_err(|error| format!("relay_address: {error}"))?
+        .script_pubkey();
+        let least = dust_threshold_for_script_length(script.len());
+        if sats < least {
+            return Err(format!(
+                "relay_price is {sats} satoshis: no node relays an output below {least}"
+            ));
+        }
+        Some(Price { sats, script })
+    };
+    Ok(Offer {
+        swaps: settings.relay_swap && has_key,
+        price,
+    })
+}
+
 /// The share key in the file at `path`, which signs this node's own notes.
 fn read_share_key(path: &str, network: BitcoinCashNetwork) -> Result<TradeKey, String> {
     let text = std::fs::read_to_string(path)
@@ -204,6 +245,40 @@ mod tests {
             let error = read_share_key(path, network).err().unwrap();
             assert!(error.contains(reason) && error.contains(path), "{error}");
             assert!(!error.contains(&wif), "{error}");
+        }
+    }
+
+    /// What a node does for others needs a share key, and a price also an
+    /// address and an amount that a node relays, to the satoshi.
+    #[test]
+    fn the_offer_is_read_from_the_settings() {
+        const ADDRESS: &str = "bchtest:qpm2qsznhks23z7629mms6s4cwef74vcwvqcw003ap";
+        let read = |has_key: bool, relay_swap: bool, relay_price: u64, address: Option<&str>| {
+            let settings = OutOfBandConfig {
+                share_key_path: has_key.then(|| "share.key".to_string()),
+                relay_swap,
+                relay_price,
+                relay_address: address.map(str::to_string),
+                ..OutOfBandConfig::default()
+            };
+            read_offer(&settings, BitcoinCashNetwork::Chipnet)
+        };
+        assert!(read(false, true, 0, None).unwrap().is_empty());
+        assert!(read(true, false, 0, Some(ADDRESS)).unwrap().is_empty());
+        let offer = read(true, true, 0, None).unwrap();
+        assert!(offer.swaps && offer.price.is_none());
+        let offer = read(true, false, 546, Some(ADDRESS)).unwrap();
+        let price = offer.price.unwrap();
+        assert!(!offer.swaps && price.sats == 546 && price.script.is_p2pkh());
+
+        for (has_key, price, address, reason) in [
+            (false, 546, Some(ADDRESS), "share_key_path"),
+            (true, 546, None, "relay_address"),
+            (true, 545, Some(ADDRESS), "545"),
+            (true, 546, Some("bitcoincash:qq"), "relay_address"),
+        ] {
+            let error = read(has_key, true, price, address).unwrap_err();
+            assert!(error.contains(reason), "{error}");
         }
     }
 }

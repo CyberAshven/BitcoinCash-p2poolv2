@@ -14,6 +14,11 @@
 //! what its own service took, so a payload that fails stops at the first
 //! node, and each peer answers for what it announces.
 //!
+//! A note tells the pool which key sent a payload. An operator who would
+//! rather not tell has another miner announce it ([`Announce::Private`]), who
+//! signs a note with a key of its own. Anyone can do the same without a share
+//! key by paying that miner in the payload itself ([`Announce::Paid`]).
+//!
 //! The rules are in [`book`], which does no I/O. This module is the way in
 //! ([`NotesHandle`]) and the loop around it ([`NotesTask`]).
 
@@ -23,7 +28,7 @@ use crate::node::messages::out_of_band::OutOfBandMessage;
 use crate::out_of_band::note::SignedClaim;
 use crate::out_of_band::notes::book::{Action, NoteBook, NotesSettings};
 use crate::out_of_band::payload::Payload;
-use crate::out_of_band::service::{Accepted, News, OutOfBandHandle, Refused, Settled, Tip};
+use crate::out_of_band::service::{Accepted, News, OutOfBandHandle, Quote, Refused, Settled, Tip};
 use crate::out_of_band::shelf::Shelf;
 use crate::out_of_band::work::ShareWork;
 use crate::shares::bch_trade::TradeKey;
@@ -32,11 +37,12 @@ use crate::shares::bch_trade::TradeKey;
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 #[cfg(not(test))]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
-use bitcoin::CompactTarget;
+use bitcoin::{CompactTarget, Txid};
 use libp2p::PeerId;
 use serde::Serialize;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{debug, warn};
 
@@ -65,10 +71,17 @@ const WORK_EVERY: Duration = Duration::from_secs(30);
 pub enum Announce {
     /// With a note signed by this node's own share key.
     Fast,
-    /// With a note signed elsewhere.
+    /// With a note signed elsewhere, or by another miner against a request
+    /// signed elsewhere, as the claim's purpose says.
     With(SignedClaim),
     /// It came in an envelope, whose commit announces it.
     Envelope,
+    /// By another miner, against a request signed by this node's own share
+    /// key. This node does not hold it, and the pool does not learn who sent
+    /// it.
+    Private,
+    /// By another miner that the payload pays.
+    Paid,
 }
 
 /// What became of a payload the operator sent to be announced.
@@ -96,6 +109,87 @@ pub struct NotesStatus {
     /// The share key this node signs its own notes with; none without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own_key: Option<KeyStatus>,
+    /// The peers that announce payloads for others, most work first.
+    pub relayers: Vec<RelayerStatus>,
+    /// The payloads this node has other miners announce.
+    pub sent_through_relayers: Vec<ErrandStatus>,
+    /// What this node announces for others; none when it does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub relaying: Option<RelayingStatus>,
+}
+
+/// A peer that announces payloads for others with its own share key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RelayerStatus {
+    /// The key's hash, in hex.
+    pub key_hash: String,
+    /// The weak shares' worth of work it did in the last week.
+    pub worth: u64,
+    /// Whether it does so for free, for a miner with work.
+    pub swaps: bool,
+    /// What it asks of anyone else, in satoshis; none if it does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_sats: Option<u64>,
+    /// The address a payload pays that to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+}
+
+/// A payload this node has another miner announce.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ErrandStatus {
+    /// The payload's id.
+    pub id: Txid,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Its fee in satoshis, once it is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fee: Option<u64>,
+    /// How far it has come.
+    #[serde(flatten)]
+    pub state: ErrandState,
+    /// The key hashes of the miners that know of it, in hex.
+    pub told: Vec<String>,
+}
+
+/// How far a payload that another miner is to announce has come.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ErrandState {
+    /// The node works out what it pays.
+    Quoting,
+    /// No miner that would announce it is connected, or it waits for the next
+    /// block.
+    Waiting,
+    /// This miner was asked.
+    Asked { relayer: String },
+    /// The pool has it, by a note that ends at this height.
+    Announced { expiry: u32 },
+    /// It came to nothing.
+    Stopped { reason: String },
+}
+
+/// What this node announces for others with its share key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RelayingStatus {
+    /// Whether it does so for free, for a miner with work.
+    pub swaps: bool,
+    /// What it asks of anyone else, in satoshis; none if it does not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_sats: Option<u64>,
+    /// The address a payload pays that to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
+    /// How many more payloads it takes on now.
+    pub room: u64,
+    /// Payloads under way or offered to the pool for others.
+    pub under_way: u64,
+    /// Notes for others it lost in the last week.
+    pub lost: u64,
+    /// The payloads that paid it and were mined, since it started.
+    pub paid_mined: u64,
+    /// What those paid, in satoshis.
+    pub income_sats: u64,
 }
 
 /// What a share key may announce, as this node counts it. Each node counts
@@ -118,7 +212,11 @@ pub struct KeyStatus {
 /// A peer that takes these messages came or went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PeerChange {
-    Joined(PeerId),
+    Joined {
+        peer: PeerId,
+        /// Whether this node dialed it.
+        is_dialed: bool,
+    },
     Left(PeerId),
 }
 
@@ -146,9 +244,10 @@ pub struct NotesHandle {
 }
 
 impl NotesHandle {
-    /// `peer` takes these messages from now on.
-    pub fn peer_joined(&self, peer: PeerId) {
-        let _ = self.changes.send(PeerChange::Joined(peer));
+    /// `peer` takes these messages from now on. This node dialed it if
+    /// `is_dialed`.
+    pub fn peer_joined(&self, peer: PeerId, is_dialed: bool) {
+        let _ = self.changes.send(PeerChange::Joined { peer, is_dialed });
     }
 
     /// `peer` has gone.
@@ -160,13 +259,22 @@ impl NotesHandle {
     /// is answered from the shelf at once, never waiting on a check; what
     /// tells something is passed on to the task.
     pub fn answer(&self, peer: PeerId, request: OutOfBandMessage) -> Message {
-        if let Some(answer) = self.shelf.answer(&request) {
+        if let Some(answer) = self.shelf.answer(&peer, &request) {
             return Message::OutOfBand(answer);
         }
         match request {
-            told @ (OutOfBandMessage::Notes(_) | OutOfBandMessage::Inventory(_)) => {
+            told @ (OutOfBandMessage::Notes(_)
+            | OutOfBandMessage::Inventory(_)
+            | OutOfBandMessage::Offer(_)
+            | OutOfBandMessage::Swap(_)
+            | OutOfBandMessage::Relay(_)
+            | OutOfBandMessage::Declined(_)) => {
                 if let Err(error) = self.messages.try_send((peer, told)) {
-                    debug!("Out-of-band notes from {peer} dropped: {error}");
+                    debug!("Out-of-band message from {peer} dropped: {error}");
+                    let (mpsc::error::TrySendError::Full((_, told))
+                    | mpsc::error::TrySendError::Closed((_, told))) = error;
+                    // One that asks for something is declined.
+                    return told.answer_without_service();
                 }
             }
             // Answered above, or answers to nothing this node asked.
@@ -276,13 +384,16 @@ impl NotesNetwork {
 }
 
 impl NotesTask {
-    /// Trade notes with the peers `swarm` sends to, counting the work of
-    /// the shares on `chain`, until the service or the node stops.
+    /// Trade notes with the peers `swarm` sends to, which know this node as
+    /// `own_peer`, counting the work of the shares on `chain`, until the
+    /// service or the node stops.
     pub async fn run<C: Send + 'static>(
-        self,
+        mut self,
         swarm: mpsc::Sender<SwarmSend<C>>,
         chain: ChainStoreHandle,
+        own_peer: PeerId,
     ) {
+        self.book.set_peer_id(own_peer);
         let (work, work_rx) = watch::channel(ShareWork::new(self.ceiling));
         let counting = tokio::spawn(count_work(chain, work));
         self.trade(swarm, work_rx).await;
@@ -303,9 +414,12 @@ impl NotesTask {
             Settled(Settled),
             Message(PeerId, OutOfBandMessage),
             Command(NotesCmd),
+            Quoted(Txid, Result<Quote, Refused>),
             Tick,
         }
 
+        // What payloads for other miners pay, worked out beside the loop.
+        let mut quotes: JoinSet<(Txid, Result<Quote, Refused>)> = JoinSet::new();
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         loop {
@@ -320,6 +434,7 @@ impl NotesTask {
                     None => return,
                 },
                 Some((peer, answer)) = self.answers.recv() => Event::Message(peer, answer),
+                Some(Ok((id, quoted))) = quotes.join_next() => Event::Quoted(id, quoted),
                 Some(command) = self.commands.recv() => Event::Command(command),
                 _ = tick.tick() => Event::Tick,
                 Ok(()) = work.changed() => Event::Work,
@@ -327,7 +442,9 @@ impl NotesTask {
             };
             let now = Instant::now();
             match event {
-                Event::Peers(PeerChange::Joined(peer)) => self.book.on_peer_joined(peer, now),
+                Event::Peers(PeerChange::Joined { peer, is_dialed }) => {
+                    self.book.on_peer_joined(peer, is_dialed, now);
+                }
                 Event::Peers(PeerChange::Left(peer)) => self.book.on_peer_left(peer, now),
                 Event::Tip => {
                     let tip = self.tip.borrow_and_update().clone();
@@ -339,6 +456,7 @@ impl NotesTask {
                 }
                 Event::Settled(settled) => self.book.on_settled(settled, now),
                 Event::Message(peer, message) => self.book.on_message(peer, message, now),
+                Event::Quoted(id, quoted) => self.book.on_quote(id, quoted, now),
                 Event::Command(NotesCmd::Submit {
                     payload,
                     announce,
@@ -367,7 +485,27 @@ impl NotesTask {
                         payload,
                         route,
                         claim,
-                    } => self.service.submit_for_news(payload, route, claim).await,
+                        after,
+                    } => {
+                        let service = self.service.clone();
+                        let check =
+                            async move { service.submit_for_news(payload, route, claim).await };
+                        if after.is_zero() {
+                            check.await
+                        } else {
+                            // The loop finds out itself when the service stops.
+                            tokio::spawn(async move {
+                                tokio::time::sleep(after).await;
+                                check.await
+                            });
+                            true
+                        }
+                    }
+                    Action::Quote(payload) => {
+                        let service = self.service.clone();
+                        quotes.spawn(async move { (payload.id(), service.quote(payload).await) });
+                        true
+                    }
                 };
                 if !done {
                     return;
@@ -384,7 +522,7 @@ impl NotesTask {
         let mut changes = Vec::new();
         while let Ok(change) = self.changes.try_recv() {
             changes.push(match change {
-                PeerChange::Joined(peer) => (peer, true),
+                PeerChange::Joined { peer, .. } => (peer, true),
                 PeerChange::Left(peer) => (peer, false),
             });
         }

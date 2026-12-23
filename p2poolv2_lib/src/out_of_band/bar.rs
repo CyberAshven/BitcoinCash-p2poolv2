@@ -26,7 +26,7 @@ use std::time::Duration;
 /// node first saw it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Route {
-    /// Handed to this node by its operator or the "Get a tx mined" page.
+    /// Handed to this node by its operator or the "Get a transaction mined" page.
     Local,
     /// Announced by a note signed with a share key that has work in the
     /// last week.

@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The accepted payloads this node offers its peers: their bytes, and the
-//! notes that announce them.
+//! notes that announce them. A payload this node asked one peer to announce
+//! for it is lent to that peer alone; to every other it is not there.
 //!
 //! The task that trades notes with the pool ([`crate::out_of_band::notes`])
 //! fills it; the message handlers of each peer read it, so serving a payload
@@ -12,6 +13,7 @@
 use crate::node::messages::out_of_band::{MAX_NOTES_PER_MESSAGE, OutOfBandMessage};
 use crate::out_of_band::note::SignedClaim;
 use bitcoin::Txid;
+use libp2p::PeerId;
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -26,6 +28,8 @@ struct Shelved {
     bytes: Arc<[u8]>,
     /// The note that announces it; none for one that came in an envelope.
     note: Option<SignedClaim>,
+    /// The one peer it is lent to; none when it is offered to all.
+    lent_to: Option<PeerId>,
 }
 
 /// A part of a payload's bytes.
@@ -56,8 +60,41 @@ impl Shelf {
                 Shelved {
                     bytes: bytes.into(),
                     note,
+                    lent_to: None,
                 },
             );
+        });
+    }
+
+    /// Let `peer` alone have `bytes`, the payload `id`, unless it is offered
+    /// to all already.
+    pub fn lend(&self, id: Txid, bytes: Vec<u8>, peer: PeerId) {
+        self.write(|payloads| {
+            if payloads
+                .get(&id)
+                .is_none_or(|shelved| shelved.lent_to.is_some())
+            {
+                payloads.insert(
+                    id,
+                    Shelved {
+                        bytes: bytes.into(),
+                        note: None,
+                        lent_to: Some(peer),
+                    },
+                );
+            }
+        });
+    }
+
+    /// Stop lending the payload `id`. One offered to all stays.
+    pub fn take_back(&self, id: &Txid) {
+        self.write(|payloads| {
+            if payloads
+                .get(id)
+                .is_some_and(|shelved| shelved.lent_to.is_some())
+            {
+                payloads.remove(id);
+            }
         });
     }
 
@@ -79,9 +116,16 @@ impl Shelf {
     }
 
     /// The bytes of the payload `id` from `offset`, at most
-    /// [`CHUNK_BYTES`]. `None` when it is not offered or has no byte there.
-    pub fn chunk(&self, id: &Txid, offset: u32) -> Option<Chunk> {
-        let bytes = Arc::clone(&self.read().get(id)?.bytes);
+    /// [`CHUNK_BYTES`]. `None` when it is not offered to `peer` or has no
+    /// byte there.
+    pub fn chunk(&self, peer: &PeerId, id: &Txid, offset: u32) -> Option<Chunk> {
+        let bytes = {
+            let payloads = self.read();
+            let shelved = payloads
+                .get(id)
+                .filter(|shelved| shelved.lent_to.is_none_or(|borrower| borrower == *peer))?;
+            Arc::clone(&shelved.bytes)
+        };
         let start = usize::try_from(offset).ok()?;
         let rest = bytes.get(start..).filter(|rest| !rest.is_empty())?;
         Some(Chunk {
@@ -92,21 +136,28 @@ impl Shelf {
         })
     }
 
-    /// The answer to `request` when it asks for something: the live notes,
-    /// or bytes of a payload. `None` when it tells something instead.
-    pub fn answer(&self, request: &OutOfBandMessage) -> Option<OutOfBandMessage> {
+    /// The answer to `request` of `peer` when it asks for something: the
+    /// live notes, or bytes of a payload. `None` when it tells something
+    /// instead.
+    pub fn answer(&self, peer: &PeerId, request: &OutOfBandMessage) -> Option<OutOfBandMessage> {
         match request {
             OutOfBandMessage::GetNotes => {
                 Some(OutOfBandMessage::Notes(self.notes(MAX_NOTES_PER_MESSAGE)))
             }
-            OutOfBandMessage::GetPayload { id, offset } => Some(match self.chunk(id, *offset) {
-                Some(chunk) => OutOfBandMessage::Payload(chunk),
-                None => OutOfBandMessage::NotFound(*id),
-            }),
+            OutOfBandMessage::GetPayload { id, offset } => {
+                Some(match self.chunk(peer, id, *offset) {
+                    Some(chunk) => OutOfBandMessage::Payload(chunk),
+                    None => OutOfBandMessage::NotFound(*id),
+                })
+            }
             OutOfBandMessage::Notes(_)
             | OutOfBandMessage::Inventory(_)
             | OutOfBandMessage::Payload(_)
-            | OutOfBandMessage::NotFound(_) => None,
+            | OutOfBandMessage::NotFound(_)
+            | OutOfBandMessage::Offer(_)
+            | OutOfBandMessage::Swap(_)
+            | OutOfBandMessage::Relay(_)
+            | OutOfBandMessage::Declined(_) => None,
         }
     }
 
@@ -127,7 +178,7 @@ impl Shelf {
         notes
     }
 
-    /// How many payloads are offered.
+    /// How many payloads are offered or lent.
     pub fn len(&self) -> usize {
         self.read().len()
     }

@@ -12,6 +12,9 @@ use bitcoin::consensus::encode::serialize;
 use bitcoin::hashes::Hash;
 use bitcoin::{CompactTarget, NetworkKind, PrivateKey, ScriptBuf};
 
+mod private;
+mod relay;
+
 /// The height of the next block in most tests.
 const NEXT: u32 = 1_000;
 
@@ -24,6 +27,8 @@ fn settings() -> NotesSettings {
             ..BarSettings::default()
         },
         max_payload_bytes: 2_000_000,
+        offer: Offer::default(),
+        network: BitcoinCashNetwork::Regtest,
     }
 }
 
@@ -145,7 +150,7 @@ impl Pool {
     fn peers(&mut self, count: usize) -> Vec<PeerId> {
         let peers: Vec<PeerId> = (0..count).map(|_| PeerId::random()).collect();
         for peer in &peers {
-            self.book.on_peer_joined(*peer, self.now);
+            self.book.on_peer_joined(*peer, false, self.now);
         }
         self.actions();
         peers
@@ -203,7 +208,7 @@ impl Pool {
             vec![check(payload, Route::Note, Some(note.claim))]
         );
         self.accept(payload, note.claim.fee);
-        assert!(self.book.shelf.chunk(&payload.id(), 0).is_some());
+        assert!(self.book.shelf.chunk(&peer, &payload.id(), 0).is_some());
     }
 
     /// `peer` serves `payload` and sends its id alone.
@@ -251,6 +256,7 @@ fn check(payload: &Payload, route: Route, claim: Option<Claim>) -> Action {
         payload: payload.clone(),
         route,
         claim,
+        after: Duration::ZERO,
     }
 }
 
@@ -260,6 +266,13 @@ fn under_bar() -> Refused {
 
 fn lost_race() -> Refused {
     Refused::LostRace(String::new())
+}
+
+fn already_public(mined_at: Option<u32>) -> Refused {
+    Refused::AlreadyPublic {
+        reason: String::new(),
+        mined_at,
+    }
 }
 
 /// The peers `actions` tell of a payload, sorted, all with `message`.
@@ -450,10 +463,10 @@ fn a_peer_with_a_badly_signed_note_is_shunned_for_a_day() {
     let good = note(&payload, 1, 5_000);
     assert_eq!(pool.note(peers[0], &good), Vec::new());
     pool.now += SHUN_SPAN - Duration::from_secs(1);
-    pool.book.on_peer_joined(peers[0], pool.now);
+    pool.book.on_peer_joined(peers[0], false, pool.now);
     assert_eq!(pool.note(peers[0], &good), pool_idle(&peers[1..]));
     pool.now += Duration::from_secs(1);
-    pool.book.on_peer_joined(peers[0], pool.now);
+    pool.book.on_peer_joined(peers[0], false, pool.now);
     pool.actions();
     assert_eq!(pool.note(peers[0], &good), vec![ask(peers[0], &payload, 0)]);
 }
@@ -550,7 +563,7 @@ fn a_false_size_is_held_against_its_key_alone() {
         let honest = note(&payload, signer, 5_000);
         pool.note(peers[0], &signed(smaller, 1));
         pool.note(peers[1], &honest);
-        pool.now += CHUNK_DEADLINE;
+        pool.now += ASK_NEXT;
         assert_eq!(pool.actions(), vec![ask(peers[1], &payload, 0)]);
         assert_eq!(
             pool.serve(peers[1], &payload, 0),
@@ -568,7 +581,8 @@ fn a_false_size_is_held_against_its_key_alone() {
 }
 
 /// Bytes that are no transaction, under the id their hash gives: whoever
-/// signed for them never had a payload.
+/// signed for them never had a payload, and the peer that passed them on did
+/// not check them.
 #[test]
 fn a_note_for_no_transaction_pauses_its_key() {
     let mut pool = Pool::new();
@@ -585,11 +599,12 @@ fn a_note_for_no_transaction_pauses_its_key() {
         Err(BytesError::NotAPayload(PayloadError::NotATransaction(0)))
     );
     pool.note(peers[0], &signed(claim, 1));
-    // Another note of the same key waits behind it, and one of another key.
+    // Another payload of the same key was asked for, and one of another key
+    // waits for that peer.
     let theirs = payload(2);
     let other = payload(3);
-    pool.note(peers[0], &note(&theirs, 1, 5_000));
-    pool.note(peers[0], &note(&other, 2, 5_000));
+    pool.note(peers[1], &note(&theirs, 1, 5_000));
+    pool.note(peers[1], &note(&other, 2, 5_000));
     assert_eq!(pool.book.entries.len(), 3);
     assert_eq!(
         pool.tell(
@@ -601,15 +616,72 @@ fn a_note_for_no_transaction_pauses_its_key() {
                 bytes: junk,
             })
         ),
-        vec![ask(peers[0], &other, 0)]
+        vec![ask(peers[1], &other, 0)]
     );
     assert_eq!(pool.left(1), 0);
     assert_eq!(pool.left(2), 200);
     assert_eq!(pool.book.entries.len(), 1);
-    // The peer delivered what it announced.
-    assert!(pool.book.peers.contains_key(&peers[0]));
+    assert!(!pool.book.peers.contains_key(&peers[0]));
     // No key's note brings that id back.
     assert_eq!(pool.note(peers[1], &signed(claim, 3)), Vec::new());
+    assert_eq!(pool.book.entries.len(), 1);
+}
+
+/// The txids of a package, joined, hash to its id. Who announces the package
+/// at their size made a false claim, and the package itself goes on.
+#[test]
+fn the_joined_txids_of_a_package_do_not_keep_it_out() {
+    let mut spent = coin(1, 0);
+    let transactions = [5_000, 4_000, 3_000].map(|value| {
+        let transaction = tx(&[spent], &[value]);
+        spent = bitcoin::OutPoint::new(transaction.compute_txid(), 0);
+        transaction
+    });
+    let package = Payload::from_transactions(transactions.to_vec()).unwrap();
+    let joined: Vec<u8> = package
+        .txids()
+        .iter()
+        .flat_map(|txid| txid.to_byte_array())
+        .collect();
+    let false_size = Claim {
+        size: joined.len() as u32,
+        ..claim(&package, 9_000)
+    };
+    let honest = note(&package, 1, 5_000);
+    let chunk = OutOfBandMessage::Payload(Chunk {
+        id: package.id(),
+        size: false_size.size,
+        offset: 0,
+        bytes: joined,
+    });
+    // Whichever note comes first.
+    for is_false_first in [true, false] {
+        let mut pool = Pool::new();
+        let peers = pool.peers(2);
+        let mut notes = [
+            (peers[0], signed(false_size, 2)),
+            (peers[1], honest.clone()),
+        ];
+        if !is_false_first {
+            notes.reverse();
+        }
+        for (peer, note) in &notes {
+            pool.note(*peer, note);
+        }
+        pool.now += ASK_NEXT;
+        pool.actions();
+        pool.tell(peers[0], chunk.clone());
+        assert!(!pool.book.peers.contains_key(&peers[0]));
+        assert_eq!((pool.left(1), pool.left(2)), (200, 0));
+        assert_eq!(
+            pool.serve(peers[1], &package, 0),
+            vec![check(&package, Route::Note, Some(honest.claim))]
+        );
+        // The size stays barred, whoever signs for it.
+        let again = signed(false_size, 3);
+        assert_eq!(pool.note(peers[1], &again), Vec::new());
+        assert_eq!(pool.book.entries[&package.id()].wants.len(), 1);
+    }
 }
 
 /// A note that claims too high a fee does not keep out the payload another
@@ -652,9 +724,12 @@ fn a_refused_payload_costs_its_key_what_it_is_to_blame_for() {
     for (refused, left, again) in [
         (Refused::Held(text()), 199, false),
         (under_bar(), 199, false),
-        (Refused::Invalid(text()), 0, false),
         (Refused::FalseClaim(text()), 0, false),
-        (Refused::AlreadyPublic(text()), 200, false),
+        // In the public mempool, in a block found before the note came, and
+        // in one found since.
+        (already_public(None), 199, false),
+        (already_public(Some(NEXT - 1)), 199, false),
+        (already_public(Some(NEXT)), 200, false),
         (
             Refused::NoVerdict {
                 reason: text(),
@@ -679,11 +754,12 @@ fn a_refused_payload_costs_its_key_what_it_is_to_blame_for() {
 }
 
 /// A peer may be a block ahead of this node, with a coin confirmed that this
-/// one does not know yet. The payload is looked at once more after the next
-/// block, and its key pays only if that fails too.
+/// one does not know yet. The payload, whose bytes stay here, is looked at
+/// once more after the next block, and its key pays only if that fails too.
 #[test]
 fn a_payload_that_came_too_early_is_looked_at_again() {
-    /// A pool whose first look at a payload ended with `refused`.
+    /// A pool whose first look at a payload ended with `refused`, after the
+    /// next block.
     fn looked_at(expiry: u32, refused: &Refused) -> (Pool, Vec<PeerId>, Payload, SignedClaim) {
         let mut pool = Pool::new();
         let peers = pool.peers(2);
@@ -706,39 +782,74 @@ fn a_payload_that_came_too_early_is_looked_at_again() {
         pool.book.on_tip(tip(NEXT + 1, Vec::new()), pool.now);
         (pool, peers, payload, note)
     }
-    for refused in [
-        Refused::LostRace(String::new()),
-        Refused::Rules(String::new()),
+    for (refused, left) in [
+        (Refused::LostRace(String::new()), 199),
+        (Refused::Rules(String::new()), 199),
+        // Looked at twice, it can never be mined: a false claim.
+        (Refused::Invalid(String::new()), 0),
     ] {
-        // This node was behind.
-        let (mut pool, peers, payload, note) = looked_at(NEXT + 1, &refused);
-        assert_eq!(pool.actions(), vec![ask(peers[0], &payload, 0)]);
-        pool.serve(peers[0], &payload, 0);
-        assert_eq!(
-            pool.accept(&payload, 5_000),
-            vec![Action::Send(peers[1], OutOfBandMessage::Notes(vec![note]))]
-        );
-        assert_eq!(pool.left(1), 200);
+        // This node was behind. The peer may be gone by now.
+        for is_there in [true, false] {
+            let (mut pool, peers, payload, note) = looked_at(NEXT + 1, &refused);
+            if !is_there {
+                pool.book.on_peer_left(peers[0], pool.now);
+            }
+            let again = check(&payload, Route::Note, Some(note.claim));
+            assert_eq!(pool.actions(), vec![again]);
+            assert_eq!(
+                pool.accept(&payload, 5_000),
+                vec![Action::Send(peers[1], OutOfBandMessage::Notes(vec![note]))]
+            );
+            assert_eq!(pool.left(1), 200);
+        }
         // It was not: there is no third look.
         let (mut pool, peers, payload, note) = looked_at(NEXT + 1, &refused);
         pool.actions();
-        pool.serve(peers[0], &payload, 0);
         assert_eq!(pool.refuse(&payload, refused.clone()), Vec::new());
-        assert_eq!(pool.left(1), 199);
+        assert_eq!(pool.left(1), left, "{refused:?}");
         assert!(pool.book.entries.is_empty());
         let is_barred = pool.note(peers[1], &note).is_empty();
         assert!(is_barred, "{refused:?}");
-        // The peer has dropped it since, which settles it too.
-        let (mut pool, peers, payload, _) = looked_at(NEXT + 1, &refused);
-        pool.actions();
-        pool.tell(peers[0], OutOfBandMessage::NotFound(payload.id()));
-        assert_eq!(pool.left(1), 199);
-        assert!(pool.book.entries.is_empty());
         // Its note ended with the block it waited for.
         let (mut pool, ..) = looked_at(NEXT, &refused);
         assert_eq!(pool.actions(), Vec::new());
         assert_eq!(pool.left(1), 199);
         assert!(pool.book.entries.is_empty());
+    }
+}
+
+/// The bytes kept for a second look come to no more than the largest
+/// payload. Those past that are fetched again.
+#[test]
+fn the_bytes_kept_for_a_second_look_are_bounded() {
+    let payloads = [payload(1), payload(2)];
+    let both = payloads[0].size() + payloads[1].size();
+    for (max_payload_bytes, are_kept) in [(both, true), (both - 1, false)] {
+        let mut pool = Pool::new();
+        pool.book.settings.max_payload_bytes = max_payload_bytes;
+        let peers = pool.peers(2);
+        for (peer, payload) in peers.iter().zip(&payloads) {
+            pool.note(*peer, &note(payload, 1, 5_000));
+            pool.serve(*peer, payload, 0);
+            assert_eq!(pool.refuse(payload, lost_race()), Vec::new());
+        }
+        let checked = |payload: &Payload| {
+            let claim = claim(payload, 5_000);
+            check(payload, Route::Note, Some(claim))
+        };
+        let mut expected = vec![checked(&payloads[0])];
+        if !are_kept {
+            expected.push(ask(peers[1], &payloads[1], 0));
+        }
+        assert_eq!(pool.on_block(NEXT + 1, Vec::new()), expected);
+        let next = pool.accept(&payloads[0], 5_000);
+        assert_eq!(next.contains(&checked(&payloads[1])), are_kept);
+        // The peer has dropped the other since, which settles it.
+        if !are_kept {
+            pool.tell(peers[1], OutOfBandMessage::NotFound(payloads[1].id()));
+            assert!(!pool.book.entries.contains_key(&payloads[1].id()));
+            assert_eq!(pool.left(1), 199);
+        }
     }
 }
 
@@ -796,10 +907,8 @@ fn a_note_behind_an_envelope_that_came_too_early_is_looked_at_again() {
     assert_eq!(pool.refuse(&payload, lost_race()), vec![by_note]);
     assert_eq!(pool.refuse(&payload, lost_race()), Vec::new());
     assert_eq!(pool.left(1), 200);
-    assert_eq!(
-        pool.on_block(NEXT + 1, Vec::new()),
-        vec![ask(peer, &payload, 0)]
-    );
+    let by_note = check(&payload, Route::Note, Some(note.claim));
+    assert_eq!(pool.on_block(NEXT + 1, Vec::new()), vec![by_note]);
 }
 
 /// An envelope does not wait for the next block with a note that came too
@@ -813,9 +922,8 @@ fn an_envelope_does_not_wait_with_its_early_note() {
     pool.note(peer, &note(&payload, 1, 5_000));
     pool.serve(peer, &payload, 0);
     assert_eq!(pool.refuse(&payload, lost_race()), Vec::new());
-    assert_eq!(pool.id(peer, &payload), vec![ask(peer, &payload, 0)]);
     assert_eq!(
-        pool.serve(peer, &payload, 0),
+        pool.id(peer, &payload),
         vec![check(&payload, Route::Envelope, None)]
     );
     // Taken after all, so its note was right.
@@ -893,7 +1001,6 @@ fn a_payload_in_doubt_costs_its_key_one_at_most() {
         pool.serve(peer, &payload, 0);
         pool.refuse(&payload, lost_race());
         pool.on_block(NEXT + 1, Vec::new());
-        pool.serve(peer, &payload, 0);
         let kept = Refused::NoVerdict {
             reason: String::new(),
             kept: true,
@@ -939,19 +1046,93 @@ fn a_payload_without_a_verdict_is_settled_later() {
     );
 }
 
+/// A peer that does not answer holds nothing up: the next is asked after a
+/// few seconds, up to three at a time, and the silent one is given up on.
 #[test]
-fn a_silent_peer_is_given_up_on() {
+fn the_next_peer_is_asked_while_one_is_silent() {
     let mut pool = Pool::new();
-    let peers = pool.peers(2);
+    let peers = pool.peers(MAX_ASKED + 2);
     let payload = payload(1);
     let note = note(&payload, 1, 5_000);
+    let started = pool.now;
+    let first = pool.note(peers[0], &note);
+    assert_eq!(first, vec![ask(peers[0], &payload, 0)]);
+    for peer in &peers[1..] {
+        assert_eq!(pool.note(*peer, &note), Vec::new());
+    }
+    let millisecond = Duration::from_millis(1);
+    for next in &peers[1..MAX_ASKED] {
+        pool.now += ASK_NEXT - millisecond;
+        assert_eq!(pool.actions(), Vec::new());
+        pool.now += millisecond;
+        assert_eq!(pool.actions(), vec![ask(*next, &payload, 0)]);
+    }
+    pool.now = started + CHUNK_DEADLINE - millisecond;
+    assert_eq!(pool.actions(), Vec::new());
+    pool.now += millisecond;
+    assert_eq!(pool.actions(), vec![ask(peers[MAX_ASKED], &payload, 0)]);
+    assert!(!pool.book.entries[&payload.id()].is_served_by(peers[0]));
+    assert_eq!(pool.left(1), 200);
+}
+
+/// The first peer to send some of a payload serves the rest. What another
+/// that was asked sends after that says nothing.
+#[test]
+fn the_first_peer_to_answer_serves_the_rest() {
+    let mut pool = Pool::new();
+    let peers = pool.peers(2);
+    let payload = payload_of(1, CHUNK_BYTES + 100);
+    let note = note(&payload, 1, 1_000_000);
     pool.note(peers[0], &note);
     pool.note(peers[1], &note);
-    pool.now += CHUNK_DEADLINE - Duration::from_millis(1);
-    assert_eq!(pool.actions(), Vec::new());
-    pool.now += Duration::from_millis(1);
+    pool.now += ASK_NEXT;
     assert_eq!(pool.actions(), vec![ask(peers[1], &payload, 0)]);
-    assert_eq!(pool.left(1), 200);
+    assert_eq!(
+        pool.serve(peers[1], &payload, 0),
+        vec![ask(peers[1], &payload, CHUNK_BYTES as u32)]
+    );
+    assert_eq!(pool.serve(peers[0], &payload, 0), Vec::new());
+    assert_eq!(pool.book.peers[&peers[0]].stalls, 0);
+    assert_eq!(
+        pool.serve(peers[1], &payload, CHUNK_BYTES),
+        vec![check(&payload, Route::Note, Some(note.claim))]
+    );
+}
+
+/// Of the peers that announced a payload, the one that left fewest
+/// undelivered is asked first, then one this node dialed: anyone can dial
+/// this node.
+#[test]
+fn a_peer_that_delivers_is_asked_first() {
+    let mut pool = Pool::new();
+    let [stranger, dialed] = [PeerId::random(), PeerId::random()];
+    pool.book.on_peer_joined(stranger, false, pool.now);
+    pool.book.on_peer_joined(dialed, true, pool.now);
+    pool.actions();
+    let announced = |pool: &mut Pool, payload: &Payload| {
+        let notes = OutOfBandMessage::Notes(vec![note(payload, 1, 5_000)]);
+        for peer in [stranger, dialed] {
+            pool.book.on_message(peer, notes.clone(), pool.now);
+        }
+        pool.actions()
+    };
+    let [first, second, third] = [1, 2, 3].map(payload);
+    assert_eq!(announced(&mut pool, &first), vec![ask(dialed, &first, 0)]);
+    // It has the payload no longer, so from now on the other goes first.
+    let gone = OutOfBandMessage::NotFound(first.id());
+    assert_eq!(pool.tell(dialed, gone), vec![ask(stranger, &first, 0)]);
+    pool.serve(stranger, &first, 0);
+    pool.accept(&first, 5_000);
+    assert_eq!(
+        announced(&mut pool, &second),
+        vec![ask(stranger, &second, 0)]
+    );
+    // Until it delivers one.
+    pool.now += ASK_NEXT;
+    assert_eq!(pool.actions(), vec![ask(dialed, &second, 0)]);
+    pool.serve(dialed, &second, 0);
+    pool.accept(&second, 5_000);
+    assert_eq!(announced(&mut pool, &third), vec![ask(dialed, &third, 0)]);
 }
 
 /// A peer may pass a note on without having its payload. That costs the
@@ -1001,7 +1182,7 @@ fn a_peer_that_comes_back_is_asked_again() {
     pool.book.on_peer_left(peer, pool.now);
     assert_eq!(pool.actions(), Vec::new());
     pool.now += SOURCE_WAIT - Duration::from_millis(1);
-    pool.book.on_peer_joined(peer, pool.now);
+    pool.book.on_peer_joined(peer, false, pool.now);
     assert_eq!(pool.actions(), pool_idle(&[peer]));
     assert_eq!(pool.note(peer, &note), vec![ask(peer, &payload, 0)]);
     pool.serve(peer, &payload, 0);
@@ -1122,23 +1303,21 @@ fn a_peer_that_leaves_is_asked_for_nothing_more() {
     assert_eq!((pool.left(1), pool.left(2)), (200, 200));
 }
 
-/// Four at a time, one from a peer, the highest claimed fee first.
+/// One at a time from a peer, the highest claimed fee first.
 #[test]
 fn the_notes_that_pay_most_are_fetched_first() {
     let mut pool = Pool::new();
-    let peers = pool.peers(6);
-    let payloads: Vec<Payload> = (1..=7).map(payload).collect();
-    // All of them from one peer: one at a time.
-    pool.book.tip = None;
+    let peers = pool.peers(5);
+    let payloads: Vec<Payload> = (1..=6).map(payload).collect();
+    // Two from one peer.
     for (index, payload) in payloads[..2].iter().enumerate() {
         let note = note(payload, 1, 5_000 + index as u64);
-        pool.book.tip = tip(NEXT, Vec::new());
         pool.book
             .on_message(peers[0], OutOfBandMessage::Notes(vec![note]), pool.now);
     }
     assert_eq!(pool.actions(), vec![ask(peers[0], &payloads[1], 0)]);
-    // One each from four more: three of them, up to four in all.
-    for (index, payload) in payloads[2..6].iter().enumerate() {
+    // One each from four more.
+    for (index, payload) in payloads[2..].iter().enumerate() {
         let note = note(payload, 1, 6_000 + index as u64);
         pool.book.on_message(
             peers[index + 1],
@@ -1152,21 +1331,88 @@ fn the_notes_that_pay_most_are_fetched_first() {
             ask(peers[4], &payloads[5], 0),
             ask(peers[3], &payloads[4], 0),
             ask(peers[2], &payloads[3], 0),
+            ask(peers[1], &payloads[2], 0),
         ]
     );
+}
+
+/// Every peer may be asked for the first bytes of a payload, which takes no
+/// room. The rest of a large one comes for four at a time.
+#[test]
+fn large_payloads_come_four_at_a_time() {
+    let mut pool = Pool::new();
+    let peers = pool.peers(MAX_NOTE_FETCHES + 1);
+    let payloads: Vec<Payload> = (1..)
+        .map(|seed| payload_of(seed, CHUNK_BYTES + 100))
+        .take(peers.len())
+        .collect();
+    for (peer, payload) in peers.iter().zip(&payloads) {
+        let asked = pool.note(*peer, &note(payload, 1, 1_000_000));
+        assert_eq!(asked, vec![ask(*peer, payload, 0)]);
+    }
+    let rest = |index: usize| ask(peers[index], &payloads[index], CHUNK_BYTES as u32);
+    for index in 0..MAX_NOTE_FETCHES {
+        let asked = pool.serve(peers[index], &payloads[index], 0);
+        assert_eq!(asked, vec![rest(index)]);
+    }
+    let last = MAX_NOTE_FETCHES;
+    assert_eq!(pool.serve(peers[last], &payloads[last], 0), Vec::new());
     // One being checked still takes up its place; one taken makes room.
+    let checked = claim(&payloads[0], 1_000_000);
     assert_eq!(
-        pool.serve(peers[4], &payloads[5], 0),
-        vec![check(
-            &payloads[5],
-            Route::Note,
-            Some(claim(&payloads[5], 6_003))
-        )]
+        pool.serve(peers[0], &payloads[0], CHUNK_BYTES),
+        vec![check(&payloads[0], Route::Note, Some(checked))]
     );
-    assert!(
-        pool.accept(&payloads[5], 6_003)
-            .contains(&ask(peers[1], &payloads[2], 0))
+    let actions = pool.accept(&payloads[0], 1_000_000);
+    assert!(actions.contains(&rest(last)), "{actions:?}");
+}
+
+/// What waits for room is not late: its time starts when it goes on.
+#[test]
+fn a_payload_that_waits_for_room_is_not_late() {
+    let mut pool = Pool::new();
+    let peers = pool.peers(MAX_NOTE_FETCHES + 1);
+    let payloads: Vec<Payload> = (1..)
+        .map(|seed| payload_of(seed, CHUNK_BYTES + 100))
+        .take(peers.len())
+        .collect();
+    for (peer, payload) in peers.iter().zip(&payloads) {
+        pool.note(*peer, &note(payload, 1, 1_000_000));
+    }
+    for (peer, payload) in peers.iter().zip(&payloads) {
+        pool.serve(*peer, payload, 0);
+    }
+    // The four before it stop.
+    let (peer, last) = (peers[MAX_NOTE_FETCHES], &payloads[MAX_NOTE_FETCHES]);
+    pool.now += CHUNK_DEADLINE;
+    let rest = ask(peer, last, CHUNK_BYTES as u32);
+    assert_eq!(pool.actions(), vec![rest]);
+    pool.now += CHUNK_DEADLINE - Duration::from_millis(1);
+    assert_eq!(
+        pool.serve(peer, last, CHUNK_BYTES),
+        vec![check(last, Route::Note, Some(claim(last, 1_000_000)))]
     );
+}
+
+/// While as many payloads as there is room for wait for their check, no peer
+/// is asked for another.
+#[test]
+fn nothing_more_is_fetched_while_checks_wait() {
+    for (waiting, is_asked) in [(MAX_NOTE_FETCHES - 1, true), (MAX_NOTE_FETCHES, false)] {
+        let mut pool = Pool::new();
+        let peers = pool.peers(waiting + 1);
+        for (seed, peer) in (1..).zip(&peers[..waiting]) {
+            let payload = payload(seed);
+            pool.note(*peer, &note(&payload, 1, 9_000));
+            pool.serve(*peer, &payload, 0);
+        }
+        let next = payload(100);
+        let asked = pool.note(peers[waiting], &note(&next, 1, 5_000));
+        assert_eq!(!asked.is_empty(), is_asked);
+        // One taken makes room.
+        let actions = pool.accept(&payload(1), 9_000);
+        assert_eq!(actions.contains(&ask(peers[waiting], &next, 0)), !is_asked);
+    }
 }
 
 #[test]
@@ -1257,7 +1503,7 @@ fn peers_are_asked_for_their_notes() {
     );
     let mut pool = {
         let first = PeerId::random();
-        book.on_peer_joined(first, now);
+        book.on_peer_joined(first, false, now);
         let mut pool = Pool { book, now };
         assert_eq!(pool.actions(), Vec::new());
         assert_eq!(pool.note(first, &note(&payload(1), 1, 5_000)), Vec::new());
@@ -1267,7 +1513,7 @@ fn peers_are_asked_for_their_notes() {
         assert_eq!(pool.actions(), pool_idle(&[first]));
         pool.now += Duration::from_secs(60);
         let second = PeerId::random();
-        pool.book.on_peer_joined(second, pool.now);
+        pool.book.on_peer_joined(second, false, pool.now);
         assert_eq!(pool.actions(), pool_idle(&[second]));
         // Ten minutes after the last question, the peer asked longest ago.
         pool.now += ASK_EVERY - Duration::from_secs(1);
@@ -1309,7 +1555,7 @@ fn an_envelope_goes_through_the_pool_by_its_id() {
     assert_eq!(pool.book.shelf.notes(10), Vec::new());
     // A peer that comes now hears of it too.
     let third = PeerId::random();
-    pool.book.on_peer_joined(third, pool.now);
+    pool.book.on_peer_joined(third, false, pool.now);
     assert!(pool.actions().contains(&Action::Send(third, told)));
     // After the next block nobody takes it any more.
     pool.book.on_tip(tip(NEXT + 2, Vec::new()), pool.now);
@@ -1358,16 +1604,15 @@ fn the_ids_of_one_peer_leave_room_for_anothers() {
 #[test]
 fn slow_notes_do_not_hold_up_an_envelope() {
     let mut pool = Pool::new();
-    let peers = pool.peers(MAX_NOTE_FETCHES + 1);
+    let peers = pool.peers(MAX_NOTE_FETCHES);
     let urgent = payload(100);
     pool.on_block(NEXT, vec![commit(&urgent, 9_000, 7)]);
-    for (seed, peer) in (1..).zip(&peers[..MAX_NOTE_FETCHES]) {
-        let payload = payload(seed);
-        let asked = pool.note(*peer, &note(&payload, 1, 5_000));
-        assert_eq!(asked, vec![ask(*peer, &payload, 0)]);
+    for (seed, peer) in (1..).zip(&peers) {
+        let payload = payload_of(seed, CHUNK_BYTES + 100);
+        pool.note(*peer, &note(&payload, 1, 1_000_000));
+        let asked = pool.serve(*peer, &payload, 0);
+        assert_eq!(asked, vec![ask(*peer, &payload, CHUNK_BYTES as u32)]);
     }
-    let waiting = note(&payload(50), 1, 9_000);
-    assert_eq!(pool.note(peers[MAX_NOTE_FETCHES], &waiting), Vec::new());
     assert_eq!(pool.id(peers[0], &urgent), vec![ask(peers[0], &urgent, 0)]);
 }
 
@@ -1376,20 +1621,29 @@ fn slow_notes_do_not_hold_up_an_envelope() {
 fn so_many_envelopes_are_fetched_at_once() {
     let mut pool = Pool::new();
     let peers = pool.peers(MAX_ENVELOPE_FETCHES + 1);
-    let payloads: Vec<Payload> = (1..).map(payload).take(peers.len()).collect();
+    let payloads: Vec<Payload> = (1..)
+        .map(|seed| payload_of(seed, CHUNK_BYTES + 100))
+        .take(peers.len())
+        .collect();
     let commits = payloads
         .iter()
         .map(|payload| commit(payload, 9_000, 7))
         .collect();
     pool.on_block(NEXT, commits);
+    let rest = |index: usize| ask(peers[index], &payloads[index], CHUNK_BYTES as u32);
     let last = MAX_ENVELOPE_FETCHES;
-    for (peer, payload) in peers[..last].iter().zip(&payloads) {
+    for (index, (peer, payload)) in peers.iter().zip(&payloads).enumerate() {
         assert_eq!(pool.id(*peer, payload), vec![ask(*peer, payload, 0)]);
+        let expected = if index < last {
+            vec![rest(index)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(pool.serve(*peer, payload, 0), expected);
     }
-    assert_eq!(pool.id(peers[last], &payloads[last]), Vec::new());
-    pool.serve(peers[0], &payloads[0], 0);
+    pool.serve(peers[0], &payloads[0], CHUNK_BYTES);
     let actions = pool.accept(&payloads[0], 9_000);
-    assert!(actions.contains(&ask(peers[last], &payloads[last], 0)));
+    assert!(actions.contains(&rest(last)), "{actions:?}");
 }
 
 /// Anyone may sign notes for a payload that others committed to. They keep
@@ -1546,7 +1800,7 @@ fn envelopes_stay_open_while_there_is_no_template() {
     assert_eq!(pool.id(peers[1], &coming), Vec::new());
     let actions = pool.on_block(NEXT, commits);
     assert!(actions.contains(&ask(peers[1], &coming, 0)), "{actions:?}");
-    assert!(pool.book.shelf.chunk(&live.id(), 0).is_some());
+    assert!(pool.book.shelf.chunk(&peers[0], &live.id(), 0).is_some());
 }
 
 /// The bytes are late once the next block is found, wherever they are.
@@ -1958,6 +2212,7 @@ fn the_status_counts_what_the_book_holds() {
     let live = payload(1);
     pool.live(peers[0], &live, &note(&live, 1, 5_000));
     pool.note(peers[0], &note(&payload(2), 1, 5_000));
+    pool.serve(peers[0], &payload(2), 0);
     pool.note(peers[0], &note(&payload(3), 1, 4_000));
     let status = pool.book.status(pool.now);
     assert_eq!(
@@ -1983,7 +2238,11 @@ fn a_package_is_fetched_whole() {
     let note = note(&payload, 1, 5_000);
     pool.live(peer, &payload, &note);
     assert_eq!(
-        pool.book.shelf.chunk(&payload.id(), 0).unwrap().bytes,
+        pool.book
+            .shelf
+            .chunk(&peer, &payload.id(), 0)
+            .unwrap()
+            .bytes,
         bytes
     );
 }
