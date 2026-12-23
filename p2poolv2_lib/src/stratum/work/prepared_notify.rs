@@ -49,7 +49,7 @@ use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
 use bitcoin::consensus::Encodable;
 use bitcoin::hashes::{self, Hash, sha256d};
 use bitcoin::transaction::Version;
-use bitcoin::{BlockHash, CompactTarget, ScriptBuf, Target, WitnessMerkleNode};
+use bitcoin::{BlockHash, CompactTarget, ScriptBuf, Target, TxMerkleNode, WitnessMerkleNode};
 use p2poolv2_config::{DEFAULT_PAYOUT_LEVEL, DEFAULT_SPEND_COST, MAX_BITCOIN_CASH_CUT};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::collections::HashMap;
@@ -248,6 +248,44 @@ struct PayingShareAlone {
     variants: Mutex<AloneVariants>,
 }
 
+/// The parts of a job that do not depend on whom its coinbase pays, so a
+/// rebuild ([`PreparedNotifyParams::rebuild_variant`]) takes them over from
+/// the params it starts from.
+///
+/// They are what costs most to compute: the merkle branches hash the whole
+/// template and the weak root every weak share carried. When the window paid
+/// no entry each miner's job is a rebuild, so computing them again there
+/// would cost the node a full template's hashing for every miner.
+struct SharedParts {
+    merkle_branches: Vec<TxMerkleNode>,
+    weak_shares: Arc<[WeakShare]>,
+    weak_asking: u16,
+    weak_root: sha256d::Hash,
+}
+
+impl SharedParts {
+    /// The parts of the node's own params on `template`, carrying
+    /// `weak_shares` of which `weak_asking` ask, or why no share can carry
+    /// them ([`checked_weak_shares`]).
+    fn new(
+        template: &BlockTemplate,
+        weak_shares: Vec<WeakShare>,
+        weak_asking: u16,
+    ) -> Result<Self, WorkError> {
+        let merkle_branches = build_merkle_branches_for_template(template)?
+            .into_iter()
+            .map(TxMerkleNode::from_raw_hash)
+            .collect();
+        let weak_shares = checked_weak_shares(weak_shares, weak_asking)?;
+        Ok(Self {
+            merkle_branches,
+            weak_root: weak_root(&weak_shares),
+            weak_shares: weak_shares.into(),
+            weak_asking,
+        })
+    }
+}
+
 /// Pre-serialized notify message with placeholders for per-miner fields.
 ///
 /// coinbase1 is static (same for all miners): [height][aux_flags][EXTRANONCE_SEPARATOR]
@@ -380,7 +418,7 @@ pub struct PreparedNotifyParams {
     coinbase2_locktime: String,
     /// Merkle branches for the template transactions (excluding coinbase).
     /// Passed through to JobDetails so validators can verify the bitcoin merkle root.
-    merkle_branches: Vec<bitcoin::TxMerkleNode>,
+    merkle_branches: Vec<TxMerkleNode>,
     /// Share transactions every share on these params carries after its
     /// coinbase, shared with each job.
     share_transactions: Arc<[ShareTransaction]>,
@@ -603,7 +641,9 @@ impl PreparedNotifyParams {
     }
 
     /// These params built again with `weights`, `donation_address` and
-    /// `donation`, through the same builder as the node's own.
+    /// `donation`, through the same builder as the node's own. What does not
+    /// depend on whom the coinbase pays is taken over, not computed again
+    /// ([`SharedParts`]).
     fn rebuild_variant(
         &self,
         pool_signature: &[u8],
@@ -648,11 +688,17 @@ impl PreparedNotifyParams {
         .pool_hashrate(self.pool_hashrate)
         .payout_level(self.payout_level)
         .spend_cost(self.spend_cost)
-        .weak_shares(self.weak_ratio, self.weak_shares.to_vec(), self.weak_asking)
         .weak_target(self.weak_target)
         .share_chain_id(self.share_chain_id)
         .share_transactions(self.share_transactions.to_vec())
         .chain_share_bits(self.chain_share_bits);
+        builder.weak_ratio = self.weak_ratio;
+        builder.shared_parts = Some(SharedParts {
+            merkle_branches: self.merkle_branches.clone(),
+            weak_shares: Arc::clone(&self.weak_shares),
+            weak_asking: self.weak_asking,
+            weak_root: self.weak_root,
+        });
         builder.pplns_weights = Some(weights);
         builder.pays_paying_share_alone = self.pays_paying_share_alone;
         builder.build()
@@ -1119,6 +1165,9 @@ pub(crate) struct PreparedNotifyParamsBuilder {
     weak_target: Option<Target>,
     share_transactions: Vec<ShareTransaction>,
     share_chain_id: Option<ShareChainId>,
+    /// Set for a rebuild: used in place of `weak_shares` and of the
+    /// template's merkle branches.
+    shared_parts: Option<SharedParts>,
 }
 
 impl PreparedNotifyParamsBuilder {
@@ -1162,6 +1211,7 @@ impl PreparedNotifyParamsBuilder {
             weak_target: None,
             share_transactions: Vec::new(),
             share_chain_id: None,
+            shared_parts: None,
         }
     }
 
@@ -1484,12 +1534,22 @@ impl PreparedNotifyParamsBuilder {
             self.fee,
         )?;
 
-        // Pre-compute merkle branches
-        let merkle_branches_raw = build_merkle_branches_for_template(&self.template)?;
+        let SharedParts {
+            merkle_branches,
+            weak_shares,
+            weak_asking,
+            weak_root,
+        } = match self.shared_parts {
+            Some(shared_parts) => shared_parts,
+            None if self.include_merge_mining => {
+                SharedParts::new(&self.template, self.weak_shares, self.weak_asking)?
+            }
+            None => SharedParts::new(&self.template, Vec::new(), 0)?,
+        };
         // The Stratum V1 notify, serialized once for every miner.
         #[cfg(feature = "stratum-v1")]
         let (json_template, job_id_offset, coinbase2_offset, coinbase2_placeholder_len) = {
-            let merkle_branches_hex: Vec<String> = merkle_branches_raw
+            let merkle_branches_hex: Vec<String> = merkle_branches
                 .iter()
                 .map(|branch| to_be_hex(&branch.to_string()))
                 .collect();
@@ -1536,15 +1596,6 @@ impl PreparedNotifyParamsBuilder {
         //* the share version, and the weak shares follow the level; a heavier
         //* job, or a miner at another level, replaces all three from the
         //* band's offset.
-        let (weak_shares, weak_asking) = if self.include_merge_mining {
-            (
-                checked_weak_shares(self.weak_shares, self.weak_asking)?,
-                self.weak_asking,
-            )
-        } else {
-            (Vec::new(), 0)
-        };
-        let weak_root = weak_root(&weak_shares);
         let commitment_band_offset = self.include_merge_mining.then(|| {
             let band_offset = commitment_suffix.len();
             append_band(&mut commitment_suffix, self.bits, self.band_cap, self.bits);
@@ -1608,7 +1659,7 @@ impl PreparedNotifyParamsBuilder {
             payout_level: self.payout_level,
             spend_cost: self.spend_cost,
             weak_ratio: self.weak_ratio,
-            weak_shares: weak_shares.into(),
+            weak_shares,
             weak_asking,
             weak_root,
             weak_target: self.weak_target.filter(|_| self.include_merge_mining),
@@ -1620,10 +1671,7 @@ impl PreparedNotifyParamsBuilder {
             coinbase1,
             coinbase2_middle,
             coinbase2_locktime,
-            merkle_branches: merkle_branches_raw
-                .into_iter()
-                .map(bitcoin::TxMerkleNode::from_raw_hash)
-                .collect(),
+            merkle_branches,
             share_transactions: share_transactions.into(),
             share_witness_root,
             share_version: self.share_version,
