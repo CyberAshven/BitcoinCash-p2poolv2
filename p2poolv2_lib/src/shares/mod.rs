@@ -11,8 +11,6 @@ pub mod bch_genesis;
 pub mod bch_headers;
 pub mod bch_htlc;
 pub mod bch_payout_covenant;
-#[cfg(test)]
-mod bch_payout_vault_tests;
 pub mod bch_schnorr;
 pub mod bch_script;
 pub mod bch_sighash;

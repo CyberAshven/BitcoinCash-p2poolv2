@@ -69,9 +69,9 @@ Earlier rules: [Rule history](../sharechain/rule-history.md).
 ## Measured and estimated
 
 The simulated figures are not measured on a running pool; what a running one
-shows is in [Against the chipnet chain](#against-the-chipnet-chain). Share,
-coinbase and message sizes and the payee counts at each limit are counted
-exactly, from this repository's encoders and the hybrid rule's byte counts. Stale, uncle and
+shows is in [Against the chipnet chain](#against-the-chipnet-chain). Share, coinbase and message
+sizes and the payee counts at each limit are counted exactly, from this
+repository's encoders and the hybrid rule's byte counts. Stale, uncle and
 orphan rates, propagation times and P2Pool's bytes per node are simulated
 under assumed link distributions; the bandwidth assumptions audit plans the
 real-world check (`bch-btc-assumptions-audit.md`, M2: chipnet nodes with

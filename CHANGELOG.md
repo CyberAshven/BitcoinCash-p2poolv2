@@ -373,9 +373,6 @@ genesis re-pin.
   (#98, #100, #107, #116, #117, #119, #124).
 - The network and payout simulators model one-minute Bitcoin Cash blocks
   (#135, #140).
-- `docs/payouts/owning-payouts-with-an-nft.md`: a design, with its script
-  tested, for owning and selling a miner's payouts with a CashTokens NFT from
-  an ordinary wallet, and why a token for each share does not work (#175).
 - Payout simulator tables `includer-cut-budget`, what the 1% includer cut
   moves between miners at both ends of the weak budget, and
   `share-count-limit`, what more credited shares alone would do for a small
