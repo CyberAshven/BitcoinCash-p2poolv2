@@ -93,3 +93,32 @@ fn farms_on_heavier_shares_keep_part_of_the_home_miners_includer_cut() {
         "home miners pay {paid} and receive {received}"
     );
 }
+
+/// At Bitcoin's hashrate the lowest payout level, not the share count,
+/// limits how often a Bitaxe is paid: ten times the asks' ceiling credits
+/// it ten times as often and pays it no more often than its fair income
+/// over the level.
+#[test]
+fn more_credited_shares_do_not_pay_a_bitaxe_more_often_at_bitcoin_s_hashrate() {
+    let base = Scenario {
+        months: 200,
+        ..Scenario::default()
+    };
+    let count = |times| {
+        lever_scenario(
+            &base,
+            BITCOIN_LEVEL_MULTIPLE,
+            0.10,
+            ScaleLever::WeakShares(times),
+        )
+    };
+    let reports = run_scenarios(&[count(10), count(100)]);
+    let (ceiling, nested) = (&reports[0].miners[0], &reports[1].miners[0]);
+    assert!(nested.weak_shares_per_month > 8.0 * ceiling.weak_shares_per_month);
+    assert!(
+        nested.payments_per_month < 1.25 * ceiling.payments_per_month,
+        "{} payments a month at the ceiling, {} at ten times it",
+        ceiling.payments_per_month,
+        nested.payments_per_month
+    );
+}

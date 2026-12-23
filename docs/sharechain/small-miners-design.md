@@ -320,6 +320,15 @@ twice, `1` per unit of work for the full shares plus `1 - 1/R` for the weak
 shares; the simulation then paid a Bitaxe 1.8 times its fair pay and
 industrial miners 0.91 times. When `R` is 1, nothing changes.
 
+The cut stays 1% whatever the weak budget is. It is a part of the credit,
+so its size does not change with the count, and the home miners get it back
+on the shares they find: 1.0% paid and 1.0% received at 34 and at 346 weak
+shares a share. It moves pay to industrial miners only where they mine
+heavier shares, which pay no cut: 0.06% of the home miners' income in a pool
+at 1% of Bitcoin Cash with half its hashrate industrial, 0.60% with 99%
+(`cargo payout-sim --scenario includer-cut-budget`). A lower cut would take
+away the only thing a node loses by not carrying others' weak shares.
+
 Weak work does not count in fork choice. Counting it would make a share
 that drops others' weak shares lose races, but through races alone it moves
 a refusing coalition's gain by 0.12 points at most, not worth its
@@ -557,6 +566,30 @@ The worst an attacker can do is hold the count at the ceiling, which nodes
 are sized for, or at the floor, the rule without asks. Weak-share spam costs
 real work at the weak difficulty, is paid like anyone's work, and raises the
 weak difficulty through `R`.
+
+### At Bitcoin's hashrate
+
+At 270 times today's hashrate a Bitaxe's fair income is 1,605 satoshis a
+month. Share chains nested under this one, each checked only by its own
+miners, could credit its work more often than any node can check, without an
+operator. They are not planned, because the count is not what limits it
+there. The lowest payout level is 1,092 satoshis, so it is paid about 1.5
+times a month at most:
+
+| Weak shares a share, 10% of Bitcoin Cash | Bitaxe weak shares a month | Payments a month | Months without a payment |
+|---|---:|---:|---:|
+| 34.5, without asks | 0.10 | 0.31 | 91% |
+| 346, the asks' ceiling | 1.1 | 1.47 | 45% |
+| 3,458, ten nested chains at the ceiling | 10.5 | 1.52 | 23% |
+| 34,577, a hundred | 108 | 1.24 | 30% |
+
+The third row is the best any design that pays this income in the block's
+coinbase can do. In the last one the miner's part of a block falls below a
+satoshi and rounds down. Paying it less often in larger sums would need a
+balance held between blocks, which is an operator or a contract holding
+miners' money, for one payment a month of the same 1,605 satoshis. A
+100 TH/s miner is paid 7.7 times a month there with the rules in force
+(`cargo payout-sim --scenario share-count-limit`).
 
 ### What it costs a node
 

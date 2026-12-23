@@ -373,6 +373,11 @@ genesis re-pin.
   (#98, #100, #107, #116, #117, #119, #124).
 - The network and payout simulators model one-minute Bitcoin Cash blocks
   (#135, #140).
+- Payout simulator tables `includer-cut-budget`, what the 1% includer cut
+  moves between miners at both ends of the weak budget, and
+  `share-count-limit`, what more credited shares alone would do for a small
+  miner at Bitcoin's hashrate; both answers are in
+  `docs/sharechain/small-miners-design.md` (#294).
 - Payout simulator table `selfish-mining`: SM1 and the stubborn strategies
   against the share chain's fork choice and uncle rules, checked against
   Eyal and Sirer (#222).

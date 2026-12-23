@@ -69,6 +69,14 @@ const CENSORING_SHARES: [f64; 4] = [0.25, 0.5, 0.75, 0.9];
 /// `INCLUDER_CUT` values of the budget table: the rule's 1% and below.
 const BUDGET_INCLUDER_CUTS: [f64; 4] = [0.0, 0.0025, 0.005, 0.01];
 
+/// Bitcoin Cash's hashrate over today's in the share count table: Bitcoin's.
+const BITCOIN_LEVEL_MULTIPLE: f64 = 270.0;
+
+/// How many times today's weak shares a share the share count table credits:
+/// today's 32, the asks' ceiling of 320, and that ceiling in each of 10, 100
+/// and 1,000 share chains nested under one.
+const SHARE_COUNT_TIMES: [u64; 5] = [1, 10, 100, 1_000, 10_000];
+
 /// The miner mixes of the budget table: half the hashrate on industrial
 /// machines, and nearly all of it.
 const BUDGET_MIXES: [MinerMix; 2] = [MinerMix::HalfIndustrial, MinerMix::AlmostAllIndustrial];
@@ -378,6 +386,31 @@ pub fn weak_asks_attacks(base: &Scenario) -> String {
         );
     });
     ask_table(&["Attack", "Its part", "BCH hashrate, pool"], rows)
+}
+
+/// What more credited work alone does for a small miner at Bitcoin's
+/// hashrate: the rules as they are with up to 10,000 times today's weak
+/// shares a share, as many as chains nested under the share chain would add
+/// between them. No node could check these counts; the table asks what they
+/// would be worth.
+pub fn share_count_limit(base: &Scenario) -> String {
+    let rows = ASK_POOL_FRACTIONS
+        .into_iter()
+        .flat_map(|fraction| {
+            SHARE_COUNT_TIMES.into_iter().map(move |times| {
+                (
+                    vec![pool_percent(fraction), format!("x{times}")],
+                    lever_scenario(
+                        base,
+                        BITCOIN_LEVEL_MULTIPLE,
+                        fraction,
+                        ScaleLever::WeakShares(times),
+                    ),
+                )
+            })
+        })
+        .collect();
+    ask_table(&["Pool", "Weak shares over today's"], rows)
 }
 
 /// What the includer's cut costs the home miners, and what refusing to carry
