@@ -9,17 +9,21 @@ use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::shares::share_block::ShareTransaction;
 use crate::shares::share_commitment::ShareCommitment;
 use crate::shares::weak::WeakShare;
+use crate::stratum::work::tracker::coinbase2::Coinbase2;
 use bitcoin::BlockHash;
 use bitcoin::Target;
 use bitcoin::pow::CompactTarget;
 use dashmap::DashMap;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use tracing::debug;
+pub mod coinbase2;
 pub mod parse_coinbase;
 
+/// How long a job nobody releases stays, at least: the cleanup runs once in
+/// this time. A Stratum V2 channel releases its jobs itself ([`HeldJob`]).
 const MAX_JOB_AGE_SECS: u64 = 15 * 60; // 15 minutes
-const EXPECTED_SHARES_PER_JOB: usize = 4; // new jobs are created every 10s. Target share period 3s.
 /// First id a declared job gets ([`JobTracker::get_next_declared_job_id`]):
 /// above every id this node's own jobs take, which start from the
 /// nanoseconds since 1970 (below 2^63 until the year 2262).
@@ -53,7 +57,7 @@ pub struct JobDetails {
     pub block_available: bool,
     pub blocktemplate: Arc<BlockTemplate>,
     pub coinbase1: String,
-    pub coinbase2: String,
+    pub coinbase2: Coinbase2,
     pub generation_timestamp: u64,
     pub share_commitment: Option<ShareCommitment>,
     /// Nanosecond timestamp embedded in the coinbase scriptSig for this job.
@@ -84,15 +88,76 @@ pub struct JobDetails {
     pub weak_target: Option<Target>,
 }
 
+impl JobDetails {
+    /// Whether a header hash found on this job is worth anything whatever
+    /// the miner's own difficulty: it meets the network target `bits`, the
+    /// share target or the weak target, or wins one of the job's tokens.
+    pub(crate) fn meets_a_target(&self, bits: CompactTarget, block_hash: BlockHash) -> bool {
+        let share_target = self
+            .share_commitment
+            .as_ref()
+            .map(|commitment| Target::from_compact(commitment.bits));
+        [
+            Some(Target::from_compact(bits)),
+            share_target,
+            self.weak_target,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|target| target.is_met_by(block_hash))
+            || self
+                .merge_tokens
+                .as_ref()
+                .is_some_and(|tokens| tokens.is_won_by(&block_hash))
+    }
+}
+
+/// A job its holder still accepts work on, released from the tracker when
+/// this is dropped.
+///
+/// A Stratum V2 channel gets a job at every share-chain move and remembers
+/// the newest few. Held this way, a job leaves the tracker when its channel
+/// drops it, closes, or goes with its connection, instead of staying until
+/// the cleanup: on a pool with thousands of miners those left behind were
+/// most of the node's memory.
+#[derive(Debug)]
+pub(crate) struct HeldJob {
+    id: JobId,
+    tracker: Arc<JobTracker>,
+}
+
+impl HeldJob {
+    pub(crate) fn new(id: JobId, tracker: &Arc<JobTracker>) -> Self {
+        Self {
+            id,
+            tracker: Arc::clone(tracker),
+        }
+    }
+
+    pub(crate) fn id(&self) -> JobId {
+        self.id
+    }
+}
+
+impl Drop for HeldJob {
+    fn drop(&mut self) {
+        self.tracker.release_job(self.id);
+    }
+}
+
 /// Lock-free job tracker using DashMap for concurrent access.
 #[derive(Debug)]
 pub struct JobTracker {
     job_details: DashMap<JobId, JobDetails>,
-    /// Tracks submitted share hashes per job for duplicate detection (internal only).
-    /// Vec is used instead because each job accumulates very few shares (~3),
-    /// making linear scan faster than hash lookups with far less memory overhead.
-    job_shares: DashMap<JobId, Vec<BlockHash>>,
+    /// The hashes submitted on each job, for duplicate detection (internal
+    /// only). A set, since a job can collect many: a miner whose session
+    /// difficulty is held down to a small share chain's submits thousands a
+    /// second, and searching a list for each cost the square of their number.
+    job_shares: DashMap<JobId, HashSet<BlockHash>>,
     latest_job_id: AtomicU64,
+    /// The latest job, once its holder released it
+    /// ([`Self::release_job`]).
+    released_latest: Mutex<Option<JobId>>,
     /// `bits` of the newest block template seen. Kept beside the jobs rather
     /// than read off the newest job id: jobs are inserted per miner notify
     /// and expire after [`MAX_JOB_AGE_SECS`], so a tracker without recent
@@ -125,6 +190,7 @@ impl JobTracker {
             job_details: DashMap::new(),
             job_shares: DashMap::new(),
             latest_job_id: AtomicU64::new(timestamp),
+            released_latest: Mutex::new(None),
             latest_network_bits: RwLock::new(None),
             pool_target: RwLock::new(None),
             share_chain_id: RwLock::new(None),
@@ -150,7 +216,7 @@ impl JobTracker {
                 block_available: true,
                 blocktemplate: block_template,
                 coinbase1,
-                coinbase2,
+                coinbase2: coinbase2.into(),
                 generation_timestamp: std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .unwrap_or_default()
@@ -171,8 +237,7 @@ impl JobTracker {
     /// Install a fully validated job and initialize its duplicate tracking.
     pub(crate) fn insert_job_details(&self, job_id: JobId, details: JobDetails) {
         self.job_details.insert(job_id, details);
-        self.job_shares
-            .insert(job_id, Vec::with_capacity(EXPECTED_SHARES_PER_JOB));
+        self.job_shares.insert(job_id, HashSet::new());
     }
 
     /// Get the next job id, incrementing it atomically
@@ -277,6 +342,38 @@ impl JobTracker {
         Some(target.difficulty_float())
     }
 
+    /// Drop `job_id`, whose holder takes no more work on it.
+    ///
+    /// The latest job this node built stays, since its coinbase metrics,
+    /// `/miner` and `/jd_prepare` read it, until the next time a latest job
+    /// is released: one released job is kept at most.
+    fn release_job(&self, job_id: JobId) {
+        let released = if job_id == self.get_latest_job_id() {
+            self.released_latest
+                .lock()
+                .expect("released job lock poisoned")
+                .replace(job_id)
+        } else {
+            Some(job_id)
+        };
+        if let Some(released) = released {
+            self.job_details.remove(&released);
+            self.job_shares.remove(&released);
+        }
+    }
+
+    /// Jobs held, for tests.
+    #[cfg(test)]
+    pub(crate) fn job_count(&self) -> usize {
+        self.job_details.len()
+    }
+
+    /// Hashes remembered over all jobs, for tests.
+    #[cfg(test)]
+    pub(crate) fn remembered_hashes(&self) -> usize {
+        self.job_shares.iter().map(|shares| shares.len()).sum()
+    }
+
     /// Remove job details that are older than the specified duration in seconds
     /// Returns the number of jobs that were removed
     pub fn cleanup_old_jobs(&self, max_age_secs: u64) -> usize {
@@ -330,15 +427,9 @@ impl JobTracker {
     /// Add a share to shares tracker for duplicate detection.
     /// Returns true if share is newly inserted, false if job not found or share already exists.
     pub fn add_share(&self, job_id: JobId, blockhash: BlockHash) -> bool {
-        let Some(mut shares) = self.job_shares.get_mut(&job_id) else {
-            return false;
-        };
-        if !shares.contains(&blockhash) {
-            shares.push(blockhash);
-            true
-        } else {
-            false
-        }
+        self.job_shares
+            .get_mut(&job_id)
+            .is_some_and(|mut shares| shares.insert(blockhash))
     }
 }
 
@@ -373,7 +464,11 @@ pub fn start_tracker_actor() -> Arc<JobTracker> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::shares::auxpow::TokenSplit;
+    use crate::shares::merge_mining::MAX_MERGE_MINING_TREE_HEIGHT;
+    use crate::stratum::work::merge_tokens::{MergeMinedToken, TokenSet};
     use crate::test_utils::{TEST_COINBASE_NSECS, create_test_commitment};
+    use bitcoin::hashes::Hash;
 
     #[test]
     fn test_declared_job_ids_do_not_move_the_latest_job() {
@@ -579,7 +674,7 @@ mod tests {
             retrieved_job.blocktemplate.previousblockhash
         );
         assert_eq!(retrieved_job.coinbase1, "cb1".to_string());
-        assert_eq!(retrieved_job.coinbase2, "cb2".to_string());
+        assert_eq!(retrieved_job.coinbase2.to_hex(), "cb2");
         let current_timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap_or_default()
@@ -810,5 +905,149 @@ mod tests {
         // Should have incremented 1000 times total (10 threads * 100 iterations)
         let final_id = tracker.get_latest_job_id();
         assert_eq!(final_id.0, initial_id.0 + 1000);
+    }
+
+    /// A job on `tracker` under its next id.
+    fn insert_next_job(tracker: &JobTracker) -> JobId {
+        let template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../../p2poolv2_tests/test_data/gbt/signet/gbt-no-transactions.json"
+        ))
+        .unwrap();
+        tracker.insert_job(
+            Arc::new(template),
+            "cb1".to_string(),
+            "cb2".to_string(),
+            Some(create_test_commitment()),
+            TEST_COINBASE_NSECS,
+            vec![],
+            tracker.get_next_job_id(),
+        )
+    }
+
+    #[test]
+    fn a_job_leaves_the_tracker_with_its_holder() {
+        let tracker = Arc::new(JobTracker::new());
+        let first = insert_next_job(&tracker);
+        let second = insert_next_job(&tracker);
+        let held = HeldJob::new(first, &tracker);
+        assert!(tracker.get_job(first).is_some());
+
+        drop(held);
+
+        assert!(tracker.get_job(first).is_none());
+        assert!(!tracker.add_share(first, BlockHash::all_zeros()));
+        assert!(tracker.get_job(second).is_some());
+    }
+
+    #[test]
+    fn the_latest_job_outlives_its_holder() {
+        let tracker = Arc::new(JobTracker::new());
+        let latest = insert_next_job(&tracker);
+
+        drop(HeldJob::new(latest, &tracker));
+
+        assert!(tracker.get_job(latest).is_some());
+    }
+
+    #[test]
+    fn only_one_released_latest_job_is_kept() {
+        let tracker = Arc::new(JobTracker::new());
+        let first = insert_next_job(&tracker);
+        drop(HeldJob::new(first, &tracker));
+        let second = insert_next_job(&tracker);
+
+        drop(HeldJob::new(second, &tracker));
+
+        assert!(tracker.get_job(first).is_none());
+        assert!(tracker.get_job(second).is_some());
+        assert_eq!(tracker.job_count(), 1);
+    }
+
+    /// Network, share and weak targets for [`job_with_targets`], hardest
+    /// first.
+    const NETWORK_BITS: u32 = 0x1a00ffff;
+    const SHARE_BITS: u32 = 0x1b00ffff;
+    const WEAK_BITS: u32 = 0x1c00ffff;
+    const TOKEN_BITS: u32 = 0x1d00ffff;
+
+    /// A job at the share and weak target above.
+    fn job_with_targets() -> JobDetails {
+        let tracker = JobTracker::new();
+        let job_id = insert_next_job(&tracker);
+        let mut job = tracker.get_job(job_id).unwrap();
+        job.share_commitment.as_mut().unwrap().bits = CompactTarget::from_consensus(SHARE_BITS);
+        job.weak_target = Some(Target::from_compact(CompactTarget::from_consensus(
+            WEAK_BITS,
+        )));
+        job
+    }
+
+    /// The hash whose number is the target of `bits`.
+    fn hash_at(bits: u32) -> BlockHash {
+        let target = Target::from_compact(CompactTarget::from_consensus(bits));
+        BlockHash::from_byte_array(target.to_le_bytes())
+    }
+
+    /// The hash one above the target of `bits`, whose lowest byte is zero.
+    fn hash_just_above(bits: u32) -> BlockHash {
+        let target = Target::from_compact(CompactTarget::from_consensus(bits));
+        let mut bytes = target.to_le_bytes();
+        bytes[0] += 1;
+        BlockHash::from_byte_array(bytes)
+    }
+
+    #[test]
+    fn a_hash_at_the_weak_target_meets_one() {
+        let network_bits = CompactTarget::from_consensus(NETWORK_BITS);
+
+        assert!(job_with_targets().meets_a_target(network_bits, hash_at(WEAK_BITS)));
+    }
+
+    #[test]
+    fn a_hash_just_above_the_weak_target_meets_none() {
+        let network_bits = CompactTarget::from_consensus(NETWORK_BITS);
+
+        assert!(!job_with_targets().meets_a_target(network_bits, hash_just_above(WEAK_BITS)));
+    }
+
+    #[test]
+    fn without_a_weak_target_the_share_target_decides() {
+        let network_bits = CompactTarget::from_consensus(NETWORK_BITS);
+        let mut job = job_with_targets();
+        job.weak_target = None;
+
+        assert!(job.meets_a_target(network_bits, hash_at(SHARE_BITS)));
+        assert!(!job.meets_a_target(network_bits, hash_just_above(SHARE_BITS)));
+    }
+
+    #[test]
+    fn without_a_share_the_network_target_decides() {
+        let network_bits = CompactTarget::from_consensus(NETWORK_BITS);
+        let mut job = job_with_targets();
+        job.weak_target = None;
+        job.share_commitment = None;
+
+        assert!(job.meets_a_target(network_bits, hash_at(NETWORK_BITS)));
+        assert!(!job.meets_a_target(network_bits, hash_just_above(NETWORK_BITS)));
+    }
+
+    /// A win is logged, so a hash below every target of the job's that wins
+    /// a token counts too.
+    #[test]
+    fn a_hash_that_wins_a_token_counts() {
+        let network_bits = CompactTarget::from_consensus(NETWORK_BITS);
+        let tokens = TokenSet::new(vec![MergeMinedToken {
+            category: [0x11; 32],
+            lock_hash: [0x22; 32],
+            state_hash: [0xaa; 32],
+            target_bits: TOKEN_BITS,
+            max_height: MAX_MERGE_MINING_TREE_HEIGHT,
+        }])
+        .unwrap();
+        let mut job = job_with_targets();
+        job.merge_tokens = Some(Arc::new(tokens.miner_job(&[0x51], TokenSplit::default())));
+
+        assert!(job.meets_a_target(network_bits, hash_at(TOKEN_BITS)));
+        assert!(!job.meets_a_target(network_bits, hash_just_above(TOKEN_BITS)));
     }
 }

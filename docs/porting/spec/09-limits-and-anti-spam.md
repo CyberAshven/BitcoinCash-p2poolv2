@@ -73,7 +73,7 @@ values below are what the P2Poolv2 node uses, for comparison.
 | Retarget | After 72 submissions or 240 s, and at least 30 s after the first | same file |
 | Bounds | At least `minimum_difficulty` and at least 1, at most `maximum_difficulty` (default 2^32) and at most the job's share difficulty | `apply_difficulty_constraints` in the same file |
 | Ceiling below the operator floor | When the tip's share difficulty is below the operator's `minimum_difficulty`, that floor is ignored for jobs at the tip's own bits and the session ceiling becomes the weak target's difficulty, so a miner submits every hash a weak share needs. `minimum_difficulty` is stratum policy; the chain's own easiest target is `0x1c384bd7` (section 04) | `session_ceiling_difficulty`, `lib/stratum/work/prepared_notify.rs` |
-| Duplicates | Rejected per job, by block hash | `submit.rs`, `tracker_handle.add_share` |
+| Duplicates | Rejected per job, by block hash. Only a hash that meets the channel target, or the network, share or weak target, is remembered, and only while the channel remembers its job; one below them all is answered `difficulty-too-low` every time | `MiningChannels::submit`, `lib/stratum/sv2/mining.rs`; `JobTracker::add_share`, `lib/stratum/work/tracker/mod.rs` |
 | Connections | `max_connections`, default 90% of the file descriptor limit, shared by every Stratum V2 connection | `lib/stratum/server.rs` |
 | Stratum V2 | At most 32 channels per connection, 32 jobs per channel, 10 s Noise handshake | `lib/stratum/sv2/mining.rs`, `lib/stratum/sv2/noise.rs` |
 | Stratum V2 idle connections | Closed after 900 s without work, counted from connecting and then from the last work message: a share submission, a custom job, a Job Declaration message, or a message of the `0x5052` or `0x4C54` extension. Setting up, the extensions negotiation and opening, updating or closing channels are not work | `IDLE_TIMEOUT` and `is_work`, `lib/stratum/sv2/server.rs` |
@@ -90,12 +90,17 @@ there.
 Operator note: while the share chain is small and sits at its floor, a
 large miner's session difficulty is held near the share difficulty (about
 4.55) or lower, so it submits very often. That load stays on your stratum
-server and your vardiff; nothing about it reaches peers. A pool MUST NOT
-raise a miner's session difficulty above the share chain's target for that
-miner's jobs (the weak target's difficulty on a job at the floor, else the
-share difficulty), as the reference session ceiling does: a miner submits
-only hashes at or above its session difficulty, so the shares and weak
-shares between the two are never submitted and the miner loses their
+server and your vardiff; nothing about it reaches peers. The reference node
+answers such a submission in about 14 microseconds of processor time
+([requirements.md](../../requirements.md), "Memory and CPU"). To stay that
+cheap, look a submitted hash up in constant time, remember only hashes that
+can earn a credit, and drop a job with its hashes when its channel does.
+
+A pool MUST NOT raise a miner's session difficulty above the share chain's
+target for that miner's jobs (the weak target's difficulty on a job at the
+floor, else the share difficulty), as the reference session ceiling does: a
+miner submits only hashes at or above its session difficulty, so the shares
+and weak shares between the two are never submitted and the miner loses their
 credit. Tier sorting (section 1) then forwards every submission that meets
 a chain target; the rest are stratum shares only.
 
@@ -218,6 +223,6 @@ and worth doing better in a new implementation:
 
 ### Still open
 
-- No measurement exists of stratum CPU load for a large public pool while
-  the share chain sits at its floor ([requirements.md](../../requirements.md)
-  lists memory and CPU for large pools as unmeasured; [#267](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/267)).
+- The load of the weak share worker and of a mainnet-size coinbase on a node
+  that serves a large public pool is not measured
+  ([requirements.md](../../requirements.md), "Memory and CPU", lists what is).

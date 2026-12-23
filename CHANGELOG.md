@@ -464,6 +464,14 @@ genesis re-pin.
   (#98, #100, #107, #116, #117, #119, #124).
 - The network and payout simulators model one-minute Bitcoin Cash blocks
   (#135, #140).
+- Payout simulator tables `includer-cut-budget`, what the 1% includer cut
+  moves between miners at both ends of the weak budget, and
+  `share-count-limit`, what more credited shares alone would do for a small
+  miner at Bitcoin's hashrate; both answers are in
+  `docs/sharechain/small-miners-design.md` (#294).
+- `docs/simulation/network-sim.md` compares the simulators with a day of the
+  live chipnet share chain: the share interval and the uncle rate at normal
+  difficulty agree (#294).
 - Payout simulator table `selfish-mining`: SM1 and the stubborn strategies
   against the share chain's fork choice and uncle rules, checked against
   Eyal and Sirer (#222).
@@ -928,6 +936,20 @@ genesis re-pin.
 
 ### Fixed
 
+- Memory and CPU of a node with many miners, or with one that submits fast
+  (#267). No share-chain rule or wire change.
+  - A Stratum V2 channel's job leaves the node's job table when the channel
+    drops it, closes or loses its connection. Each stayed 15 to 30 minutes,
+    long after its channel stopped taking work on it. With 10,000 miners and
+    95 jobs a miner the node used 5,373 MiB and grew with every job; it now
+    stops at 984 MiB.
+  - Miners' jobs on one template share its payouts instead of holding a copy
+    of the coinbase text each, about 68 KB a job with a thousand payees.
+  - The duplicate check looks a hash up instead of searching a list, and
+    remembers only hashes that can earn something. A miner sending 6,799
+    submissions a second cost 112 microseconds for each, more the longer it
+    went on; one costs 14 now. A hash below every target is answered
+    `difficulty-too-low` again when it is repeated, not `duplicate-share`.
 - A Bitcoin Cash template is trimmed when it has no room for a miner paid
   alone. When the PPLNS window pays no entry, each miner's coinbase pays that
   miner alone and can be 128 bytes larger than the node's own. Only the

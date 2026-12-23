@@ -66,8 +66,34 @@ RocksDB do many small random reads.
 
 ### Memory and CPU
 
-Not measured yet. The P2Poolv2 node keeps the shares of its PPLNS window (at
-most 120,960) and RocksDB's caches in memory.
+The P2Poolv2 node keeps the shares of its PPLNS window (at most 120,960) and
+RocksDB's caches in memory. The size of that on a full window is not measured
+yet.
+
+What its miners add, measured with `cargo stratum-load` (see
+[tooling.md](tooling.md)) on an 8-core Ryzen 7 8845HS, one regtest node with
+an empty block template, one connection and one standard channel a miner, plain
+text:
+
+| Miners | Submissions a second | Node CPU | Node memory |
+|---|---|---|---|
+| 1,000, a share every 10 s | 300 | 0.04 of a core | 63 MiB after two jobs a miner |
+| 5,000, a share every 10 s | 1,500 | 0.15 of a core | 206 MiB after two jobs a miner |
+| 10,000, a share every 10 s | 3,001 | 0.25 of a core | 428 MiB after four jobs a miner |
+| 10,000, more than one share a second | 3,000 | 0.97 of a core | 984 MiB with every channel at its 32 jobs |
+| 1, as fast as the node answers | 24,982 | 0.35 of a core | 40 MiB |
+| 100, as fast as the node answers | 245,607 | 3.46 cores | 49 MiB |
+
+So plan about 100 KB of memory a miner, and CPU only for a node that serves
+thousands. A miner's vardiff settles at about 18 submissions a minute. The
+last two rows are what a new share chain at its floor does to a node: a miner
+whose difficulty is held down to the chain's submits as fast as it hashes, and
+a submission costs the node about 14 microseconds.
+
+The computer ran other work at the same time, so CPU is the node's own
+processor time. Not measured: extended channels, encrypted connections, the
+weak share worker, coinbases with more than about 140 payees (building one
+job takes longer the more it pays), and mainnet-size templates.
 
 ### Ports
 

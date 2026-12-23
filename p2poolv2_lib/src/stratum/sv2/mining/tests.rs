@@ -72,7 +72,7 @@ async fn sv2_standard_keeps_a_found_tree_before_share_pipeline_failure() {
     let mut job_payload = payload(&opened[1]);
     let wire_job = NewMiningJob::from_bytes(&mut job_payload).unwrap();
     let channel = &channels.channels[&success.channel_id];
-    let tracked_id = channel.jobs[&wire_job.job_id].tracker_job_id;
+    let tracked_id = channel.jobs[&wire_job.job_id].held.id();
     let job = tracker.get_job(tracked_id).unwrap();
     let found = solve_job(
         &job,
@@ -141,7 +141,7 @@ async fn sv2_block_on_a_marked_job(
     let mut job_payload = payload(&opened[1]);
     let wire_job = NewMiningJob::from_bytes(&mut job_payload).unwrap();
     let channel = &channels.channels[&success.channel_id];
-    let tracked_id = channel.jobs[&wire_job.job_id].tracker_job_id;
+    let tracked_id = channel.jobs[&wire_job.job_id].held.id();
     let job = tracker.get_job(tracked_id).unwrap();
     let found = solve_job(
         &job,
@@ -354,7 +354,7 @@ async fn sv2_extended_keeps_a_found_tree_before_share_pipeline_failure() {
     let mut job_payload = payload(&opened[1]);
     let wire_job = NewExtendedMiningJob::from_bytes(&mut job_payload).unwrap();
     let channel = &channels.channels[&success.channel_id];
-    let tracked_id = channel.jobs[&wire_job.job_id].tracker_job_id;
+    let tracked_id = channel.jobs[&wire_job.job_id].held.id();
     let job = tracker.get_job(tracked_id).unwrap();
     let found = solve_job(&job, &channel.session.enonce1_hex, "0000000000000001");
     let mut submit = binary_sv2::to_bytes(SubmitSharesExtended {
@@ -1452,6 +1452,7 @@ async fn a_share_below_the_channel_target_keeps_the_block_submission_policy() {
         )
         .unwrap(),
     );
+    let mut repeat = submit.clone();
     let response = channels
         .handle(MESSAGE_TYPE_SUBMIT_SHARES_STANDARD, &mut submit, None)
         .await
@@ -1465,6 +1466,19 @@ async fn a_share_below_the_channel_target_keeps_the_block_submission_policy() {
         assert!(String::from_utf8_lossy(&request.body).contains("submitblock"));
     }
     assert!(emissions_rx.try_recv().is_ok());
+
+    // It was worth a share, so it is remembered and refused the second time.
+    let repeated = channels
+        .handle(MESSAGE_TYPE_SUBMIT_SHARES_STANDARD, &mut repeat, None)
+        .await
+        .unwrap();
+    let mut repeated_payload = payload(&repeated[0]);
+    let repeated_error = SubmitSharesError::from_bytes(&mut repeated_payload).unwrap();
+    assert_eq!(
+        repeated_error.error_code.as_utf8_or_hex(),
+        "duplicate-share"
+    );
+    assert!(emissions_rx.try_recv().is_err());
 }
 
 /// Hydrapool stores an SV2 share for PPLNS at the job's channel
@@ -1604,10 +1618,13 @@ async fn a_hydrapool_share_meeting_the_channel_target_is_queued_at_the_job_diffi
 /// stored, even though it would be credited at the channel difficulty.
 #[tokio::test]
 async fn a_hydrapool_share_below_the_channel_target_is_not_queued() {
-    let template: BlockTemplate = serde_json::from_str(include_str!(
+    let mut template: BlockTemplate = serde_json::from_str(include_str!(
         "../../../../../p2poolv2_tests/test_data/gbt/regtest/ckpool/one-txn/gbt.json"
     ))
     .unwrap();
+    // A network target no test hash meets: on regtest's own, every second
+    // submission is a block.
+    template.bits = "1d00ffff".to_string();
     let payout_key: CompressedPublicKey =
         "020202020202020202020202020202020202020202020202020202020202020202"
             .parse()
@@ -1716,6 +1733,8 @@ async fn a_hydrapool_share_below_the_channel_target_is_not_queued() {
     assert_eq!(error.error_code.as_utf8_or_hex(), "difficulty-too-low");
     assert!(pplns_shares_rx.try_recv().is_err());
     assert!(emissions_rx.try_recv().is_err());
+    // Worth nothing, so not kept for the duplicate check either.
+    assert_eq!(channels.ctx.tracker_handle.remembered_hashes(), 0);
 }
 
 #[tokio::test]
@@ -2686,12 +2705,13 @@ async fn an_extended_channel_mining_a_declared_job_on_the_parent_stays_open() {
         .unwrap();
     let too_large = test_bch_prepared_with_payee_count(2_000);
     let parent = BlockHash::from_str(&too_large.template().previousblockhash).unwrap();
-    let declared_tracker_job = channels.ctx.tracker_handle.get_next_declared_job_id();
-    channels.channels.get_mut(&1).unwrap().insert_job(
-        declared_tracker_job,
-        (parent, 0x207f_ffff),
-        true,
-    );
+    let tracker = Arc::clone(&channels.ctx.tracker_handle);
+    let declared_job = HeldJob::new(tracker.get_next_declared_job_id(), &tracker);
+    channels
+        .channels
+        .get_mut(&1)
+        .unwrap()
+        .insert_job(declared_job, (parent, 0x207f_ffff), true);
 
     let frames = channels.on_template(&too_large).await;
 
@@ -2755,7 +2775,7 @@ async fn a_standard_channel_gets_templates_an_open_extended_channel_cannot_carry
     let tracker_job = channels
         .ctx
         .tracker_handle
-        .get_job(channel.jobs[&job.job_id].tracker_job_id)
+        .get_job(channel.jobs[&job.job_id].held.id())
         .unwrap();
     let merkle_root = standard_merkle_root(
         &tracker_job,
@@ -2788,12 +2808,14 @@ async fn an_sv1_notify_carries_a_coinbase_an_extended_job_cannot() {
 
     let parsed: serde_json::Value = serde_json::from_str(&notify).unwrap();
     let params = parsed["params"].as_array().unwrap();
-    let job_id = JobId(u64::from_str_radix(params[0].as_str().unwrap(), 16).unwrap());
+    let job_id = crate::stratum::work::tracker::JobId(
+        u64::from_str_radix(params[0].as_str().unwrap(), 16).unwrap(),
+    );
     let job = tracker.get_job(job_id).unwrap();
     let prefix = params[2].as_str().unwrap();
     let suffix = params[3].as_str().unwrap();
     assert_eq!(prefix, job.coinbase1);
-    assert_eq!(suffix, job.coinbase2);
+    assert_eq!(suffix, job.coinbase2.to_hex());
     assert!(suffix.len() / 2 > MAX_EXTENDED_JOB_COINBASE_PART);
     let coinbase_bytes = hex::decode(format!("{prefix}000000000000000000000000{suffix}")).unwrap();
     let coinbase: Transaction = deserialize(&coinbase_bytes).unwrap();
@@ -2856,7 +2878,7 @@ fn newest_job_donation(channels: &MiningChannels) -> Option<u16> {
     channels
         .ctx
         .tracker_handle
-        .get_job(job.tracker_job_id)
+        .get_job(job.held.id())
         .unwrap()
         .share_commitment
         .unwrap()
@@ -3150,7 +3172,11 @@ async fn a_winning_share_on_an_extended_channel_gets_its_win_proof() {
     let prev_hash = SetNewPrevHash::from_bytes(&mut prev_hash_payload).unwrap();
     let coinbase = extended_job_coinbase(&job, success.extranonce_prefix.as_bytes());
     let tracker_job = tracker
-        .get_job(channels.channels[&success.channel_id].jobs[&job.job_id].tracker_job_id)
+        .get_job(
+            channels.channels[&success.channel_id].jobs[&job.job_id]
+                .held
+                .id(),
+        )
         .unwrap();
     let tokens = tracker_job.merge_tokens.clone().unwrap();
     let merkle_root = crate::stratum::work::gbt::compute_merkle_root_from_branches(
@@ -3428,6 +3454,60 @@ async fn the_pool_s_own_jobs_keep_their_limit_beside_declared_ones() {
         short_extranonce_reply(&mut channels, 1, second).await,
         ERROR_CODE_SUBMIT_SHARES_BAD_EXTRANONCE_SIZE
     );
+}
+
+/// A job a channel drops leaves the tracker with it, on a channel that has
+/// been sent more jobs than it remembers.
+#[tokio::test]
+async fn the_tracker_holds_only_the_jobs_channels_remember() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let tracker = Arc::clone(&ctx.tracker_handle);
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    open_declaring_channel(&mut channels).await;
+    let prepared = test_bch_prepared();
+
+    for _ in 0..=MAX_CHANNEL_JOBS {
+        channels.on_template(&prepared).await;
+    }
+
+    assert_eq!(channels.channels[&1].jobs.len(), MAX_CHANNEL_JOBS);
+    assert_eq!(tracker.job_count(), MAX_CHANNEL_JOBS);
+}
+
+/// Closing its channels leaves only the node's latest job, which the
+/// coinbase metrics read.
+#[tokio::test]
+async fn closed_channels_leave_only_the_latest_job() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let tracker = Arc::clone(&ctx.tracker_handle);
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    open_declaring_channel(&mut channels).await;
+    let prepared = test_bch_prepared();
+    install_declared_job(&mut channels, &prepared, 1).await;
+    channels.on_template(&prepared).await;
+    channels.on_template(&prepared).await;
+    assert!(tracker.job_count() > 1);
+
+    channels.close_all().await;
+
+    assert_eq!(tracker.job_count(), 1);
+    assert!(tracker.get_job(tracker.get_latest_job_id()).is_some());
+}
+
+/// A connection that ends without closing its channels takes their jobs too.
+#[tokio::test]
+async fn a_dropped_connection_leaves_only_the_latest_job() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let tracker = Arc::clone(&ctx.tracker_handle);
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    open_declaring_channel(&mut channels).await;
+    let prepared = test_bch_prepared();
+    channels.on_template(&prepared).await;
+    channels.on_template(&prepared).await;
+
+    drop(channels);
+
+    assert_eq!(tracker.job_count(), 1);
 }
 
 /// A TLV field (sv2-spec 3.4.3), its header little-endian as sv2-spec 3.1
