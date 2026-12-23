@@ -67,7 +67,6 @@ use crate::stratum::validate_username;
 use crate::stratum::work::band_policy::miner_job_band;
 use crate::stratum::work::coinbase_tag::check_declared_coinbase_tag;
 use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
-use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::stratum::work::level_policy::session_payout_level;
 use crate::stratum::work::merge_tokens::MinerTokenJob;
 use crate::stratum::work::prepared_notify::{PreparedNotifyParams, insert_miner_job};
@@ -229,6 +228,10 @@ struct ChannelJob {
     /// The client declared the job (`SetCustomMiningJob`); the pool's own
     /// jobs are not declared. Each kind has its own limit.
     declared: bool,
+    /// The merkle root a standard channel's device was given for this job,
+    /// which every share it sends back is on. `None` on an extended channel,
+    /// where the root moves with the miner's extranonce.
+    merkle_root: Option<TxMerkleNode>,
 }
 
 struct Channel {
@@ -355,12 +358,19 @@ impl Channel {
     }
 
     /// Remember a job and return its id. `declared` says whether the client
-    /// declared it or it is the pool's own.
+    /// declared it or it is the pool's own, and `merkle_root` is the one a
+    /// standard channel is given.
     ///
     /// The pool's own jobs are kept up to [`MAX_CHANNEL_JOBS`] and declared
     /// ones up to [`MAX_DECLARED_CHANNEL_JOBS`]. Past its limit the oldest
     /// job of the same kind goes, so neither kind pushes out the other.
-    fn insert_job(&mut self, held: HeldJob, tip: (BlockHash, u32), declared: bool) -> u32 {
+    fn insert_job(
+        &mut self,
+        held: HeldJob,
+        tip: (BlockHash, u32),
+        declared: bool,
+        merkle_root: Option<TxMerkleNode>,
+    ) -> u32 {
         let job_id = self.next_job_id;
         self.next_job_id = self.next_job_id.wrapping_add(1);
         let target =
@@ -377,6 +387,7 @@ impl Channel {
                 difficulty,
                 tip,
                 declared,
+                merkle_root,
             },
         );
         let limit = if declared {
@@ -632,7 +643,7 @@ impl MiningChannels {
             .tracker_handle
             .insert_job_details(tracker_job_id, job);
         let held = HeldJob::new(tracker_job_id, &self.ctx.tracker_handle);
-        let job_id = channel.insert_job(held, tip, true);
+        let job_id = channel.insert_job(held, tip, true, None);
         Ok(vec![encode_frame(
             SetCustomMiningJobSuccess {
                 channel_id: request.channel_id,
@@ -1452,19 +1463,23 @@ impl MiningChannels {
             BlockHash::from_str(&template.previousblockhash).map_err(|error| error.to_string())?;
         let nbits = u32::from_str_radix(&template.bits, 16).map_err(|error| error.to_string())?;
         let version = template.version as u32;
+        let merkle_root = match channel.kind {
+            ChannelKind::Standard => Some(
+                job.merkle_root(&channel.session.enonce1_hex, &channel.standard_enonce2)
+                    .map_err(|error| error.to_string())?,
+            ),
+            ChannelKind::Extended => None,
+        };
         let new_prev_hash = channel.move_to_tip((prev_hash, nbits));
-        let channel_job_id = channel.insert_job(held, (prev_hash, nbits), false);
+        let channel_job_id = channel.insert_job(held, (prev_hash, nbits), false, merkle_root);
         let min_ntime = if new_prev_hash {
             Sv2Option::new(None)
         } else {
             Sv2Option::new(Some(template.curtime))
         };
 
-        match channel.kind {
-            ChannelKind::Standard => {
-                let enonce1_hex = channel.session.enonce1_hex.clone();
-                let merkle_root =
-                    standard_merkle_root(&job, &enonce1_hex, &channel.standard_enonce2)?;
+        match merkle_root {
+            Some(merkle_root) => {
                 frames.push(encode_frame(
                     NewMiningJob {
                         channel_id,
@@ -1476,10 +1491,12 @@ impl MiningChannels {
                     MESSAGE_TYPE_NEW_MINING_JOB,
                 )?);
             }
-            ChannelKind::Extended => {
+            None => {
                 let prefix = hex::decode(&job.coinbase1).map_err(|error| error.to_string())?;
-                let suffix =
-                    hex::decode(job.coinbase2.to_hex()).map_err(|error| error.to_string())?;
+                let suffix = job
+                    .coinbase2
+                    .to_bytes()
+                    .map_err(|error| error.to_string())?;
                 let path = job
                     .template_merkle_branches
                     .iter()
@@ -1587,22 +1604,19 @@ impl MiningChannels {
                 ERROR_CODE_SUBMIT_SHARES_INVALID_NON_ROLLABLE_VERSION_BIT,
             );
         }
-        let enonce2_hex = hex::encode(&submission.enonce2);
-        let coinbase = build_coinbase_from_components(
-            &job.coinbase1,
-            &channel.session.enonce1_hex,
-            &enonce2_hex,
-            &job.coinbase2,
-        )
-        .map_err(|error| error.to_string())?;
+        // A standard channel's device hashes the root it was given, so only a
+        // miner that rolls its own extranonce needs the coinbase hashed again.
+        let merkle_root = match channel_job.merkle_root {
+            Some(merkle_root) if submission.enonce2 == channel.standard_enonce2 => merkle_root,
+            _ => job
+                .merkle_root(&channel.session.enonce1_hex, &submission.enonce2)
+                .map_err(|error| error.to_string())?,
+        };
         let header = Header {
             version: Version::from_consensus(rolled),
             prev_blockhash: BlockHash::from_str(&job.blocktemplate.previousblockhash)
                 .map_err(|error| error.to_string())?,
-            merkle_root: compute_merkle_root_from_branches(
-                coinbase.compute_txid(),
-                &job.template_merkle_branches,
-            ),
+            merkle_root,
             time: submission.ntime,
             bits: CompactTarget::from_unprefixed_hex(&job.blocktemplate.bits)
                 .map_err(|error| error.to_string())?,
@@ -1617,8 +1631,8 @@ impl MiningChannels {
         // Only a hash that can be credited is remembered, and it took its
         // work to find. One below every target takes none to make, so
         // remembering those would let one connection fill the node's memory.
-        let can_be_credited = meets_channel_target || job.meets_a_target(header.bits, block_hash);
-        if can_be_credited
+        let meets_a_target = job.meets_a_target(header.bits, block_hash);
+        if (meets_channel_target || meets_a_target)
             && !self
                 .ctx
                 .tracker_handle
@@ -1626,11 +1640,27 @@ impl MiningChannels {
         {
             return submit_error(&submission, "duplicate-share");
         }
+        let enonce2_hex = hex::encode(&submission.enonce2);
+        // The coinbase itself is only needed for a hash worth something: a
+        // block, a share, a weak share or a token's win.
+        let coinbase = meets_a_target
+            .then(|| {
+                build_coinbase_from_components(
+                    &job.coinbase1,
+                    &channel.session.enonce1_hex,
+                    &enonce2_hex,
+                    &job.coinbase2,
+                )
+            })
+            .transpose()
+            .map_err(|error| error.to_string())?;
         // As for SV1, a header that meets the network target is submitted
         // whatever the channel target, and a share that meets the pool target
         // goes to the share chain. The channel target only decides the reply
         // and the accounting below.
-        if Target::from_compact(header.bits).is_met_by(block_hash) {
+        if let Some(coinbase) = &coinbase
+            && Target::from_compact(header.bits).is_met_by(block_hash)
+        {
             submit_found_block(&self.ctx, header, coinbase.clone(), &job)
                 .await
                 .map_err(|error| error.to_string())?;
@@ -1657,7 +1687,7 @@ impl MiningChannels {
                 job: &job,
                 header,
                 block_hash,
-                coinbase: &coinbase,
+                coinbase: coinbase.as_ref(),
                 share: share.clone(),
                 meets_credited_difficulty: hash_meets_channel_target,
             },
@@ -1715,13 +1745,15 @@ impl MiningChannels {
             "SV2 share on channel {}: meets channel target {meets_channel_target}",
             submission.channel_id
         );
-        frames.extend(self.token_win_frames(
-            submission.channel_id,
-            submission.job_id,
-            &job,
-            &header,
-            &coinbase,
-        )?);
+        if let Some(coinbase) = &coinbase {
+            frames.extend(self.token_win_frames(
+                submission.channel_id,
+                submission.job_id,
+                &job,
+                &header,
+                coinbase,
+            )?);
+        }
         Ok(frames)
     }
 }
@@ -1901,26 +1933,6 @@ fn initial_difficulty(
 /// channels on one connection.
 fn standard_enonce2(channel_id: u32) -> [u8; 8] {
     u64::from(channel_id).to_le_bytes()
-}
-
-/// Merkle root a standard channel mines: the job's coinbase with the
-/// channel's full 12-byte extranonce, folded with the template branches.
-fn standard_merkle_root(
-    job: &JobDetails,
-    enonce1_hex: &str,
-    enonce2: &[u8; 8],
-) -> Result<TxMerkleNode, String> {
-    let coinbase = build_coinbase_from_components(
-        &job.coinbase1,
-        enonce1_hex,
-        &hex::encode(enonce2),
-        &job.coinbase2,
-    )
-    .map_err(|error| error.to_string())?;
-    Ok(compute_merkle_root_from_branches(
-        coinbase.compute_txid(),
-        &job.template_merkle_branches,
-    ))
 }
 
 fn u256(bytes: &[u8]) -> Result<U256<'_>, String> {

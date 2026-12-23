@@ -195,7 +195,7 @@ pub(crate) async fn handle_submit<'a, D: DifficultyAdjusterTrait>(
             job: &job,
             header: validation_result.header,
             block_hash,
-            coinbase: &validation_result.coinbase,
+            coinbase: Some(&validation_result.coinbase),
             share: stratum_share.clone(),
             meets_credited_difficulty: hash_meets_session_difficulty,
         },

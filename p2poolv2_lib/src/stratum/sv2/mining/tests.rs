@@ -11,15 +11,16 @@ use crate::stratum::difficulty_adjuster::share_difficulty_ceiling;
 use crate::stratum::merge_disclosure::{LineLog, MergeMiningLogs};
 use crate::stratum::sv2::session::encode_message;
 use crate::stratum::work::block_template::BlockTemplate;
+use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::stratum::work::prepared_notify::PreparedNotifyParamsBuilder;
 #[cfg(feature = "stratum-v1")]
 use crate::stratum::work::prepared_notify::build_notify_from_prepared;
 use crate::stratum::work::tracker::start_tracker_actor;
-use crate::test_utils::{make_test_share_address, setup_test_chain_store_handle};
 #[cfg(not(feature = "sim"))]
-use crate::test_utils::{solve_job, test_bch_prepared_with_tree_payees};
+use crate::test_utils::test_bch_prepared_with_tree_payees;
+use crate::test_utils::{make_test_share_address, setup_test_chain_store_handle};
 use crate::test_utils::{
-    test_bch_custom_job, test_bch_custom_job_with_prefix, test_bch_prepared,
+    solve_job, test_bch_custom_job, test_bch_custom_job_with_prefix, test_bch_prepared,
     test_bch_prepared_for_template, test_bch_prepared_with_payee_count,
     test_bch_prepared_with_tokens, test_bch_solve_custom_job, test_bch_stratum_context,
     test_merge_token_set,
@@ -1342,6 +1343,14 @@ async fn standard_channel_mines_the_merkle_root_it_is_sent() {
     assert_eq!(frame_type(&accepted[0]), MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS);
     let emission = emissions_rx.try_recv().unwrap();
     assert_eq!(emission.header, header);
+    // The root the device was given is the one the share's own coinbase has.
+    assert_eq!(
+        compute_merkle_root_from_branches(
+            emission.bitcoin_coinbase.compute_txid(),
+            &emission.template_merkle_branches,
+        ),
+        header.merkle_root
+    );
 }
 
 #[tokio::test]
@@ -2707,11 +2716,12 @@ async fn an_extended_channel_mining_a_declared_job_on_the_parent_stays_open() {
     let parent = BlockHash::from_str(&too_large.template().previousblockhash).unwrap();
     let tracker = Arc::clone(&channels.ctx.tracker_handle);
     let declared_job = HeldJob::new(tracker.get_next_declared_job_id(), &tracker);
-    channels
-        .channels
-        .get_mut(&1)
-        .unwrap()
-        .insert_job(declared_job, (parent, 0x207f_ffff), true);
+    channels.channels.get_mut(&1).unwrap().insert_job(
+        declared_job,
+        (parent, 0x207f_ffff),
+        true,
+        None,
+    );
 
     let frames = channels.on_template(&too_large).await;
 
@@ -2777,13 +2787,76 @@ async fn a_standard_channel_gets_templates_an_open_extended_channel_cannot_carry
         .tracker_handle
         .get_job(channel.jobs[&job.job_id].held.id())
         .unwrap();
-    let merkle_root = standard_merkle_root(
-        &tracker_job,
+    let coinbase = build_coinbase_from_components(
+        &tracker_job.coinbase1,
         &channel.session.enonce1_hex,
-        &channel.standard_enonce2,
+        &hex::encode(channel.standard_enonce2),
+        &tracker_job.coinbase2,
     )
     .unwrap();
+    let merkle_root = compute_merkle_root_from_branches(
+        coinbase.compute_txid(),
+        &tracker_job.template_merkle_branches,
+    );
     assert_eq!(job.merkle_root.as_bytes(), merkle_root.as_byte_array());
+}
+
+/// A `SubmitSharesExtended` on a standard channel names its own extranonce,
+/// not the one behind the merkle root the channel was given: the share that
+/// comes of it is hashed on the coinbase it carries.
+#[tokio::test]
+async fn an_extranonce_named_on_a_standard_channel_is_the_one_hashed() {
+    let (ctx, mut emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let mut open = binary_sv2::to_bytes(OpenStandardMiningChannel {
+        request_id: 1,
+        user_identity: bch_identity().as_str().try_into().unwrap(),
+        nominal_hash_rate: 1.0e15,
+        max_target: U256::new(&[0xff; 32]).unwrap(),
+    })
+    .unwrap();
+    channels
+        .handle(
+            MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL,
+            &mut open,
+            Some(test_bch_prepared()),
+        )
+        .await
+        .unwrap();
+    let channel = &channels.channels[&1];
+    let (job_id, channel_job) = channel.jobs.first_key_value().unwrap();
+    let given_root = channel_job.merkle_root.unwrap();
+    let tracker_job = channels
+        .ctx
+        .tracker_handle
+        .get_job(channel_job.held.id())
+        .unwrap();
+    let solved = solve_job(
+        &tracker_job,
+        &channel.session.enonce1_hex,
+        "0909090909090909",
+    );
+    let mut submit = binary_sv2::to_bytes(SubmitSharesExtended {
+        channel_id: 1,
+        sequence_number: 1,
+        job_id: *job_id,
+        nonce: solved.header.nonce,
+        ntime: solved.header.time,
+        version: solved.header.version.to_consensus() as u32,
+        extranonce: B032::new(&[9u8; 8]).unwrap(),
+    })
+    .unwrap();
+
+    let reply = channels
+        .handle(MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED, &mut submit, None)
+        .await
+        .unwrap();
+
+    assert_eq!(frame_type(&reply[0]), MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS);
+    let emission = emissions.try_recv().unwrap();
+    assert_eq!(emission.header, solved.header);
+    assert_eq!(emission.bitcoin_coinbase, solved.coinbase);
+    assert_ne!(emission.header.merkle_root, given_root);
 }
 
 /// Stratum V1 has no 64 KiB field limit: both coinbase parts match the

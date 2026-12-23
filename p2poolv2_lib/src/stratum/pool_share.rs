@@ -287,7 +287,11 @@ pub(crate) struct PoolShare<'a> {
     pub job: &'a JobDetails,
     pub header: Header,
     pub block_hash: BlockHash,
-    pub coinbase: &'a bitcoin::Transaction,
+    /// The coinbase the share was mined on. `None` for a hash that meets no
+    /// target of its job ([`JobDetails::meets_a_target`]), which the share
+    /// chain has no use for: most submissions are such, and a coinbase paying
+    /// thousands of miners costs more to build than all else they need.
+    pub coinbase: Option<&'a bitcoin::Transaction>,
     pub share: SimplePplnsShare,
     /// Whether the share's hash meets the difficulty it is credited at: the
     /// SV1 session difficulty or the SV2 channel target. Never opened by
@@ -330,19 +334,20 @@ pub(crate) async fn emit_pool_share(
 ///
 /// The share commitment carries the ASERT-computed pool target (bits), and on
 /// Bitcoin Cash the declared coinbase layout. A job without a commitment (no
-/// miner share address) has nothing to emit. Returns whether the share was
-/// emitted.
+/// miner share address) has nothing to emit, nor has a hash that meets no
+/// target of its job and so comes without its coinbase. Returns whether the
+/// share was emitted.
 async fn emit_share_chain_share(
     stratum_context: &StratumContext,
     pool_share: PoolShare<'_>,
 ) -> Result<bool, Error> {
     let job = pool_share.job;
-    let Some(commitment) = &job.share_commitment else {
+    let (Some(commitment), Some(coinbase)) = (&job.share_commitment, pool_share.coinbase) else {
         return Ok(false);
     };
     let pool_target = bitcoin::Target::from_compact(commitment.bits);
     if !pool_target.is_met_by(pool_share.block_hash) {
-        emit_weak_share(stratum_context, &pool_share, commitment);
+        emit_weak_share(stratum_context, &pool_share, commitment, coinbase);
         debug!(
             "Share does not meet pool difficulty, not emitting to share chain: hash {} target {:?}",
             pool_share.block_hash, commitment.bits
@@ -353,10 +358,8 @@ async fn emit_share_chain_share(
     // coinbase this pool builds ends with the commitment, so a failure is a
     // malformed job, not the miner's fault: log it and keep the share off the
     // share chain. Hashrate and vardiff accounting still run in the caller.
-    let coinbase_proof = match CoinbaseProof::from_coinbase(
-        pool_share.coinbase,
-        commitment.share_witness_root,
-    ) {
+    let coinbase_proof = match CoinbaseProof::from_coinbase(coinbase, commitment.share_witness_root)
+    {
         Ok(coinbase_proof) => coinbase_proof,
         Err(error) => {
             error!(
@@ -373,7 +376,7 @@ async fn emit_share_chain_share(
             blocktemplate: job.blocktemplate.clone(),
             share_commitment: commitment.clone(),
             template_merkle_branches: job.template_merkle_branches.clone(),
-            bitcoin_coinbase: pool_share.coinbase.clone(),
+            bitcoin_coinbase: coinbase.clone(),
             coinbase_proof,
             share_transactions: Arc::clone(&job.share_transactions),
             weak_shares: Arc::clone(&job.weak_shares),
@@ -399,6 +402,7 @@ fn emit_weak_share(
     stratum_context: &StratumContext,
     pool_share: &PoolShare<'_>,
     commitment: &ShareCommitment,
+    coinbase: &bitcoin::Transaction,
 ) {
     let (Some(weak_share_tx), Some(weak_target)) =
         (&stratum_context.weak_share_tx, pool_share.job.weak_target)
@@ -408,7 +412,7 @@ fn emit_weak_share(
     if !weak_target.is_met_by(pool_share.block_hash) {
         return;
     }
-    let Some(weak_share) = build_weak_share(pool_share, commitment) else {
+    let Some(weak_share) = build_weak_share(pool_share, commitment, coinbase) else {
         return;
     };
     if weak_share_tx
@@ -432,18 +436,18 @@ fn emit_weak_share(
 pub(crate) fn build_weak_share(
     pool_share: &PoolShare<'_>,
     commitment: &ShareCommitment,
+    coinbase: &bitcoin::Transaction,
 ) -> Option<WeakShare> {
     let coinbase_proof =
-        CoinbaseProof::from_coinbase(pool_share.coinbase, commitment.share_witness_root).ok()?;
+        CoinbaseProof::from_coinbase(coinbase, commitment.share_witness_root).ok()?;
     let header = ShareHeader::from_commitment_and_header(
         commitment.clone(),
         pool_share.header,
         u64::from(pool_share.job.blocktemplate.height),
         coinbase_proof,
     );
-    let coinbase_script_sig = pool_share.coinbase.input.first()?.script_sig.clone();
-    let coinbase_value = pool_share
-        .coinbase
+    let coinbase_script_sig = coinbase.input.first()?.script_sig.clone();
+    let coinbase_value = coinbase
         .output
         .iter()
         .map(|output| output.value.to_sat())

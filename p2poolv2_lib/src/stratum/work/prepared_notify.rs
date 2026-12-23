@@ -92,17 +92,17 @@ const MERGE_MINING_ROOT_FIELDS_LENGTH: usize = 32 + 1 + 4;
 const COINBASE_BYTES_BEFORE_SCRIPT_SIG: usize = 4 + 1 + 36 + 1;
 
 /// The bytes of a commitment's root, `h` and salt, as output 0 carries them.
-fn merge_mining_root_fields(commitment: &MergeMiningCommitment) -> String {
+fn merge_mining_root_fields(commitment: &MergeMiningCommitment) -> Vec<u8> {
     let mut fields = Vec::with_capacity(MERGE_MINING_ROOT_FIELDS_LENGTH);
     fields.extend_from_slice(&commitment.root);
     fields.push(commitment.height);
     fields.extend_from_slice(&commitment.salt.to_le_bytes());
-    hex::encode(fields)
+    fields
 }
 
-/// Where a miner's token root goes in coinbase2's static middle: the hex
-/// offset of the root, `h` and salt of output 0, which the coinbase was
-/// built with as `placeholder`.
+/// Where a miner's token root goes in coinbase2's static middle: the offset
+/// of the root, `h` and salt of output 0, which the coinbase was built with
+/// as `placeholder`.
 ///
 /// Output 0 follows the coinbase's fixed-shape head
 /// (`COINBASE_BYTES_BEFORE_SCRIPT_SIG`, the scriptSig, the sequence and a
@@ -112,7 +112,7 @@ fn merge_mining_root_fields(commitment: &MergeMiningCommitment) -> String {
 fn merge_mining_root_offset(
     coinbase: &bitcoin::Transaction,
     coinbase1: &str,
-    coinbase2_middle: &str,
+    coinbase2_middle: &[u8],
     placeholder: &MergeMiningCommitment,
 ) -> Result<usize, WorkError> {
     let script_sig_length = coinbase
@@ -125,14 +125,11 @@ fn merge_mining_root_offset(
     let middle_start = coinbase1.len() / HEX_PER_BYTE
         + super::coinbase::EXTRANONCE_SEPARATOR.len()
         + NSECS_PUSH_HEX_LENGTH / HEX_PER_BYTE;
-    let offset = root
-        .checked_sub(middle_start)
-        .map(|bytes| bytes * HEX_PER_BYTE)
-        .ok_or_else(|| WorkError {
-            message: "the merge-mining output is not in coinbase2".to_string(),
-        })?;
+    let offset = root.checked_sub(middle_start).ok_or_else(|| WorkError {
+        message: "the merge-mining output is not in coinbase2".to_string(),
+    })?;
     let expected = merge_mining_root_fields(placeholder);
-    if coinbase2_middle.get(offset..offset + expected.len()) != Some(expected.as_str()) {
+    if coinbase2_middle.get(offset..offset + expected.len()) != Some(expected.as_slice()) {
         return Err(WorkError {
             message:
                 "coinbase2 does not carry the merge-mining output where each miner's root goes"
@@ -143,8 +140,8 @@ fn merge_mining_root_offset(
 }
 
 /// Split coinbase2 around its per-miner parts -- the nsecs push at the front
-/// and the commitment hash before the locktime -- into the static middle and
-/// the locktime.
+/// and the commitment hash before the locktime -- into the bytes of the
+/// static middle and the hex of the locktime.
 ///
 /// Checks the layout before slicing: the nsecs push opens coinbase2, and the
 /// commitment output's opcodes and `dummy_commitment_hex` sit right before the
@@ -154,7 +151,7 @@ fn merge_mining_root_offset(
 fn split_coinbase2(
     coinbase2: &str,
     dummy_commitment_hex: &str,
-) -> Result<(Arc<str>, String), WorkError> {
+) -> Result<(Arc<[u8]>, String), WorkError> {
     let minimum_length = NSECS_PUSH_HEX_LENGTH
         + COMMITMENT_SCRIPT_OPCODES_HEX.len()
         + COMMITMENT_HASH_HEX_LENGTH
@@ -177,10 +174,13 @@ fn split_coinbase2(
         });
     }
 
-    Ok((
-        Arc::from(&coinbase2[NSECS_PUSH_HEX_LENGTH..commitment_start]),
-        coinbase2[locktime_start..].to_string(),
-    ))
+    let middle =
+        hex::decode(&coinbase2[NSECS_PUSH_HEX_LENGTH..commitment_start]).map_err(|error| {
+            WorkError {
+                message: format!("coinbase2 is not hex: {error}"),
+            }
+        })?;
+    Ok((middle.into(), coinbase2[locktime_start..].to_string()))
 }
 
 /// Donations a miner may choose: 0 to [`MAX_BITCOIN_CASH_CUT`] in steps of
@@ -372,10 +372,10 @@ pub struct PreparedNotifyParams {
     template: Arc<BlockTemplate>,
     /// Static coinbase1 hex (identical for all miners)
     coinbase1: String,
-    /// Coinbase2 hex between the nsecs push and the commitment hash bytes:
+    /// Coinbase2 bytes between the nsecs push and the commitment hash bytes:
     /// [pool_sig][sequence][outputs..][padding output][commitment output header]
-    /// Every job built on these params shares it ([`Coinbase2`]).
-    coinbase2_middle: Arc<str>,
+    /// Every job built on these params shares them ([`Coinbase2`]).
+    coinbase2_middle: Arc<[u8]>,
     /// Coinbase2 hex after the commitment hash bytes: the locktime.
     coinbase2_locktime: String,
     /// Merkle branches for the template transactions (excluding coinbase).
@@ -398,7 +398,7 @@ pub struct PreparedNotifyParams {
     /// donation, then the node's fee, each to the script the coinbase pays
     /// it to.
     merge_token_split: TokenSplit,
-    /// Hex offset in `coinbase2_middle` of output 0's root, `h` and salt,
+    /// Offset in `coinbase2_middle` of output 0's root, `h` and salt,
     /// which each miner's job replaces with their own. Set with
     /// `merge_tokens`.
     merge_mining_offset: Option<usize>,
@@ -998,11 +998,11 @@ impl PreparedNotifyParams {
     pub(crate) fn coinbase_part_lengths(&self) -> (usize, usize) {
         (
             self.coinbase1.len() / HEX_PER_BYTE,
-            (NSECS_PUSH_HEX_LENGTH
-                + self.coinbase2_middle.len()
-                + COMMITMENT_HASH_HEX_LENGTH
-                + self.coinbase2_locktime.len())
-                / HEX_PER_BYTE,
+            self.coinbase2_middle.len()
+                + (NSECS_PUSH_HEX_LENGTH
+                    + COMMITMENT_HASH_HEX_LENGTH
+                    + self.coinbase2_locktime.len())
+                    / HEX_PER_BYTE,
         )
     }
 }
@@ -1781,21 +1781,21 @@ fn get_commitment_hex(
 /// and the middle and locktime every miner shares.
 ///
 /// With `merge_mining` the miner's own output 0 fields replace those at that
-/// hex offset of the middle. Only the hex up to there is the miner's own; the
-/// payouts after it stay shared.
+/// offset of the middle. Only what is before them becomes the miner's own;
+/// the payouts after them stay shared.
 fn build_per_miner_coinbase2(
     commitment_hash_hex: &str,
     nsecs: u64,
-    coinbase2_middle: &Arc<str>,
-    merge_mining: Option<(usize, &str)>,
+    coinbase2_middle: &Arc<[u8]>,
+    merge_mining: Option<(usize, &[u8])>,
     coinbase2_locktime: &str,
 ) -> Coinbase2 {
     // nsecs push: 0x08 opcode + 8 bytes LE
     let mut head = format!("08{}", hex::encode(nsecs.to_le_bytes()));
     let mut shared_start = 0;
     if let Some((offset, fields)) = merge_mining {
-        head.push_str(&coinbase2_middle[..offset]);
-        head.push_str(fields);
+        head.push_str(&hex::encode(&coinbase2_middle[..offset]));
+        head.push_str(&hex::encode(fields));
         shared_start = offset + fields.len();
     }
     Coinbase2::new(
@@ -1947,7 +1947,7 @@ pub(crate) fn insert_miner_job(
         &prepared.coinbase2_middle,
         miner_root
             .as_ref()
-            .map(|(offset, fields)| (*offset, fields.as_str())),
+            .map(|(offset, fields)| (*offset, fields.as_slice())),
         &prepared.coinbase2_locktime,
     );
 
