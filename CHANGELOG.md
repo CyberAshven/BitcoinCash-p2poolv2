@@ -832,6 +832,20 @@ genesis re-pin.
 
 ### Fixed
 
+- Memory and CPU of a node with many miners, or with one that submits fast
+  (#267). No share-chain rule or wire change.
+  - A Stratum V2 channel's job leaves the node's job table when the channel
+    drops it, closes or loses its connection. Each stayed 15 to 30 minutes,
+    long after its channel stopped taking work on it. With 10,000 miners and
+    95 jobs a miner the node used 5,373 MiB and grew with every job; it now
+    stops at 984 MiB.
+  - Miners' jobs on one template share its payouts instead of holding a copy
+    of the coinbase text each, about 68 KB a job with a thousand payees.
+  - The duplicate check looks a hash up instead of searching a list, and
+    remembers only hashes that can earn something. A miner sending 6,799
+    submissions a second cost 112 microseconds for each, more the longer it
+    went on; one costs 14 now. A hash below every target is answered
+    `difficulty-too-low` again when it is repeated, not `duplicate-share`.
 - A Bitcoin Cash template is trimmed when it has no room for a miner paid
   alone. When the PPLNS window pays no entry, each miner's coinbase pays that
   miner alone and can be 128 bytes larger than the node's own. Only the
