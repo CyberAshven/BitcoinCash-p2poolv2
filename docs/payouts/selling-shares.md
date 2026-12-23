@@ -92,6 +92,14 @@ on-chain contract costs a few hundred satoshis. Upstream's Lightning example
 is kept as background:
 [Shares for Lightning bitcoin](../atomic-swap/p2pool-2-lightinig-example.md).
 
+## Selling an address's income instead
+
+A miner whose payout address is a contract owned by an NFT could sell all of
+its income by selling the NFT, in one Bitcoin Cash transaction and with an
+ordinary wallet:
+[Owning payouts with an NFT](owning-payouts-with-an-nft.md), a design with a
+tested script and no tool yet.
+
 ## Marketplace application
 
 Upstream's mock-up page has headings only (miner and marketplace views). There
