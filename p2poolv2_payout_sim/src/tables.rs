@@ -141,6 +141,8 @@ pub enum Table {
     WeakAsksConstants,
     /// Proposal: attacks on the asks.
     WeakAsksAttacks,
+    /// The includer's cut at both ends of the weak budget.
+    IncluderCutBudget,
     /// Study: the weak ratio's path from genesis under each rule.
     WeakAsksGenesis,
     /// Study: a big miner joining or leaving at the minimum under each rule.
@@ -165,7 +167,7 @@ pub enum Table {
 
 impl Table {
     /// Every table, in the order of the default run.
-    pub const ALL: [Table; 38] = [
+    pub const ALL: [Table; 39] = [
         Table::Designs,
         Table::Hashrate,
         Table::Pool,
@@ -195,6 +197,7 @@ impl Table {
         Table::WeakAsksMixes,
         Table::WeakAsksConstants,
         Table::WeakAsksAttacks,
+        Table::IncluderCutBudget,
         Table::WindowCap,
         Table::Storage,
         Table::WeakAsksGenesis,
@@ -238,6 +241,7 @@ impl Table {
             Table::WeakAsksMixes => "weak-asks-mixes",
             Table::WeakAsksConstants => "weak-asks-constants",
             Table::WeakAsksAttacks => "weak-asks-attacks",
+            Table::IncluderCutBudget => "includer-cut-budget",
             Table::WeakAsksGenesis => "weak-asks-genesis",
             Table::WeakAsksBigMiner => "weak-asks-big-miner",
             Table::WeakAsksRules => "weak-asks-rules",
@@ -326,6 +330,9 @@ impl Table {
             Table::WeakAsksConstants => {
                 "Proposal: the asks' constants, each varied alone (pool 30% of ten times today's hashrate)"
             }
+            Table::IncluderCutBudget => {
+                "INCLUDER_CUT in a small pool and at both ends of the weak budget"
+            }
             Table::WeakAsksAttacks => {
                 "Proposal: attacks on the asks (band-weak-levels, weak work, 50% industrial)"
             }
@@ -392,6 +399,7 @@ impl Table {
             Table::WeakAsksMixes => ask_study::weak_asks_mixes(base),
             Table::WeakAsksConstants => ask_study::weak_asks_constants(base),
             Table::WeakAsksAttacks => ask_study::weak_asks_attacks(base),
+            Table::IncluderCutBudget => ask_study::includer_cut_budget(base),
             Table::WeakAsksGenesis => ask_paths::genesis(base),
             Table::WeakAsksBigMiner => ask_paths::big_miner(base),
             Table::WeakAsksRules => ask_paths::steady(base),
