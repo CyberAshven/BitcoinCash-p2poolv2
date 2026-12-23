@@ -12,12 +12,15 @@
 
 use crate::asks::{AskRule, WeakAsks};
 use crate::constants::{MINI_CEILING_DIFFICULTY, WEAK_FILL_MAX};
-use crate::miners::MinerMix;
+use crate::miners::{MinerKind, MinerMix};
 use crate::report::{
     income_ratio, markdown_table, optional, percent, pool_percent, rounded, two_decimals,
 };
 use crate::scenario::{Report, Scenario};
-use crate::study::{ScaleLever, lever_scenario, scale_scenario, smallest_regular_miner};
+use crate::study::{
+    REFUSING_FRACTIONS, ScaleLever, coalition_gain, lever_scenario, refusing_asic_gain,
+    run_refusing_groups, scale_scenario, signed_percent, smallest_regular_miner, vs_fair,
+};
 use crate::tables::{run_scenarios, weak_ratio};
 
 /// Pool sizes of the ask tables, as parts of Bitcoin Cash's hashrate.
@@ -62,6 +65,31 @@ const NEVER_ASKING: [f64; 4] = [0.5, 0.9, 0.97, 0.99];
 /// Fractions of chain shares from nodes that carry no asking weak share, in
 /// the attack table.
 const CENSORING_SHARES: [f64; 4] = [0.25, 0.5, 0.75, 0.9];
+
+/// `INCLUDER_CUT` values of the budget table: the rule's 1% and below.
+const BUDGET_INCLUDER_CUTS: [f64; 4] = [0.0, 0.0025, 0.005, 0.01];
+
+/// Bitcoin Cash's hashrate over today's in the share count table: Bitcoin's.
+const BITCOIN_LEVEL_MULTIPLE: f64 = 270.0;
+
+/// How many times today's weak shares a share the share count table credits:
+/// today's 32, the asks' ceiling of 320, and that ceiling in each of 10, 100
+/// and 1,000 share chains nested under one.
+const SHARE_COUNT_TIMES: [u64; 5] = [1, 10, 100, 1_000, 10_000];
+
+/// The miner mixes of the budget table: half the hashrate on industrial
+/// machines, and nearly all of it.
+const BUDGET_MIXES: [MinerMix; 2] = [MinerMix::HalfIndustrial, MinerMix::AlmostAllIndustrial];
+
+/// The pools of the budget table, each with the Bitcoin Cash hashrate over
+/// today's, the pool's part of it and its weak share rule: a small pool,
+/// where farms mine heavier shares than the minimum and pay no cut, and a
+/// large one at both ends of the weak budget.
+const BUDGET_POOLS: [(f64, f64, WeakRule); 3] = [
+    (1.0, 0.01, WeakRule::Today),
+    (ASK_STUDY_MULTIPLE, 0.30, WeakRule::Today),
+    (ASK_STUDY_MULTIPLE, 0.30, WeakRule::AtTheCeiling),
+];
 
 /// How a row's weak shares are steered.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -358,6 +386,118 @@ pub fn weak_asks_attacks(base: &Scenario) -> String {
         );
     });
     ask_table(&["Attack", "Its part", "BCH hashrate, pool"], rows)
+}
+
+/// What more credited work alone does for a small miner at Bitcoin's
+/// hashrate: the rules as they are with up to 10,000 times today's weak
+/// shares a share, as many as chains nested under the share chain would add
+/// between them. No node could check these counts; the table asks what they
+/// would be worth.
+pub fn share_count_limit(base: &Scenario) -> String {
+    let rows = ASK_POOL_FRACTIONS
+        .into_iter()
+        .flat_map(|fraction| {
+            SHARE_COUNT_TIMES.into_iter().map(move |times| {
+                (
+                    vec![pool_percent(fraction), format!("x{times}")],
+                    lever_scenario(
+                        base,
+                        BITCOIN_LEVEL_MULTIPLE,
+                        fraction,
+                        ScaleLever::WeakShares(times),
+                    ),
+                )
+            })
+        })
+        .collect();
+    ask_table(&["Pool", "Weak shares over today's"], rows)
+}
+
+/// What the includer's cut costs the home miners, and what refusing to carry
+/// others' weak shares earns at each cut, in a small pool and in a large one
+/// at 32 and at 320 weak shares a share.
+///
+/// The asks' own queue has no refusing nodes, so the upper end runs a fixed
+/// `WEAK_FILL` of 320, where the asks settle in such a pool.
+pub fn includer_cut_budget(base: &Scenario) -> String {
+    let groups: Vec<Scenario> = BUDGET_POOLS
+        .into_iter()
+        .flat_map(|(multiple, fraction, rule)| {
+            BUDGET_MIXES.into_iter().flat_map(move |mix| {
+                BUDGET_INCLUDER_CUTS.into_iter().map(move |cut| Scenario {
+                    mix,
+                    includer_cut: cut,
+                    ..ruled_scenario(base, multiple, fraction, rule)
+                })
+            })
+        })
+        .collect();
+    let reports = run_refusing_groups(&groups);
+    let rows: Vec<Vec<String>> = reports
+        .chunks(REFUSING_FRACTIONS.len())
+        .map(|group| budget_row(&group[0], &group[1], &group[2]))
+        .collect();
+    let headers = [
+        "BCH hashrate",
+        "Pool",
+        "Mix",
+        "Hashrate at the minimum",
+        "Weak a share",
+        "INCLUDER_CUT",
+        "Home miners pay",
+        "Home miners get back",
+        "Home miners, net",
+        "Bitaxe vs fair",
+        "Lone refuser gains",
+        "50% refusing gain",
+        "90% refusing gain",
+        "Bitaxe vs fair, 90% refusing",
+    ];
+    markdown_table(&headers, &rows)
+}
+
+/// One row of the budget table: the run where every node carries, and the
+/// ones where half and nine tenths of the hashrate refuse.
+fn budget_row(all_carry: &Report, half_refuse: &Report, most_refuse: &Report) -> Vec<String> {
+    let (paid, received) = home_cuts(all_carry);
+    let weak = all_carry.home_chain().weak.unwrap_or_default();
+    vec![
+        format!("x{}", all_carry.scenario.hashrate_multiple),
+        percent(all_carry.scenario.pool_fraction),
+        all_carry.scenario.mix.name().to_string(),
+        percent(all_carry.home_chain().minimum_hashrate_fraction),
+        rounded(weak.carried_per_share),
+        percent(all_carry.scenario.includer_cut),
+        three_decimals_percent(paid),
+        three_decimals_percent(received),
+        format!("{:+.3}%", (received - paid) * 100.0),
+        format!("{:.3}", vs_fair(all_carry, 0)),
+        signed_percent(refusing_asic_gain(all_carry, all_carry)),
+        optional(coalition_gain(half_refuse, all_carry), signed_percent),
+        optional(coalition_gain(most_refuse, all_carry), signed_percent),
+        format!("{:.3}", vs_fair(most_refuse, 0)),
+    ]
+}
+
+/// What the home miners pay in includer cuts and what their own shares
+/// receive as carriers, each as a part of their fair income.
+fn home_cuts(report: &Report) -> (f64, f64) {
+    let (fair, paid, received) = report
+        .classes
+        .iter()
+        .filter(|class| class.kind == MinerKind::Home)
+        .fold((0.0, 0.0, 0.0), |(fair, paid, received), class| {
+            (
+                fair + class.fair_income_per_month,
+                paid + class.includer_paid_per_month,
+                received + class.includer_received_per_month,
+            )
+        });
+    (paid / fair, received / fair)
+}
+
+fn three_decimals_percent(fraction: f64) -> String {
+    format!("{:.3}%", fraction * 100.0)
 }
 
 #[cfg(test)]

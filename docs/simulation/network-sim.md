@@ -68,9 +68,10 @@ Earlier rules: [Rule history](../sharechain/rule-history.md).
 
 ## Measured and estimated
 
-Nothing here is measured on a running pool. Share, coinbase and message
-sizes and the payee counts at each limit are counted exactly, from this
-repository's encoders and the hybrid rule's byte counts. Stale, uncle and
+The simulated figures are not measured on a running pool; what a running one
+shows is in [Against the chipnet chain](#against-the-chipnet-chain). Share,
+coinbase and message sizes and the payee counts at each limit are counted
+exactly, from this repository's encoders and the hybrid rule's byte counts. Stale, uncle and
 orphan rates, propagation times and P2Pool's bytes per node are simulated
 under assumed link distributions; the bandwidth assumptions audit plans the
 real-world check (`bch-btc-assumptions-audit.md`, M2: chipnet nodes with
@@ -619,6 +620,35 @@ The study did not run real nodes at these sizes (the costs are measured,
 the network is modelled), did not measure deep forks, header sync of a wide
 DAG or uncles deeper than 3, and takes a small node as 5 times slower than
 the desktop without measuring one.
+
+## Against the chipnet chain
+
+The last 8,700 shares of the live chipnet share chain on 2026-12-23 (heights
+35,261 to 43,960, 24.1 hours), read from a node's `/shares` and `/share`
+endpoints. The pool was small: three payout addresses, most of it one 3 TH/s
+machine, on nodes about 90 ms apart.
+
+| | Simulated | Chipnet |
+|---|---:|---:|
+| Share interval | 10 s | 9.98 s |
+| Uncles, on blocks at normal difficulty | 2.05 to 4.80% at 10 to 150 ms | 3.7% (277 of 7,494) |
+| Uncles, on minimum-difficulty blocks | not modelled | 53% (1,679 of 3,162) |
+| Uncles, all shares | | 18.4% |
+| Weak shares that expired | 0% while most nodes carry | 1, against 2,980 carried |
+
+The share timing and the uncle rate at normal difficulty are what the
+simulators give. The rest of the uncles come from chipnet's
+minimum-difficulty blocks, which mainnet does not have. A node keeps a miner
+on heavier shares once it would find more than 4 shares a pool block, and
+counts pool blocks at the block's own difficulty. At difficulty 1 that limit
+is out of reach, so every miner drops to the share chain's minimum, up to 64
+times easier than its usual shares, until the block is found: a sixth of the
+shares came in such bursts, many of them a second or less apart. A simulator
+result should be compared with chipnet shares on normal blocks only.
+
+This says nothing about payout swings. Three addresses cannot show them, and
+the machines there make enough full shares that a share carried 0.1 weak
+shares on average. That needs many small miners of mixed sizes.
 
 ## Code
 

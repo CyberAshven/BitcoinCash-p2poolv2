@@ -249,6 +249,20 @@ stays at fair at every cut; a lone non-carrying node loses its includer
 income, 0.99 of fair at a 1% cut, 0.98 at 2% and 0.95 at 5%. Study #85 set
 the rule at 1%.
 
+`--scenario includer-cut-budget`. Should the cut fall as the weak budget
+grows, and does it move pay from home miners to industrial ones?
+
+It does not depend on the budget: at 34.5 and at 346 weak shares a share
+the home miners of a pool at 30% of ten times today's hashrate pay 1.0% and
+get 1.0% back, because every miner there mines at the minimum and finds its
+part of the carriers. It leaks only where farms mine heavier shares: they
+pay no cut, but receive it on the shares they find. In a pool at 1% of
+Bitcoin Cash that moves 0.06% of the home miners' income to the farms when
+half the hashrate is industrial and 0.60% when 99% is, where the Bitaxe
+still gets 1.07 of its fair pay. The cut is what refusing to carry costs a
+lone node, 0.8 to 1.0% of its income where all mine at the minimum; at 0 it
+costs nothing. 1% stays.
+
 ### Default payout level
 
 `--scenario levels`. Which payout level should a node default to?
@@ -440,6 +454,21 @@ nothing to 315 a share, and 99% never asking brings one that needs more to
 counts only. A share carries up to 640 weak shares, the oldest first. The
 `fill 320` rows are the rules without asks at `WEAK_FILL` 320, `WEAK_CAP`
 640 and `R_MAX` 2,560.
+
+### More credited shares at Bitcoin's hashrate
+
+`--scenario share-count-limit`. Would share chains nested under this one,
+which add credited shares no single node has to check, save a 1.2 TH/s miner
+at Bitcoin's hashrate?
+
+No. Its fair income there is 1,605 satoshis a month and the lowest payout
+level is 1,092, so it is paid at most about 1.5 times a month however often
+its work is credited. The asks' ceiling already pays it 1.47 times at 10% of
+Bitcoin Cash, bunched: 45% of its months are empty. Ten times that ceiling
+leaves 23%, which is the chance of no payment when 1.47 are expected
+(`e^-1.47`), and nothing brings it lower. Past that, more shares pay it
+less: its part of a block falls below a satoshi and rounds down to nothing,
+and at 1,000 times the ceiling it gets 0.12 of its fair pay.
 
 ### The weak ratio's path with the asks
 
@@ -1310,6 +1339,52 @@ share chain constants it reuses. It does not link `p2poolv2_lib`.
 | 10% | 2 s | 8.70% | stale parent | 4.35% | 0.00% | 194 | 24.4 | 0.21 | 0.00% | 0.99 | 0.98 | 0.99 |
 | 10% | 2 s | 8.70% | uncle carrier drops | 0.00% | 0.00% | 194 | 25.0 | 0.22 | 0.00% | 1.00 | 1.01 | 1.00 |
 | 10% | 2 s | 8.70% | both | 4.35% | 0.00% | 194 | 24.4 | 0.21 | 0.00% | 0.99 | 0.98 | 0.99 |
+
+
+### INCLUDER_CUT in a small pool and at both ends of the weak budget
+
+| BCH hashrate | Pool | Mix | Hashrate at the minimum | Weak a share | INCLUDER_CUT | Home miners pay | Home miners get back | Home miners, net | Bitaxe vs fair | Lone refuser gains | 50% refusing gain | 90% refusing gain | Bitaxe vs fair, 90% refusing |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| x1 | 1.00% | 50% industrial | 50.27% | 34.4 | 0.00% | 0.000% | 0.000% | +0.000% | 1.002 | +0.00% | -0.00% | +0.06% | 0.991 |
+| x1 | 1.00% | 50% industrial | 50.27% | 34.4 | 0.25% | 0.243% | 0.228% | -0.016% | 1.002 | -0.23% | -0.04% | +0.05% | 0.992 |
+| x1 | 1.00% | 50% industrial | 50.27% | 34.4 | 0.50% | 0.487% | 0.455% | -0.031% | 1.002 | -0.45% | -0.09% | +0.04% | 0.993 |
+| x1 | 1.00% | 50% industrial | 50.27% | 34.4 | 1.00% | 0.973% | 0.911% | -0.062% | 1.001 | -0.91% | -0.18% | +0.03% | 0.995 |
+| x1 | 1.00% | 99% industrial | 1.00% | 34.4 | 0.00% | 0.000% | 0.000% | +0.000% | 1.081 | +0.00% | +0.00% | +0.00% | 1.071 |
+| x1 | 1.00% | 99% industrial | 1.00% | 34.4 | 0.25% | 0.247% | 0.097% | -0.150% | 1.079 | -0.01% | -0.00% | +0.00% | 1.070 |
+| x1 | 1.00% | 99% industrial | 1.00% | 34.4 | 0.50% | 0.494% | 0.193% | -0.301% | 1.078 | -0.01% | -0.00% | +0.00% | 1.069 |
+| x1 | 1.00% | 99% industrial | 1.00% | 34.4 | 1.00% | 0.989% | 0.387% | -0.602% | 1.075 | -0.02% | -0.00% | +0.00% | 1.067 |
+| x10 | 30.00% | 50% industrial | 100.00% | 34.5 | 0.00% | 0.000% | 0.000% | +0.000% | 1.000 | +0.00% | +0.00% | +0.13% | 0.988 |
+| x10 | 30.00% | 50% industrial | 100.00% | 34.5 | 0.25% | 0.243% | 0.243% | -0.000% | 1.000 | -0.24% | -0.09% | +0.11% | 0.990 |
+| x10 | 30.00% | 50% industrial | 100.00% | 34.5 | 0.50% | 0.486% | 0.485% | -0.000% | 1.000 | -0.49% | -0.18% | +0.10% | 0.991 |
+| x10 | 30.00% | 50% industrial | 100.00% | 34.5 | 1.00% | 0.971% | 0.970% | -0.001% | 1.000 | -0.97% | -0.35% | +0.07% | 0.993 |
+| x10 | 30.00% | 99% industrial | 100.00% | 34.5 | 0.00% | 0.000% | 0.000% | +0.000% | 1.000 | +0.00% | +0.00% | +0.13% | 0.988 |
+| x10 | 30.00% | 99% industrial | 100.00% | 34.5 | 0.25% | 0.243% | 0.243% | -0.000% | 1.000 | -0.24% | -0.09% | +0.11% | 0.990 |
+| x10 | 30.00% | 99% industrial | 100.00% | 34.5 | 0.50% | 0.486% | 0.485% | -0.000% | 1.000 | -0.49% | -0.18% | +0.10% | 0.991 |
+| x10 | 30.00% | 99% industrial | 100.00% | 34.5 | 1.00% | 0.971% | 0.970% | -0.001% | 1.000 | -0.97% | -0.35% | +0.07% | 0.993 |
+| x10 | 30.00% | 50% industrial | 100.00% | 346 | 0.00% | 0.000% | 0.000% | +0.000% | 1.000 | +0.00% | +0.00% | +0.14% | 0.988 |
+| x10 | 30.00% | 50% industrial | 100.00% | 346 | 0.25% | 0.249% | 0.249% | -0.000% | 1.000 | -0.21% | -0.09% | +0.12% | 0.989 |
+| x10 | 30.00% | 50% industrial | 100.00% | 346 | 0.50% | 0.499% | 0.498% | -0.000% | 1.000 | -0.41% | -0.18% | +0.11% | 0.990 |
+| x10 | 30.00% | 50% industrial | 100.00% | 346 | 1.00% | 0.997% | 0.996% | -0.001% | 1.000 | -0.83% | -0.36% | +0.08% | 0.993 |
+| x10 | 30.00% | 99% industrial | 100.00% | 346 | 0.00% | 0.000% | 0.000% | +0.000% | 1.000 | +0.00% | +0.00% | +0.14% | 0.988 |
+| x10 | 30.00% | 99% industrial | 100.00% | 346 | 0.25% | 0.249% | 0.249% | -0.000% | 1.000 | -0.21% | -0.09% | +0.12% | 0.989 |
+| x10 | 30.00% | 99% industrial | 100.00% | 346 | 0.50% | 0.499% | 0.498% | -0.000% | 1.000 | -0.41% | -0.18% | +0.11% | 0.990 |
+| x10 | 30.00% | 99% industrial | 100.00% | 346 | 1.00% | 0.997% | 0.996% | -0.001% | 1.000 | -0.83% | -0.36% | +0.08% | 0.993 |
+
+
+### More weak shares alone, at Bitcoin's hashrate (x270)
+
+| Pool | Weak shares over today's | Weak a share | R | Asking | Weak/s | KB/s | Smallest miner with 3 weak shares a month (TH/s) | Bitaxe weak/mo | Bitaxe pay/mo | Bitaxe empty months | Bitaxe swing | Bitaxe vs fair | ASIC weak/mo | ASIC pay/mo | ASIC empty months | ASIC swing | ASIC vs fair |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 10% | x1 | 34.5 | 34.7 | 0.00% | 3.45 | 2.86 | 32.6 | 0.097 | 0.309 | 90.70% | 3.55 | 0.94 | 8.68 | 7.58 | 0.50% | 0.49 | 0.99 |
+| 10% | x10 | 346 | 339 | 0.00% | 34.6 | 27.8 | 3.34 | 1.06 | 1.47 | 44.90% | 1.32 | 1.01 | 89.5 | 7.67 | 0.00% | 0.38 | 1.00 |
+| 10% | x100 | 3,458 | 3,374 | 0.00% | 346 | 277 | 0.335 | 10.5 | 1.52 | 23.20% | 0.86 | 1.04 | 894 | 7.64 | 0.00% | 0.36 | 1.00 |
+| 10% | x1000 | 34,577 | 33,823 | 0.00% | 3,458 | 2,766 | 0.033 | 108 | 1.24 | 29.70% | 0.96 | 0.85 | 8,959 | 7.51 | 0.20% | 0.36 | 0.98 |
+| 10% | x10000 | 346,150 | 338,031 | 0.00% | 34,615 | 27,692 | 3.3e-3 | 1,075 | 0.162 | 86.50% | 3.67 | 0.12 | 89,599 | 7.57 | 0.00% | 0.38 | 0.99 |
+| 30% | x1 | 34.5 | 34.7 | 0.00% | 3.45 | 2.86 | 97.9 | 0.028 | 0.114 | 97.00% | 6.18 | 1.04 | 2.83 | 7.31 | 6.90% | 0.70 | 0.96 |
+| 30% | x10 | 346 | 339 | 0.00% | 34.6 | 27.8 | 10.0 | 0.353 | 1.11 | 70.80% | 2.03 | 1.04 | 29.8 | 7.59 | 0.00% | 0.41 | 0.99 |
+| 30% | x100 | 3,458 | 3,374 | 0.00% | 346 | 277 | 1.01 | 3.42 | 1.41 | 32.50% | 1.19 | 0.98 | 299 | 7.69 | 0.10% | 0.37 | 1.01 |
+| 30% | x1000 | 34,577 | 33,823 | 0.00% | 3,458 | 2,766 | 0.100 | 35.9 | 1.36 | 25.50% | 0.95 | 0.94 | 2,987 | 7.28 | 0.20% | 0.38 | 0.95 |
+| 30% | x10000 | 346,150 | 338,031 | 0.00% | 34,615 | 27,692 | 0.010 | 359 | 1.02 | 35.10% | 1.17 | 0.71 | 29,862 | 7.16 | 0.00% | 0.38 | 0.94 |
 
 
 ### Study constants: WEAK_DEPTH and INCLUDER_CUT against a refusing coalition (band-weak-levels, weak work, 50% industrial)
