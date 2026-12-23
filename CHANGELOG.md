@@ -962,8 +962,20 @@ genesis re-pin.
   - The duplicate check looks a hash up instead of searching a list, and
     remembers only hashes that can earn something. A miner sending 6,799
     submissions a second cost 112 microseconds for each, more the longer it
-    went on; one costs 14 now. A hash below every target is answered
-    `difficulty-too-low` again when it is repeated, not `duplicate-share`.
+    went on. A hash below every target is answered `difficulty-too-low` again
+    when it is repeated, not `duplicate-share`.
+  - The coinbase is no longer put together for every submission and every
+    job. A job hashes it once, in place, and only a hash that meets a chain
+    target needs the whole of it. A submission cost 333 microseconds on a
+    block paying about 920 miners and 2,138 on one paying about 8,000; it
+    costs 12 to 15 now whatever the block pays. With 10,000 miners on the
+    larger block the node answered 63% of their submissions, sent the last
+    miner a new job 42 s late and used 7,537 MiB. It answers all of them now,
+    takes 2.1 s and 1,065 MiB.
+  - While a new share chain's blocks pay each miner alone, a miner's job no
+    longer hashes the whole template and every weak share again. On a full
+    15.9 MB block a new job took 25 s to reach the last of 10,000 miners, and
+    575 of them lost their connection. It takes 0.4 s now and none do.
 - A Bitcoin Cash template is trimmed when it has no room for a miner paid
   alone. When the PPLNS window pays no entry, each miner's coinbase pays that
   miner alone and can be 128 bytes larger than the node's own. Only the

@@ -90,11 +90,18 @@ there.
 Operator note: while the share chain is small and sits at its floor, a
 large miner's session difficulty is held near the share difficulty (about
 4.55) or lower, so it submits very often. That load stays on your stratum
-server and your vardiff; nothing about it reaches peers. The reference node
-answers such a submission in about 14 microseconds of processor time
+server and your vardiff; only a hash that meets a chain target reaches peers.
+The reference node answers such a submission in 12 to 15 microseconds of
+processor time, however many miners the block pays
 ([requirements.md](../../requirements.md), "Memory and CPU"). To stay that
-cheap, look a submitted hash up in constant time, remember only hashes that
-can earn a credit, and drop a job with its hashes when its channel does.
+cheap:
+
+- Look a submitted hash up in constant time, remember only hashes that can
+  earn a credit, and drop a job with its hashes when its channel does.
+- Keep the merkle root a standard channel was given with its job, and check
+  its submissions against that. Hashing a coinbase that pays thousands of
+  miners costs more than the rest of the check.
+- Build the coinbase transaction only for a hash that meets a chain target.
 
 A pool MUST NOT raise a miner's session difficulty above the share chain's
 target for that miner's jobs (the weak target's difficulty on a job at the
@@ -223,6 +230,9 @@ and worth doing better in a new implementation:
 
 ### Still open
 
-- The load of the weak share worker and of a mainnet-size coinbase on a node
-  that serves a large public pool is not measured
+- The load of the weak share worker when every miner of a large public pool
+  finds weak shares at once, as on a new share chain, is not measured
   ([requirements.md](../../requirements.md), "Memory and CPU", lists what is).
+  One check costs 0.08 ms with 1,000 miners in the window and 1.0 ms with
+  10,000 ([network-sim.md](../../simulation/network-sim.md), "What a node
+  pays to check a share").

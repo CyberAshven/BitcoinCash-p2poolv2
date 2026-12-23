@@ -70,30 +70,44 @@ The P2Poolv2 node keeps the shares of its PPLNS window (at most 120,960) and
 RocksDB's caches in memory. The size of that on a full window is not measured
 yet.
 
-What its miners add, measured with `cargo stratum-load` (see
-[tooling.md](tooling.md)) on an 8-core Ryzen 7 8845HS, one regtest node with
-an empty block template, one connection and one standard channel a miner, plain
-text:
+What its miners add depends on how many of them there are and on how many
+miners the pool's block pays, because the whole coinbase is hashed for every
+job of every miner. Measured with `cargo stratum-load` (see
+[tooling.md](tooling.md)) on an 8-core Ryzen 7 8845HS, one regtest node held
+to six threads, and 10,000 miners with a connection and a standard channel
+each. They send 3,000 submissions a second, the 18 a minute each miner's
+vardiff settles at:
 
-| Miners | Submissions a second | Node CPU | Node memory |
+| The block | Node CPU | A new job reaches the last miner after | Node memory |
 |---|---|---|---|
-| 1,000, a share every 10 s | 300 | 0.04 of a core | 63 MiB after two jobs a miner |
-| 5,000, a share every 10 s | 1,500 | 0.15 of a core | 206 MiB after two jobs a miner |
-| 10,000, a share every 10 s | 3,001 | 0.25 of a core | 428 MiB after four jobs a miner |
-| 10,000, more than one share a second | 3,000 | 0.97 of a core | 984 MiB with every channel at its 32 jobs |
-| 1, as fast as the node answers | 24,982 | 0.35 of a core | 40 MiB |
-| 100, as fast as the node answers | 245,607 | 3.46 cores | 49 MiB |
+| Empty, pays one miner | 0.25 of a core | 0.2 s | 565 MiB |
+| The same, encrypted connections | 0.36 of a core | 0.1 s | 623 MiB |
+| Full, 70,353 transactions in 15.9 MB | 0.26 of a core | 0.4 s | 1,119 MiB |
+| The same, encrypted connections | 0.33 of a core | 0.6 s | 1,164 MiB |
+| Empty, pays about 920 miners | 0.50 of a core | 0.9 s | 890 MiB |
+| Empty, pays about 7,600 miners | 1.8 cores | 2.1 s | 1,065 MiB |
 
-So plan about 100 KB of memory a miner, and CPU only for a node that serves
-thousands. A miner's vardiff settles at about 18 submissions a minute. The
-last two rows are what a new share chain at its floor does to a node: a miner
-whose difficulty is held down to the chain's submits as fast as it hashes, and
-a submission costs the node about 14 microseconds.
+So plan about 120 KB of memory a miner, and CPU only for a node that serves
+thousands. On an empty block that pays one miner, 1,000 miners took 0.04 of a
+core and 63 MiB, 5,000 took 0.15 and 206 MiB, and 10,000 took 984 MiB once
+every channel had its 32 jobs. In the last two rows the share chain moved about
+four times as fast as the 10 s a share it aims at, so the same pool costs less
+CPU on a chain that keeps its pace. At the default payout level a one-minute
+block of 0.3125 BCH pays at most about 1,790 miners, and a ten-minute block of
+3.125 BCH at most 17,886, so the last row is a large pool on ten-minute blocks.
 
-The computer ran other work at the same time, so CPU is the node's own
-processor time. Not measured: extended channels, encrypted connections, the
-weak share worker, coinbases with more than about 140 payees (building one
-job takes longer the more it pays), and mainnet-size templates.
+A miner whose difficulty is held down to a small share chain's submits as fast
+as it hashes. One doing so on one connection got 75,000 to 95,000 answers a
+second, and each cost the node 12 to 15 microseconds, whatever the block paid.
+10,000 miners joining a new share chain with 100,000 times the hash rate it
+starts at took 1.7 cores and 1,332 MiB over the first 150 s, and a new job
+reached the last of them after at most 4.1 s.
+
+CPU is the node's own processor time. Every submission was below its miner's
+difficulty: it costs the node the whole check but earns nothing. The shares and
+weak shares came from miners modelled inside the node. Not measured: extended
+channels, miners over a real network, and the weak share worker when every
+miner of a large pool finds weak shares at once, as on a new share chain.
 
 ### Ports
 

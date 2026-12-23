@@ -93,7 +93,7 @@ async fn an_emitted_share_counts_its_jobs_weak_shares_as_carried_by_this_node() 
         job: &job,
         header: found.header,
         block_hash: found.header.block_hash(),
-        coinbase: &found.coinbase,
+        coinbase: Some(&found.coinbase),
         share: SimplePplnsShare::new(
             1,
             1,
