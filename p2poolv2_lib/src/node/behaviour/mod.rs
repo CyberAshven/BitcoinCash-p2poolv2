@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 pub mod request_response;
-use crate::config::Config;
+use crate::config::{Chain, Config};
 use bitcoin::BlockHash;
 use libp2p::connection_limits;
 use libp2p::ping;
@@ -147,22 +147,10 @@ impl P2PoolBehaviour {
             kademlia: kademlia_behaviour,
             identify: identify_behaviour,
             ping: ping_behaviour,
-            request_response: RequestResponseBehaviour::with_codec(
-                ConsensusCodec,
-                protocol_versions(config.stratum.chain)
-                    .iter()
-                    .map(|&version| {
-                        (
-                            P2PoolRequestResponseProtocol::new(
-                                config.stratum.network,
-                                config.stratum.chain,
-                                genesis_hash,
-                                version,
-                            ),
-                            ProtocolSupport::Full,
-                        )
-                    }),
-                request_response_config(),
+            request_response: request_response_behaviour(
+                config.stratum.network,
+                config.stratum.chain,
+                genesis_hash,
             ),
             limits,
         };
@@ -200,6 +188,22 @@ fn ping_config() -> ping::Config {
     ping::Config::new()
         .with_interval(Duration::from_secs(PING_INTERVAL_SECS))
         .with_timeout(Duration::from_secs(PING_TIMEOUT_SECS))
+}
+
+/// The request-response behaviour of the share chain identified by
+/// `genesis_hash`, offering every protocol version `chain` speaks.
+pub(crate) fn request_response_behaviour(
+    network: bitcoin::Network,
+    chain: Chain,
+    genesis_hash: BlockHash,
+) -> RequestResponseBehaviour {
+    let protocols = protocol_versions(chain).iter().map(|&version| {
+        (
+            P2PoolRequestResponseProtocol::new(network, chain, genesis_hash, version),
+            ProtocolSupport::Full,
+        )
+    });
+    RequestResponseBehaviour::with_codec(ConsensusCodec, protocols, request_response_config())
 }
 
 /// The request-response configuration: `REQUEST_TIMEOUT_SECS` per exchange

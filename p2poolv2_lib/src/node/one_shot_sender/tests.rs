@@ -1,0 +1,336 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: MIT OR Apache-2.0
+
+use super::*;
+use crate::out_of_band::note::{Claim, Purpose};
+use crate::out_of_band::shelf::CHUNK_BYTES;
+use crate::out_of_band::test_support::signing_key;
+use crate::test_utils::TestSocksProxy;
+use bitcoin::hashes::Hash;
+use request_response::{Event, Message as Exchange};
+use std::net::SocketAddr;
+use tokio::sync::mpsc;
+
+/// Long enough for a loaded machine, short enough to fail a hung test.
+const PATIENT: Patience = Patience {
+    greeting: Duration::from_secs(20),
+    request: Duration::from_secs(20),
+    delivery: Duration::from_secs(60),
+};
+
+/// What came to a [`PoolNode`], in order.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Came(PeerId),
+    Told(OutOfBandMessage),
+    /// Every byte of the payload.
+    Fetched(Vec<u8>),
+    Left,
+}
+
+/// A pool node reduced to what a visit needs of it.
+struct PoolNode {
+    address: SocketAddr,
+    seen: mpsc::UnboundedReceiver<Seen>,
+}
+
+impl PoolNode {
+    /// A node that says it speaks `version` and, when it `asks`, fetches
+    /// each payload it is told of.
+    async fn start(version: u32, asks: bool) -> Self {
+        let mut swarm = route(None).swarm(&PATIENT).unwrap();
+        swarm
+            .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
+            .unwrap();
+        let address = loop {
+            if let SwarmEvent::NewListenAddr { address, .. } = swarm.select_next_some().await {
+                let port = address.to_string().rsplit('/').next().unwrap().to_string();
+                break format!("127.0.0.1:{port}").parse().unwrap();
+            }
+        };
+        let (tell, seen) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            loop {
+                Self::step(&mut swarm, version, asks, &tell).await;
+            }
+        });
+        Self { address, seen }
+    }
+
+    async fn step(
+        swarm: &mut Swarm<RequestResponseBehaviour>,
+        version: u32,
+        asks: bool,
+        tell: &mpsc::UnboundedSender<Seen>,
+    ) {
+        let ask = |id, offset| Message::OutOfBand(OutOfBandMessage::GetPayload { id, offset });
+        match swarm.select_next_some().await {
+            SwarmEvent::ConnectionEstablished { peer_id, .. } => {
+                let _ = tell.send(Seen::Came(peer_id));
+                let handshake = Message::Handshake(HandshakeData {
+                    tip_height: 5,
+                    tip_hash: BlockHash::from_byte_array([5; 32]),
+                    message_version: Some(version),
+                });
+                swarm.behaviour_mut().send_request(&peer_id, handshake);
+            }
+            SwarmEvent::ConnectionClosed { .. } => {
+                let _ = tell.send(Seen::Left);
+            }
+            SwarmEvent::Behaviour(Event::Message { peer, message, .. }) => match message {
+                Exchange::Request {
+                    request, channel, ..
+                } => {
+                    let _ = swarm.behaviour_mut().send_response(channel, Message::Ack);
+                    let Message::OutOfBand(told) = request else {
+                        return;
+                    };
+                    let id = match &told {
+                        OutOfBandMessage::Notes(notes) => notes[0].claim.id,
+                        OutOfBandMessage::Inventory(ids) => ids[0],
+                        other => panic!("a sender does not say {other:?}"),
+                    };
+                    let _ = tell.send(Seen::Told(told));
+                    if asks {
+                        swarm.behaviour_mut().send_request(&peer, ask(id, 0));
+                    }
+                }
+                Exchange::Response {
+                    response: Message::OutOfBand(OutOfBandMessage::Payload(chunk)),
+                    ..
+                } => {
+                    let end = chunk.offset + chunk.bytes.len() as u32;
+                    if end < chunk.size {
+                        swarm
+                            .behaviour_mut()
+                            .send_request(&peer, ask(chunk.id, end));
+                    } else {
+                        let _ = tell.send(Seen::Fetched(chunk.bytes));
+                    }
+                }
+                Exchange::Response { .. } => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn multiaddr(&self) -> Multiaddr {
+        format!("/ip4/127.0.0.1/tcp/{}", self.address.port())
+            .parse()
+            .unwrap()
+    }
+
+    async fn next(&mut self) -> Seen {
+        timeout(Duration::from_secs(20), self.seen.recv())
+            .await
+            .expect("nothing came to the pool node")
+            .unwrap()
+    }
+
+    /// The next thing that came, a sender's peer id.
+    async fn next_peer(&mut self) -> PeerId {
+        match self.next().await {
+            Seen::Came(peer) => peer,
+            other => panic!("not a new peer: {other:?}"),
+        }
+    }
+}
+
+fn route(proxy: Option<String>) -> PoolRoute {
+    PoolRoute {
+        network: bitcoin::Network::Regtest,
+        chain: Chain::BitcoinCash,
+        genesis_hash: BlockHash::from_byte_array([0x11; 32]),
+        proxy,
+    }
+}
+
+const ID: [u8; 32] = [7; 32];
+
+fn note(size: usize) -> SignedClaim {
+    let claim = Claim {
+        id: Txid::from_byte_array(ID),
+        fee: 1_000,
+        size: size as u32,
+        expiry: 900,
+    };
+    claim
+        .sign(
+            Purpose::Note,
+            &signing_key(),
+            BlockHash::from_byte_array([0x11; 32]),
+        )
+        .unwrap()
+}
+
+fn payload(size: usize) -> Vec<u8> {
+    (0..size).map(|index| (index % 251) as u8).collect()
+}
+
+/// An address nothing listens on.
+async fn nowhere() -> Multiaddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    format!("/ip4/127.0.0.1/tcp/{port}").parse().unwrap()
+}
+
+/// The node is greeted, told the note, and gets every byte, whether the last
+/// part is short of a whole one, whole, or a single byte.
+#[tokio::test]
+async fn a_pool_node_gets_the_note_and_every_byte() {
+    for size in [CHUNK_BYTES - 1, CHUNK_BYTES, CHUNK_BYTES + 1] {
+        let mut node = PoolNode::start(BCH_MESSAGE_VERSION, true).await;
+        let parcel = Parcel::with_note(payload(size), note(size));
+        let address = node.multiaddr();
+        let outcomes = send(&parcel, &route(None), vec![address.clone()], 1, PATIENT).await;
+        assert_eq!(outcomes, [(address, Ok(()))], "{size} bytes");
+
+        node.next_peer().await;
+        assert_eq!(
+            node.next().await,
+            Seen::Told(OutOfBandMessage::Notes(vec![note(size)]))
+        );
+        let last = if size > CHUNK_BYTES { CHUNK_BYTES } else { 0 };
+        assert_eq!(
+            node.next().await,
+            Seen::Fetched(payload(size)[last..].to_vec())
+        );
+        assert_eq!(node.next().await, Seen::Left);
+    }
+}
+
+/// The payload of an envelope has no note: its id is what the node knows.
+#[tokio::test]
+async fn an_envelopes_payload_is_told_by_its_id() {
+    let mut node = PoolNode::start(BCH_MESSAGE_VERSION, true).await;
+    let id = Txid::from_byte_array(ID);
+    let parcel = Parcel::of_envelope(id, payload(300));
+    let outcomes = send(&parcel, &route(None), vec![node.multiaddr()], 1, PATIENT).await;
+    assert_eq!(outcomes[0].1, Ok(()));
+    node.next_peer().await;
+    assert_eq!(
+        node.next().await,
+        Seen::Told(OutOfBandMessage::Inventory(vec![id]))
+    );
+}
+
+/// Through the proxy every visit asks for a circuit of its own and brings a
+/// peer id of its own, and no name is looked up here.
+#[tokio::test]
+async fn two_visits_through_tor_have_nothing_in_common() {
+    let mut node = PoolNode::start(BCH_MESSAGE_VERSION, true).await;
+    let mut proxy = TestSocksProxy::start(Some(node.address), true).await;
+    let onion = "2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid";
+    let addresses = vec![
+        format!("/onion3/{onion}:6884").parse().unwrap(),
+        "/dns4/pool.invalid/tcp/6884".parse().unwrap(),
+    ];
+    let parcel = Parcel::with_note(payload(10), note(10));
+    let route = route(Some(proxy.address.clone()));
+    let outcomes = send(&parcel, &route, addresses, 2, PATIENT).await;
+    assert_eq!(outcomes.len(), 2);
+    assert!(outcomes.iter().all(|(_, taken)| taken.is_ok()));
+
+    let requests = [proxy.next_request().await, proxy.next_request().await];
+    let mut hosts: Vec<_> = requests
+        .iter()
+        .map(|request| String::from_utf8(request.host.clone()).unwrap())
+        .collect();
+    hosts.sort();
+    assert_eq!(hosts, [format!("{onion}.onion"), "pool.invalid".into()]);
+    assert_ne!(requests[0].username, requests[1].username);
+
+    let mut peers = Vec::new();
+    while peers.len() < 2 {
+        if let Seen::Came(peer) = node.next().await {
+            peers.push(peer);
+        }
+    }
+    assert_ne!(peers[0], peers[1]);
+}
+
+/// A node one message version back cannot read what the sender says, so it
+/// is told nothing; one a version ahead is.
+#[tokio::test]
+async fn a_node_on_an_older_message_version_is_told_nothing() {
+    let older = OUT_OF_BAND_MESSAGE_VERSION - 1;
+    let mut node = PoolNode::start(older, true).await;
+    let parcel = Parcel::with_note(payload(10), note(10));
+    let outcomes = send(&parcel, &route(None), vec![node.multiaddr()], 1, PATIENT).await;
+    assert_eq!(outcomes[0].1, Err(NotTaken::TooOld(older)));
+    node.next_peer().await;
+    assert_eq!(node.next().await, Seen::Left);
+
+    let newer = PoolNode::start(OUT_OF_BAND_MESSAGE_VERSION + 1, true).await;
+    let outcomes = send(&parcel, &route(None), vec![newer.multiaddr()], 1, PATIENT).await;
+    assert_eq!(outcomes[0].1, Ok(()));
+}
+
+/// An unreachable node is replaced by the next one, and nobody is visited
+/// past the number wanted.
+#[tokio::test]
+async fn a_node_that_fails_is_replaced_and_no_more_are_visited_than_wanted() {
+    let nodes = [
+        PoolNode::start(BCH_MESSAGE_VERSION, true).await,
+        PoolNode::start(BCH_MESSAGE_VERSION, true).await,
+    ];
+    let mut spare = PoolNode::start(BCH_MESSAGE_VERSION, true).await;
+    let dead = nowhere().await;
+    let addresses = vec![
+        dead.clone(),
+        nodes[0].multiaddr(),
+        nodes[1].multiaddr(),
+        spare.multiaddr(),
+    ];
+    let parcel = Parcel::with_note(payload(10), note(10));
+    let outcomes = send(&parcel, &route(None), addresses, 2, PATIENT).await;
+    let (taken, failed): (Vec<_>, Vec<_>) =
+        outcomes.into_iter().partition(|(_, taken)| taken.is_ok());
+    let mut taken: Vec<_> = taken.into_iter().map(|(address, _)| address).collect();
+    taken.sort();
+    let mut expected: Vec<_> = nodes.iter().map(PoolNode::multiaddr).collect();
+    expected.sort();
+    assert_eq!(taken, expected);
+    assert!(
+        matches!(&failed[..], [(address, Err(NotTaken::Unreachable(_)))] if *address == dead),
+        "{failed:?}"
+    );
+    assert!(spare.seen.try_recv().is_err(), "the spare was visited");
+}
+
+/// A node that has the payload already never asks for it. The sender does
+/// not stay for ever.
+#[tokio::test]
+async fn a_node_that_does_not_ask_is_left_again() {
+    let mut node = PoolNode::start(BCH_MESSAGE_VERSION, false).await;
+    let parcel = Parcel::with_note(payload(10), note(10));
+    let patience = Patience {
+        request: Duration::from_millis(200),
+        ..PATIENT
+    };
+    let outcomes = send(&parcel, &route(None), vec![node.multiaddr()], 1, patience).await;
+    assert_eq!(outcomes[0].1, Err(NotTaken::NotAsked));
+    node.next_peer().await;
+    assert!(matches!(node.next().await, Seen::Told(_)));
+    assert_eq!(node.next().await, Seen::Left);
+}
+
+/// A host that takes the connection and says nothing holds the delivery up
+/// only until its deadline.
+#[tokio::test]
+async fn a_delivery_ends_at_its_deadline() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let address = format!("/ip4/127.0.0.1/tcp/{port}").parse().unwrap();
+    let parcel = Parcel::with_note(payload(10), note(10));
+    let patience = Patience {
+        delivery: Duration::from_millis(300),
+        ..PATIENT
+    };
+    let begun = Instant::now();
+    let outcomes = send(&parcel, &route(None), vec![address], 1, patience).await;
+    assert!(outcomes.is_empty());
+    assert!(begun.elapsed() >= patience.delivery);
+    assert!(begun.elapsed() < PATIENT.greeting);
+}

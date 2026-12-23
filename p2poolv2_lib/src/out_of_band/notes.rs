@@ -19,7 +19,7 @@
 
 use crate::node::SwarmSend;
 use crate::node::messages::Message;
-use crate::node::messages::out_of_band::{MAX_NOTES_PER_MESSAGE, OutOfBandMessage};
+use crate::node::messages::out_of_band::OutOfBandMessage;
 use crate::out_of_band::note::SignedClaim;
 use crate::out_of_band::notes::book::{Action, NoteBook, NotesSettings};
 use crate::out_of_band::payload::Payload;
@@ -160,25 +160,22 @@ impl NotesHandle {
     /// is answered from the shelf at once, never waiting on a check; what
     /// tells something is passed on to the task.
     pub fn answer(&self, peer: PeerId, request: OutOfBandMessage) -> Message {
+        if let Some(answer) = self.shelf.answer(&request) {
+            return Message::OutOfBand(answer);
+        }
         match request {
-            OutOfBandMessage::GetNotes => Message::OutOfBand(OutOfBandMessage::Notes(
-                self.shelf.notes(MAX_NOTES_PER_MESSAGE),
-            )),
-            OutOfBandMessage::GetPayload { id, offset } => {
-                Message::OutOfBand(match self.shelf.chunk(&id, offset) {
-                    Some(chunk) => OutOfBandMessage::Payload(chunk),
-                    None => OutOfBandMessage::NotFound(id),
-                })
-            }
             told @ (OutOfBandMessage::Notes(_) | OutOfBandMessage::Inventory(_)) => {
                 if let Err(error) = self.messages.try_send((peer, told)) {
                     debug!("Out-of-band notes from {peer} dropped: {error}");
                 }
-                Message::Ack
             }
-            // Answers to nothing this node asked.
-            OutOfBandMessage::Payload(_) | OutOfBandMessage::NotFound(_) => Message::Ack,
+            // Answered above, or answers to nothing this node asked.
+            OutOfBandMessage::GetNotes
+            | OutOfBandMessage::GetPayload { .. }
+            | OutOfBandMessage::Payload(_)
+            | OutOfBandMessage::NotFound(_) => {}
         }
+        Message::Ack
     }
 
     /// `peer` answered a request of this node with `response`.

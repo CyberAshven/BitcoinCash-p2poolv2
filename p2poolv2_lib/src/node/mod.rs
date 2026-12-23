@@ -15,6 +15,7 @@ mod i2p;
 pub use found_block_verifier::TestFoundBlockVerifier;
 mod node_key;
 pub(crate) mod nostr_seeds;
+pub mod one_shot_sender;
 mod onion;
 pub mod operator_name;
 pub mod organise_worker;
@@ -64,9 +65,11 @@ use behaviour::request_response::{network_prologue, substream_negotiation};
 use behaviour::{P2PoolBehaviour, P2PoolBehaviourEvent};
 use libp2p::PeerId;
 use libp2p::SwarmBuilder;
+use libp2p::core::muxing::StreamMuxerBox;
 use libp2p::core::transport::{Boxed, Transport};
 use libp2p::dns::tokio::Transport as DnsTransport;
 use libp2p::identify;
+use libp2p::identity::Keypair;
 use libp2p::ping::Failure;
 use libp2p::request_response::ResponseChannel;
 use libp2p::tcp::Config as TcpConfig;
@@ -233,6 +236,22 @@ fn base_transport(
             && dial_filter::is_not_blocked(address, &blocked_ips)
     })
     .boxed()
+}
+
+/// `transport` with the encryption and stream multiplexing pool nodes speak:
+/// Noise with `network_protocol` as its prologue, then Yamux.
+fn secured(
+    transport: Boxed<TcpStream>,
+    id_keys: &Keypair,
+    network_protocol: &str,
+) -> Result<Boxed<(PeerId, StreamMuxerBox)>, libp2p::noise::Error> {
+    let noise_config =
+        libp2p::noise::Config::new(id_keys)?.with_prologue(network_protocol.as_bytes().to_vec());
+    Ok(transport
+        .upgrade(libp2p::core::upgrade::Version::V1)
+        .authenticate(noise_config)
+        .multiplex(behaviour::yamux_config())
+        .boxed())
 }
 
 /// TCP that refuses to dial IPs on the blocklist, and IPs on a network the
@@ -420,13 +439,6 @@ impl Node {
         let dial_timeout_secs = config.network.dial_timeout_secs;
 
         let tcp_config = TcpConfig::default().nodelay(true);
-        let noise_config = match libp2p::noise::Config::new(&id_keys) {
-            Ok(cfg) => cfg.with_prologue(network_protocol.as_bytes().to_vec()),
-            Err(err) => {
-                error!("Failed to create Noise config: {}", err);
-                return Err(Box::new(err));
-            }
-        };
 
         let blocked_ips: HashSet<IpAddr> = config
             .network
@@ -447,17 +459,17 @@ impl Node {
         }
         let blocked_ips = BlockedIps::new(blocked_ips);
 
-        let transport = base_transport(
-            tcp_config,
-            &config.network,
-            blocked_ips.clone(),
-            onion_proxy.clone(),
-            i2p_session.clone(),
-        )
-        .upgrade(libp2p::core::upgrade::Version::V1)
-        .authenticate(noise_config)
-        .multiplex(behaviour::yamux_config())
-        .boxed();
+        let transport = secured(
+            base_transport(
+                tcp_config,
+                &config.network,
+                blocked_ips.clone(),
+                onion_proxy.clone(),
+                i2p_session.clone(),
+            ),
+            &id_keys,
+            &network_protocol,
+        )?;
 
         let mut swarm = SwarmBuilder::with_existing_identity(id_keys)
             .with_tokio()

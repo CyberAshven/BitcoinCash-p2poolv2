@@ -9,6 +9,7 @@
 //! fills it; the message handlers of each peer read it, so serving a payload
 //! never waits on a check.
 
+use crate::node::messages::out_of_band::{MAX_NOTES_PER_MESSAGE, OutOfBandMessage};
 use crate::out_of_band::note::SignedClaim;
 use bitcoin::Txid;
 use std::collections::HashMap;
@@ -89,6 +90,24 @@ impl Shelf {
             offset,
             bytes: rest[..rest.len().min(CHUNK_BYTES)].to_vec(),
         })
+    }
+
+    /// The answer to `request` when it asks for something: the live notes,
+    /// or bytes of a payload. `None` when it tells something instead.
+    pub fn answer(&self, request: &OutOfBandMessage) -> Option<OutOfBandMessage> {
+        match request {
+            OutOfBandMessage::GetNotes => {
+                Some(OutOfBandMessage::Notes(self.notes(MAX_NOTES_PER_MESSAGE)))
+            }
+            OutOfBandMessage::GetPayload { id, offset } => Some(match self.chunk(id, *offset) {
+                Some(chunk) => OutOfBandMessage::Payload(chunk),
+                None => OutOfBandMessage::NotFound(*id),
+            }),
+            OutOfBandMessage::Notes(_)
+            | OutOfBandMessage::Inventory(_)
+            | OutOfBandMessage::Payload(_)
+            | OutOfBandMessage::NotFound(_) => None,
+        }
     }
 
     /// The note that announces the payload `id`, if it is offered with one.
