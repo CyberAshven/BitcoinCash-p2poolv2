@@ -14,7 +14,9 @@
 //! block form they use now.
 
 use bitcoin::Network;
-use p2poolv2_config::{BitcoinCashNetwork, Chain, Config, DEFAULT_BITCOIN_CASH_DONATION};
+use p2poolv2_config::{
+    BitcoinCashNetwork, Chain, Config, DEFAULT_BITCOIN_CASH_DONATION, OutOfBandPreset,
+};
 use p2poolv2_wallet::bch_share::BchShareAddress;
 
 struct App {
@@ -346,6 +348,7 @@ fn umbrel_app_settings_reach_the_node_config() {
                 "P2POOL_BITCOINRPC__USERNAME" => "miner".to_string(),
                 "P2POOL_BITCOINRPC__PASSWORD" => "secret".to_string(),
                 "P2POOL_STRATUM__ZMQPUBHASHBLOCK" => "tcp://192.0.2.10:28332".to_string(),
+                "P2POOL_OUT_OF_BAND__PRESET" => "careful".to_string(),
                 other => panic!("{}: add a check for the {other} setting", app.id),
             };
             let config = load(app, exports(app), &[(name, value.as_str())]);
@@ -356,6 +359,9 @@ fn umbrel_app_settings_reach_the_node_config() {
                 "P2POOL_BITCOINRPC__USERNAME" => Some(config.bitcoinrpc.username.clone()),
                 "P2POOL_BITCOINRPC__PASSWORD" => Some(config.bitcoinrpc.password.clone()),
                 "P2POOL_STRATUM__ZMQPUBHASHBLOCK" => Some(config.stratum.zmqpubhashblock.clone()),
+                "P2POOL_OUT_OF_BAND__PRESET" => (config.out_of_band.preset
+                    == OutOfBandPreset::Careful)
+                    .then(|| "careful".to_string()),
                 _ => unreachable!(),
             };
             assert_eq!(applied, Some(value), "{}: {name}", app.id);

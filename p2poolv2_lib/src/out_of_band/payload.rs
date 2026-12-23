@@ -197,18 +197,20 @@ impl Payload {
         })
     }
 
+    /// The payload whose transactions stand one after another in `bytes`,
+    /// parent first, as someone pastes them.
+    pub fn from_joined(bytes: &[u8]) -> Result<Self, PayloadError> {
+        let (transactions, rest) = read_transactions(bytes);
+        if !rest.is_empty() {
+            return Err(PayloadError::NotATransaction(transactions.len()));
+        }
+        Self::from_transactions(transactions)
+    }
+
     /// The payload named `id` in `bytes`, its transactions one after another
     /// as [`Self::bytes`] gives them.
     pub fn from_bytes(id: Txid, bytes: &[u8]) -> Result<Self, BytesError> {
-        let mut transactions: Vec<Transaction> = Vec::new();
-        let mut rest = bytes;
-        while !rest.is_empty() {
-            let Ok((transaction, read)) = deserialize_partial::<Transaction>(rest) else {
-                break;
-            };
-            transactions.push(transaction);
-            rest = &rest[read..];
-        }
+        let (transactions, _) = read_transactions(bytes);
         // Encoding them again gives other bytes when something is left over.
         let is_exact = transactions
             .iter()
@@ -299,6 +301,18 @@ impl Payload {
             .map(|transaction| transaction.input.len())
             .sum()
     }
+}
+
+/// The transactions one after another in `bytes`, and the bytes from the
+/// first that is none.
+fn read_transactions(bytes: &[u8]) -> (Vec<Transaction>, &[u8]) {
+    let mut transactions = Vec::new();
+    let mut rest = bytes;
+    while let Ok((transaction, read)) = deserialize_partial::<Transaction>(rest) {
+        transactions.push(transaction);
+        rest = &rest[read..];
+    }
+    (transactions, rest)
 }
 
 /// The id of a payload of `txids`, parent first ([`Payload::id`]).

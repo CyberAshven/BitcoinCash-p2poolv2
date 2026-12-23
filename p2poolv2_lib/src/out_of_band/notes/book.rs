@@ -696,6 +696,7 @@ impl NoteBook {
             queued,
             under_way,
             live,
+            next_height: self.next_height(),
             own_key: self.own_key().map(|key| {
                 let allowance = self.key_allowance(&key, now);
                 KeyStatus {

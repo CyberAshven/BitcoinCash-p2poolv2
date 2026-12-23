@@ -12,8 +12,8 @@
 
 use crate::client::http::{MAX_BODY_BYTES, build_client, describe, read_capped, url_component};
 use crate::model::{
-    ChainInfo, FoundBlock, Hashrate, MAX_FOUND_BLOCKS, MAX_SHARE_CHAIN_PEERS, Miner, Miners, Peer,
-    Shares, Site,
+    ChainInfo, FoundBlock, Hashrate, MAX_FOUND_BLOCKS, MAX_SHARE_CHAIN_PEERS, Miner, Miners,
+    OutOfBand, Peer, Shares, Site,
 };
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -127,6 +127,12 @@ impl ApiClient {
         Ok(blocks)
     }
 
+    /// What the pool earns with transactions that nodes do not pass on.
+    /// Needs the API login when the node has one.
+    pub async fn out_of_band(&self) -> Result<OutOfBand, String> {
+        self.get("/out_of_band").await
+    }
+
     /// The node's share chain peers, at most [`MAX_SHARE_CHAIN_PEERS`].
     /// `/peers` needs the API login when the node has one and is not
     /// `public_dashboard`.
@@ -197,6 +203,7 @@ fn not_served(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::sample_out_of_band;
     use wiremock::matchers::{header, method, path, query_param};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -214,6 +221,40 @@ mod tests {
         let client = ApiClient::new(&server.uri(), None).unwrap();
         let site = client.network().await.unwrap();
         assert_eq!(site.badge, "chipnet");
+    }
+
+    #[tokio::test]
+    async fn test_out_of_band_decodes_the_answer() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/out_of_band"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(
+                r#"{"held":2,"held_bytes":4000,"held_fees":50000,"largest_fee":30000,
+                "waiting":1,"largest_waiting_fee":20000,"notes":{"peers":3},
+                "pool":{"payloads":4,"fees":1250000,"latest":[]}}"#,
+            ))
+            .mount(&server)
+            .await;
+        let client = ApiClient::new(&server.uri(), None).unwrap();
+        assert_eq!(client.out_of_band().await.unwrap(), sample_out_of_band());
+    }
+
+    #[tokio::test]
+    async fn test_out_of_band_says_why_it_is_off() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/out_of_band"))
+            .respond_with(
+                ResponseTemplate::new(503)
+                    .set_body_string(r#"{"error":"the out-of-band service is off"}"#),
+            )
+            .mount(&server)
+            .await;
+        let client = ApiClient::new(&server.uri(), None).unwrap();
+        assert_eq!(
+            client.out_of_band().await.unwrap_err(),
+            "the out-of-band service is off"
+        );
     }
 
     #[tokio::test]

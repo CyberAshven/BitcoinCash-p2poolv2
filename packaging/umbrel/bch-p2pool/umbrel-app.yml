@@ -51,6 +51,16 @@ environment:
     services:
       - p2pool
     note: "The address other P2Pool nodes should dial, /ip4/<public IP>/tcp/6890, when you forward port 6890 on your router."
+  - name: P2POOL_OUT_OF_BAND__PRESET
+    services:
+      - p2pool
+    default: balanced
+    options:
+      - balanced
+      - max_earnings
+      - careful
+      - "off"
+    note: "Earn extra fees from special transactions, which nodes do not pass on. max_earnings takes them for lower fees, careful asks for higher ones, off takes none."
   - name: RUST_LOG
     services:
       - p2pool

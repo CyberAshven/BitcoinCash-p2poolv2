@@ -161,6 +161,7 @@ pub fn held(transactions: Vec<Transaction>, fee: u64, route: Route, seen: u64) -
         route,
         check_time: Duration::from_millis(1),
         seen,
+        taken_at: 201,
     }
 }
 

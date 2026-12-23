@@ -354,24 +354,47 @@ below are in that directory unless a file is given.
 
 ## Operator experience
 
-- [ ] One switch, "Earn extra fees from special transactions", on by default.
-- [ ] Presets Balanced (default), Max earnings, Careful, Off; the node works out
-      the numbers; raw values under Advanced.
-- [ ] 0-conf protections shown as always on, not as settings.
-- [ ] Dashboard figures. Decide first: pool-wide earnings, or a per-node tally
-      (see the proposed change in [Design](design.md#operator-experience)).
-- [ ] "Get a transaction mined" page: paste, quote from the inclusion estimate, ticket
-      picked for the sender; a miner sees whether he has Fast and his
-      allowance left.
-- [ ] On that page a miner gets two buttons: Private (relay swap, the
+- [x] One switch, "Earn extra fees from special transactions", on by default.
+      (PR #297: `[out_of_band] preset`, a field of the terminal app's config
+      editor and of both Umbrel apps.)
+- [x] Presets Balanced (default), Max earnings, Careful, Off; the node works out
+      the numbers; raw values under Advanced. (PR #297: tests
+      `the_max_earnings_preset_takes_more_for_less`,
+      `the_careful_preset_takes_less_for_more`,
+      `a_value_set_by_hand_replaces_the_presets` and
+      `a_quote_asks_the_default_bar_of_a_node_that_takes_less`.)
+- [x] 0-conf protections shown as always on, not as settings. (PR #297: the
+      page's "Can it be taken back or replaced?"; no setting exists.)
+- [x] Dashboard figures: what the pool earned, not a per-node tally (see
+      [Design](design.md#operator-experience)). (PR #297:
+      `p2poolv2_lib/src/store/mined_payload.rs`; tests
+      `a_payload_counts_once_its_block_is_the_pools` and
+      `a_payload_no_longer_counts_once_its_block_is_orphaned`.)
+- [x] "Get a transaction mined" page: paste, quote, the way in picked for the
+      sender; a miner sees whether he has Fast and his allowance left. (PR
+      #297: `p2poolv2_api/src/api/dashboard/out_of_band.rs`; tests
+      `what_pays_the_least_it_must_can_be_sent`,
+      `what_pays_a_satoshi_too_little_cannot_be_sent` and
+      `a_form_sent_from_another_site_is_refused`.)
+- [x] On that page a miner gets two buttons: Private (relay swap, the
       default) and Fast (own key, if he picks it); the envelope is there too,
-      its price paid from coins that are not mining payouts.
-- [ ] A new miner sees when his first notes should come (his first weak
-      share), and meanwhile the envelope or a paid relayer.
-- [ ] The inclusion estimate from the pool's own blocks: which of them carried
-      the held transactions this node relayed.
-- [ ] The page shows a sender what his envelopes cost more than Fast and after
-      how many more a Bitaxe pays for itself, with the steps to set one up.
-- [ ] "Relay for others" switch and price; relayers' prices listed next to the
-      envelope's on the page; relay income on the dashboard.
-- [ ] TUI, StartOS preset field and action, later AxeOS and pickaxe.
+      its price paid from coins that are not mining payouts. (PR #297: tests
+      `a_node_without_a_mining_key_offers_the_other_ways` and
+      `an_envelope_opens_at_its_own_least_fee`.)
+- [x] A new miner sees when his first notes should come (his first weak
+      share), and meanwhile the envelope or a paid relayer. (PR #297: test
+      `a_key_without_shares_may_not_announce`.)
+- [x] The inclusion estimate from the pool's own blocks: how many of them it
+      needed for the last of these transactions. (PR #297: test
+      `the_answer_says_how_many_blocks_the_last_ones_needed`.)
+- [x] The page shows a sender what an envelope costs more than Fast, and links
+      the table of when a Bitaxe has paid for itself. (PR #297: test
+      `an_envelope_says_what_it_costs_more_than_a_mining_key`.)
+- [x] "Relay for others" switch and price; relayers' prices listed on the
+      page; relay income next to the extra fees. (PR #297: test
+      `a_transaction_that_pays_no_miner_sees_what_they_ask`.)
+- [x] The terminal app, the web app, and one preset field in a package. (PR
+      #297: the terminal app's Overview and config editor, the web app's
+      overview, the Umbrel apps' setting. This repository has no StartOS
+      package of the pool. `GET /out_of_band/mined` is there for AxeOS and
+      Pickaxe.)

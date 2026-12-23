@@ -1,0 +1,669 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! The markup of "Get a transaction mined"
+//! ([`crate::api::dashboard::out_of_band`]), and of what the overview shows
+//! of it. It is written for someone who never heard of an out-of-band
+//! service: it says "transaction" and "another miner", not "payload" and
+//! "relayer".
+
+use super::{
+    Crumb, Site, Tab, block_href, dashboard_crumb, fmt_count, fmt_duration, fmt_sats, kpi_card,
+    layout, short, stat,
+};
+use crate::api::dashboard::out_of_band::{Checked, FORM, Outcome, PAGE, Way};
+use crate::api::endpoints::out_of_band::Figures;
+use bitcoin::Txid;
+use maud::{Html, html};
+use p2poolv2_lib::out_of_band::notes::{
+    ErrandState, ErrandStatus, KeyStatus, NotesStatus, RelayerStatus, Submitted,
+};
+use p2poolv2_lib::out_of_band::payload::{MAX_PACKAGE_TRANSACTIONS, MAX_TRANSACTION_SIZE};
+use p2poolv2_lib::out_of_band::service::{Accepted, Placed, Refused};
+use p2poolv2_lib::store::mined_payload::PoolIncome;
+
+pub(crate) const TITLE: &str = "Get a transaction mined";
+
+/// The guide the page's answers are the short form of.
+const GUIDE: &str =
+    "https://github.com/CyberAshven/BitcoinCash-p2poolv2/blob/main/docs/out-of-band/README.md";
+
+/// What these transactions bring in.
+pub(crate) struct ExtraFees {
+    /// What the pool earned with them.
+    pub(crate) income: PoolIncome,
+    /// What the service reports, to the operator, when it has the time.
+    pub(crate) figures: Option<Figures>,
+}
+
+/// Everything the page shows.
+pub(crate) struct TransactionView {
+    pub(crate) site: Site,
+    /// Seconds from one block of the pool to the next, on average.
+    pub(crate) pool_block_every: Option<f64>,
+    /// None when the service is off.
+    pub(crate) extra_fees: Option<ExtraFees>,
+    /// Whether the node's operator reads the page; only they can send.
+    pub(crate) is_operator: bool,
+    /// What the box holds.
+    pub(crate) transactions: String,
+    /// What came of the last button pressed.
+    pub(crate) outcome: Option<Outcome>,
+}
+
+impl TransactionView {
+    fn notes(&self) -> Option<&NotesStatus> {
+        let figures = self.extra_fees.as_ref()?.figures.as_ref()?;
+        Some(&figures.notes)
+    }
+
+    /// How often the pool finds a block, for the middle of a sentence.
+    fn pool_block_every(&self) -> Option<String> {
+        self.pool_block_every
+            .map(|seconds| fmt_duration(seconds as u64))
+    }
+
+    /// How many of its blocks the pool needed for one of the newest it mined,
+    /// on average.
+    fn pool_blocks_needed(&self) -> Option<f64> {
+        let latest = &self.extra_fees.as_ref()?.income.latest;
+        let blocks: u64 = latest.iter().map(|earned| earned.pool_blocks).sum();
+        (!latest.is_empty()).then(|| blocks as f64 / latest.len() as f64)
+    }
+}
+
+pub(crate) fn transaction(view: &TransactionView) -> Html {
+    let body = html! {
+        div.panel.transaction {
+            h2 { (TITLE) }
+            p {
+                "Bitcoin Cash allows some transactions that its nodes do not pass on: with much data, "
+                "very small outputs or more than 100,000 bytes. The miners of this pool put them in "
+                "their blocks for the fee they pay."
+            }
+            @if view.extra_fees.is_none() { (service_off()) }
+            @else if view.is_operator { (form(view)) }
+            @else { (visitor(&view.site)) }
+        }
+        @if let Some(extra_fees) = &view.extra_fees { (tiles(view, extra_fees)) }
+        @if let Some(notes) = view.notes() {
+            (sent_through_others(&notes.sent_through_relayers))
+        }
+        @if let Some(extra_fees) = &view.extra_fees { (mined_by_the_pool(&extra_fees.income)) }
+        (questions(view))
+    };
+    layout(
+        &view.site,
+        TITLE,
+        Tab::None,
+        &[dashboard_crumb(), Crumb::here(TITLE)],
+        None,
+        None,
+        None,
+        "",
+        body,
+    )
+}
+
+/// What the overview shows while the service runs.
+pub(crate) fn overview_panel(extra_fees: &ExtraFees) -> Html {
+    let ExtraFees { income, figures } = extra_fees;
+    html! {
+        div.panel {
+            h2 { "Extra fees" span.panel-note { "from transactions that nodes do not pass on" } }
+            div.stat-list {
+                (stat("Earned by the pool", html! { (fmt_sats(income.fees)) }))
+                (stat("Transactions mined", html! { (fmt_count(income.payloads)) }))
+                @if let Some(figures) = figures {
+                    (stat("Waiting for a block", html! { (fmt_count(waiting(figures))) }))
+                    (stat("Largest fee waiting", html! { (fmt_sats(largest_fee(figures))) }))
+                }
+            }
+            div.panel-more { a href=(PAGE) { (TITLE) " →" } }
+        }
+    }
+}
+
+/// The transactions this node has ready for a block, or keeps until there is
+/// room.
+fn waiting(figures: &Figures) -> u64 {
+    (figures.service.held + figures.service.waiting) as u64
+}
+
+fn largest_fee(figures: &Figures) -> u64 {
+    figures
+        .service
+        .largest_fee
+        .max(figures.service.largest_waiting_fee)
+}
+
+fn tiles(view: &TransactionView, extra_fees: &ExtraFees) -> Html {
+    let ExtraFees { income, figures } = extra_fees;
+    html! {
+        div.kpi-grid {
+            (kpi_card("Extra fees the pool earned", fmt_sats(income.fees), "kpi-value-green", None,
+                &[format!("{} mined", count_of(income.payloads, "transaction"))]))
+            (kpi_card("The pool finds a block every",
+                view.pool_block_every().unwrap_or_else(|| "—".to_string()), "", None,
+                &["On average, at its hashrate now".to_string()]))
+            @if let Some(figures) = figures {
+                (kpi_card("Waiting for a block", fmt_count(waiting(figures)), "", None,
+                    &[format!("Largest fee {}", fmt_sats(largest_fee(figures)))]))
+                @if let Some(key) = &figures.notes.own_key {
+                    (kpi_card("Your mining key",
+                        if key_trouble(Some(key)).is_none() { "Ready" } else { "Not ready" }.to_string(), "", None,
+                        &[format!("Misses left this week: {}", fmt_count(key.allowance_left))]))
+                }
+                @if let Some(relaying) = figures.notes.relaying.as_ref().filter(|relaying| relaying.price_sats.is_some()) {
+                    (kpi_card("Earned by announcing", fmt_sats(relaying.income_sats), "", None,
+                        &[format!("{} of others mined since the start", count_of(relaying.paid_mined, "transaction"))]))
+                }
+            }
+        }
+    }
+}
+
+/// "1 transaction", "2 transactions".
+fn count_of(count: u64, thing: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+    format!("{} {thing}{plural}", fmt_count(count))
+}
+
+fn service_off() -> Html {
+    html! {
+        p {
+            "This node does not take them: its out-of-band service is off. It runs on a Bitcoin Cash "
+            "P2Pool node unless " code { "preset = \"off\"" } " is set under " code { "[out_of_band]" }
+            ", or " code { "template_source" } " is " code { "\"rpc_light\"" } "."
+        }
+    }
+}
+
+fn visitor(site: &Site) -> Html {
+    html! {
+        p { "Only the operator of this node can send one from here." }
+        @if site.auth {
+            p { a.btn-primary role="button" href=(FORM) { "Sign in" } }
+        }
+        p {
+            "To send your own, run a P2Pool node of your own, or have a miner announce it for you. "
+            a href=(GUIDE) { "The guide" } " says how."
+        }
+    }
+}
+
+/// The box, what came of the last button pressed, and the ways to send.
+fn form(view: &TransactionView) -> Html {
+    let is_checked = matches!(view.outcome, Some(Outcome::Checked(_)));
+    html! {
+        form.transaction-form method="post" action=(FORM) {
+            label for="transactions" { "Your signed transaction, in hex" }
+            textarea #transactions name="transactions" rows="6" spellcheck="false" autocomplete="off"
+                autocapitalize="off" placeholder="0200000001…" required { (view.transactions) }
+            p.form-note {
+                "Several that belong together go in one after another, the parent first, up to "
+                (MAX_PACKAGE_TRANSACTIONS) ". Each may have up to " (fmt_count(MAX_TRANSACTION_SIZE as u64))
+                " bytes. Every other coin they spend must be in a block already."
+            }
+            button.btn-primary[!is_checked].outline[is_checked] type="submit" {
+                @if is_checked { "Check it again" } @else { "Check it" }
+            }
+            @if let Some(outcome) = &view.outcome {
+                @match outcome {
+                    Outcome::Checked(checked) => (checked_answer(view, checked)),
+                    Outcome::Sent { way, submitted } => (sent_answer(view, *way, submitted)),
+                    Outcome::Refused(refused) => (refused_answer(refused)),
+                }
+            }
+        }
+    }
+}
+
+/// One line that says how it went, and what follows from it.
+fn verdict(class: &str, title: &str, text: Html) -> Html {
+    html! {
+        div class=(format!("verdict {class}")) role="status" { strong { (title) } " " (text) }
+    }
+}
+
+fn checked_answer(view: &TransactionView, checked: &Checked) -> Html {
+    let quote = &checked.quote;
+    let missing = quote.bar.saturating_sub(quote.fee);
+    html! {
+        @if missing == 0 {
+            (verdict("good", "It pays enough.", html! {
+                @if let Some(every) = view.pool_block_every() {
+                    "The pool finds a block about every " (every)
+                    @if let Some(blocks) = view.pool_blocks_needed() {
+                        ", and lately needed " (format!("{blocks:.1}")) " of them for one like this, on average. "
+                    } @else {
+                        ", and usually one of the next has it. "
+                    }
+                }
+                "Nobody can promise when."
+            }))
+        } @else {
+            (verdict("bad", "It pays too little.", html! {
+                "It needs at least " (fmt_sats(missing)) " more. Give it a little on top, because the "
+                "least moves with the time a check takes, sign it again and paste the new one."
+            }))
+        }
+        div.stat-list {
+            (stat("It pays", html! { (fmt_sats(quote.fee)) }))
+            (stat("It must pay at least", html! { (fmt_sats(quote.bar)) }))
+            (stat("Size", html! { (fmt_count(quote.size)) " bytes" }))
+        }
+        (ids(&quote.txids))
+        @if missing == 0 {
+            @if let Some(notes) = view.notes() {
+                (ways(notes, checked))
+            } @else {
+                (verdict("wait", "This node is busy checking.", html! { "Check it again in a moment to send it." }))
+            }
+        }
+    }
+}
+
+/// The ids of transactions, one below the other.
+fn ids(txids: &[Txid]) -> Html {
+    html! {
+        p.form-note {
+            "Transaction id"
+            @for txid in txids { br; span.mono { (txid) } }
+        }
+    }
+}
+
+/// The ways to send what pays enough.
+fn ways(notes: &NotesStatus, checked: &Checked) -> Html {
+    let key = key_trouble(notes.own_key.as_ref());
+    let has_key = key.is_none();
+    let swaps = notes.relayers.iter().any(|relayer| relayer.swaps);
+    html! {
+        (way(Way::Private, "Send it privately", has_key && swaps, html! {
+            "Free. Another miner checks it and announces it with their key. Only that miner learns that "
+            "it came from you."
+            @if has_key && !swaps {
+                (warning("No miner connected to this node does so right now. Try again later."))
+            }
+        }))
+        (way(Way::Fast, "Send it fast", has_key, html! {
+            "Free. This node announces it at once with your mining key, so every node of the pool sees "
+            "which miner sent it."
+        }))
+        @if let Some(key) = &key { p.form-note { "Both need a mining key." (warning(key)) } }
+        p.form-note {
+            "Sent is sent: you cannot take it back here. Only an ordinary payment that spends one of its "
+            "coins stops it."
+        }
+        details open[!has_key] {
+            summary { "Other ways" }
+            (pay_a_miner(&notes.relayers, checked.pays_a_miner))
+            (way(Way::Local, "Keep it on this node", true, html! {
+                "Nobody else hears of it. It is mined when a miner of this node finds a block."
+            }))
+            (envelope(checked))
+        }
+    }
+}
+
+/// Why something does not work now.
+fn warning(text: &str) -> Html {
+    html! { " " span.badge-warn { (text) } }
+}
+
+/// A button that sends, and what it does, or why it cannot now.
+fn way(way: Way, label: &str, is_open: bool, text: Html) -> Html {
+    let value = match way {
+        Way::Private => "private",
+        Way::Fast => "fast",
+        Way::Paid => "paid",
+        Way::Envelope => "envelope",
+        Way::Local => "local",
+    };
+    html! {
+        div.way {
+            button.btn-primary[way == Way::Private].outline[way != Way::Private] type="submit"
+                name="way" value=(value) disabled[!is_open] { (label) }
+            p { (text) }
+        }
+    }
+}
+
+/// Why this node's share key announces nothing now; `None` when it does.
+fn key_trouble(key: Option<&KeyStatus>) -> Option<String> {
+    let Some(key) = key else {
+        return Some(
+            "This node has none: put the key your shares are owned by in a file, and set share_key_path under [out_of_band] to it."
+                .to_string(),
+        );
+    };
+    if key.worth == 0 {
+        return Some(
+            "Yours found no share in the last seven days. A Bitaxe finds one in about a day."
+                .to_string(),
+        );
+    }
+    if let Some(seconds) = key.paused_seconds {
+        return Some(format!(
+            "Yours announced something untrue and is paused for {}.",
+            fmt_duration(seconds)
+        ));
+    }
+    (key.allowance_left == 0).then(|| {
+        "Yours has no misses left this week. Finding shares brings new ones, and a miss is forgotten after a week."
+            .to_string()
+    })
+}
+
+/// The miners who announce for money.
+fn pay_a_miner(relayers: &[RelayerStatus], is_paid: bool) -> Html {
+    let priced: Vec<(&str, u64)> = relayers
+        .iter()
+        .filter_map(|relayer| Some((relayer.address.as_deref()?, relayer.price_sats?)))
+        .collect();
+    html! {
+        (way(Way::Paid, "Send it to the miner it pays", is_paid, html! {
+            "Another miner announces it for a price, which it pays in an output of its own. It needs no "
+            "mining key."
+            @if priced.is_empty() {
+                (warning("No miner connected to this node does so right now."))
+            } @else if !is_paid {
+                (warning("It pays none of these yet. Add the output and sign it again."))
+            }
+        }))
+        @if !priced.is_empty() {
+            div.table-x {
+                table.table {
+                    thead { tr { th { "Price" } th { "Pay it to" } } }
+                    tbody {
+                        @for (address, sats) in priced {
+                            tr { td { (fmt_sats(sats)) } td.mono { (address) } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// How anyone can announce it on chain, and the button for afterwards.
+fn envelope(checked: &Checked) -> Html {
+    let quote = &checked.quote;
+    let missing = quote.envelope_bar.saturating_sub(quote.fee);
+    let costs_more = quote.envelope_burn + quote.envelope_bar.saturating_sub(quote.bar);
+    let commit = checked.commit.filter(|_| missing == 0);
+    html! {
+        (way(Way::Envelope, "Its envelope is mined", commit.is_some(), html! {
+            "For anyone, without a mining key. A small transaction that you send first names this one and "
+            "burns at least " (fmt_sats(quote.envelope_burn)) ". Once a block has that one, press the "
+            "button before the next block comes. In all it costs at least " (fmt_sats(costs_more))
+            " more than with a mining key."
+            @if missing > 0 {
+                (warning(&format!("This way it must pay at least {}.", fmt_sats(quote.envelope_bar))))
+            }
+        }))
+        @if let Some(commit) = commit {
+            p.form-note {
+                "The first output of that small transaction holds at least " (fmt_sats(quote.envelope_burn))
+                " and has this script, good until block " (commit.expiry) ":"
+                br;
+                span.mono { (hex::encode(commit.script())) }
+                br;
+                "Pay it from coins that did not come from mining, or it tells who you are."
+            }
+        }
+    }
+}
+
+fn sent_answer(view: &TransactionView, way: Way, submitted: &Submitted) -> Html {
+    let Accepted { txids, placed, .. } = &submitted.accepted;
+    let is_alone = view.notes().is_some_and(|notes| notes.peers == 0);
+    let (class, title, text) = match (placed, &submitted.not_announced) {
+        (Placed::WithRelayer, _) => (
+            "good",
+            "On its way through another miner.",
+            html! {
+                "That miner's node checks it and then announces it to the pool. How far it is stands below. "
+                a href=(FORM) { "Look again" } " in a minute."
+            },
+        ),
+        (Placed::Waiting, _) => (
+            "wait",
+            "It waits for room.",
+            html! {
+                "This node is full of transactions that pay more for each byte. It goes in as soon as "
+                "there is room."
+            },
+        ),
+        (Placed::Held, Some(reason)) => (
+            "wait",
+            "Only this node has it.",
+            html! {
+                "The pool was not told. " (sentence(reason)) " It is mined when a miner of this node finds "
+                "a block."
+            },
+        ),
+        (Placed::Held, None) if way == Way::Local => (
+            "good",
+            "This node keeps it.",
+            html! { "It is mined when a miner of this node finds a block." },
+        ),
+        (Placed::Held, None) if is_alone => (
+            "wait",
+            "Only this node has it for now.",
+            html! { "No other node of the pool is connected. They hear of it once they are." },
+        ),
+        (Placed::Held, None) => (
+            "good",
+            "The pool has it.",
+            html! {
+                "Whoever finds the pool's next block can mine it."
+                @if let Some(every) = view.pool_block_every() {
+                    " The pool finds one about every " (every) "."
+                }
+            },
+        ),
+    };
+    html! {
+        (verdict(class, title, text))
+        (ids(txids))
+    }
+}
+
+/// What the service says, as a sentence of its own.
+fn sentence(reason: &str) -> String {
+    let mut letters = reason.chars();
+    let first = letters.next().map(|letter| letter.to_ascii_uppercase());
+    let end = if reason.ends_with('.') { "" } else { "." };
+    first
+        .into_iter()
+        .chain(letters)
+        .chain(end.chars())
+        .collect()
+}
+
+fn refused_answer(refused: &Refused) -> Html {
+    let (class, title, text) = match refused {
+        Refused::NotAPayload(reason) => (
+            "bad",
+            "This is not a transaction to mine.",
+            html! { (sentence(reason)) " Paste signed transactions as your wallet prints them in hex." },
+        ),
+        Refused::Held(reason) => (
+            "wait",
+            "This node has it, or another that spends the same coin.",
+            html! { (sentence(reason)) " The first one stays." },
+        ),
+        Refused::Rules(reason) => (
+            "bad",
+            "This node does not take it.",
+            html! { (sentence(reason)) },
+        ),
+        Refused::LostRace(reason) => (
+            "bad",
+            "One of its coins is spent.",
+            html! { (sentence(reason)) },
+        ),
+        Refused::Invalid(reason) => (
+            "bad",
+            "The network would reject it.",
+            html! { (sentence(reason)) },
+        ),
+        Refused::FalseClaim(reason) => (
+            "bad",
+            "What announced it does not match it.",
+            html! { (sentence(reason)) },
+        ),
+        Refused::AlreadyPublic {
+            mined_at: Some(height),
+            ..
+        } => (
+            "good",
+            "It is mined.",
+            html! { "It is in block " (height) "." },
+        ),
+        Refused::AlreadyPublic { .. } => (
+            "good",
+            "It needs no help.",
+            html! { "The network has it, and any miner can take it." },
+        ),
+        Refused::UnderBar { fee, bar } => (
+            "bad",
+            "It pays too little.",
+            html! { "It pays " (fmt_sats(*fee)) " and must pay at least " (fmt_sats(*bar)) "." },
+        ),
+        Refused::Envelope(reason) => (
+            "wait",
+            "Its envelope was not found.",
+            html! { (sentence(reason)) },
+        ),
+        Refused::NoVerdict { reason, kept: true } => (
+            "wait",
+            "It is not checked yet.",
+            html! { (sentence(reason)) " This node keeps it and checks it again by itself." },
+        ),
+        Refused::NoVerdict {
+            reason,
+            kept: false,
+        } => (
+            "wait",
+            "It is not checked yet.",
+            html! { (sentence(reason)) " Try again in a minute." },
+        ),
+        Refused::NotRelayed(reason) => (
+            "wait",
+            "No other miner announces it now.",
+            html! { (sentence(reason)) " Try again later, or send it another way." },
+        ),
+    };
+    verdict(class, title, text)
+}
+
+/// The transactions other miners are to announce for this node.
+fn sent_through_others(errands: &[ErrandStatus]) -> Html {
+    html! {
+        @if !errands.is_empty() {
+            div.panel {
+                h2 { "Sent through other miners" }
+                div.table-x {
+                    table.table {
+                        thead { tr { th { "Transaction" } th.how-far { "How far it is" } th { "Fee" } th { "Size" } } }
+                        tbody {
+                            @for errand in errands {
+                                tr {
+                                    td.mono title=(errand.id) { (short(&errand.id.to_string())) }
+                                    td { (errand_state(&errand.state)) }
+                                    td { (errand.fee.map_or_else(|| "—".to_string(), fmt_sats)) }
+                                    td { (fmt_count(errand.size)) " bytes" }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn errand_state(state: &ErrandState) -> String {
+    match state {
+        ErrandState::Quoting => "This node checks it".to_string(),
+        ErrandState::Waiting => "Waits for a miner to ask, or for the next block".to_string(),
+        ErrandState::Asked { .. } => "Another miner checks it".to_string(),
+        ErrandState::Announced { expiry } => format!("The pool has it, until block {expiry}"),
+        ErrandState::Stopped { reason } => format!("Stopped: {reason}"),
+    }
+}
+
+fn mined_by_the_pool(income: &PoolIncome) -> Html {
+    html! {
+        @if !income.latest.is_empty() {
+            div.panel {
+                h2 { "Mined by the pool" span.panel-note { "newest first" } }
+                div.table-x {
+                    table.table {
+                        thead { tr { th { "Transaction" } th { "Block" } th { "Extra fee" } th { "Size" } th { "Pool blocks it took" } } }
+                        tbody {
+                            @for earned in &income.latest {
+                                tr {
+                                    td.mono title=(earned.mined.id) { (short(&earned.mined.id.to_string())) }
+                                    td { a href=(block_href(&earned.mined.block.to_string())) { (earned.mined.mined_at) } }
+                                    td { (fmt_sats(earned.mined.fee)) }
+                                    td { (fmt_count(earned.mined.size)) " bytes" }
+                                    td { (fmt_count(earned.pool_blocks)) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn question(question: &str, answer: Html) -> Html {
+    html! { details { summary { (question) } p { (answer) } } }
+}
+
+fn questions(view: &TransactionView) -> Html {
+    html! {
+        div.panel.questions {
+            h2 { "Questions" }
+            (question("What is this for?", html! {
+                "For transactions that follow every rule of Bitcoin Cash and still get stuck, because nodes "
+                "by default do not pass them on: large contracts and batches, much data, very small outputs. "
+                "An ordinary transaction does not need this page. Send it from your wallet."
+            }))
+            (question("What does it cost?", html! {
+                "The transaction's own fee, and nothing else. It has to cover what a larger block, or one that "
+                "takes longer to check, can cost the pool; the check tells you how much that is. The pool "
+                "shares it among its miners like any other fee."
+            }))
+            (question("When is it mined?", html! {
+                "When the pool finds a block"
+                @if let Some(every) = view.pool_block_every() { ", about every " (every) " now" }
+                ". Usually the next one has it. A higher fee puts it ahead when a block is full; it does not "
+                "make the pool find one sooner."
+            }))
+            (question("Can it be taken back or replaced?", html! {
+                "Not here, and no fee buys that. If an ordinary payment spends one of its coins first, that "
+                "payment wins and this transaction is dropped, so a shop that takes payments at once stays "
+                "safe. This is always on; there is no setting for it."
+            }))
+            (question("Who sees it before it is mined?", html! {
+                "Every node of the pool, and anyone can run one. Sent privately, only the miner who announces "
+                "it learns that it came from you. The coins it spends still show whose they are."
+            }))
+            (question("I do not mine. Can I use this?", html! {
+                "Yes. Pay a miner who announces it, or put it in an envelope: both are under \"Other ways\" "
+                "once it is checked. If you send these more than now and then, a small miner such as a Bitaxe "
+                "on your own node is the better deal: sending is free then. " a href=(GUIDE) { "The numbers" } "."
+            }))
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

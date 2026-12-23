@@ -755,6 +755,7 @@ fn the_status_lists_the_miners_that_announce_for_others() {
         price_sats,
         address: price_sats
             .map(|_| "bchreg:qqenxvenxvenxvenxvenxvenxvenxvenxvdyxn9v4m".to_string()),
+        price: price_sats.and_then(|_| for_pay().price),
     };
     let relayers = |pool: &mut Pool| pool.book.status(pool.now).relayers;
     let expected = vec![miner(2, 20, Some(PRICE)), miner(1, 10, None)];

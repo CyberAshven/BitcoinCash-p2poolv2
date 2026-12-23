@@ -27,6 +27,7 @@ use crate::node::messages::Message;
 use crate::node::messages::out_of_band::OutOfBandMessage;
 use crate::out_of_band::note::SignedClaim;
 use crate::out_of_band::notes::book::{Action, NoteBook, NotesSettings};
+use crate::out_of_band::offer::Price;
 use crate::out_of_band::payload::Payload;
 use crate::out_of_band::service::{Accepted, News, OutOfBandHandle, Quote, Refused, Settled, Tip};
 use crate::out_of_band::shelf::Shelf;
@@ -37,6 +38,7 @@ use crate::shares::bch_trade::TradeKey;
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 #[cfg(not(test))]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
+use crate::store::mined_payload::MinedPayload;
 use bitcoin::{CompactTarget, Txid};
 use libp2p::PeerId;
 use serde::Serialize;
@@ -106,6 +108,8 @@ pub struct NotesStatus {
     pub under_way: usize,
     /// Payloads offered to the pool.
     pub live: usize,
+    /// The height of the next block; 0 until this node has a template.
+    pub next_height: u32,
     /// The share key this node signs its own notes with; none without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own_key: Option<KeyStatus>,
@@ -133,6 +137,9 @@ pub struct RelayerStatus {
     /// The address a payload pays that to.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub address: Option<String>,
+    /// Both as the peer offered them, to see whether a payload pays it.
+    #[serde(skip)]
+    pub price: Option<Price>,
 }
 
 /// A payload this node has another miner announce.
@@ -332,6 +339,8 @@ pub struct NotesTask {
     commands: mpsc::Receiver<NotesCmd>,
     settled: mpsc::UnboundedReceiver<Settled>,
     tip: watch::Receiver<Option<Tip>>,
+    /// What blocks mined, for the store, until [`NotesTask::run`] takes it.
+    mined: Option<mpsc::UnboundedReceiver<MinedPayload>>,
     service: OutOfBandHandle,
 }
 
@@ -358,6 +367,7 @@ impl NotesNetwork {
         let (commands, commands_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (settled, settled_rx) = mpsc::unbounded_channel();
         let (tip, tip_rx) = watch::channel(None);
+        let (mined, mined_rx) = mpsc::unbounded_channel();
         let shelf = Shelf::default();
         let network = Self {
             handle: NotesHandle {
@@ -376,17 +386,24 @@ impl NotesNetwork {
                 commands: commands_rx,
                 settled: settled_rx,
                 tip: tip_rx,
+                mined: Some(mined_rx),
                 service,
             },
         };
-        (network, News { settled, tip })
+        let news = News {
+            settled,
+            tip,
+            mined,
+        };
+        (network, news)
     }
 }
 
 impl NotesTask {
     /// Trade notes with the peers `swarm` sends to, which know this node as
     /// `own_peer`, counting the work of the shares on `chain`, until the
-    /// service or the node stops.
+    /// service or the node stops. What blocks mined of the payloads held here
+    /// is kept in the store of `chain`.
     pub async fn run<C: Send + 'static>(
         mut self,
         swarm: mpsc::Sender<SwarmSend<C>>,
@@ -394,6 +411,9 @@ impl NotesTask {
         own_peer: PeerId,
     ) {
         self.book.set_peer_id(own_peer);
+        if let Some(mined) = self.mined.take() {
+            tokio::spawn(keep_mined(chain.clone(), mined));
+        }
         let (work, work_rx) = watch::channel(ShareWork::new(self.ceiling));
         let counting = tokio::spawn(count_work(chain, work));
         self.trade(swarm, work_rx).await;
@@ -537,6 +557,17 @@ impl NotesTask {
     /// What peers told since the last call.
     pub(crate) fn messages(&mut self) -> Vec<(PeerId, OutOfBandMessage)> {
         std::iter::from_fn(|| self.messages.try_recv().ok()).collect()
+    }
+}
+
+/// Keep in the store of `chain` every payload `mined` tells of, for what the
+/// pool earned, until the service stops.
+async fn keep_mined(chain: ChainStoreHandle, mut mined: mpsc::UnboundedReceiver<MinedPayload>) {
+    while let Some(payload) = mined.recv().await {
+        let id = payload.id;
+        if let Err(error) = chain.record_mined_payload(payload).await {
+            warn!("Cannot keep that payload {id} was mined: {error}");
+        }
     }
 }
 

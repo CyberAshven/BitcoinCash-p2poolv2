@@ -374,15 +374,19 @@ port = 46884
 # It gets every path no API route takes and reads the same JSON API.
 # web_root = "/srv/p2pool-frontend"
 
-# Out-of-band transactions: transactions that Bitcoin Cash consensus allows
-# but default relay refuses, mined in this node's templates for their own fee,
-# which PPLNS splits like any other. On by default on a Bitcoin Cash node with
-# template_source "rpc" or "sv2"; off with "rpc_light". Each is checked by a
-# block proposal, must pay at least its cost to the pool (the bar), and is
-# dropped at once if the public mempool spends one of its coins. The API takes
-# them at POST /out_of_band. See docs/out-of-band/. Every value has a default.
+# Out-of-band transactions: earn extra fees from special transactions. Bitcoin
+# Cash consensus allows them but default relay refuses them; this node mines
+# them in its templates for their own fee, which PPLNS splits like any other.
+# On by default on a Bitcoin Cash node with template_source "rpc" or "sv2"; off
+# with "rpc_light". Each is checked by a block proposal, must pay at least its
+# cost to the pool (the bar), and is dropped at once if the public mempool
+# spends one of its coins. The dashboard takes them on its page "Get a
+# transaction mined" and the API at POST /out_of_band. See docs/out-of-band/.
+# Every value has a default.
 # [out_of_band]
-# enabled = true
+# What this node takes: "balanced", "max_earnings" (for lower fees, and more of
+# them in a block), "careful" (for higher fees, and fewer) or "off".
+# preset = "balanced"
 # BCHN's raw transaction feed (-zmqpubrawtx), so a public spend drops a held
 # transaction at once rather than at the next template.
 # zmqpubrawtx = "tcp://127.0.0.1:28332"
@@ -394,15 +398,22 @@ port = 46884
 # checking node gave no verdict on yet, each kept up to this many bytes.
 # max_waiting_bytes = 8000000
 # max_unchecked_bytes = 8000000
-# max_payloads = 20
-# max_check_ms = 1000
 # max_inputs = 500
 # The bar: ordinary fee + margin x hops x expected orphan loss per hop.
 # ordinary_fee_per_kb = 1000
 # round_trip_ms = 115
 # bandwidth_mbit = 100
 # hops = 2
+# Advanced: these three come with the preset, and a value here replaces the
+# preset's. The margin of the bar, how many of these transactions a block of
+# this node holds, and how long a node may take to check them all.
+#                 margin   max_payloads   max_check_ms
+#   balanced         3.0             20           1000
+#   max_earnings     1.5             50           2000
+#   careful         10.0              5            250
 # margin = 3.0
+# max_payloads = 20
+# max_check_ms = 1000
 # envelope_surcharge_percent = 100
 # Envelopes: a commit in a block names a transaction (txid, size, expiry
 # height) and burns its price; its bytes must come before the next block.

@@ -70,6 +70,7 @@ use crate::out_of_band::proposal::proposal_block;
 use crate::out_of_band::rules::{self, Coin, Refusal};
 use crate::out_of_band::template::{Room, with_payloads};
 use crate::shares::bch_asert::{BCHN_FINALIZATION_TICKS, TickSchedule};
+use crate::store::mined_payload::MinedPayload;
 use crate::stratum::work::block_template::BlockTemplate;
 use crate::stratum::work::notify::{NotifyCmd, NotifyReceiver, NotifySender};
 use bitcoin::{Block, BlockHash, OutPoint, Transaction, Txid};
@@ -139,8 +140,8 @@ pub struct Accepted {
     pub placed: Placed,
 }
 
-/// What a payload pays, and what each way in asks of it in the next block:
-/// the answer to a check that holds nothing.
+/// What a payload pays, and what the pool asks of it in the next block for
+/// each way in: the answer to a check that holds nothing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Quote {
     /// The payload's id: its txid, or the package hash.
@@ -153,8 +154,9 @@ pub struct Quote {
     pub fee: u64,
     /// How long its proposal took, in milliseconds.
     pub check_ms: u64,
-    /// The least fee this node takes it for, handed in here or announced by
-    /// a note, in satoshis.
+    /// The least fee the pool takes it for, handed in here or announced by a
+    /// note, in satoshis: this node's bar, or that of a node with the default
+    /// settings when it is higher.
     pub bar: u64,
     /// The same for a payload that comes in an envelope.
     pub envelope_bar: u64,
@@ -321,6 +323,8 @@ pub struct News {
     /// The newest tip; `None` until the first template and while there is
     /// none.
     pub tip: watch::Sender<Option<Tip>>,
+    /// Every payload a block mined, to be kept in the store.
+    pub mined: mpsc::UnboundedSender<MinedPayload>,
 }
 
 /// What the service holds, for the API and the dashboard.
@@ -1033,8 +1037,19 @@ impl OutOfBand {
             // One waiting for room may be mined by another node.
             mined.extend(self.waiting_payloads.remove_holding(&block.txids));
             for payload in mined {
-                info!("Payload {} was mined in {hash}", payload.payload.id());
-                self.settle(payload.payload.id(), Fate::Mined);
+                let id = payload.payload.id();
+                info!("Payload {id} was mined in {hash}");
+                self.settle(id, Fate::Mined);
+                if let Some(news) = &self.news {
+                    let _ = news.mined.send(MinedPayload {
+                        id,
+                        fee: payload.fee,
+                        size: payload.payload.size(),
+                        taken_at: payload.taken_at,
+                        mined_at: block.height,
+                        block: hash,
+                    });
+                }
                 self.mined.push(Mined {
                     block: entry.clone(),
                     payload,
@@ -1281,9 +1296,8 @@ impl OutOfBand {
         outcome
     }
 
-    /// What `payload` pays and each way in asks of it on the newest
-    /// template. A payload kept already is not checked again, and none is
-    /// kept for it.
+    /// What `payload` pays and the pool asks of it on the newest template. A
+    /// payload kept already is not checked again, and none is kept for it.
     async fn quote(&mut self, payload: &Payload) -> Result<Quote, Refused> {
         let id = payload.id();
         self.refuse_mined(&id)?;
@@ -1304,8 +1318,8 @@ impl OutOfBand {
             size: payload.size(),
             fee,
             check_ms: check_time.as_millis() as u64,
-            bar: self.bar(payload, check_time, &template, Route::Local),
-            envelope_bar: self.bar(payload, check_time, &template, Route::Envelope),
+            bar: self.asked(payload, check_time, &template, Route::Local),
+            envelope_bar: self.asked(payload, check_time, &template, Route::Envelope),
             envelope_burn: self.settings.envelope.price(payload.size()),
         })
     }
@@ -1737,6 +1751,7 @@ impl OutOfBand {
                 route,
                 check_time,
                 seen,
+                taken_at: template.height,
             },
             bar,
         ))
@@ -1807,7 +1822,32 @@ impl OutOfBand {
         template: &BlockTemplate,
         route: Route,
     ) -> u64 {
-        self.settings.bar.bar(
+        self.bar_by(&self.settings.bar, payload, check_time, template, route)
+    }
+
+    /// What `payload` must pay for the pool to take it: this node's bar, or
+    /// that of a node with the default settings when it is higher.
+    fn asked(
+        &self,
+        payload: &Payload,
+        check_time: Duration,
+        template: &BlockTemplate,
+        route: Route,
+    ) -> u64 {
+        let others = BarSettings::default();
+        self.bar(payload, check_time, template, route)
+            .max(self.bar_by(&others, payload, check_time, template, route))
+    }
+
+    fn bar_by(
+        &self,
+        settings: &BarSettings,
+        payload: &Payload,
+        check_time: Duration,
+        template: &BlockTemplate,
+        route: Route,
+    ) -> u64 {
+        settings.bar(
             payload.size(),
             check_time,
             template.coinbasevalue,

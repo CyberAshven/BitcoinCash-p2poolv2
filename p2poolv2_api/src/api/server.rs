@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::api::auth::{auth_middleware, shows_peer_addresses};
+use crate::api::auth::{auth_middleware, is_operator};
 use crate::api::dashboard;
 use crate::api::dashboard::share_series_cache::ShareSeriesCache;
 use crate::api::endpoints;
@@ -110,7 +110,7 @@ pub(crate) struct WebOptions {
     /// chain routes (including `GET /peers`) and a tokenless `/ws`
     /// connection without a login. The node's own routes keep their
     /// authentication, and peers' IP addresses and ports show only to a
-    /// request carrying the login ([`shows_peer_addresses`]).
+    /// request carrying the login ([`is_operator`]).
     pub(crate) public: bool,
     /// A folder holding a self-hosted frontend's build, served for every
     /// path no API route takes. Paths it lacks get its `index.html`, so a
@@ -146,12 +146,15 @@ fn build_router(app_state: Arc<AppState>, app_config: AppConfig) -> Router {
 /// login prompt again. A request with no `Authorization`, and the WASM
 /// app's probes marked with `X-Requested-With`, get the bare 401: a
 /// challenge there would raise the dialog over the app's own error state.
+/// The form behind [`dashboard::out_of_band::FORM`], which only a person
+/// opens, asks for the login on a first visit too.
 async fn add_basic_challenge(request: Request, next: Next) -> Response {
-    let sent_credentials = request.headers().contains_key(header::AUTHORIZATION);
+    let asks_for_login = request.headers().contains_key(header::AUTHORIZATION)
+        || request.uri().path() == dashboard::out_of_band::FORM;
     let marked_script = request.headers().contains_key("x-requested-with");
     let mut response = next.run(request).await;
     if response.status() == StatusCode::UNAUTHORIZED
-        && sent_credentials
+        && asks_for_login
         && !marked_script
         && !response.headers().contains_key(header::WWW_AUTHENTICATE)
     {
@@ -215,6 +218,7 @@ pub(crate) fn build_router_with_history(
             "/orphaned_blocks",
             get(endpoints::found_blocks::orphaned_blocks),
         )
+        .route("/out_of_band/mined", get(endpoints::out_of_band::mined))
         .route("/payout_trees", get(endpoints::payout_trees::payout_trees))
         .route("/payout_tree", get(endpoints::payout_trees::payout_tree))
         .route("/miners", get(endpoints::miners::miners))
@@ -249,9 +253,9 @@ pub(crate) fn build_router_with_history(
     // only these routes, so the WebSocket upgrade on /ws stays untouched.
     let share_chain_routes = share_chain_routes.layer(CompressionLayer::new());
 
-    // The node's own state and controls, always behind the login. The Admin
-    // button's landing page joins them: it opens with the login too, so a
-    // public dashboard does not hand it out anonymously.
+    // The node's own state and controls, always behind the login. The pages
+    // that open with the login join them, so a public dashboard does not hand
+    // them out anonymously.
     let mut authenticated_routes = Router::new()
         .route(
             "/jd_prepare",
@@ -280,7 +284,7 @@ pub(crate) fn build_router_with_history(
         .route("/blocked_ips", get(get_blocked_ips))
         .route("/blocked_ips", post(block_ip))
         .route("/blocked_ips", delete(unblock_ip))
-        .merge(dashboard::signin_route(
+        .merge(dashboard::login_routes(
             app_state.clone(),
             history.clone(),
             share_series,
@@ -729,7 +733,7 @@ use p2poolv2_lib::node::connection_tracker::PeerInfoResponse;
 
 /// Returns enriched info for all connected peers including IP, direction,
 /// connection duration, the p2pool version Identify reported and the latest
-/// ping round trip. A request [`shows_peer_addresses`] refuses gets each
+/// ping round trip. Anyone but the operator ([`is_operator`]) gets each
 /// peer without its IP and multiaddr ([`hide_peer_addresses`]).
 async fn peers(
     State(state): State<Arc<AppState>>,
@@ -741,7 +745,7 @@ async fn peers(
         .get_peer_infos()
         .await
         .map_err(|error| ApiError::ServerError(format!("Failed to get peer infos: {error}")))?;
-    if !shows_peer_addresses(&state, &web, &headers) {
+    if !is_operator(&state, &web, &headers) {
         hide_peer_addresses(&mut peer_infos);
     }
     Ok(Json(peer_infos))

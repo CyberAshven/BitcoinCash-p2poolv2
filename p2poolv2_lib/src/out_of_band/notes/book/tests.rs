@@ -2219,6 +2219,7 @@ fn the_status_counts_what_the_book_holds() {
         (status.peers, status.queued, status.under_way, status.live),
         (2, 1, 1, 1)
     );
+    assert_eq!(status.next_height, NEXT);
     assert_eq!(status.own_key.unwrap().key_hash, hex::encode(hash_of(9)));
 }
 

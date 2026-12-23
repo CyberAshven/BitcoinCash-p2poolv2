@@ -6,7 +6,8 @@
 
 use crate::model::{
     BchnChain, BchnMempool, BchnNetwork, BchnPeer, BchnStatus, ChainInfo, FoundBlock, Hashrate,
-    HashratePoint, LocalMiner, Miner, MinerWindow, Miners, Peer, Share, Site, Worker,
+    HashratePoint, LocalMiner, Miner, MinerWindow, Miners, OutOfBand, Peer, PoolIncome, Share,
+    Site, Worker,
 };
 use crate::views::config::ConfigRow;
 use ratatui::{Frame, Terminal, backend::TestBackend};
@@ -204,6 +205,19 @@ pub fn sample_hashrate() -> Hashrate {
                 local_hashrate: Some(615_000_000_000.0),
             },
         ],
+    }
+}
+
+pub fn sample_out_of_band() -> OutOfBand {
+    OutOfBand {
+        held: 2,
+        largest_fee: 30_000,
+        waiting: 1,
+        largest_waiting_fee: 20_000,
+        pool: PoolIncome {
+            payloads: 4,
+            fees: 1_250_000,
+        },
     }
 }
 

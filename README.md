@@ -274,8 +274,10 @@ is in [docs/small-miners.md](docs/small-miners.md).
 - **Built-in dashboard:** every node serves
   `http://<api hostname>:<api port>/dashboard`,
   rendered in Rust with no scripts: pool, node and network hashrate,
-  found blocks, the newest shares, and per-miner pages
-  (`/dashboard/miner?address=` takes a payout or share address). With
+  found blocks, the newest shares, per-miner pages
+  (`/dashboard/miner?address=` takes a payout or share address), and
+  "Get a transaction mined" for transactions that nodes do not pass on
+  ([docs/out-of-band](docs/out-of-band/README.md)). With
   `auth_user` set it asks for the API login; set
   `public_dashboard = true` for a public node.
 

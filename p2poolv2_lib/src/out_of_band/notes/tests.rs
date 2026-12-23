@@ -11,6 +11,7 @@ use crate::out_of_band::service::{Fate, OutOfBandCmd, Placed};
 use crate::out_of_band::shelf::Chunk;
 use crate::out_of_band::test_support::{coin, notes_network, tx_with};
 use crate::shares::chain::chain_store_handle::ConfirmedHeaderResult;
+use crate::store::writer::StoreError;
 use crate::test_utils::TestShareBlockBuilder;
 use bitcoin::consensus::encode::serialize;
 use bitcoin::hashes::Hash;
@@ -35,6 +36,14 @@ fn network(signer: u8) -> (NotesNetwork, News, mpsc::Receiver<OutOfBandCmd>) {
 /// The next message `requests` has, before a peer is asked again.
 async fn next<T>(requests: &mut mpsc::Receiver<T>) -> T {
     tokio::time::timeout(Duration::from_secs(5), requests.recv())
+        .await
+        .expect("nothing came")
+        .expect("it stopped")
+}
+
+/// The next thing `told` has.
+async fn next_of<T>(told: &mut mpsc::UnboundedReceiver<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(5), told.recv())
         .await
         .expect("nothing came")
         .expect("it stopped")
@@ -405,4 +414,33 @@ async fn the_work_is_counted_once_the_share_chain_is_current() {
         )) if to == peer
     ));
     assert_eq!(handle.status().await.unwrap().own_key.unwrap().worth, 1);
+}
+
+/// The dashboard shows what the pool earned from the store.
+#[tokio::test]
+async fn what_blocks_mined_is_kept_in_the_store() {
+    let (network, news, _commands) = network(1);
+    let (kept, mut kept_rx) = mpsc::unbounded_channel();
+    let mut chain = ChainStoreHandle::default();
+    chain.expect_is_current().return_const(false);
+    chain.expect_clone().return_once(move || {
+        let mut store = ChainStoreHandle::default();
+        store
+            .expect_record_mined_payload()
+            .returning(move |mined| kept.send(mined).map_err(|_| StoreError::ChannelClosed));
+        store
+    });
+    let (swarm, _swarm_rx) = mpsc::channel::<SwarmSend<()>>(64);
+    tokio::spawn(network.task.run(swarm, chain, PeerId::random()));
+
+    let mined = MinedPayload {
+        id: Txid::from_byte_array([7; 32]),
+        fee: 5_000,
+        size: 1_500,
+        taken_at: 200,
+        mined_at: 201,
+        block: BlockHash::from_byte_array([1; 32]),
+    };
+    news.mined.send(mined.clone()).unwrap();
+    assert_eq!(next_of(&mut kept_rx).await, mined);
 }

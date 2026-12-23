@@ -1,0 +1,347 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! "Get a transaction mined" over HTTP: who may open it, and what becomes of
+//! what its form sends.
+
+use super::*;
+use crate::api::dashboard::out_of_band::{FORM, PAGE};
+use base64::Engine;
+use bitcoin::hashes::Hash;
+use p2poolv2_lib::config::BitcoinCashNetwork;
+use p2poolv2_lib::node::SwarmSend;
+use p2poolv2_lib::out_of_band::OutOfBandHandles;
+use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
+use p2poolv2_lib::out_of_band::notes::NotesNetwork;
+use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
+use p2poolv2_lib::out_of_band::offer::Offer;
+use p2poolv2_lib::out_of_band::service::{
+    Accepted, OutOfBandCmd, OutOfBandHandle, OutOfBandStatus, Placed, Quote,
+};
+use p2poolv2_lib::store::found_block::FoundBlock;
+use p2poolv2_lib::store::mined_payload::MinedPayload;
+use tokio::sync::mpsc;
+
+/// The login of the nodes below.
+const LOGIN: (&str, &str) = ("operator", "secret-token");
+
+/// The node's id in the pool.
+const OWN_PEER: &str = "12D3KooW9tHTtS3inCZiYykw4u5G4frbjVFqhkmJX12gSNCVeH3e";
+
+/// A transaction that spends coins nobody has, in hex.
+const TRANSACTION: &str = concat!(
+    "0200000001",
+    "0101010101010101010101010101010101010101010101010101010101010101",
+    "0000000000ffffffff01e80300000000000019",
+    "51515151515151515151515151515151515151515151515151",
+    "00000000",
+);
+
+/// A node with the service on, and with a login if `auth` gives one. The
+/// service pretends: it holds nothing, quotes every transaction at 7 of 90
+/// satoshis, and takes what is to stay here. What it is asked for beside its
+/// figures comes out of the receiver.
+async fn build_state_with_service(
+    auth: Option<(&str, &str)>,
+) -> (
+    Arc<AppState>,
+    mpsc::UnboundedReceiver<OutOfBandCmd>,
+    [tempfile::TempDir; 2],
+) {
+    let (mut state, store, metrics) = build_state(auth, Some(BchShareNetwork::Chipnet)).await;
+    let (service, mut commands) = OutOfBandHandle::new();
+    let settings = NotesSettings {
+        genesis: genesis_for_tests().block_hash(),
+        bar: BarSettings::default(),
+        max_payload_bytes: 1_000_000,
+        offer: Offer::default(),
+        network: BitcoinCashNetwork::Chipnet,
+    };
+    let ceiling = bitcoin::CompactTarget::from_consensus(0x207f_ffff);
+    let (notes, news) = NotesNetwork::new(service.clone(), settings, ceiling, None);
+    let (swarm, sends) = mpsc::channel::<SwarmSend<()>>(1);
+    let chain = state.chain_store_handle.clone();
+    tokio::spawn(notes.task.run(swarm, chain, OWN_PEER.parse().unwrap()));
+    Arc::get_mut(&mut state).unwrap().out_of_band = Some(OutOfBandHandles {
+        service,
+        notes: notes.handle,
+    });
+    let (asked, requests) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        // The notes run as long as the service and the node do.
+        let _running = (news, sends);
+        while let Some(command) = commands.recv().await {
+            match command {
+                OutOfBandCmd::Status { reply } => reply.send(OutOfBandStatus::default()).unwrap(),
+                other => asked.send(other).unwrap(),
+            }
+        }
+    });
+    (state, requests, [store, metrics])
+}
+
+/// The headers that carry [`LOGIN`].
+fn credentials() -> String {
+    let (user, password) = LOGIN;
+    let login = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
+    format!("Basic {login}")
+}
+
+/// Send the form with `body` as a browser does, with `headers` on top.
+async fn post_form(
+    state: &Arc<AppState>,
+    web: WebOptions,
+    headers: &[(&str, &str)],
+    body: String,
+) -> (StatusCode, String, HeaderMap) {
+    let app = build_router_with_history(
+        Arc::clone(state),
+        state.app_config.clone(),
+        Arc::new(HashrateHistory::default()),
+        web,
+    );
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(FORM)
+        .header(header::HOST, "pool.example.org")
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = app
+        .oneshot(request.body(Body::from(body)).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let page = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&page).into_owned(), headers)
+}
+
+#[tokio::test]
+async fn a_stranger_reads_the_page_of_a_public_node_and_gets_no_form() {
+    let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
+    let (status, body, headers) = get_with(&state, PAGE, public()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Get a transaction mined"));
+    assert!(!body.contains("<textarea"));
+    assert!(!body.contains("Waiting for a block"));
+    assert!(!body.contains("<script"));
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+}
+
+#[tokio::test]
+async fn the_operator_gets_the_form_on_the_page_of_a_public_node() {
+    let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
+    let login = [("authorization", credentials())];
+    let headers = login
+        .each_ref()
+        .map(|(name, value)| (*name, value.as_str()));
+    let (status, body, _) = get_with_headers(&state, PAGE, public(), &headers).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("<textarea"));
+    assert!(body.contains("Waiting for a block"));
+}
+
+#[tokio::test]
+async fn the_page_of_a_node_with_the_service_off_says_so() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let (status, body, _) = get(&state, PAGE).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("its out-of-band service is off"));
+}
+
+#[tokio::test]
+async fn a_first_visit_to_the_form_asks_for_the_login() {
+    let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
+    let (status, _, headers) = get_with(&state, FORM, public()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(headers.contains_key(header::WWW_AUTHENTICATE));
+}
+
+#[tokio::test]
+async fn a_script_that_opens_the_form_is_not_asked_for_the_login() {
+    let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
+    let marked = [("x-requested-with", "p2poolv2_web")];
+    let (status, _, headers) = get_with_headers(&state, FORM, public(), &marked).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
+}
+
+#[tokio::test]
+async fn a_check_answers_with_the_quote_and_keeps_the_text() {
+    let (state, mut requests, _folders) = build_state_with_service(None).await;
+    let quoting = tokio::spawn(async move {
+        let Some(OutOfBandCmd::Quote { payload, reply }) = requests.recv().await else {
+            panic!("a check asked the service for something else");
+        };
+        let quote = Quote {
+            id: payload.id(),
+            txids: vec![payload.id()],
+            size: payload.size(),
+            fee: 7,
+            check_ms: 3,
+            bar: 90,
+            envelope_bar: 180,
+            envelope_burn: 85,
+        };
+        reply.send(Ok(quote)).unwrap();
+        payload.id()
+    });
+    // A line break in the middle of the hex does no harm.
+    let (first, rest) = TRANSACTION.split_at(40);
+    let body = format!("transactions={first}%0D%0A{rest}");
+    let (status, page, headers) = post_form(&state, WebOptions::default(), &[], body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(page.contains(&quoting.await.unwrap().to_string()));
+    assert!(page.contains("It needs at least 83 sats more."));
+    assert!(page.contains(rest));
+}
+
+#[tokio::test]
+async fn what_is_to_stay_here_reaches_the_service_and_leaves_the_box() {
+    let (state, mut requests, _folders) = build_state_with_service(None).await;
+    tokio::spawn(async move {
+        let Some(OutOfBandCmd::Submit {
+            payload,
+            route: Route::Local,
+            claim: None,
+            reply: Some(reply),
+        }) = requests.recv().await
+        else {
+            panic!("the form asked the service for something else");
+        };
+        let accepted = Accepted {
+            id: payload.id(),
+            txids: vec![payload.id()],
+            size: payload.size(),
+            fee: 90,
+            bar: 90,
+            check_ms: 3,
+            placed: Placed::Held,
+        };
+        reply.send(Ok(accepted)).unwrap();
+    });
+    let body = format!("transactions={TRANSACTION}&way=local");
+    let (status, page, _) = post_form(&state, WebOptions::default(), &[], body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("This node keeps it."));
+    assert!(!page.contains(TRANSACTION));
+}
+
+#[tokio::test]
+async fn what_is_no_transaction_never_reaches_the_service() {
+    let (state, mut requests, _folders) = build_state_with_service(None).await;
+    let body = "transactions=hello&way=fast".to_string();
+    let (status, page, _) = post_form(&state, WebOptions::default(), &[], body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("This is not a transaction to mine."));
+    assert!(page.contains(">hello</textarea>"));
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn an_unknown_way_is_refused() {
+    let (state, mut requests, _folders) = build_state_with_service(None).await;
+    let body = format!("transactions={TRANSACTION}&way=slow");
+    let (status, _, _) = post_form(&state, WebOptions::default(), &[], body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_public_node_without_a_login_sends_nothing() {
+    let (state, mut requests, _folders) = build_state_with_service(None).await;
+    let body = format!("transactions={TRANSACTION}&way=local");
+    let (status, page, _) = post_form(&state, public(), &[], body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("Only the operator of this node can send one from here."));
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_form_sent_without_the_login_is_refused() {
+    let (state, mut requests, _folders) = build_state_with_service(Some(LOGIN)).await;
+    let body = format!("transactions={TRANSACTION}&way=local");
+    let (status, _, _) = post_form(&state, public(), &[], body).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_form_sent_from_another_site_is_refused() {
+    let (state, mut requests, _folders) = build_state_with_service(None).await;
+    let body = format!("transactions={TRANSACTION}&way=local");
+    let headers = [("sec-fetch-site", "cross-site")];
+    let (status, page, _) = post_form(&state, WebOptions::default(), &headers, body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(page.contains("not sent from this node's own page"));
+    assert!(requests.try_recv().is_err());
+}
+
+/// A browser too old for `Sec-Fetch-Site` names the site in `Origin`.
+#[tokio::test]
+async fn a_form_from_a_foreign_origin_is_refused() {
+    let (state, mut requests, _folders) = build_state_with_service(None).await;
+    let body = format!("transactions={TRANSACTION}&way=local");
+    let headers = [("origin", "https://elsewhere.example.org")];
+    let (status, _, _) = post_form(&state, WebOptions::default(), &headers, body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(requests.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn a_form_from_the_nodes_own_origin_is_taken() {
+    let (state, _requests, _folders) = build_state_with_service(None).await;
+    let headers = [("origin", "http://pool.example.org")];
+    let body = "transactions=hello".to_string();
+    let (status, page, _) = post_form(&state, WebOptions::default(), &headers, body).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("This is not a transaction to mine."));
+}
+
+#[tokio::test]
+async fn anyone_reads_what_the_pool_earned_on_a_public_node() {
+    let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
+    let mined = MinedPayload {
+        id: bitcoin::Txid::all_zeros(),
+        fee: 25_000,
+        size: 12_345,
+        taken_at: 1,
+        mined_at: 2,
+        block: BlockHash::all_zeros(),
+    };
+    let block = FoundBlock {
+        bitcoin_height: 2,
+        bitcoin_blockhash: mined.block,
+        share_blockhash: BlockHash::all_zeros(),
+        bitcoin_time: 1_700_000_000,
+        miner_bitcoin_address: "address".to_string(),
+        effort: None,
+    };
+    let chain = &state.chain_store_handle;
+    chain.record_mined_payload(mined).await.unwrap();
+    chain.record_accepted_found_block(block).await.unwrap();
+    let (status, body, _) = get_with(&state, "/out_of_band/mined", public()).await;
+    assert_eq!(status, StatusCode::OK);
+    let income: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (&income["payloads"], &income["fees"]),
+        (&1.into(), &25_000.into())
+    );
+    assert_eq!(income["latest"][0]["size"], 12_345);
+    let (_, overview, _) = get_with(&state, "/dashboard", public()).await;
+    assert!(overview.contains("25,000 sats"));
+    assert!(overview.contains(PAGE));
+}
+
+#[tokio::test]
+async fn a_node_with_the_service_off_has_nothing_mined_to_report() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let (status, _, _) = get(&state, "/out_of_band/mined").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}

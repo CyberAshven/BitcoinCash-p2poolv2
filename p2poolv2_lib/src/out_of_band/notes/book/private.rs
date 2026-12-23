@@ -670,6 +670,7 @@ impl NoteBook {
                     price_sats: price.map(|price| price.sats),
                     address: price
                         .and_then(|price| pay_address(&price.script, self.settings.network)),
+                    price: price.cloned(),
                 }
             })
             .collect();

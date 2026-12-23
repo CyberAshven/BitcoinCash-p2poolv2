@@ -8,7 +8,8 @@
 
 use super::blocks::{NO_BLOCKS_YET, blocks_table, effort_avg_note};
 use crate::api::{
-    ChainInfo, FoundBlock, Hashrate, HashratePoint, Miners, Peer, Share, SharechainSeries, Site,
+    ChainInfo, ExtraFees, FoundBlock, Hashrate, HashratePoint, Miners, Peer, Share,
+    SharechainSeries, Site,
 };
 use crate::app::{Ctx, ctx, flip, polled};
 use crate::chart::{HashrateChart, SharechainChart};
@@ -16,8 +17,8 @@ use crate::distribution::block_distribution;
 use crate::donut::distribution_figure;
 use crate::format::{
     BLOCK_INTERVAL_SECONDS, UNKNOWN, agent_version, difficulty_from_bits,
-    difficulty_from_network_hashrate, fmt_ago, fmt_difficulty, fmt_duration, fmt_effort,
-    fmt_hashrate, fmt_latency, optional,
+    difficulty_from_network_hashrate, fmt_ago, fmt_count, fmt_difficulty, fmt_duration, fmt_effort,
+    fmt_hashrate, fmt_latency, fmt_sats, optional,
 };
 use crate::layout::{KpiCard, Tone, ago_cell, loading, miner_link, share_link};
 use crate::route::{Route, Tab};
@@ -77,6 +78,9 @@ const RECENT_ROWS: usize = 5;
 /// them all. The panel keeps this many rows at every count so a peer
 /// joining or leaving never changes its height.
 const RECENT_PEERS: usize = 5;
+
+/// The node's own page that takes a transaction nodes do not pass on.
+const TRANSACTION_PAGE: &str = "/dashboard/transaction";
 
 /// What the overview's peers panel says when its request answered and no
 /// peer is connected.
@@ -364,6 +368,7 @@ pub fn OverviewPage() -> impl IntoView {
     context.frame.set("Dashboard", Tab::Dashboard, Vec::new());
     let Ctx {
         clock,
+        connection,
         recent,
         site,
         ..
@@ -436,6 +441,7 @@ pub fn OverviewPage() -> impl IntoView {
         polled::<SharechainSeries>(move || format!("/sharechain?window={}", window.get()));
     let chain = polled::<ChainInfo>(|| "/chain_info".into());
     let blocks = polled::<Vec<FoundBlock>>(|| "/found_blocks".into());
+    let extra_fees = polled::<ExtraFees>(|| "/out_of_band/mined".into());
     let miners = polled::<Miners>(|| "/miners".into());
     let peers = polled::<Vec<Peer>>(|| "/peers".into());
 
@@ -928,6 +934,33 @@ pub fn OverviewPage() -> impl IntoView {
         });
         note.unwrap_or_else(|| format!("{} in all", UNKNOWN))
     };
+    // Only a node whose out-of-band service runs answers, so there is no
+    // panel without it, as on the node's own page.
+    let extra_fees_panel = move || {
+        let extra_fees = loaded(&extra_fees, ExtraFees::clone)?;
+        let page = connection.with(|connection| format!("{}{TRANSACTION_PAGE}", connection.base));
+        Some(view! {
+            <div class="panel">
+                <h2>
+                    "Extra fees"
+                    <span class="panel-note">"from transactions that nodes do not pass on"</span>
+                </h2>
+                <div class="stat-list">
+                    <div class="stat-item">
+                        <div class="k">"Earned by the pool"</div>
+                        <div class="v">{fmt_sats(extra_fees.fees)}</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="k">"Transactions mined"</div>
+                        <div class="v">{fmt_count(extra_fees.payloads)}</div>
+                    </div>
+                </div>
+                <div class="panel-more">
+                    <a href=page>"Get a transaction mined \u{2192}"</a>
+                </div>
+            </div>
+        })
+    };
     let shares_note = move || {
         let tip_note = tip
             .get()
@@ -1063,6 +1096,7 @@ pub fn OverviewPage() -> impl IntoView {
             <h2>"Blocks" <span class="panel-note">{blocks_note_text}</span></h2>
             {blocks_panel}
         </div>
+        {extra_fees_panel}
         <div class="panel">
             <h2>"Shares" <span class="panel-note">{shares_note}</span></h2>
             {shares_panel}

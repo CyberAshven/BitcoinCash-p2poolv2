@@ -249,9 +249,9 @@ own fee stays the only payment to the pool.
    key: a large miner could multiply a floor by splitting his work across
    many keys.
 6. **Show the sender the math.** The "Get a transaction mined" page tells a
-   sender who uses envelopes what they have cost him more than Fast, and after
-   how many more a Bitaxe would have paid for itself, with the steps to set
-   one up on his own node.
+   sender what the envelope costs more than a note for the transaction at hand,
+   and links [the table](README.md#senders) of when a Bitaxe has paid for
+   itself.
 
 So a miner gets free, fast and private notes, priority, a lower bar, pool
 payouts, the occasional block of his own, and relay income. A non-miner pays
@@ -713,44 +713,74 @@ setting, so the default is the design. It should be generous, and it should
 speak in money.
 
 - **One switch, on by default:** "Earn extra fees from special transactions".
-- **The dashboard shows earnings:** extra fees earned, paying transactions
-  waiting and the biggest fee among them.
-- **Presets, not numbers:** Balanced (the default: anything that pays above
-  its cost), Max earnings (smaller margin, bigger queue, more check time per
-  block), Careful (several times the cost, less check time per block), Off. The node works out
-  the numbers itself from measured check time, block propagation and the
-  current block reward. Raw values sit under Advanced.
+  It is `preset` under `[out_of_band]`.
+- **Presets, not numbers.** The node works out the bar itself, from the check
+  time it measured, the block propagation and the current block reward. A
+  preset says how many times that cost a transaction has to pay, and how much
+  room a block gives them:
+
+  | Preset | Margin of the bar | Transactions in a block | Check time in a block | Least fee, 1 kB | Least fee, 1 MB |
+  |---|---|---|---|---|---|
+  | Max earnings | 1.5 | 50 | 2 s | 0.0019 BCH | 0.015 BCH |
+  | **Balanced** (default) | 3 | 20 | 1 s | 0.0037 BCH | 0.020 BCH |
+  | Careful | 10 | 5 | 0.25 s | 0.0124 BCH | 0.044 BCH |
+  | Off | | | | | |
+
+  The least fees are the lab's cost bar (`cargo out-of-band-lab cost-bar
+  --margin`) for a transaction refused for its form only and for the lab's
+  hash-heavy megabyte. Balanced has the lab's numbers. The other two are a
+  choice to both sides of it, not a measurement. A raw value set by hand
+  replaces the preset's.
+- **Max earnings does not lower what the pool asks.** A note reaches nodes with
+  every preset, and most have the default. So a quote names the bar of the
+  default settings when this node's own is lower. Careful nodes ask more than
+  that; what clears the default bar is not mined in their blocks.
+- **The dashboard shows earnings:** what the pool earned with these
+  transactions and how many it mined, and to the operator what waits for a
+  block and the largest fee among it.
+- **The figure is the whole pool's,** not a per-node "you would have earned"
+  tally. A node's own switch changes only the blocks it finds, so its own gain
+  from watching scales with the square of its share of the pool (toorik2's
+  arithmetic: q x s^2 x F for a pool with share q of BCH, a node with share s
+  of the pool and a fee F). For a tiny node that tally is near zero and would
+  push operators to turn the switch off. What keeps default-on working is that
+  watching costs next to nothing, so the dashboard shows what the pool earns
+  together. Each node keeps what it saw mined and counts a transaction while
+  its block is one of the pool's; a block that a reorg takes off the chain no
+  longer counts.
 - **Always on, shown as such:** the consensus check, first-seen with the public
   mempool winning, no replacement, double-spend proofs ("Protects 0-conf").
-- **For senders, a "Get a transaction mined" page:** paste the raw transaction, get a
-  quote ("needs at least X BCH; about Y% of the pool's hashrate takes it at
-  this fee"), and the page picks the way in: share key if you mine, otherwise
-  an envelope, or a miner who relays it for a price. A miner gets two
-  buttons: Private (relay swap, the default: free, and only the miner who
-  relays it knows who sent it) and Fast (his own key, if he picks it). The envelope is there too (its price paid from coins that are not
-  mining payouts). A non-miner sees what his envelopes have cost him
-  and when a Bitaxe would pay off. A miner also sees whether he has Fast and
-  how much of his allowance is left. The Y%
-  is estimated from the pool's own blocks: which of them carried the held
-  transactions the node relayed. A commit names only a txid, so commits alone
-  cannot show who included what.
+  There is no setting for any of them, and the page says so.
+- **For senders, a "Get a transaction mined" page** on the dashboard:
+  1. Paste the signed transaction and press "Check it". The node runs its
+     checks and holds nothing.
+  2. The answer: what it pays, the least it must pay, and how much is missing.
+     If it pays enough, how often the pool finds a block now, and how many of
+     its blocks the pool needed for the last transactions like it. That is the
+     estimate of who includes, from the pool's own blocks: a commit names only
+     a txid, so commits alone cannot show who included what.
+  3. The ways in, each with what it costs and who learns what. A miner has two
+     buttons: Private (the default: free, and only the miner who announces it
+     knows who sent it) and Fast (his own key, if he picks it). Behind them:
+     pay a miner who announces for a price, with their prices and addresses;
+     keep it on this node; and the envelope, with the script of its commit and
+     what it costs more than a mining key. A way that is closed says why: no
+     key, no share in the last week, no miner who does it now.
+  4. After sending, where it is; and how far another miner is with each
+     transaction sent through one.
+
+  Anyone can read the page on a public node. Only the operator can send there,
+  because the node checks what is sent and signs with the operator's key.
 - **Relay swap:** on by default for a node with a share key, so that Private
   finds relayers. What a node relays is bounded by half of its key's weekly
   allowance, and nobody keeps a tally of who relayed for whom.
-- **Relay for others:** a switch and a price. The dashboard shows relay
-  income next to the extra fees earned.
-- **Where it lives:** the P2Pool dashboard and TUI, the StartOS package as one
-  preset field plus a "Get a transaction mined" action, and later a read-only "extra
-  fees earned" figure in AxeOS and pickaxe.
-
-Proposed change, not yet decided: show the pool-wide figure, not a per-node
-"you would have earned" tally. A node's own switch changes only the blocks it
-finds, so its own gain from watching scales with the square of its share of
-the pool (toorik2's arithmetic: q x s^2 x F for a pool with share q of BCH, a
-node with share s of the pool and a fee F). For a tiny node that tally is near
-zero and would push operators to turn the switch off. What keeps default-on
-working is that watching costs next to nothing, so the dashboard should show
-what the pool earns together.
+- **Relay for others:** a switch and a price. The page shows what relaying
+  earned next to the extra fees.
+- **Where it lives:** the P2Pool dashboard; the web app and the terminal app,
+  which show the extra fees; the terminal app's config editor and the Umbrel
+  apps, where the preset is one field. `GET /out_of_band/mined` answers the
+  pool's figure to anyone who can read the dashboard, for other programs such
+  as AxeOS or Pickaxe to show.
 
 ## Nodes
 
@@ -813,7 +843,7 @@ what the pool earns together.
 | 10 Dec 2026 | #194 body and reply | ASIC owners are not griefers; share ticket ahead of a bond; the 11 ticket rules |
 | 10 Dec 2026 | #194 body and reply | Packages; price by check time with a cap; public mempool wins; no replacement; first-seen and double-spend proofs required; proof name taken from the node |
 | 10 Dec 2026 | #194 body and reply | No forfeitable bond, no builder payment, fees only; paid big transactions welcome |
-| 10 Dec 2026 | #194 body and reply | Operator experience: one switch, presets, always-on protections, "Get a tx mined" |
+| 10 Dec 2026 | #194 body and reply | Operator experience: one switch, presets, always-on protections, "Get a transaction mined" |
 | 10 Dec 2026 | Code check | No share-chain rule needed: `ShareBlock` carries no template transactions |
 | 10 Dec 2026 | toorik2's lab, `f878935` | Clean jobs needed; packages and the proof path work; one-minute blocks keep the bar |
 | 11 Dec 2026 | Maintainer | Privacy: a Private button; rotating share keys left for later |
@@ -845,5 +875,8 @@ what the pool earns together.
 | 23 Dec 2026 | Build, PR #297 | The swap request is the signed claim of a note with purpose 1, so the same code signs and checks both. A relayer has five minutes and a second for each 32 KiB; three relayers at most; no starting credit and no tally between nodes: swaps are bounded by half of the relayer's own allowance and by what the asker's key has left. The relayer is drawn by work and kept for a week |
 | 23 Dec 2026 | Build, PR #297 | Paid relaying: an unsigned request, and an output of the transaction to the relayer's address of at least his price. One at a time, and after a check for nothing the next waits 60 times as long as it took, since there is no key to charge. At most half of what a node relays |
 | 23 Dec 2026 | Build, PR #297 | A payload handed to a node stays on that node unless the request says how to announce it: fast, private, paid, a note or request signed elsewhere, or an envelope. The page picks Private for a miner |
+| 23 Dec 2026 | Maintainer | The page is called "Get a transaction mined", and what a user reads says "transaction", never "tx" |
+| 23 Dec 2026 | Build, PR #297 | The figure operators see is what the whole pool earned, kept in the store, not a per-node tally. What a node holds is shown to its operator only |
+| 23 Dec 2026 | Build, PR #297 | `preset` replaces the unreleased `enabled`: `balanced` (the lab's numbers), `max_earnings`, `careful`, `off`; `margin`, `max_payloads` and `max_check_ms` set by hand replace the preset's. A quote asks the default settings' bar when this node's is lower, since most nodes ask that |
 | 23 Dec 2026 | Build, PR #297 | Notes, after a review: asking a peer takes no fetch place and up to three are asked three seconds apart, so one silent peer holds up nobody; a payload that is already public costs its key one, unless it was mined after the note came; bytes that are a package's transactions joined in another order blame only the key that gave that size, and the peer that sent them; a payload that the node calls invalid is looked at once more after the next block, since the node may be a block behind |
 | 22 Dec 2026 | Build, PR #297 | Between pool nodes: a node offers only what its own service took; the listener fetches in parts on the connection it has; a peer at fault is not listened to about payloads for a day, with no disconnection and no address ban. Work is counted over the 60,480 share heights that end 100 below the tip, uncles and weak shares included. The allowance is two for each weak share's worth, used by a lost race, by what only the listener's own settings refuse and by a payload no peer delivers, after one more look at the next block. The node signs with a key its operator supplies (`share_key_path`), or the note is signed elsewhere (`p2poolv2_cli out-of-band sign-note`) |

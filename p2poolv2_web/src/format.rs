@@ -60,6 +60,32 @@ pub fn fmt_hashrate(hashes_per_second: f64) -> String {
     format!("{} {unit}H/s", three_digits(value))
 }
 
+/// A whole number with a comma at every thousand, e.g. `1,234,567`.
+pub fn fmt_count(count: u64) -> String {
+    let digits = count.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.char_indices() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// An amount of satoshis, e.g. `12,345 sats`; in BCH from a hundredth of
+/// one, e.g. `0.0125 BCH`.
+pub fn fmt_sats(sats: u64) -> String {
+    match sats {
+        1 => "1 sat".to_string(),
+        0..=999_999 => format!("{} sats", fmt_count(sats)),
+        _ => {
+            let coins = format!("{}.{:08}", sats / 100_000_000, sats % 100_000_000);
+            format!("{} BCH", coins.trim_end_matches('0').trim_end_matches('.'))
+        }
+    }
+}
+
 /// A difficulty with a unit prefix, e.g. `665k`.
 pub fn fmt_difficulty(difficulty: f64) -> String {
     let (value, unit) = with_prefix(difficulty);

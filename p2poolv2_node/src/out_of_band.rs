@@ -6,8 +6,8 @@
 
 use p2poolv2_lib::address::bch_share::BchShareAddress;
 use p2poolv2_lib::config::{
-    BitcoinCashNetwork, Chain, Config, OutOfBandConfig, Parsed, PoolMode, StratumConfig,
-    TemplateSource, parse_payout_address,
+    BitcoinCashNetwork, Chain, Config, OutOfBandConfig, OutOfBandPreset, Parsed, PoolMode,
+    StratumConfig, TemplateSource, parse_payout_address,
 };
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::BarSettings;
@@ -60,7 +60,7 @@ pub(crate) fn start(
     let Some(network) = bitcoin_cash_network else {
         return Ok(None);
     };
-    if !settings.enabled
+    if settings.preset == OutOfBandPreset::Off
         || stratum_config.chain != Chain::BitcoinCash
         || stratum_config.mode != PoolMode::P2poolv2
     {
@@ -78,20 +78,10 @@ pub(crate) fn start(
     };
     let node = RpcOutOfBandNode::new(&config.bitcoinrpc, checks)
         .map_err(|error| format!("cannot create its RPC clients: {error}"))?;
-    let bar = BarSettings {
-        ordinary_fee_per_kb: settings.ordinary_fee_per_kb,
-        round_trip: Duration::from_millis(settings.round_trip_ms),
-        bandwidth_bits_per_second: settings.bandwidth_mbit.saturating_mul(1_000_000),
-        hops: settings.hops,
-        margin: settings.margin,
-        envelope_surcharge_percent: settings.envelope_surcharge_percent,
-    };
+    let bar = read_bar(settings);
     let out_of_band_settings = OutOfBandSettings {
         bar: bar.clone(),
-        room: Room {
-            max_payloads: settings.max_payloads,
-            max_check_time: Duration::from_millis(settings.max_check_ms),
-        },
+        room: read_room(settings),
         max_inputs: settings.max_inputs,
         max_held_bytes: settings.max_held_bytes,
         max_waiting_bytes: settings.max_waiting_bytes,
@@ -173,6 +163,27 @@ pub(crate) fn start(
     }))
 }
 
+/// What the bar is worked out from.
+fn read_bar(settings: &OutOfBandConfig) -> BarSettings {
+    BarSettings {
+        ordinary_fee_per_kb: settings.ordinary_fee_per_kb,
+        round_trip: Duration::from_millis(settings.round_trip_ms),
+        bandwidth_bits_per_second: settings.bandwidth_mbit.saturating_mul(1_000_000),
+        hops: settings.hops,
+        margin: settings.limits().margin,
+        envelope_surcharge_percent: settings.envelope_surcharge_percent,
+    }
+}
+
+/// How much of a template held payloads may take.
+fn read_room(settings: &OutOfBandConfig) -> Room {
+    let limits = settings.limits();
+    Room {
+        max_payloads: limits.max_payloads,
+        max_check_time: Duration::from_millis(limits.max_check_ms),
+    }
+}
+
 /// What this node does for others with its share key: nothing without one.
 fn read_offer(settings: &OutOfBandConfig, network: BitcoinCashNetwork) -> Result<Offer, String> {
     let sats = settings.relay_price;
@@ -246,6 +257,37 @@ mod tests {
             assert!(error.contains(reason) && error.contains(path), "{error}");
             assert!(!error.contains(&wif), "{error}");
         }
+    }
+
+    /// A quote names the bar of a node with the default settings
+    /// (`BarSettings::default`), so those have to be the config's.
+    #[test]
+    fn the_default_settings_are_the_librarys() {
+        let settings = OutOfBandConfig::default();
+        assert_eq!(read_bar(&settings), BarSettings::default());
+        assert_eq!(read_room(&settings), Room::default());
+    }
+
+    #[test]
+    fn a_preset_sets_the_margin_and_the_room() {
+        let settings = OutOfBandConfig {
+            preset: OutOfBandPreset::Careful,
+            ..OutOfBandConfig::default()
+        };
+        assert_eq!(
+            read_bar(&settings),
+            BarSettings {
+                margin: 10.0,
+                ..BarSettings::default()
+            }
+        );
+        assert_eq!(
+            read_room(&settings),
+            Room {
+                max_payloads: 5,
+                max_check_time: Duration::from_millis(250),
+            }
+        );
     }
 
     /// What a node does for others needs a share key, and a price also an

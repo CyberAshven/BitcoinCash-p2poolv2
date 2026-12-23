@@ -35,6 +35,7 @@ pub enum ColumnFamily {
     WeakShares,
     WeakSummaries,
     ScriptHistory,
+    MinedPayloads,
 }
 
 impl ColumnFamily {
@@ -70,6 +71,7 @@ impl ColumnFamily {
             ColumnFamily::WeakShares => "weak_shares",
             ColumnFamily::WeakSummaries => "weak_summaries",
             ColumnFamily::ScriptHistory => "script_history",
+            ColumnFamily::MinedPayloads => "mined_payloads",
         }
     }
 }

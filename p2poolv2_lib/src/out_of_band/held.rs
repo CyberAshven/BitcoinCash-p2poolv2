@@ -36,6 +36,8 @@ pub struct HeldPayload {
     pub check_time: Duration,
     /// Its place in the order it was first seen in: lower is earlier.
     pub seen: u64,
+    /// The height of the next block when the service took it.
+    pub taken_at: u32,
 }
 
 impl HeldPayload {

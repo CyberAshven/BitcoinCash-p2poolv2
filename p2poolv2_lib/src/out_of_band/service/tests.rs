@@ -363,6 +363,48 @@ async fn a_quote_says_what_each_way_in_asks_and_holds_nothing() {
     assert!(quote.bar > quote.fee);
 }
 
+/// Any node of the pool may mine it, and most ask for the default margin.
+#[tokio::test]
+async fn a_quote_asks_the_default_bar_of_a_node_that_takes_less() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let mut settings = settings();
+    settings.bar.margin /= 2.0;
+    let (mut service, _received) = service_with(node, settings);
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    let payload = quoted(1, 1_000);
+    let quote = service.quote(&payload).await.unwrap();
+    let accepted = submit(&mut service, &payload.transactions()[0])
+        .await
+        .unwrap();
+    // Twice what this node asks above the ordinary fee of 1 sat per byte,
+    // before either is rounded up.
+    let twice = 2 * accepted.bar - payload.size();
+    assert!((twice - 1..=twice).contains(&quote.bar), "{quote:?}");
+}
+
+#[tokio::test]
+async fn a_quote_asks_the_bar_of_a_node_that_takes_more() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let mut settings = settings();
+    settings.bar.margin *= 2.0;
+    let (mut service, _received) = service_with(node, settings);
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    let payload = quoted(1, 1_000);
+    let quote = service.quote(&payload).await.unwrap();
+    let accepted = submit(&mut service, &payload.transactions()[0])
+        .await
+        .unwrap();
+    assert_eq!(quote.bar, accepted.bar);
+}
+
 #[tokio::test]
 async fn a_quote_refuses_what_cannot_be_mined_and_keeps_none_of_it() {
     let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));

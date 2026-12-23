@@ -76,21 +76,19 @@ fn validate_password(password: &str, stored_token: &str) -> bool {
         .into()
 }
 
-/// Whether a request may see the IP address and port of each connected
-/// peer, in `/peers` and on the dashboard.
+/// Whether a request comes from the node's operator, who sees what other
+/// readers of a public node do not: the IP address and port of each
+/// connected peer, in `/peers` and on the dashboard, and the form that sends
+/// a transaction to the pool.
 ///
-/// A node that is not public serves those routes behind [`auth_middleware`],
+/// A node that is not public serves its pages behind [`auth_middleware`],
 /// beside `/blocked_ips`: a request that reaches them carries the node's
 /// login, or the node has none and treats every caller as its operator. A
 /// public node serves them to anyone, so there only a request carrying the
-/// configured login as Basic credentials sees the addresses, and with no
-/// login configured no request does. The caller's own address is not
+/// configured login as Basic credentials is the operator's, and with no
+/// login configured no request is. The caller's own address is not
 /// consulted: behind a reverse proxy every visitor arrives from loopback.
-pub(crate) fn shows_peer_addresses(
-    state: &AppState,
-    web: &WebOptions,
-    headers: &HeaderMap,
-) -> bool {
+pub(crate) fn is_operator(state: &AppState, web: &WebOptions, headers: &HeaderMap) -> bool {
     if !web.public {
         return true;
     }

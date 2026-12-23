@@ -493,6 +493,16 @@ key-mismatched or future-dated row with a warning.
 - `BchHeaders`, `BchBestChain`: the Bitcoin Cash headers the node knows
   (`KnownBchHeader`, kept forever) and its node's best chain, height to
   hash (`store/bch_headers.rs`; [Current chain](../sharechain/current-chain.md)).
+- `MinedPayloads`: every out-of-band transaction this node held when a block
+  on the active chain mined it (`store/mined_payload.rs`;
+  [Out-of-band transactions](../out-of-band/README.md)). The key is the
+  `FoundBlocks` key of that block, then the transaction's id, or the package
+  hash; the value is its fee, its size and the height of the next block when
+  the node took it. The node learns only later which blocks are the pool's, so
+  `get_pool_income` joins each entry to `AcceptedFoundBlocks` when it is read:
+  an entry counts while its block is there. Feeds `GET /out_of_band` and the
+  dashboard's extra fees. No share validity or payout rule depends on it. Never
+  pruned. The store format does not change, as with 14b.
 
 ## Key Constants
 

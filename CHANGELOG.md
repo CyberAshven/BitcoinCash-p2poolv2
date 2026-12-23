@@ -210,8 +210,10 @@ genesis re-pin.
   envelope bytes conflicting with the mempool send proofs on every conflicting
   input even when refused as a lost race or sitting unchecked. On by
   default with
-  `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
-  under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`
+  `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`. One setting
+  chooses what a node takes, `[out_of_band] preset`: `balanced` (the
+  default), `max_earnings` (lower fees, more in a block), `careful` (higher
+  fees, fewer) or `off`. No share-chain rule changes. `GET /out_of_band`
   shows what is held, and `POST /out_of_band/quote` checks a transaction and
   answers its fee and the least the node takes it for, by a note and in an
   envelope, without holding it. Design and remaining work:
@@ -250,6 +252,18 @@ genesis re-pin.
   anyone's transaction that pays that price in one of its outputs
   (`"announce": "paid"`). `GET /out_of_band` shows who announces for others,
   what was sent out and what this node relays and earned.
+- "Get a transaction mined", a page of the dashboard
+  (`/dashboard/transaction`) for transactions that nodes do not pass on: paste
+  one, see what it has to pay and how soon the pool usually mines one, and
+  send it through another miner, with the node's own key, through a miner it
+  pays, or as an envelope. A visitor of a public node reads the page; only the
+  operator sends, and a form sent from another web page is refused.
+- What the pool earned with out-of-band transactions, on the dashboard's
+  overview, in the web app and in the terminal app. The node keeps in its
+  store each of them that it saw mined, and counts those in the pool's blocks;
+  `GET /out_of_band/mined` answers the sum and the newest 20 to anyone who can
+  read the dashboard. Both Umbrel apps and the terminal app's config editor
+  have the preset as a field.
 - `p2poolv2_cli out-of-band commit`, `offers` and `send`: an envelope's commit
   output, the miners that announce for others with their prices, and handing a
   transaction to pool nodes without a node of one's own, over a SOCKS5 proxy

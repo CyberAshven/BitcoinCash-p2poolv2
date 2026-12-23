@@ -220,6 +220,30 @@ fn a_payload_is_read_back_from_its_bytes() {
     }
 }
 
+#[test]
+fn pasted_transactions_make_one_payload() {
+    let parent = tx(&[coin(1, 0)], &[5_000]);
+    let child = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[3_000]);
+    let package = Payload::from_transactions(vec![parent, child]).unwrap();
+    assert_eq!(Payload::from_joined(&package.bytes()), Ok(package));
+}
+
+#[test]
+fn nothing_pasted_is_not_a_payload() {
+    assert_eq!(Payload::from_joined(&[]), Err(PayloadError::Empty));
+}
+
+/// The error names the transaction the paste went wrong at.
+#[test]
+fn what_follows_a_pasted_transaction_is_one_too() {
+    let mut bytes = serialize(&tx(&[coin(1, 0)], &[1_000]));
+    bytes.push(0);
+    assert_eq!(
+        Payload::from_joined(&bytes),
+        Err(PayloadError::NotATransaction(1))
+    );
+}
+
 /// Bytes that hash to the id and are no payload are the fault of whoever
 /// named the id.
 #[test]

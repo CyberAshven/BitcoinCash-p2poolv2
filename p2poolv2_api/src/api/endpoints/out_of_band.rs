@@ -6,7 +6,10 @@
 //! that consensus allows but default relay refuses. The node's out-of-band
 //! service checks it, prices it and mines it in this node's templates for
 //! its own fee (`p2poolv2_lib::out_of_band`, `docs/out-of-band/`). `GET
-//! /out_of_band` reports what the service holds and trades with the pool.
+//! /out_of_band` reports what the service holds, what it trades with the pool
+//! and what the pool earned with these transactions; `GET /out_of_band/mined`
+//! reports only the last, to whoever may read the share chain. The
+//! dashboard's page for people is `crate::api::dashboard::out_of_band`.
 //!
 //! The answer to a submission is the service's: taken, with the fee, the
 //! bar it cleared and where it went (`placed`: `held`, or `waiting` for
@@ -49,6 +52,7 @@ use p2poolv2_lib::out_of_band::note::SignedClaim;
 use p2poolv2_lib::out_of_band::notes::{Announce, NotesStatus, Submitted};
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::service::{OutOfBandStatus, Quote, Refused};
+use p2poolv2_lib::store::mined_payload::PoolIncome;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -137,13 +141,38 @@ impl OutOfBandRequest {
     }
 }
 
-/// What `GET /out_of_band` answers: the service's own figures, and under
-/// `notes` what it trades with the pool.
+/// The service's own figures, and under `notes` what it trades with the
+/// pool.
+#[derive(Default, Serialize)]
+pub(crate) struct Figures {
+    #[serde(flatten)]
+    pub(crate) service: OutOfBandStatus,
+    pub(crate) notes: NotesStatus,
+}
+
+impl Figures {
+    /// What the service of `handles` reports, between two checks; `None`
+    /// once it has stopped.
+    pub(crate) async fn read(handles: &OutOfBandHandles) -> Option<Self> {
+        let (service, notes) = tokio::join!(handles.service.status(), handles.notes.status());
+        Some(Self {
+            service: service?,
+            notes: notes?,
+        })
+    }
+}
+
+/// The newest payloads of the pool's blocks that these routes and the
+/// dashboard list.
+pub(crate) const LATEST_MINED: usize = 20;
+
+/// What `GET /out_of_band` answers.
 #[derive(Serialize)]
 pub(crate) struct Status {
     #[serde(flatten)]
-    service: OutOfBandStatus,
-    notes: NotesStatus,
+    figures: Figures,
+    /// What the pool earned with these transactions, as far as this node saw.
+    pool: PoolIncome,
 }
 
 fn handles(state: &AppState) -> Result<&OutOfBandHandles, ApiError> {
@@ -182,13 +211,27 @@ pub(crate) async fn quote(
 }
 
 pub(crate) async fn status(State(state): State<Arc<AppState>>) -> Result<Json<Status>, ApiError> {
-    let OutOfBandHandles { service, notes } = handles(&state)?;
-    match tokio::join!(service.status(), notes.status()) {
-        (Some(service), Some(notes)) => Ok(Json(Status { service, notes })),
-        _ => Err(ApiError::ServiceUnavailable(
-            "the out-of-band service has stopped".to_string(),
-        )),
-    }
+    let figures = Figures::read(handles(&state)?).await.ok_or_else(|| {
+        ApiError::ServiceUnavailable("the out-of-band service has stopped".to_string())
+    })?;
+    let pool = pool_income(&state)?;
+    Ok(Json(Status { figures, pool }))
+}
+
+pub(crate) async fn mined(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<PoolIncome>, ApiError> {
+    handles(&state)?;
+    pool_income(&state).map(Json)
+}
+
+fn pool_income(state: &AppState) -> Result<PoolIncome, ApiError> {
+    state
+        .chain_store_handle
+        .get_pool_income(LATEST_MINED)
+        .map_err(|error| {
+            ApiError::ServerError(format!("Failed to read the pool's income: {error}"))
+        })
 }
 
 #[cfg(test)]
@@ -280,14 +323,15 @@ mod tests {
     /// The service's figures stay at the top level, where they were before
     /// there were notes.
     #[test]
-    fn the_status_holds_both_parts() {
+    fn the_status_holds_every_part() {
         let status = serde_json::to_value(Status {
-            service: OutOfBandStatus::default(),
-            notes: NotesStatus::default(),
+            figures: Figures::default(),
+            pool: PoolIncome::default(),
         })
         .unwrap();
         assert_eq!(status["held"], 0);
         assert_eq!(status["notes"]["live"], 0);
         assert!(status["notes"].get("own_key").is_none());
+        assert_eq!(status["pool"]["fees"], 0);
     }
 }

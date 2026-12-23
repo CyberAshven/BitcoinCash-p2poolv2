@@ -16,7 +16,8 @@ newest block. Pool nodes tell each other about both, by a note signed with a
 share key or by the envelope's commit, so what one node takes can be mined by
 all of them. The note is signed with the sender's own key (**Fast**, below)
 or with another miner's (**Private**, or paid relaying). A sender without a
-node hands a transaction to the pool from the command line. Getting P2Pool
+node hands a transaction to the pool from the command line; whoever runs one
+does it on the dashboard's page "Get a transaction mined". Getting P2Pool
 running on mainnet stays first. Nothing here is a consensus change or a share-chain rule.
 
 ## Who does what, in plain words
@@ -83,8 +84,8 @@ pools do not get. That feeds itself:
 
 A sender in a hurry can pay a higher fee. The bar is only the floor that
 covers the miner's risk; everything above it is profit shared by the pool.
-That is also why the dashboard should show what the whole pool earns from
-these fees, not one node's tally.
+That is also why the dashboard shows what the whole pool earned with these
+fees, not one node's tally.
 
 **What a Bitaxe gets you.** The aim is that anyone who sends these more than
 now and then buys one. Two routes exist: **Fast**, a note signed by a miner,
@@ -234,8 +235,9 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   [k-nuth/kth#1169](https://github.com/k-nuth/kth/pull/1169), so the sidecar
   can run beside Knuth with no BCHN.
 - The out-of-band service is in `p2poolv2_lib/src/out_of_band/`, on by default
-  with `template_source = "rpc"` or `"sv2"` and set under `[out_of_band]`
-  (`config.sample.toml`). The operator hands it a transaction at
+  with `template_source = "rpc"` or `"sv2"`. One setting, `preset` under
+  `[out_of_band]`, chooses between Balanced, Max earnings, Careful and Off
+  ([Design](design.md#operator-experience), `config.sample.toml`). The operator hands it a transaction at
   `POST /out_of_band` on the API. It checks the rules that need no script,
   proves the transaction by a block proposal, prices it by the bar, holds it
   and puts it in templates, and drops it with clean jobs when the public
@@ -301,8 +303,12 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   as an envelope, with a note signed elsewhere, or to a paid relayer
   ([p2poolv2_cli](../../p2poolv2_cli/README.md#out-of-band)). `--proxy`
   sends it all through Tor, names included.
-- Not built yet: the operator pages. The order is in
-  [Build plan](build-plan.md).
+- On the dashboard: "Get a transaction mined" (`/dashboard/transaction`) checks
+  a pasted transaction, says what it has to pay, and sends it by the button
+  pressed; the overview, the web app and the terminal app show the extra fees
+  the pool earned. `GET /out_of_band/mined` answers that figure to anyone who
+  can read the dashboard.
+- What is left is in [Build plan](build-plan.md).
 
 ## Picking up this work
 

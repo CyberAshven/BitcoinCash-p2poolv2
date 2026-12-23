@@ -10,6 +10,7 @@ use super::*;
 struct Heard {
     settled: mpsc::UnboundedReceiver<Settled>,
     tip: watch::Receiver<Option<Tip>>,
+    mined: mpsc::UnboundedReceiver<MinedPayload>,
 }
 
 impl Heard {
@@ -27,10 +28,16 @@ impl Heard {
 fn listen(service: &mut OutOfBand) -> Heard {
     let (settled, settled_rx) = mpsc::unbounded_channel();
     let (tip, tip_rx) = watch::channel(None);
-    service.send_news_to(News { settled, tip });
+    let (mined, mined_rx) = mpsc::unbounded_channel();
+    service.send_news_to(News {
+        settled,
+        tip,
+        mined,
+    });
     Heard {
         settled: settled_rx,
         tip: tip_rx,
+        mined: mined_rx,
     }
 }
 
@@ -249,6 +256,17 @@ async fn a_mined_payload_is_news_and_needs_no_miner_again() {
     node.spend(&coin(1, 0));
     on_block(&mut service, 201).await;
     assert_eq!(heard.fates(), vec![(payload.id(), Fate::Mined)]);
+    assert_eq!(
+        heard.mined.try_recv(),
+        Ok(MinedPayload {
+            id: payload.id(),
+            fee: FEE,
+            size: payload.size(),
+            taken_at: 201,
+            mined_at: 201,
+            block: block_hash(201),
+        })
+    );
     let proposals = node.proposals();
     assert!(matches!(
         submit_note(&mut service, &payload, claim(&payload)).await,

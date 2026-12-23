@@ -1,6 +1,5 @@
 ---
 source: p2poolv2_tui/src/views/pool.rs
-assertion_line: 623
 expression: text
 ---
 + Info ----------------------------------------------------------------------------------+
@@ -15,10 +14,10 @@ expression: text
 |Pool hashrate            : 1.23 TH/s                                                    |
 |This node's hashrate     : 615 GH/s                                                     |
 |Network hashrate         : 8.80 TH/s                                                    |
+|Extra fees earned        : 0.0125 BCH, transactions mined: 4                            |
+|Waiting for a block      : 3, largest fee 30,000 sats                                   |
 |Dashboard                : http://127.0.0.1:46884/dashboard                             |
 |Live feed                : /ws shares and peers                                         |
-|                                                                                        |
-|                                                                                        |
 |                                                                                        |
 +----------------------------------------------------------------------------------------+
 + Pool hashrate, last hour --------------------------------------------------------------+

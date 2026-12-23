@@ -28,8 +28,9 @@ Use the `p2poolv2_cli gen-auth` command to generate a salted HMAC
 token suitable for the config file.
 
 A `401` carries `WWW-Authenticate: Basic` only when the request already
-sent an `Authorization` header and is not marked with
-`X-Requested-With`. A browser navigating to a protected page with no
+sent an `Authorization` header, or asks for `/dashboard/transaction/send`,
+and is not marked with `X-Requested-With`. A browser navigating to any other
+protected page with no
 saved login lands on the bare `401` body without the native login
 dialog, and the WASM dashboard's marked probes stay silent and drive
 their own `unauthorized` indicator.
@@ -51,19 +52,25 @@ their own `unauthorized` indicator.
 - [GET /payout_tree](#get-payout_tree) -- One payout tree with its transactions (Bitcoin Cash)
 - [POST /share_transaction](#post-share_transaction) -- Submit a signed share transaction (Bitcoin Cash)
 - [POST /out_of_band](#post-out_of_band) -- Hand in a transaction default relay refuses (Bitcoin Cash)
+- [POST /out_of_band/quote](#post-out_of_bandquote) -- What such a transaction pays and has to pay (Bitcoin Cash)
 - [GET /out_of_band](#get-out_of_band) -- What the out-of-band service holds and trades (Bitcoin Cash)
+- [GET /out_of_band/mined](#get-out_of_bandmined) -- What the pool earned with these transactions (Bitcoin Cash)
 - [GET /peers](#get-peers) -- Connected peers
 - [GET /pplns_shares](#get-pplns_shares) -- PPLNS accounting data
 - [WebSocket /ws](#websocket-ws) -- Real-time event subscriptions
 
 ### GET /dashboard
 
-Serves a static monitoring dashboard page built with Pico CSS and
-Alpine.js. The page prompts for username/password and authenticates
-against the API using HTTP Basic auth. On successful login it displays
-chain state information from `/chain_info`. This route is served
-without auth middleware since the page handles authentication
-client-side.
+The dashboard, rendered by the node in HTML without scripts: the overview,
+and pages for blocks, miners, shares and help under `/dashboard/`. It opens
+with the API login, or to anyone with `[api] public_dashboard = true`.
+
+`/dashboard/transaction` is "Get a transaction mined": what the pool earned
+with out-of-band transactions, and for the operator a form that checks a
+signed transaction, says what it has to pay and sends it
+(`docs/out-of-band/`). On a public node a visitor reads the page without the
+form. The form is at `/dashboard/transaction/send`, always behind the login,
+and it takes nothing that another web page sends.
 
 ### GET /health
 
@@ -434,33 +441,69 @@ chain pages are public.
 | Field          | Type       | Description                                         |
 |----------------|------------|-----------------------------------------------------|
 | `transactions` | `[string]` | Signed transactions, consensus serialized, in hex, parent first: one, or a package of up to 25 |
-| `announce`     | `string`   | `"fast"`: tell the pool with a note this node signs (`[out_of_band] share_key_path`) |
-| `note`         | `string`   | Tell the pool with this note, in hex, as `p2poolv2_cli out-of-band sign-note` prints it |
+| `announce`     | `string`   | `"fast"`: tell the pool with a note this node signs (`[out_of_band] share_key_path`). `"private"`: have another miner check it and announce it with their key, against this node's. `"paid"`: have the miner announce it whom it pays in one of its outputs |
+| `note`         | `string`   | Tell the pool with this note, in hex, as `p2poolv2_cli out-of-band sign-note` prints it, or have another miner do it against this request, as `sign-note --private` prints it |
 | `envelope`     | `bool`     | It came in an envelope: a commit in the newest block names it |
 
 Give at most one of the last three. With none of them the transaction stays
 on this node.
 
 **Response:** `id` (the txid, or the package's hash), `txids`, `size`, `fee`,
-`bar` (the least it had to pay), `check_ms` and `placed`: `"held"`, or
+`bar` (the least it had to pay), `check_ms` and `placed`: `"held"`,
 `"waiting"` while the store is full of transactions that pay as much per byte
-or more. `not_announced`, when present, says why the pool was not told of a
+or more, or `"with_relayer"` when another miner is to announce it and this node
+does not hold it. `not_announced`, when present, says why the pool was not told of a
 transaction the node took. A refused transaction gets 400 with the reason in
 `error`. 503 means no verdict yet: the node keeps the transaction and checks
 it again with the next template, unless `error` says to send it again. A node
 without the service answers 503 too.
+
+### POST /out_of_band/quote
+
+Runs the checks of `POST /out_of_band` and holds nothing. Behind the login,
+like the submission.
+
+**Request:** `{"transactions": ["<hex>", ...]}`, as above.
+
+**Response:** `id`, `txids`, `size`, `fee`, `check_ms`, `bar` (the least the
+pool takes it for, handed in here or announced by a note), `envelope_bar` (the
+same when it comes in an envelope) and `envelope_burn` (the least the
+envelope's commit burns). A transaction no miner can take gets 400 with the
+reason, whatever it pays; one that pays too little gets its figures. Each bar
+is this node's, or that of a node with the default settings when that is
+higher. It moves with the check time and the block reward, so pay a little
+more.
 
 ### GET /out_of_band
 
 What the service holds: `held`, `held_bytes`, `held_fees`, `largest_fee`,
 `in_work` (in the jobs miners have now), `waiting`, `waiting_bytes`,
 `largest_waiting_fee`, `unchecked` and `unchecked_bytes` (no verdict yet).
-Under `notes`, what the node trades with the pool: `peers` that take these
-messages, and the transactions `queued`, `under_way` (being fetched or
-checked) and `live` (offered to the pool). A node with a share key adds
-`own_key`: its `key_hash`, the `worth` of its work in the last week in weak
-shares, the notes it `lost`, the `allowance_left`, and `paused_seconds` while
-a false claim pauses it. Behind the login, like the submission.
+Behind the login, like the submission.
+
+Under `notes`, what the node trades with the pool:
+
+| Field | Description |
+|---|---|
+| `peers` | Connected pool nodes that take these messages |
+| `queued`, `under_way`, `live` | Transactions noted by others that wait, are being fetched or checked, and are offered to the pool |
+| `next_height` | The height of the next block |
+| `own_key` | With a share key: its `key_hash`, the `worth` of its work in the last week in weak shares, the notes it `lost`, the `allowance_left`, and `paused_seconds` while a false claim pauses it |
+| `relayers` | The connected miners who announce for others: `key_hash`, `worth`, `swaps` (for free, for a miner), and `price_sats` with the `address` to pay it to |
+| `sent_through_relayers` | The transactions other miners are to announce for this node: `id`, `size`, `fee`, `state`, and the key hashes of the miners `told` of it |
+| `relaying` | What this node announces for others: `swaps`, `price_sats`, `address`, the `room` left this week, `under_way`, `lost`, and since the start the paid ones mined (`paid_mined`) and what they paid (`income_sats`) |
+
+Under `pool`, what `GET /out_of_band/mined` answers.
+
+### GET /out_of_band/mined
+
+What the pool's blocks earned with these transactions, as far as this node saw:
+`payloads` (how many), `fees` (in all, in satoshis) and `latest`, the newest 20
+with their `id`, `fee`, `size`, `taken_at` (the height of the next block when
+this node took it), `mined_at`, `block`, and `pool_blocks`: how many of the
+pool's blocks could have mined it, up to the one that did. A block that a
+reorganisation takes off the chain no longer counts. It is a share chain route,
+open to anyone on a public node. 503 on a node without the service.
 
 ### GET /peers
 

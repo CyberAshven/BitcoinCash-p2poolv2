@@ -60,6 +60,7 @@ pub mod column_families;
 pub mod dag_store;
 pub mod found_block;
 pub mod hashrate_samples;
+pub mod mined_payload;
 pub mod organise;
 pub mod payout_tree;
 mod pplns_shares;
@@ -451,6 +452,8 @@ impl Store {
             ColumnFamily::ScriptHistory,
             script_history_cf_options(Arc::clone(&script_history_gc_threshold)),
         );
+        let mined_payloads_cf =
+            ColumnFamilyDescriptor::new(ColumnFamily::MinedPayloads, RocksDbOptions::default());
 
         let column_families = vec![
             block_metadata_cf_descriptor,
@@ -483,6 +486,7 @@ impl Store {
             weak_shares_cf,
             weak_summaries_cf,
             script_history_cf,
+            mined_payloads_cf,
         ];
         (column_families, script_history_gc_threshold)
     }

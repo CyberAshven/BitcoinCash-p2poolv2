@@ -1492,3 +1492,95 @@ tr.uncle-row {
 .help-section .builder-pickaxe {
   margin-left: 1.75rem;
 }
+
+/* "Get a transaction mined" (pages/out_of_band.rs): a box to paste into,
+   one line that says how the check went, and a button for each way to send,
+   with what it does beside it. */
+.transaction p,
+.transaction-form,
+.questions details {
+  font-size: 0.86rem;
+  line-height: 1.55;
+}
+.transaction-form label {
+  font-size: 0.78rem;
+  color: var(--pico-muted-color);
+}
+.transaction-form textarea {
+  font-family: var(--pico-font-family-monospace);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  padding: 0.5rem 0.7rem;
+  margin: 0.2rem 0 0;
+  word-break: break-all;
+}
+.transaction button,
+.transaction [role="button"] {
+  width: auto;
+  font-size: 0.8rem;
+  padding: 0.45rem 1rem;
+  margin: 0 0 0.9rem;
+}
+.transaction-form .form-note {
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--pico-muted-color);
+  margin: 0.45rem 0 0.8rem;
+}
+.transaction-form .form-note .mono {
+  word-break: break-all;
+}
+.transaction-form details,
+.questions details {
+  margin: 0;
+  padding: 0.55rem 0;
+  border-top: 1px solid var(--pico-border-color);
+}
+.transaction-form details p,
+.questions details p {
+  margin: 0.45rem 0 0.2rem;
+}
+.verdict {
+  border: 1px solid;
+  border-radius: 0.45rem;
+  padding: 0.55rem 0.9rem;
+  margin-bottom: 0.9rem;
+}
+.verdict.good {
+  border-color: rgba(10, 193, 142, 0.5);
+  background: var(--ms-green-dim);
+}
+.verdict.wait {
+  border-color: rgba(224, 180, 90, 0.4);
+  background: rgba(224, 180, 90, 0.12);
+}
+.verdict.bad {
+  border-color: rgba(224, 90, 90, 0.5);
+  background: rgba(224, 90, 90, 0.12);
+}
+.way {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.9rem;
+  margin: 0.6rem 0;
+}
+.way button {
+  min-width: 13rem;
+  margin: 0;
+}
+.way p {
+  flex: 1 1 18rem;
+  margin: 0;
+}
+.how-far {
+  min-width: 11rem;
+}
+@media (max-width: 767.98px) {
+  .way {
+    margin: 1.1rem 0;
+  }
+  .way button {
+    width: 100%;
+  }
+}

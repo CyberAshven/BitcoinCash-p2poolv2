@@ -2109,6 +2109,57 @@ impl Default for ElectrumConfig {
     }
 }
 
+/// How eagerly the node earns extra fees with special transactions
+/// (`[out_of_band] preset`).
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OutOfBandPreset {
+    /// The lab's numbers: a transaction pays three times what it can cost.
+    #[default]
+    Balanced,
+    /// Half of that margin, and more of them in a block.
+    MaxEarnings,
+    /// Ten times the cost, and few of them in a block.
+    Careful,
+    /// The service does not run.
+    Off,
+}
+
+/// What a preset stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutOfBandLimits {
+    /// How many times the expected orphan loss the bar asks for.
+    pub margin: f64,
+    /// Held payloads one template takes at most.
+    pub max_payloads: usize,
+    /// Check time, in milliseconds, the payloads of one template may take
+    /// in all. With one-minute blocks a second is about a 2% orphan chance
+    /// per hop.
+    pub max_check_ms: u64,
+}
+
+impl OutOfBandPreset {
+    fn limits(self) -> OutOfBandLimits {
+        match self {
+            Self::Balanced | Self::Off => OutOfBandLimits {
+                margin: 3.0,
+                max_payloads: 20,
+                max_check_ms: 1_000,
+            },
+            Self::MaxEarnings => OutOfBandLimits {
+                margin: 1.5,
+                max_payloads: 50,
+                max_check_ms: 2_000,
+            },
+            Self::Careful => OutOfBandLimits {
+                margin: 10.0,
+                max_payloads: 5,
+                max_check_ms: 250,
+            },
+        }
+    }
+}
+
 /// The out-of-band service (`[out_of_band]`): it checks transactions that
 /// consensus allows but default relay refuses, prices them, and mines them
 /// in this node's templates for their own fee, which PPLNS splits like any
@@ -2121,9 +2172,9 @@ impl Default for ElectrumConfig {
 /// setting. Every other value has a default worked out in the lab.
 #[derive(Debug, Deserialize, Clone, PartialEq)]
 pub struct OutOfBandConfig {
-    /// "Earn extra fees from special transactions".
-    #[serde(default = "default_true")]
-    pub enabled: bool,
+    /// "Earn extra fees from special transactions", and how eagerly.
+    #[serde(default)]
+    pub preset: OutOfBandPreset,
     /// The node's raw transaction feed (BCHN `-zmqpubrawtx`), so a public
     /// spend of a held transaction's coin drops it at once. Without it the
     /// service finds such a spend on the next template, up to a poll
@@ -2145,13 +2196,12 @@ pub struct OutOfBandConfig {
     /// most.
     #[serde(default = "default_out_of_band_max_held_bytes")]
     pub max_unchecked_bytes: u64,
-    /// Held payloads one template takes at most.
-    #[serde(default = "default_out_of_band_max_payloads")]
-    pub max_payloads: usize,
-    /// Check time, in milliseconds, the payloads of one template may take
-    /// in all.
-    #[serde(default = "default_out_of_band_max_check_ms")]
-    pub max_check_ms: u64,
+    /// [`OutOfBandLimits::max_payloads`], instead of the preset's.
+    #[serde(default)]
+    pub max_payloads: Option<usize>,
+    /// [`OutOfBandLimits::max_check_ms`], instead of the preset's.
+    #[serde(default)]
+    pub max_check_ms: Option<u64>,
     /// Inputs one payload may have at most.
     #[serde(default = "default_out_of_band_max_inputs")]
     pub max_inputs: usize,
@@ -2167,9 +2217,9 @@ pub struct OutOfBandConfig {
     /// Hops a block crosses before most of the network has it.
     #[serde(default = "default_out_of_band_hops")]
     pub hops: u32,
-    /// How many times the expected orphan loss the bar asks for.
-    #[serde(default = "default_out_of_band_margin")]
-    pub margin: f64,
+    /// [`OutOfBandLimits::margin`], instead of the preset's.
+    #[serde(default)]
+    pub margin: Option<f64>,
     /// How much more, in percent of the bar, a transaction that came in an
     /// envelope pays: 100 is twice the bar.
     #[serde(default = "default_out_of_band_envelope_surcharge_percent")]
@@ -2209,6 +2259,19 @@ pub struct OutOfBandConfig {
     pub relay_address: Option<String>,
 }
 
+impl OutOfBandConfig {
+    /// What the preset stands for, with the values set by hand in place of
+    /// its own.
+    pub fn limits(&self) -> OutOfBandLimits {
+        let preset = self.preset.limits();
+        OutOfBandLimits {
+            margin: self.margin.unwrap_or(preset.margin),
+            max_payloads: self.max_payloads.unwrap_or(preset.max_payloads),
+            max_check_ms: self.max_check_ms.unwrap_or(preset.max_check_ms),
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -2217,17 +2280,6 @@ fn default_true() -> bool {
 /// without a verdict, each.
 fn default_out_of_band_max_held_bytes() -> u64 {
     8_000_000
-}
-
-/// The lab's cap on payloads per template.
-fn default_out_of_band_max_payloads() -> usize {
-    20
-}
-
-/// The lab's one second of check time per template: with one-minute blocks
-/// about a 2% orphan chance per hop.
-fn default_out_of_band_max_check_ms() -> u64 {
-    1_000
 }
 
 /// The lab's input cap.
@@ -2253,10 +2305,6 @@ fn default_out_of_band_hops() -> u32 {
     2
 }
 
-fn default_out_of_band_margin() -> f64 {
-    3.0
-}
-
 fn default_out_of_band_envelope_surcharge_percent() -> u32 {
     100
 }
@@ -2273,20 +2321,20 @@ fn default_out_of_band_double_spend_proof_message() -> String {
 impl Default for OutOfBandConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
+            preset: OutOfBandPreset::default(),
             zmqpubrawtx: None,
             check_on_submit_node: true,
             max_held_bytes: default_out_of_band_max_held_bytes(),
             max_waiting_bytes: default_out_of_band_max_held_bytes(),
             max_unchecked_bytes: default_out_of_band_max_held_bytes(),
-            max_payloads: default_out_of_band_max_payloads(),
-            max_check_ms: default_out_of_band_max_check_ms(),
+            max_payloads: None,
+            max_check_ms: None,
             max_inputs: default_out_of_band_max_inputs(),
             ordinary_fee_per_kb: default_out_of_band_ordinary_fee_per_kb(),
             round_trip_ms: default_out_of_band_round_trip_ms(),
             bandwidth_mbit: default_out_of_band_bandwidth_mbit(),
             hops: default_out_of_band_hops(),
-            margin: default_out_of_band_margin(),
+            margin: None,
             envelope_surcharge_percent: default_out_of_band_envelope_surcharge_percent(),
             envelope_price_per_kb: default_out_of_band_envelope_price_per_kb(),
             envelope_max_claimed_bytes_per_block: default_out_of_band_max_held_bytes(),

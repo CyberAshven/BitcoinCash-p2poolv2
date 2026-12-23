@@ -27,6 +27,7 @@ use crate::store::dag_store::{BlockValidSearch, MAX_UNCLES_DEPTH, ShareDag, Uncl
 use crate::store::found_block::{
     EffortInputs, EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks,
 };
+use crate::store::mined_payload::{MinedPayload, PoolIncome};
 use crate::store::payout_tree::StoredPayoutTree;
 use crate::store::prune_blocks::{PruneStats, get_range_to_prune};
 use crate::store::script_history::{ScriptHash, ScriptHistoryPage};
@@ -809,6 +810,18 @@ impl ChainStoreHandle {
         self.store_handle
             .set_accepted_found_block_effort(bitcoin_blockhash, snapshot)
             .await
+    }
+
+    /// Keep that a block on the active chain mined an out-of-band payload,
+    /// whoever found the block.
+    pub async fn record_mined_payload(&self, mined: MinedPayload) -> Result<(), StoreError> {
+        self.store_handle.record_mined_payload(mined).await
+    }
+
+    /// Get what the pool earned with out-of-band payloads, as far as this
+    /// node saw, with the `latest` newest of them.
+    pub fn get_pool_income(&self, latest: usize) -> Result<PoolIncome, StoreError> {
+        self.store_handle.get_pool_income(latest)
     }
 
     /// Get every kept Bitcoin Cash payout tree, ordered by coinbase txid.
@@ -1688,6 +1701,8 @@ mockall::mock! {
         pub async fn restore_orphaned_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn record_lost_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn set_accepted_found_block_effort(&self, bitcoin_blockhash: BlockHash, snapshot: EffortSnapshot) -> Result<(), StoreError>;
+        pub async fn record_mined_payload(&self, mined: MinedPayload) -> Result<(), StoreError>;
+        pub fn get_pool_income(&self, latest: usize) -> Result<PoolIncome, StoreError>;
         pub fn get_payout_trees(&self) -> Result<Vec<StoredPayoutTree>, StoreError>;
         pub fn get_payout_tree(&self, coinbase_txid: &Txid) -> Result<Option<StoredPayoutTree>, StoreError>;
         pub fn get_headers_for_locator(&self, block_hashes: &[BlockHash], stop_block_hash: &BlockHash, limit: usize) -> Result<Vec<ShareHeader>, StoreError>;

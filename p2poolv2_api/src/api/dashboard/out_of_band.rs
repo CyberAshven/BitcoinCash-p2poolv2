@@ -1,0 +1,283 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! "Get a transaction mined", the dashboard's page for the out-of-band
+//! service (`docs/out-of-band/`): paste a transaction that nodes do not pass
+//! on, see what it has to pay, and send it to the pool.
+//!
+//! It sends through the same service as `POST /out_of_band`
+//! ([`crate::api::endpoints::out_of_band`]). On a public node anyone can read
+//! it at [`PAGE`]. Its form is at [`FORM`], behind the node's login: this node
+//! checks what is sent, and announces it with the operator's share key.
+
+use super::history::{block_interval_seconds, pool_hashrate};
+use super::pages::out_of_band::{ExtraFees, TransactionView};
+use super::{
+    DashboardState, error_page, html, network_hashrate_or_sample, pages, pool_hashrate_or_sample,
+    read_store, site, unix_now,
+};
+use crate::api::auth::is_operator;
+use crate::api::endpoints::out_of_band::{Figures, LATEST_MINED, MAX_OUT_OF_BAND_REQUEST_BYTES};
+use crate::api::error::ApiError;
+use crate::api::server::{AppState, WebOptions};
+use axum::extract::rejection::FormRejection;
+use axum::extract::{DefaultBodyLimit, Form, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Extension, Router};
+use bitcoin::consensus::serialize;
+use p2poolv2_lib::out_of_band::OutOfBandHandles;
+use p2poolv2_lib::out_of_band::bar::Route;
+use p2poolv2_lib::out_of_band::envelope::Note;
+use p2poolv2_lib::out_of_band::notes::book::OWN_NOTE_BLOCKS;
+use p2poolv2_lib::out_of_band::notes::{Announce, NotesStatus, Submitted};
+use p2poolv2_lib::out_of_band::payload::Payload;
+use p2poolv2_lib::out_of_band::service::{Quote, Refused};
+use p2poolv2_lib::store::mined_payload::PoolIncome;
+use serde::Deserialize;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::time::timeout;
+use tower_http::csrf::{CsrfLayer, ProtectionError};
+use tracing::warn;
+
+/// The page.
+pub(crate) const PAGE: &str = "/dashboard/transaction";
+
+/// The page with its form, and where the form goes.
+pub(crate) const FORM: &str = "/dashboard/transaction/send";
+
+/// How long a page waits for the service's figures. It answers between two
+/// checks, and one check may take longer than a reader waits.
+const FIGURES_WAIT: Duration = Duration::from_millis(500);
+
+/// How the pool is to hear of a transaction: the button pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Way {
+    /// Another miner announces it.
+    Private,
+    /// This node announces it with its share key.
+    Fast,
+    /// The miner it pays announces it.
+    Paid,
+    /// The commit of its envelope announced it.
+    Envelope,
+    /// Nobody hears of it.
+    Local,
+}
+
+impl Way {
+    fn announce(self) -> Option<Announce> {
+        match self {
+            Self::Private => Some(Announce::Private),
+            Self::Fast => Some(Announce::Fast),
+            Self::Paid => Some(Announce::Paid),
+            Self::Envelope => Some(Announce::Envelope),
+            Self::Local => None,
+        }
+    }
+}
+
+/// What the form sends.
+#[derive(Debug, Default, Deserialize)]
+struct Pasted {
+    /// The signed transactions in hex, one after another.
+    transactions: String,
+    /// How to send them; none only checks them.
+    way: Option<Way>,
+}
+
+/// What came of the last button pressed.
+pub(crate) enum Outcome {
+    /// They were checked and not sent.
+    Checked(Checked),
+    /// They were sent.
+    Sent { way: Way, submitted: Submitted },
+    /// No miner can take them, or not now.
+    Refused(Refused),
+}
+
+/// What a sender chooses a way in by.
+pub(crate) struct Checked {
+    pub(crate) quote: Quote,
+    /// What an envelope's commit says; none before the first template.
+    pub(crate) commit: Option<Note>,
+    /// Whether they pay a miner who announces for that.
+    pub(crate) pays_a_miner: bool,
+}
+
+/// [`FORM`]'s route, for the side of the API behind the login. A form can be
+/// sent from any web page, and a browser adds the login it holds, so one sent
+/// from elsewhere is refused.
+pub(crate) fn form_route() -> Router<Arc<DashboardState>> {
+    Router::new()
+        .route(FORM, get(page).post(send))
+        .layer(DefaultBodyLimit::max(MAX_OUT_OF_BAND_REQUEST_BYTES))
+        .layer(CsrfLayer::new().with_rejection_response(refuse_other_site))
+}
+
+fn refuse_other_site(_error: ProtectionError) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        "This form was not sent from this node's own page. Open the dashboard and send it from there. Behind a reverse proxy, the proxy has to pass on the Host header.",
+    )
+        .into_response()
+}
+
+/// The page before a button is pressed.
+pub(crate) async fn page(
+    State(dashboard): State<Arc<DashboardState>>,
+    Extension(web): Extension<WebOptions>,
+    headers: HeaderMap,
+) -> Response {
+    let is_operator = is_operator(&dashboard.app, &web, &headers);
+    answer(&dashboard, is_operator, String::new(), None).await
+}
+
+/// Check what was pasted, or send it when the button says how.
+async fn send(
+    State(dashboard): State<Arc<DashboardState>>,
+    Extension(web): Extension<WebOptions>,
+    headers: HeaderMap,
+    pasted: Result<Form<Pasted>, FormRejection>,
+) -> Response {
+    let state = &dashboard.app;
+    let Form(pasted) = match pasted {
+        Ok(pasted) => pasted,
+        Err(rejection) => {
+            return error_page(state, ApiError::BadRequest(rejection.body_text()));
+        }
+    };
+    // With no login configured, everyone reaches this route of a public node.
+    let is_operator = is_operator(state, &web, &headers);
+    let outcome = match &state.out_of_band {
+        Some(handles) if is_operator => Some(
+            outcome(handles, &pasted)
+                .await
+                .unwrap_or_else(Outcome::Refused),
+        ),
+        _ => None,
+    };
+    let transactions = match outcome {
+        Some(Outcome::Sent { .. }) => String::new(),
+        _ => pasted.transactions,
+    };
+    answer(&dashboard, is_operator, transactions, outcome).await
+}
+
+/// What the service says to `pasted`.
+async fn outcome(handles: &OutOfBandHandles, pasted: &Pasted) -> Result<Outcome, Refused> {
+    let OutOfBandHandles { service, notes } = handles;
+    let payload = read_pasted(&pasted.transactions)?;
+    let Some(way) = pasted.way else {
+        let quote = service.quote(payload.clone()).await?;
+        let notes = notes.status().await.unwrap_or_default();
+        return Ok(Outcome::Checked(Checked {
+            commit: commit(&payload, &notes),
+            pays_a_miner: pays_a_miner(&payload, &notes),
+            quote,
+        }));
+    };
+    let raw = payload.transactions().iter().map(serialize).collect();
+    let submitted = match way.announce() {
+        Some(announce) => notes.submit(raw, announce).await?,
+        None => Submitted {
+            accepted: service.submit(raw, Route::Local).await?,
+            not_announced: None,
+        },
+    };
+    Ok(Outcome::Sent { way, submitted })
+}
+
+/// The transactions in `text`: hex, however its lines are broken.
+fn read_pasted(text: &str) -> Result<Payload, Refused> {
+    let digits: String = text.split_whitespace().collect();
+    let bytes =
+        hex::decode(digits).map_err(|error| Refused::NotAPayload(format!("not hex: {error}")))?;
+    Ok(Payload::from_joined(&bytes)?)
+}
+
+/// What the commit of `payload`'s envelope says, if it is sent now.
+fn commit(payload: &Payload, notes: &NotesStatus) -> Option<Note> {
+    (notes.next_height > 0).then(|| Note {
+        id: payload.id(),
+        size: u32::try_from(payload.size()).unwrap_or(u32::MAX),
+        expiry: notes.next_height + OWN_NOTE_BLOCKS,
+    })
+}
+
+/// Whether `payload` pays a connected miner to announce it.
+fn pays_a_miner(payload: &Payload, notes: &NotesStatus) -> bool {
+    notes
+        .relayers
+        .iter()
+        .filter_map(|relayer| relayer.price.as_ref())
+        .any(|price| price.is_met_by(payload))
+}
+
+/// The page with `transactions` in its box and what came of them.
+async fn answer(
+    dashboard: &DashboardState,
+    is_operator: bool,
+    transactions: String,
+    outcome: Option<Outcome>,
+) -> Response {
+    let state = &dashboard.app;
+    let page = html(pages::out_of_band::transaction(&TransactionView {
+        site: site(state),
+        pool_block_every: pool_block_every(dashboard).await,
+        extra_fees: extra_fees(state, is_operator).await,
+        is_operator,
+        transactions,
+        outcome,
+    }));
+    // It holds what was pasted.
+    ([(header::CACHE_CONTROL, "no-store")], page).into_response()
+}
+
+/// Seconds from one block of the pool to the next, on average, at the
+/// hashrates known now.
+async fn pool_block_every(dashboard: &DashboardState) -> Option<f64> {
+    let state = &dashboard.app;
+    let now = unix_now();
+    let (pool, interval) = read_store(state, move |state| {
+        (pool_hashrate(state, now), block_interval_seconds(state))
+    })
+    .await
+    .ok()?;
+    let samples = dashboard.history.samples();
+    let difficulty = state.tracker_handle.get_network_difficulty();
+    let network = network_hashrate_or_sample(difficulty, &samples, interval)?;
+    let pool = pool_hashrate_or_sample(pool, &samples).filter(|pool| *pool > 0.0)?;
+    Some(interval * (network / pool).max(1.0))
+}
+
+/// What out-of-band transactions bring in; `None` when the service is off.
+/// What it holds is the operator's to see.
+pub(super) async fn extra_fees(state: &Arc<AppState>, is_operator: bool) -> Option<ExtraFees> {
+    let handles = state.out_of_band.as_ref()?;
+    let figures = if is_operator {
+        let read = timeout(FIGURES_WAIT, Figures::read(handles)).await;
+        read.ok().flatten()
+    } else {
+        None
+    };
+    let income = read_store(state, |state| {
+        state.chain_store_handle.get_pool_income(LATEST_MINED)
+    });
+    let income = match income.await {
+        Ok(Ok(income)) => income,
+        Ok(Err(error)) => {
+            warn!("Dashboard could not read the pool's extra fees: {error}");
+            PoolIncome::default()
+        }
+        Err(error) => {
+            warn!("Dashboard could not read the pool's extra fees: {error}");
+            PoolIncome::default()
+        }
+    };
+    Some(ExtraFees { income, figures })
+}
