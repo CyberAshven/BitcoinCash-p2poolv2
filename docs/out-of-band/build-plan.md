@@ -66,11 +66,12 @@ months.
 - [x] P2PKH by default: the out-of-band service takes P2PKH coins and sends
       proofs, refusing only inputs signed with `SIGHASH_UTXOS` (maintainer, 17
       December).
-- [ ] Settle the other [open question](design.md#open-questions) the build
-      needs: lost races per weak share.
-- [ ] Simulator: lost races per weak share over a one-week lookback (starting
-      point: about two), and how long a new Bitaxe waits for its first; the
-      share of weeks with none at 10 and 100 times today's hashrate.
+- [x] Settle the other open question the build needs: lost races per weak
+      share. (Two.)
+- [x] Simulator: lost races per weak share over a one-week lookback, how long
+      a new Bitaxe waits for its first, and the time it has none at 10 and 100
+      times today's hashrate. (PR #297, `cargo payout-sim --scenario ticket`
+      and `ticket-load`: 18 hours, 2.4% and 52%, with the pool at 10%.)
 
 ## A chipnet trial with no new code
 
@@ -259,9 +260,8 @@ below are in that directory unless a file is given.
       `a_key_may_lose_two_notes_for_each_share`,
       `notes_under_way_never_pass_the_allowance`,
       `the_queue_keeps_the_notes_that_pay_most` and
-      `one_key_does_not_push_out_the_notes_of_others`. Two is the starting
-      point; the simulator has not confirmed it yet, see
-      [Research](#research).)
+      `one_key_does_not_push_out_the_notes_of_others`. The simulator
+      confirms two, see [Research](#research).)
 - [x] An announcement lives to its own expiry once accepted. (PR #297: tests
       `a_live_note_leaves_at_its_expiry` and
       `a_notes_payload_leaves_after_its_expiry`.)

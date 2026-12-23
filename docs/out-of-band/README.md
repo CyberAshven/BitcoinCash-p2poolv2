@@ -39,7 +39,7 @@ is always the better side to be on. One Bitaxe is enough:
 | You mine on someone else's P2Pool node, with or without a Bitcoin Cash node of your own | Open the page on a public node of the pool. It shows a line to sign in your wallet, with the address that owns your shares ([below](#mining-on-a-node-that-is-not-yours)) | Nothing more |
 | You do not mine | Open the page on a public node. Pay its operator through an output of your transaction, or use an **envelope**: a small transaction of your own that goes first and names this one | The operator's price, paid only if your transaction is mined. Or the envelope's price, which is burned, and twice the usual minimum fee |
 | You send these often: an oracle, a DEX, a liquidity service | Buy one Bitaxe (about $100), and you are in the first or the second row for years | About $100 once, then electricity |
-| You just bought a Bitaxe | Connect it. Until it finds its first weak share, do as someone who does not mine | Nothing more once it has found one, about a day on average |
+| You just bought a Bitaxe | Connect it. Until it finds its first weak share, do as someone who does not mine | Nothing more once it has found one: 18 hours on average with the pool at 10% of the hashrate, about an hour at 1% |
 | You run a public node | The first row, once you sign in. Visitors use the same page without a login | Nothing more |
 | You find a block yourself | Nothing: your own node's blocks carry your transaction from the start | Nothing |
 
@@ -118,8 +118,9 @@ nothing. Only failures count: a transaction that loses a race for a coin
 (an input spent first) uses your allowance, about two for each weak share
 your Bitaxe found in the last week, about 18 at today's numbers. If your
 Bitaxe loses its connection you lose nothing; its shares stay in the week.
-A new Bitaxe gets Fast once it finds its first weak share, about a day after
-you plug it in. Keys cost nothing to make, so a key with no work gets
+A new Bitaxe gets Fast once it finds its first weak share: on average 18 hours
+after you plug it in with the pool at 10% of the hashrate, about an hour with
+the pool at 1%. Keys cost nothing to make, so a key with no work gets
 nothing; otherwise it would be free spam.
 
 #### Private and Fast

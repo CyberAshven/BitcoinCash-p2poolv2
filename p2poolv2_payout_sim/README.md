@@ -648,6 +648,37 @@ most 0.02 points from races of 20 to 40 shares a side. The table takes
 about 22 minutes on four cores. Left out as in the previous section:
 latency, more than one attacker, weak shares, the Bitcoin Cash blocks.
 
+### Share-key ticket
+
+`--scenario ticket`, `ticket-load`. A miner may announce transactions that
+relay refuses while his key found a weak share in the last week, counted 100
+shares deep. Any number of them may be mined; one whose coin is spent
+elsewhere first is lost, and he may lose two a week for each weak share's
+worth of his work ([Design](../docs/out-of-band/design.md)). How long does a
+new Bitaxe wait, how often does an old one have none, and is two right?
+
+Two stands.
+
+- With the pool at 10% of today's Bitcoin Cash a Bitaxe finds 9.3 a week. A
+  new one's first counts after 18 hours on average, within 13 for half of
+  them and within 54 for 19 of 20; in a pool at 1% that is 1.2, 0.9 and 3.0
+  hours. An old one has none for 0.01% of the time. At ten times today's
+  hashrate, or with the pool at 30%, it finds 3.7 a week and has none for 2.4%
+  of the time; at 100 times, 52%, and at Bitcoin's, 78%.
+- Who wants to send ten a week and loses one in ten, far more than somebody
+  with coins of his own does, is held back with 0.04% of them today and 4.6%
+  at ten times today's hashrate, where the time with no share at all is 2.4%.
+  One lost note a share would hold back 12% there. Four would hold back 2.5%,
+  and let an attacker cost the nodes twice as much. Who sends 100 a week needs
+  more than one Bitaxe at that hashrate, whatever the number.
+- An attacker's payloads are valid while the nodes check them; then he spends
+  their coins in public. With 1% of the pool's work (3.7 PH/s, the pool at 10%
+  of today's) he may lose 341 an hour, which keeps a node's check busy 1.2% of
+  the time with a megabyte of hash-heavy inputs each, and 9.5% with the
+  slowest the `balanced` preset takes. With 10% of the work, 12% and 95%. Only
+  other miners' notes wait then: a node checks its operator's own payloads and
+  the envelopes first, and passes its templates on meanwhile.
+
 ## Code
 
 | What | Where |
@@ -665,6 +696,7 @@ latency, more than one attacker, weak shares, the Bitcoin Cash blocks.
 | A big miner joining or leaving, and genesis, share by share, with or without the asks (study) | `src/transition.rs` |
 | Selfish mining: the share tree, `find_uncles`, validation's uncle rules, the proposed sibling rule, SM1 and the stubborn strategies | `src/selfish.rs` |
 | Selfish mining, the best attack: the Markov decision process, its solver, and its policy played on the share tree | `src/selfish_mdp.rs` |
+| The share-key ticket: a week's shares and the notes they allow | `src/ticket.rs` |
 | The tables | `src/tables.rs`, `src/study.rs`, `src/ask_study.rs`, `src/ask_paths.rs`, `src/report.rs` |
 | Command line | `src/bin/payout_sim.rs` |
 
@@ -2324,4 +2356,27 @@ The attacker's revenue over its part of the shares found, less one, for the best
 | uncle work in fork choice (upstream) | 12.84%, 14.28% | 12.84%, 14.28% | 0.10%, 9.03% |
 | uncle work, uncles only siblings (proposed) | 12.90%, 14.38% | 12.90%, 14.38% | 0.10%, 9.12% |
 
+### Share-key ticket: a Bitaxe's first share that counts, weeks with none, and notes held back (50% industrial)
 
+| BCH hashrate | Pool | Weak a share | Bitaxe finds a week | First counts, half within | on average after | 19 of 20 within | Time with none | 10 notes a week, 1 a share: held back | 10 notes a week, 2 a share: held back | 10 notes a week, 4 a share: held back | 100 notes a week, 1 a share: held back | 100 notes a week, 2 a share: held back | 100 notes a week, 4 a share: held back |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| x1 | 1% | 46.4 | 185 | 0.9 h | 1.2 h | 3.0 h | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% | 0.00% |
+| x1 | 10% | 46.3 | 9.31 | 12.8 h | 18.3 h | 54.4 h | 0.01% | 0.32% | 0.04% | 0.01% | 29.59% | 6.72% | 0.70% |
+| x1 | 30% | 56.8 | 3.74 | 31.4 h | 45.2 h | 134.9 h | 2.33% | 11.82% | 4.42% | 2.46% | 65.23% | 41.38% | 19.08% |
+| x10 | 10% | 189 | 3.69 | 31.8 h | 45.8 h | 136.7 h | 2.44% | 12.08% | 4.62% | 2.50% | 65.67% | 41.94% | 19.53% |
+| x10 | 30% | 344 | 2.19 | 53.4 h | 76.9 h | 229.7 h | 10.86% | 28.62% | 15.91% | 11.13% | 78.42% | 60.87% | 39.10% |
+| x100 | 10% | 344 | 0.643 | 181.3 h | 261.4 h | 782.6 h | 52.41% | 68.06% | 57.22% | 52.74% | 93.57% | 87.22% | 76.25% |
+| x270 | 10% | 344 | 0.249 | 468.4 h | 675.7 h | 2023.7 h | 78.01% | 85.80% | 80.42% | 78.26% | 97.53% | 95.07% | 90.35% |
+
+### Share-key ticket: the most one miner's lost notes cost every node, at two a weak share (50% industrial)
+
+| BCH hashrate | Pool | Part of the pool | PH/s | Lost notes an hour | Check busy, 13 ms each | 0.13 s each | 1 s each | MB/s at 1 MB each |
+|---|---|---|---|---|---|---|---|---|
+| x1 | 10% | 0.10% | 0.370 | 34.1 | 0.01% | 0.12% | 0.95% | 9.5e-3 |
+| x1 | 10% | 1% | 3.70 | 341 | 0.12% | 1.23% | 9.47% | 0.095 |
+| x1 | 10% | 10% | 37.0 | 3,409 | 1.23% | 12.31% | 94.69% | 0.947 |
+| x1 | 10% | 30% | 111 | 10,227 | 3.69% | 36.93% | 284.08% | 2.84 |
+| x10 | 30% | 0.10% | 11.1 | 248 | 0.09% | 0.90% | 6.89% | 0.069 |
+| x10 | 30% | 1% | 111 | 2,480 | 0.90% | 8.95% | 68.88% | 0.689 |
+| x10 | 30% | 10% | 1,110 | 24,797 | 8.95% | 89.54% | 688.80% | 6.89 |
+| x10 | 30% | 30% | 3,330 | 74,391 | 26.86% | 268.63% | 2066.41% | 20.7 |

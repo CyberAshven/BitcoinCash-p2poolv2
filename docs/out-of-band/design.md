@@ -77,6 +77,8 @@ many fail.
   two for each weak share's worth in the last week. A Bitaxe finds about 9
   weak shares a week at today's hashrate with the pool at 10%, so about 18
   lost races a week; when they are used up, Fast pauses until it mines more.
+  The [payout simulator](../../p2poolv2_payout_sim/README.md#share-key-ticket)
+  has the numbers here and why it is two.
   More hashrate gives a larger allowance, but only by mining real shares for
   the pool.
 - A Bitaxe that loses its connection loses nothing: its shares stay in the
@@ -204,9 +206,10 @@ count for each of these people, and put mining first:
   hashrate, 69 at 1%. A trade that cannot be seen that long before it is mined
   is exposed on every route here.
 - **A new miner waits for his first weak share.** A key counts once it has a
-  weak share in the last week, 100 shares deep (about 17 minutes). A new
-  Bitaxe finds its first in about a day on average at today's numbers, about
-  two at ten times today's hashrate. Until then his own node's template
+  weak share in the last week, 100 shares deep (about 17 minutes). With the
+  pool at 10%, a new Bitaxe's first counts after 18 hours on average today and
+  after two days at ten times today's hashrate; with the pool at 1%, after
+  about an hour. Until then his own node's template
   carries his transaction from the start, and the envelope or a paid relayer
   reaches the rest of the pool. Nothing for new keys: keys cost nothing to
   make, so a free allowance would be free spam.
@@ -256,7 +259,7 @@ own fee stays the only payment to the pool.
    week at today's numbers (see the
    [share-key ticket](#1-p2pool-miner-share-key-ticket-fast-the-original-idea)).
    At ten times today's hashrate, or with the pool at 30%, a Bitaxe finds
-   about 3.6 a week, and about 3 weeks in 100 bring none, so the page shows a
+   3.7 a week and has none about 2.4% of the time, so the page shows a
    miner whether he has Fast rather than promising it. No fixed floor per
    key: a large miner could multiply a floor by splitting his work across
    many keys.
@@ -455,8 +458,8 @@ year, for one with no node, and for one who wants no miner to know who sent it.
 | His Bitaxe stops | Notes already sent live to their expiry; he loses Fast once its last share is a week old |
 | His Bitaxe loses its connection for a night | Nothing lost: his shares stay in the week and his notes go on |
 | His Bitaxe mined one day, then stopped | Fast for a week, any number of notes that get mined, and 2 or 3 lost races allowed; then nothing until he mines again |
-| He sends valid transactions and spends their inputs elsewhere first | Each lost race uses his allowance, about two per weak share; then Fast pauses until he mines more |
-| He just bought his Bitaxe | No Fast until its first weak share, about a day on average today; meanwhile his own node mines it in any block he finds, and the envelope or a paid relayer reaches the rest |
+| He sends valid transactions and spends their inputs elsewhere first | Each lost race uses his allowance, two per weak share; then Fast pauses until he mines more. With 1% of the pool's work he can lose 341 an hour at today's hashrate and the pool at 10%, which keeps a node's check busy 1.2% of the time with a megabyte each, 9.5% with the slowest the `balanced` preset takes; meanwhile only other notes wait |
+| He just bought his Bitaxe | No Fast until its first weak share counts, 18 hours on average today with the pool at 10%; meanwhile his own node mines it in any block he finds, and the envelope or a paid relayer reaches the rest |
 | A Bitaxe on someone else's node | Its owner opens the page of a public node, signs one line in his wallet, and that node announces the transaction with its own key; free, and the pool does not learn who sent it |
 | He gave his Bitaxe no share address | The node he mines on owns its shares, so he has no key that answers for him: he sets `p2p=`, or sends as someone who does not mine |
 | Someone copies the signature | It holds for one transaction and one look: the copy does what the miner asked for, or uses one of his allowance at the node it is handed to |
@@ -866,14 +869,10 @@ speak in money.
 
 ## Open questions
 
-- **Lost races per weak share.** About two is the starting point, counted
-  over a week (see [Making mining the better deal](#making-mining-the-better-deal)).
-  The simulator should confirm it.
 - **The week at higher hashrate.** With the pool at 10% and one-minute
-  blocks, a Bitaxe has a week with no weak share 0.01% of the time today and
-  2.6% at ten times today's hashrate, but 52% at 100 times and 77% at
-  Bitcoin's (worked out from the monthly Bitaxe column of
-  [small-miners-design.md](../sharechain/small-miners-design.md)). So the
+  blocks, a Bitaxe has no weak share in the last week 0.01% of the time today
+  and 2.4% at ten times today's hashrate, but 52% at 100 times and 78% at
+  Bitcoin's (`cargo payout-sim --scenario ticket`). So the
   week holds to about ten times today's hashrate. Past that, a Bitaxe's pay
   fails too (46% of months without a payment at Bitcoin's hashrate), and
   Fast follows whatever fixes small-miner pay, because it is counted in weak
@@ -929,12 +928,13 @@ speak in money.
 | 17 Dec 2026 | Build, PR #297 | Reorgs: mined payloads are kept for 10 blocks, BCHN's default `-maxreorgdepth`, because BCHN finalizes a block with 10 on top and refuses a reorg that would replace it |
 | 18 Dec 2026 | Maintainer, PR #297 | Reorg depth in ticks, not blocks: with one-minute blocks BCHN finalizes 6,000 ticks deep (`-maxreorgticks`, 100 one-minute blocks, BCHN MR !2184) and only once it has known the header for two hours, so mined payloads are kept until both hold; the 17 Dec row's 10 blocks held only for ten-minute blocks |
 | 18 Dec 2026 | Build, PR #297 | Waiting and no-verdict stores as in the lab, 8 MB each; a transaction with no verdict is kept and checked again with the next template instead of being sent back; one spending a coin a held transaction spends is still refused at once, before any proposal, where the lab kept it waiting: first seen holds, and a refusal costs the node nothing |
-| 19 Dec 2026 | Build, PR #297 | Envelope commits: output 0 of the commit is `OP_RETURN` and four minimal pushes, tag `P194` (the lab's), the id (txid, or the package hash), the size and the expiry height, both four bytes little endian: 44 bytes of data, 49 of script, for a single transaction and a package alike (the lab's one-push probe of a package, 47 bytes, also carried a count, which the size and the hash make unneeded). The node's price defaults to the ordinary fee, 1 sat per claimed byte, so the bytes are paid for once more, as the lab's chunks paid to carry them; the claimed bytes per block are capped at 8 MB, the store the bytes go to first; the expiry is after the commit's block and at most 1,000 blocks ahead, as in the lab. Only the tip's commits are open, so bytes after the next block find none. A second commit for a payload already here may put its expiry off, never bring it forward, as in the lab |
 | 18 Dec 2026 | Build, PR #297 | Double-spend proofs: no node gives the message name, by RPC or P2P, so it is a setting defaulting to `dsproof-beta` (BCHN, Knuth and Flowee); each proof goes to the service's own node over `node_p2p_address` on a connection of its own, ended by a ping and its pong; a proof is made only when the confirmed coin is P2PKH, as BCHN scores a peer that sends a proof it finds invalid; one proof per coin; none once the public spend is mined |
+| 19 Dec 2026 | Build, PR #297 | Envelope commits: output 0 of the commit is `OP_RETURN` and four minimal pushes, tag `P194` (the lab's), the id (txid, or the package hash), the size and the expiry height, both four bytes little endian: 44 bytes of data, 49 of script, for a single transaction and a package alike (the lab's one-push probe of a package, 47 bytes, also carried a count, which the size and the hash make unneeded). The node's price defaults to the ordinary fee, 1 sat per claimed byte, so the bytes are paid for once more, as the lab's chunks paid to carry them; the claimed bytes per block are capped at 8 MB, the store the bytes go to first; the expiry is after the commit's block and at most 1,000 blocks ahead, as in the lab. Only the tip's commits are open, so bytes after the next block find none. A second commit for a payload already here may put its expiry off, never bring it forward, as in the lab |
 | 20 Dec 2026 | Build, PR #297 | Rival envelopes: an earlier commit block beats a later one, and within one block the lowest double SHA-256 of the confirming block hash and the payload id (both 32 bytes in internal byte order, compared byte by byte) wins; a rival counts only once its bytes arrive on time and pass every check including the bar; a displaced loser is dropped with clean jobs and forgotten, not kept waiting; a later commit extending expiry keeps the original confirming block and height |
 | 20 Dec 2026 | Build, PR #297 | Envelope mempool proofs: commits carry no inputs or signatures, so proofs fire when the envelope bytes arrive (or while unchecked). The service caches recent public spends from the live feed (4 MB, cleared as blocks mine them) so conflicts between template refreshes still find the payment, checks every conflicting input, and verifies both P2PKH signatures locally before sending so a forged payload cannot score the node |
 | 22 Dec 2026 | Build, PR #297 | An envelope's commit names its payload by id and size together: commits in one block that name the same are one, with the highest burn and the latest expiry, and one with another size stands beside them, so a false commit voids nobody's envelope |
 | 22 Dec 2026 | Build, PR #297 | A note is a signed claim of 147 or 179 bytes: version, purpose, id, fee, size, expiry, the share key's public key and a Bitcoin Cash Schnorr signature. The signature covers the share chain's genesis hash, so a note holds on one network and is never a transaction's signature. Type 18 of P2P message version 2, so nodes on version 1 keep peering and no flag day is needed |
+| 22 Dec 2026 | Build, PR #297 | Between pool nodes: a node offers only what its own service took; the listener fetches in parts on the connection it has; a peer at fault is not listened to about payloads for a day, with no disconnection and no address ban. Work is counted over the 60,480 share heights that end 100 below the tip, uncles and weak shares included. The allowance is two for each weak share's worth, used by a lost race, by what only the listener's own settings refuse and by a payload no peer delivers, after one more look at the next block. The node signs with a key its operator supplies (`share_key_path`), or the note is signed elsewhere (`p2poolv2_cli out-of-band sign-note`) |
 | 23 Dec 2026 | Build, PR #297 | Relay swap: the relayer checks before he signs, in place of the blind relayer of 11 Dec. The asker lends him the bytes on the connection they have; his note is an ordinary one. No "bytes follow" notes, no bytes from strangers, no showing of the request to the pool and no Tor needed. A blind relayer would have had to name the asker to the whole pool on every failure, an honest lost race included. The cost: one miner sees the transaction seconds before the pool, and knows who asked |
 | 23 Dec 2026 | Build, PR #297 | The swap request is the signed claim of a note with purpose 1, so the same code signs and checks both. A relayer has five minutes and a second for each 32 KiB; three relayers at most; no starting credit and no tally between nodes: swaps are bounded by half of the relayer's own allowance and by what the asker's key has left. The relayer is drawn by work and kept for a week |
 | 23 Dec 2026 | Build, PR #297 | Paid relaying: an unsigned request, and an output of the transaction to the relayer's address of at least his price. One at a time, and after a check for nothing the next waits 60 times as long as it took, since there is no key to charge. At most half of what a node relays |
@@ -945,4 +945,4 @@ speak in money.
 | 23 Dec 2026 | Build, PR #297 | The figure operators see is what the whole pool earned, kept in the store, not a per-node tally. What a node holds is shown to its operator only |
 | 23 Dec 2026 | Build, PR #297 | `preset` replaces the unreleased `enabled`: `balanced` (the lab's numbers), `max_earnings`, `careful`, `off`; `margin`, `max_payloads` and `max_check_ms` set by hand replace the preset's. A quote asks the default settings' bar when this node's is lower, since most nodes ask that |
 | 23 Dec 2026 | Build, PR #297 | Notes, after a review: asking a peer takes no fetch place and up to three are asked three seconds apart, so one silent peer holds up nobody; a payload that is already public costs its key one, unless it was mined after the note came; bytes that are a package's transactions joined in another order blame only the key that gave that size, and the peer that sent them; a payload that the node calls invalid is looked at once more after the next block, since the node may be a block behind |
-| 22 Dec 2026 | Build, PR #297 | Between pool nodes: a node offers only what its own service took; the listener fetches in parts on the connection it has; a peer at fault is not listened to about payloads for a day, with no disconnection and no address ban. Work is counted over the 60,480 share heights that end 100 below the tip, uncles and weak shares included. The allowance is two for each weak share's worth, used by a lost race, by what only the listener's own settings refuse and by a payload no peer delivers, after one more look at the next block. The node signs with a key its operator supplies (`share_key_path`), or the note is signed elsewhere (`p2poolv2_cli out-of-band sign-note`) |
+| 24 Dec 2026 | Build, PR #297 | Two lost notes for each weak share stand, from the payout simulator (`ticket`, `ticket-load`): one would hold back 12% of the notes of a Bitaxe that sends ten a week and loses one in ten at ten times today's hashrate, two 4.6%, four 2.5%, and four lets an attacker cost nodes twice as much |
