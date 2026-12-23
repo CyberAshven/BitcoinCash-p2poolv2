@@ -3,13 +3,17 @@ use crate::accounting::OutputPair;
 use crate::shares::band::heavier_job_band;
 use crate::shares::validation::MAX_UNCLES;
 use crate::stratum::work::block_template::BlockTemplate;
+use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
+use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 #[cfg(feature = "stratum-v1")]
 use crate::stratum::work::tracker::JobId;
 use crate::stratum::work::tracker::start_tracker_actor;
 use crate::test_utils::make_test_share_address;
 use crate::test_utils::make_test_share_program;
 use crate::test_utils::test_bch_prepared;
+use crate::test_utils::test_bch_prepared_with_tokens;
 use crate::test_utils::test_coinbase_transaction;
+use crate::test_utils::test_merge_token_set;
 use bitcoin::Address;
 use bitcoin::{
     Amount, CompressedPublicKey, Network, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut,
@@ -1112,13 +1116,14 @@ fn test_split_coinbase2_separates_middle_and_locktime() {
 
     assert_eq!(
         format!(
-            "{}{middle}{dummy_commitment_hex}{locktime}",
-            &coinbase2[..18]
+            "{}{}{dummy_commitment_hex}{locktime}",
+            &coinbase2[..18],
+            hex::encode(&middle)
         ),
         coinbase2
     );
     assert_eq!(locktime, hex::encode(99u32.to_le_bytes()));
-    assert!(middle.ends_with("6a20"));
+    assert!(middle.ends_with(&[0x6a, 0x20]));
 }
 
 /// A coinbase without the commitment output cannot carry a per-miner
@@ -1171,6 +1176,44 @@ fn job_coinbase(job: &JobDetails) -> Transaction {
         &job.coinbase2,
     )
     .unwrap()
+}
+
+/// A job's merkle root is hashed over the parts it keeps, and is the one its
+/// whole coinbase gives: here with the miner's own token root ahead of the
+/// payouts every job shares, and an extranonce of twelve different bytes.
+#[tokio::test]
+async fn a_jobs_merkle_root_is_the_one_its_whole_coinbase_gives() {
+    let prepared = test_bch_prepared_with_tokens(test_merge_token_set(), Some(100), None, None);
+    let tracker_handle = start_tracker_actor();
+    let (job_id, _) = insert_miner_job(
+        &prepared,
+        Some(&regtest_payout(0x12)),
+        Some(ShareOwner::CashP2pkh([0x22; 20])),
+        None,
+        None,
+        &tracker_handle,
+    );
+    let mut job = tracker_handle.get_job(job_id).unwrap();
+    job.template_merkle_branches = vec![
+        bitcoin::TxMerkleNode::from_byte_array([0x55; 32]),
+        bitcoin::TxMerkleNode::from_byte_array([0x66; 32]),
+    ];
+    let coinbase = build_coinbase_from_components(
+        &job.coinbase1,
+        "01020304",
+        "05060708090a0b0c",
+        &job.coinbase2,
+    )
+    .unwrap();
+
+    let merkle_root = job
+        .merkle_root("01020304", &[5, 6, 7, 8, 9, 10, 11, 12])
+        .unwrap();
+
+    assert_eq!(
+        merkle_root,
+        compute_merkle_root_from_branches(coinbase.compute_txid(), &job.template_merkle_branches)
+    );
 }
 
 /// Two miners on a node that merge-mines tokens hash coinbases that differ

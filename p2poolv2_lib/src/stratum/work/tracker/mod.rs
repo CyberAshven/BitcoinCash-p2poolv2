@@ -9,11 +9,15 @@ use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::shares::share_block::ShareTransaction;
 use crate::shares::share_commitment::ShareCommitment;
 use crate::shares::weak::WeakShare;
+use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::stratum::work::tracker::coinbase2::Coinbase2;
 use bitcoin::BlockHash;
 use bitcoin::Target;
+use bitcoin::hashes::{Hash, HashEngine};
 use bitcoin::pow::CompactTarget;
+use bitcoin::{TxMerkleNode, Txid};
 use dashmap::DashMap;
+use hex::FromHexError;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -89,6 +93,31 @@ pub struct JobDetails {
 }
 
 impl JobDetails {
+    /// The merkle root a miner hashes on this job with its extranonce.
+    ///
+    /// The coinbase is hashed as its parts lie in the job, without putting it
+    /// together or reading it as a transaction. A pool pays thousands of
+    /// miners in it, and every job of every channel needs this, as does every
+    /// share of an extended channel.
+    pub(crate) fn merkle_root(
+        &self,
+        enonce1_hex: &str,
+        enonce2: &[u8],
+    ) -> Result<TxMerkleNode, FromHexError> {
+        let mut coinbase = Txid::engine();
+        coinbase.input(&hex::decode(&self.coinbase1)?);
+        coinbase.input(&hex::decode(enonce1_hex)?);
+        coinbase.input(enonce2);
+        let [own_head, payouts, own_tail] = self.coinbase2.parts()?;
+        coinbase.input(&own_head);
+        coinbase.input(&payouts);
+        coinbase.input(&own_tail);
+        Ok(compute_merkle_root_from_branches(
+            Txid::from_engine(coinbase),
+            &self.template_merkle_branches,
+        ))
+    }
+
     /// Whether a header hash found on this job is worth anything whatever
     /// the miner's own difficulty: it meets the network target `bits`, the
     /// share target or the weak target, or wins one of the job's tokens.

@@ -152,8 +152,13 @@ long a new job takes to reach every miner. `--submits-per-minute` paces each
 miner (18 is where vardiff settles), and 0 submits as fast as the node
 answers. Measure a release build of `p2poolv2_sim` (`--features sim`): its own
 miner keeps the share chain moving, so jobs keep coming. Submissions below
-every target are refused, but take the path of an accepted one up to the
-credit.
+every target are refused. They cost the node the whole check, but not the
+coinbase that a share, a weak share or a block needs besides.
+
+The figures hold for the block the node was working on. A new regtest chain
+pays one miner and its blocks are empty. To measure a pool that pays many
+miners, set `[sim] virtual_miners` and `weak_shares` and let the PPLNS window
+fill first. To measure full blocks, give the BCH node transactions.
 
 ```sh
 cargo stratum-load --pool 127.0.0.1:3336 --pool-pid "$(pidof p2poolv2_sim)" \
