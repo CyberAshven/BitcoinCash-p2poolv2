@@ -25,7 +25,7 @@ pub fn get_distribution(
     let job_id = tracker.get_latest_job_id();
     let job_details = tracker.get_job(job_id)?;
 
-    match extract_outputs_from_coinbase2(&job_details.coinbase2) {
+    match extract_outputs_from_coinbase2(&job_details.coinbase2.to_hex()) {
         Ok(outputs) => {
             let total_value = job_details.blocktemplate.coinbasevalue;
             let mut exposition = String::new();

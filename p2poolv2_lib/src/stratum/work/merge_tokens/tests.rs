@@ -239,6 +239,7 @@ fn a_share_meeting_a_token_target_wins_a_proof_that_verifies() {
         .find(|header| job.entries[0].is_won_by(&header.block_hash()))
         .unwrap();
     assert!(!job.entries[1].is_won_by(&winning.block_hash()));
+    assert!(job.is_won_by(&winning.block_hash()));
 
     let wins = job.wins(&winning, &coinbase, &[], None, None);
 

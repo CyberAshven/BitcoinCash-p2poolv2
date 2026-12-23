@@ -71,7 +71,7 @@ use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::stratum::work::level_policy::session_payout_level;
 use crate::stratum::work::merge_tokens::MinerTokenJob;
 use crate::stratum::work::prepared_notify::{PreparedNotifyParams, insert_miner_job};
-use crate::stratum::work::tracker::{JobDetails, JobId};
+use crate::stratum::work::tracker::{HeldJob, JobDetails};
 use binary_sv2::{B032, B064K, Deserialize, GetSize, Seq0255, Sv2Option, U256};
 use bitcoin::block::{Header, Version};
 use bitcoin::hashes::Hash;
@@ -113,7 +113,7 @@ pub const EXTRANONCE_SIZE: u16 = 8;
 /// The pool's own jobs a channel remembers; older ones are dropped. A
 /// channel gets one at every share-chain move, not only at a new template,
 /// so on a pool whose share chain moves every few seconds this many last
-/// about two minutes. The tracker keeps a job for 15 minutes.
+/// about two minutes. A dropped job leaves the tracker too ([`HeldJob`]).
 const MAX_CHANNEL_JOBS: usize = 32;
 
 /// Declared jobs (`SetCustomMiningJob`) a channel remembers, counted apart
@@ -219,9 +219,9 @@ enum ChannelKind {
     Extended,
 }
 
-#[derive(Clone, Copy)]
 struct ChannelJob {
-    tracker_job_id: JobId,
+    /// The job in the tracker, which it leaves with this record.
+    held: HeldJob,
     target: Target,
     difficulty: u64,
     /// Parent and nbits the job builds on.
@@ -360,7 +360,7 @@ impl Channel {
     /// The pool's own jobs are kept up to [`MAX_CHANNEL_JOBS`] and declared
     /// ones up to [`MAX_DECLARED_CHANNEL_JOBS`]. Past its limit the oldest
     /// job of the same kind goes, so neither kind pushes out the other.
-    fn insert_job(&mut self, tracker_job_id: JobId, tip: (BlockHash, u32), declared: bool) -> u32 {
+    fn insert_job(&mut self, held: HeldJob, tip: (BlockHash, u32), declared: bool) -> u32 {
         let job_id = self.next_job_id;
         self.next_job_id = self.next_job_id.wrapping_add(1);
         let target =
@@ -372,7 +372,7 @@ impl Channel {
         self.jobs.insert(
             job_id,
             ChannelJob {
-                tracker_job_id,
+                held,
                 target,
                 difficulty,
                 tip,
@@ -631,7 +631,8 @@ impl MiningChannels {
         self.ctx
             .tracker_handle
             .insert_job_details(tracker_job_id, job);
-        let job_id = channel.insert_job(tracker_job_id, tip, true);
+        let held = HeldJob::new(tracker_job_id, &self.ctx.tracker_handle);
+        let job_id = channel.insert_job(held, tip, true);
         Ok(vec![encode_frame(
             SetCustomMiningJobSuccess {
                 channel_id: request.channel_id,
@@ -1439,6 +1440,8 @@ impl MiningChannels {
             payout_level,
             &self.ctx.tracker_handle,
         );
+        // Held from here on, so a failure below leaves no job behind.
+        let held = HeldJob::new(tracker_job_id, &self.ctx.tracker_handle);
         let job = self
             .ctx
             .tracker_handle
@@ -1450,7 +1453,7 @@ impl MiningChannels {
         let nbits = u32::from_str_radix(&template.bits, 16).map_err(|error| error.to_string())?;
         let version = template.version as u32;
         let new_prev_hash = channel.move_to_tip((prev_hash, nbits));
-        let channel_job_id = channel.insert_job(tracker_job_id, (prev_hash, nbits), false);
+        let channel_job_id = channel.insert_job(held, (prev_hash, nbits), false);
         let min_ntime = if new_prev_hash {
             Sv2Option::new(None)
         } else {
@@ -1475,7 +1478,8 @@ impl MiningChannels {
             }
             ChannelKind::Extended => {
                 let prefix = hex::decode(&job.coinbase1).map_err(|error| error.to_string())?;
-                let suffix = hex::decode(&job.coinbase2).map_err(|error| error.to_string())?;
+                let suffix =
+                    hex::decode(job.coinbase2.to_hex()).map_err(|error| error.to_string())?;
                 let path = job
                     .template_merkle_branches
                     .iter()
@@ -1544,7 +1548,7 @@ impl MiningChannels {
         let Some(channel) = self.channels.get_mut(&submission.channel_id) else {
             return submit_error(&submission, "invalid-channel-id");
         };
-        let Some(channel_job) = channel.jobs.get(&submission.job_id).copied() else {
+        let Some(channel_job) = channel.jobs.get(&submission.job_id) else {
             // A job this channel gave out and has since dropped, two BCH
             // blocks back, is stale; an id it never gave out is invalid.
             if channel.issued(submission.job_id) {
@@ -1552,7 +1556,9 @@ impl MiningChannels {
             }
             return submit_error(&submission, "invalid-job-id");
         };
-        let tracker_job_id = channel_job.tracker_job_id;
+        let tracker_job_id = channel_job.held.id();
+        let channel_target = channel_job.target;
+        let difficulty = channel_job.difficulty;
         let Some(job) = self.ctx.tracker_handle.get_job(tracker_job_id) else {
             return submit_error(&submission, "stale-share");
         };
@@ -1603,10 +1609,20 @@ impl MiningChannels {
             nonce: submission.nonce,
         };
         let block_hash = header.block_hash();
-        if !self
-            .ctx
-            .tracker_handle
-            .add_share(tracker_job_id, block_hash)
+        // The share is credited at the job's channel difficulty, so Hydrapool
+        // stores it only when its hash meets the channel target, as SV1 does
+        // with the session difficulty. `ignore_difficulty` never opens this.
+        let hash_meets_channel_target = channel_target.is_met_by(block_hash);
+        let meets_channel_target = self.ctx.ignore_difficulty || hash_meets_channel_target;
+        // Only a hash that can be credited is remembered, and it took its
+        // work to find. One below every target takes none to make, so
+        // remembering those would let one connection fill the node's memory.
+        let can_be_credited = meets_channel_target || job.meets_a_target(header.bits, block_hash);
+        if can_be_credited
+            && !self
+                .ctx
+                .tracker_handle
+                .add_share(tracker_job_id, block_hash)
         {
             return submit_error(&submission, "duplicate-share");
         }
@@ -1619,7 +1635,6 @@ impl MiningChannels {
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        let difficulty = channel_job.difficulty;
         // A worker named by the share labels it alone; the channel's payout
         // address still owns it.
         let share = SimplePplnsShare::new(
@@ -1635,10 +1650,6 @@ impl MiningChannels {
             enonce2_hex.clone(),
             format!("{:08x}", submission.nonce),
         );
-        // The share is credited at the job's channel difficulty, so Hydrapool
-        // stores it only when its hash meets the channel target, as SV1 does
-        // with the session difficulty. `ignore_difficulty` never opens this.
-        let hash_meets_channel_target = channel_job.target.is_met_by(block_hash);
         emit_pool_share(
             &self.ctx,
             PoolShare {
@@ -1655,7 +1666,6 @@ impl MiningChannels {
         .map_err(|error| error.to_string())?;
         channel.session.last_share_time = Some(SystemTime::now());
         let truediff = get_true_difficulty(&block_hash);
-        let meets_channel_target = self.ctx.ignore_difficulty || hash_meets_channel_target;
         if meets_channel_target {
             channel
                 .authorize_named_worker(

@@ -13,6 +13,7 @@ use super::coinbase_tag::ShareChainId;
 use super::error::WorkError;
 use super::gbt::build_merkle_branches_for_template;
 use super::merge_tokens::{MinerTokenJob, TokenSet};
+use super::tracker::coinbase2::Coinbase2;
 use super::tracker::{JobDetails, JobId, JobTracker};
 use crate::accounting::CoinbasePayouts;
 use crate::accounting::payout::coinbase_budget::{
@@ -153,7 +154,7 @@ fn merge_mining_root_offset(
 fn split_coinbase2(
     coinbase2: &str,
     dummy_commitment_hex: &str,
-) -> Result<(String, String), WorkError> {
+) -> Result<(Arc<str>, String), WorkError> {
     let minimum_length = NSECS_PUSH_HEX_LENGTH
         + COMMITMENT_SCRIPT_OPCODES_HEX.len()
         + COMMITMENT_HASH_HEX_LENGTH
@@ -177,7 +178,7 @@ fn split_coinbase2(
     }
 
     Ok((
-        coinbase2[NSECS_PUSH_HEX_LENGTH..commitment_start].to_string(),
+        Arc::from(&coinbase2[NSECS_PUSH_HEX_LENGTH..commitment_start]),
         coinbase2[locktime_start..].to_string(),
     ))
 }
@@ -373,7 +374,8 @@ pub struct PreparedNotifyParams {
     coinbase1: String,
     /// Coinbase2 hex between the nsecs push and the commitment hash bytes:
     /// [pool_sig][sequence][outputs..][padding output][commitment output header]
-    coinbase2_middle: String,
+    /// Every job built on these params shares it ([`Coinbase2`]).
+    coinbase2_middle: Arc<str>,
     /// Coinbase2 hex after the commitment hash bytes: the locktime.
     coinbase2_locktime: String,
     /// Merkle branches for the template transactions (excluding coinbase).
@@ -1775,28 +1777,33 @@ fn get_commitment_hex(
     hex::encode(digest.as_byte_array())
 }
 
-/// Build a per-miner coinbase2 hex from the commitment hash, a fresh
-/// timestamp, and the static middle and locktime.
+/// Build a per-miner coinbase2 from the commitment hash, a fresh timestamp,
+/// and the middle and locktime every miner shares.
+///
+/// With `merge_mining` the miner's own output 0 fields replace those at that
+/// hex offset of the middle. Only the hex up to there is the miner's own; the
+/// payouts after it stay shared.
 fn build_per_miner_coinbase2(
     commitment_hash_hex: &str,
     nsecs: u64,
-    coinbase2_middle: &str,
+    coinbase2_middle: &Arc<str>,
+    merge_mining: Option<(usize, &str)>,
     coinbase2_locktime: &str,
-) -> String {
+) -> Coinbase2 {
     // nsecs push: 0x08 opcode + 8 bytes LE
-    let nsecs_bytes = nsecs.to_le_bytes();
-    let mut coinbase2 = String::with_capacity(
-        NSECS_PUSH_HEX_LENGTH
-            + coinbase2_middle.len()
-            + COMMITMENT_HASH_HEX_LENGTH
-            + coinbase2_locktime.len(),
-    );
-    coinbase2.push_str("08");
-    coinbase2.push_str(&hex::encode(nsecs_bytes));
-    coinbase2.push_str(coinbase2_middle);
-    coinbase2.push_str(commitment_hash_hex);
-    coinbase2.push_str(coinbase2_locktime);
-    coinbase2
+    let mut head = format!("08{}", hex::encode(nsecs.to_le_bytes()));
+    let mut shared_start = 0;
+    if let Some((offset, fields)) = merge_mining {
+        head.push_str(&coinbase2_middle[..offset]);
+        head.push_str(fields);
+        shared_start = offset + fields.len();
+    }
+    Coinbase2::new(
+        head,
+        Arc::clone(coinbase2_middle),
+        shared_start,
+        format!("{commitment_hash_hex}{coinbase2_locktime}"),
+    )
 }
 
 /// Insert one miner's job for `prepared` into the tracker.
@@ -1833,7 +1840,7 @@ pub(crate) fn insert_miner_job(
     job_band: Option<JobBand>,
     payout_level: Option<u8>,
     tracker_handle: &JobTracker,
-) -> (JobId, String) {
+) -> (JobId, Coinbase2) {
     let fresh_time = SystemTimeProvider.seconds_since_epoch() as u32;
 
     let nsecs = get_timestamp_bytes(&SystemTimeProvider);
@@ -1928,21 +1935,19 @@ pub(crate) fn insert_miner_job(
 
     // Output 0 carries this miner's root, or the empty commitment without a
     // payout to bind their leaves to.
-    let miner_middle = prepared.merge_mining_offset.map(|offset| {
-        let mut middle = prepared.coinbase2_middle.clone();
-        let fields =
-            merge_mining_root_fields(&pool_merge_mining.unwrap_or(MergeMiningCommitment::EMPTY));
-        middle.replace_range(offset..offset + fields.len(), &fields);
-        middle
+    let miner_root = prepared.merge_mining_offset.map(|offset| {
+        let commitment = pool_merge_mining.unwrap_or(MergeMiningCommitment::EMPTY);
+        (offset, merge_mining_root_fields(&commitment))
     });
 
     // Build per-miner coinbase2
     let coinbase2 = build_per_miner_coinbase2(
         &commitment_hash_hex,
         nsecs,
-        miner_middle
-            .as_deref()
-            .unwrap_or(&prepared.coinbase2_middle),
+        &prepared.coinbase2_middle,
+        miner_root
+            .as_ref()
+            .map(|(offset, fields)| (*offset, fields.as_str())),
         &prepared.coinbase2_locktime,
     );
 
@@ -2023,7 +2028,7 @@ pub(crate) fn build_notify_with_job_id(
     );
     notify_json.replace_range(
         prepared.coinbase2_offset..prepared.coinbase2_offset + prepared.coinbase2_placeholder_len,
-        &coinbase2,
+        &coinbase2.to_hex(),
     );
 
     Ok((notify_json, job_id))

@@ -1800,7 +1800,7 @@ mod tests {
             None,
             &tracker_handle,
         );
-        let coinbase2_hex = &coinbase2_hex;
+        let coinbase2_hex = &coinbase2_hex.to_hex();
 
         // Extract outputs from coinbase2 and verify they match the original
         let extracted_txouts = extract_outputs_from_coinbase2(coinbase2_hex).unwrap();
