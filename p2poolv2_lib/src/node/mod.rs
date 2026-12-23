@@ -1614,6 +1614,7 @@ mod tests {
                 web_root: None,
             },
             electrum: ElectrumConfig::default(),
+            ignored_sv2_backward_compatible: false,
         };
         config.network = network_config;
 
@@ -1792,6 +1793,7 @@ mod tests {
                 web_root: None,
             },
             electrum: ElectrumConfig::default(),
+            ignored_sv2_backward_compatible: false,
         }
     }
 

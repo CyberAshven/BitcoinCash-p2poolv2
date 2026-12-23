@@ -5,6 +5,7 @@
 //! Explicit opt-in checks against two disposable BCHN regtest nodes, and
 //! against a running node's Stratum V2 port.
 
+use super::large_templates::LARGE_TEMPLATES_EXTENSION;
 use super::payout_outputs::{
     EXACT_OUTPUTS, PAYOUT_OUTPUTS_EXTENSION, PAYOUT_OUTPUTS_STALE, REQUEST_PAYOUT_OUTPUTS,
     REQUEST_PAYOUT_OUTPUTS_ERROR, REQUEST_PAYOUT_OUTPUTS_SUCCESS, RequestPayoutOutputsError,
@@ -150,6 +151,9 @@ async fn bchn_declared_jobs_reach_both_real_nodes_over_noise() {
         .await;
     mining.receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS).await;
     mining
+        .negotiate_extensions(1, &[LARGE_TEMPLATES_EXTENSION])
+        .await;
+    mining
         .send_message(
             MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
             OpenExtendedMiningChannel {
@@ -179,6 +183,9 @@ async fn bchn_declared_jobs_reach_both_real_nodes_over_noise() {
         .await;
     full_jdc
         .receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS)
+        .await;
+    full_jdc
+        .negotiate_extensions(1, &[LARGE_TEMPLATES_EXTENSION])
         .await;
     full_jdc
         .send_message(
@@ -421,6 +428,9 @@ async fn bchn_declared_jobs_reach_both_real_nodes_over_noise() {
         .receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS)
         .await;
     private_jdc
+        .negotiate_extensions(1, &[LARGE_TEMPLATES_EXTENSION])
+        .await;
+    private_jdc
         .send_message(
             MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN,
             AllocateMiningJobToken {
@@ -647,6 +657,9 @@ async fn bchn_jobs_on_requested_payout_outputs_reach_both_real_nodes() {
         .await;
     mining.receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS).await;
     mining
+        .negotiate_extensions(1, &[LARGE_TEMPLATES_EXTENSION])
+        .await;
+    mining
         .send_message(
             MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
             OpenExtendedMiningChannel {
@@ -670,7 +683,7 @@ async fn bchn_jobs_on_requested_payout_outputs_reach_both_real_nodes() {
         EXTENSIONS_NEGOTIATION,
         REQUEST_EXTENSIONS,
         false,
-        &extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION]),
+        &extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION]),
     )
     .unwrap();
     // The client's own scriptSig head, which P2Pool never chose.
@@ -691,7 +704,7 @@ async fn bchn_jobs_on_requested_payout_outputs_reach_both_real_nodes() {
         full_jdc
             .receive_extension(EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS_SUCCESS)
             .await,
-        extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION])
+        extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION])
     );
     full_jdc
         .send_message(
@@ -1023,6 +1036,9 @@ async fn running_node_job(mining: &mut TestSv2Client, identity: &str) -> Running
         .await;
     mining.receive(MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS).await;
     mining
+        .negotiate_extensions(1, &[LARGE_TEMPLATES_EXTENSION])
+        .await;
+    mining
         .send_message(
             MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
             OpenExtendedMiningChannel {
@@ -1119,7 +1135,7 @@ async fn a_running_node_serves_requested_payout_outputs() {
         EXTENSIONS_NEGOTIATION,
         REQUEST_EXTENSIONS,
         false,
-        &extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION]),
+        &extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION]),
     )
     .unwrap();
     let mut jdc = TestSv2Client::connect(address, authority).await;
@@ -1133,7 +1149,7 @@ async fn a_running_node_serves_requested_payout_outputs() {
     assert_eq!(
         jdc.receive_extension(EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS_SUCCESS)
             .await,
-        extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION])
+        extensions_payload(1, &[PAYOUT_OUTPUTS_EXTENSION, LARGE_TEMPLATES_EXTENSION])
     );
     let token = allocate_token(&mut jdc, 2, &identity).await;
 

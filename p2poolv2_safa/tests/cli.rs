@@ -10,8 +10,8 @@ use std::process::Command;
 use libauth::{Output, decode_transaction_bch, encode_data_push};
 use p2poolv2_safa::cli::{read_json, run};
 use p2poolv2_safa::{
-    CLAIM_FIXED_BYTES, Vault, create_covenant, decode_state, hash256, vault_source_output,
-    verify_transaction,
+    CLAIM_FIXED_BYTES, Emission, Vault, create_covenant, decode_state, hash256,
+    vault_source_output, verify_transaction,
 };
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -29,8 +29,8 @@ fn parity_params_mainnet() {
 }
 
 #[test]
-fn parity_params_two_threads_zero_virtual_satoshis() {
-    assert_cli_case("params-two-threads-zero");
+fn parity_params_two_threads_smallest_emission() {
+    assert_cli_case("params-two-threads-smallest-emission");
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn parity_genesis_sixty_three_threads() {
 fn params_prints_the_deployment_covenant_and_fee_constant() {
     let deployment = fixture("tsafa-chipnet-fixture.json")["deployment"].clone();
     let output = successful_json(run_cli_json("params", &[deployment]));
-    let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+    let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
     assert_eq!(
         output["redeem_script"],
         hex::encode(&covenant.redeem_script)
@@ -114,7 +114,7 @@ fn chipnet_tsafa_fixture_reproduces_byte_for_byte() {
     let fixture = fixture("tsafa-chipnet-fixture.json");
     let output = successful_json(run_cli_json("params", &[fixture["deployment"].clone()]));
     assert_eq!(output, fixture["params"]);
-    let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+    let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
     assert_eq!(
         output["locking_bytecode"],
         format!("aa20{}87", hex::encode(hash256(&covenant.redeem_script)))
@@ -140,7 +140,7 @@ fn rebuilt_pickaxe_tsafa_claim_reproduces_verified_transaction() {
     assert_eq!(output, expected["result"]);
     assert_eq!(
         output["txid"],
-        "20992340748327e5cbb84d68a5134c93a66c34454997d8aae322231533109565"
+        "76fb92884889cf88a6973f3dc78334bc4eab2a67d1e866113c168537aac70a16"
     );
 }
 
@@ -207,11 +207,11 @@ fn claim_verifies_transaction_with_selected_fee_rate() {
         output["fee_sats"],
         (2 * output["size_bound"].as_u64().unwrap()).to_string()
     );
-    assert_eq!(output["reward"], "1250000000");
+    assert_eq!(output["reward"], "5000000000");
     let transaction =
         decode_transaction_bch(&hex::decode(output["hex"].as_str().unwrap()).unwrap()).unwrap();
     assert_eq!(transaction.outputs.len(), 4);
-    let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+    let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
     let vault = Vault {
         category: hex::decode(expected["deployment"]["category"].as_str().unwrap()).unwrap(),
         value: input["vault"]["value_sats"]
@@ -246,9 +246,9 @@ fn claim_rejects_fee_rate_outside_covenant_bound() {
 #[test]
 fn genesis_prepares_one_unsigned_vault_per_thread_without_minting_baton() {
     let input = json!({
-        "network": "chipnet", "threads": 4, "virtual_sats": "84000000000",
+        "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "supply_per_thread": "525000000000000", "seed_sats": "2000000",
-        "start_height": 329001, "target_bits": "1d00ffff", "ref_bits": "1a3106ee",
+        "start_height": 329001, "target_bits": "1d00ffff",
         "funding": { "txid": "11".repeat(32), "vout": 0, "value_sats": "8100000", "script": "51" },
         "change_script": "76a914cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd88ac", "fee_rate": 1,
     });
@@ -362,9 +362,9 @@ fn genesis_refuses_mainnet() {
 #[test]
 fn genesis_accepts_63_threads_and_creates_last_thread() {
     let input = json!({
-        "network": "chipnet", "threads": 63, "virtual_sats": "84000000000",
+        "network": "chipnet", "threads": 63, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "supply_per_thread": "420000000000", "seed_sats": "10000",
-        "start_height": 329001, "target_bits": "1d00ffff", "ref_bits": "1a3106ee",
+        "start_height": 329001, "target_bits": "1d00ffff",
         "funding": { "txid": "11".repeat(32), "vout": 0, "value_sats": "1000000", "script": "51" },
         "change_script": "51", "fee_rate": 1,
     });
@@ -396,9 +396,9 @@ fn genesis_accepts_63_threads_and_creates_last_thread() {
 #[test]
 fn genesis_rejects_funding_outpoint_other_than_zero() {
     let input = json!({
-        "network": "chipnet", "threads": 4, "virtual_sats": "84000000000",
+        "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "supply_per_thread": "525000000000000", "seed_sats": "2000000",
-        "start_height": 329001, "target_bits": "1d00ffff", "ref_bits": "1a3106ee",
+        "start_height": 329001, "target_bits": "1d00ffff",
         "funding": { "txid": "11".repeat(32), "vout": 1, "value_sats": "8100000", "script": "51" },
         "change_script": "51", "fee_rate": 1,
     });
@@ -416,7 +416,9 @@ fn genesis_rejects_funding_outpoint_other_than_zero() {
 fn genesis_rejects_one_thread_before_reading_funding() {
     let output = run_cli_json(
         "genesis",
-        &[json!({ "network": "chipnet", "threads": 1, "virtual_sats": "84000000000" })],
+        &[
+            json!({ "network": "chipnet", "threads": 1, "supply_per_thread": "525000000000000", "first_reward": "5000000000" }),
+        ],
     );
     assert!(!output.status.success());
     assert!(
@@ -431,7 +433,9 @@ fn genesis_rejects_one_thread_before_reading_funding() {
 fn params_rejects_one_thread() {
     let output = run_cli_json(
         "params",
-        &[json!({ "network": "chipnet", "threads": 1, "virtual_sats": "84000000000" })],
+        &[
+            json!({ "network": "chipnet", "threads": 1, "supply_per_thread": "525000000000000", "first_reward": "5000000000" }),
+        ],
     );
     assert!(!output.status.success());
     assert!(
@@ -446,7 +450,9 @@ fn params_rejects_one_thread() {
 fn genesis_rejects_64_threads_before_reading_funding() {
     let output = run_cli_json(
         "genesis",
-        &[json!({ "network": "chipnet", "threads": 64, "virtual_sats": "84000000000" })],
+        &[
+            json!({ "network": "chipnet", "threads": 64, "supply_per_thread": "525000000000000", "first_reward": "5000000000" }),
+        ],
     );
     assert!(!output.status.success());
     assert!(String::from_utf8(output.stderr).unwrap().contains("63"));
@@ -457,7 +463,9 @@ fn genesis_rejects_64_threads_before_reading_funding() {
 fn genesis_rejects_288_threads_before_reading_funding() {
     let output = run_cli_json(
         "genesis",
-        &[json!({ "network": "chipnet", "threads": 288, "virtual_sats": "84000000000" })],
+        &[
+            json!({ "network": "chipnet", "threads": 288, "supply_per_thread": "525000000000000", "first_reward": "5000000000" }),
+        ],
     );
     assert!(!output.status.success());
     assert!(String::from_utf8(output.stderr).unwrap().contains("63"));
@@ -510,7 +518,8 @@ fn json_reader_refuses_directory() {
 
 #[test]
 fn params_rejects_unsafe_numeric_amount() {
-    let input = json!({ "network": "chipnet", "threads": 4, "virtual_sats": 9007199254740992_u64 });
+    let input = json!({ "network": "chipnet", "threads": 4,
+        "supply_per_thread": 9007199254740992_u64, "first_reward": "1" });
     assert!(
         run("params", &[input])
             .unwrap_err()
@@ -521,11 +530,11 @@ fn params_rejects_unsafe_numeric_amount() {
 #[test]
 fn params_accepts_integral_json_float_like_javascript() {
     let input: Value = serde_json::from_str(
-        "{\"network\":\"chipnet\",\"threads\":4.0,\"virtual_sats\":42000000000.0}",
+        "{\"network\":\"chipnet\",\"threads\":4.0,\"supply_per_thread\":42000000000.0,\"first_reward\":100.0}",
     )
     .unwrap();
     assert_eq!(
-        run("params", &[input]).unwrap()["virtual_sats"],
+        run("params", &[input]).unwrap()["supply_per_thread"],
         "42000000000"
     );
 }
@@ -546,7 +555,7 @@ fn unlock_returns_the_claim_arguments_and_redeem_script() {
     let input = fixture("tsafa-chipnet-claim.json");
     let output = run("unlock", &[expected["deployment"].clone(), input]).unwrap();
     let unlocking = hex::decode(output["unlocking_bytecode"].as_str().unwrap()).unwrap();
-    let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+    let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
     assert!(unlocking.ends_with(&encode_data_push(&covenant.redeem_script)));
 }
 
@@ -558,4 +567,48 @@ fn verify_runs_the_bch_2026_vm() {
         run("verify", &[expected["deployment"].clone(), input]).unwrap(),
         json!({ "verified": true })
     );
+}
+
+#[test]
+fn claim_accepts_explicit_fee_sats_and_reports_relay_dust_for_zero_outputs() {
+    let expected = fixture("tsafa-chipnet-claim-result.json");
+    let mut input = fixture("tsafa-chipnet-claim.json");
+    input.as_object_mut().unwrap().remove("fee_rate");
+    input["fee_sats"] = json!("0");
+    input["output_sats"] = json!("800");
+    input["min_vault_sats"] = json!("800");
+    let output = run("claim", &[expected["deployment"].clone(), input.clone()]).unwrap();
+    assert_eq!(output["fee_sats"], "0");
+    assert_eq!(
+        run("verify", &[expected["deployment"].clone(), input.clone()]).unwrap(),
+        json!({ "verified": true })
+    );
+
+    // Zero-satoshi vault and share outputs pass the covenant but are rejected
+    // by the BCH 2026 standard relay dust policy used by `claim`/`verify`.
+    input["output_sats"] = json!("0");
+    input["min_vault_sats"] = json!("0");
+    input["vault"]["value_sats"] = json!("0");
+    let error = run("claim", &[expected["deployment"].clone(), input]).unwrap_err();
+    assert!(error.contains("dust"), "{error}");
+}
+
+#[test]
+fn params_refuses_a_market_deployment() {
+    let input = json!({ "network": "chipnet", "threads": 4, "virtual_sats": "84000000000" });
+    assert!(
+        run("params", &[input])
+            .unwrap_err()
+            .contains("retired market covenant")
+    );
+}
+
+#[test]
+fn params_refuses_a_first_reward_above_half_the_supply() {
+    let input = json!({ "network": "chipnet", "threads": 4,
+        "supply_per_thread": "5", "first_reward": "3" });
+    assert!(run("params", &[input]).is_err());
+    let input = json!({ "network": "chipnet", "threads": 4,
+        "supply_per_thread": "6", "first_reward": "3" });
+    assert!(run("params", &[input]).is_ok());
 }

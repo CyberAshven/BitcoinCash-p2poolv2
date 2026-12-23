@@ -124,6 +124,9 @@ async fn test_fewer_than_max_headers_does_not_send_getheaders() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
     let share_headers = vec![build_valid_test_header()];
@@ -175,6 +178,9 @@ async fn test_header_batch_changing_candidate_raises_signal_once() {
     setup_minimum_difficulty_mock(&mut mock_validator);
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
 
     let first = build_valid_test_header();
@@ -245,6 +251,9 @@ async fn test_header_batch_without_candidate_change_raises_no_signal() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
 
     let result = handle_share_headers(
         peer_id,
@@ -309,6 +318,9 @@ async fn test_candidate_change_before_rejected_header_is_still_sent() {
                 Ok(())
             }
         });
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
 
     let result = handle_share_headers(
         peer_id,
@@ -332,6 +344,104 @@ async fn test_candidate_change_before_rejected_header_is_still_sent() {
     );
 }
 
+/// A header whose share version the vote does not allow is refused before it
+/// is organised, so it never becomes a candidate or reaches another peer.
+#[tokio::test]
+async fn test_handle_share_headers_rejects_a_header_the_version_vote_refuses() {
+    let peer_id = libp2p::PeerId::random();
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle.expect_organise_header().never();
+    chain_store_handle
+        .expect_add_header_template_merkle_branches()
+        .returning(|_| Ok(()));
+    setup_chain_validation_mocks(&mut chain_store_handle);
+
+    let (swarm_tx, _swarm_rx) = mpsc::channel::<SwarmSend<oneshot::Sender<Message>>>(32);
+    let (block_fetcher_handle, _block_fetcher_rx) = block_fetcher::create_block_fetcher_channel();
+
+    let mut mock_validator = MockDefaultShareValidator::default();
+    setup_minimum_difficulty_mock(&mut mock_validator);
+    mock_validator
+        .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .times(1)
+        .returning(|_, _| {
+            Err(ValidationError::consensus(
+                "Invalid share version: no support",
+            ))
+        });
+
+    let mut header = build_valid_test_header();
+    header.share_version.version = 2;
+    let result = handle_share_headers(
+        peer_id,
+        share_header_batch_with_empty_branches(vec![header]),
+        chain_store_handle,
+        swarm_tx,
+        block_fetcher_handle,
+        &create_candidate_changed_signal(),
+        &mock_validator,
+    )
+    .await;
+
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("Invalid share version")
+    );
+}
+
+/// A header claiming version 0 is kept, without a look at the vote: nodes
+/// that implement version 1 alone keep and serve it, so stopping their batch
+/// at it would leave this node behind them. Its body is refused later.
+#[tokio::test]
+async fn test_handle_share_headers_keeps_a_version_zero_header_as_older_nodes_do() {
+    let peer_id = libp2p::PeerId::random();
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle
+        .expect_organise_header()
+        .times(1)
+        .returning(|_| Ok(None));
+    chain_store_handle
+        .expect_get_candidate_blocks_missing_data()
+        .returning(|_| Ok(Vec::new()));
+    chain_store_handle
+        .expect_find_fork_point_height()
+        .returning(|_| Ok(Some(0)));
+    chain_store_handle
+        .expect_add_header_template_merkle_branches()
+        .returning(|_| Ok(()));
+    setup_chain_validation_mocks(&mut chain_store_handle);
+
+    let (swarm_tx, _swarm_rx) = mpsc::channel::<SwarmSend<oneshot::Sender<Message>>>(32);
+    let (block_fetcher_handle, _block_fetcher_rx) = block_fetcher::create_block_fetcher_channel();
+
+    let mut mock_validator = MockDefaultShareValidator::default();
+    setup_minimum_difficulty_mock(&mut mock_validator);
+    mock_validator
+        .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator.expect_validate_share_version().never();
+
+    let mut header = build_valid_test_header();
+    header.share_version.version = 0;
+    let result = handle_share_headers(
+        peer_id,
+        share_header_batch_with_empty_branches(vec![header]),
+        chain_store_handle,
+        swarm_tx,
+        block_fetcher_handle,
+        &create_candidate_changed_signal(),
+        &mock_validator,
+    )
+    .await;
+
+    assert!(result.is_ok(), "Expected Ok, got: {}", result.unwrap_err());
+}
+
 /// A header whose coinbase proof fails rejects the batch before anything
 /// is stored or organised: a bitcoin header replayed under other share
 /// fields never reaches the candidate chain.
@@ -348,6 +458,9 @@ async fn test_handle_share_headers_rejects_header_with_invalid_coinbase_proof() 
 
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     mock_validator
         .expect_validate_header_on_arrival()
@@ -412,6 +525,9 @@ async fn test_handle_share_headers_stores_branches_of_validated_headers() {
 
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
@@ -526,6 +642,9 @@ async fn test_share_headers_sends_getheaders_to_same_peer() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
     let first = build_valid_test_header();
@@ -611,6 +730,9 @@ async fn test_fewer_than_max_headers_sends_fetch_blocks_event() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
     let share_headers = vec![build_valid_test_header()];
@@ -659,6 +781,9 @@ async fn test_asert_mismatch_rejected() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
     // Header with wrong bits (genesis bits instead of MAX_POOL_TARGET)
@@ -700,6 +825,9 @@ fn test_validate_header_chain_accepts_single_header_linked_to_anchor() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
     let result = validate_header_chain(
@@ -740,6 +868,9 @@ fn test_validate_header_chain_checks_timestamps_against_batch_and_store_ancestor
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     mock_validator
         .expect_validate_header_on_arrival()
@@ -797,6 +928,9 @@ fn test_validate_header_chain_rejects_a_header_with_an_invalid_timestamp() {
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     mock_validator
         .expect_validate_header_on_arrival()
@@ -858,6 +992,9 @@ fn test_validate_header_chain_accepts_linear_chain() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
     let headers = vec![share_a, share_b];
@@ -899,6 +1036,9 @@ fn test_validate_header_chain_accepts_uncle_before_nephew() {
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
@@ -1026,6 +1166,9 @@ fn test_validate_header_chain_rejects_first_header_not_linked_to_anchor() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
     let result = validate_header_chain(
@@ -1105,6 +1248,9 @@ fn test_validate_header_chain_rejects_forest_with_disconnected_subtree() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
     let headers = vec![share_a, share_c];
@@ -1160,6 +1306,9 @@ fn test_validate_header_chain_accepts_fork_from_anchor() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
     let headers = vec![share_a, share_b, share_c, share_d];
@@ -1195,6 +1344,9 @@ fn test_validate_header_chain_accepts_more_than_max_blocks_at_one_height() {
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
@@ -1242,6 +1394,9 @@ fn test_validate_header_chain_accepts_uncle_referencing_anchor() {
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
@@ -1318,6 +1473,9 @@ fn test_validate_header_chain_accepts_uncle_subtree_before_nephew() {
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
@@ -1399,6 +1557,9 @@ fn test_validate_header_chain_accepts_uncle_declaring_confirmed_block_as_its_unc
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
@@ -1503,6 +1664,9 @@ fn test_validate_header_chain_accepts_multiple_anchors() {
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
@@ -1633,6 +1797,9 @@ async fn test_handle_share_headers_retries_on_missing_external_parent() {
     mock_validator
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
     let (swarm_tx, mut swarm_rx) = mpsc::channel::<SwarmSend<oneshot::Sender<Message>>>(32);
@@ -1677,6 +1844,9 @@ async fn test_handle_share_headers_propagates_asert_mismatch() {
 
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 
@@ -1745,6 +1915,9 @@ fn test_validate_header_chain_rejects_batch_with_unknown_external_parent() {
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     setup_minimum_difficulty_mock(&mut mock_validator);
 

@@ -16,6 +16,7 @@ use super::test_utils::{
     runtime_fixture,
 };
 use super::wins::parse_win;
+use crate::{hash256, legacy_claim_target_bits};
 
 #[tokio::test(flavor = "current_thread")]
 async fn dry_run_builds_real_win_without_rpc_or_file_mutations() {
@@ -73,8 +74,13 @@ async fn accepted_broadcast_persists_pending_first_then_updates_vault_and_token_
     assert!(resumed.wins.is_empty());
     let tokens: Value =
         serde_json::from_slice(&fs::read(&fixture.claimer.config.token_file).unwrap()).unwrap();
-    assert_eq!(tokens["tokens"][0]["safa"]["state"], NEXT_STATE);
-    assert_eq!(tokens["tokens"][0]["safa"]["keep"], "unchanged");
+    let expected_state_hash = hex::encode(hash256(&hex::decode(NEXT_STATE).unwrap()));
+    let expected_target = format!(
+        "{:08x}",
+        legacy_claim_target_bits(0x1d02_3ffd, 600, 4).unwrap()
+    );
+    assert_eq!(tokens["tokens"][0]["state_hash"], expected_state_hash);
+    assert_eq!(tokens["tokens"][0]["target_bits"], expected_target);
     assert_eq!(tokens["tokens"][0]["other"], 123);
     assert_eq!(tokens["keep"], true);
 }
@@ -177,7 +183,7 @@ async fn uncertain_send_resumes_and_replays_only_the_exact_verified_transaction(
     ]);
     fixture
         .claimer
-        .recover_pending(Some(&fixture.vault), &[])
+        .recover_pending(Some(&fixture.vault), &[], 330_015)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();
@@ -201,7 +207,7 @@ async fn followed_pending_lineage_recovers_acceptance_without_transaction_index_
     fixture.claimer.journal.commitment = Some(NEXT_STATE.into());
     fixture
         .claimer
-        .recover_pending(None, &[CLAIM_TXID.into(), "bb".repeat(32)])
+        .recover_pending(None, &[CLAIM_TXID.into(), "bb".repeat(32)], 330_015)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();
@@ -308,7 +314,7 @@ async fn dry_run_reverifies_pending_claim_without_replay_or_persistent_changes()
     }]);
     fixture
         .claimer
-        .recover_pending(Some(&fixture.vault), &[])
+        .recover_pending(Some(&fixture.vault), &[], 330_015)
         .await
         .unwrap();
     fixture.claimer.client.assert_finished();

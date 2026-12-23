@@ -27,6 +27,7 @@ pub mod share_latency;
 pub mod share_lifecycle;
 pub mod sim;
 pub mod stats;
+pub mod stratum_load;
 pub mod sv2_cpu_miner;
 pub mod tcp_monitor;
 pub mod terminal;

@@ -31,11 +31,18 @@ fn rebuild_pickaxe_claim() -> Rebuilt {
     let covenant = safa::create_covenant(
         deployment["network"].as_str().unwrap(),
         deployment["threads"].as_u64().unwrap() as u32,
-        deployment["virtual_sats"]
-            .as_str()
-            .unwrap()
-            .parse()
-            .unwrap(),
+        safa::Emission {
+            supply_per_thread: deployment["supply_per_thread"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+            first_reward: deployment["first_reward"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+        },
     )
     .unwrap();
     let vault = Vault {
@@ -50,7 +57,10 @@ fn rebuild_pickaxe_claim() -> Rebuilt {
             .unwrap()
             .parse()
             .unwrap(),
-        commitment: hex::decode(original["vault"]["commitment"].as_str().unwrap()).unwrap(),
+        // The historical Pickaxe input carries a retired 16-byte commitment;
+        // this covenant keeps only the first 12 bytes (thread, height, target).
+        commitment: hex::decode(original["vault"]["commitment"].as_str().unwrap()).unwrap()[..12]
+            .to_vec(),
     };
     let split = Split {
         donation_bps: original["split"]["donation_bps"].as_u64().unwrap() as u16,
@@ -202,6 +212,10 @@ fn regenerate_recorded_fixtures() {
     let mut claim = fixture("tsafa-chipnet-claim.json");
     let recorded_proof = claim["proof"].clone();
     claim["proof"] = proof.clone();
+    let commitment = claim["vault"]["commitment"].as_str().unwrap();
+    if commitment.len() == 32 {
+        claim["vault"]["commitment"] = json!(&commitment[..24]);
+    }
     write_fixture("tsafa-chipnet-claim.json", &claim);
 
     let mut result = fixture("tsafa-chipnet-claim-result.json");
@@ -218,9 +232,23 @@ fn regenerate_recorded_fixtures() {
 
     let mut cases = fixture("parity/cases.json");
     for case in cases.as_array_mut().unwrap() {
+        let is_genesis = case["command"] == "genesis";
         for input in case["inputs"].as_array_mut().unwrap() {
             if input["proof"] == recorded_proof {
                 input["proof"] = proof.clone();
+            }
+            if let Some(commitment) = input["vault_commitment"].as_str()
+                && commitment.len() == 32
+            {
+                input["vault_commitment"] = json!(&commitment[..24]);
+            }
+            if let Some(commitment) = input["vault"]["commitment"].as_str()
+                && commitment.len() == 32
+            {
+                input["vault"]["commitment"] = json!(&commitment[..24]);
+            }
+            if is_genesis && let Some(object) = input.as_object_mut() {
+                object.remove("ref_bits");
             }
         }
         let output = run(

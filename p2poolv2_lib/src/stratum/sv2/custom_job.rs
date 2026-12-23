@@ -4,6 +4,7 @@
 
 //! Validate the miner's BCH job before installing it in a mining channel.
 
+use super::large_templates::{ConsensusBounds, MAX_CORE_FIELD};
 use super::session::DeclaredJob;
 use crate::shares::auxpow::Disclosure;
 use crate::shares::bch_coinbase::BchCoinbase;
@@ -128,12 +129,21 @@ fn check_declared_tokens(
 
 /// Coinbase-only jobs deliberately do not reveal their transaction list.
 /// Their declarator must validate CTOR/consensus and broadcast found blocks.
+///
+/// `outputs` are the job's serialized coinbase outputs, the `CompactSize`
+/// count first: `request.coinbase_tx_outputs`, after any
+/// `SetCustomMiningJob.CoinbaseOutputs` chunks. `max_time` is the latest
+/// `ntime_start` the node's clock allows a block now
+/// ([`crate::shares::bch_asert::max_block_time`]). A coinbase past the
+/// template's `max_coinbase_size` is `coinbase-too-large`.
 pub(crate) fn validate_custom_job(
     request: &SetCustomMiningJob,
+    outputs: &[u8],
     declared: DeclaredJob,
     payout: PayoutAddress,
     owner: ShareOwner,
     version_mask: i32,
+    max_time: u64,
 ) -> Result<(JobDetails, Option<Block>), String> {
     let original = declared.prepared.template();
     let prev_hash =
@@ -145,7 +155,7 @@ pub(crate) fn validate_custom_job(
         || request.nbits != bits.to_consensus()
         || (request.version as i32 ^ original.version) & !version_mask != 0
         || request.ntime_start < original.mintime
-        || u64::from(request.ntime_start) > now + 7200
+        || u64::from(request.ntime_start) > max_time
         || !original.allows_ntime(request.ntime_start)
     {
         return Err("invalid-header".into());
@@ -159,8 +169,7 @@ pub(crate) fn validate_custom_job(
     if !matches!(owner, ShareOwner::CashP2pkh(_)) {
         return Err("invalid-share-owner".into());
     }
-    let outputs: Vec<TxOut> =
-        deserialize(request.coinbase_tx_outputs.as_bytes()).map_err(|error| error.to_string())?;
+    let outputs: Vec<TxOut> = deserialize(outputs).map_err(|error| error.to_string())?;
     // Merge-mining format v2 puts the commitment at output 0; the rebuilt
     // coinbase below must then match every output byte for byte.
     let merge_mining =
@@ -204,7 +213,11 @@ pub(crate) fn validate_custom_job(
     let nonce_offset = 4 + 1 + 36 + 1 + descriptor.prefix.len();
     let prefix = &serialized[..nonce_offset];
     let suffix = &serialized[nonce_offset + EXTRANONCE_SEPARATOR.len()..];
-    if prefix.len() > 65535 || suffix.len() > 65535 {
+    // The prefix travels in a `B0_64K` with no chunk message; the suffix
+    // may be as long as the template's largest coinbase allows.
+    if prefix.len() > MAX_CORE_FIELD
+        || serialized.len() as u64 > ConsensusBounds::of_template(original).max_coinbase_size
+    {
         return Err("coinbase-too-large".into());
     }
     if let Some(declaration) = &declared.declaration
@@ -295,7 +308,7 @@ pub(crate) fn validate_custom_job(
             block_available,
             blocktemplate: Arc::new(template),
             coinbase1: hex::encode(prefix),
-            coinbase2: hex::encode(suffix),
+            coinbase2: hex::encode(suffix).into(),
             generation_timestamp: now,
             share_commitment: Some(commitment),
             coinbase_nsecs: 0,

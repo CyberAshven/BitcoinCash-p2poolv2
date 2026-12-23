@@ -18,8 +18,8 @@
 //! chain, instead of one block per hash. A CPU on any public network finds
 //! nothing in practice; this is a test tool, not a way to earn.
 
-mod wire;
-mod work;
+pub(crate) mod wire;
+pub(crate) mod work;
 
 use crate::{ToolError, ToolResult};
 use binary_sv2::{Deserialize, Str0255, U256};
@@ -118,7 +118,7 @@ pub(crate) fn submit_interval(max_submits_per_minute: u32) -> Option<Duration> {
 
 /// `SetupConnection` for the mining protocol, then one standard channel.
 /// Returns the channel id and its first target.
-async fn open_channel(
+pub(crate) async fn open_channel(
     options: &MinerOptions,
     reader: &mut Reader,
     writer: &mut Writer,

@@ -15,18 +15,21 @@
 //!   node, the nodes are grouped the same way, until one root remains. Up to
 //!   500 payees take one transaction, up to 250,000 two levels.
 //! - **Fees.** Every node transaction is fully determined, so its size is
-//!   known when the coinbase is built. At fee rate `R` (satoshis per byte),
-//!   with `B` the bytes of every node transaction, `n` payees and
+//!   known when the coinbase is built. At fee rate `R` (satoshis per 1,000
+//!   bytes), with `B` the bytes of every node transaction, `n` payees and
 //!   `O = B - sum(s_i)` the bytes that are not payee outputs, payee `i` pays
-//!   `R * s_i + ceil(R * O / n)`. Every node but the root pays exactly `R`
-//!   times its size; the root pays `R` times its size plus a rounding excess
-//!   below `n` satoshis. The fee comes from the tree's own value, never from
-//!   whoever broadcasts it.
-//! - **Fee rates.** The root accepts the outputs for `R` = 1, 2 and 3
-//!   (`BCH_TREE_FEE_RATES`), so a tree can still be relayed if fees rise;
-//!   below the root each rate has its own nodes. Every P2Pool node executes at
-//!   `BCH_TREE_EXECUTION_FEE_RATE`, 1 satoshi per byte, BCHN's default
-//!   minimum relay fee.
+//!   `ceil(s_i * R / 1000) + ceil(O * R / (1000 * n))` (CHIP-2026-12,
+//!   Covenant Payout Tree rule 5). Every node `j` but the root pays exactly
+//!   `ceil(B_j * R / 1000)`; the root pays that for its own size plus a
+//!   rounding excess below `n` satoshis. The fee comes from the tree's own
+//!   value, never from whoever broadcasts it.
+//! - **Fee rates.** The root accepts the outputs for `R` = 1,000, 2,000 and
+//!   3,000 satoshis per 1,000 bytes (`BCH_TREE_FEE_RATES`), so a tree can
+//!   still be relayed if fees rise; below the root each rate has its own
+//!   nodes. Every P2Pool node executes at `BCH_TREE_EXECUTION_FEE_RATE`,
+//!   1,000 satoshis per 1,000 bytes, BCHN's default minimum relay fee. At
+//!   whole satoshis per byte the two rounding terms are exact, so these
+//!   rates build the same outputs a per-byte rate of 1, 2 and 3 did.
 //! - **Dust.** A node transaction is relayed, so each of its outputs must
 //!   meet BCHN's dust threshold. A payee whose net amount at the highest rate
 //!   is below its threshold leaves the tree and its amount goes to the last
@@ -47,12 +50,17 @@ use std::fmt;
 /// VM budget at 500 outputs is checked by the covenant tests.
 pub const BCH_PAYOUT_TREE_FAN_OUT: usize = 500;
 
-/// The fee rates, in satoshis per byte, a tree's root accepts.
-pub const BCH_TREE_FEE_RATES: [u64; 3] = [1, 2, 3];
+/// The bytes a fee rate is counted per: rates are satoshis per 1,000 bytes,
+/// as BCHN's `-minrelaytxfee` is.
+pub const FEE_RATE_BYTES: u64 = 1_000;
+
+/// The fee rates, in satoshis per 1,000 bytes, a tree's root accepts, in
+/// ascending order.
+pub const BCH_TREE_FEE_RATES: [u64; 3] = [1_000, 2_000, 3_000];
 
 /// The fee rate every P2Pool node executes trees at: BCHN's default
-/// `-minrelaytxfee`, 1,000 satoshis per kilobyte.
-pub const BCH_TREE_EXECUTION_FEE_RATE: u64 = 1;
+/// `-minrelaytxfee`, 1,000 satoshis per 1,000 bytes.
+pub const BCH_TREE_EXECUTION_FEE_RATE: u64 = 1_000;
 
 /// The highest fee rate a tree accepts, against which payees are checked for
 /// dust.
@@ -108,7 +116,7 @@ impl fmt::Display for PayoutTreeError {
             }
             PayoutTreeError::RootFeeNegative { fee_rate } => write!(
                 formatter,
-                "payout tree value cannot pay its nodes at {fee_rate} sat/byte"
+                "payout tree value cannot pay its nodes at {fee_rate} sat/kB"
             ),
         }
     }
@@ -220,7 +228,7 @@ pub struct TreeVariant {
 }
 
 impl TreeVariant {
-    /// Satoshis per byte this variant pays.
+    /// Satoshis per 1,000 bytes this variant pays.
     pub fn fee_rate(&self) -> u64 {
         self.fee_rate
     }
@@ -399,21 +407,27 @@ fn node_sizes(shape: &TreeShape, payees: &[TreePayee]) -> Vec<usize> {
         .collect()
 }
 
+/// The fee of `bytes` at `fee_rate` satoshis per 1,000 bytes, rounded up:
+/// `ceil(bytes * R / 1000)`.
+fn fee_for(bytes: u64, fee_rate: u64) -> u64 {
+    (bytes * fee_rate).div_ceil(FEE_RATE_BYTES)
+}
+
 /// Each payee's share of the fee at `fee_rate` besides its own output:
-/// `ceil(R * O / n)`.
+/// `ceil(O * R / (1000 * n))`.
 fn shared_fee(sizes: &[usize], payees: &[TreePayee], fee_rate: u64) -> u64 {
     let total_bytes: u64 = sizes.iter().map(|size| *size as u64).sum();
     let payee_bytes: u64 = payees.iter().map(|payee| payee.output_size() as u64).sum();
     let other_bytes = total_bytes - payee_bytes;
-    (fee_rate * other_bytes).div_ceil(payees.len() as u64)
+    (other_bytes * fee_rate).div_ceil(FEE_RATE_BYTES * payees.len() as u64)
 }
 
-/// What payee `payee` receives at `fee_rate`: its amount less its output's
-/// bytes and its share of the rest, never below zero.
+/// What payee `payee` receives at `fee_rate`: its amount less the fee of its
+/// output's bytes and its share of the rest, never below zero.
 fn net_amount(payee: &TreePayee, shared_fee: u64, fee_rate: u64) -> u64 {
     payee
         .amount
-        .saturating_sub(fee_rate * payee.output_size() as u64 + shared_fee)
+        .saturating_sub(fee_for(payee.output_size() as u64, fee_rate) + shared_fee)
 }
 
 /// Remove payees whose net amount at the highest rate is below their dust
@@ -481,12 +495,12 @@ fn build_variant(
             let root_fee = value
                 .checked_sub(paid)
                 .ok_or(PayoutTreeError::RootFeeNegative { fee_rate })?;
-            if root_fee < fee_rate * sizes[0] as u64 && shape.nodes.len() > 1 {
+            if root_fee < fee_for(sizes[0] as u64, fee_rate) && shape.nodes.len() > 1 {
                 return Err(PayoutTreeError::RootFeeNegative { fee_rate });
             }
             value
         } else {
-            paid + fee_rate * sizes[index] as u64
+            paid + fee_for(sizes[index] as u64, fee_rate)
         };
         let covenant = NodeCovenant::new(node_value, outputs.len(), vec![outputs_hash(&outputs)]);
         nodes[index] = Some(TreeNode { covenant, outputs });

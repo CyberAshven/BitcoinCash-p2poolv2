@@ -34,7 +34,14 @@
 //! decides: the node grants the extension when asked and never requires it.
 
 use super::custom_job::validate_custom_job;
+use super::large_templates::{
+    ChunkSequences, ConsensusBounds, MAX_CORE_FIELD, MAX_OPEN_COINBASE_SEQUENCES,
+    NEW_EXTENDED_MINING_JOB_COINBASE_SUFFIX, NewExtendedMiningJobCoinbaseSuffix,
+    SetCustomMiningJobCoinbaseOutputs, chunk_frames, coinbase_chunk_cap, large_templates_frame,
+    rebuilt_field,
+};
 use super::payout_outputs::PayoutIdentity;
+use super::printable::{check_printable, is_printable};
 use super::session::DeclaredJob;
 use super::session::{encode_extension_frame, encode_frame, string_field};
 use crate::accounting::payout::simple_pplns::SimplePplnsShare;
@@ -64,7 +71,7 @@ use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::stratum::work::level_policy::session_payout_level;
 use crate::stratum::work::merge_tokens::MinerTokenJob;
 use crate::stratum::work::prepared_notify::{PreparedNotifyParams, insert_miner_job};
-use crate::stratum::work::tracker::{JobDetails, JobId};
+use crate::stratum::work::tracker::{HeldJob, JobDetails};
 use binary_sv2::{B032, B064K, Deserialize, GetSize, Seq0255, Sv2Option, U256};
 use bitcoin::block::{Header, Version};
 use bitcoin::hashes::Hash;
@@ -106,7 +113,7 @@ pub const EXTRANONCE_SIZE: u16 = 8;
 /// The pool's own jobs a channel remembers; older ones are dropped. A
 /// channel gets one at every share-chain move, not only at a new template,
 /// so on a pool whose share chain moves every few seconds this many last
-/// about two minutes. The tracker keeps a job for 15 minutes.
+/// about two minutes. A dropped job leaves the tracker too ([`HeldJob`]).
 const MAX_CHANNEL_JOBS: usize = 32;
 
 /// Declared jobs (`SetCustomMiningJob`) a channel remembers, counted apart
@@ -118,8 +125,18 @@ const MAX_CHANNEL_JOBS: usize = 32;
 const MAX_DECLARED_CHANNEL_JOBS: usize = 8;
 
 /// The most bytes `NewExtendedMiningJob` carries in its coinbase prefix and
-/// in its suffix: each is a `B0_64K` field in the SV2 specification.
-const MAX_EXTENDED_JOB_COINBASE_PART: usize = 65_535;
+/// in its suffix: each is a `B0_64K` field in the SV2 specification. On a
+/// connection that negotiated the large templates extension (`0x4C54`) a
+/// longer suffix goes ahead of the job in `NewExtendedMiningJob.CoinbaseSuffix`
+/// (`0x07`) chunks; the prefix has no chunk message.
+const MAX_EXTENDED_JOB_COINBASE_PART: usize = MAX_CORE_FIELD;
+
+/// Bytes of a declared coinbase around its `coinbase_prefix` and its
+/// outputs: version (4), input count (1), outpoint (36), scriptSig length
+/// (1), the extranonce ([`EXTRANONCE_SIZE`]), sequence (4) and lock time
+/// (4). What is left of `max_coinbase_size` bounds the outputs that
+/// `SetCustomMiningJob.CoinbaseOutputs` chunks rebuild.
+const DECLARED_COINBASE_FRAME: u64 = 4 + 1 + 36 + 1 + EXTRANONCE_SIZE as u64 + 4 + 4;
 
 /// The error code of an extended channel whose coinbase does not fit its
 /// jobs: in `OpenMiningChannel.Error` when it opens, and as the
@@ -131,19 +148,26 @@ const ERROR_CODE_COINBASE_TOO_LARGE: &str = "coinbase-too-large";
 /// A Bitcoin Cash coinbase that pays every miner directly may reach BCH's
 /// 1,000,000-byte transaction limit, but an extended job carries the bytes
 /// after the extranonce in one `B0_64K` field, about 1,900 P2PKH payouts.
-/// Such a job is refused for the channel with this error rather than sent
-/// truncated or malformed, and the channel is closed with
-/// [`ERROR_CODE_COINBASE_TOO_LARGE`] ([`MiningChannels::on_template`]).
-/// Standard channels are header-only and never carry the coinbase, so they
-/// keep working; a share-chain rule is not involved.
-fn check_extended_job_fits(prefix_length: usize, suffix_length: usize) -> Result<(), String> {
+/// On a connection that negotiated the large templates extension
+/// (`large_templates`) a longer suffix travels in `0x07` chunks, so only
+/// the prefix is bounded. Without it such a job is refused for the channel
+/// with this error rather than sent truncated or malformed, and the channel
+/// is closed with [`ERROR_CODE_COINBASE_TOO_LARGE`]
+/// ([`MiningChannels::on_template`]). Standard channels are header-only and
+/// never carry the coinbase, so they keep working; a share-chain rule is
+/// not involved.
+fn check_extended_job_fits(
+    prefix_length: usize,
+    suffix_length: usize,
+    large_templates: bool,
+) -> Result<(), String> {
     if prefix_length > MAX_EXTENDED_JOB_COINBASE_PART
-        || suffix_length > MAX_EXTENDED_JOB_COINBASE_PART
+        || (suffix_length > MAX_EXTENDED_JOB_COINBASE_PART && !large_templates)
     {
         return Err(format!(
             "the coinbase does not fit an SV2 extended job: its prefix is {prefix_length} and its \
-             suffix {suffix_length} bytes, at most {MAX_EXTENDED_JOB_COINBASE_PART} each; a \
-             standard channel can mine it"
+             suffix {suffix_length} bytes, at most {MAX_EXTENDED_JOB_COINBASE_PART} each without \
+             the large templates extension (0x4C54); a standard channel can mine it"
         ));
     }
     Ok(())
@@ -195,9 +219,9 @@ enum ChannelKind {
     Extended,
 }
 
-#[derive(Clone, Copy)]
 struct ChannelJob {
-    tracker_job_id: JobId,
+    /// The job in the tracker, which it leaves with this record.
+    held: HeldJob,
     target: Target,
     difficulty: u64,
     /// Parent and nbits the job builds on.
@@ -297,7 +321,11 @@ impl Channel {
     /// that miner hashes its own coinbase, so only the job the pool builds
     /// is skipped for it. A donation the params cannot carry fails the job
     /// itself, in [`MiningChannels::job_frames`].
-    fn outgrown_by(&self, prepared: &PreparedNotifyParams) -> Option<String> {
+    fn outgrown_by(
+        &self,
+        prepared: &PreparedNotifyParams,
+        large_templates: bool,
+    ) -> Option<String> {
         if self.kind != ChannelKind::Extended {
             return None;
         }
@@ -308,7 +336,8 @@ impl Channel {
             .as_deref()
             .unwrap_or(prepared)
             .coinbase_part_lengths();
-        let reason = check_extended_job_fits(prefix_length, suffix_length).err()?;
+        let reason =
+            check_extended_job_fits(prefix_length, suffix_length, large_templates).err()?;
         let parent = BlockHash::from_str(&prepared.template().previousblockhash).ok();
         let mines_declared_job = self
             .jobs
@@ -331,7 +360,7 @@ impl Channel {
     /// The pool's own jobs are kept up to [`MAX_CHANNEL_JOBS`] and declared
     /// ones up to [`MAX_DECLARED_CHANNEL_JOBS`]. Past its limit the oldest
     /// job of the same kind goes, so neither kind pushes out the other.
-    fn insert_job(&mut self, tracker_job_id: JobId, tip: (BlockHash, u32), declared: bool) -> u32 {
+    fn insert_job(&mut self, held: HeldJob, tip: (BlockHash, u32), declared: bool) -> u32 {
         let job_id = self.next_job_id;
         self.next_job_id = self.next_job_id.wrapping_add(1);
         let target =
@@ -343,7 +372,7 @@ impl Channel {
         self.jobs.insert(
             job_id,
             ChannelJob {
-                tracker_job_id,
+                held,
                 target,
                 difficulty,
                 tip,
@@ -386,6 +415,14 @@ pub struct MiningChannels {
     /// (`0x0001`) comes right after `SetupConnection.Success`, before any
     /// other protocol message, so `0x0002` is no longer granted.
     channel_message_seen: bool,
+    /// The connection negotiated the large templates extension (`0x4C54`):
+    /// its client may send `SetCustomMiningJob.CoinbaseOutputs` (`0x06`),
+    /// and its extended channels get a coinbase suffix of more than 65,535
+    /// bytes in `NewExtendedMiningJob.CoinbaseSuffix` (`0x07`) chunks.
+    large_templates: bool,
+    /// `0x06` chunks by `(channel_id, request_id)`, until the
+    /// `SetCustomMiningJob` with the same key ends them.
+    custom_outputs: ChunkSequences<(u32, u32)>,
 }
 
 impl MiningChannels {
@@ -411,12 +448,28 @@ impl MiningChannels {
     /// that checks no proposals, such as Knuth: an operator error, logged as
     /// a warning, not a refusal of the template. Every refusal is logged
     /// with the reason from the node.
+    ///
+    /// `output_chunks` are the job's `0x06` chunks ([`Self::take_custom_outputs`]):
+    /// its outputs are those chunks followed by `coinbase_tx_outputs`. Their
+    /// rebuilt size is checked against what the declared template's
+    /// `max_coinbase_size` leaves for outputs before anything is read, and a
+    /// job past it closes the connection.
     pub(crate) async fn install_custom_job(
         &mut self,
         request: &SetCustomMiningJob<'_>,
+        output_chunks: Vec<u8>,
         declared: DeclaredJob,
         current: Option<Arc<PreparedNotifyParams>>,
     ) -> Result<Vec<Vec<u8>>, String> {
+        let bounds = ConsensusBounds::of_template(declared.prepared.template());
+        let outputs = if output_chunks.is_empty() {
+            request.coinbase_tx_outputs.as_bytes().to_vec()
+        } else {
+            let room = bounds.max_coinbase_size.saturating_sub(
+                DECLARED_COINBASE_FRAME + request.coinbase_prefix.as_bytes().len() as u64,
+            );
+            rebuilt_field(output_chunks, request.coinbase_tx_outputs.as_bytes(), room)?
+        };
         if self.ctx.share_chain != Chain::BitcoinCash || self.ctx.mode != PoolMode::P2poolv2 {
             return custom_job_error(request, "unsupported-pool-mode");
         }
@@ -469,21 +522,38 @@ impl MiningChannels {
                 channel.tag_warned = true;
             }
         }
-        let (job, proposal) =
-            match validate_custom_job(request, declared, payout, owner, self.version_mask) {
-                Ok(validated) => validated,
-                Err(reason) => {
-                    debug!("Rejected SV2 custom job: {reason}");
-                    return custom_job_error(request, "invalid-custom-job");
-                }
-            };
-        if job
-            .share_commitment
-            .as_ref()
-            .and_then(|commitment| commitment.bch_coinbase.as_ref())
-            .is_some_and(|coinbase| !coinbase.merge_mining.is_empty())
+        let now = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_secs();
+        let max_time = self.ctx.max_block_time(declared.prepared.template(), now);
+        let (job, proposal) = match validate_custom_job(
+            request,
+            &outputs,
+            declared,
+            payout,
+            owner,
+            self.version_mask,
+            max_time,
+        ) {
+            Ok(validated) => validated,
+            Err(reason) if reason == ERROR_CODE_COINBASE_TOO_LARGE => {
+                debug!("Rejected SV2 custom job: its coinbase is past max_coinbase_size");
+                return custom_job_error(request, ERROR_CODE_COINBASE_TOO_LARGE);
+            }
+            Err(reason) => {
+                debug!("Rejected SV2 custom job: {reason}");
+                return custom_job_error(request, "invalid-custom-job");
+            }
+        };
+        if let Some(commitment) = &job.share_commitment
+            && commitment
+                .bch_coinbase
+                .as_ref()
+                .is_some_and(|coinbase| !coinbase.merge_mining.is_empty())
             && let Some(asert) = self.ctx.token_asert()
-            && let Err(reason) = asert.check_header_bits_for_peers(
+            && let Err(reason) = asert.check_token_share_bits(
+                commitment.share_version.version,
                 CompactTarget::from_consensus(request.nbits),
                 request.ntime_start,
                 u64::from(job.blocktemplate.height),
@@ -561,7 +631,8 @@ impl MiningChannels {
         self.ctx
             .tracker_handle
             .insert_job_details(tracker_job_id, job);
-        let job_id = channel.insert_job(tracker_job_id, tip, true);
+        let held = HeldJob::new(tracker_job_id, &self.ctx.tracker_handle);
+        let job_id = channel.insert_job(held, tip, true);
         Ok(vec![encode_frame(
             SetCustomMiningJobSuccess {
                 channel_id: request.channel_id,
@@ -582,7 +653,71 @@ impl MiningChannels {
             merge_disclosure: false,
             worker_tracking: false,
             channel_message_seen: false,
+            large_templates: false,
+            custom_outputs: ChunkSequences::new(MAX_OPEN_COINBASE_SEQUENCES),
         }
+    }
+
+    /// The connection negotiated the large templates extension (`0x4C54`):
+    /// from now on its client may chunk a custom job's outputs (`0x06`),
+    /// and its extended channels get a long coinbase suffix in `0x07`
+    /// chunks.
+    pub(crate) fn grant_large_templates(&mut self) {
+        self.large_templates = true;
+    }
+
+    /// Take a `SetCustomMiningJob.CoinbaseOutputs` (`0x06`) chunk, which
+    /// comes with the channel bit set, for the `SetCustomMiningJob` with
+    /// the same channel and request id.
+    ///
+    /// `max_coinbase_size` bounds the chunks of one job. A chunk on a
+    /// connection that did not negotiate `0x4C54`, without the channel bit,
+    /// for a standard channel, for a job already set, past the open
+    /// sequence or chunk caps, or past `max_coinbase_size`, is an error,
+    /// which closes the connection. A chunk for a channel that is not open
+    /// is kept: the channel may have closed while the chunks were on their
+    /// way, and its `SetCustomMiningJob` gets `invalid-channel-id`.
+    pub(crate) fn on_custom_outputs_chunk(
+        &mut self,
+        payload: &mut [u8],
+        channel_message: bool,
+        max_coinbase_size: u64,
+    ) -> Result<(), String> {
+        if !self.large_templates {
+            return Err(
+                "SetCustomMiningJob.CoinbaseOutputs without the large templates extension"
+                    .to_string(),
+            );
+        }
+        if !channel_message {
+            return Err("SetCustomMiningJob.CoinbaseOutputs without the channel bit".to_string());
+        }
+        let chunk = SetCustomMiningJobCoinbaseOutputs::from_bytes(payload)
+            .map_err(|error| format!("{error:?}"))?;
+        if self
+            .channels
+            .get(&chunk.channel_id)
+            .is_some_and(|channel| channel.kind == ChannelKind::Standard)
+        {
+            return Err(format!(
+                "SetCustomMiningJob.CoinbaseOutputs for standard channel {}",
+                chunk.channel_id
+            ));
+        }
+        self.custom_outputs.add(
+            (chunk.channel_id, chunk.request_id),
+            chunk.coinbase_tx_outputs_chunk.as_bytes(),
+            coinbase_chunk_cap(max_coinbase_size),
+            max_coinbase_size,
+            true,
+        )
+    }
+
+    /// The `0x06` chunks of `request`, which its arrival ends: a chunk for
+    /// the same key after it closes the connection.
+    pub(crate) fn take_custom_outputs(&mut self, request: &SetCustomMiningJob<'_>) -> Vec<u8> {
+        self.custom_outputs
+            .take(&(request.channel_id, request.request_id))
     }
 
     /// The connection negotiated the merge-mining disclosure extension:
@@ -684,9 +819,12 @@ impl MiningChannels {
     ///
     /// On a connection that negotiated Worker-Specific Hashrate Tracking, the
     /// TLV fields after a `SubmitSharesExtended` may name the share's worker
-    /// (`named_worker`). A named `user_identity` over 32 bytes or not UTF-8
-    /// refuses the share with `invalid-share`: sv2-spec 3.4.3 has a TLV field
-    /// past its length limit reject the message, and names no code for it.
+    /// (`named_worker`). A named `user_identity` over 32 bytes refuses the
+    /// share with `invalid-share`: sv2-spec 3.4.3 has a TLV field past its
+    /// length limit reject the message, and names no code for it. One with a
+    /// byte outside printable ASCII closes the connection, as any `STR0_255`
+    /// does (CHIP-2026-12 Wire Encoding), and so does a channel's
+    /// `user_identity` that is not printable ASCII.
     /// Every other TLV field, bytes after a message that are not a whole run
     /// of TLV fields, and anything after a `SubmitSharesStandard`, which the
     /// extension does not cover, are ignored, as they were before.
@@ -701,6 +839,10 @@ impl MiningChannels {
             MESSAGE_TYPE_OPEN_STANDARD_MINING_CHANNEL => {
                 let request = OpenStandardMiningChannel::from_bytes(payload)
                     .map_err(|error| error.to_string())?;
+                check_printable(
+                    "OpenStandardMiningChannel.user_identity",
+                    request.user_identity.as_bytes(),
+                )?;
                 self.open(
                     OpenRequest {
                         kind: ChannelKind::Standard,
@@ -717,6 +859,10 @@ impl MiningChannels {
             MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL => {
                 let request = OpenExtendedMiningChannel::from_bytes(payload)
                     .map_err(|error| error.to_string())?;
+                check_printable(
+                    "OpenExtendedMiningChannel.user_identity",
+                    request.user_identity.as_bytes(),
+                )?;
                 self.open(
                     OpenRequest {
                         kind: ChannelKind::Extended,
@@ -767,6 +913,12 @@ impl MiningChannels {
                     match named_worker(payload.get(fields_length..).unwrap_or_default()) {
                         NamedWorker::Unnamed => (),
                         NamedWorker::Named(name) => submission.worker_name = Some(name.to_string()),
+                        NamedWorker::NotPrintable => {
+                            return Err(
+                                "worker name (0x0002 user_identity) holds a byte outside printable ASCII (0x20 to 0x7E)"
+                                    .to_string(),
+                            );
+                        }
                         NamedWorker::Invalid => {
                             debug!(
                                 "Refused SV2 share on channel {}: its worker name is longer than \
@@ -887,7 +1039,7 @@ impl MiningChannels {
             let outgrown = self
                 .channels
                 .get(&channel_id)
-                .and_then(|channel| channel.outgrown_by(prepared));
+                .and_then(|channel| channel.outgrown_by(prepared, self.large_templates));
             match outgrown {
                 Some(reason) => match self.close_outgrown_channel(channel_id, &reason).await {
                     Ok(close) => frames.push(close),
@@ -1034,7 +1186,9 @@ impl MiningChannels {
                 .as_deref()
                 .unwrap_or(prepared)
                 .coinbase_part_lengths();
-            if let Err(reason) = check_extended_job_fits(prefix_length, suffix_length) {
+            if let Err(reason) =
+                check_extended_job_fits(prefix_length, suffix_length, self.large_templates)
+            {
                 error!("Refusing SV2 extended channel for {username}: {reason}");
                 return open_error(request_id, ERROR_CODE_COINBASE_TOO_LARGE);
             }
@@ -1232,7 +1386,7 @@ impl MiningChannels {
         let prepared = miner_prepared.as_deref().unwrap_or(prepared);
         if channel.kind == ChannelKind::Extended {
             let (prefix_length, suffix_length) = prepared.coinbase_part_lengths();
-            check_extended_job_fits(prefix_length, suffix_length)?;
+            check_extended_job_fits(prefix_length, suffix_length, self.large_templates)?;
         }
         let (job_band, payout_level) = if is_hydrapool {
             (None, None)
@@ -1286,6 +1440,8 @@ impl MiningChannels {
             payout_level,
             &self.ctx.tracker_handle,
         );
+        // Held from here on, so a failure below leaves no job behind.
+        let held = HeldJob::new(tracker_job_id, &self.ctx.tracker_handle);
         let job = self
             .ctx
             .tracker_handle
@@ -1297,7 +1453,7 @@ impl MiningChannels {
         let nbits = u32::from_str_radix(&template.bits, 16).map_err(|error| error.to_string())?;
         let version = template.version as u32;
         let new_prev_hash = channel.move_to_tip((prev_hash, nbits));
-        let channel_job_id = channel.insert_job(tracker_job_id, (prev_hash, nbits), false);
+        let channel_job_id = channel.insert_job(held, (prev_hash, nbits), false);
         let min_ntime = if new_prev_hash {
             Sv2Option::new(None)
         } else {
@@ -1322,7 +1478,8 @@ impl MiningChannels {
             }
             ChannelKind::Extended => {
                 let prefix = hex::decode(&job.coinbase1).map_err(|error| error.to_string())?;
-                let suffix = hex::decode(&job.coinbase2).map_err(|error| error.to_string())?;
+                let suffix =
+                    hex::decode(job.coinbase2.to_hex()).map_err(|error| error.to_string())?;
                 let path = job
                     .template_merkle_branches
                     .iter()
@@ -1330,6 +1487,27 @@ impl MiningChannels {
                         U256::new(branch.as_byte_array()).map_err(|error| error.to_string())
                     })
                     .collect::<Result<Vec<_>, String>>()?;
+                // A suffix past the core field goes first in `0x07` chunks
+                // (channel id and job id, 8 bytes, before each chunk); the
+                // job carries the tail. A shorter one sends no chunk.
+                if suffix.len() > MAX_EXTENDED_JOB_COINBASE_PART && !self.large_templates {
+                    return Err(format!(
+                        "a coinbase suffix of {} bytes needs the large templates extension (0x4C54)",
+                        suffix.len()
+                    ));
+                }
+                let (suffix_frames, suffix_tail) = chunk_frames(&suffix, 8, |chunk| {
+                    large_templates_frame(
+                        NEW_EXTENDED_MINING_JOB_COINBASE_SUFFIX,
+                        true,
+                        NewExtendedMiningJobCoinbaseSuffix {
+                            channel_id,
+                            job_id: channel_job_id,
+                            coinbase_tx_suffix_chunk: chunk,
+                        },
+                    )
+                })?;
+                frames.extend(suffix_frames);
                 frames.push(encode_frame(
                     NewExtendedMiningJob {
                         channel_id,
@@ -1340,7 +1518,7 @@ impl MiningChannels {
                         merkle_path: Seq0255::new(path).map_err(|error| error.to_string())?,
                         coinbase_tx_prefix: B064K::new(&prefix)
                             .map_err(|error| error.to_string())?,
-                        coinbase_tx_suffix: B064K::new(&suffix)
+                        coinbase_tx_suffix: B064K::new(suffix_tail)
                             .map_err(|error| error.to_string())?,
                     },
                     MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB,
@@ -1370,7 +1548,7 @@ impl MiningChannels {
         let Some(channel) = self.channels.get_mut(&submission.channel_id) else {
             return submit_error(&submission, "invalid-channel-id");
         };
-        let Some(channel_job) = channel.jobs.get(&submission.job_id).copied() else {
+        let Some(channel_job) = channel.jobs.get(&submission.job_id) else {
             // A job this channel gave out and has since dropped, two BCH
             // blocks back, is stale; an id it never gave out is invalid.
             if channel.issued(submission.job_id) {
@@ -1378,7 +1556,9 @@ impl MiningChannels {
             }
             return submit_error(&submission, "invalid-job-id");
         };
-        let tracker_job_id = channel_job.tracker_job_id;
+        let tracker_job_id = channel_job.held.id();
+        let channel_target = channel_job.target;
+        let difficulty = channel_job.difficulty;
         let Some(job) = self.ctx.tracker_handle.get_job(tracker_job_id) else {
             return submit_error(&submission, "stale-share");
         };
@@ -1389,10 +1569,12 @@ impl MiningChannels {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(|error| error.to_string())?
             .as_secs();
-        // A test network's minimum-difficulty rule also bounds the times the
-        // job's nBits allow (`BlockTemplate::allows_ntime`).
+        // The block's active future time limit bounds the time from above
+        // (two hours ahead, twelve minutes under CHIP-2025-03), and a test
+        // network's minimum-difficulty rule also bounds the times the job's
+        // nBits allow (`BlockTemplate::allows_ntime`).
         if submission.ntime < job.blocktemplate.curtime
-            || u64::from(submission.ntime) > now + 7200
+            || u64::from(submission.ntime) > self.ctx.max_block_time(&job.blocktemplate, now)
             || !job.blocktemplate.allows_ntime(submission.ntime)
         {
             return submit_error(&submission, "invalid-ntime");
@@ -1427,10 +1609,20 @@ impl MiningChannels {
             nonce: submission.nonce,
         };
         let block_hash = header.block_hash();
-        if !self
-            .ctx
-            .tracker_handle
-            .add_share(tracker_job_id, block_hash)
+        // The share is credited at the job's channel difficulty, so Hydrapool
+        // stores it only when its hash meets the channel target, as SV1 does
+        // with the session difficulty. `ignore_difficulty` never opens this.
+        let hash_meets_channel_target = channel_target.is_met_by(block_hash);
+        let meets_channel_target = self.ctx.ignore_difficulty || hash_meets_channel_target;
+        // Only a hash that can be credited is remembered, and it took its
+        // work to find. One below every target takes none to make, so
+        // remembering those would let one connection fill the node's memory.
+        let can_be_credited = meets_channel_target || job.meets_a_target(header.bits, block_hash);
+        if can_be_credited
+            && !self
+                .ctx
+                .tracker_handle
+                .add_share(tracker_job_id, block_hash)
         {
             return submit_error(&submission, "duplicate-share");
         }
@@ -1443,7 +1635,6 @@ impl MiningChannels {
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        let difficulty = channel_job.difficulty;
         // A worker named by the share labels it alone; the channel's payout
         // address still owns it.
         let share = SimplePplnsShare::new(
@@ -1459,10 +1650,6 @@ impl MiningChannels {
             enonce2_hex.clone(),
             format!("{:08x}", submission.nonce),
         );
-        // The share is credited at the job's channel difficulty, so Hydrapool
-        // stores it only when its hash meets the channel target, as SV1 does
-        // with the session difficulty. `ignore_difficulty` never opens this.
-        let hash_meets_channel_target = channel_job.target.is_met_by(block_hash);
         emit_pool_share(
             &self.ctx,
             PoolShare {
@@ -1479,7 +1666,6 @@ impl MiningChannels {
         .map_err(|error| error.to_string())?;
         channel.session.last_share_time = Some(SystemTime::now());
         let truediff = get_true_difficulty(&block_hash);
-        let meets_channel_target = self.ctx.ignore_difficulty || hash_meets_channel_target;
         if meets_channel_target {
             channel
                 .authorize_named_worker(
@@ -1580,6 +1766,10 @@ enum NamedWorker<'a> {
     /// A `user_identity` over [`MAX_USER_IDENTITY_FIELD_LENGTH`] bytes, or
     /// not UTF-8.
     Invalid,
+    /// A `user_identity` within its length with a byte outside printable
+    /// ASCII (`0x20` to `0x7E`): a `STR0_255` protocol error (sv2-spec PR
+    /// #252), which closes the connection.
+    NotPrintable,
 }
 
 /// The worker a `SubmitSharesExtended` share names in its Worker-Specific
@@ -1590,6 +1780,7 @@ fn named_worker(trailing: &[u8]) -> NamedWorker<'_> {
     match tlv_value(trailing, WORKER_TRACKING_EXTENSION, USER_IDENTITY_FIELD) {
         None => NamedWorker::Unnamed,
         Some(value) if value.len() > MAX_USER_IDENTITY_FIELD_LENGTH => NamedWorker::Invalid,
+        Some(value) if !is_printable(value) => NamedWorker::NotPrintable,
         Some(value) => match str::from_utf8(value) {
             Ok("") => NamedWorker::Unnamed,
             Ok(name) => NamedWorker::Named(name),

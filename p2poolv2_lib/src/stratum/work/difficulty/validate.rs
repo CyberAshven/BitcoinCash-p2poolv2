@@ -15,6 +15,7 @@ use crate::stratum::work::tracker::JobDetails;
 use bitcoin::blockdata::block::Header;
 use bitcoin::consensus::deserialize;
 use hex::FromHex;
+use std::fmt::Display;
 #[cfg(feature = "stratum-v1")]
 use std::str::FromStr;
 #[cfg(feature = "stratum-v1")]
@@ -41,7 +42,7 @@ pub fn build_coinbase_from_components(
     coinbase1: &str,
     enonce1: &str,
     enonce2: &str,
-    coinbase2: &str,
+    coinbase2: impl Display,
 ) -> Result<bitcoin::Transaction, Error> {
     // Add detailed logging to debug the issue
     let complete_tx = format!("{coinbase1}{enonce1}{enonce2}{coinbase2}");

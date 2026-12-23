@@ -87,6 +87,7 @@
   - [Mine on the current chain](architecture/mine-on-bitcoin-chain.md)
 - [Share difficulty: ASERT](difficulty_adjustment/asert.md)
 - [Share difficulty analysis for Bitcoin Cash](difficulty_adjustment/bch-daa-analysis.md)
+- [Merge-mined token difficulty analysis (SAFA)](difficulty_adjustment/safa-daa-analysis.md)
 - [Difficulty adjustment in CKPool](difficulty_adjustment/ckpool.md)
 - [Simulation overview](simulation/overview.md)
 - [Simulation runbook](simulation/RUNBOOK.md)

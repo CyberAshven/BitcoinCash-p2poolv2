@@ -933,6 +933,9 @@ async fn test_handle_response_share_headers() {
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
     mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
+    mock_validator
         .expect_validate_header_on_arrival()
         .returning(|_| Ok(()));
     mock_validator

@@ -12,22 +12,32 @@
 
 use super::custom_job::declared_leaves;
 use super::large_templates::{
-    DECLARE_MINING_JOB_TRANSACTIONS, DeclareMiningJobTransactions, MAX_IDS_PER_MESSAGE,
-    max_declared_transactions, positions_frame,
+    ALLOCATE_MINING_JOB_TOKEN_COINBASE_OUTPUTS, AllocateMiningJobTokenCoinbaseOutputs,
+    ChunkSequences, ConsensusBounds, DECLARE_MINING_JOB_COINBASE_SUFFIX,
+    DECLARE_MINING_JOB_TRANSACTIONS, DeclareMiningJobCoinbaseSuffix, DeclareMiningJobTransactions,
+    LARGE_TEMPLATES_EXTENSION, MAX_CORE_FIELD, MAX_IDS_PER_MESSAGE, MAX_OPEN_COINBASE_SEQUENCES,
+    chunk_frames, coinbase_chunk_cap, large_templates_frame, page_cap, positions_frame,
+    rebuilt_field,
 };
 use super::payout_outputs::{
     INVALID_MINING_JOB_TOKEN, PAYOUT_OUTPUTS_UNAVAILABLE, PayoutIdentity, REQUEST_PAYOUT_OUTPUTS,
     RequestPayoutOutputs, VERIFY_RATE_LIMITED, VerifyPayoutOutputs, answer_frame,
-    prepare_payout_outputs, stale_frame, verify_answer_frame, verify_payout_outputs,
+    check_request_strings, prepare_payout_outputs, stale_frame, verify_answer_frame,
+    verify_payout_outputs,
 };
+use super::printable::check_printable;
 use super::sort_ctor;
 use crate::accounting::payout::AnchorWeights;
 use crate::shares::auxpow::Disclosure;
 use crate::shares::merge_mining::MergeMiningCommitment;
+use crate::stratum::merge_disclosure::{
+    EXTENSIONS_NEGOTIATION, ExtensionIds, REQUEST_EXTENSIONS_ERROR,
+    extensions_required_error_payload,
+};
 use crate::stratum::parse_password::{
     log_unknown_options, parse_miner_donation, parse_miner_payout_level, split_user_identity,
 };
-use crate::stratum::work::coinbase::declared_reservation_outputs;
+use crate::stratum::work::coinbase::{EXTRANONCE_SEPARATOR, declared_reservation_outputs};
 use crate::stratum::work::coinbase_tag::ShareChainId;
 use crate::stratum::work::gbt::{compute_merkle_branches, compute_merkle_root_from_branches};
 use crate::stratum::work::prepared_notify::PreparedNotifyParams;
@@ -69,10 +79,12 @@ use mining_sv2::{
     SetCustomMiningJobError,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::fmt;
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
-use tracing::debug;
+use tracing::{debug, warn};
 
 const PROTOCOL_VERSION: u16 = 2;
 /// The error a declaration whose coinbase the node refuses gets, as
@@ -98,14 +110,12 @@ const MAX_SESSION_JOB_TOKENS: usize = 64;
 const MAX_JOB_TOKENS: usize = 4096;
 const TOKEN_LIFETIME: Duration = Duration::from_secs(120);
 /// The least declared transaction memory a registry allows: twice the
-/// 32 MB floor of Bitcoin Cash's block size limit, to the next MiB power.
+/// 32 MB floor of a ten-minute Bitcoin Cash block's size limit, to the next
+/// MiB power (twenty one-minute blocks at their 3.2 MB floor).
 const DECLARED_TRANSACTION_BYTES_FLOOR: usize = 64 * 1024 * 1024;
 /// Blocks' worth of declared transactions a registry may hold, at the
 /// published template's size limit, when that is above the floor.
 const DECLARED_TEMPLATES: usize = 2;
-/// Request ids one connection may hold large-template pages for, as it may
-/// hold eight pending declarations.
-const MAX_PAGED_DECLARATIONS: usize = 8;
 /// Declarations one connection remembers after [`MAX_SESSION_JOB_TOKENS`]
 /// dropped their token while they waited for transactions, as it may hold
 /// eight pending declarations. The transactions of a remembered one get
@@ -182,6 +192,15 @@ impl PoolTransactionCache {
             .expect("pool prepared template lock")
             .as_ref()
             .map(|prepared| prepared.template().sizelimit)
+    }
+
+    /// The consensus bounds of the published template.
+    fn bounds(&self) -> Option<ConsensusBounds> {
+        self.prepared
+            .read()
+            .expect("pool prepared template lock")
+            .as_ref()
+            .map(|prepared| ConsensusBounds::of_template(prepared.template()))
     }
 
     /// What new tokens' payouts rest on, while a template is published
@@ -604,8 +623,22 @@ pub struct Sv2Connection {
     /// `super::large_templates`).
     large_templates: bool,
     /// Transaction ids paged with `DeclareMiningJob.Transactions` ahead of
-    /// their `DeclareMiningJob`, by request id.
-    declared_pages: HashMap<u32, Vec<[u8; 32]>>,
+    /// their `DeclareMiningJob`, by request id, with the pages counted.
+    declared_pages: HashMap<u32, (Vec<[u8; 32]>, usize)>,
+    /// Coinbase suffix chunks sent with `DeclareMiningJob.CoinbaseSuffix`
+    /// ahead of their `DeclareMiningJob`, by request id. Their request ids
+    /// count with [`Self::declared_pages`] towards
+    /// [`MAX_OPEN_COINBASE_SEQUENCES`].
+    declared_suffixes: ChunkSequences<u32>,
+    /// The connection answered a `RequestExtensions`, granted or not.
+    negotiated: bool,
+    /// The last reply sent ends the connection: a `SetupConnection.Error`,
+    /// or a refusal for want of the large templates extension. The listener
+    /// closes the connection once it has written the reply.
+    closing: bool,
+    /// The client's address, which the warning a refusal for want of the
+    /// large templates extension logs names ([`Self::with_peer`]).
+    peer: Option<SocketAddr>,
 }
 
 impl Sv2Connection {
@@ -631,7 +664,18 @@ impl Sv2Connection {
             solvable_jobs: VecDeque::with_capacity(MAX_SOLVABLE_JOBS),
             large_templates: false,
             declared_pages: HashMap::new(),
+            declared_suffixes: ChunkSequences::new(MAX_OPEN_COINBASE_SEQUENCES),
+            negotiated: false,
+            closing: false,
+            peer: None,
         }
+    }
+
+    /// Name `peer`, the client's address, in the warning this connection
+    /// logs if it is refused for want of the large templates extension.
+    pub(crate) fn with_peer(mut self, peer: SocketAddr) -> Self {
+        self.peer = Some(peer);
+        self
     }
 
     /// Accept `incoming` and return the response frames it completed.
@@ -640,6 +684,9 @@ impl Sv2Connection {
     /// with [`Self::decode`] instead, so it can route Mining Protocol channel
     /// messages to [`super::mining::MiningChannels`].
     pub fn accept(&mut self, incoming: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+        if self.closing {
+            return Err("message after the reply that ends the connection".to_string());
+        }
         let messages = self.decode(incoming)?;
         let mut responses = Vec::with_capacity(messages.len());
         for mut message in messages {
@@ -647,6 +694,9 @@ impl Sv2Connection {
                 return Err("unsupported Stratum V2 extension".to_string());
             }
             responses.extend(self.handle_message(message.message_type, &mut message.payload)?);
+            if self.closing {
+                break;
+            }
         }
         Ok(responses)
     }
@@ -682,18 +732,105 @@ impl Sv2Connection {
             .take_job(token)
     }
 
-    /// Grant the large templates extension (`0x4C54`) to a Full-Template Job
-    /// Declaration connection on a Bitcoin Cash node, whose block size limit
-    /// standard Job Declaration cannot carry. Returns whether it was
-    /// granted.
-    pub(crate) fn grant_large_templates(&mut self) -> bool {
-        let bitcoin_cash = self
-            .registry
+    /// Whether the last reply ends the connection: the listener closes it
+    /// once that reply is written, and reads nothing more from it.
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    /// Whether this connection is on a Bitcoin Cash node.
+    fn bitcoin_cash(&self) -> bool {
+        self.registry
             .lock()
             .expect("job registry lock")
             .merge_mining
-            .is_some();
-        if self.mode != Some(JobDeclarationMode::FullTemplate) || !bitcoin_cash {
+            .is_some()
+    }
+
+    /// Whether this connection must negotiate the large templates extension
+    /// before it is served, as CHIP-2026-12 Serving Bitcoin Cash asks: a Job
+    /// Declaration connection in either mode, or a Mining connection that
+    /// selects its own work, on a Bitcoin Cash node.
+    ///
+    /// A Full-Template declaration needs `0x4C54` for templates past the
+    /// core limits. A P2Pool coinbase pays its miners directly and can reach
+    /// `max_coinbase_size`, past the 65,535 bytes a core coinbase field
+    /// carries, so a Coinbase-Only declarator and the Mining connection that
+    /// installs its jobs need it too (Job Declaration Mode Granting Rules,
+    /// rule 4).
+    pub(crate) fn requires_large_templates(&self) -> bool {
+        (self.mode.is_some() || self.can_select_work()) && self.bitcoin_cash()
+    }
+
+    /// Record that a `RequestExtensions` was answered with the extensions
+    /// granted. A refusal for want of the large templates extension is
+    /// recorded by [`Self::refuse_without_large_templates`] instead.
+    pub(crate) fn negotiated(&mut self) {
+        self.negotiated = true;
+    }
+
+    /// Refuse this connection for want of the large templates extension
+    /// (`0x4C54`): `RequestExtensions.Error` for `request`, listing the
+    /// `unsupported` extensions it asked for and requiring `0x4C54`
+    /// (CHIP-2026-12 Serving Bitcoin Cash). The refusal is final, and the
+    /// connection closes after the answer.
+    ///
+    /// Each refusal is logged as a warning that names the client's address
+    /// and what it `sent` instead, so the operator of the client can see why
+    /// its connection ended: its software has to ask for `0x4C54`.
+    pub(crate) fn refuse_without_large_templates(
+        &mut self,
+        request: u16,
+        unsupported: &[u16],
+        sent: WithoutLargeTemplates<'_>,
+    ) -> Result<Vec<u8>, String> {
+        self.negotiated = true;
+        self.closing = true;
+        let peer = self
+            .peer
+            .map_or_else(|| "an unknown address".to_string(), |peer| peer.to_string());
+        let role = match self.mode {
+            Some(JobDeclarationMode::FullTemplate) => "Full-Template Job Declaration",
+            Some(JobDeclarationMode::CoinbaseOnly) => "Coinbase-Only Job Declaration",
+            None => "work-selection Mining",
+        };
+        warn!(
+            "Refused the Stratum V2 {role} connection from {peer}: it {sent}. This node serves \
+             Job Declaration and work-selection Mining connections only with the large \
+             templates extension (0x4C54), which a client asks for with RequestExtensions after \
+             SetupConnection (CHIP-2026-12 Serving Bitcoin Cash)"
+        );
+        large_templates_required_frame(request, unsupported)
+    }
+
+    /// The refusal a connection that must negotiate `0x4C54` gets when it
+    /// sends `message`, asking for a token or installing a custom job, with
+    /// no `RequestExtensions` before: `RequestExtensions.Error` with request
+    /// id 0 and `0x4C54` required (`NEG-03`), logged as
+    /// [`Self::refuse_without_large_templates`] logs it. The connection
+    /// closes after it. `None` when the connection may go on.
+    pub(crate) fn large_templates_refusal(
+        &mut self,
+        message: &'static str,
+    ) -> Result<Option<Vec<u8>>, String> {
+        if self.large_templates || self.negotiated || !self.requires_large_templates() {
+            return Ok(None);
+        }
+        self.refuse_without_large_templates(0, &[], WithoutLargeTemplates::Message(message))
+            .map(Some)
+    }
+
+    /// Grant the large templates extension (`0x4C54`) on a Bitcoin Cash node
+    /// to a Job Declaration connection in either mode, or to a Mining
+    /// connection. Returns whether it was granted.
+    ///
+    /// On Full-Template Job Declaration it enables `0x01`, `0x02`, `0x05`
+    /// and `0x0A`, and chunked `0x5052` replies. On Coinbase-Only it enables
+    /// only `0x0A` and chunked `0x5052` replies; `0x01`, `0x02` and `0x05`
+    /// there close the connection. On Mining it enables `0x06` from the
+    /// client and `0x07` to its extended channels.
+    pub(crate) fn grant_large_templates(&mut self) -> bool {
+        if !self.is_set_up() || !self.bitcoin_cash() {
             return false;
         }
         self.large_templates = true;
@@ -705,57 +842,140 @@ impl Sv2Connection {
         self.large_templates
     }
 
+    /// The consensus bounds of the node's latest published template, which
+    /// bound chunks that arrive before the job they belong to names its
+    /// template.
+    pub(crate) fn template_bounds(&self) -> Option<ConsensusBounds> {
+        self.registry
+            .lock()
+            .expect("job registry lock")
+            .cache
+            .bounds()
+    }
+
     /// Take a large templates message on a connection that negotiated the
-    /// extension. A client sends only `DeclareMiningJob.Transactions`, which
-    /// has no answer; any other message of the extension closes the
-    /// connection, and so does a page past the bounds.
+    /// extension. A Full-Template Job Declaration client sends
+    /// `DeclareMiningJob.Transactions` and `DeclareMiningJob.CoinbaseSuffix`,
+    /// neither of which has an answer. Any other message of the extension
+    /// closes the connection, and so does either of those on a Coinbase-Only
+    /// or Mining connection, or a page or chunk past the bounds.
     pub(crate) fn handle_large_templates(
         &mut self,
         message_type: u8,
         payload: &mut [u8],
     ) -> Result<Vec<Vec<u8>>, String> {
-        if message_type != DECLARE_MINING_JOB_TRANSACTIONS {
+        if self.mode != Some(JobDeclarationMode::FullTemplate) {
             return Err(format!(
-                "unsupported large templates message type {message_type}"
+                "large templates message type {message_type} outside Full-Template Job Declaration"
             ));
         }
-        let page = DeclareMiningJobTransactions::from_bytes(payload)
-            .map_err(|error| format!("{error:?}"))?;
-        self.on_transactions_page(&page)?;
+        match message_type {
+            DECLARE_MINING_JOB_TRANSACTIONS => {
+                let page = DeclareMiningJobTransactions::from_bytes(payload)
+                    .map_err(|error| format!("{error:?}"))?;
+                self.on_transactions_page(&page)?;
+            }
+            DECLARE_MINING_JOB_COINBASE_SUFFIX => {
+                let chunk = DeclareMiningJobCoinbaseSuffix::from_bytes(payload)
+                    .map_err(|error| format!("{error:?}"))?;
+                self.on_suffix_chunk(&chunk)?;
+            }
+            _ => {
+                return Err(format!(
+                    "unsupported large templates message type {message_type}"
+                ));
+            }
+        }
         Ok(Vec::new())
     }
 
+    /// Request ids with pages or suffix chunks open, as
+    /// [`MAX_OPEN_COINBASE_SEQUENCES`] counts them.
+    fn open_declarations(&self) -> usize {
+        self.declared_pages.len()
+            + self
+                .declared_suffixes
+                .keys()
+                .filter(|request_id| !self.declared_pages.contains_key(*request_id))
+                .count()
+    }
+
+    /// Whether a page or chunk for `request_id` may open a sequence: it has
+    /// one open already, or fewer than [`MAX_OPEN_COINBASE_SEQUENCES`]
+    /// request ids do.
+    fn may_open_declaration(&self, request_id: u32) -> bool {
+        self.declared_pages.contains_key(&request_id)
+            || self.declared_suffixes.contains(&request_id)
+            || self.open_declarations() < MAX_OPEN_COINBASE_SEQUENCES
+    }
+
     /// Buffer a page of declared transaction ids for the `DeclareMiningJob`
-    /// with the same request id. A page for a request id already declared,
-    /// for a ninth request id, or that takes the list past the most
-    /// transactions a block at the published template's size limit can
-    /// hold, closes the connection.
+    /// with the same request id. An empty page, a page for a request id
+    /// already declared, for a ninth request id, past the page cap, or that
+    /// takes the list past the most transactions a block at the published
+    /// template's size limit can hold, closes the connection.
     fn on_transactions_page(&mut self, page: &DeclareMiningJobTransactions) -> Result<(), String> {
-        if self.pending_declarations.contains_key(&page.request_id) {
+        if page.txid_list.is_empty() {
+            return Err("empty transaction page".to_string());
+        }
+        // `declared_suffixes` remembers every request id a
+        // `DeclareMiningJob` ended, answered or not, so a page after it
+        // closes the connection however the declaration went.
+        if self.pending_declarations.contains_key(&page.request_id)
+            || self.declared_suffixes.ended(&page.request_id)
+        {
             return Err("transaction page after its DeclareMiningJob".to_string());
         }
-        let size_limit = self
+        let bounds = self
             .registry
             .lock()
             .expect("job registry lock")
             .cache
-            .size_limit()
+            .bounds()
             .ok_or("transaction page with no template")?;
-        if !self.declared_pages.contains_key(&page.request_id)
-            && self.declared_pages.len() >= MAX_PAGED_DECLARATIONS
-        {
+        if !self.may_open_declaration(page.request_id) {
             return Err("transaction page limit reached".to_string());
         }
-        let ids = self.declared_pages.entry(page.request_id).or_default();
-        if ids.len() + page.txid_list.len() > max_declared_transactions(size_limit) {
+        let (ids, pages) = self.declared_pages.entry(page.request_id).or_default();
+        if *pages >= page_cap(bounds.block_size_limit, bounds.min_tx_size) {
+            return Err("transaction pages past the page cap".to_string());
+        }
+        if ids.len() + page.txid_list.len() > bounds.max_transactions() {
             return Err("declared transactions past the block size limit".to_string());
         }
+        *pages += 1;
         ids.extend(page.txid_list.iter().map(|txid| {
             let mut bytes = [0u8; 32];
             bytes.copy_from_slice(txid.as_bytes());
             bytes
         }));
         Ok(())
+    }
+
+    /// Buffer a chunk of the declared coinbase suffix for the
+    /// `DeclareMiningJob` with the same request id. An empty chunk, a chunk
+    /// for a request id already declared, for a ninth request id, past the
+    /// chunk cap, or that takes the suffix past `max_coinbase_size`, closes
+    /// the connection.
+    fn on_suffix_chunk(&mut self, chunk: &DeclareMiningJobCoinbaseSuffix) -> Result<(), String> {
+        if self.pending_declarations.contains_key(&chunk.request_id) {
+            return Err("coinbase suffix chunk after its DeclareMiningJob".to_string());
+        }
+        let bounds = self
+            .registry
+            .lock()
+            .expect("job registry lock")
+            .cache
+            .bounds()
+            .ok_or("coinbase suffix chunk with no template")?;
+        let may_open = self.may_open_declaration(chunk.request_id);
+        self.declared_suffixes.add(
+            chunk.request_id,
+            chunk.coinbase_tx_suffix_chunk.as_bytes(),
+            coinbase_chunk_cap(bounds.max_coinbase_size),
+            bounds.max_coinbase_size,
+            may_open,
+        )
     }
 
     /// The request for the `count` declared transactions from `start` of
@@ -822,6 +1042,7 @@ impl Sv2Connection {
         }
         let request =
             RequestPayoutOutputs::from_bytes(payload).map_err(|error| error.to_string())?;
+        check_request_strings(None, &request.operator_name, &request.node_subversion)?;
         let token = request.mining_job_token.as_bytes().to_vec();
         let mut registry = self.registry.lock().expect("job registry lock");
         registry.expire_tokens();
@@ -847,7 +1068,7 @@ impl Sv2Connection {
         if answer.is_ok() {
             self.payout_sets.insert(token);
         }
-        Ok(vec![answer_frame(&request, answer)?])
+        answer_frame(&request, answer, self.large_templates)
     }
 
     /// Answer `VerifyPayoutOutputs` (`0x04`).
@@ -871,21 +1092,28 @@ impl Sv2Connection {
     ) -> Result<Vec<Vec<u8>>, String> {
         let request =
             VerifyPayoutOutputs::from_bytes(payload).map_err(|error| error.to_string())?;
+        check_request_strings(
+            Some(&request.user_identifier),
+            &request.operator_name,
+            &request.node_subversion,
+        )?;
         if !self.admit_verify() {
-            return Ok(vec![verify_answer_frame(
+            return verify_answer_frame(
                 request.request_id,
                 request.height,
                 Err(VERIFY_RATE_LIMITED),
-            )?]);
+                self.large_templates,
+            );
         }
         let identity = identity_of(&request.user_identifier.as_utf8_or_hex());
         let answer = verify_payout_outputs(&request, identity.as_ref(), weights, share_chain_id);
         self.verify_outstanding = false;
-        Ok(vec![verify_answer_frame(
+        verify_answer_frame(
             request.request_id,
             request.height,
             answer,
-        )?])
+            self.large_templates,
+        )
     }
 
     /// Whether this connection may run a verify now.
@@ -944,6 +1172,10 @@ impl Sv2Connection {
             MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN => {
                 let request = AllocateMiningJobToken::from_bytes(payload)
                     .map_err(|error| error.to_string())?;
+                check_printable(
+                    "AllocateMiningJobToken.user_identifier",
+                    request.user_identifier.as_bytes(),
+                )?;
                 self.on_allocate(
                     request.request_id,
                     &request.user_identifier.as_utf8_or_hex(),
@@ -974,9 +1206,24 @@ impl Sv2Connection {
         }
     }
 
+    /// Answer `SetupConnection`. Every `SetupConnection.Error` ends the
+    /// connection, as core Stratum V2 closes after it: a client refused one
+    /// mode, such as Coinbase-Only, sets up the other on a new connection
+    /// (CHIP-2026-12 Refusal and Fallback). A string field outside printable
+    /// ASCII closes the connection with no answer.
     fn on_setup(&mut self, setup: &SetupConnection) -> Result<Vec<Vec<u8>>, String> {
+        for (field, value) in [
+            ("SetupConnection.endpoint_host", &setup.endpoint_host),
+            ("SetupConnection.vendor", &setup.vendor),
+            ("SetupConnection.hardware_version", &setup.hardware_version),
+            ("SetupConnection.firmware", &setup.firmware),
+            ("SetupConnection.device_id", &setup.device_id),
+        ] {
+            check_printable(field, value.as_bytes())?;
+        }
         let version = setup.get_version(PROTOCOL_VERSION, PROTOCOL_VERSION);
         let Some(used_version) = version else {
+            self.closing = true;
             return self.respond(
                 SetupConnectionError {
                     flags: 0,
@@ -1003,6 +1250,7 @@ impl Sv2Connection {
                 {
                     self.mode = None;
                     self.mining = false;
+                    self.closing = true;
                     return self.respond(
                         SetupConnectionError {
                             flags: DECLARE_TX_DATA_FLAG,
@@ -1033,6 +1281,7 @@ impl Sv2Connection {
                 {
                     self.mining = false;
                     self.mode = None;
+                    self.closing = true;
                     return self.respond(
                         SetupConnectionError {
                             flags: WORK_SELECTION_FLAG,
@@ -1053,13 +1302,16 @@ impl Sv2Connection {
                     MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS,
                 )
             }
-            Protocol::TemplateDistributionProtocol => self.respond(
-                SetupConnectionError {
-                    flags: 0,
-                    error_code: string_field("unsupported-protocol")?,
-                },
-                MESSAGE_TYPE_SETUP_CONNECTION_ERROR,
-            ),
+            Protocol::TemplateDistributionProtocol => {
+                self.closing = true;
+                self.respond(
+                    SetupConnectionError {
+                        flags: 0,
+                        error_code: string_field("unsupported-protocol")?,
+                    },
+                    MESSAGE_TYPE_SETUP_CONNECTION_ERROR,
+                )
+            }
         }
     }
 
@@ -1088,6 +1340,13 @@ impl Sv2Connection {
     /// for the new token (`JobRegistry::drop_oldest_token`) and stays up.
     /// Only a registry holding [`MAX_JOB_TOKENS`] for all connections closes
     /// the connection.
+    ///
+    /// A connection that must negotiate the large templates extension and
+    /// did not is refused ([`Self::large_templates_refusal`]). On one that
+    /// did, outputs past 65,535 bytes go out as
+    /// `AllocateMiningJobToken.CoinbaseOutputs` chunks before the Success,
+    /// which carries the tail; on one that did not, they close the
+    /// connection, which has no other way to carry them.
     pub(crate) fn on_allocate(
         &mut self,
         request_id: u32,
@@ -1095,6 +1354,9 @@ impl Sv2Connection {
         identity: Option<PayoutIdentity>,
     ) -> Result<Vec<Vec<u8>>, String> {
         let mode = self.mode.ok_or("job token requested before setup")?;
+        if let Some(refusal) = self.large_templates_refusal("AllocateMiningJobToken")? {
+            return Ok(vec![refusal]);
+        }
         let (_, options) = split_user_identity(user_identifier);
         if let Some(options) = options {
             log_unknown_options(options);
@@ -1199,23 +1461,43 @@ impl Sv2Connection {
             },
         );
         drop(registry);
-        self.respond(
+        if !self.large_templates && coinbase_outputs.len() > MAX_CORE_FIELD {
+            return Err(format!(
+                "job token outputs of {} bytes need the large templates extension (0x4C54)",
+                coinbase_outputs.len()
+            ));
+        }
+        let (mut frames, tail) = chunk_frames(&coinbase_outputs, 4, |chunk| {
+            large_templates_frame(
+                ALLOCATE_MINING_JOB_TOKEN_COINBASE_OUTPUTS,
+                false,
+                AllocateMiningJobTokenCoinbaseOutputs {
+                    request_id,
+                    coinbase_tx_outputs_chunk: chunk,
+                },
+            )
+        })?;
+        frames.extend(self.respond(
             AllocateMiningJobTokenSuccess {
                 request_id,
                 mining_job_token: bytes_255(&token)?,
-                coinbase_outputs: bytes_field(&coinbase_outputs)?,
+                coinbase_outputs: bytes_field(tail)?,
             },
             MESSAGE_TYPE_ALLOCATE_MINING_JOB_TOKEN_SUCCESS,
-        )
+        )?);
+        Ok(frames)
     }
 
+    /// Take a `DeclareMiningJob`, which ends the pages and suffix chunks
+    /// sent for its request id, whatever the answer. A rebuilt coinbase past
+    /// `max_coinbase_size` closes the connection before anything is kept.
     fn on_declare(&mut self, request: &DeclareMiningJob) -> Result<Vec<Vec<u8>>, String> {
-        // Pages of a large template come before their DeclareMiningJob and
-        // end with it, whatever the answer.
         let paged = self
             .declared_pages
             .remove(&request.request_id)
+            .map(|(ids, _)| ids)
             .unwrap_or_default();
+        let suffix_chunks = self.declared_suffixes.take(&request.request_id);
         if self.mode != Some(JobDeclarationMode::FullTemplate) {
             return self.declare_error(
                 request.request_id,
@@ -1248,18 +1530,23 @@ impl Sv2Connection {
                 ERROR_CODE_DECLARE_MINING_JOB_INVALID_MINING_JOB_TOKEN,
             );
         };
-        let size_limit = job_token
+        let bounds = job_token
             .prepared
             .as_ref()
-            .map(|prepared| prepared.template().sizelimit);
+            .map(|prepared| ConsensusBounds::of_template(prepared.template()))
+            .or_else(|| registry.cache.bounds());
+        let max_coinbase_size = bounds.map_or(u64::MAX, |bounds| bounds.max_coinbase_size);
+        let prefix = request.coinbase_tx_prefix.as_bytes();
+        let suffix = rebuilt_field(
+            suffix_chunks,
+            request.coinbase_tx_suffix.as_bytes(),
+            max_coinbase_size.saturating_sub((prefix.len() + EXTRANONCE_SEPARATOR.len()) as u64),
+        )?;
         // A Bitcoin Cash declaration discloses the token leaves behind its
         // output 0 in excess_data, so the node can check, when the job is
         // installed, that they pay its fee and the miner's donation.
         let disclosure = if registry.merge_mining.is_some() {
-            match declared_leaves(
-                request.coinbase_tx_suffix.as_bytes(),
-                request.excess_data.as_bytes(),
-            ) {
+            match declared_leaves(&suffix, request.excess_data.as_bytes()) {
                 Ok(disclosure) => disclosure,
                 Err(reason) => {
                     drop(registry);
@@ -1279,14 +1566,11 @@ impl Sv2Connection {
             bytes.copy_from_slice(wtxid.as_bytes());
             bytes
         }));
-        if size_limit.is_some_and(|limit| wtxids.len() > max_declared_transactions(limit)) {
+        if bounds.is_some_and(|bounds| wtxids.len() > bounds.max_transactions()) {
             return Err("declared transactions past the block size limit".into());
         }
         if self.pending_declarations.len() >= 8
-            || registry.declared_bytes()
-                + wtxids.len() * 32
-                + request.coinbase_tx_prefix.as_bytes().len()
-                + request.coinbase_tx_suffix.as_bytes().len()
+            || registry.declared_bytes() + wtxids.len() * 32 + prefix.len() + suffix.len()
                 > registry.declared_byte_limit()
         {
             return Err("job declaration limit reached".into());
@@ -1303,8 +1587,8 @@ impl Sv2Connection {
             wtxids,
             declaration: Declaration {
                 version: request.version,
-                prefix: request.coinbase_tx_prefix.as_bytes().to_vec(),
-                suffix: request.coinbase_tx_suffix.as_bytes().to_vec(),
+                prefix: prefix.to_vec(),
+                suffix,
                 disclosure,
             },
             received: Vec::new(),
@@ -1361,7 +1645,7 @@ impl Sv2Connection {
         let size_limit = job_token
             .prepared
             .as_ref()
-            .map(|prepared| prepared.template().sizelimit);
+            .map(|prepared| ConsensusBounds::of_template(prepared.template()).block_size_limit);
         let TokenState::AwaitingTransactions {
             request_id,
             wtxids,
@@ -1583,12 +1867,15 @@ impl Drop for Sv2Connection {
 /// cleared (0 for the base protocol), its message type and its payload.
 /// The extension type tells an extension's message from a base one of the
 /// same type, such as `RequestExtensions` (`0x0001`, `0x00`) from
-/// `SetupConnection` (`0x0000`, `0x00`).
+/// `SetupConnection` (`0x0000`, `0x00`). `channel_message` is the channel
+/// bit the frame carried, which an extension message addressed to a channel
+/// must set (`0x4C54` `0x06`, wire `0xCC54`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sv2Message {
     pub extension_type: u16,
     pub message_type: u8,
     pub payload: Vec<u8>,
+    pub channel_message: bool,
 }
 
 impl Sv2Message {
@@ -1598,6 +1885,7 @@ impl Sv2Message {
             extension_type: header.ext_type_without_channel_msg(),
             message_type: header.msg_type(),
             payload: payload.to_vec(),
+            channel_message: header.channel_msg(),
         }
     }
 }
@@ -1655,6 +1943,46 @@ pub(crate) fn encode_extension_frame(
     Ok(frame)
 }
 
+/// What a client that must negotiate the large templates extension
+/// (`0x4C54`) sent instead, as the warning its refusal logs words it
+/// ([`Sv2Connection::refuse_without_large_templates`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum WithoutLargeTemplates<'a> {
+    /// A `RequestExtensions` for these extensions, `0x4C54` not among them;
+    /// empty when it asked for none.
+    Requested(&'a [u16]),
+    /// This message, with no `RequestExtensions` before it.
+    Message(&'static str),
+}
+
+impl fmt::Display for WithoutLargeTemplates<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Requested([]) => write!(formatter, "requested no extension"),
+            Self::Requested(extensions) => write!(
+                formatter,
+                "requested {} without 0x4C54",
+                ExtensionIds(extensions)
+            ),
+            Self::Message(message) => write!(formatter, "sent {message} without RequestExtensions"),
+        }
+    }
+}
+
+/// `RequestExtensions.Error` for request `request`, listing the
+/// `unsupported` extensions it asked for and requiring the large templates
+/// extension (`0x4C54`), without which a Bitcoin Cash node does not serve a
+/// Job Declaration or work-selection Mining connection (CHIP-2026-12 Serving
+/// Bitcoin Cash).
+fn large_templates_required_frame(request: u16, unsupported: &[u16]) -> Result<Vec<u8>, String> {
+    encode_extension_frame(
+        EXTENSIONS_NEGOTIATION,
+        REQUEST_EXTENSIONS_ERROR,
+        false,
+        &extensions_required_error_payload(request, unsupported, &[LARGE_TEMPLATES_EXTENSION]),
+    )
+}
+
 /// Whether the specification sets the channel bit on frames of this type.
 ///
 /// Messages addressed to one channel carry the bit in their extension type;
@@ -1694,6 +2022,9 @@ where
 }
 
 pub(crate) fn string_field(value: &'static str) -> Result<Str0255<'static>, String> {
+    // Every `STR0_255` this node sends, error codes included, is printable
+    // ASCII (CHIP-2026-12 Wire Encoding).
+    check_printable("STR0_255", value.as_bytes())?;
     value
         .try_into()
         .map_err(|error: binary_sv2::Error| error.to_string())

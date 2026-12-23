@@ -12,6 +12,7 @@ are binaries of the `p2poolv2_tools` crate, run through cargo aliases in
 | `cargo share-lifecycle <log>...` | `share_lifecycle` | Lifecycle of each share in one or two node logs |
 | `cargo share-latency <log or glob>...` | `share_latency` | Share propagation and confirmation latencies across node logs |
 | `cargo sv2-cpu-miner` | `sv2_cpu_miner` | Stratum V2 CPU miner for regtest and test networks; the Docker regtest stack's miner |
+| `cargo stratum-load` | `stratum_load` | Load of many Stratum V2 miners on a regtest node: its CPU, memory and reply times |
 | `cargo tcp-monitor` | `tcp_monitor` | TCP connection monitor for a pool's Stratum V2 port |
 | `cargo nostr-relay` | `nostr_relay` | In-memory Nostr relay (NIP-01) for tests; CI's `nostr-e2e.yml` points nodes at it |
 | `cargo pool-diagnose` | `pool_diagnose` | System and process diagnostics for a pool under load |
@@ -141,6 +142,22 @@ variable, which `docker/docker-compose.yml` sets:
 ```sh
 cargo sv2-cpu-miner --pool 127.0.0.1:3336 \
   --user-identity 'bchreg:q....cpu,p2p=rp2pool:q...'
+```
+
+`stratum-load` connects many miners to one node on this computer, each with a
+connection, a standard channel and a payout address of its own, and submits on
+the jobs they get without looking for shares. It prints the node's processor
+time (read from `/proc`, so Linux only), its memory, the reply times and how
+long a new job takes to reach every miner. `--submits-per-minute` paces each
+miner (18 is where vardiff settles), and 0 submits as fast as the node
+answers. Measure a release build of `p2poolv2_sim` (`--features sim`): its own
+miner keeps the share chain moving, so jobs keep coming. Submissions below
+every target are refused, but take the path of an accepted one up to the
+credit.
+
+```sh
+cargo stratum-load --pool 127.0.0.1:3336 --pool-pid "$(pidof p2poolv2_sim)" \
+  --connections 1000 --submits-per-minute 18 --duration-secs 30
 ```
 
 The JMeter stratum load test (`load-tests/jmeter-testing/`, its

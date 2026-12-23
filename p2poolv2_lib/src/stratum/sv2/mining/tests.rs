@@ -72,7 +72,7 @@ async fn sv2_standard_keeps_a_found_tree_before_share_pipeline_failure() {
     let mut job_payload = payload(&opened[1]);
     let wire_job = NewMiningJob::from_bytes(&mut job_payload).unwrap();
     let channel = &channels.channels[&success.channel_id];
-    let tracked_id = channel.jobs[&wire_job.job_id].tracker_job_id;
+    let tracked_id = channel.jobs[&wire_job.job_id].held.id();
     let job = tracker.get_job(tracked_id).unwrap();
     let found = solve_job(
         &job,
@@ -141,7 +141,7 @@ async fn sv2_block_on_a_marked_job(
     let mut job_payload = payload(&opened[1]);
     let wire_job = NewMiningJob::from_bytes(&mut job_payload).unwrap();
     let channel = &channels.channels[&success.channel_id];
-    let tracked_id = channel.jobs[&wire_job.job_id].tracker_job_id;
+    let tracked_id = channel.jobs[&wire_job.job_id].held.id();
     let job = tracker.get_job(tracked_id).unwrap();
     let found = solve_job(
         &job,
@@ -208,7 +208,7 @@ async fn a_declared_job_past_the_minimum_difficulty_mark_is_refused() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(&prepared)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
     let mut response_payload = payload(&frames[0]);
@@ -231,7 +231,7 @@ async fn a_declared_job_past_the_minimum_difficulty_mark_is_refused() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(prepared))
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
     assert_eq!(
@@ -271,7 +271,7 @@ async fn a_declared_job_is_installed_whatever_its_coinbase_tag() {
         test_bch_custom_job_with_prefix(Arc::clone(&prepared), token, untagged);
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(&prepared)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
     assert_eq!(
@@ -288,7 +288,7 @@ async fn a_declared_job_is_installed_whatever_its_coinbase_tag() {
         test_bch_custom_job_with_prefix(Arc::clone(&prepared), token, other_chain);
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(&prepared)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
     assert_eq!(
@@ -309,7 +309,7 @@ async fn a_declared_job_is_installed_whatever_its_coinbase_tag() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(prepared))
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
     assert_eq!(
@@ -354,7 +354,7 @@ async fn sv2_extended_keeps_a_found_tree_before_share_pipeline_failure() {
     let mut job_payload = payload(&opened[1]);
     let wire_job = NewExtendedMiningJob::from_bytes(&mut job_payload).unwrap();
     let channel = &channels.channels[&success.channel_id];
-    let tracked_id = channel.jobs[&wire_job.job_id].tracker_job_id;
+    let tracked_id = channel.jobs[&wire_job.job_id].held.id();
     let job = tracker.get_job(tracked_id).unwrap();
     let found = solve_job(&job, &channel.session.enonce1_hex, "0000000000000001");
     let mut submit = binary_sv2::to_bytes(SubmitSharesExtended {
@@ -443,7 +443,7 @@ async fn declared_token_jobs_refuse_template_bits_outside_the_asert_band() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(&prepared)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
     let mut response_payload = payload(&frames[0]);
@@ -464,7 +464,7 @@ async fn declared_token_jobs_refuse_template_bits_outside_the_asert_band() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(prepared))
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
     assert_eq!(
@@ -513,7 +513,7 @@ async fn active_custom_job_keeps_its_share_credit_after_difficulty_changes() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut bytes).unwrap();
     let installed = channels
-        .install_custom_job(&request, declared, Some(prepared))
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
     let mut install_payload = payload(&installed[0]);
@@ -606,7 +606,7 @@ async fn custom_job_error_for_proposal_answer(answer: ResponseTemplate) -> Strin
     );
     let request = SetCustomMiningJob::from_bytes(&mut bytes).unwrap();
     let rejected = channels
-        .install_custom_job(&request, declared, Some(prepared))
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
     let mut error_payload = payload(&rejected[0]);
@@ -1452,6 +1452,7 @@ async fn a_share_below_the_channel_target_keeps_the_block_submission_policy() {
         )
         .unwrap(),
     );
+    let mut repeat = submit.clone();
     let response = channels
         .handle(MESSAGE_TYPE_SUBMIT_SHARES_STANDARD, &mut submit, None)
         .await
@@ -1465,6 +1466,19 @@ async fn a_share_below_the_channel_target_keeps_the_block_submission_policy() {
         assert!(String::from_utf8_lossy(&request.body).contains("submitblock"));
     }
     assert!(emissions_rx.try_recv().is_ok());
+
+    // It was worth a share, so it is remembered and refused the second time.
+    let repeated = channels
+        .handle(MESSAGE_TYPE_SUBMIT_SHARES_STANDARD, &mut repeat, None)
+        .await
+        .unwrap();
+    let mut repeated_payload = payload(&repeated[0]);
+    let repeated_error = SubmitSharesError::from_bytes(&mut repeated_payload).unwrap();
+    assert_eq!(
+        repeated_error.error_code.as_utf8_or_hex(),
+        "duplicate-share"
+    );
+    assert!(emissions_rx.try_recv().is_err());
 }
 
 /// Hydrapool stores an SV2 share for PPLNS at the job's channel
@@ -1604,10 +1618,13 @@ async fn a_hydrapool_share_meeting_the_channel_target_is_queued_at_the_job_diffi
 /// stored, even though it would be credited at the channel difficulty.
 #[tokio::test]
 async fn a_hydrapool_share_below_the_channel_target_is_not_queued() {
-    let template: BlockTemplate = serde_json::from_str(include_str!(
+    let mut template: BlockTemplate = serde_json::from_str(include_str!(
         "../../../../../p2poolv2_tests/test_data/gbt/regtest/ckpool/one-txn/gbt.json"
     ))
     .unwrap();
+    // A network target no test hash meets: on regtest's own, every second
+    // submission is a block.
+    template.bits = "1d00ffff".to_string();
     let payout_key: CompressedPublicKey =
         "020202020202020202020202020202020202020202020202020202020202020202"
             .parse()
@@ -1716,6 +1733,8 @@ async fn a_hydrapool_share_below_the_channel_target_is_not_queued() {
     assert_eq!(error.error_code.as_utf8_or_hex(), "difficulty-too-low");
     assert!(pplns_shares_rx.try_recv().is_err());
     assert!(emissions_rx.try_recv().is_err());
+    // Worth nothing, so not kept for the duplicate check either.
+    assert_eq!(channels.ctx.tracker_handle.remembered_hashes(), 0);
 }
 
 #[tokio::test]
@@ -2506,18 +2525,18 @@ async fn close_channel_removes_the_channel() {
 /// the extranonce.
 #[test]
 fn an_extended_job_carries_a_coinbase_up_to_its_field_limit() {
-    assert!(check_extended_job_fits(100, 65_535).is_ok());
-    assert!(check_extended_job_fits(65_535, 100).is_ok());
+    assert!(check_extended_job_fits(100, 65_535, false).is_ok());
+    assert!(check_extended_job_fits(65_535, 100, false).is_ok());
 }
 
 /// A coinbase past the extended job's field limit is refused for the
 /// channel with an error that names the limit, instead of being truncated.
 #[test]
 fn a_coinbase_past_the_extended_job_field_limit_is_refused() {
-    let error = check_extended_job_fits(100, 65_536).unwrap_err();
+    let error = check_extended_job_fits(100, 65_536, false).unwrap_err();
     assert!(error.contains("65535"), "{error}");
     assert!(error.contains("standard channel"), "{error}");
-    assert!(check_extended_job_fits(65_536, 100).is_err());
+    assert!(check_extended_job_fits(65_536, 100, false).is_err());
 }
 
 /// The identity of a Bitcoin Cash miner paid at a P2PKH address.
@@ -2686,12 +2705,13 @@ async fn an_extended_channel_mining_a_declared_job_on_the_parent_stays_open() {
         .unwrap();
     let too_large = test_bch_prepared_with_payee_count(2_000);
     let parent = BlockHash::from_str(&too_large.template().previousblockhash).unwrap();
-    let declared_tracker_job = channels.ctx.tracker_handle.get_next_declared_job_id();
-    channels.channels.get_mut(&1).unwrap().insert_job(
-        declared_tracker_job,
-        (parent, 0x207f_ffff),
-        true,
-    );
+    let tracker = Arc::clone(&channels.ctx.tracker_handle);
+    let declared_job = HeldJob::new(tracker.get_next_declared_job_id(), &tracker);
+    channels
+        .channels
+        .get_mut(&1)
+        .unwrap()
+        .insert_job(declared_job, (parent, 0x207f_ffff), true);
 
     let frames = channels.on_template(&too_large).await;
 
@@ -2755,7 +2775,7 @@ async fn a_standard_channel_gets_templates_an_open_extended_channel_cannot_carry
     let tracker_job = channels
         .ctx
         .tracker_handle
-        .get_job(channel.jobs[&job.job_id].tracker_job_id)
+        .get_job(channel.jobs[&job.job_id].held.id())
         .unwrap();
     let merkle_root = standard_merkle_root(
         &tracker_job,
@@ -2788,12 +2808,14 @@ async fn an_sv1_notify_carries_a_coinbase_an_extended_job_cannot() {
 
     let parsed: serde_json::Value = serde_json::from_str(&notify).unwrap();
     let params = parsed["params"].as_array().unwrap();
-    let job_id = JobId(u64::from_str_radix(params[0].as_str().unwrap(), 16).unwrap());
+    let job_id = crate::stratum::work::tracker::JobId(
+        u64::from_str_radix(params[0].as_str().unwrap(), 16).unwrap(),
+    );
     let job = tracker.get_job(job_id).unwrap();
     let prefix = params[2].as_str().unwrap();
     let suffix = params[3].as_str().unwrap();
     assert_eq!(prefix, job.coinbase1);
-    assert_eq!(suffix, job.coinbase2);
+    assert_eq!(suffix, job.coinbase2.to_hex());
     assert!(suffix.len() / 2 > MAX_EXTENDED_JOB_COINBASE_PART);
     let coinbase_bytes = hex::decode(format!("{prefix}000000000000000000000000{suffix}")).unwrap();
     let coinbase: Transaction = deserialize(&coinbase_bytes).unwrap();
@@ -2856,7 +2878,7 @@ fn newest_job_donation(channels: &MiningChannels) -> Option<u16> {
     channels
         .ctx
         .tracker_handle
-        .get_job(job.tracker_job_id)
+        .get_job(job.held.id())
         .unwrap()
         .share_commitment
         .unwrap()
@@ -2948,7 +2970,7 @@ async fn a_custom_job_must_carry_the_channels_donation() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(&node)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&node)))
         .await
         .unwrap();
     let mut response_payload = payload(&frames[0]);
@@ -2969,7 +2991,7 @@ async fn a_custom_job_must_carry_the_channels_donation() {
     );
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let frames = channels
-        .install_custom_job(&request, declared, Some(node))
+        .install_custom_job(&request, Vec::new(), declared, Some(node))
         .await
         .unwrap();
     assert_eq!(
@@ -3150,7 +3172,11 @@ async fn a_winning_share_on_an_extended_channel_gets_its_win_proof() {
     let prev_hash = SetNewPrevHash::from_bytes(&mut prev_hash_payload).unwrap();
     let coinbase = extended_job_coinbase(&job, success.extranonce_prefix.as_bytes());
     let tracker_job = tracker
-        .get_job(channels.channels[&success.channel_id].jobs[&job.job_id].tracker_job_id)
+        .get_job(
+            channels.channels[&success.channel_id].jobs[&job.job_id]
+                .held
+                .id(),
+        )
         .unwrap();
     let tokens = tracker_job.merge_tokens.clone().unwrap();
     let merkle_root = crate::stratum::work::gbt::compute_merkle_root_from_branches(
@@ -3339,7 +3365,7 @@ async fn install_declared_job(
     );
     let request = SetCustomMiningJob::from_bytes(&mut bytes).unwrap();
     let installed = channels
-        .install_custom_job(&request, declared, Some(Arc::clone(prepared)))
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(prepared)))
         .await
         .unwrap();
     assert_eq!(
@@ -3428,6 +3454,60 @@ async fn the_pool_s_own_jobs_keep_their_limit_beside_declared_ones() {
         short_extranonce_reply(&mut channels, 1, second).await,
         ERROR_CODE_SUBMIT_SHARES_BAD_EXTRANONCE_SIZE
     );
+}
+
+/// A job a channel drops leaves the tracker with it, on a channel that has
+/// been sent more jobs than it remembers.
+#[tokio::test]
+async fn the_tracker_holds_only_the_jobs_channels_remember() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let tracker = Arc::clone(&ctx.tracker_handle);
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    open_declaring_channel(&mut channels).await;
+    let prepared = test_bch_prepared();
+
+    for _ in 0..=MAX_CHANNEL_JOBS {
+        channels.on_template(&prepared).await;
+    }
+
+    assert_eq!(channels.channels[&1].jobs.len(), MAX_CHANNEL_JOBS);
+    assert_eq!(tracker.job_count(), MAX_CHANNEL_JOBS);
+}
+
+/// Closing its channels leaves only the node's latest job, which the
+/// coinbase metrics read.
+#[tokio::test]
+async fn closed_channels_leave_only_the_latest_job() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let tracker = Arc::clone(&ctx.tracker_handle);
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    open_declaring_channel(&mut channels).await;
+    let prepared = test_bch_prepared();
+    install_declared_job(&mut channels, &prepared, 1).await;
+    channels.on_template(&prepared).await;
+    channels.on_template(&prepared).await;
+    assert!(tracker.job_count() > 1);
+
+    channels.close_all().await;
+
+    assert_eq!(tracker.job_count(), 1);
+    assert!(tracker.get_job(tracker.get_latest_job_id()).is_some());
+}
+
+/// A connection that ends without closing its channels takes their jobs too.
+#[tokio::test]
+async fn a_dropped_connection_leaves_only_the_latest_job() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let tracker = Arc::clone(&ctx.tracker_handle);
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    open_declaring_channel(&mut channels).await;
+    let prepared = test_bch_prepared();
+    channels.on_template(&prepared).await;
+    channels.on_template(&prepared).await;
+
+    drop(channels);
+
+    assert_eq!(tracker.job_count(), 1);
 }
 
 /// A TLV field (sv2-spec 3.4.3), its header little-endian as sv2-spec 3.1
@@ -3620,36 +3700,39 @@ async fn a_worker_name_over_32_bytes_refuses_the_share() {
     assert_eq!(workers["rig"].shares_valid_total, 0);
 }
 
-/// A worker name that is not UTF-8 refuses its share with `invalid-share`.
+/// A worker name is a `STR0_255`, so a byte outside printable ASCII closes
+/// the connection (CHIP-2026-12 Wire Encoding, `BCH-04`): `0x1F` and `0x7F`,
+/// one past each end, and bytes that are not UTF-8 close it; `0x20` and
+/// `0x7E`, the ends themselves, name the worker.
 #[tokio::test]
-async fn a_worker_name_that_is_not_utf8_refuses_the_share() {
-    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
-    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
-    assert!(channels.grant_worker_tracking());
-    let mut open = open_extended_request(&format!("{}.rig", bch_identity()));
-    let opened = channels
-        .handle(
-            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
-            &mut open,
-            Some(test_bch_prepared()),
-        )
-        .await
-        .unwrap();
-    let mut share = extended_share(&opened, 1, &worker_name_field(&[0xff, 0xfe]));
+async fn a_worker_name_outside_printable_ascii_closes_the_connection() {
+    for (name, closes) in [
+        (&[0xff, 0xfe][..], true),
+        (&b"rig\x1f"[..], true),
+        (&b"rig\x7f"[..], true),
+        (&b"rig\x20"[..], false),
+        (&b"rig\x7e"[..], false),
+    ] {
+        let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+        let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+        assert!(channels.grant_worker_tracking());
+        let mut open = open_extended_request(&format!("{}.rig", bch_identity()));
+        let opened = channels
+            .handle(
+                MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+                &mut open,
+                Some(test_bch_prepared()),
+            )
+            .await
+            .unwrap();
+        let mut share = extended_share(&opened, 1, &worker_name_field(name));
 
-    let reply = channels
-        .handle(MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED, &mut share, None)
-        .await
-        .unwrap();
+        let reply = channels
+            .handle(MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED, &mut share, None)
+            .await;
 
-    let mut reply_payload = payload(&reply[0]);
-    assert_eq!(
-        SubmitSharesError::from_bytes(&mut reply_payload)
-            .unwrap()
-            .error_code
-            .as_utf8_or_hex(),
-        ERROR_CODE_SUBMIT_SHARES_INVALID_SHARE
-    );
+        assert_eq!(reply.is_err(), closes, "worker name {name:?}");
+    }
 }
 
 /// TLV fields the node does not use are skipped: a later field type of

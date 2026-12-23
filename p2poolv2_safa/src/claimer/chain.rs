@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::config::VaultPoint;
 use super::files::Journal;
-use crate::{Covenant, Vault, decode_state, encode_state, from_hex};
+use crate::{Covenant, Vault, decode_state, decode_state_for, encode_state, from_hex};
 
 /// The current vault and verified transaction lineage observed during this pass.
 #[derive(Debug)]
@@ -66,10 +66,10 @@ pub fn parse_vault_output(
         token["nft"]["commitment"]
             .as_str()
             .ok_or("vault has no NFT commitment")?,
-        Some(16),
+        Some(covenant.state_len()),
         "vault commitment",
     )?;
-    let state = decode_state(&commitment)?;
+    let state = decode_state_for(&covenant.economics, &commitment)?;
     encode_state(&state)?;
     if state.thread >= covenant.threads
         || expected_thread.is_some_and(|thread| thread != state.thread)
@@ -428,7 +428,7 @@ mod tests {
     };
     use crate::claimer::config::VaultPoint;
     use crate::claimer::files::Journal;
-    use crate::{Covenant, create_covenant};
+    use crate::{Covenant, Economics, Emission, create_covenant};
     use bitcoindrpc::BitcoindRpcError;
 
     #[test]
@@ -443,7 +443,7 @@ mod tests {
 
     #[test]
     fn chain_output_pins_display_category_and_thread() {
-        let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
         let category = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
         let output = json!({
             "value": 0.02,
@@ -451,7 +451,7 @@ mod tests {
             "tokenData": {
                 "category": category,
                 "amount": "525000000000000",
-                "nft": {"capability": "mutable", "commitment": "0300000011090500ffff001dba7d451a"}
+                "nft": {"capability": "mutable", "commitment": "0300000011090500ffff001d"}
             }
         });
         let vault = parse_vault_output(&output, &covenant, category, Some(3)).unwrap();
@@ -466,7 +466,7 @@ mod tests {
         let covenant = Covenant {
             network: "chipnet".into(),
             threads: 4,
-            virtual_sats: 84_000_000_000,
+            economics: Economics::Halving(Emission::BITCOIN_ON_FOUR_THREADS),
             fee_k: 0,
             redeem_script: Vec::with_capacity(0),
             locking_bytecode: vec![0x51],
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn chain_output_rejects_a_nonmutable_nft() {
-        let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
         let output =
             json!({"tokenData": {"category": "11".repeat(32), "nft": {"capability": "minting"}}});
         assert!(parse_vault_output(&output, &covenant, &"11".repeat(32), None).is_err());
@@ -486,7 +486,7 @@ mod tests {
 
     #[test]
     fn chain_output_rejects_another_locking_bytecode() {
-        let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
         let output = json!({
             "tokenData": {"category": "11".repeat(32), "nft": {"capability": "mutable"}},
             "scriptPubKey": {"hex": "51"}
@@ -555,11 +555,11 @@ mod tests {
             vout: 3,
         };
         let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
-        let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
         let output = json!({
             "value": 0.02, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
             "tokenData": {"category": "aa".repeat(32), "amount": "525000000000000", "nft": {
-                "capability": "mutable", "commitment": "0300000011090500ffff001dba7d451a"
+                "capability": "mutable", "commitment": "0300000011090500ffff001d"
             }}
         });
         let rpc = QueuedRpc {
@@ -594,11 +594,11 @@ mod tests {
         let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
         journal.thread = Some(3);
         journal.scan_height = Some(99);
-        let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
         let output = json!({
             "n": 0, "value": 0.03, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
             "tokenData": {"category": "aa".repeat(32), "amount": "524000000000000", "nft": {
-                "capability": "mutable", "commitment": "0300000011090500ffff001dba7d451a"
+                "capability": "mutable", "commitment": "0300000011090500ffff001d"
             }}
         });
         let spender = json!({"txid": "22".repeat(32), "vin": [{"txid": point.txid, "vout": 3}], "vout": [output.clone()]});
@@ -638,7 +638,7 @@ mod tests {
         );
         assert_eq!(
             journal.commitment.as_deref(),
-            Some("0300000011090500ffff001dba7d451a")
+            Some("0300000011090500ffff001d")
         );
         assert!(rpc.responses.borrow().is_empty());
     }
@@ -653,11 +653,11 @@ mod tests {
         let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
         journal.thread = Some(3);
         journal.scan_height = Some(99);
-        let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
         let output = json!({
             "n": 0, "value": 0.02, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
             "tokenData": {"category": "aa".repeat(32), "amount": "525000000000000", "nft": {
-                "capability": "mutable", "commitment": "0300000011090500ffff001dba7d451a"
+                "capability": "mutable", "commitment": "0300000011090500ffff001d"
             }}
         });
         let first = json!({"txid": "22".repeat(32), "vin": [{"txid": point.txid, "vout": 3}], "vout": [output.clone()]});
@@ -715,11 +715,11 @@ mod tests {
             vout: 3,
         };
         let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
-        let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
         let output = json!({
             "n": 0, "value": 0.02, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
             "tokenData": {"category": "aa".repeat(32), "amount": "525000000000000", "nft": {
-                "capability": "mutable", "commitment": "0300000011090500ffff001dba7d451a"
+                "capability": "mutable", "commitment": "0300000011090500ffff001d"
             }}
         });
         let original = json!({"txid": point.txid, "vout": [null, null, null, output.clone()], "blockhash": "birth-hash"});
@@ -784,7 +784,7 @@ mod tests {
         let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
         journal.thread = Some(3);
         journal.scan_height = Some(100);
-        let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
         let rpc = QueuedRpc {
             responses: RefCell::new(VecDeque::from([
                 (
@@ -823,7 +823,7 @@ mod tests {
         journal.thread = Some(3);
         journal.scan_height = Some(100);
         journal.scan_hash = Some("old-tip".into());
-        let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
         let rpc = QueuedRpc {
             responses: RefCell::new(VecDeque::from([
                 (
@@ -856,11 +856,11 @@ mod tests {
         journal.thread = Some(3);
         journal.scan_height = Some(100);
         journal.scan_hash = Some("old-tip".into());
-        let covenant = create_covenant("chipnet", 4, 84_000_000_000).unwrap();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
         let output = json!({
             "value": 0.02, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
             "tokenData": {"category": "aa".repeat(32), "amount": "525000000000000", "nft": {
-                "capability": "mutable", "commitment": "0300000011090500ffff001dba7d451a"
+                "capability": "mutable", "commitment": "0300000011090500ffff001d"
             }}
         });
         let rpc = QueuedRpc {

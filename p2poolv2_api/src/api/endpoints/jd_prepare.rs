@@ -128,6 +128,7 @@ pub(crate) async fn prepare(
             anchor,
             request.nbits,
             previous_hash,
+            commitment.share_version.version,
             &state.chain_store_handle,
         )
         .await?

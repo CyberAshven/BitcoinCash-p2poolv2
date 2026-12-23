@@ -8,7 +8,7 @@ use libauth::big_int_to_vm_number;
 
 use crate::{
     BCH_BLOCK_SPACING, BigInt, EASE_CAP_TICKS, FALLBACK_TICKS, MAX_THREADS, NetworkParameters,
-    network_parameters,
+    TOKEN_ASERT_HALF_LIFE_TICKS, TOKEN_STATE_CAP_TICKS, network_parameters,
 };
 
 pub const POW_LIMIT_BITS: u32 = 0x1d00ffff;
@@ -87,6 +87,31 @@ pub fn decode_header_bits(bits: u32) -> Option<BigInt> {
     set_compact(bits).filter(|target| !target.cmp(&pow_limit()).is_gt())
 }
 
+/// BCHN aserti3-2d's fixed-point exponential scaling, matching Function 23 of
+/// `safa.cash`: `reference * 2^(delta / half_life)` with truncating division
+/// for the 16-bit fixed-point exponent, flooring shift for its integer part,
+/// and the cubic polynomial for the fraction. Shifts are clamped to 256 bits;
+/// callers clamp the result to their target range.
+pub fn asert_scale(reference: &BigInt, delta: i128, half_life: i64) -> BigInt {
+    assert!(half_life > 0, "ASERT half-life must be positive");
+    let exponent = (delta * 65_536) / i128::from(half_life);
+    let shifts = exponent >> 16;
+    let fraction = (exponent - shifts * 65_536) as u128;
+    let factor = 65_536
+        + ((195_766_423_245_049 * fraction
+            + 971_821_376 * fraction * fraction
+            + 5_127 * fraction * fraction * fraction
+            + (1u128 << 47))
+            >> 48);
+    let next = reference.mul(&BigInt::from_u64(factor as u64));
+    let shift = shifts - 16;
+    if shift <= 0 {
+        next.shr((-shift).min(256) as u64)
+    } else {
+        next.shl(shift.min(256) as u64)
+    }
+}
+
 /// BCHN CalculateASERT with CHIP-2025-03's ticks, including truncating
 /// division and flooring shifts: `reference * 2^((time_diff - (tick_delta +
 /// anchor_interval)) / half_life) * anchor_interval / next_interval`, clamped
@@ -108,29 +133,13 @@ pub fn calculate_asert(
     next_interval: i64,
     half_life: i64,
 ) -> BigInt {
-    assert!(half_life > 0, "ASERT half-life must be positive");
     assert!(
         next_interval > 0 && anchor_interval % next_interval == 0,
         "the new block's interval must divide the anchor block's"
     );
-    let span = i128::from(time_diff) - i128::from(tick_delta);
-    let exponent = ((span - i128::from(anchor_interval)) * 65_536) / i128::from(half_life);
-    let shifts = exponent >> 16;
-    let fraction = (exponent - shifts * 65_536) as u128;
-    let factor = 65_536
-        + ((195_766_423_245_049 * fraction
-            + 971_821_376 * fraction * fraction
-            + 5_127 * fraction * fraction * fraction
-            + (1u128 << 47))
-            >> 48);
-    let next = reference.mul(&BigInt::from_u64(factor as u64));
-    let shift = shifts - 16;
-    let next = if shift <= 0 {
-        next.shr((-shift).min(256) as u64)
-    } else {
-        next.shl(shift.min(256) as u64)
-    };
-    let next = next.mul(&BigInt::from_u64((anchor_interval / next_interval) as u64));
+    let delta = i128::from(time_diff) - i128::from(tick_delta) - i128::from(anchor_interval);
+    let next = asert_scale(reference, delta, half_life)
+        .mul(&BigInt::from_u64((anchor_interval / next_interval) as u64));
     if next.is_zero() {
         BigInt::from_u64(1)
     } else if next.cmp(&pow_limit()).is_gt() {
@@ -237,13 +246,56 @@ pub fn fallback_band_ok(bits: u32, reference_bits: u32, tick_delta: u64) -> bool
     }
 }
 
-/// Ease a thread's target by the ticks since its state, `tick_delta`
-/// ([`NetworkParameters::tick_delta`]): `target * (min(tick_delta, 288 *
-/// 600) * 5000 / (threads * 600) + 5000) / 10000`, each division floored.
-/// While blocks are ten minutes `tick_delta` is 600 a block and this is
-/// `min(dh, 288) * 5000 / threads`, the SAFA draft's rule; on one-minute
-/// blocks a claim eases by the same amount per minute of chain time.
+fn clamp_token_target(target: BigInt) -> BigInt {
+    if target.is_zero() {
+        BigInt::from_u64(1)
+    } else if target.cmp(&max_token_target()).is_gt() {
+        max_token_target()
+    } else {
+        target
+    }
+}
+
+/// SplitCap-ASERT claim target (Function 24): scales the state's target by
+/// `2^((tick_delta - threads * 600) / TOKEN_ASERT_HALF_LIFE_TICKS)` with
+/// uncapped `tick_delta`, clamped to `[1, max_token_target()]` and encoded as
+/// canonical 4-byte token bits.
 pub fn claim_target_bits(state_bits: u32, tick_delta: u64, threads: u32) -> Result<u32, String> {
+    if !(1..=MAX_THREADS).contains(&threads) {
+        return Err(format!(
+            "threads must be an integer from 1 to {MAX_THREADS}"
+        ));
+    }
+    let ideal = u64::from(threads) * u64::from(BCH_BLOCK_SPACING);
+    let delta = i128::from(tick_delta) - i128::from(ideal);
+    let target = asert_scale(
+        &expand_token_target(state_bits)?,
+        delta,
+        TOKEN_ASERT_HALF_LIFE_TICKS as i64,
+    );
+    encode_token_target(&clamp_token_target(target))
+}
+
+/// SplitCap-ASERT target written into the thread's next state: the same rule
+/// as [`claim_target_bits`], with `tick_delta` capped at
+/// [`TOKEN_STATE_CAP_TICKS`] (1 day). Equal to [`claim_target_bits`] when
+/// `tick_delta <= TOKEN_STATE_CAP_TICKS`.
+pub fn next_state_target_bits(
+    state_bits: u32,
+    tick_delta: u64,
+    threads: u32,
+) -> Result<u32, String> {
+    claim_target_bits(state_bits, tick_delta.min(TOKEN_STATE_CAP_TICKS), threads)
+}
+
+/// Retired market covenant (2026-10-29 chipnet) linear easing rule, kept
+/// only to replay its recorded wins:
+/// `target * (min(tick_delta, 288 * 600) * 5000 / (threads * 600) + 5000) / 10000`.
+pub fn legacy_claim_target_bits(
+    state_bits: u32,
+    tick_delta: u64,
+    threads: u32,
+) -> Result<u32, String> {
     if !(1..=MAX_THREADS).contains(&threads) {
         return Err(format!(
             "threads must be an integer from 1 to {MAX_THREADS}"
@@ -256,12 +308,5 @@ pub fn claim_target_bits(state_bits: u32, tick_delta: u64, threads: u32) -> Resu
         .mul(&BigInt::from_u64(factor))
         .div_mod(&BigInt::from_u64(10_000))
         .0;
-    let target = if target.is_zero() {
-        BigInt::from_u64(1)
-    } else if target.cmp(&max_token_target()).is_gt() {
-        max_token_target()
-    } else {
-        target
-    };
-    encode_token_target(&target)
+    encode_token_target(&clamp_token_target(target))
 }

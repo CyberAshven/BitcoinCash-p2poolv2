@@ -163,6 +163,36 @@ genesis re-pin.
 
 ### Added
 
+- Share version 2 on Bitcoin Cash, the first share-chain rule change that
+  goes by the share-version vote instead of a flag day. Upgraded nodes vote
+  for it with every share, keep peering with nodes that have not upgraded,
+  and need no fresh store. A share may follow version 2 once 60% of the work
+  about three days back voted for it, and nodes produce it at 95%; a node
+  that has not upgraded by then falls behind, and its dashboard says so
+  beforehand. Version 2 changes three rules:
+  - a block pays the window's main chain only when that chain holds more than
+    half of the window's work, so with the work split over three or more
+    chains a fork most of the pool did not mine on is no longer paid by
+    another chain's block;
+  - a share's `bits` and `wanted_bits` must be canonical compact targets;
+  - a token share is checked by the block it builds on instead of a switch
+    height pinned in the release, so token shares keep working on mainnet
+    after the 2027-05-15 switch to one-minute blocks without another release.
+- A share of version 2 or newer is checked against the vote before it is
+  stored, relayed or served, and full validation checks the version and token
+  header of every uncle such a share names. Version 1 shares are checked as
+  before.
+- Stratum V2 follows CHIP-2026-12 for large templates and large coinbases
+  (`0x4C54`). Job Declaration takes `DeclareMiningJob.CoinbaseSuffix` (`0x05`)
+  and sends `AllocateMiningJobToken.CoinbaseOutputs` (`0x0A`); Mining takes
+  `SetCustomMiningJob.CoinbaseOutputs` (`0x06`) and sends
+  `NewExtendedMiningJob.CoinbaseSuffix` (`0x07`) to extended channels; the
+  Template Distribution client sends `SubmitSolution.CoinbaseTx` (`0x08`) and
+  checks and uses `TemplateLimits` (`0x09`). Requested payout outputs past
+  65,535 bytes go in `0x5052` `PayoutOutputs.Chunk` (`0x07`) when `0x4C54` is
+  granted too, and get `payout-outputs-too-large` without it. Every chunk
+  sequence follows the CHIP Chunking Rules, with the page and chunk caps and
+  the `max_coinbase_size` check before anything is allocated.
 - I2P peers on the share chain: with `[network] i2p_sam` set to an I2P
   router's SAM bridge, the node dials `/garlic32/<address>` peers through it,
   as Bitcoin Core's `-i2psam`, and with `listen_i2p` (on by default) accepts
@@ -343,6 +373,14 @@ genesis re-pin.
   (#98, #100, #107, #116, #117, #119, #124).
 - The network and payout simulators model one-minute Bitcoin Cash blocks
   (#135, #140).
+- Payout simulator tables `includer-cut-budget`, what the 1% includer cut
+  moves between miners at both ends of the weak budget, and
+  `share-count-limit`, what more credited shares alone would do for a small
+  miner at Bitcoin's hashrate; both answers are in
+  `docs/sharechain/small-miners-design.md` (#294).
+- `docs/simulation/network-sim.md` compares the simulators with a day of the
+  live chipnet share chain: the share interval and the uncle rate at normal
+  difficulty agree (#294).
 - Payout simulator table `selfish-mining`: SM1 and the stubborn strategies
   against the share chain's fork choice and uncle rules, checked against
   Eyal and Sirer (#222).
@@ -446,6 +484,28 @@ genesis re-pin.
   `MIT OR Apache-2.0` with `LICENSE-MIT` and `LICENSE-APACHE`. The README
   always said AGPL-3.0; the root licence file had gone with upstream's
   relicence merge.
+- A Job Declaration connection in either mode, or a Mining connection that
+  sets its own jobs, must negotiate `0x4C54` (CHIP-2026-12 Serving Bitcoin
+  Cash): one that does not gets `RequestExtensions.Error` requiring it and is
+  closed. Coinbase-Only connections are granted `0x4C54` for `0x0A` and
+  chunked `0x5052` replies. A Template Provider that does not grant `0x4C54`
+  is no longer used. There is no setting to serve them without it: each
+  refusal logs a warning that names the client's address, its role and what
+  it sent (extensions without `0x4C54`, no extension, or a message before
+  `RequestExtensions`), and a refused Template Provider is logged with its
+  address and its answer. A config that still sets `[stratum]
+  sv2_backward_compatible` loads, and the node warns at start that the key is
+  ignored.
+- Every `STR0_255` the node receives, and the `0x0002` worker name, must be
+  printable ASCII (`0x20` to `0x7E`); any other byte closes the connection.
+  A worker name that is not UTF-8 used to refuse the share only.
+- Covenant payout tree fee rates are counted per 1,000 bytes (1,000, 2,000
+  and 3,000), as CHIP-2026-12 states them. The trees, their transactions and
+  the payout rule tag are byte for byte the same; `/payout_trees` reports
+  `fee_rate` and `execution_fee_rate` in satoshis per 1,000 bytes.
+- The share ntime limit and the carried BCH header time check follow the
+  Faster Blocks future time limit (CHIP-2025-03): two hours ahead before
+  one-minute blocks, twelve minutes after, with the transition floor.
 - The node's version names the commit it was built from:
   `0.0.1-alpha+0123456789ab`, from `p2poolv2_lib/build.rs` (`git rev-parse`,
   or `P2POOL_GIT_COMMIT` where `.git` is absent, as in the Docker image,
@@ -780,6 +840,27 @@ genesis re-pin.
 
 ### Fixed
 
+- Memory and CPU of a node with many miners, or with one that submits fast
+  (#267). No share-chain rule or wire change.
+  - A Stratum V2 channel's job leaves the node's job table when the channel
+    drops it, closes or loses its connection. Each stayed 15 to 30 minutes,
+    long after its channel stopped taking work on it. With 10,000 miners and
+    95 jobs a miner the node used 5,373 MiB and grew with every job; it now
+    stops at 984 MiB.
+  - Miners' jobs on one template share its payouts instead of holding a copy
+    of the coinbase text each, about 68 KB a job with a thousand payees.
+  - The duplicate check looks a hash up instead of searching a list, and
+    remembers only hashes that can earn something. A miner sending 6,799
+    submissions a second cost 112 microseconds for each, more the longer it
+    went on; one costs 14 now. A hash below every target is answered
+    `difficulty-too-low` again when it is repeated, not `duplicate-share`.
+- A Bitcoin Cash template is trimmed when it has no room for a miner paid
+  alone. When the PPLNS window pays no entry, each miner's coinbase pays that
+  miner alone and can be 128 bytes larger than the node's own. Only the
+  node's was measured, so on a template filled closer than that a miner with
+  a larger coinbase got no job from it. BCHN always leaves 1,000 bytes, so
+  its templates were not affected. Node policy only: no share-chain rule or
+  wire change (#326).
 - A Stratum V2 connection that sends no work for 900 s is closed, counted
   from connecting and then from its last work message: a share submission,
   a custom job, a Job Declaration message, or a payout outputs or large

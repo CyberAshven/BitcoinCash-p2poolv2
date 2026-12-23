@@ -17,6 +17,10 @@ use crate::shares::bch_headers::{BchHeaderRules, KnownBchHeader};
 use crate::shares::share_block::{
     ShareBlock, ShareHeader, ShareTransaction, coinbase_tag_of, is_terminal_blockhash,
 };
+use crate::shares::share_version::{
+    SHARE_VERSION_VOTE_DEPTH, SHARE_VERSION_VOTE_SPAN, VersionTally,
+};
+use crate::shares::validation::tally_share_version_votes_between;
 use crate::shares::weak::{WeakShare, WeakSummary};
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
 use crate::store::dag_store::{BlockValidSearch, MAX_UNCLES_DEPTH, ShareDag, UncleInfo};
@@ -29,7 +33,8 @@ use crate::store::script_history::{ScriptHash, ScriptHistoryPage};
 use crate::store::transaction_store::{OutputOrigin, PrevoutCheck};
 use crate::store::writer::{StoreError, StoreHandle};
 use bitcoin::{BlockHash, TxMerkleNode, Txid, Work};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tracing::{debug, info, warn};
 
@@ -48,6 +53,12 @@ pub(crate) const COMMON_ANCESTOR_DEPTH: usize = 2160; // 6 shares per minute * 6
 /// Maximum age in seconds for the confirmed chain tip to be considered
 /// current. Used to suppress block fetching during initial header sync.
 const MAX_TIP_AGE_SECS: u64 = 300;
+
+/// Counts of the share version vote a handle keeps
+/// ([`ChainStoreHandle::tally_share_version_votes`]): one for each parent the
+/// weak shares of a share may have (`WEAK_DEPTH`, 48), and room for the
+/// parents of other shares arriving meanwhile.
+const VERSION_TALLIES_KEPT: usize = 128;
 
 /// True when a tip stamped `tip_time` is recent enough relative to `now_secs`.
 ///
@@ -83,6 +94,14 @@ pub struct ChainStoreHandle {
     /// The Bitcoin Cash network, which `network` cannot name: chipnet and
     /// scalenet are both `Testnet`. `None` on Bitcoin.
     bitcoin_cash_network: Option<BitcoinCashNetwork>,
+    /// The newest counts of the share version vote, each with the share it
+    /// was counted below, oldest first, for every clone of this handle. That
+    /// share's ancestors fix its count, so none goes stale.
+    ///
+    /// The lock is held while votes are counted, so callers asking about one
+    /// share together wait for one count. Counting only reads the store and
+    /// takes no other lock.
+    version_tallies: Arc<Mutex<VecDeque<(BlockHash, VersionTally)>>>,
 }
 
 impl ChainStoreHandle {
@@ -92,6 +111,7 @@ impl ChainStoreHandle {
             store_handle,
             network,
             bitcoin_cash_network: None,
+            version_tallies: Arc::new(Mutex::new(VecDeque::with_capacity(VERSION_TALLIES_KEPT))),
         }
     }
 
@@ -903,6 +923,82 @@ impl ChainStoreHandle {
         Ok(result)
     }
 
+    /// The votes that decide whether a share on `parent`, at `parent_height`,
+    /// may switch to the next share version (`shares::share_version`): the
+    /// `SHARE_VERSION_VOTE_SPAN` shares that end the
+    /// `SHARE_VERSION_VOTE_DEPTH` shares down from `parent`, each counted by
+    /// its work for the version it desires.
+    ///
+    /// The count of each of the newest `VERSION_TALLIES_KEPT` parents asked
+    /// about is kept, since jobs, arriving shares and weak shares on one
+    /// parent all ask for it.
+    pub fn tally_share_version_votes(
+        &self,
+        parent: &BlockHash,
+        parent_height: u32,
+    ) -> Result<VersionTally, StoreError> {
+        let mut tallies = self
+            .version_tallies
+            .lock()
+            .expect("share version tallies lock poisoned");
+        if let Some((_, tally)) = tallies.iter().find(|(counted, _)| counted == parent) {
+            return Ok(tally.clone());
+        }
+        let tally = self.count_share_version_votes(parent, parent_height)?;
+        if tallies.len() == VERSION_TALLIES_KEPT {
+            tallies.pop_front();
+        }
+        tallies.push_back((*parent, tally.clone()));
+        Ok(tally)
+    }
+
+    /// Count the votes [`Self::tally_share_version_votes`] gives.
+    ///
+    /// Follows parent links from `parent` down to the confirmed chain, whose
+    /// height index then gives the whole span in one batch read: a share or
+    /// two for a parent near the confirmed tip. A branch that has not met the
+    /// confirmed chain by the span is followed through it, so the count holds
+    /// on any fork. A chain that ends inside the span has only the votes down
+    /// to its genesis share, and one that ends above it has none.
+    fn count_share_version_votes(
+        &self,
+        parent: &BlockHash,
+        parent_height: u32,
+    ) -> Result<VersionTally, StoreError> {
+        let span_depth = SHARE_VERSION_VOTE_DEPTH - SHARE_VERSION_VOTE_SPAN;
+        let Some(newest_height) = parent_height.checked_sub(span_depth) else {
+            return Ok(VersionTally::default());
+        };
+        let mut current = *parent;
+        let mut height = parent_height;
+        while height > newest_height && !self.is_block_confirmed(&current) {
+            current = self.get_share_header(&current)?.prev_share_blockhash;
+            height -= 1;
+        }
+        if !self.is_block_confirmed(&current) {
+            return tally_share_version_votes_between(
+                current,
+                0,
+                SHARE_VERSION_VOTE_SPAN,
+                |blockhash| self.get_share_header(blockhash),
+            );
+        }
+        let oldest_height = parent_height.saturating_sub(SHARE_VERSION_VOTE_DEPTH - 1);
+        let span = self.get_confirmed_headers_in_range(oldest_height, newest_height)?;
+        let expected = newest_height - oldest_height + 1;
+        if span.len() != expected as usize {
+            return Err(StoreError::NotFound(format!(
+                "{} of the {expected} confirmed shares from height {oldest_height} to {newest_height} that vote on the share version below {parent}",
+                span.len()
+            )));
+        }
+        let mut tally = VersionTally::default();
+        for voter in span {
+            tally.add_share(voter.header.share_version, voter.header.bits);
+        }
+        Ok(tally)
+    }
+
     /// Get a ShareDag for the given height range.
     ///
     /// Fetches confirmed headers in the range, extracts uncle references,
@@ -1614,6 +1710,7 @@ mockall::mock! {
         pub fn get_children_blockhashes(&self, blockhash: &BlockHash) -> Result<Option<Vec<BlockHash>>, StoreError>;
         pub fn get_nephews(&self, uncle: &BlockHash) -> Option<Vec<BlockHash>>;
         pub fn get_confirmed_headers_in_range(&self, from_height: u32, to_height: u32) -> Result<Vec<ConfirmedHeaderResult>, StoreError>;
+        pub fn tally_share_version_votes(&self, parent: &BlockHash, parent_height: u32) -> Result<VersionTally, StoreError>;
         pub fn get_share_dag(&self, from_height: u32, to_height: u32) -> Result<ShareDag, StoreError>;
         pub fn get_missing_blockhashes(&self, blockhashes: &[BlockHash]) -> Vec<BlockHash>;
         pub fn get_candidate_blocks_missing_data(&self, fork_height: Option<u32>) -> Result<Vec<BlockHash>, StoreError>;
@@ -1657,3 +1754,5 @@ mockall::mock! {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod version_vote_tests;

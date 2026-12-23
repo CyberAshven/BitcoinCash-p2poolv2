@@ -27,10 +27,12 @@ fn a_full_declared_job_retains_the_tree_of_its_own_coinbase() {
     );
     let (job, block) = validate_custom_job(
         &request,
+        request.coinbase_tx_outputs.as_bytes(),
         declared,
         payout.into(),
         ShareOwner::CashP2pkh([0x22; 20]),
         DEFAULT_VERSION_MASK,
+        u64::MAX,
     )
     .unwrap();
     let tree = job.payout_tree.unwrap();
@@ -61,10 +63,12 @@ fn full_job_uses_declared_transactions_and_proportional_fee_revenue() {
     );
     let (job, block) = validate_custom_job(
         &request,
+        request.coinbase_tx_outputs.as_bytes(),
         declared,
         payout.into(),
         ShareOwner::CashP2pkh([0x22; 20]),
         DEFAULT_VERSION_MASK,
+        u64::MAX,
     )
     .unwrap();
     assert!(job.block_available);
@@ -116,10 +120,12 @@ fn full_job_on_a_light_template_drops_the_light_job() {
     );
     let (job, block) = validate_custom_job(
         &request,
+        request.coinbase_tx_outputs.as_bytes(),
         declared,
         payout.into(),
         ShareOwner::CashP2pkh([0x22; 20]),
         DEFAULT_VERSION_MASK,
+        u64::MAX,
     )
     .unwrap();
     assert!(job.blocktemplate.light.is_none());
@@ -143,10 +149,12 @@ fn private_job_preserves_hidden_merkle_path_without_pool_transactions() {
     );
     let (job, block) = validate_custom_job(
         &request,
+        request.coinbase_tx_outputs.as_bytes(),
         declared,
         payout.into(),
         ShareOwner::CashP2pkh([0x22; 20]),
         DEFAULT_VERSION_MASK,
+        u64::MAX,
     )
     .unwrap();
     assert!(!job.block_available);
@@ -176,10 +184,12 @@ fn full_job_rejects_wrong_merkle_path() {
     assert_eq!(
         validate_custom_job(
             &request,
+            request.coinbase_tx_outputs.as_bytes(),
             declared,
             payout.into(),
             ShareOwner::CashP2pkh([0x22; 20]),
-            DEFAULT_VERSION_MASK
+            DEFAULT_VERSION_MASK,
+            u64::MAX,
         )
         .unwrap_err(),
         "invalid-merkle-path"
@@ -208,10 +218,12 @@ fn private_job_rejects_diverted_pplns_payment() {
     assert_eq!(
         validate_custom_job(
             &request,
+            request.coinbase_tx_outputs.as_bytes(),
             declared,
             payout.into(),
             ShareOwner::CashP2pkh([0x22; 20]),
-            DEFAULT_VERSION_MASK
+            DEFAULT_VERSION_MASK,
+            u64::MAX,
         )
         .unwrap_err(),
         "invalid-pplns-outputs"
@@ -235,10 +247,12 @@ fn full_job_rejects_changed_declaration() {
     assert_eq!(
         validate_custom_job(
             &request,
+            request.coinbase_tx_outputs.as_bytes(),
             declared,
             payout.into(),
             ShareOwner::CashP2pkh([0x22; 20]),
-            DEFAULT_VERSION_MASK
+            DEFAULT_VERSION_MASK,
+            u64::MAX,
         )
         .unwrap_err(),
         "declaration-mismatch"
@@ -279,10 +293,12 @@ fn validate_declared_leaves(
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     validate_custom_job(
         &request,
+        request.coinbase_tx_outputs.as_bytes(),
         declared,
         regtest_payout(0x22),
         ShareOwner::CashP2pkh([0x22; 20]),
         DEFAULT_VERSION_MASK,
+        u64::MAX,
     )
 }
 
@@ -362,10 +378,12 @@ fn a_coinbase_only_job_cannot_carry_a_token_root() {
     let request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
     let reason = validate_custom_job(
         &request,
+        request.coinbase_tx_outputs.as_bytes(),
         declared,
         regtest_payout(0x22),
         ShareOwner::CashP2pkh([0x22; 20]),
         DEFAULT_VERSION_MASK,
+        u64::MAX,
     )
     .unwrap_err();
     assert!(reason.contains("Coinbase-only"), "{reason}");

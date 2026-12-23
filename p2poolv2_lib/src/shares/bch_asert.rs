@@ -27,6 +27,7 @@
 //! whether a block is valid.
 
 use crate::config::BitcoinCashNetwork;
+use crate::shares::share_version::BCH_SHARE_VERSION_2;
 use bitcoin::CompactTarget;
 
 // The generated arithmetic trips these lints inside the external macro body,
@@ -188,12 +189,15 @@ impl TickSchedule {
     };
 
     /// Mainnet (also testnet3, testnet4, scalenet and regtest, as in BCHN):
-    /// one-minute blocks from 2027-05-15 12:00 UTC, no block pinned yet.
-    /// The header gate checks token shares by the pins, so pinning the
-    /// switch block changes its verdicts: a share-chain rule change, with a
-    /// new protocol segment, never a quiet update. The SAFA covenant
-    /// (`p2poolv2_safa`) is compiled with the same pin, so it is pinned there
-    /// in the same change.
+    /// one-minute blocks from 2027-05-15 12:00 UTC, no block pinned.
+    ///
+    /// No share needs the pin once the share chain follows version 2, whose
+    /// token shares are checked by the ticks of the block they build on. The
+    /// header gate checks version 1 token shares by the pins, so pinning the
+    /// switch block changes its verdicts on them: a share-chain rule change,
+    /// never a quiet update. A SAFA covenant (`p2poolv2_safa`) sees one
+    /// header and is compiled with the pin, so one for mainnet needs the
+    /// switch pinned there and here.
     const MAINNET: Self = Self {
         timed: MAINNET_SWITCHES,
         pinned: [None; MAX_SWITCHES],
@@ -407,6 +411,38 @@ pub fn divides_600(interval: i64) -> bool {
 /// Bitcoin Cash coinbase maturity in ticks, CHIP-2025-03: 60,000, which is
 /// 100 ten-minute blocks or 1,000 one-minute blocks.
 pub const BCH_COINBASE_MATURITY_TICKS: i64 = 60_000;
+
+/// How far ahead of the node's clock a block may be dated before
+/// CHIP-2025-03 activates: two hours (BCHN's `MAX_FUTURE_BLOCK_TIME`).
+pub const BCH_MAX_FUTURE_BLOCK_TIME: i64 = 2 * 60 * 60;
+
+/// How far ahead of the node's own clock a block may be dated once
+/// CHIP-2025-03 activates: twelve minutes.
+pub const BCH_FASTER_BLOCKS_FUTURE_BLOCK_TIME: i64 = 12 * 60;
+
+/// The latest time a Bitcoin Cash block may carry (CHIP-2025-03 `MaxTime`):
+/// the block's `future_time_limit`, for a block whose parent's median time
+/// past is `parent_median_time_past`, at `now` on the node's own clock.
+///
+/// `faster_blocks` is whether CHIP-2025-03 governs the block: its parent's
+/// next interval is below 600 ticks, as from the block after the activation
+/// block. Before that the limit is two hours ahead of `now`. After it, it is
+/// twelve minutes ahead, except that while the parent's median time past is
+/// itself more than twelve minutes ahead (blocks dated up to two hours ahead
+/// before activation can push the median there), the limit is the parent's
+/// median time past plus one, at most two hours ahead: the transition floor,
+/// which admits exactly the next valid time instead of stalling the chain.
+pub fn max_block_time(faster_blocks: bool, parent_median_time_past: i64, now: i64) -> i64 {
+    if !faster_blocks {
+        return now.saturating_add(BCH_MAX_FUTURE_BLOCK_TIME);
+    }
+    if parent_median_time_past > now.saturating_add(BCH_FASTER_BLOCKS_FUTURE_BLOCK_TIME) {
+        return now
+            .saturating_add(BCH_MAX_FUTURE_BLOCK_TIME)
+            .min(parent_median_time_past.saturating_add(1));
+    }
+    now.saturating_add(BCH_FASTER_BLOCKS_FUTURE_BLOCK_TIME)
+}
 
 /// The proof-of-work limit of mainnet, testnet3, testnet4, chipnet and
 /// scalenet: `00000000ffff...ff`, 2^224 - 1. Its compact form is
@@ -634,19 +670,29 @@ impl BchAsert {
         Ok(())
     }
 
-    /// [`Self::check_header_bits`] as every peer applies it to a token
-    /// share: by the pins, as the header gate does without a store, and by
-    /// `known_parent`, the tick info of the block the header builds on, as
-    /// block validation does once that block is known. A share must pass
-    /// both, so a token job or a token win is only worth handing a miner
-    /// when it does.
-    pub fn check_header_bits_for_peers(
+    /// [`Self::check_header_bits`] as every peer applies it to a token share
+    /// that follows `share_version`, so a token job is only worth handing a
+    /// miner when its header passes. `known_parent` is the tick info of the
+    /// block the header builds on, when its header is known.
+    ///
+    /// - Version 1 must pass by the pins, as the header gate checks it without
+    ///   a store, and by the known parent, as block validation does.
+    /// - Version 2 and newer must pass by the known parent alone. Peers wait
+    ///   for that block before they judge the share, so without it the check
+    ///   fails here.
+    pub fn check_token_share_bits(
         &self,
+        share_version: u32,
         bits: CompactTarget,
         header_time: u32,
         height: u64,
         known_parent: Option<TickInfo>,
     ) -> Result<(), String> {
+        if share_version >= BCH_SHARE_VERSION_2 {
+            let parent = known_parent
+                .ok_or_else(|| format!("the block below height {height} is not known yet"))?;
+            return self.check_header_bits(bits, header_time, height, Some(parent));
+        }
         self.check_header_bits(bits, header_time, height, None)?;
         match known_parent {
             Some(parent) => self.check_header_bits(bits, header_time, height, Some(parent)),

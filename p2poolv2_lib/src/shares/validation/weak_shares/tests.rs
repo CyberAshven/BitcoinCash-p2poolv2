@@ -12,6 +12,7 @@ use crate::shares::bch_carried_headers::accept_carried;
 use crate::shares::bch_headers::KnownBchHeader;
 use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
 use crate::shares::coinbase_proof::CoinbaseProof;
+use crate::shares::share_version::{BCH_SHARE_VERSION, BCH_SHARE_VERSION_2, ShareVersion};
 use crate::shares::validation::{FailureKind, ShareValidator};
 use crate::shares::weak::{
     GENESIS_WEAK_RATIO, WEAK_DEPTH, WEAK_RATIO_MAX, WEAK_RATIO_UNIT, WeakSummary, next_weak_ratio,
@@ -961,6 +962,7 @@ fn a_full_cache_drops_only_its_oldest_walk() {
         parent: BlockHash::from_byte_array([1; 32]),
         bitcoin_bits: bits,
         bch_prev: BlockHash::all_zeros(),
+        share_version: BCH_SHARE_VERSION,
     };
     let walks = std::cell::Cell::new(0usize);
     let walk = || -> Result<PplnsWeights, ValidationError> {
@@ -1474,6 +1476,7 @@ fn weak_share_paying_weights(
     parent_hash: BlockHash,
     weights: &PplnsWeights,
     nonce: u32,
+    share_version: u32,
 ) -> WeakShare {
     let payout = PayoutAddress::from(Address::p2pkh(
         PubkeyHash::from_byte_array(owner_hash),
@@ -1483,6 +1486,10 @@ fn weak_share_paying_weights(
         .prev_share_blockhash(parent_hash.to_string())
         .share_owner(ShareOwner::CashP2pkh(owner_hash))
         .nonce(nonce)
+        .share_version(ShareVersion {
+            version: share_version,
+            desired_version: BCH_SHARE_VERSION_2,
+        })
         .build();
     base.header.miner_bitcoin_address = payout;
     base.header.bits = CompactTarget::from_consensus(HARD);
@@ -1517,9 +1524,10 @@ fn two_miners_weak_shares_at_height_one_do_not_poison_payout_cache() {
     let weights_a = PplnsWeights::without_levels(HashMap::from([(payout_a.clone(), 10u128)]));
     let weights_b = PplnsWeights::without_levels(HashMap::from([(payout_b, 10u128)]));
 
-    let weak_a = weak_share_paying_weights(owner_a, parent_hash, &weights_a, 1);
-    let weak_b = weak_share_paying_weights(owner_b, parent_hash, &weights_b, 2);
-    let weak_b_paying_a = weak_share_paying_weights(owner_b, parent_hash, &weights_a, 3);
+    let weak_a = weak_share_paying_weights(owner_a, parent_hash, &weights_a, 1, BCH_SHARE_VERSION);
+    let weak_b = weak_share_paying_weights(owner_b, parent_hash, &weights_b, 2, BCH_SHARE_VERSION);
+    let weak_b_paying_a =
+        weak_share_paying_weights(owner_b, parent_hash, &weights_a, 3, BCH_SHARE_VERSION);
 
     let mut window = MockPplnsWindow::default();
     window.expect_network().return_const(Network::Regtest);
@@ -1550,6 +1558,73 @@ fn two_miners_weak_shares_at_height_one_do_not_poison_payout_cache() {
     );
     let third = validator.validate_weak_share_coinbase(
         &weak_b_paying_a,
+        &MockChainStoreHandle::default(),
+        &mut window,
+        &mut cache,
+    );
+
+    assert!(first.is_ok(), "{}", first.unwrap_err());
+    assert!(second.is_ok(), "{}", second.unwrap_err());
+    assert_eq!(third.unwrap_err().kind, FailureKind::Consensus);
+}
+
+/// Weak shares of two share versions on one parent and Bitcoin Cash block
+/// share no walk of the window: the version picks the work the window pays,
+/// so each is checked against its own version's payouts.
+#[test]
+fn weak_shares_of_two_versions_on_one_parent_are_paid_by_their_own_rules() {
+    let parent_hash = BlockHash::from_byte_array([0x67; 32]);
+    let owner = [0x41; 20];
+    let payout = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array(owner),
+        Network::Regtest,
+    ));
+    let on_the_main_chain = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x42; 20]),
+        Network::Regtest,
+    ));
+    let weights_one = PplnsWeights::without_levels(HashMap::from([
+        (payout.clone(), 10u128),
+        (on_the_main_chain, 10u128),
+    ]));
+    let weights_two = PplnsWeights::without_levels(HashMap::from([(payout, 10u128)]));
+    let weak_one =
+        weak_share_paying_weights(owner, parent_hash, &weights_one, 1, BCH_SHARE_VERSION);
+    let weak_two =
+        weak_share_paying_weights(owner, parent_hash, &weights_two, 2, BCH_SHARE_VERSION_2);
+    let weak_two_paid_as_one =
+        weak_share_paying_weights(owner, parent_hash, &weights_one, 3, BCH_SHARE_VERSION_2);
+
+    let mut window = MockPplnsWindow::default();
+    window.expect_network().return_const(Network::Regtest);
+    window
+        .expect_get_weights_from_start_hash()
+        .withf(|_, paying_block, _| paying_block.share_version == BCH_SHARE_VERSION)
+        .times(1)
+        .returning(move |_, _, _| Ok(weights_one.clone()));
+    window
+        .expect_get_weights_from_start_hash()
+        .withf(|_, paying_block, _| paying_block.share_version == BCH_SHARE_VERSION_2)
+        .times(1)
+        .returning(move |_, _, _| Ok(weights_two.clone()));
+    let validator =
+        DefaultShareValidator::new(MockPoolDifficulty::default()).for_chain(Chain::BitcoinCash);
+    let mut cache = WeakPayoutCache::new();
+
+    let first = validator.validate_weak_share_coinbase(
+        &weak_one,
+        &MockChainStoreHandle::default(),
+        &mut window,
+        &mut cache,
+    );
+    let second = validator.validate_weak_share_coinbase(
+        &weak_two,
+        &MockChainStoreHandle::default(),
+        &mut window,
+        &mut cache,
+    );
+    let third = validator.validate_weak_share_coinbase(
+        &weak_two_paid_as_one,
         &MockChainStoreHandle::default(),
         &mut window,
         &mut cache,

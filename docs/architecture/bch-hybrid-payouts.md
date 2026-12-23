@@ -312,29 +312,34 @@ bitcoincashautist proposed the same keyless switch for P2Pool, one input
 committed to a hash of all payouts and unrolled in later transactions, as a
 [CashScript contract](https://gist.github.com/A60AB5450353F40E/56e61ea9f90e78e64e6e0d6d3dc3a343).
 
-### 5.3 Fees: exact, per byte, from the tree
+### 5.3 Fees: exact, per 1,000 bytes, from the tree
 
-- `R` is one of 1, 2 or 3 sat/byte (`BCH_TREE_FEE_RATES`). The root
-  commits to all three output variants; child covenants are specific to
-  their variant. Every P2Pool node executes at 1 sat/byte
-  (`BCH_TREE_EXECUTION_FEE_RATE`). Tree transactions have no signatures,
-  so their relay size is their byte size.
+- `R` is a rate in satoshis per 1,000 bytes, as BCHN's `-minrelaytxfee`
+  is: one of 1,000, 2,000 or 3,000 (`BCH_TREE_FEE_RATES`), which is 1, 2
+  or 3 sat/byte. The root commits to all three output variants; child
+  covenants are specific to their variant. Every P2Pool node executes at
+  1,000 (`BCH_TREE_EXECUTION_FEE_RATE`). Tree transactions have no
+  signatures, so their relay size is their byte size.
 - All node transactions are fully determined, so their sizes are known when
   the coinbase is built. Let `B` be their total size, `n` the tree payees and
   `O = B - sum(s_i)` the bytes that are not payee outputs.
-- Tree payee `i` pays `phi_i = R * s_i + ceil(R * O / n)` and receives
-  `a_i - phi_i`.
-- Every node except the root pays exactly `R` times its size. The root pays
-  `R` times its size plus a rounding excess below `n` satoshis.
-- So the tree's total fee is at most `R * B + n - 1` satoshis, from the
-  tree's own value only; the executor neither pays nor receives anything.
+- Tree payee `i` pays `phi_i = ceil(s_i * R / 1000) + ceil(O * R / (1000 * n))`
+  and receives `a_i - phi_i`.
+- Every node except the root pays exactly `ceil(B_j * R / 1000)` for its
+  size `B_j`. The root pays that for its size plus a rounding excess below
+  `n` satoshis.
+- So the tree's total fee is at most `R * B / 1000 + n - 1` satoshis, from
+  the tree's own value only; the executor neither pays nor receives
+  anything. Each rate today is a whole number of satoshis per byte, so the
+  divisions by 1,000 are exact and the trees are byte for byte those of
+  the earlier rates of 1, 2 and 3 sat/byte.
 
 ### 5.4 Dust
 
 Each node transaction is relayed, so each tree output, a child node's
 P2SH32 output included, must be at least its dust threshold: 546 (P2PKH),
 540 (P2SH20), 576 (P2SH32). Section 3.5 removes leaves that would fall below
-at 3 sat/byte before all three variants are built. Child nodes hold the sum
+at 3,000 satoshis per 1,000 bytes before all three variants are built. Child nodes hold the sum
 of their leaves. Coinbase outputs have no dust rule (section 2).
 
 ### 5.5 Who executes it, and when

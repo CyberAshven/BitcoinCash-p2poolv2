@@ -387,6 +387,77 @@ fn a_regtest_header_at_regtest_bits_passes() {
     assert_eq!(known.header, child);
 }
 
+/// A regtest genesis parent whose next block is a one-minute block, as a
+/// parent past CHIP-2025-03's activation has.
+fn one_minute_parent(genesis: Header) -> KnownBchHeader {
+    KnownBchHeader {
+        next_interval: 60,
+        ..ten_minute_header(0, genesis)
+    }
+}
+
+/// Under CHIP-2025-03 a block on a parent with a one-minute next interval
+/// may be dated at most twelve minutes ahead of the clock: at the limit it
+/// passes, one second past it fails.
+#[test]
+fn under_faster_blocks_a_header_may_be_twelve_minutes_ahead() {
+    let rules = BchHeaderRules::for_network(BitcoinCashNetwork::Regtest);
+    let genesis = regtest_genesis();
+    let child = mined_regtest_child(&genesis);
+    let parent = one_minute_parent(genesis);
+    let at_the_limit = child.time - 720;
+    rules
+        .check(&child, &parent, no_ancestors, at_the_limit)
+        .unwrap();
+    let error = rules
+        .check(&child, &parent, no_ancestors, at_the_limit - 1)
+        .unwrap_err();
+    assert!(
+        matches!(error, BchHeaderError::TooFarAhead { max_time, .. } if max_time == i64::from(child.time) - 1),
+        "{error}"
+    );
+    // The same header on a ten-minute parent may be two hours ahead.
+    rules
+        .check(
+            &child,
+            &ten_minute_header(0, genesis),
+            no_ancestors,
+            at_the_limit - 1,
+        )
+        .unwrap();
+}
+
+/// While the parent's median time past is more than twelve minutes ahead of
+/// the clock, a block may be dated one second past it, up to two hours
+/// ahead: the transition floor of CHIP-2025-03.
+#[test]
+fn the_transition_floor_follows_the_parents_median_time_past() {
+    let rules = BchHeaderRules::for_network(BitcoinCashNetwork::Regtest);
+    let genesis = regtest_genesis();
+    let parent = one_minute_parent(genesis);
+    let median = i64::from(genesis.time);
+    // The parent's median time past is 721 seconds ahead: one past it.
+    let now = genesis.time - 721;
+    assert_eq!(rules.max_time_on(&parent, no_ancestors, now), median + 1);
+    // 720 seconds ahead is not past twelve minutes: twelve minutes.
+    let now = genesis.time - 720;
+    assert_eq!(
+        rules.max_time_on(&parent, no_ancestors, now),
+        i64::from(now) + 720
+    );
+    // Far ahead, the floor stops at two hours.
+    let now = genesis.time - 9_000;
+    assert_eq!(
+        rules.max_time_on(&parent, no_ancestors, now),
+        i64::from(now) + 7_200
+    );
+    // Before CHIP-2025-03 it is two hours, whatever the median.
+    assert_eq!(
+        rules.max_time_on(&ten_minute_header(0, genesis), no_ancestors, now),
+        i64::from(now) + 7_200
+    );
+}
+
 /// Every other network keeps the mainnet limit: the same regtest block
 /// fails its proof-of-work check there, as `0x207fffff` is easier than
 /// `0x1d00ffff`.

@@ -129,7 +129,15 @@ move most BCH hashrate to the share chain.
       A coinbase pays each window share's weight to the holder of its payout
       right (`payout-holder`).
     - **SAFA.** Experimental, tested in the BCH VM (`p2poolv2_safa`), with a
-      test token on chipnet.
+      test token on chipnet. The covenant holds no market: rewards halve by
+      the tokens claimed, and the vaults' cash pays claim fees, topped up
+      by anyone. Implemented as a single covenant (`1,394` bytes, `K = 1,975`,
+      12-byte state) with `SplitCap-ASERT` (6-hour half-life, 1-day state cap),
+      `leaf_target <= T_claim`, no 4-week DAA fallback, no hardcoded 2026
+      satoshi floors (`0 <= fee <= 3S`, `0 <= share_sats <= 800`, no vault
+      floor, top-up strictly greater than input value), and built-in SAFA mode
+      removed from P2Pool
+      ([difficulty_adjustment/safa-daa-analysis.md](difficulty_adjustment/safa-daa-analysis.md)).
     - **Licence.** The fork is distributed under AGPL-3.0-or-later (root
       `LICENSE`, every crate's `Cargo.toml`), the maintainer's choice from
       the start of the fork. Upstream P2Poolv2 files, and files holding code
@@ -219,7 +227,10 @@ move most BCH hashrate to the share chain.
   with `p2p=` in `user_identity`, as the SV1 password does; a signed binding
   a miner could prove is open (sv2-p2pool lists it as its ADR 0002).
 - **SAFA.** Final token policy and a complete independent covenant review
-  ([p2poolv2_safa](../p2poolv2_safa/README.md)).
+  ([p2poolv2_safa](../p2poolv2_safa/README.md)); `SplitCap-ASERT` (6h
+  half-life, 1d state cap), `leaf_target <= T_claim`, and P2Pool decoupling
+  are implemented
+  ([difficulty_adjustment/safa-daa-analysis.md](difficulty_adjustment/safa-daa-analysis.md)).
 - **Stratum V2 features not built**, because a multi-device client works
   without them: group channels and `SetGroupChannel`,
   `SetExtranoncePrefix`, sending `Reconnect` or `ChannelEndpointChanged` to

@@ -215,7 +215,12 @@ network, and on every **token share's** bitcoin header, with the node's
 `bitcoin_cash_network`: at the header gate peers run
 (`validate_header_on_arrival`), and again in
 `validate_share_block`, which a share the node mined itself reaches
-without that gate. A node builds no token job on a template whose nBits
+without that gate. The gate reads no store and counts ticks by the network's
+pinned switch heights, so it checks only shares that follow share version 1.
+`validate_share_block` counts them from the known block the share builds on,
+and from share version 2 on that is the only check, so the share chain needs
+no pin for mainnet's switch
+([Share validation](sharechain/validation.md#share-versions-follow-a-vote)). A node builds no token job on a template whose nBits
 fail the band at its height and `curtime`; it mines that template without
 tokens. Stratum V2 checks a declared token job's nBits and requested
 minimum time before proposal validation or installation
@@ -245,25 +250,22 @@ Each token is its category, `HASH256` of its baton's locking bytecode, its
 current state hash, its canonical compact target and, optionally, the
 tallest tree its covenant accepts (16 when left out).
 
-A SAFA vault gives its thread instead of `state_hash` and `target_bits`:
-`"safa": {"threads": 63, "state": "<16-byte NFT commitment in hex>"}`.
-Its covenant eases the state's target by the ticks since the state's block
-(`min(dt, 288 x 600) / (threads x 600)`; on ten-minute blocks
-`min(dh, 288) / threads`), so the node computes each job's leaf at the
-job's coinbase height: `state_hash` is `HASH256` of the state and
-`target_bits` is `safa_claim_target_bits`, integer for integer the SAFA
-tool's `claim_target_bits`, counting ticks with the network's
-`TickSchedule` pins. A template at or below the state's height is mined
-without tokens.
+The node has no token-specific modes: a file carrying a legacy `safa` object
+is refused. A covenant whose target moves with height accepts any leaf
+target at or harder than its own computed target (as SAFA does with
+`leaf_target <= T_claim`), so an external claimer updates `state_hash` and
+`target_bits` in this generic file whenever the vault moves or the tip
+advances, without any DAA code inside P2Pool.
 
 At most 16 tokens, one per category; the set must fit one tree no taller
 than the lowest limit among them, or the file is refused. An empty list
 merge-mines nothing. A node does not start on a file it cannot read or that
 is not valid (at most 1 MiB). It reads the file again whenever its
 modification time changes, so the tool that claims a token can write the
-new state hash; a changed file that is broken keeps the last good tokens
-and logs why. No file ships with the node, since a vault's state changes
-with every claim. tSAFA is deployed on chipnet; its parameters are in
+new state hash and target; a changed file that is broken keeps the last good
+tokens and logs why. No file ships with the node, since a vault's state
+changes with every claim. tSAFA was deployed on chipnet with an earlier
+covenant; it and the next deployment's parameters are in
 [the SAFA tool's README](../p2poolv2_safa/README.md#chipnet-tsafa-deployment).
 
 **Each miner's root.** Every pool-built job (Stratum V1, and Stratum V2
@@ -368,7 +370,7 @@ Unix; the directory's permissions elsewhere):
 <token file>.leaves.jsonl, one line per standard-channel job that commits a root:
 {"time":<unix seconds>,"channel":<id>,"job":<id>,"output0":"<hex>","leaves":"<CTMD hex>"}
 <token file>.wins.jsonl, one line per token a share wins:
-{"time":<unix seconds>,"channel":<id>,"job":<id>,"payout_hash":"<hex>","category":"<hex>","proof":"<hex>","split":"<hex or empty>"}
+{"time":<unix seconds>,"channel":<id>,"job":<id>,"payout_hash":"<hex>","category":"<hex>","proof":"<hex>","split":"<hex or empty>","target_bits":"<8 hex>"}
 ```
 
 An SV1 win's line names its job by the notify's hex job id and has no
@@ -428,16 +430,22 @@ It is a merge-mined variant of the
 whose own mining check (`SHA256d(next NFT baton)` against a target) a BCH
 commitment cannot satisfy; it is not the author's token. A claim rebuilds
 the leaf from introspection (the vault's category, locking bytecode and
-state, the claim's payout and target, and the split's `ext`), folds both
-branches, checks the header's work against the token's target and its
-nBits against ASERT at the coinbase's BIP34 height (the band above, in
-CHIP-2025-03's ticks from the same pinned switch as the header gate, with a
-fallback after 4,032 ten-minute blocks' worth of ticks without a claim),
-eases the target by the ticks since the last claim, binds that height with
-`OP_CHECKLOCKTIMEVERIFY` (the lock height's ticks in 600-tick units,
-rounded up), and pays the split to scripts of at most 35 bytes. The vault
-is the claim's only input: it pays the fee from its own cash, `S` to `3S`
-satoshis for `S` bytes of claim bound, and keeps at least 800 satoshis.
+state, the claim's payout and revealed `leaf_target_bits`, and the split's
+`ext`), checks `leaf_target <= T_claim` and the header's work against
+`leaf_target`, folds both branches, checks the header's nBits against ASERT
+at the coinbase's BIP34 height (the band above, in CHIP-2025-03's ticks
+from the same pinned switch as the header gate of share version 1), adjusts the target with
+SplitCap-ASERT (6-hour half-life, 1-day next-state cap,
+[DAA analysis](difficulty_adjustment/safa-daa-analysis.md)), binds that
+height with `OP_CHECKLOCKTIMEVERIFY` (the lock height's ticks in 600-tick
+units, rounded up), and pays its era's reward, halved by the tokens already
+claimed, split to scripts of at most 35 bytes. The vault is the claim's
+only input: it pays the fee from its own cash, `0` to `3S` satoshis for
+`S` bytes of claim bound, and each share output carries `0` to `800`
+satoshis with no hardcoded floor on the surviving vault (current builders
+default to `1..=3` sat/byte and `800`-satoshi outputs and vault floor). The
+vault holds no market: anyone can top it up by strictly increasing its
+satoshis (at least 1 whole satoshi), and only a claim takes anything out.
 Threads, parameters, tests and the chipnet tSAFA deployment are in its
 README; a run against BCHN with a real P2Pool coinbase and an independent
 review are open

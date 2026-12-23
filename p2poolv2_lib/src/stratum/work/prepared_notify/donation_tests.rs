@@ -5,12 +5,17 @@
 //! A Bitcoin Cash miner's own donation, chosen with `donation=` at login.
 
 use super::*;
+use crate::accounting::OutputPair;
 use crate::config::{BitcoinCashNetwork, Chain, example_donation_address};
-use crate::stratum::work::coinbase::parse_bitcoin_coinbase_fields;
+use crate::stratum::work::coinbase::{EXTRANONCE_SEPARATOR, parse_bitcoin_coinbase_fields};
 use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
 use crate::stratum::work::tracker::start_tracker_actor;
-use crate::test_utils::{test_bch_prepared, test_bch_prepared_with_cuts, test_share_chain_id};
+use crate::test_utils::{
+    test_bch_prepared, test_bch_prepared_for_template, test_bch_prepared_with_cuts,
+    test_share_chain_id,
+};
 use bitcoin::Address;
+use bitcoin::block::Header;
 use bitcoin::{Amount, Network, PubkeyHash, Transaction};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
@@ -553,5 +558,81 @@ fn paying_share_alone_keeps_no_variant_at_the_cap() {
             .pplns_weights
             .as_deref()
             .is_some_and(|weights| weights.weights.contains_key(&miner))
+    );
+}
+
+/// When the window paid no entry, a template needs room for the largest
+/// coinbase a miner paid alone can have, 128 bytes past the node's own: it
+/// is not over with exactly that much room, and is one byte over with one
+/// byte less.
+#[test]
+fn a_window_paying_no_entry_needs_128_bytes_past_the_nodes_coinbase() {
+    let template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let payouts = vec![OutputPair {
+        address: fee_address(),
+        amount: Amount::from_sat(template.coinbasevalue),
+    }];
+    let mut builder =
+        PreparedNotifyParamsBuilder::new(Arc::new(template), payouts, b"P2Poolv2", true)
+            .include_merge_mining(true)
+            .paying_share_alone(Some(fee_address()));
+    let (coinbase, _) = builder.placeholder_coinbase().unwrap();
+    // The header, the count of the one transaction and the coinbase.
+    let node_block_bytes = (Header::SIZE + 1 + coinbase.total_size()) as u64;
+
+    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes + 128;
+    assert_eq!(builder.bch_block_excess().unwrap(), None);
+    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes + 127;
+    assert_eq!(builder.bch_block_excess().unwrap(), Some(1));
+}
+
+/// In a window that pays entries every miner's coinbase is the size of the
+/// node's own, so a template needs room for that one and not a byte more.
+#[test]
+fn a_window_paying_entries_needs_no_room_past_the_nodes_coinbase() {
+    let template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let payouts = vec![OutputPair {
+        address: fee_address(),
+        amount: Amount::from_sat(template.coinbasevalue),
+    }];
+    let mut builder =
+        PreparedNotifyParamsBuilder::new(Arc::new(template), payouts, b"P2Poolv2", true)
+            .include_merge_mining(true);
+    let (coinbase, _) = builder.placeholder_coinbase().unwrap();
+    // The header, the count of the one transaction and the coinbase.
+    let node_block_bytes = (Header::SIZE + 1 + coinbase.total_size()) as u64;
+
+    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes;
+    assert_eq!(builder.bch_block_excess().unwrap(), None);
+    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes - 1;
+    assert_eq!(builder.bch_block_excess().unwrap(), Some(1));
+}
+
+/// A template the node's coinbase fills to the byte still carries the job of
+/// a miner donating 10%: the donation is a term of their share, and the
+/// coinbase stays the node's.
+#[test]
+fn a_miners_donation_needs_no_room_in_a_full_template() {
+    let mut template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let (prefix_length, suffix_length) = test_bch_prepared().coinbase_part_lengths();
+    // The header, the count of the one transaction and the coinbase.
+    template.sizelimit =
+        (Header::SIZE + 1 + prefix_length + EXTRANONCE_SEPARATOR.len() + suffix_length) as u64;
+    let prepared = test_bch_prepared_for_template(template);
+
+    let chosen = prepared.for_miner(Some(1_000), None).unwrap().unwrap();
+
+    assert_eq!(
+        chosen.coinbase_part_lengths(),
+        (prefix_length, suffix_length)
     );
 }

@@ -40,7 +40,7 @@ use p2poolv2_netsim::random::SimulationRandom;
 const STUDY_INCLUDER_CUTS: [f64; 4] = [0.0, 0.01, 0.02, 0.05];
 
 /// Share of the hashrate refusing to carry others' weak shares.
-const REFUSING_FRACTIONS: [f64; 3] = [0.0, 0.5, 0.9];
+pub(crate) const REFUSING_FRACTIONS: [f64; 3] = [0.0, 0.5, 0.9];
 
 /// Fork choice rules of the refusing-coalition sweep.
 const FORK_CHOICES: [ForkChoice; 3] = [
@@ -114,7 +114,7 @@ pub fn study_scenario(base: &Scenario) -> Scenario {
 }
 
 /// A difference as a signed percentage: `+1.20%`, `-0.35%`.
-fn signed_percent(fraction: f64) -> String {
+pub(crate) fn signed_percent(fraction: f64) -> String {
     format!("{:+.2}%", fraction * 100.0)
 }
 
@@ -128,7 +128,7 @@ fn signed_satoshis(value: f64) -> String {
 /// What refusing gains the coalition as a whole: its classes' expected
 /// income over what the same classes earn, per unit of fair income, when
 /// everyone carries (`all_carry`), less one; `None` without a coalition.
-fn coalition_gain(report: &Report, all_carry: &Report) -> Option<f64> {
+pub(crate) fn coalition_gain(report: &Report, all_carry: &Report) -> Option<f64> {
     let mut expected = 0.0;
     let mut if_carrying = 0.0;
     report
@@ -153,7 +153,7 @@ fn coalition_gain(report: &Report, all_carry: &Report) -> Option<f64> {
 /// What refusing gains the tracked refusing ASIC: its expected income over
 /// the carrying ASIC's in the all-carrying run. In the all-carrying run
 /// itself it is a lone refuser.
-fn refusing_asic_gain(report: &Report, all_carry: &Report) -> f64 {
+pub(crate) fn refusing_asic_gain(report: &Report, all_carry: &Report) -> f64 {
     vs_fair(report, 2) / vs_fair(all_carry, 1) - 1.0
 }
 
@@ -169,7 +169,7 @@ fn honest_weak_lost(report: &Report) -> f64 {
 
 /// The scenarios of a refusing sweep, one group of `REFUSING_FRACTIONS`
 /// per scenario of `groups`, all-carrying first; and their reports.
-fn run_refusing_groups(groups: &[Scenario]) -> Vec<Report> {
+pub(crate) fn run_refusing_groups(groups: &[Scenario]) -> Vec<Report> {
     let scenarios: Vec<Scenario> = groups
         .iter()
         .flat_map(|group| {
@@ -204,7 +204,7 @@ fn stale_of(report: &Report, on_carrying_node: bool) -> Option<f64> {
 }
 
 /// Expected income over fair income of a tracked miner, unrounded.
-fn vs_fair(report: &Report, miner: usize) -> f64 {
+pub(crate) fn vs_fair(report: &Report, miner: usize) -> f64 {
     report.miners[miner].expected_income_per_month / report.miners[miner].fair_income_per_month
 }
 

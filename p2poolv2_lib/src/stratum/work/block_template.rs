@@ -21,9 +21,9 @@ use std::collections::HashMap;
 const MAX_TRANSACTION_COUNT_SIZE: u64 = 9;
 
 /// Bytes a template the pool trims for its coinbase keeps free beyond the
-/// coinbase it was trimmed for: the 1,000 bytes BCHN itself leaves, so a
-/// miner's own job, whose donation adds a payee to the same template, still
-/// fits.
+/// coinbase it was trimmed for: the 1,000 bytes BCHN itself leaves. The
+/// window is paid again on the trimmed template's lower coinbase value, so
+/// the spare keeps a second trim rare.
 pub(crate) const TRIMMED_TEMPLATE_SPARE: u64 = 1_000;
 
 /// A light template's job (`template_source = "rpc_light"`): the node kept
@@ -86,8 +86,9 @@ pub struct BlockTemplate<T = TemplateTransaction> {
     /// (`sizelimit / 141`). Bitcoin Core reports its sigop cost limit here.
     pub sigoplimit: u64,
     /// The size limit of the block the template builds, in bytes. On Bitcoin
-    /// Cash it is BCHN's next-block limit: a 32 MB floor that ABLA raises with
-    /// no fixed maximum, so it is held in 64 bits.
+    /// Cash it is BCHN's next-block limit: a floor of 32 MB per ten-minute
+    /// block (3.2 MB per one-minute block after CHIP-2025-03) that ABLA
+    /// raises with no fixed maximum, so it is held in 64 bits.
     pub sizelimit: u64,
     #[serde(default)]
     pub weightlimit: u32,
@@ -325,15 +326,19 @@ impl BlockTemplate {
             })
     }
 
-    /// How many bytes a block on this template with `coinbase` is over the
-    /// block size limit, or `None` when it fits. A light template and a
-    /// Template Provider's template are never trimmed, so they report
-    /// `None` and are left to [`Self::validate_bch_block_size`].
-    pub(crate) fn bch_block_excess(&self, coinbase: &Transaction) -> Option<u64> {
+    /// How many bytes a block on this template with `coinbase`, and
+    /// `growth` bytes more for a miner's own larger one, is over the block
+    /// size limit, or `None` when it fits. A light template and a Template
+    /// Provider's template are never trimmed, so they report `None` and are
+    /// left to [`Self::validate_bch_block_size`].
+    pub(crate) fn bch_block_excess(&self, coinbase: &Transaction, growth: u64) -> Option<u64> {
         if self.light.is_some() || self.provided.is_some() {
             return None;
         }
-        let size = self.bch_block_size(coinbase).unwrap_or(u64::MAX);
+        let size = self
+            .bch_block_size(coinbase)
+            .and_then(|size| size.checked_add(growth))
+            .unwrap_or(u64::MAX);
         (size > self.sizelimit).then(|| size - self.sizelimit)
     }
 
@@ -939,9 +944,22 @@ mod tests {
         let mut template = template_with(vec![bch_template_transaction(1)]);
         let coinbase = test_coinbase_transaction(1);
         template.sizelimit = template.bch_block_size(&coinbase).unwrap();
-        assert_eq!(template.bch_block_excess(&coinbase), None);
+        assert_eq!(template.bch_block_excess(&coinbase, 0), None);
         template.sizelimit -= 1;
-        assert_eq!(template.bch_block_excess(&coinbase), Some(1));
+        assert_eq!(template.bch_block_excess(&coinbase, 0), Some(1));
+    }
+
+    /// The growth of a miner's own coinbase counts like the coinbase's own
+    /// bytes: none over with exactly that much room left, one a byte below.
+    #[test]
+    fn bch_block_excess_counts_the_growth_to_the_byte() {
+        let mut template = template_with(vec![bch_template_transaction(1)]);
+        let coinbase = test_coinbase_transaction(1);
+        template.sizelimit = template.bch_block_size(&coinbase).unwrap() + 128;
+        assert_eq!(template.bch_block_excess(&coinbase, 128), None);
+        assert_eq!(template.bch_block_excess(&coinbase, 129), Some(1));
+        template.sizelimit -= 1;
+        assert_eq!(template.bch_block_excess(&coinbase, 128), Some(1));
     }
 
     /// Freeing exactly one transaction's bytes drops only the cheapest per
@@ -1057,7 +1075,7 @@ mod tests {
         });
         let coinbase = test_coinbase_transaction(1);
         template.sizelimit = 81;
-        assert_eq!(template.bch_block_excess(&coinbase), None);
+        assert_eq!(template.bch_block_excess(&coinbase, 0), None);
         assert!(template.without_cheapest_transactions(0).is_none());
     }
 

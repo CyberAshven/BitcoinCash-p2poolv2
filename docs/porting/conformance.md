@@ -113,8 +113,13 @@ token on chipnet or regtest (`[stratum] merge_mining_tokens`).
 Mining channel client (role A: pool, proxy or translator):
 
 - [ ] Sends `RequestExtensions` after `SetupConnection.Success` and before
-      the first channel message, listing `0x4D4D`, and `0x0002` when
-      machines share an extended channel; the reference node grants both.
+      the first channel message, listing `0x4D4D` and `0x4C54`, and
+      `0x0002` when machines share an extended channel; the reference node
+      grants them all.
+- [ ] Rebuilds a coinbase suffix past 65,535 bytes from
+      `NewExtendedMiningJob.CoinbaseSuffix` chunks followed by the core
+      suffix, and drops partial chunks when `SetNewPrevHash` or another
+      job arrives first.
 - [ ] Takes each `JobLeaves`, checks before hashing that every leaf pays
       the miner's payout script (`HASH256`) with only the agreed donation
       and fee as its split, and that the leaves rebuild output 0's root;
@@ -128,8 +133,15 @@ Mining channel client (role A: pool, proxy or translator):
 Job Declaration client (role A):
 
 - [ ] Sends `RequestExtensions` right after `SetupConnection.Success`
-      listing `0x5052`, and `0x4C54` too in Full-Template mode, and gets
-      both granted by a reference node.
+      listing `0x5052` and `0x4C54`, in either mode, and gets both granted
+      by a reference node.
+- [ ] Rebuilds payout outputs past 65,535 bytes from `0x5052`
+      `PayoutOutputs.Chunk` and `0x4C54` `0x0A` chunks, and sends them on
+      in `SetCustomMiningJob.CoinbaseOutputs` (and, in Full-Template,
+      `DeclareMiningJob.CoinbaseSuffix`) chunks.
+- [ ] On `SetupConnection.Error` `unsupported-feature-flags` with
+      `flags = 0x00000001`, opens a new connection in Full-Template mode
+      and sends no second `SetupConnection` on the refused one.
 - [ ] Builds each declared coinbase from `RequestPayoutOutputs.Success`
       alone: outputs and order, version, sequence, lock time, and
       `coinbase_prefix` directly before the extranonce. The reference node
@@ -162,12 +174,26 @@ Native peer serving mining channels (role B):
       `mining.configure` (`true` only when it merge-mines tokens) and sends
       `pickaxe.merge_leaves` and `pickaxe.merge_proof`.
 - [ ] Credits each worker-name TLV to its name, and a share without one to
-      the channel's own worker.
+      the channel's own worker; closes the connection on a name byte
+      outside printable ASCII.
+- [ ] Grants `0x4C54`, sends `NewExtendedMiningJob.CoinbaseSuffix` chunks
+      to extended channels whose suffix passes 65,535 bytes, takes
+      `SetCustomMiningJob.CoinbaseOutputs` chunks, and refuses a connection
+      that sets its own jobs without `0x4C54`.
 
 Native peer serving Job Declaration (role B):
 
 - [ ] Grants `0x5052` to every Job Declaration connection that asks while
-      it serves mining, and `0x4C54` to every Full-Template one.
+      it serves mining, and `0x4C54` in both modes; refuses a connection
+      that does not ask for `0x4C54` with `RequestExtensions.Error`
+      requiring it, and closes it.
+- [ ] Sends `0x5052` `PayoutOutputs.Chunk` and `0x4C54` `0x0A` chunks for
+      outputs past 65,535 bytes when `0x4C54` is granted, and
+      `payout-outputs-too-large` without it.
+- [ ] Follows the CHIP-2026-12 Chunking Rules for `0x01` and `0x05`:
+      closes on an empty chunk, a sequence past its cap, a rebuilt size
+      past `max_coinbase_size`, a chunk after its `DeclareMiningJob`, and a
+      ninth open `request_id`.
 - [ ] For the same token, identity and template, its
       `RequestPayoutOutputs.Success` and `VerifyPayoutOutputs.Success`
       payloads equal a reference node's byte for byte, and each answers the
@@ -185,7 +211,13 @@ Template Distribution client (any role):
 
 - [ ] Asks a Template Provider for `0x4C54` before
       `CoinbaseOutputConstraints`; after a bounded wait without an answer,
-      carries on with standard Template Distribution.
+      or on a refusal, fails the connection with an error that names
+      `0x4C54`, and logs the provider's address and its answer.
+- [ ] Checks every `TemplateLimits` (`0x09`) and uses its bounds; closes on
+      a zero limit, inconsistent limits, a `template_id` that is not the
+      latest, or a `0x09` after the push started.
+- [ ] Sends a winning coinbase past 65,535 bytes in
+      `SubmitSolution.CoinbaseTx` chunks before `SubmitSolution`.
 - [ ] In push mode, rebuilds full and delta templates, checks each list
       against `NewTemplate.merkle_path`, and on a mismatch drops the list
       and reconnects.

@@ -259,6 +259,15 @@ pub enum BitcoinCashNetwork {
 /// config that still sets it.
 pub const REMOVED_BCH_SHARE_CHAIN_KEY: &str = "bch_share_chain";
 
+/// The `[stratum]` key that once let a Bitcoin Cash node serve Stratum V2
+/// clients, and take templates from a Template Provider, without the large
+/// templates extension (`0x4C54`). The node now always requires it, as
+/// CHIP-2026-12 asks of a new deployment, so the key does nothing.
+/// [`Config::load`] ignores a config that still sets it instead of refusing
+/// it, so the node still starts, and the node says so at start
+/// ([`Config::ignored_sv2_backward_compatible`]).
+pub const RETIRED_SV2_BACKWARD_COMPATIBLE_KEY: &str = "sv2_backward_compatible";
+
 impl BitcoinCashNetwork {
     /// The network's name as `bitcoin_cash_network` spells it: "mainnet",
     /// "chipnet", "regtest" or "scalenet".
@@ -2226,6 +2235,11 @@ pub struct Config {
     pub api: ApiConfig,
     #[serde(default)]
     pub electrum: ElectrumConfig,
+    /// The config still sets [`RETIRED_SV2_BACKWARD_COMPATIBLE_KEY`], in the
+    /// file or as `P2POOL_STRATUM__SV2_BACKWARD_COMPATIBLE`. It is ignored,
+    /// and the node warns at start. Set by [`Config::load`].
+    #[serde(skip)]
+    pub ignored_sv2_backward_compatible: bool,
 }
 
 #[allow(dead_code)]
@@ -2248,6 +2262,11 @@ impl Config {
     /// Bitcoin Cash share chains merged into one (see
     /// [`REMOVED_BCH_SHARE_CHAIN_KEY`]), and neither value means what it
     /// meant before.
+    ///
+    /// A config that still sets `sv2_backward_compatible` is not refused: the
+    /// key is ignored and marked ([`Self::ignored_sv2_backward_compatible`])
+    /// for the warning the node logs at start
+    /// ([`RETIRED_SV2_BACKWARD_COMPATIBLE_KEY`]).
     pub fn load(path: &str) -> Result<Self, config::ConfigError> {
         let built = config::Config::builder()
             .add_source(config::File::with_name(path))
@@ -2274,7 +2293,11 @@ impl Config {
                  start on a fresh store."
             )));
         }
-        let loaded: Self = built.try_deserialize()?;
+        let ignored_sv2_backward_compatible = built
+            .get::<config::Value>(&format!("stratum.{RETIRED_SV2_BACKWARD_COMPATIBLE_KEY}"))
+            .is_ok();
+        let mut loaded: Self = built.try_deserialize()?;
+        loaded.ignored_sv2_backward_compatible = ignored_sv2_backward_compatible;
         if loaded.stratum.chain == Chain::Bitcoin && !network_given {
             return Err(config::ConfigError::Message(
                 "[stratum] network is required with chain = \"bitcoin\": \"main\", \

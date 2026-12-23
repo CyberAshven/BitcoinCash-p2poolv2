@@ -16,8 +16,12 @@ use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::net::Ipv6Addr;
 #[cfg(any(test, feature = "test-utils"))]
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::Mutex;
 #[cfg(any(test, feature = "test-utils"))]
 use tempfile::{TempDir, tempdir};
+#[cfg(test)]
+use tracing::subscriber::DefaultGuard;
 
 // Imports for TestShareBlockBuilder and related helpers (available with test-utils feature)
 #[cfg(any(test, feature = "test-utils"))]
@@ -28,6 +32,8 @@ use crate::shares::coinbase_proof::CoinbaseProof;
 use crate::shares::share_block::{
     ShareBlock, ShareHeader, ShareTransaction, empty_bitcoin_coinbase,
 };
+#[cfg(any(test, feature = "test-utils"))]
+use crate::shares::share_version::ShareVersion;
 #[cfg(any(test, feature = "test-utils"))]
 use crate::shares::transactions::coinbase::build_sharechain_coinbase_transaction;
 #[cfg(any(test, feature = "test-utils"))]
@@ -66,6 +72,8 @@ use crate::pool_difficulty::AsertParent;
 use crate::pool_difficulty::MockPoolDifficulty;
 #[cfg(test)]
 use crate::shares::auxpow::{AuxProof, AuxiliaryTree, Disclosure, TokenLeaf};
+#[cfg(test)]
+use crate::shares::bch_asert::{BchAsert, TickInfo};
 #[cfg(test)]
 use crate::shares::bch_coinbase::BchCoinbase;
 #[cfg(test)]
@@ -251,6 +259,28 @@ impl TestSv2Client {
         })
         .await
         .expect("SV2 handshake timed out")
+    }
+
+    /// Ask for `extensions` right after `SetupConnection.Success`, as a Job
+    /// Declaration or work-selection Mining client of a Bitcoin Cash node
+    /// must for `0x4C54`, and check that every one is granted, in the order
+    /// the node lists its grants.
+    pub(crate) async fn negotiate_extensions(&mut self, request_id: u16, extensions: &[u16]) {
+        self.send(
+            encode_extension_frame(
+                EXTENSIONS_NEGOTIATION,
+                REQUEST_EXTENSIONS,
+                false,
+                &extensions_payload(request_id, extensions),
+            )
+            .unwrap(),
+        )
+        .await;
+        assert_eq!(
+            self.receive_extension(EXTENSIONS_NEGOTIATION, REQUEST_EXTENSIONS_SUCCESS)
+                .await,
+            extensions_payload(request_id, extensions)
+        );
     }
 
     /// Send a frame with a separate first-byte write.
@@ -892,7 +922,6 @@ pub fn test_merge_token_set() -> Arc<TokenSet> {
                 state_hash: [0xaa; 32],
                 target_bits: 0x207f_ffff,
                 max_height: 16,
-                safa: None,
             },
             MergeMinedToken {
                 category: [0x22; 32],
@@ -900,7 +929,6 @@ pub fn test_merge_token_set() -> Arc<TokenSet> {
                 state_hash: [0xbb; 32],
                 target_bits: 0x1f00_ffff,
                 max_height: 16,
-                safa: None,
             },
         ])
         .unwrap(),
@@ -1692,6 +1720,33 @@ pub fn store_test_header_chain(
     store.commit_batch(batch).unwrap();
     hashes.reverse();
     hashes
+}
+
+/// Mark stored headers confirmed in one batch: `hashes`, oldest first, at
+/// consecutive heights from `first_height`. Each gets what readers of the
+/// confirmed chain need, its height entry and its metadata, without
+/// organising the chain, so a test may confirm only the shares it is about.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn confirm_test_headers(
+    chain_store_handle: &ChainStoreHandle,
+    first_height: u32,
+    hashes: &[BlockHash],
+) {
+    let store = chain_store_handle.store_handle().store();
+    let mut batch = Store::get_write_batch();
+    for (height, hash) in (first_height..).zip(hashes) {
+        store.put_confirmed_entry(height, hash, &mut batch).unwrap();
+        let metadata = BlockMetadata {
+            expected_height: Some(height),
+            chain_work: bitcoin::Work::from_hex("0x00").unwrap(),
+            status: Status::BlockValid,
+            chain: ChainMembership::Confirmed,
+        };
+        store
+            .update_block_metadata(hash, &metadata, &mut batch)
+            .unwrap();
+    }
+    store.commit_batch(batch).unwrap();
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -2841,6 +2896,42 @@ pub struct TestShareBlockBuilder {
     weak_ratio: Option<u32>,
     weak_shares: Vec<crate::shares::weak::WeakShare>,
     weak_asking: u16,
+    share_version: ShareVersion,
+}
+
+/// The header of a token share on Bitcoin Cash mainnet after its one-minute
+/// switch, and the tick info of the BCH block it builds on. Its nBits are
+/// what BCHN gives the block after that one.
+///
+/// No release pins mainnet's switch, so the pins still count ten-minute
+/// blocks here and call these nBits over ten times too easy.
+#[cfg(test)]
+pub fn token_share_header_after_mainnet_switch() -> (ShareHeader, TickInfo) {
+    //* A switch after block 1,003,000, on schedule ever since the anchor.
+    let mainnet = BchAsert::MAINNET;
+    let switch_height: i64 = 1_003_000;
+    let height: i64 = 1_005_400;
+    let bch_prev = TickInfo {
+        ticks: 600 * switch_height + 60 * (height - 1 - switch_height),
+        next_interval: 60,
+    };
+    let prev_time =
+        mainnet.anchor_parent_time + bch_prev.ticks - 600 * i64::from(mainnet.anchor_height);
+
+    let mut header = TestShareBlockBuilder::new().build().header;
+    header.bitcoin_header.prev_blockhash = BlockHash::from_byte_array([0x5c; 32]);
+    header.bitcoin_header.bits = mainnet.next_bits(bch_prev, prev_time as u32).unwrap();
+    header.bitcoin_header.time = prev_time as u32 + 60;
+    header.bitcoin_height = height as u64;
+    header.bch_coinbase = Some(BchCoinbase {
+        prefix: Builder::new().push_int(height).into_bytes(),
+        merge_mining: MergeMiningCommitment {
+            root: [0x01; 32],
+            height: 0,
+            salt: 0,
+        },
+    });
+    (header, bch_prev)
 }
 
 /// The donation and fee a test share commits, in its header and in the
@@ -3022,6 +3113,13 @@ impl TestShareBlockBuilder {
         self
     }
 
+    /// Follow and desire these share versions (`shares::share_version`)
+    /// instead of this build's, `ShareVersion::CURRENT`.
+    pub fn share_version(mut self, share_version: ShareVersion) -> Self {
+        self.share_version = share_version;
+        self
+    }
+
     pub fn build(self) -> ShareBlock {
         let default_pubkey_hex =
             "020202020202020202020202020202020202020202020202020202020202020202";
@@ -3072,6 +3170,7 @@ impl TestShareBlockBuilder {
                 weak_shares: self.weak_shares,
                 weak_asking: self.weak_asking,
             },
+            self.share_version,
         )
     }
 }
@@ -3199,6 +3298,7 @@ fn test_share_block(
     band: Option<TestShareBand>,
     payout_level: u8,
     weak: TestShareWeak,
+    share_version: ShareVersion,
 ) -> ShareBlock {
     //* A Bitcoin share carries no payout level.
     let payout_level = match share_owner {
@@ -3244,7 +3344,7 @@ fn test_share_block(
                 fee: cuts.fee,
                 bch_coinbase: None,
                 pool_merge_mining: None,
-                share_version: crate::shares::share_version::ShareVersion::CURRENT,
+                share_version,
                 asert_bits: share_band.asert_bits,
                 wanted_bits: share_band.wanted_bits,
                 band_cap: share_band.band_cap,
@@ -3326,7 +3426,7 @@ fn test_share_block(
         coinbase_proof,
         bch_coinbase: None,
         pool_merge_mining: None,
-        share_version: crate::shares::share_version::ShareVersion::CURRENT,
+        share_version,
         asert_bits: share_band.asert_bits,
         wanted_bits: share_band.wanted_bits,
         band_cap: share_band.band_cap,
@@ -3463,6 +3563,44 @@ pub const TRADE_SELLER_SECRET_KEY: [u8; 32] = [0x5e; 32];
 pub const TRADE_BUYER_SECRET_KEY: [u8; 32] = [0xb7; 32];
 /// The secret whose SHA256 locks both legs of a trade.
 pub const TRADE_SECRET: [u8; 32] = [0x42; 32];
+
+/// What tracing writes while a test holds the guard of [`TestLog::capture`],
+/// for tests that read the log. The capture covers the test's own thread,
+/// which runs every task of a `#[tokio::test]`.
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub struct TestLog(Arc<Mutex<Vec<u8>>>);
+
+#[cfg(test)]
+impl TestLog {
+    /// Capture what this thread logs until the returned guard drops.
+    pub fn capture() -> (Self, DefaultGuard) {
+        let log = Self::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || writer.clone())
+            .with_ansi(false)
+            .finish();
+        (log, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// Everything logged so far.
+    pub fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+#[cfg(test)]
+impl std::io::Write for TestLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// A Bitcoin Cash script machine run opcode by opcode over the actual bytes;
 /// see the module documentation.

@@ -261,7 +261,11 @@ async fn a_heavier_job_commits_to_its_own_bits_and_band() {
     assert_eq!(commitment.wanted_bits, job_band.wanted_bits);
     assert_eq!(commitment.asert_bits, prepared.bits());
     assert_eq!(commitment.band_cap, prepared.band_cap());
-    assert!(coinbase2.contains(&hex::encode(commitment.hash().as_byte_array())));
+    assert!(
+        coinbase2
+            .to_hex()
+            .contains(&hex::encode(commitment.hash().as_byte_array()))
+    );
 }
 
 /// A job at the minimum digests the same bytes as its stored commitment
@@ -289,7 +293,11 @@ async fn a_job_at_the_minimum_commits_to_the_templates_band() {
     assert_eq!(commitment.wanted_bits, prepared.bits());
     assert_eq!(commitment.asert_bits, prepared.bits());
     assert_eq!(commitment.payout_level, prepared.payout_level());
-    assert!(coinbase2.contains(&hex::encode(commitment.hash().as_byte_array())));
+    assert!(
+        coinbase2
+            .to_hex()
+            .contains(&hex::encode(commitment.hash().as_byte_array()))
+    );
 }
 
 /// A miner's own payout level replaces the node's in its job's commitment,
@@ -317,7 +325,11 @@ async fn a_job_commits_to_its_miners_own_payout_level() {
     assert_ne!(prepared.payout_level(), 2);
     assert_eq!(commitment.payout_level, 2);
     assert_eq!(commitment.bits, prepared.bits());
-    assert!(coinbase2.contains(&hex::encode(commitment.hash().as_byte_array())));
+    assert!(
+        coinbase2
+            .to_hex()
+            .contains(&hex::encode(commitment.hash().as_byte_array()))
+    );
 }
 
 /// A heavier job at a miner's own level carries both.
@@ -343,7 +355,11 @@ async fn a_heavier_job_commits_to_its_band_and_its_miners_payout_level() {
     let commitment = tracker.get_job(job_id).unwrap().share_commitment.unwrap();
     assert_eq!(commitment.bits, job_band.bits);
     assert_eq!(commitment.payout_level, 7);
-    assert!(coinbase2.contains(&hex::encode(commitment.hash().as_byte_array())));
+    assert!(
+        coinbase2
+            .to_hex()
+            .contains(&hex::encode(commitment.hash().as_byte_array()))
+    );
 }
 
 /// A job carrying the template's weak shares commits to their count, how
@@ -417,7 +433,11 @@ async fn jobs_commit_to_the_weak_shares_the_template_carries() {
         weak_root(std::slice::from_ref(&weak_share))
     );
     assert_eq!(minimum.weak_shares.as_ref(), &[weak_share]);
-    assert!(minimum_coinbase2.contains(&hex::encode(minimum_commitment.hash().as_byte_array())));
+    assert!(
+        minimum_coinbase2
+            .to_hex()
+            .contains(&hex::encode(minimum_commitment.hash().as_byte_array()))
+    );
     let heavier_commitment = tracker
         .get_job(heavier_job)
         .unwrap()
@@ -425,7 +445,11 @@ async fn jobs_commit_to_the_weak_shares_the_template_carries() {
         .unwrap();
     assert_eq!(heavier_commitment.weak_count, 1);
     assert_eq!(heavier_commitment.weak_asking, 1);
-    assert!(heavier_coinbase2.contains(&hex::encode(heavier_commitment.hash().as_byte_array())));
+    assert!(
+        heavier_coinbase2
+            .to_hex()
+            .contains(&hex::encode(heavier_commitment.hash().as_byte_array()))
+    );
 }
 
 /// The number asking counts the weak shares a share carries: the builder
@@ -499,7 +523,11 @@ async fn a_job_that_asks_commits_its_easier_wanted_bits_at_the_minimum() {
         prepared.session_ceiling_difficulty(Some(asking_band), 500),
         prepared.session_ceiling_difficulty(None, 500)
     );
-    assert!(coinbase2.contains(&hex::encode(commitment.hash().as_byte_array())));
+    assert!(
+        coinbase2
+            .to_hex()
+            .contains(&hex::encode(commitment.hash().as_byte_array()))
+    );
 }
 
 /// Only a job at the minimum makes weak shares: it keeps the template's
@@ -709,7 +737,7 @@ async fn coinbase_part_lengths_are_the_lengths_of_each_miners_job() {
     let (prefix_length, suffix_length) = prepared.coinbase_part_lengths();
     for job in jobs {
         assert_eq!(job.coinbase1.len() / 2, prefix_length);
-        assert_eq!(job.coinbase2.len() / 2, suffix_length);
+        assert_eq!(job.coinbase2.to_hex().len() / 2, suffix_length);
     }
 }
 
@@ -1034,6 +1062,7 @@ async fn test_insert_miner_job_with_none_address() {
         .expect("build should succeed");
 
     let (job_id, coinbase2) = insert_miner_job(&prepared, None, None, None, None, &tracker_handle);
+    let coinbase2 = coinbase2.to_hex();
 
     // Verify nsecs and the commitment output were placed in coinbase2.
     // Format: "08" + 16 hex nsecs + middle + "6a20" + 64 hex hash + 8 hex locktime
@@ -1180,6 +1209,12 @@ async fn each_miner_s_job_carries_the_root_of_their_own_leaves() {
     );
     let first_job = tracker_handle.get_job(first_id).unwrap();
     let second_job = tracker_handle.get_job(second_id).unwrap();
+    // Each has its own token root in output 0, and one copy of the payouts.
+    assert!(
+        first_job
+            .coinbase2
+            .shares_payouts_with(&second_job.coinbase2)
+    );
 
     let first_tokens = first_job.merge_tokens.as_ref().unwrap();
     let first_coinbase = job_coinbase(&first_job);

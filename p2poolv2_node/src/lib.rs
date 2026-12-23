@@ -23,7 +23,8 @@ use p2poolv2_lib::accounting::payout::{
 use p2poolv2_lib::accounting::stats::metrics;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::config::{
-    BitcoinCashNetwork, Chain, Config, PoolMode, TemplateProvider, TemplateSource,
+    BitcoinCashNetwork, Chain, Config, PoolMode, RETIRED_SV2_BACKWARD_COMPATIBLE_KEY,
+    TemplateProvider, TemplateSource,
 };
 use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
@@ -230,6 +231,11 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             return Err(ExitCode::FAILURE);
         }
     };
+    if config.ignored_sv2_backward_compatible {
+        warn!(
+            "[stratum] {RETIRED_SV2_BACKWARD_COMPATIBLE_KEY} is ignored: it is no longer a setting. A Bitcoin Cash node always requires the large templates extension (0x4C54) of its Job Declaration and work-selection Mining clients and of its Template Provider, and logs a warning naming each one it refuses. Remove {RETIRED_SV2_BACKWARD_COMPATIBLE_KEY} from the config."
+        );
+    }
     let exit_sender = watch::Sender::new(ShutdownReason::None);
     let sig_handle = setup_signal_handler(exit_sender.clone());
 

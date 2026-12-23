@@ -6,15 +6,19 @@ use super::block_template::{BlockTemplate, parse_flags};
 #[cfg(test)]
 use super::coinbase::build_bitcoin_coinbase_transaction;
 use super::coinbase::{
-    LOCKTIME_LENGTH, build_coinbase, check_bch_coinbase_limit, get_timestamp_bytes, split_coinbase,
+    LOCKTIME_LENGTH, SHA256_BLOCK_SIZE, build_coinbase, check_bch_coinbase_limit,
+    get_timestamp_bytes, split_coinbase,
 };
 use super::coinbase_tag::ShareChainId;
 use super::error::WorkError;
 use super::gbt::build_merkle_branches_for_template;
 use super::merge_tokens::{MinerTokenJob, TokenSet};
+use super::tracker::coinbase2::Coinbase2;
 use super::tracker::{JobDetails, JobId, JobTracker};
 use crate::accounting::CoinbasePayouts;
-use crate::accounting::payout::coinbase_budget::{PayoutSplit, bch_split_for_commitment};
+use crate::accounting::payout::coinbase_budget::{
+    PayoutSplit, TREE_OUTPUT_BYTES, bch_split_for_commitment,
+};
 use crate::accounting::payout::payout_distribution::build_pplns_outputs;
 use crate::accounting::payout::payout_levels::PplnsWeights;
 use crate::accounting::payout::payout_tree::PayoutTree;
@@ -150,7 +154,7 @@ fn merge_mining_root_offset(
 fn split_coinbase2(
     coinbase2: &str,
     dummy_commitment_hex: &str,
-) -> Result<(String, String), WorkError> {
+) -> Result<(Arc<str>, String), WorkError> {
     let minimum_length = NSECS_PUSH_HEX_LENGTH
         + COMMITMENT_SCRIPT_OPCODES_HEX.len()
         + COMMITMENT_HASH_HEX_LENGTH
@@ -174,7 +178,7 @@ fn split_coinbase2(
     }
 
     Ok((
-        coinbase2[NSECS_PUSH_HEX_LENGTH..commitment_start].to_string(),
+        Arc::from(&coinbase2[NSECS_PUSH_HEX_LENGTH..commitment_start]),
         coinbase2[locktime_start..].to_string(),
     ))
 }
@@ -209,6 +213,19 @@ type AloneVariants = HashMap<(ScriptBuf, Option<u16>), Arc<PreparedNotifyParams>
 /// so the payout scripts clients choose cannot grow a live template
 /// without bound: the token and channel limits bound tokens, not these.
 const MAX_PAYING_SHARE_ALONE_VARIANTS: usize = 64;
+
+/// The most bytes a miner's own coinbase takes beyond the node's when the
+/// window paid no entry and each miner's coinbase pays that miner alone
+/// ([`PreparedNotifyParams::for_miner`]).
+///
+/// The operator's fee is a payee of both, so the miner's has at most two
+/// outputs the node's has not, their payout and their donation, neither
+/// larger than a P2SH32 output, as the tree output is. Both are padded to
+/// whole SHA256 blocks before the share commitment, so they differ by whole
+/// blocks. In every other window a miner's coinbase carries the node's own
+/// payouts, whatever donation they chose, and is the node's size.
+const PAYING_SHARE_ALONE_GROWTH: u64 =
+    (2 * TREE_OUTPUT_BYTES).next_multiple_of(SHA256_BLOCK_SIZE) as u64;
 
 /// Rebuilder for a Bitcoin Cash window that paid no entry
 /// (`WindowError::PaysNoEntry`): the coinbase pays only the paying share
@@ -357,7 +374,8 @@ pub struct PreparedNotifyParams {
     coinbase1: String,
     /// Coinbase2 hex between the nsecs push and the commitment hash bytes:
     /// [pool_sig][sequence][outputs..][padding output][commitment output header]
-    coinbase2_middle: String,
+    /// Every job built on these params shares it ([`Coinbase2`]).
+    coinbase2_middle: Arc<str>,
     /// Coinbase2 hex after the commitment hash bytes: the locktime.
     coinbase2_locktime: String,
     /// Merkle branches for the template transactions (excluding coinbase).
@@ -1402,15 +1420,22 @@ impl PreparedNotifyParamsBuilder {
     }
 
     /// How many bytes a Bitcoin Cash block on this builder's template, with
-    /// the coinbase its jobs carry, is over the block size limit; `None`
-    /// when it fits, on Bitcoin, and for a template the pool never trims
-    /// ([`BlockTemplate::bch_block_excess`]).
+    /// the largest coinbase a miner's job on it carries, is over the block
+    /// size limit; `None` when it fits, on Bitcoin, and for a template the
+    /// pool never trims ([`BlockTemplate::bch_block_excess`]). The largest is
+    /// the node's own, and [`PAYING_SHARE_ALONE_GROWTH`] more when the window
+    /// paid no entry.
     pub fn bch_block_excess(&self) -> Result<Option<u64>, WorkError> {
         if !self.include_merge_mining {
             return Ok(None);
         }
+        let growth = if self.pays_paying_share_alone {
+            PAYING_SHARE_ALONE_GROWTH
+        } else {
+            0
+        };
         let (coinbase, _) = self.placeholder_coinbase()?;
-        Ok(self.template.bch_block_excess(&coinbase))
+        Ok(self.template.bch_block_excess(&coinbase, growth))
     }
 
     /// Build the PreparedNotifyParams by constructing the coinbase transaction
@@ -1752,28 +1777,33 @@ fn get_commitment_hex(
     hex::encode(digest.as_byte_array())
 }
 
-/// Build a per-miner coinbase2 hex from the commitment hash, a fresh
-/// timestamp, and the static middle and locktime.
+/// Build a per-miner coinbase2 from the commitment hash, a fresh timestamp,
+/// and the middle and locktime every miner shares.
+///
+/// With `merge_mining` the miner's own output 0 fields replace those at that
+/// hex offset of the middle. Only the hex up to there is the miner's own; the
+/// payouts after it stay shared.
 fn build_per_miner_coinbase2(
     commitment_hash_hex: &str,
     nsecs: u64,
-    coinbase2_middle: &str,
+    coinbase2_middle: &Arc<str>,
+    merge_mining: Option<(usize, &str)>,
     coinbase2_locktime: &str,
-) -> String {
+) -> Coinbase2 {
     // nsecs push: 0x08 opcode + 8 bytes LE
-    let nsecs_bytes = nsecs.to_le_bytes();
-    let mut coinbase2 = String::with_capacity(
-        NSECS_PUSH_HEX_LENGTH
-            + coinbase2_middle.len()
-            + COMMITMENT_HASH_HEX_LENGTH
-            + coinbase2_locktime.len(),
-    );
-    coinbase2.push_str("08");
-    coinbase2.push_str(&hex::encode(nsecs_bytes));
-    coinbase2.push_str(coinbase2_middle);
-    coinbase2.push_str(commitment_hash_hex);
-    coinbase2.push_str(coinbase2_locktime);
-    coinbase2
+    let mut head = format!("08{}", hex::encode(nsecs.to_le_bytes()));
+    let mut shared_start = 0;
+    if let Some((offset, fields)) = merge_mining {
+        head.push_str(&coinbase2_middle[..offset]);
+        head.push_str(fields);
+        shared_start = offset + fields.len();
+    }
+    Coinbase2::new(
+        head,
+        Arc::clone(coinbase2_middle),
+        shared_start,
+        format!("{commitment_hash_hex}{coinbase2_locktime}"),
+    )
 }
 
 /// Insert one miner's job for `prepared` into the tracker.
@@ -1810,7 +1840,7 @@ pub(crate) fn insert_miner_job(
     job_band: Option<JobBand>,
     payout_level: Option<u8>,
     tracker_handle: &JobTracker,
-) -> (JobId, String) {
+) -> (JobId, Coinbase2) {
     let fresh_time = SystemTimeProvider.seconds_since_epoch() as u32;
 
     let nsecs = get_timestamp_bytes(&SystemTimeProvider);
@@ -1905,21 +1935,19 @@ pub(crate) fn insert_miner_job(
 
     // Output 0 carries this miner's root, or the empty commitment without a
     // payout to bind their leaves to.
-    let miner_middle = prepared.merge_mining_offset.map(|offset| {
-        let mut middle = prepared.coinbase2_middle.clone();
-        let fields =
-            merge_mining_root_fields(&pool_merge_mining.unwrap_or(MergeMiningCommitment::EMPTY));
-        middle.replace_range(offset..offset + fields.len(), &fields);
-        middle
+    let miner_root = prepared.merge_mining_offset.map(|offset| {
+        let commitment = pool_merge_mining.unwrap_or(MergeMiningCommitment::EMPTY);
+        (offset, merge_mining_root_fields(&commitment))
     });
 
     // Build per-miner coinbase2
     let coinbase2 = build_per_miner_coinbase2(
         &commitment_hash_hex,
         nsecs,
-        miner_middle
-            .as_deref()
-            .unwrap_or(&prepared.coinbase2_middle),
+        &prepared.coinbase2_middle,
+        miner_root
+            .as_ref()
+            .map(|(offset, fields)| (*offset, fields.as_str())),
         &prepared.coinbase2_locktime,
     );
 
@@ -2000,7 +2028,7 @@ pub(crate) fn build_notify_with_job_id(
     );
     notify_json.replace_range(
         prepared.coinbase2_offset..prepared.coinbase2_offset + prepared.coinbase2_placeholder_len,
-        &coinbase2,
+        &coinbase2.to_hex(),
     );
 
     Ok((notify_json, job_id))

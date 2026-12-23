@@ -7,8 +7,8 @@
 use std::collections::HashSet;
 
 use crate::{
-    BigInt, LOCKTIME_THRESHOLD, MAX_COINBASE_BRANCH, MAX_SPLIT_BPS, MAX_TREE_HEIGHT,
-    MIN_SHARE_SATS, expand_token_target,
+    BigInt, Economics, LEGACY_STATE_BYTES, LOCKTIME_THRESHOLD, MARKET_MIN_SHARE_SATS,
+    MAX_COINBASE_BRANCH, MAX_SPLIT_BPS, MAX_TREE_HEIGHT, STATE_BYTES, expand_token_target,
 };
 
 /// Decode a strictly hexadecimal field and optionally require its byte length.
@@ -47,34 +47,66 @@ pub struct State {
     pub thread: u32,
     pub height: u32,
     pub target_bits: u32,
-    pub ref_bits: u32,
+    /// Present only on the retired 2026-10-29 market covenant (16-byte state).
+    pub ref_bits: Option<u32>,
 }
 
-/// Encode the four little-endian u32 fields of a thread's NFT commitment.
+/// Encode the little-endian u32 fields of a thread's NFT commitment: 12 bytes
+/// for this covenant (`ref_bits: None`) or 16 bytes for the retired market
+/// covenant (`ref_bits: Some(_)`).
 pub fn encode_state(state: &State) -> Result<Vec<u8>, String> {
     if state.height >= LOCKTIME_THRESHOLD {
         return Err("state height must be a block height".into());
     }
     expand_token_target(state.target_bits)?;
-    let mut bytes = Vec::with_capacity(16);
+    let length = if state.ref_bits.is_some() {
+        LEGACY_STATE_BYTES
+    } else {
+        STATE_BYTES
+    };
+    let mut bytes = Vec::with_capacity(length);
     bytes.extend_from_slice(&state.thread.to_le_bytes());
     bytes.extend_from_slice(&state.height.to_le_bytes());
     bytes.extend_from_slice(&state.target_bits.to_le_bytes());
-    bytes.extend_from_slice(&state.ref_bits.to_le_bytes());
+    if let Some(ref_bits) = state.ref_bits {
+        bytes.extend_from_slice(&ref_bits.to_le_bytes());
+    }
     Ok(bytes)
 }
 
-/// Decode exactly 16 bytes of thread state, preserving all raw fields.
+/// Decode a 12-byte thread state (this covenant) or 16-byte thread state
+/// (retired market covenant), preserving all raw fields.
 pub fn decode_state(bytes: &[u8]) -> Result<State, String> {
-    if bytes.len() != 16 {
-        return Err("a thread state is 16 bytes".into());
-    }
+    let ref_bits = match bytes.len() {
+        STATE_BYTES => None,
+        LEGACY_STATE_BYTES => Some(read_uint32(bytes, 12)),
+        _ => {
+            return Err(
+                "a thread state is 12 bytes (or 16 for the retired market covenant)".into(),
+            );
+        }
+    };
     Ok(State {
         thread: read_uint32(bytes, 0),
         height: read_uint32(bytes, 4),
         target_bits: read_uint32(bytes, 8),
-        ref_bits: read_uint32(bytes, 12),
+        ref_bits,
     })
+}
+
+/// Decode a thread state enforcing the exact commitment width required by
+/// `economics`: 12 bytes for [`Economics::Halving`] and 16 bytes for
+/// [`Economics::Market`].
+pub fn decode_state_for(economics: &Economics, bytes: &[u8]) -> Result<State, String> {
+    match (economics, bytes.len()) {
+        (Economics::Halving(_), STATE_BYTES) | (Economics::Market { .. }, LEGACY_STATE_BYTES) => {
+            decode_state(bytes)
+        }
+        (Economics::Halving(_), _) => Err("a thread state is 12 bytes".into()),
+        (Economics::Market { .. }, _) => {
+            Err("the retired market covenant thread state is 16 bytes".into())
+        }
+    }
 }
 
 /// Category slot from SHA256(02 || salt_le || category), modulo 2^height.
@@ -330,29 +362,43 @@ pub struct Shares {
     pub fee: u64,
 }
 
-/// Split the reward donation-first, returning sub-threshold shares to the miner.
+/// Split the reward donation-first: `d = R * d_bps / 10000`, then
+/// `f = (R - d) * f_bps / 10000`, and the miner keeps the rest. Every share
+/// above 0 is paid; with no market there is no price to call one too small.
 /// Rates must have been checked as canonical basis-point values (at most 10,000).
-pub fn split_shares(
-    reward: u64,
-    donation_bps: u16,
-    fee_bps: u16,
-    numerator: u128,
-    tokens: u64,
-) -> Shares {
+pub fn split_shares(reward: u64, donation_bps: u16, fee_bps: u16) -> Shares {
     assert!(
         donation_bps <= MAX_SPLIT_BPS && fee_bps <= MAX_SPLIT_BPS,
         "canonical split rates required"
     );
     let donation = (u128::from(reward) * u128::from(donation_bps) / 10_000) as u64;
     let fee = (u128::from(reward - donation) * u128::from(fee_bps) / 10_000) as u64;
+    Shares {
+        miner: reward - donation - fee,
+        donation,
+        fee,
+    }
+}
+
+/// [`split_shares`] as the retired market covenant computed them: a share
+/// worth less than 1,000 satoshis at the AMM price `share * numerator /
+/// tokens` (`numerator` its cash plus virtual reserve) went to the miner.
+pub fn market_split_shares(
+    reward: u64,
+    donation_bps: u16,
+    fee_bps: u16,
+    numerator: u128,
+    tokens: u64,
+) -> Shares {
+    let shares = split_shares(reward, donation_bps, fee_bps);
     let keep = |share: u64| {
         let valuable = u128::from(share)
             .checked_mul(numerator)
-            .is_none_or(|value| value >= u128::from(tokens) * u128::from(MIN_SHARE_SATS));
+            .is_none_or(|value| value >= u128::from(tokens) * u128::from(MARKET_MIN_SHARE_SATS));
         if tokens > 0 && valuable { share } else { 0 }
     };
-    let donation = keep(donation);
-    let fee = keep(fee);
+    let donation = keep(shares.donation);
+    let fee = keep(shares.fee);
     Shares {
         miner: reward - donation - fee,
         donation,
