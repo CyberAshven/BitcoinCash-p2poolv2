@@ -263,8 +263,9 @@ the pool's own jobs it keeps: the pool still sends the channel its own job
 at every share-chain move, and those do not push a declared job out. A
 declared job stays until eight newer declared jobs are installed, until its
 Bitcoin Cash parent is two blocks back, or until the job tracker drops it,
-which keeps a job for at least 15 minutes. A share on a job that is gone
-gets `stale-share`.
+which keeps a job for at least 15 minutes while its channel does. A job the
+channel drops leaves the tracker with it. A share on a job that is gone gets
+`stale-share`.
 
 Once a job is active, its target and credited difficulty stay fixed.
 Vardiff and `UpdateChannel` change later jobs. Device maximum targets apply

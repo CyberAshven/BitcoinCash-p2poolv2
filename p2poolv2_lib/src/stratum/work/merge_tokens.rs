@@ -312,6 +312,12 @@ impl MinerTokenJob {
             .collect()
     }
 
+    /// Whether a header whose hash is `block_hash` meets the target of any of
+    /// these tokens. [`Self::wins`] proves it.
+    pub(crate) fn is_won_by(&self, block_hash: &bitcoin::BlockHash) -> bool {
+        self.entries.iter().any(|entry| entry.is_won_by(block_hash))
+    }
+
     /// The proofs of the tokens a share won: `header`, mined on `coinbase`
     /// at index 0 of `coinbase_branch`, has a hash meeting their target.
     ///
