@@ -286,7 +286,7 @@ below are in that directory unless a file is given.
       `node_regtest_out_of_band_another_pool_node_mines_what_one_announces`.)
 - [x] Message tag or protocol-version bump, so old nodes ignore it. (PR #297:
       message version 2, sent only to peers whose handshake gives it, so the
-      protocol string stays; porting specification `sharechain-spec-4`.)
+      protocol string stays; porting specification `sharechain-spec-5`.)
 - [x] Tor and I2P: fetch and ban on the overlay the announcement used; no
       clearnet retry; I2P timeouts never apply to share relay. (PR #297: the
       bytes are asked for on the connection the note came on, and a note names

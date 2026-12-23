@@ -16,7 +16,7 @@ of difference makes the share invalid. How the weights and amounts are
 computed is in [07-pplns-accounting.md](07-pplns-accounting.md); this
 section takes the canonical payee list as input.
 
-Source of truth: commit `1224d8ac` (branch `alpha`). All paths are relative
+Source of truth: commit `b486e74f` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Overview
@@ -41,9 +41,9 @@ commitment ends a coinbase from a SHA256 midstate of the prefix, the
 commitment hash and the lock time, without seeing the payouts (section 8).
 
 The builder is `build_coinbase` (`lib/stratum/work/coinbase.rs:349`). The
-job producer calls it from `lib/stratum/work/prepared_notify.rs:1385`; the
+job producer calls it from `lib/stratum/work/prepared_notify.rs:1401`; the
 validator calls it from `rebuild_bitcoin_coinbase`
-(`lib/shares/validation/mod.rs:1919`). A declared (miner-built) job uses
+(`lib/shares/validation/mod.rs:1947`). A declared (miner-built) job uses
 `build_declared_coinbase` (`lib/stratum/work/coinbase.rs:417`), which shares
 the same output layout.
 
@@ -51,12 +51,12 @@ the same output layout.
 
 | Field | Value | Citation |
 |---|---|---|
-| version | 2 (`02000000`) | `Version::TWO` at `lib/shares/validation/mod.rs:1963` and `lib/stratum/work/coinbase.rs:433` |
+| version | 2 (`02000000`) | `Version::TWO` at `lib/shares/validation/mod.rs:1991` and `lib/stratum/work/coinbase.rs:433` |
 | input count | 1 | `build_coinbase`, `lib/stratum/work/coinbase.rs:397` |
 | prevout | txid 32 zero bytes, index `0xffffffff` | `lib/stratum/work/coinbase.rs:397-405` |
 | sequence | `0xfffffffe` (`feffffff`) | `BIP54_COINBASE_SEQUENCE`, `lib/stratum/work/coinbase.rs:40` |
 | lock time | Bitcoin Cash height − 1, as a 4-byte little-endian block height | `lib/stratum/work/coinbase.rs:390` |
-| witness | none; Bitcoin Cash has no SegWit | `validate_no_bch_witness_commitment`, `lib/shares/validation/mod.rs:1084` |
+| witness | none; Bitcoin Cash has no SegWit | `validate_no_bch_witness_commitment`, `lib/shares/validation/mod.rs:1033` |
 
 A peer MUST serialize the coinbase in the legacy (non-witness) format. The
 height is the Bitcoin Cash block height the share header carries
@@ -65,7 +65,7 @@ below 1 cannot produce a lock time and the build MUST fail
 (`lib/stratum/work/coinbase.rs:390`, `lib/shares/coinbase_proof.rs:217-228`).
 
 A Bitcoin Cash coinbase MUST NOT carry a BIP141 witness commitment output
-(`validate_no_bch_witness_commitment`, `lib/shares/validation/mod.rs:1084`).
+(`validate_no_bch_witness_commitment`, `lib/shares/validation/mod.rs:1033`).
 
 ## 3. The scriptSig
 
@@ -78,7 +78,7 @@ exactly five data pushes, in this order (`build_coinbase`,
 | # | Item | Encoding | Size |
 |---|---|---|---|
 | 1 | BIP34 height | minimal script number push (`push_int`), e.g. `02 fa01` for 506 | 4 bytes on mainnet heights |
-| 2 | aux flags | one push of the template's `coinbaseaux.flags` bytes; an empty or absent value becomes the 1-byte push `01 00` | `parse_flags`, `lib/stratum/work/block_template.rs:557` |
+| 2 | aux flags | one push of the template's `coinbaseaux.flags` bytes; an empty or absent value becomes the 1-byte push `01 00` | `parse_flags`, `lib/stratum/work/block_template.rs:562` |
 | 3 | extranonce | `0c` then 12 bytes: extranonce1 (4) then extranonce2 (8) | `EXTRANONCE1_SIZE` `lib/stratum/session.rs:17`, `EXTRANONCE2_SIZE` `lib/stratum/session.rs:19` |
 | 4 | nanosecond timestamp | `08` then a u64 little-endian | `lib/stratum/work/coinbase.rs:382` |
 | 5 | pool signature | one push of the coinbase tag, at most 64 bytes; an empty tag is pushed as `00` | `MAX_COINBASE_TAG_BYTES`, `p2poolv2_coinbase_tag/src/lib.rs:57` |
@@ -117,7 +117,7 @@ declared coinbase in its header (`BchCoinbase`,
   height (`BchCoinbase::validate`, `lib/shares/bch_coinbase.rs:26-38`).
 - `merge_mining`: the declared CTMM commitment (section 4.1). It MUST pass
   the format checks of section 4.1 (`MergeMiningCommitment::validate`,
-  `lib/shares/merge_mining.rs:97`).
+  `lib/shares/merge_mining.rs:98`).
 
 `BchCoinbase::validate` also requires the height to be at least 1 and
 height − 1 to be below 500,000,000, a valid block-height lock time: the
@@ -152,7 +152,7 @@ There is no separate donation or fee output on Bitcoin Cash. Donation and
 operator fee recipients are payees like any other: they are credited in
 the PPLNS weights ([07-pplns-accounting.md](07-pplns-accounting.md),
 section 8) and take their place in the canonical order
-(`append_hybrid_distribution` doc, `lib/accounting/payout/coinbase_budget.rs:206-208`;
+(`append_hybrid_distribution` doc, `lib/accounting/payout/coinbase_budget.rs:216-218`;
 `build_pplns_outputs`, `lib/accounting/payout/payout_distribution.rs:177`).
 
 The builder MUST fail when there are no direct payout outputs
@@ -167,7 +167,7 @@ is empty.
 Every Bitcoin Cash share coinbase carries this record at output 0, even
 when no token is merge-mined (`place_merge_mining_output`,
 `lib/stratum/work/coinbase.rs:331`; the validator always passes it on
-Bitcoin Cash, `lib/shares/validation/mod.rs:1961`).
+Bitcoin Cash, `lib/shares/validation/mod.rs:1989`).
 
 | Offset in output | Bytes | Value |
 |---|---|---|
@@ -175,22 +175,22 @@ Bitcoin Cash, `lib/shares/validation/mod.rs:1961`).
 | 8 | 1 | script length `2c` (44) |
 | 9 | 1 | `6a` OP_RETURN |
 | 10 | 1 | `2a` push 42 |
-| 11 | 4 | `CTMM` (`43 54 4d 4d`), `MERGE_MINING_MAGIC`, `lib/shares/merge_mining.rs:47` |
-| 15 | 1 | `02`, `MERGE_MINING_VERSION`, `lib/shares/merge_mining.rs:50` |
+| 11 | 4 | `CTMM` (`43 54 4d 4d`), `MERGE_MINING_MAGIC`, `lib/shares/merge_mining.rs:48` |
+| 15 | 1 | `02`, `MERGE_MINING_VERSION`, `lib/shares/merge_mining.rs:51` |
 | 16 | 32 | aux tree root, as hashed (never byte-reversed) |
-| 48 | 1 | tree height `h`, at most 16 (`MAX_MERGE_MINING_TREE_HEIGHT`, `lib/shares/merge_mining.rs:53`) |
+| 48 | 1 | tree height `h`, at most 16 (`MAX_MERGE_MINING_TREE_HEIGHT`, `lib/shares/merge_mining.rs:54`) |
 | 49 | 4 | salt, u32 little-endian |
 
-Sizes: `MERGE_MINING_PAYLOAD_LENGTH` 42 (`lib/shares/merge_mining.rs:57`),
-`MERGE_MINING_OUTPUT_LENGTH` 53 (`lib/shares/merge_mining.rs:65`); payload
-layout in `payload`, `lib/shares/merge_mining.rs:109`.
+Sizes: `MERGE_MINING_PAYLOAD_LENGTH` 42 (`lib/shares/merge_mining.rs:58`),
+`MERGE_MINING_OUTPUT_LENGTH` 53 (`lib/shares/merge_mining.rs:66`); payload
+layout in `payload`, `lib/shares/merge_mining.rs:110`.
 
 Which commitment is used (`merge_mining_commitment`,
 `lib/shares/share_block/mod.rs:362`): the declared coinbase's if the header
 has one, else the header's `pool_merge_mining` if present, else the exact
 empty commitment (root all zeros, `h` = 0, salt 0). A commitment MUST have
 `h` ≤ 16, and a zero root is allowed only as the exact empty commitment
-(`validate`, `lib/shares/merge_mining.rs:98`).
+(`validate`, `lib/shares/merge_mining.rs:99`).
 
 The empty record serializes as:
 
@@ -215,7 +215,7 @@ Each payee's output size is 8 + CompactSize(script length) + script length
 P2PKH, 32 for P2SH20, 44 for P2SH32.
 
 How many payees are paid directly (`direct_payee_count`,
-`lib/accounting/payout/coinbase_budget.rs:364`):
+`lib/accounting/payout/coinbase_budget.rs:374`):
 
 ```text
 budget = coinbase_limit - 367                 # BCH_COINBASE_BYTES_BESIDE_PAYOUTS
@@ -231,7 +231,7 @@ The first payee that does not fit (the straddler) and every payee after it
 go to the tree, even when a later, smaller output would fit the bytes left.
 
 `BCH_COINBASE_BYTES_BESIDE_PAYOUTS` is 51 + 100 + 2 + 53 + 44 + 74 + 43 =
-367 (`lib/accounting/payout/coinbase_budget.rs:81`): fixed fields with a
+367 (`lib/accounting/payout/coinbase_budget.rs:82`): fixed fields with a
 one-byte output count (51), the largest scriptSig (100), two more
 output-count bytes past 253 outputs (2), the CTMM record (53), the tree
 output (44), the largest padding (74) and the commitment (43).
@@ -292,16 +292,16 @@ sections 10 and 11. The rules that shape the coinbase are:
 
 - The amount split is the coinbase's whole value. A validator uses the sum
   of the outputs of the coinbase the share carries
-  (`bitcoin_coinbase_value`, `lib/shares/validation/mod.rs:481`), which
+  (`bitcoin_coinbase_value`, `lib/shares/validation/mod.rs:452`), which
   MUST NOT exceed `MAX_MONEY`. A producer uses the template's
-  `coinbasevalue` (`lib/stratum/work/notify.rs:92`).
+  `coinbasevalue` (`lib/stratum/work/notify.rs:94`).
 - Each payee gets `floor(value × weight / total_weight)`, computed in 256
   bits. The remainder goes to the last payee in canonical order, the one
   with the largest weight (`canonical_payees`,
-  `lib/accounting/payout/coinbase_budget.rs:268`).
+  `lib/accounting/payout/coinbase_budget.rs:278`).
 - Payees below their payout level are then paid by a draw; a drawn payee
   that wins 0 gets no output (`draw_payout_levels`,
-  `lib/accounting/payout/coinbase_budget.rs:318`).
+  `lib/accounting/payout/coinbase_budget.rs:328`).
 - Dust is only handled in the tree: tree payees whose net amount at
   3,000 satoshis per 1,000 bytes is below dust are merged into the last
   tree payee (section
@@ -327,7 +327,7 @@ section 5.
 
 | Constant | Value | Citation |
 |---|---|---|
-| fan-out | 500 outputs per node | `BCH_PAYOUT_TREE_FAN_OUT`, `lib/accounting/payout/payout_tree.rs:48` |
+| fan-out | 500 outputs per node | `BCH_PAYOUT_TREE_FAN_OUT`, `lib/accounting/payout/payout_tree.rs:51` |
 | fee rate unit | satoshis per 1,000 bytes, as BCHN's `-minrelaytxfee` | `FEE_RATE_BYTES`, `lib/accounting/payout/payout_tree.rs:55` |
 | fee rates | 1,000, 2,000 and 3,000 (1, 2 and 3 satoshis per byte) | `BCH_TREE_FEE_RATES`, `lib/accounting/payout/payout_tree.rs:59` |
 | node tx version | 2 | `NODE_TRANSACTION_VERSION`, `lib/shares/bch_payout_covenant.rs:70` |
@@ -335,7 +335,7 @@ section 5.
 | node input sequence | `0xffffffff` | `NODE_SEQUENCE`, `lib/shares/bch_payout_covenant.rs:76` |
 | filler | 8 zero bytes per node output | `FILLER_BYTES_PER_OUTPUT`, `lib/shares/bch_payout_covenant.rs:85` |
 | covenant version | 1 | `NODE_COVENANT_VERSION`, `lib/shares/bch_payout_covenant.rs:90` |
-| rule tag | `payout-hybrid-t3072-f500-r1to3-z8-cov1` | `bch_payout_rule_tag`, `lib/accounting/payout/coinbase_budget.rs:102` |
+| rule tag | `payout-hybrid-t3072-f500-r1to3-z8-cov1` | `bch_payout_rule_tag`, `lib/accounting/payout/coinbase_budget.rs:108` |
 
 ### 6.2 Shape
 
@@ -343,23 +343,23 @@ Split the tree payees, in canonical order, into chunks of 500; each chunk
 is a node. If more than one node results, split the nodes the same way,
 and repeat until one root remains. Nodes are numbered root first, then
 each lower level in order (`TreeShape::for_payees`,
-`lib/accounting/payout/payout_tree.rs:137`). 500 payees give one node; 501
+`lib/accounting/payout/payout_tree.rs:145`). 500 payees give one node; 501
 give a root and two nodes; 250,001 give 1 + 2 + 501 nodes
-(`lib/accounting/payout/payout_tree/tests.rs:106-131`).
+(`lib/accounting/payout/payout_tree/tests.rs:107-132`).
 
 ### 6.3 Dust merging
 
 Before building, with R = 3,000 (`merge_dust_payees`,
-`lib/accounting/payout/payout_tree.rs:423`):
+`lib/accounting/payout/payout_tree.rs:437`):
 
 1. Compute the shape and each node transaction's serialized size from a
    placeholder transaction: zero values, zero hashes, the root with three
    hashes and every other node with one (`node_sizes`,
-   `lib/accounting/payout/payout_tree.rs:375`).
+   `lib/accounting/payout/payout_tree.rs:383`).
 2. `shared = ceil(R × (Σ node sizes − Σ payee output sizes) / (1000 × payee_count))`
-   (`shared_fee`, `lib/accounting/payout/payout_tree.rs:404`).
+   (`shared_fee`, `lib/accounting/payout/payout_tree.rs:418`).
 3. `net(p) = max(0, p.amount − (ceil(R × output_size(p) / 1000) + shared))`
-   (`net_amount`, `lib/accounting/payout/payout_tree.rs:413`).
+   (`net_amount`, `lib/accounting/payout/payout_tree.rs:427`).
 4. Every payee except the last whose `net < dust(p)` is removed and its
    amount added to the last payee. If any was removed, go back to step 1
    with the new list.
@@ -369,9 +369,9 @@ Before building, with R = 3,000 (`merge_dust_payees`,
 ### 6.4 Node values and outputs
 
 The tree value V is the sum of the tree payees' amounts before merging
-(`PayoutTree::build`, `lib/accounting/payout/payout_tree.rs:247`). For each
+(`PayoutTree::build`, `lib/accounting/payout/payout_tree.rs:255`). For each
 fee rate R in [1000, 2000, 3000], build every node from the last to the root
-(`build_variant`, `lib/accounting/payout/payout_tree.rs:453`):
+(`build_variant`, `lib/accounting/payout/payout_tree.rs:467`):
 
 - A payee output pays `net(p)` at rate R, to the payee's script.
 - A child-node output pays that child's node value, to the child's P2SH32
@@ -435,14 +435,14 @@ The node output script is P2SH32: `aa 20 <HASH256(redeem script)> 87`
 (`script_hash`, `lib/shares/bch_payout_covenant.rs:257`; `p2sh32_script`,
 `lib/shares/bch_htlc.rs:260`). The coinbase's tree output is the root's:
 value V, 44 bytes in all (`root_output`,
-`lib/accounting/payout/payout_tree.rs:290`;
+`lib/accounting/payout/payout_tree.rs:298`;
 `the_root_output_is_p2sh32_and_holds_the_tree_value`,
-`lib/accounting/payout/payout_tree/tests.rs:398`).
+`lib/accounting/payout/payout_tree/tests.rs:404`).
 
 A node is spent by a version-2 transaction with one input (sequence
 `0xffffffff`, unlocking bytecode `<Z zero bytes> <redeem script>`, both
 pushed minimally), the node's outputs, and lock time 0 (`node_transaction`,
-`lib/accounting/payout/payout_tree.rs:351`).
+`lib/accounting/payout/payout_tree.rs:359`).
 
 ## 7. The share commitment
 
@@ -463,7 +463,7 @@ items. Field meanings are in [03-share-format.md](03-share-format.md).
 | 7 | `fee_address` | optional address string | same |
 | 8 | `fee` | u16, 0 when absent | same |
 | 9 | `share_witness_root` | 32 bytes | same |
-| 10 | share version | `22`, version u32, desired version u32 | `append_share_version`, `lib/shares/share_commitment.rs:162`; `lib/shares/share_version.rs:91` |
+| 10 | share version | `22`, version u32, desired version u32 | `append_share_version`, `lib/shares/share_commitment.rs:162`; `lib/shares/share_version.rs:133` |
 | 11 | band | `24`, `wanted_bits` u32, `band_cap` u32, `asert_bits` u32 | `append_band`, `lib/shares/share_commitment.rs:175` |
 | 12 | payout level | `25`, level u8 | `append_payout_level`, `lib/shares/share_commitment.rs:198` |
 | 13 | weak shares | `26`, `weak_ratio` u32, `weak_count` u16, `weak_asking` u16, `weak_root` 32 bytes | `append_weak_shares`, `lib/shares/share_commitment.rs:211` |
@@ -500,7 +500,7 @@ carries the block hash, which does not exist until the work is done.
 
 The body check recomputes the root from the share body and requires the
 root the coinbase proof carries (`validate_body_matches_header`,
-`lib/shares/validation/mod.rs:2037`).
+`lib/shares/validation/mod.rs:2065`).
 `from_share_block` (`lib/shares/share_commitment.rs:564`) computes the root
 from a body. The coinbase rebuild (05 C5) and header-only checks take the
 root from the coinbase proof (`from_share_header_and_root`,
@@ -557,17 +557,17 @@ share header to the Bitcoin Cash block without the payout outputs.
 A validator MUST rebuild the coinbase from the share header, the PPLNS
 window and a few bytes read from the carried coinbase, then compare the
 whole transaction (`validate_bitcoin_payout`,
-`lib/shares/validation/mod.rs:1761`):
+`lib/shares/validation/mod.rs:1788`):
 
 1. Compute the window weights anchored at `prev_share_blockhash`, for the
    paying block given by the share's Bitcoin Cash header (its `bits` and
-   `prev_blockhash`) ([07-pplns-accounting.md](07-pplns-accounting.md)).
+   `prev_blockhash`) and the share's version ([07-pplns-accounting.md](07-pplns-accounting.md)).
 2. `value` = the sum of the carried coinbase's output values.
 3. Compute the payees, the direct/tree split and the tree for `value`,
    at the share's coinbase limit (section 11).
 4. Compute the commitment hash from the share block (section 7).
 5. Rebuild the coinbase (`rebuild_bitcoin_coinbase`,
-   `lib/shares/validation/mod.rs:1919`):
+   `lib/shares/validation/mod.rs:1947`):
    - declared job: scriptSig = `prefix || (carried scriptSig after the
      prefix)`, which MUST be exactly 12 bytes;
    - pool-built job: read pushes 2 to 5 of the carried scriptSig as opaque
@@ -586,7 +586,7 @@ whole transaction (`validate_bitcoin_payout`,
    branch MUST equal the Bitcoin Cash header's `merkle_root`.
 
 Window errors are classified by `window_error_verdict`
-(`lib/shares/validation/mod.rs:497`): a window this node cannot resolve
+(`lib/shares/validation/mod.rs:468`): a window this node cannot resolve
 yet (missing entries, too-shallow payout-rights history) is not a
 consensus failure; a missing Bitcoin Cash header or a read failure is
 recoverable; when the window pays no entry (`PaysNoEntry`), coinbase
@@ -594,8 +594,8 @@ reconstruction pays the paying share alone (`paying_share_alone_weights`).
 See [05-validation.md](05-validation.md) and [07-pplns-accounting.md](07-pplns-accounting.md).
 
 Payout-related header checks that run before the rebuild
-(`validate_payout_cuts`, `lib/shares/validation/mod.rs:1681`;
-`validate_payout_scripts`, `:1707`):
+(`validate_payout_cuts`, `lib/shares/validation/mod.rs:1707`;
+`validate_payout_scripts`, `:1733`):
 
 - `donation` and `fee` MUST each be at most 1,000 basis points
   (`MAX_BITCOIN_CASH_CUT`, `p2poolv2_config/src/lib.rs:95`); there is no
@@ -631,9 +631,9 @@ them (`relay_message`,
 - Rebuilding: the receiver rebuilds the coinbase from its own window for
   the carried value, exactly as in section 9 steps 1 to 5, but with the
   commitment taken from the header and the proof's `share_witness_root`
-  (`rebuild_coinbase_without_payouts`, `lib/shares/validation/mod.rs:2176`;
+  (`rebuild_coinbase_without_payouts`, `lib/shares/validation/mod.rs:2204`;
   `rebuild_coinbase_paying_window`,
-  `lib/shares/validation/weak_shares.rs:657`). The rebuilt coinbase MUST
+  `lib/shares/validation/weak_shares.rs:664`). The rebuilt coinbase MUST
   pass the size limit, and its txid MUST equal the txid the header's
   coinbase proof gives (section 8, steps 4 and 5).
 - On failure the receiver fetches the share whole instead and does not
@@ -645,29 +645,29 @@ them (`relay_message`,
 Weak shares never carry outputs; their coinbase is rebuilt the same way
 from the carried scriptSig and value, and checked against the weak header's
 merkle root (`validate_weak_share_coinbase`,
-`lib/shares/validation/weak_shares.rs:616`).
+`lib/shares/validation/weak_shares.rs:623`).
 
 ## 11. Size limits
 
 | Limit | Value | Applies to | Citation |
 |---|---|---|---|
-| coinbase, no-token share | 1,000,000 bytes | `total_size` of the coinbase | `BCH_MAX_TX_SIZE`, `lib/accounting/payout/coinbase_budget.rs:59` |
-| coinbase, token share | 3,072 bytes | same | `BCH_TOKEN_SHARE_COINBASE_LIMIT`, `lib/accounting/payout/coinbase_budget.rs:69` |
-| token share output count | fewer than 253 | outputs | `MAX_TOKEN_SHARE_COINBASE_OUTPUTS`, `lib/accounting/payout/coinbase_budget.rs:92` |
-| bytes beside payouts | 367 | budget in section 4.2 | `BCH_COINBASE_BYTES_BESIDE_PAYOUTS`, `lib/accounting/payout/coinbase_budget.rs:81` |
+| coinbase, no-token share | 1,000,000 bytes | `total_size` of the coinbase | `BCH_MAX_TX_SIZE`, `lib/accounting/payout/coinbase_budget.rs:60` |
+| coinbase, token share | 3,072 bytes | same | `BCH_TOKEN_SHARE_COINBASE_LIMIT`, `lib/accounting/payout/coinbase_budget.rs:70` |
+| token share output count | fewer than 253 | outputs | `MAX_TOKEN_SHARE_COINBASE_OUTPUTS`, `lib/accounting/payout/coinbase_budget.rs:93` |
+| bytes beside payouts | 367 | budget in section 4.2 | `BCH_COINBASE_BYTES_BESIDE_PAYOUTS`, `lib/accounting/payout/coinbase_budget.rs:82` |
 | scriptSig, pool-built | 100 bytes (Bitcoin Cash consensus) | | `lib/stratum/work/coinbase_tag.rs:66` |
 | declared prefix | 88 bytes | | `lib/shares/bch_coinbase.rs:34` |
 | coinbase tag | 64 bytes | | `MAX_COINBASE_TAG_BYTES`, `p2poolv2_coinbase_tag/src/lib.rs:57` |
 | template merkle branch | 32 entries | | `MAX_COINBASE_MERKLE_BRANCH_LENGTH`, `lib/shares/coinbase_proof.rs:46` |
-| share transactions | 204,800 bytes | the share's own transactions, share coinbase at index 0 included; the Bitcoin Cash coinbase is counted separately | `BLOCK_TXS_SIZE_LIMIT`, `lib/shares/validation/mod.rs:221` |
-| share body | 1,204,800 bytes | | `BCH_SHARE_BODY_SIZE_LIMIT`, `lib/shares/validation/mod.rs:228` |
+| share transactions | 204,800 bytes | the share's own transactions, share coinbase at index 0 included; the Bitcoin Cash coinbase is counted separately | `BLOCK_TXS_SIZE_LIMIT`, `lib/shares/validation/mod.rs:219` |
+| share body | 1,204,800 bytes | | `BCH_SHARE_BODY_SIZE_LIMIT`, `lib/shares/validation/mod.rs:226` |
 
 A share is a token share when its merge-mining commitment is not empty
-(`split_for_share`, `lib/accounting/payout/coinbase_budget.rs:154`;
-`bch_split_for_commitment`, `:147`). The coinbase limit check is
+(`split_for_share`, `lib/accounting/payout/coinbase_budget.rs:164`;
+`bch_split_for_commitment`, `:157`). The coinbase limit check is
 `check_bch_coinbase_limit` (`lib/stratum/work/coinbase.rs:109`); the body
-check is `validate_block_size` (`lib/shares/validation/mod.rs:2132`, rule
-tag `body-1000000-204800` at `:234`). The 367-byte reserve means only a
+check is `validate_block_size` (`lib/shares/validation/mod.rs:2160`, rule
+tag `body-1000000-204800` at `:232`). The 367-byte reserve means only a
 scriptSig over 100 bytes can push a correctly split coinbase over its
 limit.
 
@@ -777,9 +777,9 @@ From the other unit tests:
 | token share | 73 P2PKH + 13 P2SH20 | 79 direct (2,674 bytes), 7 in the tree | `lib/accounting/payout/coinbase_budget/tests.rs:292` |
 | no-token share | 29,400 / 29,402 P2PKH payees | all direct | `lib/accounting/payout/coinbase_budget/tests.rs:220`, `:229` |
 | below-dust direct | weights {1,000, 1,000,000}, value 100,000 | outputs 99 and 99,901 | `lib/accounting/payout/coinbase_budget/tests.rs:352` |
-| tree shape | 1, 500, 501 payees | 1, 1, 3 nodes; 501 gives outputs 2, 500, 1 | `lib/accounting/payout/payout_tree/tests.rs:100-118` |
-| tree root output | | P2SH32, 35-byte script, 44-byte output | `lib/accounting/payout/payout_tree/tests.rs:398` |
-| dust merge | 8 payees after merging | last payee holds 1,000,000 + 300 + 600 | `lib/accounting/payout/payout_tree/tests.rs:221` |
+| tree shape | 1, 500, 501 payees | 1, 1, 3 nodes; 501 gives outputs 2, 500, 1 | `lib/accounting/payout/payout_tree/tests.rs:101-119` |
+| tree root output | | P2SH32, 35-byte script, 44-byte output | `lib/accounting/payout/payout_tree/tests.rs:404` |
+| dust merge | 8 payees after merging | last payee holds 1,000,000 + 300 + 600 | `lib/accounting/payout/payout_tree/tests.rs:225` |
 
 ## Open questions
 

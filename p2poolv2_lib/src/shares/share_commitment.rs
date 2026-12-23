@@ -649,12 +649,12 @@ mod tests {
         let mut cash = create_test_commitment();
         cash.miner_address = p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh([0x22; 20]);
         let mut voting = cash.clone();
-        voting.share_version.desired_version = 2;
+        voting.share_version.desired_version = 3;
         assert_ne!(cash.hash(), voting.hash());
 
         let bitcoin = create_test_commitment();
         let mut bitcoin_voting = bitcoin.clone();
-        bitcoin_voting.share_version.desired_version = 2;
+        bitcoin_voting.share_version.desired_version = 3;
         assert_eq!(bitcoin.hash(), bitcoin_voting.hash());
     }
 

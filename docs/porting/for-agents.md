@@ -91,6 +91,7 @@ Copy these values. Do not re-derive them from a paraphrase.
 | Message tag (fixed) | `BCH_MESSAGES_TAG` | `messages-by-handshake` |
 | Out-of-band claim (optional, message version 2) | `CLAIM_TAG`, `CLAIM_VERSION`, `CLAIM_BYTES` | `p2poolv2/out-of-band/claim`, 1, 50 bytes signed |
 | Share version vote | `SHARE_VERSION_VOTE_DEPTH`, `SHARE_VERSION_VOTE_SPAN`, `SHARE_VERSION_ACTIVATION_PERCENT` | 25920, 2592, 60 |
+| Share versions | `BCH_SHARE_VERSION`, `MAX_SUPPORTED_SHARE_VERSION` | 1, 2 |
 
 Also copy the outputs of these tests, and require the same outputs before
 writing the next section. The inputs are the arguments in each test; the

@@ -5,6 +5,7 @@
     "compact.<name>.compact": "A 32-bit compact target (nBits form), written as a hex number.",
     "compact.<name>.target": "decode_compact(compact) (section 1.2) as a 256-bit number, 64 hex digits, most significant first.",
     "compact.<name>.reencoded": "encode_compact(target) (section 1.3), as a hex number. Absent when the target is 0.",
+    "compact.<name>.canonical": "Whether compact is the canonical compact form of a target above zero: target is not 0 and encode_compact(target) equals compact (section 1.5). The bits and wanted_bits of a share that follows share version 2 or newer MUST be (section 3.3).",
     "work.<name>.work": "work(decode_compact(compact)) = floor(2^256 / (target + 1)) (section 1.4), in decimal.",
     "share_asert.constants": "Arguments every share_asert vector shares: share_asert(anchor, time_delta, height_delta, halflife, ideal_block_time, easy_clamp) of section 2.3.",
     "share_asert.vectors.<name>.anchor": "The anchor compact target: on Bitcoin Cash, the parent's asert_bits.",
@@ -18,60 +19,89 @@
     "1c384bd7": {
       "compact": "0x1c384bd7",
       "target": "00000000384bd700000000000000000000000000000000000000000000000000",
-      "reencoded": "0x1c384bd7"
+      "reencoded": "0x1c384bd7",
+      "canonical": true
     },
     "1d00ffff": {
       "compact": "0x1d00ffff",
       "target": "00000000ffff0000000000000000000000000000000000000000000000000000",
-      "reencoded": "0x1d00ffff"
+      "reencoded": "0x1d00ffff",
+      "canonical": true
     },
     "1c400000": {
       "compact": "0x1c400000",
       "target": "0000000040000000000000000000000000000000000000000000000000000000",
-      "reencoded": "0x1c400000"
+      "reencoded": "0x1c400000",
+      "canonical": true
     },
     "1d004000": {
       "compact": "0x1d004000",
       "target": "0000000040000000000000000000000000000000000000000000000000000000",
-      "reencoded": "0x1c400000"
+      "reencoded": "0x1c400000",
+      "canonical": false
     },
     "04923456": {
       "compact": "0x04923456",
-      "target": "0000000000000000000000000000000000000000000000000000000000000000"
+      "target": "0000000000000000000000000000000000000000000000000000000000000000",
+      "canonical": false
     },
     "01003456": {
       "compact": "0x01003456",
-      "target": "0000000000000000000000000000000000000000000000000000000000000000"
+      "target": "0000000000000000000000000000000000000000000000000000000000000000",
+      "canonical": false
     },
     "01123456": {
       "compact": "0x01123456",
       "target": "0000000000000000000000000000000000000000000000000000000000000012",
-      "reencoded": "0x01120000"
+      "reencoded": "0x01120000",
+      "canonical": false
     },
     "02123456": {
       "compact": "0x02123456",
       "target": "0000000000000000000000000000000000000000000000000000000000001234",
-      "reencoded": "0x02123400"
+      "reencoded": "0x02123400",
+      "canonical": false
     },
     "03123456": {
       "compact": "0x03123456",
       "target": "0000000000000000000000000000000000000000000000000000000000123456",
-      "reencoded": "0x03123456"
+      "reencoded": "0x03123456",
+      "canonical": true
     },
     "04123456": {
       "compact": "0x04123456",
       "target": "0000000000000000000000000000000000000000000000000000000012345600",
-      "reencoded": "0x04123456"
+      "reencoded": "0x04123456",
+      "canonical": true
     },
     "01800000": {
       "compact": "0x01800000",
       "target": "0000000000000000000000000000000000000000000000000000000000000080",
-      "reencoded": "0x02008000"
+      "reencoded": "0x02008000",
+      "canonical": false
     },
     "05009234": {
       "compact": "0x05009234",
       "target": "0000000000000000000000000000000000000000000000000000000092340000",
-      "reencoded": "0x05009234"
+      "reencoded": "0x05009234",
+      "canonical": true
+    },
+    "1d008000": {
+      "compact": "0x1d008000",
+      "target": "0000000080000000000000000000000000000000000000000000000000000000",
+      "reencoded": "0x1d008000",
+      "canonical": true
+    },
+    "1e000080": {
+      "compact": "0x1e000080",
+      "target": "0000000080000000000000000000000000000000000000000000000000000000",
+      "reencoded": "0x1d008000",
+      "canonical": false
+    },
+    "00000000": {
+      "compact": "0x00000000",
+      "target": "0000000000000000000000000000000000000000000000000000000000000000",
+      "canonical": false
     }
   },
   "work": {

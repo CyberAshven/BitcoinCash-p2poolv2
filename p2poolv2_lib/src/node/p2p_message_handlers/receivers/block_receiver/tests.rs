@@ -421,6 +421,9 @@ async fn test_process_share_block_with_ready_parent_commits() {
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
     mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
+    mock_validator
         .expect_validate_header_timestamp()
         .returning(|_, _| Ok(()));
     mock_store
@@ -620,6 +623,9 @@ async fn test_process_share_block_with_an_invalid_timestamp_is_dropped() {
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
     mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
+    mock_validator
         .expect_validate_header_timestamp()
         .withf(|_, ancestor_times| ancestor_times == [1_700_000_000])
         .times(1)
@@ -801,6 +807,9 @@ async fn test_process_share_block_refused_below_prune_target_is_ok() {
 
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     mock_validator
         .expect_validate_header_timestamp()
@@ -1419,6 +1428,9 @@ async fn test_process_share_block_already_header_valid_still_stores_body() {
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
     mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
+    mock_validator
         .expect_validate_header_timestamp()
         .returning(|_, _| Ok(()));
     mock_store
@@ -1509,6 +1521,9 @@ async fn test_process_share_block_asert_mismatch_dropped() {
     mock_validator.expect_bch_header_rules().return_const(None);
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     mock_validator
         .expect_pool_difficulty()
@@ -1647,6 +1662,9 @@ async fn test_cascade_commits_child_when_parent_arrives() {
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
     mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
+    mock_validator
         .expect_validate_header_timestamp()
         .returning(|_, _| Ok(()));
     mock_store
@@ -1780,6 +1798,9 @@ async fn test_pending_block_re_received_with_ready_parent_is_processed() {
 
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     mock_validator
         .expect_validate_header_timestamp()
@@ -1965,6 +1986,9 @@ async fn process_bch_block_with_prev(prev_known: bool) -> bool {
         .returning(|_, _| Ok(()));
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     let mut pool_difficulty = PoolDifficulty::default();
     pool_difficulty
@@ -2478,6 +2502,9 @@ async fn test_a_share_passing_the_header_check_is_relayed_before_its_body_is_val
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
     mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
+    mock_validator
         .expect_validate_header_timestamp()
         .returning(|_, _| Ok(()));
     let mut pool_difficulty = PoolDifficulty::default();
@@ -2600,6 +2627,193 @@ async fn test_a_share_failing_the_header_check_is_not_relayed() {
     assert!(validation_rx.try_recv().is_err());
 }
 
+/// A share whose version the vote does not allow is dropped before it is
+/// stored, so it is never relayed: a peer that does not implement that
+/// version would disconnect this node for sending it.
+#[tokio::test]
+async fn test_a_share_the_version_vote_refuses_is_not_stored_or_relayed() {
+    let parent_hash = BlockHash::from_byte_array([0x63; 32]);
+    let parent_header = TestShareBlockBuilder::new()
+        .nonce(0xe9695790)
+        .build()
+        .header;
+
+    let mut mock_store = ChainStoreHandle::default();
+    mock_store
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(0)));
+    mock_store
+        .expect_all_block_and_uncle_data_available()
+        .returning(|_, _| Ok(true));
+    mock_store
+        .expect_get_block_metadata()
+        .returning(|_| Err(StoreError::NotFound("not found".to_string())));
+    mock_store.expect_get_asert_parent().returning(move |_| {
+        Ok(AsertParent::from_header(
+            &parent_header,
+            0,
+            parent_header.time,
+        ))
+    });
+    mock_store
+        .expect_get_share_header()
+        .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
+    mock_store
+        .expect_add_share_block_and_organise_header()
+        .never();
+
+    let mut child_block = TestShareBlockBuilder::new()
+        .prev_share_blockhash(parent_hash.to_string())
+        .nonce(0xe9695791)
+        .build();
+    child_block.header.share_version.version = 2;
+    child_block.header.bits =
+        CompactTarget::from_consensus(crate::shares::share_block::MAX_POOL_TARGET);
+
+    let expected_bits = child_block.header.minimum_bits();
+    let mut pool_difficulty = PoolDifficulty::default();
+    pool_difficulty
+        .expect_calculate_target_clamped()
+        .returning(move |_| expected_bits);
+    let mut mock_validator = MockDefaultShareValidator::default();
+    mock_validator.expect_bch_header_rules().return_const(None);
+    mock_validator
+        .expect_pool_difficulty()
+        .return_const(pool_difficulty);
+    mock_validator
+        .expect_validate_header_timestamp()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .times(1)
+        .returning(|_, _| {
+            Err(ValidationError::consensus(
+                "Invalid share version: no support",
+            ))
+        });
+
+    let (_, event_rx) = create_block_receiver_channel();
+    let (block_fetcher_handle, _block_fetcher_rx) = block_fetcher::create_block_fetcher_channel();
+    let (validation_tx, mut validation_rx) = validation_worker::create_validation_channel();
+    let (relay_tx, mut relay_rx) = mpsc::channel(8);
+    let mut receiver = BlockReceiver::new(
+        event_rx,
+        Arc::new(mock_validator),
+        mock_store,
+        block_fetcher_handle,
+        validation_tx,
+    )
+    .with_relay(relay_tx);
+
+    let result = receiver.process_share_block(child_block).await;
+    assert!(result.is_ok(), "a dropped share is no fault of its sender");
+    drop(receiver);
+
+    assert!(
+        relay_rx.recv().await.is_none(),
+        "a share the vote refuses must never be relayed"
+    );
+    assert!(validation_rx.try_recv().is_err());
+}
+
+/// A share claiming version 0 is stored and relayed as nodes that implement
+/// version 1 alone do, without a look at the vote. Block validation refuses it
+/// afterwards, on those nodes and on this one.
+#[tokio::test]
+async fn test_a_version_zero_share_is_stored_and_relayed_without_a_look_at_the_vote() {
+    let parent_hash = BlockHash::from_byte_array([0x63; 32]);
+    let parent_header = TestShareBlockBuilder::new()
+        .nonce(0xe9695790)
+        .build()
+        .header;
+
+    let mut mock_store = ChainStoreHandle::default();
+    mock_store
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(0)));
+    mock_store
+        .expect_all_block_and_uncle_data_available()
+        .returning(|_, _| Ok(true));
+    mock_store
+        .expect_get_block_metadata()
+        .returning(|_| Err(StoreError::NotFound("not found".to_string())));
+    mock_store.expect_get_asert_parent().returning(move |_| {
+        Ok(AsertParent::from_header(
+            &parent_header,
+            0,
+            parent_header.time,
+        ))
+    });
+    mock_store
+        .expect_get_share_header()
+        .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
+    mock_store.expect_share_block_exists().returning(|_| false);
+    mock_store.expect_is_current().returning(|| true);
+    mock_store
+        .expect_carried_bch_headers()
+        .returning(|_, _, _| Vec::new());
+    mock_store
+        .expect_add_share_block_and_organise_header()
+        .times(1)
+        .returning(|_| Ok(None));
+
+    let mut child_block = TestShareBlockBuilder::new()
+        .prev_share_blockhash(parent_hash.to_string())
+        .nonce(0xe9695791)
+        .build();
+    child_block.header.share_version.version = 0;
+    child_block.header.bits =
+        CompactTarget::from_consensus(crate::shares::share_block::MAX_POOL_TARGET);
+
+    let expected_bits = child_block.header.minimum_bits();
+    let mut pool_difficulty = PoolDifficulty::default();
+    pool_difficulty
+        .expect_calculate_target_clamped()
+        .returning(move |_| expected_bits);
+    let mut mock_validator = MockDefaultShareValidator::default();
+    mock_validator.expect_bch_header_rules().return_const(None);
+    mock_validator
+        .expect_pool_difficulty()
+        .return_const(pool_difficulty);
+    mock_validator
+        .expect_validate_header_timestamp()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator.expect_validate_share_version().never();
+
+    let (_, event_rx) = create_block_receiver_channel();
+    let (block_fetcher_handle, _block_fetcher_rx) = block_fetcher::create_block_fetcher_channel();
+    let (validation_tx, mut validation_rx) = validation_worker::create_validation_channel();
+    let (relay_tx, mut relay_rx) = mpsc::channel(8);
+    let mut receiver = BlockReceiver::new(
+        event_rx,
+        Arc::new(mock_validator),
+        mock_store,
+        block_fetcher_handle,
+        validation_tx,
+    )
+    .with_relay(relay_tx);
+
+    let child_hash = child_block.block_hash();
+    let result = receiver.process_share_block(child_block).await;
+    assert!(result.is_ok(), "Expected Ok, got: {}", result.unwrap_err());
+    drop(receiver);
+
+    match relay_rx.recv().await {
+        Some(SwarmSend::BroadcastBlock(relayed, _)) => assert_eq!(relayed.block_hash(), child_hash),
+        _ => panic!("Expected the share relayed once its header checked out"),
+    }
+    match validation_rx.try_recv() {
+        Ok(ValidationEvent::ValidateBlockHash(hash)) => assert_eq!(hash, child_hash),
+        _ => panic!("Expected the body queued for full validation"),
+    }
+}
+
 /// A copy of a share whose body is already stored, here a second copy that
 /// reached the receiver before the first was stored, is not relayed again:
 /// the first copy's store decided its relay. It is stored and queued for
@@ -2648,6 +2862,9 @@ async fn test_a_second_copy_of_a_stored_share_is_not_relayed_again() {
     mock_validator.expect_bch_header_rules().return_const(None);
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     mock_validator
         .expect_validate_header_timestamp()
@@ -2793,6 +3010,9 @@ async fn test_a_share_on_an_invalid_parent_is_not_relayed() {
         .expect_validate_uncles()
         .returning(|_, _| Ok(()));
     mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
+    mock_validator
         .expect_validate_header_timestamp()
         .returning(|_, _| Ok(()));
     let mut pool_difficulty = PoolDifficulty::default();
@@ -2886,6 +3106,9 @@ async fn test_a_share_is_not_relayed_while_the_chain_is_not_current() {
     mock_validator.expect_bch_header_rules().return_const(None);
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     mock_validator
         .expect_validate_header_timestamp()
@@ -2990,6 +3213,9 @@ async fn test_a_stored_share_asks_for_the_missing_parent_of_a_weak_share_it_carr
     mock_validator.expect_bch_header_rules().return_const(None);
     mock_validator
         .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
         .returning(|_, _| Ok(()));
     mock_validator
         .expect_validate_header_timestamp()

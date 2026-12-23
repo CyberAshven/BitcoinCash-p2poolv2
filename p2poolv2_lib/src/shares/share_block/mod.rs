@@ -1206,7 +1206,7 @@ mod tests {
         assert_eq!(share.header.share_version, ShareVersion::CURRENT);
 
         let mut voting = share.header.clone();
-        voting.share_version.desired_version = 2;
+        voting.share_version.desired_version = 3;
         let decoded: ShareHeader = deserialize(&serialize(&voting)).unwrap();
         assert_eq!(decoded, voting);
         assert_ne!(voting.block_hash(), share.header.block_hash());
@@ -1219,7 +1219,7 @@ mod tests {
 
         let bitcoin = TestShareBlockBuilder::new().build().header;
         let mut bitcoin_voting = bitcoin.clone();
-        bitcoin_voting.share_version.desired_version = 2;
+        bitcoin_voting.share_version.desired_version = 3;
         assert_eq!(serialize(&bitcoin_voting), serialize(&bitcoin));
         let decoded: ShareHeader = deserialize(&serialize(&bitcoin_voting)).unwrap();
         assert_eq!(decoded.share_version, ShareVersion::CURRENT);

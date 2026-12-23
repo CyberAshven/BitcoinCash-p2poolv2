@@ -546,13 +546,14 @@ impl MiningChannels {
                 return custom_job_error(request, "invalid-custom-job");
             }
         };
-        if job
-            .share_commitment
-            .as_ref()
-            .and_then(|commitment| commitment.bch_coinbase.as_ref())
-            .is_some_and(|coinbase| !coinbase.merge_mining.is_empty())
+        if let Some(commitment) = &job.share_commitment
+            && commitment
+                .bch_coinbase
+                .as_ref()
+                .is_some_and(|coinbase| !coinbase.merge_mining.is_empty())
             && let Some(asert) = self.ctx.token_asert()
-            && let Err(reason) = asert.check_header_bits_for_peers(
+            && let Err(reason) = asert.check_token_share_bits(
+                commitment.share_version.version,
                 CompactTarget::from_consensus(request.nbits),
                 request.ntime_start,
                 u64::from(job.blocktemplate.height),

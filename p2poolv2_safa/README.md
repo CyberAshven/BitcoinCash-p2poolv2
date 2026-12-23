@@ -47,16 +47,12 @@ cargo safa params deployment.json
 
 A deployment has 2 to 63 `threads` vaults. Compilation and the genesis
 command reject 1, and 64 or more. A thread takes at most one claim per
-block, so on ten-minute blocks a claim is at least 600 ticks after the
-last, and with one thread the easing factor is then never below 1 and the
-target could never harden: a claim in the block after the last keeps it
-(×1), while 2 threads harden it ×0.75 and 4 threads ×0.625 (on one-minute
-blocks a claim in the next block hardens more: ×0.55, ×0.525 and
-×0.5125). With 288 threads the capped easing factor never exceeds 1, so a
-hardened vault cannot recover; the stricter 63-thread maximum leaves room
-for recovery before the cap of 288 ten-minute blocks' worth of ticks. Each vault is
+block; with SplitCap-ASERT's 6-hour half-life (below), a claim one
+ten-minute block after the last hardens the target by about 4.7% (with 4
+threads, `ideal = 2,400` ticks) and a claim one one-minute block after it
+by about 7.2%. Each vault is
 a P2SH32 output of the covenant holding fungible tokens, satoshis, and one
-mutable NFT of the token category whose 16-byte commitment is the thread's
+mutable NFT of the token category whose 12-byte commitment is the thread's
 state:
 
 ```text
@@ -64,18 +60,18 @@ off len field
 0   4   thread         u32 LE, fixed at genesis
 4   4   state_height   u32 LE, the coinbase height of the last claim
 8   4   target_bits    u32 LE, the token's canonical compact target
-12  4   ref_bits       u32 LE, nBits of the last claim's header (the fallback's reference)
 ```
 
 Every spend returns the vault to the output with its own index: the same
-locking bytecode, category and mutable capability, and a 16-byte state.
+locking bytecode, category and mutable capability, and a 12-byte state.
 No minting NFT exists, so no thread can be added after genesis.
 
 ## The claim
 
-A claim spends exactly one input, the vault, with three unlocking pushes
+A claim spends exactly one input, the vault, with four unlocking pushes
 before the redeem script: the split preimage (69 bytes, or empty for none),
-`payout_hash` (32 bytes) and the proof (canonical `AuxProof` v2:
+`payout_hash` (32 bytes), `leaf_bits` (4-byte canonical compact target
+committed in the leaf), and the proof (canonical `AuxProof` v2:
 `"CTMP" 02 | header | h | salt | aux_branch | cb_head | cb_tail | d |
 cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
 
@@ -91,27 +87,29 @@ cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
    coinbase's own block or before it, and is final at most ten one-minute
    blocks after it. It requires `state_height < H`, so a height is never
    reused;
-2. eases the state's target by the chain time since the last claim, the
-   SAFA draft's DAA counted in ticks with its age capped at 288 ten-minute
-   blocks' worth: with `dt` the ticks from block `state_height` to block
-   `H` by the pinned switch,
-   `target × (⌊min(dt, 172,800) × 5000 / (threads × 600)⌋ + 5000) / 10000`,
-   clamped to 1 and `0x7fffff << 232`, rounded down to canonical token
-   bits (`3 ≤ exp ≤ 32`, `0 < mantissa < 0x800000`). While blocks are ten
-   minutes `dt` is `600 × (H − state_height)` and this is the draft's
-   `⌊min(H − state_height, 288) × 5000 / threads⌋`. These bits are the
-   claim's target and the next state's;
+2. adjusts the state's target using **SplitCap-ASERT** (Functions 23 and 24,
+   reusing Function 6's fixed-point cubic `2^x`,
+   [DAA analysis](../docs/difficulty_adjustment/safa-daa-analysis.md)): with
+   `dt` the ticks from block `state_height` to block `H` by the pinned
+   switch, `ideal = threads × 600` ticks and `half_life = 21,600` ticks
+   (6 hours), `T_claim` scales the expanded state target by
+   `2^((dt − ideal) / half_life)` (uncapped `dt`), while `T_next` caps `dt`
+   at `86,400` ticks (1 day). Both clamp to `[1, 0x7fffff << 232]` and
+   round down to canonical token bits (`3 ≤ exp ≤ 32`,
+   `0 < mantissa < 0x800000`). When `dt ≤ 86,400`, `T_claim == T_next` and
+   Function 24 runs once. It verifies `leaf_bits` is 4 canonical bytes
+   with `expand(leaf_bits) ≤ expand(T_claim)`;
 3. rebuilds the 169-byte leaf from introspection: the category (wire
    order), `HASH256` of the vault's locking bytecode, `HASH256` of its
-   current commitment, `payout_hash`, the claim's target bits and `ext`
+   current commitment, `payout_hash`, `leaf_bits` and `ext`
    (zero, or `SHA256` of the revealed split preimage, checked canonical);
 4. finds the slot `u32le(SHA256(02 ‖ salt ‖ category)[0..4]) mod 2^h`,
    folds the aux branch with `SHA256(01 ‖ left ‖ right)`, rebuilds the
    53-byte output 0 `OP_RETURN "CTMM" 02 root h salt`, hashes
    `cb_head ‖ output 0 ‖ cb_tail` (a tail of at least 4 bytes), folds the
    coinbase branch at index 0 to the header's merkle root, and requires
-   `HASH256(header)`, read as an unsigned number, to be at most the claim's
-   target. The header's own nBits never set the token's target;
+   `HASH256(header)`, read as an unsigned number, to be at most
+   `expand(leaf_bits)`. The header's own nBits never set the token's target;
 5. checks the header's nBits against BCH's aserti3-2d at `H`, as BCHN's
    `CalculateASERT` computes it with CHIP-2025-03's ticks (a truncating
    division for the exponent, a flooring shift for its integer part, BCHN's
@@ -134,16 +132,11 @@ cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
      `0x1804dafe` / 1,605,447,844 / 172,800 s; chipnet 16,844 / `0x1d00ffff`
      / 1,605,451,779 / 3,600 s. Chipnet needs the wider easy side because
      the header's timestamp may precede its parent's by hours; two hours
-     span two chipnet half-lives. Mainnet keeps its original band;
-   - the DAA-change fallback: once `dt ≥ 2,419,200` ticks (4,032
-     ten-minute blocks' worth, four weeks), a header that fails the band is
-     also accepted when `ref >> 4 ≤ target ≤ ref × 1.1`, `ref` being the
-     state's `ref_bits`: four doublings on the hard side and ×1.1 on the
-     easy side, as `docs/merge-mining.md` says. Its `min(⌊Δh / 288⌋, 4)` is
-     always 4 from `Δh = 4,032` (where `⌊Δh / 288⌋` is already 14), so the
-     covenant shifts by a constant 4;
-6. writes the next state: the same thread, `H`, the claim's target bits and
-   the header's nBits;
+     span two chipnet half-lives. Mainnet keeps its original band.
+     The 4-week DAA-change fallback is removed (see
+     [Design decisions](#design-decisions-policy-vs-consensus));
+6. writes the next state: the same thread, `H` and `T_next` (never
+   `leaf_bits`);
 7. pays the reward of the vault's era (Function 18): with `supply` and
    `first_reward` the deployment's constants, a vault holding `T` tokens
    with `supply >> (n + 1) < T ≤ supply >> n` is in era `n` and pays
@@ -155,36 +148,41 @@ cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
    `f = ⌊(R − d) × f_bps / 10000⌋`, and the miner takes `R − d − f`. A
    share of 0 has no output;
 8. requires exactly the outputs vault, miner, donation and fee, each of the
-   last three only when above 0, each with exactly 800 satoshis of fungible
+   last three only when above 0, each with `0` to `800` satoshis of fungible
    tokens of the vault's category (no NFT, amount at least 1) to a script
    of at most 35 bytes (P2PKH, P2SH20 or P2SH32, as K assumes) whose
-   `HASH256` is `payout_hash`, `d_hash` or `f_hash`;
-9. pays the claim's fee from the vault's own cash: `S` to `3S` satoshis
-   (there is no other input), and the vault output keeps at least the
-   800-satoshi token dust, so a claim never leaves a vault that will not
-   relay. `S = K + |proof|`, with
-   `K = 580 + redeem script length`: the most bytes the claim has besides
-   the proof (version, input, outpoint, a 3-byte unlocking length,
-   sequence, output count, the 104-byte vault output, three 87-byte token
-   outputs to scripts of at most 35 bytes, lock time, the split, payout
-   and proof push overheads, the redeem script and its push) plus the
-   53-byte commitment output the proof leaves out, as agreed. The claim's
-   real size is always below `S`, so 1 sat/byte relays.
+   `HASH256` is `payout_hash`, `d_hash` or `f_hash`; the covenant sums the
+   exact satoshis paid across those outputs and subtracts them from the
+   vault's cash (current builders default to 800 satoshis per share output);
+9. pays the claim's fee from the vault's own cash: `0` to `3S` satoshis
+   (there is no other input), with no hardcoded satoshi floor on the
+   surviving vault (current builders default to `1..=3` sat/byte and keep
+   at least 800 satoshis in the vault for 2026 relay policy). `S = K + |proof|`,
+   with `K = 581 + redeem script length` (`CLAIM_FIXED_BYTES = 578` plus the
+   3-byte push prefix; the retired market covenant used `577`): the most
+   bytes the claim has besides the proof (version, input, outpoint, a
+   3-byte unlocking length, sequence, output count, the 100-byte vault
+   output, three 87-byte token outputs to scripts of at most 35 bytes, lock
+   time, the split, payout, 4-byte `leaf_bits` and proof push overheads,
+   the redeem script and its push) plus the 53-byte commitment output the
+   proof leaves out, as agreed. The claim's real size is always below `S`,
+   so 1 sat/byte relays.
 
 Work jobs and donation work carry `ext = 0`: their leaves pay one script
 (the donation's or the operator's) as the miner, with no split.
 
 ## Top-ups
 
-A spend that leaves the state and the vault's tokens unchanged, and adds
-at least 8,000 satoshis to the vault, is a top-up (`TOP_UP_MIN_SATS`), as
-in PHOTON's oracle path. It is how a vault gets the satoshis its claims
-pay as fees: the deployer seeds each vault at genesis, and the pool, its
-miners or the token's holders top it up. Any other inputs and outputs are
-free. A top-up replaces the vault's outpoint but not its state, so a proof
-mined for that state still claims afterwards; the minimum makes moving a
-vault's outpoint under a pending claim cost 8,000 satoshis, paid to the
-vault.
+A spend that leaves the state and the vault's tokens unchanged, and strictly
+increases the vault's satoshis (`OP_OUTPUTVALUE > OP_UTXOVALUE`, at least 1
+whole satoshi, `TOP_UP_MIN_SATS`), is a top-up. It is how a vault gets the
+satoshis its claims pay as fees: the deployer seeds each vault at genesis,
+and the pool, its miners or the token's holders top it up. Any other inputs
+and outputs are free. A top-up replaces the vault's outpoint but not its
+state, so a proof mined for that state still claims afterwards. Every
+top-up must push the full ~1,394-byte redeem script (~1,650-byte
+transaction), so the live relay fee on that transaction scales spam cost
+with the network's minimum relay fee and fractional satoshis.
 
 The draft's market is gone: there is no spend that takes satoshis out of a
 vault for tokens, so a vault never holds more than its seed and top-ups
@@ -192,48 +190,78 @@ less what its claims have paid, and a bug in a trade rule cannot drain
 it.
 
 **Cost.** At 1 sat/byte a claim with a 3,000-byte coinbase pays about
-5,300 satoshis of fee (`S`, with the redeem script below), and each of its
-one to three token outputs carries 800 satoshis of dust: 6,100 to 7,700
+5,000 satoshis of fee (`S`, with the redeem script below), and each of its
+one to three token outputs carries 800 satoshis of dust: 5,800 to 7,400
 satoshis out of the vault. At one claim every ten minutes across the
-threads, which is what the DAA aims at, that is 3.2 to 4.0 BCH a year
-from seeds and top-ups, and 13 to 16 BCH for the 210,000 claims of the
-first era. PHOTON's claims take about 1,330 satoshis from its vault
-(measured on mainnet at block 982,438); a merge-mined claim also carries
-the coinbase, and the fee is mostly for its bytes.
+threads, which is what the DAA aims at, that is 3.0 to 3.9 BCH a year
+from seeds and top-ups, and 12 to 16 BCH for the 210,000 claims of the
+first era.
+
+## Design decisions (policy vs consensus)
+
+- **Vault-funded single-input claims.** `OP_TXINPUTCOUNT == 1` stays: the
+  vault pays its own claim fees and output dust from its seed and top-ups;
+  miners do not fund claim inputs.
+- **No hardcoded 2026 relay floors.** The covenant keeps upper drain caps
+  (`0 <= fee <= 3S`, `0 <= share_sats <= 800`) and drops the 2026 policy
+  minimums (fee floor `S`, exact `800` per share output, `800`-satoshi
+  vault floor, and the arbitrary `8,000`-satoshi top-up minimum). Today's
+  BCHN mempool enforces `minrelaytxfee` (1,000 sat/kB) and dust limits
+  (645 to 756 satoshis); future lower-fee clients and fractional satoshis
+  work without a covenant upgrade. Under TXv5
+  (`https://github.com/bitjson/bch-txv5`), `OP_UTXOVALUE` and
+  `OP_OUTPUTVALUE` return truncated whole satoshis (while
+  `OP_UTXOVALUEPRECISE` and `OP_OUTPUTVALUEPRECISE` expose exact units).
+  Strict `OP_GREATERTHAN` on top-ups keeps a top-up gaining at least 1
+  whole satoshi under truncation, and the `3S` claim cap holds to within
+  a few satoshis. Current builders keep 2026 relay defaults (`fee_rate`
+  1 to 3, `output_sats = 800`, `min_vault_sats = 800`).
+- **No 4-week DAA fallback or `ref_bits`.** Real headers stay inside
+  Function 7's band under `aserti3-2d` even after outages or hashrate
+  crashes. After a block-interval speedup the fallback's +10% easy side
+  rejects real headers anyway; if BCH ever replaces ASERT outright, a
+  4-week wait throttles emission to roughly one claim per thread every four
+  weeks (~4,000 years per era), while a shorter wait lets `>> 4` (16x
+  harder per claim) reach BTC difficulty in about two claims. Dropping it
+  and `ref_bits` shrinks the state from 16 to 12 bytes and trims the script
+  by 65 bytes.
+- **CHIP-2025-03 ticks.** Lock heights, target intervals, and DAA deltas
+  count ticks via the pinned switch block (600 ticks/block before, 60 after),
+  matching CHIP-2025-03's 600-tick height-lock units.
 
 ## Measured size and cost
 
 Measured by `tests/claims.rs` in the standard VM (chipnet, 4 threads), and
-the tests pin them. The first five claims use the tests' small emission
+the tests pin them. The first four claims use the tests' small emission
 (420,000,000,000 tokens a thread, a first reward of 1,000,000) in its
 first era; the last three use Bitcoin's (below):
 
 | Claim | Unlocking bytes | Op-cost / limit | Hash iterations / limit |
 |---|---|---|---|
-| `h` 0, `d` 0, no split | 1,639 | 126,260 / 1,344,000 | 41 / 840 |
-| `h` 1, `d` 1, split | 1,773 | 140,413 / 1,451,200 | 54 / 907 |
-| `h` 16, `d` 25, split | 3,021 | 264,883 / 2,449,600 | 156 / 1,531 |
-| `h` 16, `d` 25, split, fallback band | 3,021 | 274,493 / 2,449,600 | 156 / 1,531 |
-| `h` 16, `d` 25, split, 10,000-byte unlock | 10,000 | 376,539 / 8,032,800 | 265 / 5,020 |
-| Bitcoin's emission, first era, `h` 1, `d` 0 | 1,675 | 127,132 / 1,372,800 | 43 / 858 |
-| Bitcoin's emission, last era, `h` 1, `d` 0 | 1,675 | 198,296 / 1,372,800 | 43 / 858 |
-| Bitcoin's emission, last era, `h` 0, `d` 0 | 1,643 | 197,474 / 1,347,200 | 41 / 842 |
+| `h` 0, `d` 0, no split | 1,626 | 137,080 / 1,333,600 | 40 / 833 |
+| `h` 1, `d` 1, split | 1,760 | 152,052 / 1,440,800 | 53 / 900 |
+| `h` 16, `d` 25, split | 3,008 | 276,521 / 2,439,200 | 155 / 1,524 |
+| `h` 16, `d` 25, split, 10,000-byte unlock | 10,000 | 388,347 / 8,032,800 | 264 / 5,020 |
+| Bitcoin's emission, first era, `h` 1, `d` 0 | 1,662 | 137,953 / 1,362,400 | 42 / 851 |
+| Bitcoin's emission, last era, `h` 1, `d` 0 | 1,662 | 209,117 / 1,362,400 | 42 / 851 |
+| Bitcoin's emission, last era, `h` 0, `d` 0 | 1,630 | 208,294 / 1,336,800 | 40 / 835 |
 
 Function 18 halves once for each era, so a claim in the last era, 32
-halvings in, costs about 71,000 more than one in the first. The redeem
-script is 1,412 bytes on chipnet and on mainnet with 4 threads and
-Bitcoin's emission (it varies by a few bytes with the constants), so K is
-1,992. The highest share measured is the smallest claim in the last era:
-14.7% of the operation-cost limit. The deepest claim uses 10.2% of the
-hashing limit. The largest coinbase a claim can carry is the 10,000-byte
-unlocking limit less the redeem script, the other pushes and the proof's
-other parts: 7,129 bytes at the deepest branches (`h` 16, `d` 25),
-measured. P2Pool's token shares keep the coinbase within 3,072 bytes.
+halvings in, costs about 71,164 more than one in the first. The redeem
+script is 1,394 bytes on chipnet with 4 threads and Bitcoin's emission (it
+varies by a few bytes with the constants), so K is 1,975. The highest share
+measured is the smallest claim in the last era: 15.6% of the operation-cost
+limit. The deepest claim uses 10.2% of the hashing limit. The largest
+coinbase a claim can carry is the 10,000-byte unlocking limit less the
+redeem script, the other pushes and the proof's other parts: 7,142 bytes at
+the deepest branches (`h` 16, `d` 25), measured. P2Pool's token shares keep
+the coinbase within 3,072 bytes.
 
-Removing the market took the AMM's trade rule and its share pricing out of
-the redeem script: with the halving loop and the top-up rule in their
-place it is 25 bytes shorter than the market covenant compiled for the
-same chipnet pin (1,437 bytes, K 2,017).
+Dropping the 4-week fallback, `ref_bits`, and hardcoded 2026 policy floors
+saves 65 bytes versus the prior SplitCap-ASERT build (1,459 bytes, K 2,044)
+and makes the script 18 bytes smaller than the no-market linear covenant
+(1,412 bytes, K 1,992), while reusing Function 23's fixed-point cubic
+`2^x`.
 
 ## What the tests check
 
@@ -255,7 +283,8 @@ same chipnet pin (1,437 bytes, K 2,017).
   real header pairs, chipnet block 329,001's nBits with a timestamp two
   hours before its parent, the exact x8 and x8 + 1 boundaries, unchanged
   mainnet edges, invalid nBits, heights below the anchor, Bitcoin nBits
-  and the fallback band. For one-minute blocks: CHIP-2025-03's 45 ASERT
+  and legacy fallback-band Rust checks (kept for the retired 2026-10-29
+  market covenant). For one-minute blocks: CHIP-2025-03's 45 ASERT
   vectors and 10 end-to-end rows (vendored in `p2poolv2_lib`), the real
   chipnet blocks 332,439 to 332,460 around the activation (each passes the
   band at its own time and carries the nBits Function 6 computes from its
@@ -279,23 +308,25 @@ same chipnet pin (1,437 bytes, K 2,017).
   outputs or inputs, a changed vault, another thread or category, every
   kind of wrong split, a hidden or rewritten split, Bitcoin nBits, a reused
   or older height, a replayed proof, lock times below `H` or in the time
-  domain, a time-domain coinbase height, fee overpay above `3S` or under
-  `S`, a vault left under 800 satoshis, a 36-byte payout script, a wrong
-  next state, an easier target in the leaf, and a fallback claim one block
-  early or just harder than `ref >> 4`, a claim paying the previous era's
-  reward and any claim after the last halving; and the VM cost above. A
-  top-up of 8,000 satoshis passes and the state's proof still claims after
-  it; 7,999 satoshis, a top-up that takes satoshis or tokens, adds tokens
-  or moves the vault are refused. Whole claims
+  domain, a time-domain coinbase height, a negative fee or fee above `3S`,
+  a share output above 800 satoshis, a 36-byte payout script, a wrong
+  next state, a 16-byte state, an easier target in the leaf, out-of-band
+  headers after 4,032 and 40,320 blocks (fallback dropped), a claim paying
+  the previous era's reward and any claim after the last halving; and the
+  VM cost above. Under non-standard consensus checks, 0-satoshi fee,
+  0-satoshi share outputs, 0-satoshi surviving vault, and mixed (0, 800,
+  1) share outputs pass, while the default builder still keeps 800
+  satoshis per output and in the vault and BCH 2026 relay policy rejects
+  dust. A top-up of 1 satoshi passes and the state's proof still claims
+  after it; 0 satoshis, a top-up that takes satoshis or tokens, adds
+  tokens or moves the vault are refused. Whole claims
   on chipnet's blocks 332,450, 332,452 and 332,460 pass; the covenant
   deployed on 2026-10-29 takes the first and refuses the other two. A
   claim on block 332,460 locks to 332,451, passes with a later lock and is
   refused one unit early; block 332,461 needs 332,452. After the switch the
   target eases by ticks: one, ten and forty one-minute blocks after the
   state, across the switch, at the 172,800-tick cap and far past it, and a
-  leaf eased by blocks instead is refused; the fallback opens 40,320
-  one-minute blocks after the state and not one block sooner, nor after
-  4,032 of them.
+  leaf eased by blocks instead is refused.
 - **Lock heights** (`tests/lock.rs`): Function 21 and the Rust model on
   heights around chipnet's switch and far past it: the block's ticks in
   600-tick units, rounded up; final after the coinbase's block and within
@@ -341,19 +372,23 @@ cargo safa claimer claimer.json               # follow a vault and claim pool wi
 the reward of era 0, at most half the supply. A deployment with
 `virtual_sats` belongs to the retired market covenant and is refused.
 
-`leaf` takes `{"vault_commitment","height","payout_script","split"}`, where
-`split` is optional: `{"donation_bps","donation_script","fee_bps","fee_script"}`.
+`leaf` takes `{"vault_commitment","height","payout_script","split","leaf_target_bits"}`, where
+`split` and `leaf_target_bits` (8 hex digits, at or harder than `T_claim`)
+are optional; `split` is `{"donation_bps","donation_script","fee_bps","fee_script"}`.
 Its `token` object is the JSON that `p2poolv2_cli bch-auxpow build` and
-`verify` read. The target eases with the height, so a miner asks for the
-leaf of the height it mines; `height_delta` and `tick_delta` are the
-blocks and the ticks since the state that it eased by.
+`verify` read. The target adjusts with height, so a miner asks for the
+leaf of the height it mines; `height_delta`, `tick_delta` and
+`next_target_bits` report the span and the next-state target.
 
-`claim` takes `{"outpoint":{"txid","vout"},"vault":{"value_sats","token_amount","commitment"},"payout_script","split","proof","fee_rate","locktime"}`
-(`fee_rate` 1 to 3, default 1; `locktime` defaults to the coinbase
-block's lock height, which is the lowest the covenant takes: the block
-height while blocks are ten minutes, see
-[one-minute blocks](#one-minute-blocks-chip-2025-03)). It refuses a claim the covenant would refuse. The transaction needs
-no signature; whoever broadcasts it decides when.
+`claim` takes `{"outpoint":{"txid","vout"},"vault":{"value_sats","token_amount","commitment"},"payout_script","split","leaf_target_bits","proof","fee_rate","fee_sats","output_sats","min_vault_sats","locktime"}`
+(`leaf_target_bits` defaults to `T_claim`; `fee_rate` 1 to 3, default 1;
+optional `fee_sats`, `output_sats`, and `min_vault_sats` override the 2026
+relay defaults for non-standard/future-policy checks; `locktime` defaults
+to the coinbase block's lock height, which is the lowest the covenant
+takes: the block height while blocks are ten minutes, see
+[one-minute blocks](#one-minute-blocks-chip-2025-03)). It refuses a claim
+the covenant or BCH 2026 standard relay rules would refuse. The
+transaction needs no signature; whoever broadcasts it decides when.
 
 ## Claimer
 
@@ -431,7 +466,7 @@ claim is final in the next block are considered, oldest height first: at or
 below the chain tip while blocks are ten minutes, and up to nine blocks
 below it on one-minute blocks, where a claim's lock height opens one to ten
 blocks after its coinbase's block. The leaf binds
-`HASH256` of the exact 16-byte commitment. A proof for another state fails
+`HASH256` of the exact 12-byte commitment (or 16-byte on the retired market covenant). A proof for another state fails
 the builder or VM and is journaled as dropped, never retried. Wins made
 obsolete by a newer state are dropped too. A win's random delay is chosen
 once, measured from its logged Unix time and saved across restarts. An
@@ -443,9 +478,11 @@ win on a thread whose emission is over is dropped.
 
 The claimer saves a prepared transaction before `sendrawtransaction`.
 Success immediately moves its vault to the claim's output 0 and atomically
-updates only the matching token entry's `safa.state`, without waiting for
-confirmation. Every externally observed commitment change also updates
-that state. Other tokens and fields are preserved. Writes use a flushed
+updates only the matching token entry's generic `state_hash` and
+`target_bits` (the next height's `T_claim`), without waiting for
+confirmation. Legacy entries carrying a `safa` object are refused. Every
+externally observed commitment change also updates those fields. Other
+tokens and fields are preserved. Writes use a flushed
 temporary file in the same directory and atomic replacement, so P2Pool's
 mtime reload never reads a partial file. A stable token-file sidecar lock
 serializes updates from claimers for different categories. A rejection triggers chain
@@ -496,24 +533,31 @@ mainnet switches at median time past 1,810,382,400 (2027-05-15 12:00 UTC).
 
 A covenant sees one header, so it cannot work out a median time past. It
 is compiled with the switch pinned to its block, the same pin P2Pool's
-header gate uses for a header whose parent it does not know, and its band
+header gate uses for a share that follows share version 1, and its band
 is the gate's, number for number (`p2poolv2_lib` compares them in the VM).
-A token share P2Pool accepts therefore passes the covenant's band.
+From share version 2 on P2Pool takes the ticks from the known block a token
+share builds on instead. Both count the same ticks while the covenant's pin
+is the block the network switched after, so a token share P2Pool accepts then
+passes the covenant's band. A covenant compiled without the pin refuses such
+a share after the switch.
 
 What follows from compiling the pin in:
 
 - **A deployed covenant keeps the pins it was compiled with.** A switch
   that happens after a deployment is not in it: from that block its ASERT
   target is ten times too hard, mainnet's band (×1.05 on the easy side)
-  refuses every real header, and the fallback band (`ref × 1.1`) does not
-  admit a tenfold easier target either. A covenant has to be deployed
+  refuses every real header, and even the retired covenant's fallback band
+  (`ref × 1.1`) did not admit a tenfold easier target either. A covenant has
+  to be deployed
   after the network's switch block is known and pinned.
 - **Mainnet has no pin yet**, here or in P2Pool's gate, because its switch
   block does not exist yet. A mainnet covenant compiled today counts every
   block as ten minutes and stops accepting claims at the switch. `genesis`
-  refuses mainnet. Pinning the block is a share-chain rule change in
-  P2Pool (a new protocol segment) and a new covenant here, in one change;
-  a test fails if one side pins a switch the other does not.
+  refuses mainnet. Pinning the block takes a new covenant here and the same
+  pin in P2Pool, in one change; a test fails if one side pins a switch the
+  other does not. In P2Pool the pin changes the verdict only on token shares
+  of share version 1, which makes it a share-chain rule change while a chain
+  still follows that version.
 - **The 2026-10-29 chipnet deployment** has the covenant from before:
   every block ten minutes. It accepts chipnet's real blocks up to 332,451
   and, after that, only minimum-difficulty blocks (nBits `1d00ffff`):
@@ -560,20 +604,18 @@ block, by the same pin. P2Pool's tests check the covenant's lock heights
 against its own rule for when a lock height is final
 (`TickSchedule::first_block_after_lock_height`).
 
-**The easing and the fallback** count ticks as well. The SAFA draft eased
-the target by the blocks since the last claim, capped at 288, and opened
-the fallback band after 4,032 blocks. Counted in blocks, a one-minute
-block would ease the target as much as a ten-minute one, so claims, and the
-token's emission, would run ten times faster in wall time, and the fallback
-would open after under three days instead of four weeks. Both now count
-the ticks from the state's block to the coinbase's, by the same pin:
+**The easing** counts ticks as well. The SAFA draft eased the target by
+the blocks since the last claim, capped at 288. Counted in blocks, a
+one-minute block would ease the target as much as a ten-minute one, so
+claims, and the token's emission, would run ten times faster in wall time.
+The easing now counts the ticks from the state's block to the coinbase's,
+by the same pin (the 4-week fallback has been removed):
 
 | | Ten-minute blocks | One-minute blocks, counted in blocks (before) | One-minute blocks, counted in ticks (now) |
 |---|---|---|---|
 | Ease of a claim one block after the last, 4 threads | ×0.625 | ×0.625 | ×0.5125 |
 | Target holds still at one claim per thread every | 4 blocks, 40 minutes | 4 blocks, 4 minutes | 40 blocks, 40 minutes |
 | Ease reaches its cap after | 288 blocks, 2 days | 288 blocks, 4.8 hours | 2,880 blocks, 2 days |
-| Fallback band opens after | 4,032 blocks, 28 days | 4,032 blocks, 2.8 days | 40,320 blocks, 28 days |
 
 While blocks are ten minutes a block is 600 ticks and every target is
 the draft's, integer for integer: the regenerated fixtures before
@@ -675,9 +717,9 @@ redeem script, K, locking bytecode and `lock_hash` before any funding; the
 tests check it reproduces byte for byte. The covenant does not depend on
 the category, so the real funding txid changes only the leaves.
 
-For these parameters the covenant has a 1,412-byte redeem script (K
-1,992), `lock_hash` `34e6ebeb…b48391` and the address
-`bchtest:rv3hzhdt8zuxgyzsdtjx5at2hyzm8vjzyqhrhamas7y634d8hg6gcacreh44s`,
+For these parameters the covenant has a 1,394-byte redeem script (K
+1,975), `lock_hash` `7ed57cc7…8bc1e7` and the address
+`bchtest:rwapxylmr6gxqh8z65gpysrnrux2g2vr9gdekwg8n23kszf7vpdnxkhv8q40l`,
 with chipnet's one-minute switch pinned. Use the regenerated fixture
 before any genesis: a deployed covenant cannot be replaced. Proofs built for another `lock_hash`
 must be rebuilt and mined again, because the leaf, root, coinbase and
@@ -685,7 +727,8 @@ header commitment all change.
 
 The supplied Pickaxe synthetic claim was rebuilt for this `lock_hash`,
 preserving its deployment, outpoint, vault, split, branches and coinbase
-head and tail. Its original proof fails the covenant. The
+head and tail (with the retired trailing `ref_bits` bytes stripped from
+its state commitment). Its original proof fails the covenant. The
 rebuilt input is [`test_data/tsafa-chipnet-claim.json`](test_data/tsafa-chipnet-claim.json);
 [`test_data/tsafa-chipnet-claim-result.json`](test_data/tsafa-chipnet-claim-result.json)
 records the original proof and rebuilt leaf, root and transaction. Copy
@@ -696,21 +739,21 @@ cargo safa claim deployment.json p2poolv2_safa/test_data/tsafa-chipnet-claim.jso
 ```
 
 The command verifies the complete transaction in the standard BCH 2026 VM:
-txid `8913041025ed3ed8be09b34404de4d9e1161c822deb7d0265ce36bc084e131cb`,
-2,157 bytes, a 2,248-satoshi fee within a 2,248-byte size bound, height
-329,001 and target `2001bffe`. Its 5,000,000,000-unit reward pays
+txid `76fb92884889cf88a6973f3dc78334bc4eab2a67d1e866113c168537aac70a16`,
+2,140 bytes, a 2,231-satoshi fee within a 2,231-byte size bound, height
+329,001 and target `20011f5e` (`next_target_bits` `20011f5e`). Its 5,000,000,000-unit reward pays
 4,900,500,000 to the miner, 50,000,000 to the donation and 49,500,000 to
 the fee recipient. This is an offline VM check; it was not broadcast or
 accepted by BCHN.
 
 **Funds.** One chipnet UTXO that is **output 0** of its transaction, worth
-at least 8,001,155 satoshis: 4 × 2,000,000 for the vaults, a 609-satoshi
-genesis fee at 1 sat/byte (609 bytes, estimated with the largest P2PKH
+at least 8,001,139 satoshis: 4 × 2,000,000 for the vaults, a 593-satoshi
+genesis fee at 1 sat/byte (593 bytes, estimated with the largest P2PKH
 signature, a 73-byte ECDSA one, and its key) and 546 satoshis of change.
-0.081 tBCH (8,100,000 satoshis) leaves 99,391 in change. Its txid becomes
-the token category. Each claim then costs its vault `S` (1,992 plus the
-proof, so about 5,300 satoshis for a 3,000-byte coinbase) plus 800
-satoshis per token output: about 260 to 330 claims per thread, a week or
+0.081 tBCH (8,100,000 satoshis) leaves 99,407 in change. Its txid becomes
+the token category. Each claim then costs its vault `S` (1,975 plus the
+proof, so about 5,000 satoshis for a 3,000-byte coinbase) plus 800
+satoshis per token output: about 270 to 345 claims per thread, a week or
 so at the DAA's pace, before the seed runs out, estimated, unless someone
 [tops the vault up](#top-ups).
 
@@ -734,14 +777,14 @@ over the vaults beyond the covenant's rules.
      "network": "chipnet", "threads": 4,
      "supply_per_thread": "525000000000000", "first_reward": "5000000000",
      "seed_sats": "2000000",
-     "start_height": 0, "target_bits": "1d00ffff", "ref_bits": "1d00ffff",
+     "start_height": 0, "target_bits": "1d00ffff",
      "funding": { "txid": "<txid>", "vout": 0, "value_sats": "8100000", "script": "<scriptPubKey>" },
      "change_script": "<a P2PKH scriptPubKey of the owner's wallet>",
      "fee_rate": 1
    }
    ```
 
-   with `start_height` the tip height and `ref_bits` the tip's nBits.
+   with `start_height` the tip height.
 3. `cargo safa genesis genesis.json` prints the unsigned genesis, the vault
    address, each thread's state and the `signrawtransactionwithwallet` call
    (with the funding output as `prevtxs`). Review the outputs.
@@ -773,11 +816,11 @@ binds the time, and the vault pays its own fee.
   not happened is undecided.
 - An independent review of the covenant, and a run against BCHN (regtest
   or chipnet) with a real P2Pool coinbase.
-- Who funds the vaults. Claims pay their fees from the vault, about 3.2
-  to 4.0 BCH a year across the threads at the DAA's pace, so a token lives
+- Who funds the vaults. Claims pay their fees from the vault, about 3.0
+  to 3.9 BCH a year across the threads at the DAA's pace, so a token lives
   on its seed and on top-ups; a vault without satoshis for a claim's fee
-  waits for a top-up. The seed, the 8,000-satoshi minimum top-up and the
-  emission constants are a proposal for a test token.
+  waits for a top-up. The seed and the emission constants are a proposal
+  for a test token.
 - The residual risks in `docs/merge-mining.md`: any SHA-256 work with a
   header that passes these format checks can mine a token, and eCash
   headers share BCH's ASERT anchor, so only the height bound stops them.

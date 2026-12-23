@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Telling miners about the tokens a node merge-mines for them: the leaves
 //! behind each of their jobs, and the proofs of the tokens their shares win.
@@ -249,7 +249,7 @@ fn unix_seconds() -> u64 {
 ///
 /// ```text
 /// {"time":<unix seconds>,"channel":<id>,"job":<id>,"output0":"<hex>","leaves":"<CTMD hex>"}
-/// {"time":<unix seconds>,"channel":<id>,"job":<id>,"payout_hash":"<hex>","category":"<hex>","proof":"<hex>","split":"<hex or empty>"}
+/// {"time":<unix seconds>,"channel":<id>,"job":<id>,"payout_hash":"<hex>","category":"<hex>","proof":"<hex>","split":"<hex or empty>","target_bits":"<8 hex>"}
 /// ```
 ///
 /// An SV1 win names its `"job"` by the notify's hex job id and has no
@@ -303,6 +303,7 @@ impl MergeMiningLogs {
                 "category": hex::encode(win.category),
                 "proof": hex::encode(&win.proof),
                 "split": split_hex(win),
+                "target_bits": format!("{:08x}", win.target_bits),
             })
             .to_string(),
         );
@@ -318,6 +319,7 @@ impl MergeMiningLogs {
                 "category": hex::encode(win.category),
                 "proof": hex::encode(&win.proof),
                 "split": split_hex(win),
+                "target_bits": format!("{:08x}", win.target_bits),
             })
             .to_string(),
         );

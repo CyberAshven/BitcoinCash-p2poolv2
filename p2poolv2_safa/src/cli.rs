@@ -13,9 +13,10 @@ use libauth::runtime::number::number_to_string;
 use serde_json::{Value, json};
 
 use crate::{
-    BuiltClaim, Covenant, Emission, Funding, GenesisOptions, MAX_THREADS, MIN_THREADS, Outpoint,
-    Split, Vault, build_claim, build_genesis, claim_leaf, create_covenant, from_hex, hash256,
-    vault_address, verify_transaction,
+    BuiltClaim, ClaimBuildOptions, Covenant, Emission, Funding, GenesisOptions, MAX_THREADS,
+    MIN_THREADS, OUTPUT_SATS, Outpoint, Split, Vault, build_claim_with_leaf_target,
+    build_claim_with_options, build_genesis, claim_leaf_with_target, create_covenant, from_hex,
+    hash256, vault_address, verify_transaction,
 };
 
 pub const USAGE: &str = "usage: safa params deployment.json | leaf deployment.json job.json | work deployment.json job.json | unlock deployment.json claim.json | claim deployment.json claim.json | genesis genesis.json | verify deployment.json claim.json | claimer claimer.json [--once] [--dry-run]";
@@ -191,14 +192,24 @@ pub(crate) fn leaf(covenant: &Covenant, deployment: &Value, job: &Value) -> Resu
         category: category_of(deployment)?,
         value: 0,
         token_amount: 0,
-        commitment: bytes(&job["vault_commitment"], Some(16), "vault_commitment")?,
+        commitment: bytes(
+            &job["vault_commitment"],
+            Some(covenant.state_len()),
+            "vault_commitment",
+        )?,
     };
-    let info = claim_leaf(
+    let leaf_target_bits = if job["leaf_target_bits"].is_null() {
+        None
+    } else {
+        Some(bits(&job["leaf_target_bits"], "leaf_target_bits")?)
+    };
+    let info = claim_leaf_with_target(
         covenant,
         &vault,
         &bytes(&job["payout_script"], None, "payout_script")?,
         split.as_ref(),
         integer(&job["height"], "height")?,
+        leaf_target_bits,
     )?;
     let mut token = json!({
         "category": hex::encode(&info.leaf.category),
@@ -222,6 +233,7 @@ pub(crate) fn leaf(covenant: &Covenant, deployment: &Value, job: &Value) -> Resu
         "split_preimage": hex::encode(info.preimage),
         "height_delta": info.height_delta,
         "tick_delta": info.tick_delta,
+        "next_target_bits": format!("{:08x}", info.next_target_bits),
     }))
 }
 
@@ -234,7 +246,11 @@ fn built_claim(
         category: category_of(deployment)?,
         value: amount(&input["vault"]["value_sats"], "vault.value_sats")?,
         token_amount: amount(&input["vault"]["token_amount"], "vault.token_amount")?,
-        commitment: bytes(&input["vault"]["commitment"], Some(16), "vault.commitment")?,
+        commitment: bytes(
+            &input["vault"]["commitment"],
+            Some(covenant.state_len()),
+            "vault.commitment",
+        )?,
     };
     let outpoint = Outpoint {
         txid: bytes(&input["outpoint"]["txid"], Some(32), "outpoint.txid")?,
@@ -246,16 +262,70 @@ fn built_claim(
     } else {
         Some(integer(&input["locktime"], "locktime")?)
     };
-    build_claim(
-        covenant,
-        &outpoint,
-        &vault,
-        &bytes(&input["payout_script"], None, "payout_script")?,
-        split.as_ref(),
-        &bytes(&input["proof"], None, "proof")?,
-        fee_rate(input)?,
-        locktime,
-    )
+    let leaf_target_bits = if input["leaf_target_bits"].is_null() {
+        None
+    } else {
+        Some(bits(&input["leaf_target_bits"], "leaf_target_bits")?)
+    };
+    let proof = bytes(&input["proof"], None, "proof")?;
+    let payout_script = bytes(&input["payout_script"], None, "payout_script")?;
+    let has_explicit = !input["fee_sats"].is_null()
+        || !input["output_sats"].is_null()
+        || !input["min_vault_sats"].is_null();
+    if has_explicit {
+        let fee_sats = if !input["fee_sats"].is_null() {
+            if !input["fee_rate"].is_null() {
+                return Err("specify either fee_rate or fee_sats, not both".into());
+            }
+            amount(&input["fee_sats"], "fee_sats")?
+        } else {
+            let size_bound = covenant
+                .fee_k
+                .checked_add(proof.len())
+                .ok_or("claim size overflow")?;
+            u64::try_from(size_bound)
+                .map_err(|_| "claim fee overflow")?
+                .checked_mul(u64::from(fee_rate(input)?))
+                .ok_or("claim fee overflow")?
+        };
+        let output_sats = if input["output_sats"].is_null() {
+            OUTPUT_SATS
+        } else {
+            amount(&input["output_sats"], "output_sats")?
+        };
+        let min_vault_sats = if input["min_vault_sats"].is_null() {
+            0
+        } else {
+            amount(&input["min_vault_sats"], "min_vault_sats")?
+        };
+        build_claim_with_options(
+            covenant,
+            &outpoint,
+            &vault,
+            &payout_script,
+            split.as_ref(),
+            leaf_target_bits,
+            &proof,
+            ClaimBuildOptions {
+                fee_sats,
+                output_sats,
+                min_vault_sats,
+            },
+            locktime,
+        )
+    } else {
+        build_claim_with_leaf_target(
+            covenant,
+            &outpoint,
+            &vault,
+            &payout_script,
+            split.as_ref(),
+            leaf_target_bits,
+            &proof,
+            fee_rate(input)?,
+            locktime,
+        )
+    }
 }
 
 /// `claim` for a deployment whose covenant is already compiled.
@@ -278,6 +348,7 @@ pub(crate) fn claim(
         "fee_sats": built.fee.to_string(),
         "coinbase_height": built.plan.height,
         "target_bits": format!("{:08x}", built.plan.target_bits),
+        "next_target_bits": format!("{:08x}", built.plan.next_target_bits),
         "reward": built.plan.reward.to_string(),
         "shares": {
             "miner": built.plan.shares.miner.to_string(),
@@ -313,7 +384,6 @@ fn genesis(input: &Value) -> Result<Value, String> {
             seed_sats: amount(&input["seed_sats"], "seed_sats")?,
             start_height: integer(&input["start_height"], "start_height")?,
             target_bits: bits(&input["target_bits"], "target_bits")?,
-            ref_bits: bits(&input["ref_bits"], "ref_bits")?,
             fee_rate: fee_rate(input)?,
         },
     )?;

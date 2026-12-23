@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! The Bitcoin Cash per-share donation against a real regtest node: Knuth,
 //! and BCHN as a second backend.
@@ -58,6 +58,7 @@ use p2poolv2_lib::config::{
 use p2poolv2_lib::shares::bch_genesis;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use p2poolv2_lib::shares::share_block::ShareBlock;
+use p2poolv2_lib::shares::share_version::BCH_SHARE_VERSION;
 use p2poolv2_lib::test_utils::{TestShareBlockBuilder, setup_test_chain_store_handle};
 use serde_json::json;
 use std::collections::HashMap;
@@ -161,7 +162,11 @@ impl ShareChain {
 fn next_payouts(chain: &ShareChain, next: &NextBlock) -> CoinbasePayouts {
     let mut window = PplnsWindow::new(NETWORK).for_chain(Chain::BitcoinCash);
     window.update(&chain.store).unwrap();
-    let paying = PayingBlock::new(bitcoin_block_difficulty(next.bits, NETWORK), next.previous);
+    let paying = PayingBlock::new(
+        bitcoin_block_difficulty(next.bits, NETWORK),
+        next.previous,
+        BCH_SHARE_VERSION,
+    );
     let weights = window
         .get_weights_from_start_hash(chain.tip.block_hash(), paying, &chain.store)
         .unwrap();

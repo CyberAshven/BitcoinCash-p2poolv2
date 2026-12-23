@@ -33,6 +33,8 @@ use crate::shares::share_block::{
     ShareBlock, ShareHeader, ShareTransaction, empty_bitcoin_coinbase,
 };
 #[cfg(any(test, feature = "test-utils"))]
+use crate::shares::share_version::ShareVersion;
+#[cfg(any(test, feature = "test-utils"))]
 use crate::shares::transactions::coinbase::build_sharechain_coinbase_transaction;
 #[cfg(any(test, feature = "test-utils"))]
 use bitcoin::hashes::Hash;
@@ -70,6 +72,8 @@ use crate::pool_difficulty::AsertParent;
 use crate::pool_difficulty::MockPoolDifficulty;
 #[cfg(test)]
 use crate::shares::auxpow::{AuxProof, AuxiliaryTree, Disclosure, TokenLeaf};
+#[cfg(test)]
+use crate::shares::bch_asert::{BchAsert, TickInfo};
 #[cfg(test)]
 use crate::shares::bch_coinbase::BchCoinbase;
 #[cfg(test)]
@@ -918,7 +922,6 @@ pub fn test_merge_token_set() -> Arc<TokenSet> {
                 state_hash: [0xaa; 32],
                 target_bits: 0x207f_ffff,
                 max_height: 16,
-                safa: None,
             },
             MergeMinedToken {
                 category: [0x22; 32],
@@ -926,7 +929,6 @@ pub fn test_merge_token_set() -> Arc<TokenSet> {
                 state_hash: [0xbb; 32],
                 target_bits: 0x1f00_ffff,
                 max_height: 16,
-                safa: None,
             },
         ])
         .unwrap(),
@@ -1718,6 +1720,33 @@ pub fn store_test_header_chain(
     store.commit_batch(batch).unwrap();
     hashes.reverse();
     hashes
+}
+
+/// Mark stored headers confirmed in one batch: `hashes`, oldest first, at
+/// consecutive heights from `first_height`. Each gets what readers of the
+/// confirmed chain need, its height entry and its metadata, without
+/// organising the chain, so a test may confirm only the shares it is about.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn confirm_test_headers(
+    chain_store_handle: &ChainStoreHandle,
+    first_height: u32,
+    hashes: &[BlockHash],
+) {
+    let store = chain_store_handle.store_handle().store();
+    let mut batch = Store::get_write_batch();
+    for (height, hash) in (first_height..).zip(hashes) {
+        store.put_confirmed_entry(height, hash, &mut batch).unwrap();
+        let metadata = BlockMetadata {
+            expected_height: Some(height),
+            chain_work: bitcoin::Work::from_hex("0x00").unwrap(),
+            status: Status::BlockValid,
+            chain: ChainMembership::Confirmed,
+        };
+        store
+            .update_block_metadata(hash, &metadata, &mut batch)
+            .unwrap();
+    }
+    store.commit_batch(batch).unwrap();
 }
 
 #[cfg(any(test, feature = "test-utils"))]
@@ -2867,6 +2896,42 @@ pub struct TestShareBlockBuilder {
     weak_ratio: Option<u32>,
     weak_shares: Vec<crate::shares::weak::WeakShare>,
     weak_asking: u16,
+    share_version: ShareVersion,
+}
+
+/// The header of a token share on Bitcoin Cash mainnet after its one-minute
+/// switch, and the tick info of the BCH block it builds on. Its nBits are
+/// what BCHN gives the block after that one.
+///
+/// No release pins mainnet's switch, so the pins still count ten-minute
+/// blocks here and call these nBits over ten times too easy.
+#[cfg(test)]
+pub fn token_share_header_after_mainnet_switch() -> (ShareHeader, TickInfo) {
+    //* A switch after block 1,003,000, on schedule ever since the anchor.
+    let mainnet = BchAsert::MAINNET;
+    let switch_height: i64 = 1_003_000;
+    let height: i64 = 1_005_400;
+    let bch_prev = TickInfo {
+        ticks: 600 * switch_height + 60 * (height - 1 - switch_height),
+        next_interval: 60,
+    };
+    let prev_time =
+        mainnet.anchor_parent_time + bch_prev.ticks - 600 * i64::from(mainnet.anchor_height);
+
+    let mut header = TestShareBlockBuilder::new().build().header;
+    header.bitcoin_header.prev_blockhash = BlockHash::from_byte_array([0x5c; 32]);
+    header.bitcoin_header.bits = mainnet.next_bits(bch_prev, prev_time as u32).unwrap();
+    header.bitcoin_header.time = prev_time as u32 + 60;
+    header.bitcoin_height = height as u64;
+    header.bch_coinbase = Some(BchCoinbase {
+        prefix: Builder::new().push_int(height).into_bytes(),
+        merge_mining: MergeMiningCommitment {
+            root: [0x01; 32],
+            height: 0,
+            salt: 0,
+        },
+    });
+    (header, bch_prev)
 }
 
 /// The donation and fee a test share commits, in its header and in the
@@ -3048,6 +3113,13 @@ impl TestShareBlockBuilder {
         self
     }
 
+    /// Follow and desire these share versions (`shares::share_version`)
+    /// instead of this build's, `ShareVersion::CURRENT`.
+    pub fn share_version(mut self, share_version: ShareVersion) -> Self {
+        self.share_version = share_version;
+        self
+    }
+
     pub fn build(self) -> ShareBlock {
         let default_pubkey_hex =
             "020202020202020202020202020202020202020202020202020202020202020202";
@@ -3098,6 +3170,7 @@ impl TestShareBlockBuilder {
                 weak_shares: self.weak_shares,
                 weak_asking: self.weak_asking,
             },
+            self.share_version,
         )
     }
 }
@@ -3225,6 +3298,7 @@ fn test_share_block(
     band: Option<TestShareBand>,
     payout_level: u8,
     weak: TestShareWeak,
+    share_version: ShareVersion,
 ) -> ShareBlock {
     //* A Bitcoin share carries no payout level.
     let payout_level = match share_owner {
@@ -3270,7 +3344,7 @@ fn test_share_block(
                 fee: cuts.fee,
                 bch_coinbase: None,
                 pool_merge_mining: None,
-                share_version: crate::shares::share_version::ShareVersion::CURRENT,
+                share_version,
                 asert_bits: share_band.asert_bits,
                 wanted_bits: share_band.wanted_bits,
                 band_cap: share_band.band_cap,
@@ -3352,7 +3426,7 @@ fn test_share_block(
         coinbase_proof,
         bch_coinbase: None,
         pool_merge_mining: None,
-        share_version: crate::shares::share_version::ShareVersion::CURRENT,
+        share_version,
         asert_bits: share_band.asert_bits,
         wanted_bits: share_band.wanted_bits,
         band_cap: share_band.band_cap,

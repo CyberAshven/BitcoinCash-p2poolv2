@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Bitcoin Cash share-chain genesis.
 //!
@@ -16,6 +16,7 @@ use crate::shares::band::GENESIS_BAND_CAP;
 use crate::shares::coinbase_proof::CoinbaseProof;
 use crate::shares::genesis;
 use crate::shares::share_block::{ShareBlock, ShareHeader, ShareTransaction};
+use crate::shares::share_version::ShareVersion;
 use crate::shares::transactions::coinbase::build_sharechain_coinbase_transaction;
 use crate::shares::weak::{GENESIS_WEAK_RATIO, empty_weak_root};
 use crate::sim_overrides;
@@ -92,7 +93,7 @@ pub fn build(network: BchShareNetwork) -> Result<ShareBlock, Box<dyn Error + Sen
         coinbase_proof: CoinbaseProof::default(),
         bch_coinbase: None,
         pool_merge_mining: None,
-        share_version: crate::shares::share_version::ShareVersion::CURRENT,
+        share_version: ShareVersion::GENESIS,
         asert_bits: anchor_bits,
         wanted_bits: anchor_bits,
         band_cap: GENESIS_BAND_CAP,

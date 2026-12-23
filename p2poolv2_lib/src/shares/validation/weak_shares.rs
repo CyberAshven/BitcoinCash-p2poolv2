@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Validation of weak shares (`docs/sharechain/small-miners-design.md`,
 //! part 3, "What a weak share is" and "How a node checks one").
@@ -70,15 +70,17 @@ const WEAK_PAYOUT_CACHE_CAPACITY: usize = 4 * WEAK_DEPTH as usize;
 
 /// What a weak share's expected payouts depend on besides the window's
 /// distribution: its parent (the window's anchor), the paying header's bits
-/// and Bitcoin Cash prev, the coinbase's total value, its merge-mining output
-/// and its own donation and fee. Weak shares on the same template share all
-/// of them, so they share one rebuild of the window's payouts. A share
-/// relayed without its payouts depends on the same fields of its header.
+/// and Bitcoin Cash prev, its share version, the coinbase's total value, its
+/// merge-mining output and its own donation and fee. Weak shares on the same
+/// template share all of them, so they share one rebuild of the window's
+/// payouts. A share relayed without its payouts depends on the same fields of
+/// its header.
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct WeakPayoutKey {
     parent: BlockHash,
     bitcoin_bits: u32,
     bch_prev: BlockHash,
+    share_version: u32,
     coinbase_value: u64,
     merge_mining: Vec<u8>,
     cuts: Vec<u8>,
@@ -116,6 +118,7 @@ impl WeakPayoutKey {
             parent: header.prev_share_blockhash,
             bitcoin_bits: header.bitcoin_header.bits.to_consensus(),
             bch_prev: header.bitcoin_header.prev_blockhash,
+            share_version: header.share_version.version,
             coinbase_value,
             merge_mining,
             cuts,
@@ -130,6 +133,7 @@ impl WeakPayoutKey {
             parent: self.parent,
             bitcoin_bits: self.bitcoin_bits,
             bch_prev: self.bch_prev,
+            share_version: self.share_version,
         }
     }
 }
@@ -141,15 +145,17 @@ impl WeakPayoutKey {
 const WEAK_WEIGHTS_CACHE_CAPACITY: usize = 2 * WEAK_DEPTH as usize;
 
 /// What the PPLNS window's weights for a weak share depend on: its parent,
-/// the window's anchor, and the Bitcoin Cash block its coinbase pays, by its
-/// bits and prev. Weak shares on every template of that block share them,
-/// whatever their coinbase value, cuts or merge-mining output, so they share
-/// one walk of the window.
+/// the window's anchor, the Bitcoin Cash block its coinbase pays, by its
+/// bits and prev, and its share version, whose rules pick the work that block
+/// pays. Weak shares of one version on every template of that block share
+/// them, whatever their coinbase value, cuts or merge-mining output, so they
+/// share one walk of the window.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct WeakWeightsKey {
     parent: BlockHash,
     bitcoin_bits: u32,
     bch_prev: BlockHash,
+    share_version: u32,
 }
 
 #[derive(Clone)]
@@ -533,7 +539,7 @@ impl DefaultShareValidator {
         })?;
         let weak_target = self.validate_weak_share_proof_of_work(weak_share, &parent)?;
 
-        self.validate_share_version(header, chain_store_handle)?;
+        super::ShareValidator::validate_share_version(self, header, chain_store_handle)?;
         // As for a full share: with the BCH prev known, the token band
         // follows its own ticks and next interval.
         let bch_prev = self.validate_bch_prev_known(header, chain_store_handle)?;
@@ -573,6 +579,7 @@ impl DefaultShareValidator {
             ValidationError::consensus(format!("Invalid share version: {error}"))
         })?;
         // No store here: the pins give the BCH prev's ticks by height.
+        //* A weak share of version 2 or newer waits for its BCH prev instead.
         self.validate_token_share_asert(header, None)?;
         super::ShareValidator::validate_coinbase_proof(self, header, &weak_share.merkle_branch)
     }
@@ -651,9 +658,9 @@ impl DefaultShareValidator {
     /// from it.
     ///
     /// The window's weights come from `cache` when another share or weak
-    /// share on the same parent and Bitcoin Cash block already walked the
-    /// window, and its payouts when one on the same template already built
-    /// them.
+    /// share of the same version on the same parent and Bitcoin Cash block
+    /// already walked the window, and its payouts when one on the same
+    /// template already built them.
     pub(crate) fn rebuild_coinbase_paying_window(
         &self,
         header: &ShareHeader,
@@ -670,6 +677,7 @@ impl DefaultShareValidator {
                 let paying_block = PayingBlock::new(
                     bitcoin_block_difficulty(header.bitcoin_header.bits, window.network()),
                     header.bitcoin_header.prev_blockhash,
+                    header.share_version.version,
                 );
                 match window.get_weights_from_start_hash(
                     header.prev_share_blockhash,

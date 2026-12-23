@@ -140,7 +140,7 @@ fn rebuilt_pickaxe_tsafa_claim_reproduces_verified_transaction() {
     assert_eq!(output, expected["result"]);
     assert_eq!(
         output["txid"],
-        "8913041025ed3ed8be09b34404de4d9e1161c822deb7d0265ce36bc084e131cb"
+        "76fb92884889cf88a6973f3dc78334bc4eab2a67d1e866113c168537aac70a16"
     );
 }
 
@@ -248,7 +248,7 @@ fn genesis_prepares_one_unsigned_vault_per_thread_without_minting_baton() {
     let input = json!({
         "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "supply_per_thread": "525000000000000", "seed_sats": "2000000",
-        "start_height": 329001, "target_bits": "1d00ffff", "ref_bits": "1a3106ee",
+        "start_height": 329001, "target_bits": "1d00ffff",
         "funding": { "txid": "11".repeat(32), "vout": 0, "value_sats": "8100000", "script": "51" },
         "change_script": "76a914cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd88ac", "fee_rate": 1,
     });
@@ -364,7 +364,7 @@ fn genesis_accepts_63_threads_and_creates_last_thread() {
     let input = json!({
         "network": "chipnet", "threads": 63, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "supply_per_thread": "420000000000", "seed_sats": "10000",
-        "start_height": 329001, "target_bits": "1d00ffff", "ref_bits": "1a3106ee",
+        "start_height": 329001, "target_bits": "1d00ffff",
         "funding": { "txid": "11".repeat(32), "vout": 0, "value_sats": "1000000", "script": "51" },
         "change_script": "51", "fee_rate": 1,
     });
@@ -398,7 +398,7 @@ fn genesis_rejects_funding_outpoint_other_than_zero() {
     let input = json!({
         "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000", "first_reward": "5000000000",
         "supply_per_thread": "525000000000000", "seed_sats": "2000000",
-        "start_height": 329001, "target_bits": "1d00ffff", "ref_bits": "1a3106ee",
+        "start_height": 329001, "target_bits": "1d00ffff",
         "funding": { "txid": "11".repeat(32), "vout": 1, "value_sats": "8100000", "script": "51" },
         "change_script": "51", "fee_rate": 1,
     });
@@ -567,6 +567,30 @@ fn verify_runs_the_bch_2026_vm() {
         run("verify", &[expected["deployment"].clone(), input]).unwrap(),
         json!({ "verified": true })
     );
+}
+
+#[test]
+fn claim_accepts_explicit_fee_sats_and_reports_relay_dust_for_zero_outputs() {
+    let expected = fixture("tsafa-chipnet-claim-result.json");
+    let mut input = fixture("tsafa-chipnet-claim.json");
+    input.as_object_mut().unwrap().remove("fee_rate");
+    input["fee_sats"] = json!("0");
+    input["output_sats"] = json!("800");
+    input["min_vault_sats"] = json!("800");
+    let output = run("claim", &[expected["deployment"].clone(), input.clone()]).unwrap();
+    assert_eq!(output["fee_sats"], "0");
+    assert_eq!(
+        run("verify", &[expected["deployment"].clone(), input.clone()]).unwrap(),
+        json!({ "verified": true })
+    );
+
+    // Zero-satoshi vault and share outputs pass the covenant but are rejected
+    // by the BCH 2026 standard relay dust policy used by `claim`/`verify`.
+    input["output_sats"] = json!("0");
+    input["min_vault_sats"] = json!("0");
+    input["vault"]["value_sats"] = json!("0");
+    let error = run("claim", &[expected["deployment"].clone(), input]).unwrap_err();
+    assert!(error.contains("dust"), "{error}");
 }
 
 #[test]

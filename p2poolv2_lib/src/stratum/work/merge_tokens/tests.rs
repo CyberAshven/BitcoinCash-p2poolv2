@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
 use crate::accounting::OutputPair;
@@ -31,7 +31,6 @@ fn token_a() -> MergeMinedToken {
         state_hash: [0xaa; 32],
         target_bits: 0x207f_ffff,
         max_height: MAX_MERGE_MINING_TREE_HEIGHT,
-        safa: None,
     }
 }
 
@@ -42,7 +41,6 @@ fn token_b() -> MergeMinedToken {
         state_hash: [0xbb; 32],
         target_bits: 0x1f00_ffff,
         max_height: MAX_MERGE_MINING_TREE_HEIGHT,
-        safa: None,
     }
 }
 
@@ -247,6 +245,7 @@ fn a_share_meeting_a_token_target_wins_a_proof_that_verifies() {
     assert_eq!(wins.len(), 1);
     assert_eq!(wins[0].category, [0x11; 32]);
     assert_eq!(wins[0].split, pickaxe_split());
+    assert_eq!(wins[0].target_bits, 0x207f_ffff);
     let proof = AuxProof::from_bytes(&wins[0].proof).unwrap();
     assert_eq!(
         proof.verify(
@@ -352,410 +351,16 @@ fn a_node_does_not_start_on_a_broken_token_file() {
     assert!(TokenFile::open(&path).is_err());
 }
 
-/// These named vectors are `claimTargetBits` outputs of the Node SAFA tool
-/// (`tools/safa-auxpow/lib.mjs`, commit `88b696e8`), before `p2poolv2_safa`
-/// replaced it. Both implementations must retain its integer rounding. The
-/// Node tool counted ten-minute blocks; the ease now counts ticks, 600 a
-/// ten-minute block, and gives the same targets.
+/// The node has no token-specific modes: a legacy token file that carries a
+/// `safa` object instead of `state_hash` and `target_bits` is refused.
 #[test]
-fn safa_claim_target_matches_lib_mjs_one_block_one_thread() {
-    assert_eq!(
-        safa_claim_target_bits(0x1d00_ffff, 600, 1),
-        Some(0x1d00_ffff)
+fn a_token_file_rejects_a_legacy_safa_field() {
+    let legacy = r#"{"tokens":[{"category":"201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201","lock_hash":"34add61966003a7c36f0184701c976c93cd0bd4d37fb3c212c1c0f10b9b89676","safa":{"threads":4,"state":"0500000028050500ffff0020ee06311a"}}]}"#;
+    assert!(TokenSet::from_json(legacy.as_bytes()).is_err());
+    let mixed = one_token_json(
+        &hex::encode([0x11; 32]),
+        "207fffff",
+        r#","safa":{"threads":4,"state":"0500000028050500ffff0020ee06311a"}"#,
     );
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x1d00_ffff, 600, 1),
-        Ok(0x1d00_ffff)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_at_easing_cap() {
-    assert_eq!(
-        safa_claim_target_bits(0x1d00_ffff, 288 * 600, 1),
-        Some(0x1e00_907f)
-    );
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x1d00_ffff, 288 * 600, 1),
-        Ok(0x1e00_907f)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_beyond_easing_cap() {
-    assert_eq!(
-        safa_claim_target_bits(0x1d00_ffff, 1000 * 600, 63),
-        Some(0x1d02_c920)
-    );
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x1d00_ffff, 1000 * 600, 63),
-        Ok(0x1d02_c920)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_maximum_threads() {
-    assert_eq!(
-        safa_claim_target_bits(0x2000_ffff, 288 * 600, 63),
-        Some(0x2002_c920)
-    );
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x2000_ffff, 288 * 600, 63),
-        Ok(0x2002_c920)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_maximum_target_clamp() {
-    assert_eq!(
-        safa_claim_target_bits(0x207f_ffff, 288 * 600, 1),
-        Some(0x207f_ffff)
-    );
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x207f_ffff, 288 * 600, 1),
-        Ok(0x207f_ffff)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_minimum_target_clamp() {
-    assert_eq!(
-        safa_claim_target_bits(0x0300_0001, 600, 63),
-        Some(0x0300_0001)
-    );
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x0300_0001, 600, 63),
-        Ok(0x0300_0001)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_fractional_thread_ease() {
-    assert_eq!(
-        safa_claim_target_bits(0x1a31_06ee, 10 * 600, 7),
-        Some(0x1a3b_8756)
-    );
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x1a31_06ee, 10 * 600, 7),
-        Ok(0x1a3b_8756)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_compact_exponent_carry() {
-    assert_eq!(
-        safa_claim_target_bits(0x1f7f_ffff, 100 * 600, 3),
-        Some(0x2008_9553)
-    );
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x1f7f_ffff, 100 * 600, 3),
-        Ok(0x2008_9553)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_zero_delta() {
-    assert_eq!(safa_claim_target_bits(0x0300_0100, 0, 2), Some(0x0300_0080));
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x0300_0100, 0, 2),
-        Ok(0x0300_0080)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_compact_exponent_borrow() {
-    assert_eq!(safa_claim_target_bits(0x0400_8000, 0, 1), Some(0x0340_0000));
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x0400_8000, 0, 1),
-        Ok(0x0340_0000)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_before_easing_cap() {
-    assert_eq!(
-        safa_claim_target_bits(0x1c7f_ffff, 287 * 600, 5),
-        Some(0x1d0e_9999)
-    );
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x1c7f_ffff, 287 * 600, 5),
-        Ok(0x1d0e_9999)
-    );
-}
-
-#[test]
-fn safa_claim_target_matches_lib_mjs_zero_delta_at_maximum() {
-    assert_eq!(safa_claim_target_bits(0x207f_ffff, 0, 1), Some(0x203f_ffff));
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x207f_ffff, 0, 1),
-        Ok(0x203f_ffff)
-    );
-}
-
-#[test]
-fn safa_claim_target_caps_the_height_before_multiplication() {
-    assert_eq!(
-        safa_claim_target_bits(0x2000_ffff, u64::MAX, 63),
-        Some(0x2002_c920)
-    );
-    assert_eq!(
-        p2poolv2_safa::claim_target_bits(0x2000_ffff, u64::MAX, 63),
-        Ok(0x2002_c920)
-    );
-}
-
-#[test]
-fn safa_claim_target_rejects_no_threads() {
-    assert_eq!(safa_claim_target_bits(0x1d00_ffff, 600, 0), None);
-    assert!(p2poolv2_safa::claim_target_bits(0x1d00_ffff, 600, 0).is_err());
-}
-
-#[test]
-fn safa_claim_target_rejects_too_many_threads() {
-    assert_eq!(safa_claim_target_bits(0x1d00_ffff, 600, 64), None);
-    assert!(p2poolv2_safa::claim_target_bits(0x1d00_ffff, 600, 64).is_err());
-}
-
-#[test]
-fn safa_claim_target_rejects_noncanonical_state_bits() {
-    assert_eq!(safa_claim_target_bits(0x0200_ffff, 600, 1), None);
-    assert!(p2poolv2_safa::claim_target_bits(0x0200_ffff, 600, 1).is_err());
-}
-
-/// Every thread count, ease and a spread of state targets, from the
-/// hardest to the easiest canonical one: the node and `p2poolv2_safa`
-/// agree, clamps and rounding included. The eases are ticks: whole
-/// ten-minute blocks, one-minute blocks, either side of the cap and of
-/// whole minutes.
-#[test]
-fn safa_claim_targets_agree_with_p2poolv2_safa_everywhere() {
-    let states = [
-        0x0300_0001,
-        0x0300_0100,
-        0x0300_ffff,
-        0x0400_8000,
-        0x0240_0000,
-        0x1a31_06ee,
-        0x1c38_4bd7,
-        0x1d00_ffff,
-        0x1e00_907f,
-        0x1f7f_ffff,
-        0x2000_ffff,
-        0x2001_0000,
-        0x203f_ffff,
-        0x207f_ffff,
-    ];
-    let mut checked = 0;
-    for state_bits in states {
-        for threads in 1..=SAFA_MAX_THREADS {
-            for tick_delta in [
-                0,
-                59,
-                60,
-                61,
-                120,
-                599,
-                600,
-                601,
-                1_200,
-                4_200,
-                37_800,
-                60_000,
-                172_200,
-                172_799,
-                172_800,
-                172_801,
-                173_400,
-                4_032 * 600,
-                u64::MAX,
-            ] {
-                assert_eq!(
-                    safa_claim_target_bits(state_bits, tick_delta, threads).ok_or(()),
-                    p2poolv2_safa::claim_target_bits(state_bits, tick_delta, threads)
-                        .map_err(|_| ()),
-                    "{state_bits:#010x} after {tick_delta} ticks over {threads} threads"
-                );
-                checked += 1;
-            }
-        }
-    }
-    assert_eq!(checked, 14 * 63 * 19);
-}
-
-/// That vault's thread state: thread 5, height 329,000, target
-/// `0x2000ffff`, reference bits `0x1a3106ee`.
-const SAFA_STATE: &str = "0500000028050500ffff0020ee06311a";
-
-/// A token file naming that vault (category 01..20 as hashed, the chipnet
-/// covenant's lock hash) with `threads` and `state`, and `extra` fields.
-fn safa_token_json(threads: u32, state: &str, extra: &str) -> String {
-    format!(
-        r#"{{"tokens":[{{"category":"201f1e1d1c1b1a191817161514131211100f0e0d0c0b0a090807060504030201","lock_hash":"34add61966003a7c36f0184701c976c93cd0bd4d37fb3c212c1c0f10b9b89676","safa":{{"threads":{threads},"state":"{state}"}}{extra}}}]}}"#
-    )
-}
-
-/// The same thread at chipnet block 332,450, its last ten-minute block.
-const SAFA_STATE_AT_SWITCH: &str = "05000000a2120500ffff0020ee06311a";
-
-/// A node mining that vault builds the SAFA tool's leaf at each job's
-/// height: the state hash from the thread's state, the target eased by the
-/// ticks since it. Checked against `p2poolv2_safa::claim_leaf` on the
-/// compiled chipnet covenant; the targets before chipnet's switch are the
-/// Node tool's, and the leaf hashes are pinned.
-#[test]
-fn a_safa_vault_s_leaf_follows_its_thread_at_each_height() {
-    let chipnet = TickSchedule::for_network(crate::config::BitcoinCashNetwork::Chipnet);
-    let set = Arc::new(
-        TokenSet::from_json(safa_token_json(63, SAFA_STATE, "").as_bytes())
-            .unwrap()
-            .unwrap(),
-    );
-    let split = TokenSplit {
-        donation: SplitSlot::new(150, &p2pkh(0xd0)).unwrap(),
-        fee: SplitSlot::new(100, &p2pkh(0xfe)).unwrap(),
-    };
-    assert_eq!(
-        hex::encode(set.tokens()[0].state_hash),
-        "8811e65fbf63635a1b24f5f09611c25ab1f0021fe40ab06e8156f02cde5a6978"
-    );
-    let covenant = p2poolv2_safa::create_covenant(
-        "chipnet",
-        63,
-        p2poolv2_safa::Emission::BITCOIN_ON_FOUR_THREADS,
-    )
-    .unwrap();
-    assert_eq!(covenant.lock_hash, set.tokens()[0].lock_hash);
-    let vault = p2poolv2_safa::Vault {
-        category: (1..=32).collect(),
-        value: 0,
-        token_amount: 0,
-        commitment: hex::decode(SAFA_STATE).unwrap(),
-    };
-    let tool_split = p2poolv2_safa::Split {
-        donation_bps: 150,
-        donation_locking_bytecode: p2pkh(0xd0),
-        fee_bps: 100,
-        fee_locking_bytecode: p2pkh(0xfe),
-    };
-    let next_height = set.at_height(329_001, &chipnet).unwrap();
-    assert_eq!(next_height.tokens()[0].target_bits, 0x2000_8205);
-    let next_job = next_height.miner_job(&p2pkh(0x12), split);
-    assert_eq!(
-        hex::encode(next_job.entries[0].leaf.hash()),
-        "a9f47f75145e917bfd8ff5cc74a5380c05dd10061ca36a58bbbd890169d977d6"
-    );
-    let next_tool =
-        p2poolv2_safa::claim_leaf(&covenant, &vault, &p2pkh(0x12), Some(&tool_split), 329_001)
-            .unwrap();
-    assert_eq!(next_tool.target_bits, 0x2000_8205);
-    assert_eq!(next_tool.leaf_hash, next_job.entries[0].leaf.hash());
-    assert_eq!(
-        next_job.entries[0].target,
-        expand_token_target(0x2000_8205).unwrap()
-    );
-
-    let capped_height = set.at_height(329_300, &chipnet).unwrap();
-    assert_eq!(capped_height.tokens()[0].target_bits, 0x2002_c920);
-    let capped_job = capped_height.miner_job(&p2pkh(0x12), split);
-    assert_eq!(
-        hex::encode(capped_job.entries[0].leaf.hash()),
-        "aefbf207d0ba593c5d04a62f8725cc339dfdc381d876727520f238dcee0387d7"
-    );
-    let capped_tool =
-        p2poolv2_safa::claim_leaf(&covenant, &vault, &p2pkh(0x12), Some(&tool_split), 329_300)
-            .unwrap();
-    assert_eq!(capped_tool.target_bits, 0x2002_c920);
-    assert_eq!(capped_tool.leaf_hash, capped_job.entries[0].leaf.hash());
-    assert_eq!(
-        capped_job.entries[0].target,
-        expand_token_target(0x2002_c920).unwrap()
-    );
-    // Preparing a second job reuses the original state rather than easing
-    // an already eased target. Old jobs retain the target they committed to.
-    assert_eq!(
-        next_height.at_height(329_300, &chipnet).unwrap(),
-        capped_height
-    );
-    assert_eq!(set.tokens()[0].target_bits, 0x2000_ffff);
-    assert_eq!(next_height.tokens()[0].target_bits, 0x2000_8205);
-    // No claim of a coinbase at or below the state's height can succeed.
-    assert!(set.at_height(329_000, &chipnet).is_err());
-    assert!(set.at_height(1, &chipnet).is_err());
-
-    // After chipnet's switch: a state at block 332,450 and a job at 332,451
-    // ease by 60 ticks, a tenth of a ten-minute block's 600, as the covenant
-    // rebuilds the leaf. Mainnet's schedule, with no pin, would count that
-    // block as ten minutes.
-    let late = Arc::new(
-        TokenSet::from_json(safa_token_json(63, SAFA_STATE_AT_SWITCH, "").as_bytes())
-            .unwrap()
-            .unwrap(),
-    );
-    let one_minute = late.at_height(332_451, &chipnet).unwrap();
-    assert_eq!(one_minute.tokens()[0].target_bits, 0x2000_802d);
-    assert_eq!(
-        safa_claim_target_bits(0x2000_ffff, 60, 63),
-        Some(0x2000_802d)
-    );
-    let late_vault = p2poolv2_safa::Vault {
-        commitment: hex::decode(SAFA_STATE_AT_SWITCH).unwrap(),
-        ..vault
-    };
-    let late_tool = p2poolv2_safa::claim_leaf(
-        &covenant,
-        &late_vault,
-        &p2pkh(0x12),
-        Some(&tool_split),
-        332_451,
-    )
-    .unwrap();
-    assert_eq!(late_tool.tick_delta, 60);
-    assert_eq!(late_tool.target_bits, 0x2000_802d);
-    assert_eq!(
-        late_tool.leaf_hash,
-        one_minute.miner_job(&p2pkh(0x12), split).entries[0]
-            .leaf
-            .hash()
-    );
-    let mainnet = TickSchedule::for_network(crate::config::BitcoinCashNetwork::Mainnet);
-    assert_eq!(
-        late.at_height(332_451, &mainnet).unwrap().tokens()[0].target_bits,
-        0x2000_8205
-    );
-}
-
-/// A set without SAFA tokens is the same at every height.
-#[test]
-fn a_set_without_safa_tokens_does_not_change_with_height() {
-    let set = Arc::new(TokenSet::new(vec![token_a(), token_b()]).unwrap());
-    assert!(Arc::ptr_eq(
-        &set,
-        &set.at_height(1, &TickSchedule::TEN_MINUTES).unwrap()
-    ));
-}
-
-/// A SAFA token gives its thread instead of a state hash and target, with
-/// 1 to 63 threads and a 16-byte state whose target is canonical.
-#[test]
-fn a_safa_token_file_is_checked() {
-    assert!(TokenSet::from_json(safa_token_json(1, SAFA_STATE, "").as_bytes()).is_ok());
-    assert!(TokenSet::from_json(safa_token_json(0, SAFA_STATE, "").as_bytes()).is_err());
-    assert!(TokenSet::from_json(safa_token_json(64, SAFA_STATE, "").as_bytes()).is_err());
-    assert!(TokenSet::from_json(safa_token_json(63, "0500", "").as_bytes()).is_err());
-    // A state whose target is not canonical token bits.
-    assert!(
-        TokenSet::from_json(safa_token_json(63, "0500000028050500ffff0021ee06311a", "").as_bytes())
-            .is_err()
-    );
-    assert!(TokenSet::from_json(safa_token_json(
-        63,
-        SAFA_STATE,
-        r#","state_hash":"8811e65fbf63635a1b24f5f09611c25ab1f0021fe40ab06e8156f02cde5a6978""#,
-    ).as_bytes()).is_err());
-    assert!(
-        TokenSet::from_json(
-            safa_token_json(63, SAFA_STATE, r#","target_bits":"2000ffff""#,).as_bytes()
-        )
-        .is_err()
-    );
+    assert!(TokenSet::from_json(mixed.as_bytes()).is_err());
 }

@@ -191,12 +191,15 @@ pub trait AnchorWeights: Send + Sync {
     /// `anchor`, the parent of the share the outputs are for.
     ///
     /// `nbits` and `prev_hash` are the paying block, as the request carries
-    /// them and as validation reads them from the share header.
+    /// them, and `share_version` the version of the share the outputs are
+    /// for, as its token carries it: what validation reads from the share
+    /// header.
     fn weights_at(
         &self,
         anchor: BlockHash,
         nbits: u32,
         prev_hash: BlockHash,
+        share_version: u32,
     ) -> Result<PplnsWeights, WindowError>;
 
     /// How many shares `anchor` is below the confirmed tip: 0 for the tip or
@@ -226,6 +229,7 @@ impl AnchorWeights for ShareChainWeights {
         anchor: BlockHash,
         nbits: u32,
         prev_hash: BlockHash,
+        share_version: u32,
     ) -> Result<PplnsWeights, WindowError> {
         let mut window = self
             .window
@@ -234,6 +238,7 @@ impl AnchorWeights for ShareChainWeights {
         let paying_block = PayingBlock::new(
             bitcoin_block_difficulty(CompactTarget::from_consensus(nbits), window.network()),
             prev_hash,
+            share_version,
         );
         window.get_weights_from_start_hash(anchor, paying_block, &self.store)
     }

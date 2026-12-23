@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Merge-mining common format v2: token leaves, the aux tree under a
 //! coinbase's output-0 commitment ([`MergeMiningCommitment`]), and
@@ -875,12 +875,11 @@ impl AuxProof {
     ///    own nBits).
     ///
     /// With `asert`, the header's nBits must also pass the ASERT format
-    /// check at the coinbase's BIP34 height as every peer applies it
-    /// ([`BchAsert::check_header_bits_for_peers`]); regtest and scalenet have
-    /// no anchor and pass `None`. The check by the network's pins, by height
-    /// as the covenant computes them, always applies; `parent`, the tick
-    /// info of the block the header builds on when its header is known,
-    /// adds the check by its own values.
+    /// check at the coinbase's BIP34 height ([`BchAsert::check_header_bits`]);
+    /// regtest and scalenet have no anchor and pass `None`. `parent` is the
+    /// tick info of the block the header builds on, when its header is known:
+    /// what a covenant compiled with the network's switches works out from
+    /// the height. Without it the network's pins give it by height.
     pub fn verify(
         &self,
         leaf: &TokenLeaf,
@@ -933,7 +932,7 @@ impl AuxProof {
                 .coinbase_height()
                 .ok_or_else(|| AuxError::Asert("coinbase has no BIP34 height".into()))?;
             asert
-                .check_header_bits_for_peers(self.header.bits, self.header.time, height, parent)
+                .check_header_bits(self.header.bits, self.header.time, height, parent)
                 .map_err(AuxError::Asert)?;
         }
         Ok(())

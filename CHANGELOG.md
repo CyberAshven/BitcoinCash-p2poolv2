@@ -234,7 +234,26 @@ genesis re-pin.
   and the key's allowance. P2P message version 2 (`OutOfBand`, type 18), sent
   only to peers that read it: nodes on version 1 keep peering, and no
   share-chain rule changes (porting specification 02 section 6.16 and 08
-  section 12a, `sharechain-spec-4`).
+  section 12a, `sharechain-spec-5`).
+- Share version 2 on Bitcoin Cash, the first share-chain rule change that
+  goes by the share-version vote instead of a flag day. Upgraded nodes vote
+  for it with every share, keep peering with nodes that have not upgraded,
+  and need no fresh store. A share may follow version 2 once 60% of the work
+  about three days back voted for it, and nodes produce it at 95%; a node
+  that has not upgraded by then falls behind, and its dashboard says so
+  beforehand. Version 2 changes three rules:
+  - a block pays the window's main chain only when that chain holds more than
+    half of the window's work, so with the work split over three or more
+    chains a fork most of the pool did not mine on is no longer paid by
+    another chain's block;
+  - a share's `bits` and `wanted_bits` must be canonical compact targets;
+  - a token share is checked by the block it builds on instead of a switch
+    height pinned in the release, so token shares keep working on mainnet
+    after the 2027-05-15 switch to one-minute blocks without another release.
+- A share of version 2 or newer is checked against the vote before it is
+  stored, relayed or served, and full validation checks the version and token
+  header of every uncle such a share names. Version 1 shares are checked as
+  before.
 - Stratum V2 follows CHIP-2026-12 for large templates and large coinbases
   (`0x4C54`). Job Declaration takes `DeclareMiningJob.CoinbaseSuffix` (`0x05`)
   and sends `AllocateMiningJobToken.CoinbaseOutputs` (`0x0A`); Mining takes
@@ -526,6 +545,14 @@ genesis re-pin.
 
 ### Changed
 
+- The fork's licence is recorded where tools read it: a root `LICENSE`
+  holds the AGPL-3.0 text, every crate's `Cargo.toml` and the Docker images
+  say `AGPL-3.0-or-later`, and the fork's own source files carry the
+  `AGPL-3.0-or-later` SPDX header. Files from upstream P2Poolv2, and files
+  holding code its contributors gave under upstream's terms, keep
+  `MIT OR Apache-2.0` with `LICENSE-MIT` and `LICENSE-APACHE`. The README
+  always said AGPL-3.0; the root licence file had gone with upstream's
+  relicence merge.
 - A Job Declaration connection in either mode, or a Mining connection that
   sets its own jobs, must negotiate `0x4C54` (CHIP-2026-12 Serving Bitcoin
   Cash): one that does not gets `RequestExtensions.Error` requiring it and is
@@ -882,6 +909,13 @@ genesis re-pin.
 
 ### Fixed
 
+- A Bitcoin Cash template is trimmed when it has no room for a miner paid
+  alone. When the PPLNS window pays no entry, each miner's coinbase pays that
+  miner alone and can be 128 bytes larger than the node's own. Only the
+  node's was measured, so on a template filled closer than that a miner with
+  a larger coinbase got no job from it. BCHN always leaves 1,000 bytes, so
+  its templates were not affected. Node policy only: no share-chain rule or
+  wire change (#326).
 - A Stratum V2 connection that sends no work for 900 s is closed, counted
   from connecting and then from its last work message: a share submission,
   a custom job, a Job Declaration message, or a payout outputs or large

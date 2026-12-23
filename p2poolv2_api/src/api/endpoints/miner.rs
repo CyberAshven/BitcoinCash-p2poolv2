@@ -191,6 +191,7 @@ struct PreparationSnapshot {
     anchor: BlockHash,
     bits: u32,
     previous_hash: BlockHash,
+    share_version: u32,
     weights: Option<Arc<PplnsWeights>>,
 }
 
@@ -204,22 +205,28 @@ impl MinerWindowSource {
     }
 
     /// Exact payout weights use the selected paying block's bits and
-    /// previous block, never the dashboard's estimate from an older anchor
-    /// header. Cache one snapshot; lock ordering is preparation-cache then
-    /// window, only on a blocking task. Returns `Ok(None)` when the window
-    /// paid no entry (`WindowError::PaysNoEntry`) so the caller pays the
-    /// paying share alone.
+    /// previous block and the version of the share being prepared, never the
+    /// dashboard's estimate from an older anchor header. Cache one snapshot;
+    /// lock ordering is preparation-cache then window, only on a blocking
+    /// task. Returns `Ok(None)` when the window paid no entry
+    /// (`WindowError::PaysNoEntry`) so the caller pays the paying share
+    /// alone.
     pub(crate) async fn preparation_weights(
         &self,
         anchor: BlockHash,
         bits: u32,
         previous_hash: BlockHash,
+        share_version: u32,
         chain_store_handle: &ChainStoreHandle,
     ) -> Result<Option<Arc<PplnsWeights>>, ApiError> {
         let mut cache = self.preparation.lock().await;
         if let Some(snapshot) = cache.as_ref()
-            && (snapshot.anchor, snapshot.bits, snapshot.previous_hash)
-                == (anchor, bits, previous_hash)
+            && (
+                snapshot.anchor,
+                snapshot.bits,
+                snapshot.previous_hash,
+                snapshot.share_version,
+            ) == (anchor, bits, previous_hash, share_version)
         {
             return Ok(snapshot.weights.clone());
         }
@@ -233,7 +240,7 @@ impl MinerWindowSource {
                 bitcoin_block_difficulty(CompactTarget::from_consensus(bits), window.network());
             match window.get_weights_from_start_hash(
                 anchor,
-                PayingBlock::new(difficulty, previous_hash),
+                PayingBlock::new(difficulty, previous_hash, share_version),
                 &store,
             ) {
                 Ok(weights) => Ok(Some(Arc::new(weights))),
@@ -247,6 +254,7 @@ impl MinerWindowSource {
             anchor,
             bits,
             previous_hash,
+            share_version,
             weights: weights.clone(),
         });
         Ok(weights)
@@ -288,19 +296,21 @@ impl MinerWindowSource {
 /// pays the work on its BCH chain, and the next block has no header yet. The
 /// anchor share's own bitcoin header carries the bits and the previous block
 /// this node last mined on, which the next share carries too unless a new
-/// bitcoin block arrives first, so the view is resolved from them. The fixed
-/// Bitcoin window does not read them.
+/// bitcoin block arrives first, so the view is resolved from them. The next
+/// share follows the anchor's share version too, except the one share that
+/// switches the chain to the next version. The fixed Bitcoin window does not
+/// read them.
 fn build_window_credits(
     window: &RwLock<PplnsWindow>,
     anchor: BlockHash,
     chain_store_handle: &ChainStoreHandle,
 ) -> Result<WindowCredits, ApiError> {
-    let anchor_header = chain_store_handle
+    let anchor_share = chain_store_handle
         .get_share_header(&anchor)
         .map_err(|error| {
             ApiError::ServerError(format!("Failed to read the anchor share: {error}"))
-        })?
-        .bitcoin_header;
+        })?;
+    let anchor_header = anchor_share.bitcoin_header;
     let mut window = window
         .write()
         .map_err(|_| ApiError::ServerError("PPLNS window lock poisoned".to_string()))?;
@@ -312,6 +322,7 @@ fn build_window_credits(
     let paying_block = PayingBlock::new(
         bitcoin_block_difficulty(anchor_header.bits, window.network()),
         anchor_header.prev_blockhash,
+        anchor_share.share_version.version,
     );
     window
         .get_window_credits_from_start_hash(
@@ -715,6 +726,7 @@ mod tests {
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::node::actor::NodeHandle;
     use p2poolv2_lib::shares::share_block::ShareBlock;
+    use p2poolv2_lib::shares::share_version::BCH_SHARE_VERSION;
     use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
     use p2poolv2_lib::test_utils::{
         PUBKEY_G, TestShareBlockBuilder, genesis_for_tests, setup_test_chain_store_handle,
@@ -967,6 +979,7 @@ mod tests {
                 genesis.block_hash(),
                 bits,
                 template.previousblockhash.parse().unwrap(),
+                BCH_SHARE_VERSION,
                 &state.chain_store_handle,
             )
             .await

@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Read-only preparation against this node's verified PPLNS snapshot. The
 //! external miner keeps its transaction set and uses the resulting coinbase
@@ -128,6 +128,7 @@ pub(crate) async fn prepare(
             anchor,
             request.nbits,
             previous_hash,
+            commitment.share_version.version,
             &state.chain_store_handle,
         )
         .await?

@@ -632,7 +632,8 @@ section lists only where the build differs from the design above.
   chain, and with it the vote, would stop. With the window's work on two
   chains, a hostile fork is paid this way only with more than half of it;
   with the work split over three or more chains, the fork with the most work
-  is paid below half.
+  is paid below half in share version 1. From version 2 on a main chain is
+  paid only with more than half of the window's work.
 - **Paying no entry** (`PaysNoEntry`): when the window pays no entry at all
   (at height 1, where genesis is alone, or when every other entry found a
   block no paid chain holds), genesis is still left unpaid and the coinbase

@@ -211,12 +211,19 @@ pub fn fails(state: AuthenticationProgramStateBch2026) {
     );
 }
 pub fn run_functions(network: &str, body: &str) -> AuthenticationProgramStateBch2026 {
+    // Pad the unlocking budget slightly (matching `call_with_unlock`) because
+    // defining Functions 23 and 24 puts bare empty-unlock calls just over the
+    // density limit before the test body executes.
+    let mut script = vec![0x75];
+    script.extend(safa::compile_library(network, body).unwrap());
+    let mut transaction = bare_transaction();
+    transaction.inputs[0].unlocking_bytecode = encode_data_push(&[0; 100]);
     create_virtual_machine_bch_2026(Some(false)).evaluate(
         &AuthenticationProgramCommon {
             input_index: 0,
-            transaction: bare_transaction(),
+            transaction,
             source_outputs: vec![Output {
-                locking_bytecode: safa::compile_library(network, body).unwrap(),
+                locking_bytecode: script,
                 value_satoshis: 0,
                 token: None,
             }],
@@ -272,10 +279,35 @@ pub fn set_unlock(
     covenant: &Covenant,
     preimage: &[u8],
     payout_hash: &[u8],
+    leaf_target_bits: u32,
     proof: &[u8],
 ) {
     claim.transaction.inputs[0].unlocking_bytecode =
-        safa::claim_unlocking_bytecode(covenant, preimage, payout_hash, proof).unwrap();
+        safa::claim_unlocking_bytecode(covenant, preimage, payout_hash, leaf_target_bits, proof)
+            .unwrap();
+}
+pub fn set_unlock_raw_leaf_bits(
+    claim: &mut BuiltClaim,
+    covenant: &Covenant,
+    preimage: &[u8],
+    payout_hash: &[u8],
+    leaf_bits: &[u8],
+    proof: &[u8],
+) {
+    let mut unlocking = Vec::with_capacity(
+        preimage.len()
+            + payout_hash.len()
+            + leaf_bits.len()
+            + proof.len()
+            + covenant.redeem_script.len()
+            + 20,
+    );
+    unlocking.extend_from_slice(&encode_data_push(preimage));
+    unlocking.extend_from_slice(&encode_data_push(payout_hash));
+    unlocking.extend_from_slice(&encode_data_push(leaf_bits));
+    unlocking.extend_from_slice(&encode_data_push(proof));
+    unlocking.extend_from_slice(&encode_data_push(&covenant.redeem_script));
+    claim.transaction.inputs[0].unlocking_bytecode = unlocking;
 }
 pub fn token(output: &Output) -> &Token {
     output.token.as_ref().unwrap()
@@ -401,7 +433,7 @@ impl Default for ScenarioOptions {
                 thread: 1,
                 height: block_height() - 10,
                 target_bits: 0x2000_ffff,
-                ref_bits: block_bits(),
+                ref_bits: None,
             },
             value: 2_000_000,
             token_amount: 420_000_000_000,
@@ -499,7 +531,7 @@ pub fn scenario(options: ScenarioOptions) -> Result<Scenario, String> {
         tail: coinbase.tail,
         coinbase_branch,
     })?;
-    let claim = safa::build_claim(
+    let mut claim = safa::build_claim(
         &options.covenant,
         &Outpoint {
             txid: safa::hash256(b"vault outpoint"),
@@ -512,6 +544,22 @@ pub fn scenario(options: ScenarioOptions) -> Result<Scenario, String> {
         options.fee_rate,
         options.locktime,
     )?;
+    if let Some(bits) = options.leaf_target_bits {
+        let preimage = claim.plan.preimage.clone();
+        let payout_hash = claim.plan.payout_hash.clone();
+        set_unlock(
+            &mut claim,
+            &options.covenant,
+            &preimage,
+            &payout_hash,
+            bits,
+            &proof,
+        );
+        claim.plan.target_bits = bits;
+        claim.plan.leaf = leaf.leaf;
+        claim.plan.leaf_hash = leaf.leaf_hash;
+        claim.size = encode_transaction(&claim.transaction).len();
+    }
     Ok(Scenario {
         covenant: options.covenant,
         vault,
@@ -560,7 +608,7 @@ pub fn raw_claim(
         thread: 1,
         height: state_height,
         target_bits: 0x2000_ffff,
-        ref_bits: block_bits(),
+        ref_bits: None,
     })
     .unwrap();
     // The ticks the covenant eases by; a refused height above or at the
@@ -568,6 +616,7 @@ pub fn raw_claim(
     let chipnet = safa::network_parameters("chipnet").unwrap();
     let tick_delta = chipnet.tick_delta(state_height, height).unwrap_or(600);
     let target_bits = safa::claim_target_bits(0x2000_ffff, tick_delta, 4).unwrap();
+    let next_target_bits = safa::next_state_target_bits(0x2000_ffff, tick_delta, 4).unwrap();
     let mut wire_category = category();
     wire_category.reverse();
     let leaf = Leaf {
@@ -604,8 +653,7 @@ pub fn raw_claim(
     let next = [
         &commitment[..4],
         &height.to_le_bytes(),
-        &target_bits.to_le_bytes(),
-        &header[72..76],
+        &next_target_bits.to_le_bytes(),
     ]
     .concat();
     claim.source_outputs[0]
@@ -621,7 +669,14 @@ pub fn raw_claim(
     claim.transaction.outputs[0].value_satoshis = 2_000_000 - fee - 800;
     *commitment_mut(&mut claim.transaction.outputs[0]) = next;
     claim.transaction.outputs[1].locking_bytecode = payout;
-    set_unlock(&mut claim, &covenant, &[], &leaf.payout_hash, &proof);
+    set_unlock(
+        &mut claim,
+        &covenant,
+        &[],
+        &leaf.payout_hash,
+        target_bits,
+        &proof,
+    );
     claim.size = encode_transaction(&claim.transaction).len();
     claim
 }

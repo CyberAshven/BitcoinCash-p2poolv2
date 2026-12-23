@@ -60,7 +60,7 @@ There is no network magic and no command string; the first payload byte is
 the message discriminant. Built by `RawMessage::new_with_version` and its
 encoder (`lib/node/messages.rs:323`-`341`, `:1127`-`1137`); read by
 `ConsensusCodec::read_message`
-(`lib/node/behaviour/request_response.rs:318`-`374`).
+(`lib/node/behaviour/request_response.rs:298`-`355`).
 
 A receiver MUST, in this order:
 
@@ -68,18 +68,18 @@ A receiver MUST, in this order:
 2. Refuse the frame if `payload_len` exceeds `MAX_P2P_MESSAGE_SIZE`,
    2,195,456 bytes (2,144 KiB), before allocating or reading the payload
    (`lib/node/messages.rs:39`; check at
-   `lib/node/behaviour/request_response.rs:342`-`347`).
+   `lib/node/behaviour/request_response.rs:323`-`328`).
 3. Read exactly `payload_len` bytes.
 4. Refuse the frame if the checksum does not match
-   (`lib/node/behaviour/request_response.rs:354`-`361`).
+   (`lib/node/behaviour/request_response.rs:335`-`342`).
 5. Decode the payload as in this section, refusing it on any decoding error
-   or failed decoding check (`:364`-`365`).
+   or failed decoding check (`:345`-`346`).
 6. Refuse the frame if any payload byte is left over after the message
-   (`:367`-`371`).
+   (`:347`-`352`).
 
 A sender MUST NOT send a frame whose payload is larger than
 `MAX_P2P_MESSAGE_SIZE`. The reference encoder does not check this on send
-(`ConsensusCodec::write_message`, `:379`-`393`); its messages stay under
+(`ConsensusCodec::write_message`, `:359`-`374`); its messages stay under
 the limit by construction (section 10).
 
 A sender MUST NOT add bytes after the message. A receiver MUST refuse a
@@ -669,7 +669,7 @@ refuses them (section 2, step 6).
 The frame limit is sized for the two largest legitimate messages: a Bitcoin
 Cash `ShareBlock` with a 1,000,000-byte coinbase, 200 KiB of share
 transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
-`lib/shares/validation/mod.rs:228`) and up to `WEAK_BYTES` (983,040 bytes,
+`lib/shares/validation/mod.rs:226`) and up to `WEAK_BYTES` (983,040 bytes,
 960 KiB, `lib/shares/weak.rs:112`) of weak shares; and a full
 `ShareHeaders` answer of 620 worst-case headers
 (`lib/node/messages.rs:25`-`38`). The tests
@@ -700,7 +700,7 @@ decoder refuses the bytes for the reason given. Hashes in the inputs are in
 display order, as the tests write them; on the wire they are reversed.
 
 A Bitcoin Cash node offers protocol version 1.1.0 alone (`protocol_versions`,
-`lib/node/behaviour/request_response.rs:179`-`182`), so on Bitcoin Cash the
+`lib/node/behaviour/request_response.rs:159`-`164`), so on Bitcoin Cash the
 `GetShareHeaders` resume presence byte is always on the wire. The 1.0.0
 vector below is Bitcoin only.
 
@@ -736,7 +736,7 @@ parentheses give the older round-trip test that uses the same inputs.
 | `handshake_height_0_tip_zero` | `Handshake` height 0, tip `Z` (`:619`) | `25000000` `58d4943c` `0800000000` + 32 zero bytes |
 | `handshake_message_version_1_height_42_tip_h5` | `HandshakeWithMessageVersion` version 1, height 42, tip `H5` | `29000000` `dcd847a2` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000001000000` |
 | `handshake_message_version_2_height_42_tip_h5` | `HandshakeWithMessageVersion` version 2, height 42, tip `H5` (what a Bitcoin Cash node sends) | `29000000` `68f5abae` `112a000000b55b2011045fb45f67004877681f2b2dc0d4766fd08075f1354a70860000000002000000` |
-| `ack` | `Ack` (`:639`) | `01000000` `2ad16b18` `09` |
+| `ack` | `Ack` (`:641`) | `01000000` `2ad16b18` `09` |
 | `out_of_band_get_notes` | `OutOfBand` `GetNotes` | `02000000` `a10d5233` `1200` |
 | `out_of_band_notes_none` | `OutOfBand` `Notes`, none | `03000000` `f7df2229` `120100` |
 | `out_of_band_notes_one` | `OutOfBand` `Notes`, one: the claim `chipnet_note_compressed_key`, below | `96000000` `b77dbcb5` `120101` + the 147 bytes of its `encoded` |
@@ -754,7 +754,7 @@ decoded as protocol version 1.1.0.
 |---|---|---|---|
 | `frame_payload_len_one_above_limit` | Frame header `01802100` + any checksum (the vector uses `00000000`) | `payload_len` 2,195,457 is one above the limit | `test_raw_message_rejects_oversized_payload_len`, `:194` |
 | `frame_ack_checksum_bit_flipped` | Any frame with one checksum bit flipped; the vector is the `Ack` frame `01000000` `2bd16b18` `09` | Checksum mismatch | `:41` |
-| `frame_ack_trailing_byte` | The `Ack` frame with one byte, `ff`, after its payload, `payload_len` and checksum covering both: `02000000` `0134fc0b` `09ff` | Bytes left over after the message (section 2, step 6) | `test_raw_message_rejects_trailing_payload_bytes`, `:60`; `test_codec_rejects_trailing_payload_bytes`, `lib/node/behaviour/request_response.rs:1384` |
+| `frame_ack_trailing_byte` | The `Ack` frame with one byte, `ff`, after its payload, `payload_len` and checksum covering both: `02000000` `0134fc0b` `09ff` | Bytes left over after the message (section 2, step 6) | `test_raw_message_rejects_trailing_payload_bytes`, `:60`; `test_codec_rejects_trailing_payload_bytes`, `lib/node/behaviour/request_response.rs:1390` |
 | `inventory_unknown_kind`, `get_data_unknown_kind` | `Inventory` body `03` (payload `0003`), or `GetData` body `03` (payload `0603`) | Unknown kind | `test_inventory_and_getdata_discriminant_3_fails_decode`, `lib/node/messages/tests.rs:472` |
 | `get_share_headers_resume_presence_byte_2` | `0200` + 32 zero bytes + `02` | `GetShareHeaders` presence byte 2 | `test_get_share_headers_v1_1_rejects_invalid_resume_presence_byte`, `:334` |
 | `share_block_with_bch_no_headers`, `share_block_with_bch_129_headers` | `0b00`, or `0b81` + 129 x 80 bytes | Required BCH header list of 0 or of 129 headers | `test_carried_bch_header_count_outside_one_to_the_cap_is_rejected`, `:747` |

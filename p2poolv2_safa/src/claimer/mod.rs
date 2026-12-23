@@ -13,7 +13,10 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::cli::{covenant_of, read_json};
-use crate::{Covenant, Vault, decode_state, from_hex, network_parameters};
+use crate::{
+    Covenant, Economics, Vault, claim_target_bits, decode_state_for, from_hex, hash256,
+    legacy_claim_target_bits, network_parameters,
+};
 
 mod chain;
 pub mod config;
@@ -209,12 +212,43 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
         }
     }
 
-    fn write_state(&self) -> Result<(), String> {
+    fn write_state(&self, tip: u32) -> Result<(), String> {
         if !self.dry_run
-            && let Some(state) = &self.journal.commitment
-            && rewrite_token_state(&self.config.token_file, &self.category_wire, state)?
+            && let Some(state_hex) = &self.journal.commitment
         {
-            emit(json!({"event":"state_written", "state":state}))?;
+            let state_bytes = from_hex(
+                state_hex,
+                Some(self.covenant.state_len()),
+                "journal commitment",
+            )?;
+            let state = decode_state_for(&self.covenant.economics, &state_bytes)?;
+            let height = tip.saturating_add(1).max(state.height.saturating_add(1));
+            let tick_delta = network_parameters(&self.covenant.network)?
+                .tick_delta(state.height, height)
+                .ok_or("next block height is not above the vault state")?;
+            let target_bits = match self.covenant.economics {
+                Economics::Halving(_) => {
+                    claim_target_bits(state.target_bits, tick_delta, self.covenant.threads)?
+                }
+                Economics::Market { .. } => {
+                    legacy_claim_target_bits(state.target_bits, tick_delta, self.covenant.threads)?
+                }
+            };
+            let state_hash = hex::encode(hash256(&state_bytes));
+            let target_bits_hex = format!("{target_bits:08x}");
+            if rewrite_token_state(
+                &self.config.token_file,
+                &self.category_wire,
+                &state_hash,
+                &target_bits_hex,
+            )? {
+                emit(json!({
+                    "event": "state_written",
+                    "state": state_hex,
+                    "state_hash": state_hash,
+                    "target_bits": target_bits_hex,
+                }))?;
+            }
         }
         Ok(())
     }
@@ -271,9 +305,9 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
                 "commitment":self.journal.commitment}))?;
         }
         self.save()?;
-        self.write_state()?;
+        self.write_state(tip)?;
         if !self.journal.pending.is_empty() {
-            self.recover_pending(followed.vault.as_ref(), &followed.transactions)
+            self.recover_pending(followed.vault.as_ref(), &followed.transactions, tip)
                 .await?;
         } else if let Some(vault) = followed.vault {
             self.claim_next(&vault, tip).await?;
@@ -295,7 +329,7 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
     }
 
     async fn claim_next(&mut self, vault: &Vault, tip: u32) -> Result<(), String> {
-        let height = decode_state(&vault.commitment)?.height;
+        let height = decode_state_for(&self.covenant.economics, &vault.commitment)?.height;
         self.drop_stale_wins(height)?;
         // A claim is locked to its coinbase block's ticks: a win waits until
         // that lock is final in the next block, up to ten one-minute blocks.
@@ -349,7 +383,7 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
                         };
                         self.journal.pending.push(pending.clone());
                         self.save()?;
-                        self.broadcast(&pending).await?;
+                        self.broadcast(&pending, tip).await?;
                         return Ok(());
                     }
                 } else {
@@ -398,6 +432,7 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
         &mut self,
         vault: Option<&Vault>,
         transactions: &[String],
+        tip: u32,
     ) -> Result<(), String> {
         let pending = self
             .journal
@@ -406,14 +441,14 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
             .ok_or("missing pending claim")?
             .clone();
         if transactions.contains(&pending.txid) || self.journal.vault.txid == pending.txid {
-            return self.accepted(&pending, true);
+            return self.accepted(&pending, true, tip);
         }
         let known = self
             .request::<Value>("getrawtransaction", vec![json!(pending.txid), json!(true)])
             .await;
         match known {
             Ok(transaction) if transaction["confirmations"].as_i64().unwrap_or(0) >= 0 => {
-                self.accepted(&pending, true)
+                self.accepted(&pending, true, tip)
             }
             Ok(_) | Err(BitcoindRpcError::RpcError { code: -5, .. }) => {
                 if self.journal.vault != pending.previous {
@@ -439,7 +474,7 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
                         emit(json!({"event":"claim_built", "win":pending.win,
                             "dry_run":true, "claim":verified}))
                     } else {
-                        self.broadcast(&pending).await
+                        self.broadcast(&pending, tip).await
                     }
                 } else {
                     Ok(())
@@ -449,12 +484,12 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
         }
     }
 
-    async fn broadcast(&mut self, pending: &PendingClaim) -> Result<(), String> {
+    async fn broadcast(&mut self, pending: &PendingClaim, tip: u32) -> Result<(), String> {
         let result = self
             .request::<String>("sendrawtransaction", vec![json!(pending.hex)])
             .await;
         match result {
-            Ok(txid) if txid == pending.txid => self.accepted(pending, false),
+            Ok(txid) if txid == pending.txid => self.accepted(pending, false, tip),
             Ok(_) => Err("sendrawtransaction returned an unexpected transaction id".into()),
             Err(error) => {
                 emit(json!({"event":"rejected", "txid":pending.txid,
@@ -471,7 +506,12 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
         }
     }
 
-    fn accepted(&mut self, pending: &PendingClaim, recovered: bool) -> Result<(), String> {
+    fn accepted(
+        &mut self,
+        pending: &PendingClaim,
+        recovered: bool,
+        tip: u32,
+    ) -> Result<(), String> {
         self.finish_win(&pending.win, true);
         self.journal
             .pending
@@ -484,7 +524,7 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
             self.journal.commitment = Some(pending.next_state.clone());
         }
         self.save()?;
-        self.write_state()?;
+        self.write_state(tip)?;
         emit(
             json!({"event":"broadcast", "txid":pending.txid, "recovered":recovered,
             "dry_run":self.dry_run}),

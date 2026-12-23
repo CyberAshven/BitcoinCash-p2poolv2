@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
 use crate::shares::auxpow::{Disclosure, SplitSlot, TokenSplit, fold};
@@ -63,6 +63,7 @@ fn a_win_proof_carries_the_proof_and_the_split_the_claim_reveals() {
         category: [0x11; 32],
         proof: vec![5; 200],
         split: split(),
+        target_bits: 0x207f_ffff,
     };
     let payload = win_proof_payload(3, 9, &win);
     assert_eq!(payload[..8], [3, 0, 0, 0, 9, 0, 0, 0]);
@@ -121,6 +122,7 @@ fn sv1_notifications_carry_hex_params() {
         category: [0x11; 32],
         proof: vec![5; 4],
         split: TokenSplit::default(),
+        target_bits: 0x207f_ffff,
     };
     let proof = sv1_merge_proof_params("000000000000002a", &win);
     assert_eq!(proof[1], hex::encode([0x11; 32]));
@@ -164,6 +166,7 @@ fn the_logs_write_one_json_line_per_job_and_win() {
         category: [0x11; 32],
         proof: vec![5; 4],
         split: split(),
+        target_bits: 0x207f_ffff,
     };
     logs.log_standard_job(3, 9, &tokens);
     logs.log_sv2_win(3, 9, &tokens, &win);
@@ -193,6 +196,9 @@ fn the_logs_write_one_json_line_per_job_and_win() {
     );
     assert_eq!(lines[0]["proof"], "05050505");
     assert_eq!(lines[0]["split"], hex::encode(split().preimage()));
+    assert_eq!(lines[0]["target_bits"], "207fffff");
     assert_eq!(lines[1]["job"], "000000000000002a");
+    assert_eq!(lines[1]["target_bits"], "207fffff");
+    assert!(lines[1].get("channel").is_none());
     assert!(lines[1].get("channel").is_none());
 }

@@ -13,8 +13,9 @@ use crate::{
     Covenant, Economics, Input, LOCKTIME_THRESHOLD, Leaf, MAX_FEE_RATE, MAX_PAYOUT_SCRIPT_BYTES,
     MAX_SPLIT_BPS, MAX_UNLOCKING_BYTES, MIN_FEE_RATE, Nft, NonFungibleTokenCapability, OUTPUT_SATS,
     Output, Proof, Shares, SplitCommitment, State, Token, TransactionCommon, claim_target_bits,
-    coinbase_height, decode_header_bits, decode_proof, decode_state, encode_state, hash256,
-    leaf_hash, network_parameters, read_uint32, split_ext, split_preimage,
+    coinbase_height, decode_proof, decode_state_for, encode_state, expand_token_target, hash256,
+    leaf_hash, legacy_claim_target_bits, network_parameters, next_state_target_bits, read_uint32,
+    split_ext, split_preimage,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,13 +49,15 @@ pub struct ClaimLeaf {
     /// switch: what the target eases by.
     pub tick_delta: u64,
     pub target_bits: u32,
+    pub next_target_bits: u32,
     pub preimage: Vec<u8>,
     pub payout_hash: Vec<u8>,
     pub leaf: Leaf,
     pub leaf_hash: Vec<u8>,
 }
 
-/// Build the height-dependent token leaf for a vault and payout commitment.
+/// Build the height-dependent token leaf for a vault and payout commitment,
+/// using the claim's maximum allowed target (`T_claim`).
 pub fn claim_leaf(
     covenant: &Covenant,
     vault: &Vault,
@@ -62,7 +65,22 @@ pub fn claim_leaf(
     split: Option<&Split>,
     height: u32,
 ) -> Result<ClaimLeaf, String> {
-    let state = decode_state(&vault.commitment)?;
+    claim_leaf_with_target(covenant, vault, payout, split, height, None)
+}
+
+/// Build the token leaf for a vault and payout commitment, optionally binding
+/// a canonical `leaf_target_bits` at or harder than the claim target. The
+/// retired market covenant requires exact target equality and refuses an
+/// override.
+pub fn claim_leaf_with_target(
+    covenant: &Covenant,
+    vault: &Vault,
+    payout: &[u8],
+    split: Option<&Split>,
+    height: u32,
+    leaf_target_bits: Option<u32>,
+) -> Result<ClaimLeaf, String> {
+    let state = decode_state_for(&covenant.economics, &vault.commitment)?;
     if height >= LOCKTIME_THRESHOLD {
         return Err("the height must be a block height".into());
     }
@@ -83,7 +101,30 @@ pub fn claim_leaf(
     let tick_delta = network_parameters(&covenant.network)?
         .tick_delta(state.height, height)
         .ok_or("the coinbase is not newer than the thread state")?;
-    let target_bits = claim_target_bits(state.target_bits, tick_delta, covenant.threads)?;
+    let (claim_bits, next_target_bits) = match covenant.economics {
+        Economics::Halving(_) => (
+            claim_target_bits(state.target_bits, tick_delta, covenant.threads)?,
+            next_state_target_bits(state.target_bits, tick_delta, covenant.threads)?,
+        ),
+        Economics::Market { .. } => {
+            let bits = legacy_claim_target_bits(state.target_bits, tick_delta, covenant.threads)?;
+            (bits, bits)
+        }
+    };
+    let target_bits = match (covenant.economics, leaf_target_bits) {
+        (_, None) => claim_bits,
+        (Economics::Halving(_), Some(bits)) => {
+            let leaf_target = expand_token_target(bits)?;
+            let claim_target = expand_token_target(claim_bits)?;
+            if leaf_target.cmp(&claim_target).is_gt() {
+                return Err("leaf_target_bits is easier than the claim target".into());
+            }
+            bits
+        }
+        (Economics::Market { .. }, Some(_)) => {
+            return Err("the retired market covenant does not accept leaf_target_bits".into());
+        }
+    };
     let preimage = match split {
         None => Vec::with_capacity(0),
         Some(split) => split_preimage(&SplitCommitment {
@@ -116,6 +157,7 @@ pub fn claim_leaf(
         height_delta,
         tick_delta,
         target_bits,
+        next_target_bits,
         preimage,
         payout_hash,
         leaf,
@@ -130,6 +172,7 @@ pub struct ClaimPlan {
     pub height: u32,
     pub height_delta: u32,
     pub target_bits: u32,
+    pub next_target_bits: u32,
     pub leaf: Leaf,
     pub leaf_hash: Vec<u8>,
     pub preimage: Vec<u8>,
@@ -161,9 +204,22 @@ pub fn plan_claim(
     split: Option<&Split>,
     proof: &[u8],
 ) -> Result<ClaimPlan, String> {
+    plan_claim_with_leaf_target(covenant, vault, payout, split, None, proof)
+}
+
+/// [`plan_claim`] with an optional canonical `leaf_target_bits` at or harder
+/// than the claim target.
+pub fn plan_claim_with_leaf_target(
+    covenant: &Covenant,
+    vault: &Vault,
+    payout: &[u8],
+    split: Option<&Split>,
+    leaf_target_bits: Option<u32>,
+    proof: &[u8],
+) -> Result<ClaimPlan, String> {
     let parts = decode_proof(proof)?;
     let height = coinbase_height(&parts.head)?;
-    let info = claim_leaf(covenant, vault, payout, split, height)?;
+    let info = claim_leaf_with_target(covenant, vault, payout, split, height, leaf_target_bits)?;
     let reward = covenant.economics.reward(vault.token_amount);
     if reward == 0 {
         // A market vault could buy tokens back; a vault of this covenant
@@ -216,8 +272,11 @@ pub fn plan_claim(
     let next_state = encode_state(&State {
         thread: info.state.thread,
         height,
-        target_bits: info.target_bits,
-        ref_bits: read_uint32(&parts.header, 72),
+        target_bits: info.next_target_bits,
+        ref_bits: match covenant.economics {
+            Economics::Halving(_) => None,
+            Economics::Market { .. } => Some(read_uint32(&parts.header, 72)),
+        },
     })?;
     let size_bound = covenant
         .fee_k
@@ -229,6 +288,7 @@ pub fn plan_claim(
         height,
         height_delta: info.height_delta,
         target_bits: info.target_bits,
+        next_target_bits: info.next_target_bits,
         leaf: info.leaf,
         leaf_hash: info.leaf_hash,
         preimage: info.preimage,
@@ -246,18 +306,24 @@ pub fn top_up_unlocking_bytecode(covenant: &Covenant) -> Vec<u8> {
     encode_data_push(&covenant.redeem_script)
 }
 
-/// Build the three claim arguments and redeem push, enforcing the relay limit.
+/// Build the claim arguments and redeem push, enforcing the relay limit.
+/// This covenant takes `[split, payout_hash, leaf_bits, proof]`; the retired
+/// market covenant takes three arguments without `leaf_bits`.
 pub fn claim_unlocking_bytecode(
     covenant: &Covenant,
     preimage: &[u8],
     payout_hash: &[u8],
+    leaf_target_bits: u32,
     proof: &[u8],
 ) -> Result<Vec<u8>, String> {
     let mut unlocking = Vec::with_capacity(
-        preimage.len() + payout_hash.len() + proof.len() + covenant.redeem_script.len() + 12,
+        preimage.len() + payout_hash.len() + proof.len() + covenant.redeem_script.len() + 17,
     );
     unlocking.extend_from_slice(&encode_data_push(preimage));
     unlocking.extend_from_slice(&encode_data_push(payout_hash));
+    if matches!(covenant.economics, Economics::Halving(_)) {
+        unlocking.extend_from_slice(&encode_data_push(&leaf_target_bits.to_le_bytes()));
+    }
     unlocking.extend_from_slice(&encode_data_push(proof));
     unlocking.extend_from_slice(&encode_data_push(&covenant.redeem_script));
     if unlocking.len() > MAX_UNLOCKING_BYTES {
@@ -303,23 +369,136 @@ pub fn build_claim(
     fee_rate: u32,
     locktime: Option<u32>,
 ) -> Result<BuiltClaim, String> {
+    build_claim_with_leaf_target(
+        covenant, outpoint, vault, payout, split, None, proof, fee_rate, locktime,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaimBuildOptions {
+    pub fee_sats: u64,
+    pub output_sats: u64,
+    pub min_vault_sats: u64,
+}
+
+/// [`build_claim`] with an optional canonical `leaf_target_bits` at or harder
+/// than the claim target. Uses the 2026 relay defaults (`fee_rate` 1..=3,
+/// 800 satoshis per share output, and at least 800 satoshis kept in the
+/// vault).
+#[allow(clippy::too_many_arguments)]
+pub fn build_claim_with_leaf_target(
+    covenant: &Covenant,
+    outpoint: &Outpoint,
+    vault: &Vault,
+    payout: &[u8],
+    split: Option<&Split>,
+    leaf_target_bits: Option<u32>,
+    proof: &[u8],
+    fee_rate: u32,
+    locktime: Option<u32>,
+) -> Result<BuiltClaim, String> {
     if !(MIN_FEE_RATE..=MAX_FEE_RATE).contains(&fee_rate) {
         return Err("fee_rate must be 1, 2 or 3 satoshis per byte".into());
     }
-    if outpoint.txid.len() != 32 {
-        return Err("outpoint.txid must be 32 bytes".into());
-    }
-    let plan = plan_claim(covenant, vault, payout, split, proof)?;
-    let fee = u64::try_from(plan.size_bound)
+    let size_bound = covenant
+        .fee_k
+        .checked_add(proof.len())
+        .ok_or("claim size overflow")?;
+    let fee_sats = u64::try_from(size_bound)
         .map_err(|_| "claim fee overflow")?
         .checked_mul(u64::from(fee_rate))
         .ok_or("claim fee overflow")?;
+    build_claim_with_options(
+        covenant,
+        outpoint,
+        vault,
+        payout,
+        split,
+        leaf_target_bits,
+        proof,
+        ClaimBuildOptions {
+            fee_sats,
+            output_sats: OUTPUT_SATS,
+            min_vault_sats: OUTPUT_SATS,
+        },
+        locktime,
+    )
+}
+
+/// [`build_claim_with_leaf_target`] with explicit satoshi amounts for fee,
+/// share outputs, and the surviving vault floor (this covenant permits
+/// `0 <= fee_sats <= 3 * size_bound`, `0 <= output_sats <= 800`, and
+/// `min_vault_sats >= 0`; the retired market covenant keeps its 2026 floors).
+#[allow(clippy::too_many_arguments)]
+pub fn build_claim_with_options(
+    covenant: &Covenant,
+    outpoint: &Outpoint,
+    vault: &Vault,
+    payout: &[u8],
+    split: Option<&Split>,
+    leaf_target_bits: Option<u32>,
+    proof: &[u8],
+    options: ClaimBuildOptions,
+    locktime: Option<u32>,
+) -> Result<BuiltClaim, String> {
+    if outpoint.txid.len() != 32 {
+        return Err("outpoint.txid must be 32 bytes".into());
+    }
+    if options.output_sats > OUTPUT_SATS {
+        return Err("output_sats must be at most 800 satoshis".into());
+    }
+    let mut plan =
+        plan_claim_with_leaf_target(covenant, vault, payout, split, leaf_target_bits, proof)?;
+    let size_bound = u64::try_from(plan.size_bound).map_err(|_| "claim fee overflow")?;
+    let max_fee = size_bound
+        .checked_mul(u64::from(MAX_FEE_RATE))
+        .ok_or("claim fee overflow")?;
+    match covenant.economics {
+        Economics::Halving(_) => {
+            if options.fee_sats > max_fee {
+                return Err("fee_sats must be at most 3 * size_bound".into());
+            }
+        }
+        Economics::Market { .. } => {
+            if options.fee_sats < size_bound || options.fee_sats > max_fee {
+                return Err("fee_sats must be between size_bound and 3 * size_bound".into());
+            }
+            if options.output_sats != OUTPUT_SATS {
+                return Err(
+                    "the retired market covenant requires 800 satoshis per share output".into(),
+                );
+            }
+            if options.min_vault_sats < OUTPUT_SATS {
+                return Err(
+                    "the retired market covenant requires at least 800 satoshis in the vault"
+                        .into(),
+                );
+            }
+        }
+    }
+    for output in &mut plan.outputs {
+        output.value_satoshis = options.output_sats;
+    }
+    let fee = options.fee_sats;
+    let paid = options
+        .output_sats
+        .checked_mul(plan.outputs.len() as u64)
+        .ok_or("claim outputs overflow")?;
     let vault_value = vault
         .value
         .checked_sub(fee)
-        .and_then(|value| value.checked_sub(OUTPUT_SATS * plan.outputs.len() as u64))
-        .filter(|value| *value >= OUTPUT_SATS)
-        .ok_or("the vault cannot pay the claim fee and outputs and keep 800 satoshis")?;
+        .and_then(|value| value.checked_sub(paid))
+        .filter(|value| *value >= options.min_vault_sats)
+        .ok_or_else(|| {
+            if options.min_vault_sats == OUTPUT_SATS {
+                "the vault cannot pay the claim fee and outputs and keep 800 satoshis".into()
+            } else {
+                format!(
+                    "the vault cannot pay the claim fee and outputs and keep {} satoshis",
+                    options.min_vault_sats
+                )
+            }
+        })?;
     // The covenant locks a claim to its coinbase block's ticks in the
     // 600-tick units of a lock height, rounded up (Function 21).
     let lock_height = network_parameters(&covenant.network)?.lock_height(plan.height);
@@ -355,6 +534,7 @@ pub fn build_claim(
                 covenant,
                 &plan.preimage,
                 &plan.payout_hash,
+                plan.target_bits,
                 proof,
             )?,
         }],
@@ -396,7 +576,6 @@ pub struct GenesisOptions {
     pub seed_sats: u64,
     pub start_height: u32,
     pub target_bits: u32,
-    pub ref_bits: u32,
     pub fee_rate: u32,
 }
 
@@ -418,9 +597,6 @@ pub fn build_genesis(
     }
     if options.funding.txid.len() != 32 {
         return Err("funding.txid must be 32 bytes".into());
-    }
-    if decode_header_bits(options.ref_bits).is_none() {
-        return Err("ref_bits must be a valid nBits at most powLimit".into());
     }
     let emission = covenant
         .economics
@@ -447,7 +623,7 @@ pub fn build_genesis(
                         thread,
                         height: options.start_height,
                         target_bits: options.target_bits,
-                        ref_bits: options.ref_bits,
+                        ref_bits: None,
                     })?,
                 }),
             }),
