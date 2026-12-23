@@ -188,7 +188,7 @@ async fn mine(
     let mut seen = Seen::default();
     let mut work: Option<Work> = None;
     let mut unanswered: VecDeque<Instant> = VecDeque::with_capacity(options.window);
-    let mut nonce = 0u32;
+    let mut nonce = index;
     let mut sequence_number = 0u32;
     let pause = options
         .submits_per_minute
