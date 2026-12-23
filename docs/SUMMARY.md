@@ -35,7 +35,6 @@
 - [Payouts](payouts/README.md)
   - [Coinbase payouts](payouts/coinbase.md)
   - [Selling shares](payouts/selling-shares.md)
-  - [Owning payouts with an NFT (design)](payouts/owning-payouts-with-an-nft.md)
 - [Upstream port map](upstream-port-map.md)
 
 # Porting the share chain
