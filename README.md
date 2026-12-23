@@ -279,7 +279,8 @@ is in [docs/small-miners.md](docs/small-miners.md).
   "Get a transaction mined" for transactions that nodes do not pass on
   ([docs/out-of-band](docs/out-of-band/README.md)). With
   `auth_user` set it asks for the API login; set
-  `public_dashboard = true` for a public node.
+  `public_dashboard = true` for a public node, where visitors can send
+  such transactions too.
 
 - **Your own frontend:** `web_root` under `[api]` serves a static build
   that reads the JSON API. `p2poolv2_web` is one, in Rust compiled to

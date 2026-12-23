@@ -12,7 +12,7 @@ use crate::out_of_band::offer::Price;
 use bitcoin::{Amount, PubkeyHash, TxOut};
 
 /// What the relayer of these tests asks for a payload.
-const PRICE: u64 = 20_000;
+pub(super) const PRICE: u64 = 20_000;
 
 /// Where it wants that paid.
 fn price_script() -> ScriptBuf {
@@ -21,7 +21,7 @@ fn price_script() -> ScriptBuf {
 
 /// A book that announces for others, swaps and paid, with a peer id. Keys 1
 /// to 8 have 100 shares each, its own `own_worth`.
-fn relayer(own_worth: u64, count: usize) -> (Pool, Vec<PeerId>) {
+pub(super) fn relayer(own_worth: u64, count: usize) -> (Pool, Vec<PeerId>) {
     let mut work: Vec<(KeyHash, u64)> = (1..=8).map(|seed| (hash_of(seed), 100)).collect();
     work.push((hash_of(9), own_worth));
     let mut pool = Pool::with_work(work);
@@ -38,7 +38,7 @@ fn relayer(own_worth: u64, count: usize) -> (Pool, Vec<PeerId>) {
 }
 
 /// A payload of its own for each `seed` that pays the relayer `sats`.
-fn paying(seed: u8, sats: u64) -> Payload {
+pub(super) fn paying(seed: u8, sats: u64) -> Payload {
     let mut transaction = tx_with(&[coin(seed, 0)], &ScriptBuf::new(), &[1_000], 1_000);
     transaction.output.push(TxOut {
         value: Amount::from_sat(sats),
@@ -74,17 +74,17 @@ impl Pool {
     }
 
     /// `peer` asks for `payload`, which pays this node.
-    fn paid(&mut self, peer: PeerId, payload: &Payload) -> Vec<Action> {
+    pub(super) fn paid(&mut self, peer: PeerId, payload: &Payload) -> Vec<Action> {
         self.tell(peer, OutOfBandMessage::Relay(asked(payload)))
     }
 
     /// `peer` serves the `payload` it asked for, which is checked at once.
-    fn checks(&mut self, peer: PeerId, payload: &Payload) {
+    pub(super) fn checks(&mut self, peer: PeerId, payload: &Payload) {
         let expected = check(payload, Route::Note, Some(asked(payload)));
         assert_eq!(self.serve(peer, payload, 0), vec![expected]);
     }
 
-    fn relaying(&mut self) -> RelayingStatus {
+    pub(super) fn relaying(&mut self) -> RelayingStatus {
         self.book.status(self.now).relaying.unwrap()
     }
 }
@@ -623,6 +623,7 @@ fn the_status_tells_what_this_node_does_for_others() {
             price_sats: Some(PRICE),
             address: Some("bchreg:qqenxvenxvenxvenxvenxvenxvenxvenxvdyxn9v4m".to_string()),
             room: 100,
+            paid_room: 50,
             under_way: 0,
             lost: 0,
             paid_mined: 0,
@@ -632,4 +633,47 @@ fn the_status_tells_what_this_node_does_for_others() {
     pool.swap(peers[0], &payload(1), 1);
     let status = pool.relaying();
     assert_eq!((status.room, status.under_way), (99, 1));
+    assert_eq!(status.paid_room, 50);
+}
+
+/// A payload that paid the peer that asked for it, and the message with which
+/// this node answers when the pool asks `pool_bar` of it.
+fn answered_at(pool_bar: u64) -> (Payload, PeerId, Vec<Action>) {
+    let (mut pool, peers) = relayer(100, 1);
+    let payload = payload(1);
+    pool.swap(peers[0], &payload, 1);
+    pool.checks(peers[0], &payload);
+    let accepted = Accepted {
+        pool_bar,
+        ..accepted(&payload, 5_000)
+    };
+    let actions = pool.settle(&payload, Fate::Accepted(accepted));
+    (payload, peers[0], actions)
+}
+
+#[test]
+fn a_payload_at_the_pools_bar_is_announced_for_another() {
+    let (_, peer, actions) = answered_at(5_000);
+    let announced =
+        matches!(&actions[..], [Action::Send(to, OutOfBandMessage::Notes(_))] if *to == peer);
+    assert!(announced, "{actions:?}");
+}
+
+/// This node takes it and mines it, and most others would not: it is for the
+/// next miner to announce, or for none.
+#[test]
+fn a_payload_a_satoshi_under_the_pools_bar_is_declined() {
+    let (payload, peer, actions) = answered_at(5_001);
+    assert_eq!(actions, vec![declined(peer, &payload)]);
+}
+
+#[test]
+fn a_node_that_asks_no_price_has_no_room_for_pay() {
+    let (mut pool, _) = relayer(100, 0);
+    let mut offer = pool.book.settings.offer.clone();
+    offer.price = None;
+    pool.book.settings.offer = offer;
+    pool.book.set_peer_id(PeerId::random());
+    let status = pool.relaying();
+    assert_eq!((status.room, status.paid_room), (100, 0));
 }

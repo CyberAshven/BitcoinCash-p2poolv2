@@ -390,6 +390,31 @@ below are in that directory unless a file is given.
 - [x] The page shows a sender what an envelope costs more than Fast, and links
       the table of when a Bitaxe has paid for itself. (PR #297: test
       `an_envelope_says_what_it_costs_more_than_a_mining_key`.)
+- [x] A public node's page takes transactions from visitors, without a login:
+      from a miner who has no P2Pool node, for a line signed in the wallet that
+      owns the shares; from anyone else, for the node's price or an envelope.
+      See [Sending from a public node](design.md#sending-from-a-public-node).
+      (PR #297: `out_of_band/voucher.rs`, `notes/book/relay.rs` and
+      `p2poolv2_api/src/api/dashboard/out_of_band/visit.rs`; tests
+      `a_wallets_signature_gives_the_key_it_was_made_with`,
+      `a_miner_has_a_payload_announced_for_a_signature`,
+      `a_visitors_payload_that_pays_is_announced_with_this_nodes_key` and
+      `the_login_makes_no_operator_of_a_visitor`.)
+- [x] Visitors cost the node little: nothing is checked before something answers
+      for it, one signature buys one look, and visitors wait in places of their
+      own. (PR #297: tests
+      `what_nothing_answers_for_gets_a_line_to_sign_and_no_check`,
+      `a_signature_buys_one_look`,
+      `miners_who_wait_keep_no_note_from_being_fetched`,
+      `after_a_look_for_nothing_the_next_visitor_waits` and
+      `a_visitor_more_than_there_is_room_for_is_turned_away`.)
+- [x] The page and the guide count for each kind of sender, whoever mines first:
+      a miner on their own P2Pool node, a miner on someone else's, someone who
+      does not mine, and the operator of a public node. (PR #297: test
+      `whoever_mines_reads_their_way_first`; [the guide](README.md#senders).)
+- [x] The nginx role passes a transaction of 1 MB on, and adds no login where
+      the node sends with its own mining key. (PR #297: both templates run with
+      nginx 1.26.3.)
 - [x] "Relay for others" switch and price; relayers' prices listed on the
       page; relay income next to the extra fees. (PR #297: test
       `a_transaction_that_pays_no_miner_sees_what_they_ask`.)

@@ -7,12 +7,13 @@
 //! on, see what it has to pay, and send it to the pool.
 //!
 //! It sends through the same service as `POST /out_of_band`
-//! ([`crate::api::endpoints::out_of_band`]). On a public node anyone can read
-//! it at [`PAGE`]. Its form is at [`FORM`], behind the node's login: this node
-//! checks what is sent, and announces it with the operator's share key.
+//! ([`crate::api::endpoints::out_of_band`]). The operator's form is at
+//! [`FORM`], behind the node's login: this node checks whatever it sends, and
+//! announces it as the button says. On a public node anyone can open [`PAGE`],
+//! whose form needs no login and gets less ([`visit`]).
 
 use super::history::{block_interval_seconds, pool_hashrate};
-use super::pages::out_of_band::{ExtraFees, TransactionView};
+use super::pages::out_of_band::{ExtraFees, Filled, Reader, TransactionView};
 use super::{
     DashboardState, error_page, html, network_hashrate_or_sample, pages, pool_hashrate_or_sample,
     read_store, site, unix_now,
@@ -43,10 +44,12 @@ use tokio::time::timeout;
 use tower_http::csrf::{CsrfLayer, ProtectionError};
 use tracing::warn;
 
+pub(crate) mod visit;
+
 /// The page.
 pub(crate) const PAGE: &str = "/dashboard/transaction";
 
-/// The page with its form, and where the form goes.
+/// The page with the operator's form, and where that form goes.
 pub(crate) const FORM: &str = "/dashboard/transaction/send";
 
 /// How long a page waits for the service's figures. It answers between two
@@ -81,7 +84,7 @@ impl Way {
     }
 }
 
-/// What the form sends.
+/// What the operator's form sends.
 #[derive(Debug, Default, Deserialize)]
 struct Pasted {
     /// The signed transactions in hex, one after another.
@@ -94,10 +97,17 @@ struct Pasted {
 pub(crate) enum Outcome {
     /// They were checked and not sent.
     Checked(Checked),
-    /// They were sent.
-    Sent { way: Way, submitted: Submitted },
+    /// They were sent: the operator said how, a visitor did not.
+    Sent {
+        way: Option<Way>,
+        submitted: Submitted,
+    },
     /// No miner can take them, or not now.
     Refused(Refused),
+    /// A visitor sent them, and nothing answers for them.
+    Unpaid(Unpaid),
+    /// A visitor sent them, and they are not checked yet.
+    Waits,
 }
 
 /// What a sender chooses a way in by.
@@ -107,6 +117,15 @@ pub(crate) struct Checked {
     pub(crate) commit: Option<Note>,
     /// Whether they pay a miner who announces for that.
     pub(crate) pays_a_miner: bool,
+}
+
+/// What a visitor sent with nothing behind it.
+pub(crate) struct Unpaid {
+    pub(crate) payload: Payload,
+    /// Whether a signature came with it.
+    pub(crate) is_signed: bool,
+    /// Why this node did not look at it.
+    pub(crate) reason: String,
 }
 
 /// [`FORM`]'s route, for the side of the API behind the login. A form can be
@@ -128,13 +147,13 @@ fn refuse_other_site(_error: ProtectionError) -> Response {
 }
 
 /// The page before a button is pressed.
-pub(crate) async fn page(
+async fn page(
     State(dashboard): State<Arc<DashboardState>>,
     Extension(web): Extension<WebOptions>,
     headers: HeaderMap,
 ) -> Response {
     let is_operator = is_operator(&dashboard.app, &web, &headers);
-    answer(&dashboard, is_operator, String::new(), None).await
+    answer(&dashboard, &web, is_operator, Filled::default(), None).await
 }
 
 /// Check what was pasted, or send it when the button says how.
@@ -165,7 +184,11 @@ async fn send(
         Some(Outcome::Sent { .. }) => String::new(),
         _ => pasted.transactions,
     };
-    answer(&dashboard, is_operator, transactions, outcome).await
+    let filled = Filled {
+        transactions,
+        voucher: None,
+    };
+    answer(&dashboard, &web, is_operator, filled, outcome).await
 }
 
 /// What the service says to `pasted`.
@@ -181,15 +204,22 @@ async fn outcome(handles: &OutOfBandHandles, pasted: &Pasted) -> Result<Outcome,
             quote,
         }));
     };
-    let raw = payload.transactions().iter().map(serialize).collect();
     let submitted = match way.announce() {
-        Some(announce) => notes.submit(raw, announce).await?,
+        Some(announce) => notes.submit(raw(&payload), announce).await?,
         None => Submitted {
-            accepted: service.submit(raw, Route::Local).await?,
+            accepted: service.submit(raw(&payload), Route::Local).await?,
             not_announced: None,
         },
     };
-    Ok(Outcome::Sent { way, submitted })
+    Ok(Outcome::Sent {
+        way: Some(way),
+        submitted,
+    })
+}
+
+/// The transactions of `payload`, each serialized.
+fn raw(payload: &Payload) -> Vec<Vec<u8>> {
+    payload.transactions().iter().map(serialize).collect()
 }
 
 /// The transactions in `text`: hex, however its lines are broken.
@@ -202,11 +232,17 @@ fn read_pasted(text: &str) -> Result<Payload, Refused> {
 
 /// What the commit of `payload`'s envelope says, if it is sent now.
 fn commit(payload: &Payload, notes: &NotesStatus) -> Option<Note> {
-    (notes.next_height > 0).then(|| Note {
+    (notes.next_height > 0).then(|| commit_at(payload, notes.next_height))
+}
+
+/// What the commit of `payload`'s envelope says when the next block is at
+/// `next_height`.
+pub(crate) fn commit_at(payload: &Payload, next_height: u32) -> Note {
+    Note {
         id: payload.id(),
         size: u32::try_from(payload.size()).unwrap_or(u32::MAX),
-        expiry: notes.next_height + OWN_NOTE_BLOCKS,
-    })
+        expiry: next_height + OWN_NOTE_BLOCKS,
+    }
 }
 
 /// Whether `payload` pays a connected miner to announce it.
@@ -218,20 +254,28 @@ fn pays_a_miner(payload: &Payload, notes: &NotesStatus) -> bool {
         .any(|price| price.is_met_by(payload))
 }
 
-/// The page with `transactions` in its box and what came of them.
+/// The page with its form `filled` in, and what came of the last one.
 async fn answer(
     dashboard: &DashboardState,
+    web: &WebOptions,
     is_operator: bool,
-    transactions: String,
+    filled: Filled,
     outcome: Option<Outcome>,
 ) -> Response {
     let state = &dashboard.app;
+    let reader = if is_operator {
+        Reader::Operator {
+            is_public: web.public,
+        }
+    } else {
+        Reader::Visitor(visit::terms(state).await)
+    };
     let page = html(pages::out_of_band::transaction(&TransactionView {
         site: site(state),
         pool_block_every: pool_block_every(dashboard).await,
         extra_fees: extra_fees(state, is_operator).await,
-        is_operator,
-        transactions,
+        reader,
+        filled,
         outcome,
     }));
     // It holds what was pasted.

@@ -13,24 +13,26 @@ use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::SwarmSend;
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
+use p2poolv2_lib::out_of_band::envelope::EnvelopeSettings;
 use p2poolv2_lib::out_of_band::notes::NotesNetwork;
 use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
 use p2poolv2_lib::out_of_band::offer::Offer;
 use p2poolv2_lib::out_of_band::service::{
-    Accepted, OutOfBandCmd, OutOfBandHandle, OutOfBandStatus, Placed, Quote,
+    Accepted, News, OutOfBandCmd, OutOfBandHandle, OutOfBandStatus, Placed, Quote,
 };
+use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_lib::store::found_block::FoundBlock;
 use p2poolv2_lib::store::mined_payload::MinedPayload;
 use tokio::sync::mpsc;
 
 /// The login of the nodes below.
-const LOGIN: (&str, &str) = ("operator", "secret-token");
+pub(super) const LOGIN: (&str, &str) = ("operator", "secret-token");
 
 /// The node's id in the pool.
 const OWN_PEER: &str = "12D3KooW9tHTtS3inCZiYykw4u5G4frbjVFqhkmJX12gSNCVeH3e";
 
 /// A transaction that spends coins nobody has, in hex.
-const TRANSACTION: &str = concat!(
+pub(super) const TRANSACTION: &str = concat!(
     "0200000001",
     "0101010101010101010101010101010101010101010101010101010101010101",
     "0000000000ffffffff01e80300000000000019",
@@ -39,8 +41,7 @@ const TRANSACTION: &str = concat!(
 );
 
 /// A node with the service on, and with a login if `auth` gives one. The
-/// service pretends: it holds nothing, quotes every transaction at 7 of 90
-/// satoshis, and takes what is to stay here. What it is asked for beside its
+/// service pretends: it holds nothing, and what it is asked for beside its
 /// figures comes out of the receiver.
 async fn build_state_with_service(
     auth: Option<(&str, &str)>,
@@ -49,17 +50,35 @@ async fn build_state_with_service(
     mpsc::UnboundedReceiver<OutOfBandCmd>,
     [tempfile::TempDir; 2],
 ) {
+    let (state, requests, _news, folders) =
+        build_state_with_offer(auth, Offer::default(), None).await;
+    (state, requests, folders)
+}
+
+/// [`build_state_with_service`] on a node whose `key` makes others this
+/// `offer`, with what the service tells its news to.
+pub(super) async fn build_state_with_offer(
+    auth: Option<(&str, &str)>,
+    offer: Offer,
+    key: Option<TradeKey>,
+) -> (
+    Arc<AppState>,
+    mpsc::UnboundedReceiver<OutOfBandCmd>,
+    News,
+    [tempfile::TempDir; 2],
+) {
     let (mut state, store, metrics) = build_state(auth, Some(BchShareNetwork::Chipnet)).await;
     let (service, mut commands) = OutOfBandHandle::new();
     let settings = NotesSettings {
         genesis: genesis_for_tests().block_hash(),
         bar: BarSettings::default(),
+        envelope: EnvelopeSettings::default(),
         max_payload_bytes: 1_000_000,
-        offer: Offer::default(),
+        offer,
         network: BitcoinCashNetwork::Chipnet,
     };
     let ceiling = bitcoin::CompactTarget::from_consensus(0x207f_ffff);
-    let (notes, news) = NotesNetwork::new(service.clone(), settings, ceiling, None);
+    let (notes, news) = NotesNetwork::new(service.clone(), settings, ceiling, key);
     let (swarm, sends) = mpsc::channel::<SwarmSend<()>>(1);
     let chain = state.chain_store_handle.clone();
     tokio::spawn(notes.task.run(swarm, chain, OWN_PEER.parse().unwrap()));
@@ -68,9 +87,10 @@ async fn build_state_with_service(
         notes: notes.handle,
     });
     let (asked, requests) = mpsc::unbounded_channel();
+    let running = (news.clone(), sends);
     tokio::spawn(async move {
         // The notes run as long as the service and the node do.
-        let _running = (news, sends);
+        let _running = running;
         while let Some(command) = commands.recv().await {
             match command {
                 OutOfBandCmd::Status { reply } => reply.send(OutOfBandStatus::default()).unwrap(),
@@ -78,59 +98,59 @@ async fn build_state_with_service(
             }
         }
     });
-    (state, requests, [store, metrics])
+    (state, requests, news, [store, metrics])
 }
 
-/// The headers that carry [`LOGIN`].
-fn credentials() -> String {
+/// The header that carries [`LOGIN`].
+pub(super) fn credentials() -> String {
     let (user, password) = LOGIN;
     let login = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"));
     format!("Basic {login}")
 }
 
-/// Send the form with `body` as a browser does, with `headers` on top.
+/// Send the operator's form with `body` as a browser does, with `headers` on
+/// top.
 async fn post_form(
     state: &Arc<AppState>,
     web: WebOptions,
     headers: &[(&str, &str)],
     body: String,
 ) -> (StatusCode, String, HeaderMap) {
-    let app = build_router_with_history(
+    post_to(routes(state, web), FORM, headers, Body::from(body)).await
+}
+
+/// The routes of the node with this `state`.
+pub(super) fn routes(state: &Arc<AppState>, web: WebOptions) -> Router {
+    build_router_with_history(
         Arc::clone(state),
         state.app_config.clone(),
         Arc::new(HashrateHistory::default()),
         web,
-    );
+    )
+}
+
+/// Send a form with `body` to `path` as a browser does, with `headers` on top.
+pub(super) async fn post_to(
+    app: Router,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Body,
+) -> (StatusCode, String, HeaderMap) {
     let mut request = Request::builder()
         .method("POST")
-        .uri(FORM)
+        .uri(path)
         .header(header::HOST, "pool.example.org")
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
     for (name, value) in headers {
         request = request.header(*name, *value);
     }
-    let response = app
-        .oneshot(request.body(Body::from(body)).unwrap())
-        .await
-        .unwrap();
+    let response = app.oneshot(request.body(body).unwrap()).await.unwrap();
     let status = response.status();
     let headers = response.headers().clone();
     let page = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
     (status, String::from_utf8_lossy(&page).into_owned(), headers)
-}
-
-#[tokio::test]
-async fn a_stranger_reads_the_page_of_a_public_node_and_gets_no_form() {
-    let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
-    let (status, body, headers) = get_with(&state, PAGE, public()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("Get a transaction mined"));
-    assert!(!body.contains("<textarea"));
-    assert!(!body.contains("Waiting for a block"));
-    assert!(!body.contains("<script"));
-    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
 }
 
 #[tokio::test]
@@ -142,7 +162,7 @@ async fn the_operator_gets_the_form_on_the_page_of_a_public_node() {
         .map(|(name, value)| (*name, value.as_str()));
     let (status, body, _) = get_with_headers(&state, PAGE, public(), &headers).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(body.contains("<textarea"));
+    assert!(body.contains(r#"action="/dashboard/transaction/send""#));
     assert!(body.contains("Waiting for a block"));
 }
 
@@ -210,6 +230,7 @@ async fn what_is_to_stay_here_reaches_the_service_and_leaves_the_box() {
             payload,
             route: Route::Local,
             claim: None,
+            is_for_pool: false,
             reply: Some(reply),
         }) = requests.recv().await
         else {
@@ -221,6 +242,7 @@ async fn what_is_to_stay_here_reaches_the_service_and_leaves_the_box() {
             size: payload.size(),
             fee: 90,
             bar: 90,
+            pool_bar: 90,
             check_ms: 3,
             placed: Placed::Held,
         };
@@ -254,12 +276,12 @@ async fn an_unknown_way_is_refused() {
 }
 
 #[tokio::test]
-async fn a_public_node_without_a_login_sends_nothing() {
+async fn a_public_node_without_a_login_has_no_operator() {
     let (state, mut requests, _folders) = build_state_with_service(None).await;
     let body = format!("transactions={TRANSACTION}&way=local");
     let (status, page, _) = post_form(&state, public(), &[], body).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(page.contains("Only the operator of this node can send one from here."));
+    assert!(page.contains(r#"action="/dashboard/transaction""#));
     assert!(requests.try_recv().is_err());
 }
 

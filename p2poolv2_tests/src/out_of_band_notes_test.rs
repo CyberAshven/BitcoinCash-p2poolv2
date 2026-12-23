@@ -28,7 +28,7 @@ use p2poolv2_lib::config::{BitcoinCashNetwork, Chain};
 use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
-use p2poolv2_lib::out_of_band::envelope::{Commit, Note};
+use p2poolv2_lib::out_of_band::envelope::{Commit, EnvelopeSettings, Note};
 use p2poolv2_lib::out_of_band::note::Claim;
 use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
 use p2poolv2_lib::out_of_band::notes::{
@@ -151,6 +151,7 @@ async fn take_every_payload(
             size: payload.size(),
             fee: FEE,
             bar: 0,
+            pool_bar: 0,
             check_ms: 0,
             placed: Placed::Held,
         };
@@ -173,6 +174,7 @@ pub(crate) fn notes_network(
     let settings = NotesSettings {
         genesis: chain[0].block_hash(),
         bar: BarSettings::default(),
+        envelope: EnvelopeSettings::default(),
         max_payload_bytes: 2_000_000,
         offer: Offer {
             swaps: key.is_some(),

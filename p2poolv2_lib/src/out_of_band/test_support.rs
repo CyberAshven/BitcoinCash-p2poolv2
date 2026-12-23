@@ -6,7 +6,7 @@
 
 use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::bar::{BarSettings, Route};
-use crate::out_of_band::envelope::Note;
+use crate::out_of_band::envelope::{EnvelopeSettings, Note};
 use crate::out_of_band::held::HeldPayload;
 use crate::out_of_band::notes::NotesNetwork;
 use crate::out_of_band::notes::book::NotesSettings;
@@ -36,6 +36,7 @@ pub fn notes_network(key: Option<TradeKey>) -> (NotesNetwork, News, mpsc::Receiv
     let settings = NotesSettings {
         genesis: BlockHash::from_byte_array([0x11; 32]),
         bar: BarSettings::default(),
+        envelope: EnvelopeSettings::default(),
         max_payload_bytes: 2_000_000,
         offer: Offer::default(),
         network: BitcoinCashNetwork::Regtest,

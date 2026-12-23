@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::super::tests::site;
+use super::visitor::tests::visitors_pages;
 use super::*;
 use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
@@ -84,6 +85,7 @@ pub(crate) fn extra_fees() -> ExtraFees {
                     price_sats: Some(20_000),
                     address: Some("bchtest:qown".to_string()),
                     room: 9,
+                    paid_room: 4,
                     under_way: 0,
                     lost: 0,
                     paid_mined: 1,
@@ -122,7 +124,7 @@ fn checked(fee: u64) -> Outcome {
 /// pool was not told, if it was not.
 fn sent(way: Way, placed: Placed, not_announced: Option<&str>) -> Outcome {
     Outcome::Sent {
-        way,
+        way: Some(way),
         submitted: Submitted {
             accepted: Accepted {
                 id: Txid::all_zeros(),
@@ -130,6 +132,7 @@ fn sent(way: Way, placed: Placed, not_announced: Option<&str>) -> Outcome {
                 size: 12_345,
                 fee: 25_000,
                 bar: 15_200,
+                pool_bar: 15_200,
                 check_ms: 14,
                 placed,
             },
@@ -144,8 +147,11 @@ fn view(outcome: Option<Outcome>) -> TransactionView {
         site: site(),
         pool_block_every: Some(11_400.0),
         extra_fees: Some(extra_fees()),
-        is_operator: true,
-        transactions: "0200".to_string(),
+        reader: Reader::Operator { is_public: false },
+        filled: Filled {
+            transactions: "0200".to_string(),
+            voucher: None,
+        },
         outcome,
     }
 }
@@ -164,27 +170,24 @@ fn page_with(change: impl FnOnce(&mut NotesStatus), outcome: Outcome) -> String 
 }
 
 /// "Get a transaction mined" in each state that draws something of its own.
-pub(crate) fn transaction_pages() -> [String; 6] {
+pub(crate) fn transaction_pages() -> Vec<String> {
     let refused = Outcome::Refused(Refused::NotRelayed("no miner took it".to_string()));
-    let stranger = ExtraFees {
-        income: PoolIncome::default(),
-        figures: None,
-    };
-    [
+    let mut pages = vec![
         page(&view(Some(checked(35_000)))),
         page(&view(Some(checked(15_199)))),
         page(&view(Some(sent(Way::Fast, Placed::Held, None)))),
         page(&view(Some(refused))),
         page(&TransactionView {
-            is_operator: false,
-            extra_fees: Some(stranger),
+            reader: Reader::Operator { is_public: true },
             ..view(None)
         }),
         page(&TransactionView {
             extra_fees: None,
             ..view(None)
         }),
-    ]
+    ];
+    pages.extend(visitors_pages());
+    pages
 }
 
 #[test]
@@ -426,7 +429,7 @@ fn a_transaction_the_network_has_needs_no_help() {
 #[test]
 fn a_transaction_that_pays_too_little_says_both_amounts() {
     let answer = refused_answer(&Refused::UnderBar { fee: 1, bar: 2_000 });
-    let expected = "It pays 1 sat and must pay at least 2,000 sats.";
+    let expected = "It pays 1 sat and must pay at least 2,000 sats. Give it a little on top";
     assert!(answer.into_string().contains(expected));
 }
 
@@ -459,23 +462,42 @@ fn a_reason_that_ends_in_a_stop_gets_no_second_one() {
 }
 
 #[test]
-fn a_visitor_can_sign_in_but_not_send() {
-    let page = page(&TransactionView {
-        is_operator: false,
-        ..view(None)
-    });
-    assert!(!page.contains("<textarea"));
-    assert!(page.contains(r#"href="/dashboard/transaction/send">Sign in</a>"#));
+fn the_operator_of_a_node_that_is_not_public_reads_nothing_of_visitors() {
+    let page = page(&view(None));
+    assert!(!page.contains("What can visitors of this node send?"));
+}
+
+/// The operator's page of a public node, once `change` was made to what it
+/// announces for others.
+fn public_page_with(change: impl FnOnce(&mut Option<RelayingStatus>)) -> String {
+    let mut view = view(None);
+    view.reader = Reader::Operator { is_public: true };
+    let figures = view.extra_fees.as_mut().unwrap().figures.as_mut().unwrap();
+    change(&mut figures.notes.relaying);
+    page(&view)
 }
 
 #[test]
-fn a_visitor_of_a_node_without_a_login_is_not_asked_to_sign_in() {
-    let mut view = view(None);
-    view.is_operator = false;
-    view.site.auth = false;
-    let page = page(&view);
-    assert!(!page.contains("<textarea"));
-    assert!(!page.contains("/dashboard/transaction/send"));
+fn the_operator_of_a_public_node_reads_what_visitors_can_send() {
+    let page = public_page_with(|_| {});
+    assert!(page.contains("What can visitors of this node send?"));
+    assert!(page.contains("sends for free, with a signature"));
+    assert!(page.contains("does not mine pays you 20,000 sats."));
+}
+
+#[test]
+fn the_operator_without_a_price_reads_how_to_set_one() {
+    let page = public_page_with(|relaying| relaying.as_mut().unwrap().price_sats = None);
+    assert!(page.contains("<code>relay_price</code>"));
+    assert!(!page.contains("pays you"));
+}
+
+#[test]
+fn the_operator_whose_key_announces_for_no_one_reads_of_envelopes_only() {
+    let page = public_page_with(|relaying| *relaying = None);
+    assert!(page.contains("does not mine needs an envelope"));
+    assert!(!page.contains("sends for free"));
+    assert!(!page.contains("Your mining key announces what they send"));
 }
 
 #[test]
@@ -491,7 +513,10 @@ fn a_node_with_the_service_off_says_so_and_takes_nothing() {
 #[test]
 fn what_was_pasted_stays_text() {
     let page = page(&TransactionView {
-        transactions: "</textarea><b>".to_string(),
+        filled: Filled {
+            transactions: "</textarea><b>".to_string(),
+            voucher: None,
+        },
         ..view(None)
     });
     assert!(page.contains("&lt;/textarea&gt;&lt;b&gt;</textarea>"));

@@ -55,7 +55,7 @@
 //! once, and then dropped as usual if the new chain spends their coins.
 
 use crate::config::BitcoinCashNetwork;
-use crate::out_of_band::bar::{BarSettings, Route};
+use crate::out_of_band::bar::{BarSettings, PoolBar, Route};
 use crate::out_of_band::envelope::{self, Commit, EnvelopeSettings};
 use crate::out_of_band::held::{HeldPayload, HeldSet, HoldError};
 use crate::out_of_band::kept::{
@@ -134,6 +134,9 @@ pub struct Accepted {
     pub fee: u64,
     /// The bar it cleared, in satoshis.
     pub bar: u64,
+    /// The least fee the whole pool takes it for ([`PoolBar`]), in satoshis:
+    /// more than the bar on a node that asks less than most.
+    pub pool_bar: u64,
     /// How long its proposal took, in milliseconds.
     pub check_ms: u64,
     /// Whether it is held, or waits for room.
@@ -154,13 +157,13 @@ pub struct Quote {
     pub fee: u64,
     /// How long its proposal took, in milliseconds.
     pub check_ms: u64,
-    /// The least fee the pool takes it for, handed in here or announced by a
-    /// note, in satoshis: this node's bar, or that of a node with the default
-    /// settings when it is higher.
+    /// The least fee the whole pool takes it for ([`PoolBar`]), handed in
+    /// here or announced by a note, in satoshis.
     pub bar: u64,
     /// The same for a payload that comes in an envelope.
     pub envelope_bar: u64,
-    /// The least the envelope's commit burns for its size, in satoshis.
+    /// The least the envelope's commit burns for its size, in satoshis, for
+    /// the whole pool to take it.
     pub envelope_burn: u64,
 }
 
@@ -214,6 +217,10 @@ pub enum Refused {
     NoVerdict { reason: String, kept: bool },
     /// It was to be announced by another miner, and cannot be.
     NotRelayed(String),
+    /// A visitor of this node's page handed it in, and nothing stands behind
+    /// it: no envelope in the newest block, no share key with work, and not this
+    /// node's price.
+    Unpaid(String),
 }
 
 impl fmt::Display for Refused {
@@ -239,6 +246,7 @@ impl fmt::Display for Refused {
             } => write!(f, "no verdict yet: {reason}; not kept, send it again"),
             Self::Envelope(reason) => write!(f, "envelope: {reason}"),
             Self::NotRelayed(reason) => write!(f, "no other miner announces it: {reason}"),
+            Self::Unpaid(reason) => write!(f, "nothing stands behind it: {reason}"),
         }
     }
 }
@@ -253,7 +261,7 @@ impl From<PayloadError> for Refused {
 
 impl Refused {
     /// No verdict, before it is known whether the payload is kept.
-    fn no_verdict(reason: impl fmt::Display) -> Self {
+    pub(crate) fn no_verdict(reason: impl fmt::Display) -> Self {
         Self::NoVerdict {
             reason: reason.to_string(),
             kept: false,
@@ -362,6 +370,11 @@ pub enum OutOfBandCmd {
         payload: Payload,
         route: Route,
         claim: Option<Claim>,
+        /// Whether this node is to announce it for someone who handed it in:
+        /// then it pays what the whole pool asks ([`PoolBar`]). One that only
+        /// this node would take is refused, since holding it would keep out a
+        /// better paid version that others take too.
+        is_for_pool: bool,
         reply: Option<oneshot::Sender<Result<Accepted, Refused>>>,
     },
     /// Check a payload and say what it pays and what it needs to pay,
@@ -400,6 +413,7 @@ impl OutOfBandHandle {
                 payload,
                 route,
                 claim: None,
+                is_for_pool: false,
                 reply: Some(reply),
             })
             .await
@@ -408,19 +422,22 @@ impl OutOfBandHandle {
     }
 
     /// Have `payload` checked and held, with its note's `claim` if it came
-    /// with one. The answer comes as [`Settled`]. Returns false once the
-    /// service has stopped.
+    /// with one. If `is_for_pool`, it pays what the whole pool asks. The
+    /// answer comes as [`Settled`]. Returns false once the service has
+    /// stopped.
     pub async fn submit_for_news(
         &self,
         payload: Payload,
         route: Route,
         claim: Option<Claim>,
+        is_for_pool: bool,
     ) -> bool {
         self.commands
             .send(OutOfBandCmd::Submit {
                 payload,
                 route,
                 claim,
+                is_for_pool,
                 reply: None,
             })
             .await
@@ -802,10 +819,11 @@ impl OutOfBand {
                 payload,
                 route,
                 claim,
+                is_for_pool,
                 reply,
             } => {
                 let id = payload.id();
-                let outcome = self.submit(payload, route, claim).await;
+                let outcome = self.submit(payload, route, claim, is_for_pool).await;
                 // Sending a held payload again changes nothing about it.
                 let is_news = reply.is_none() || !matches!(&outcome, Err(Refused::Held(_)));
                 if is_news {
@@ -1260,12 +1278,13 @@ impl OutOfBand {
     /// Check and hold `payload`. One that came in an envelope must match an
     /// open commit, and keeps that commit's expiry and draw priority; one
     /// that came with a note must be the size its `claim` says, and keeps
-    /// the claim's expiry.
+    /// the claim's expiry. If `is_for_pool`, it pays what the pool asks.
     async fn submit(
         &mut self,
         payload: Payload,
         route: Route,
         claim: Option<Claim>,
+        is_for_pool: bool,
     ) -> Result<Accepted, Refused> {
         let id = payload.id();
         let commit = match route {
@@ -1291,7 +1310,7 @@ impl OutOfBand {
         if let Some(claim) = claim {
             self.claims.insert(id, claim);
         }
-        let outcome = self.take(payload, route, commit).await;
+        let outcome = self.take(payload, route, commit, is_for_pool).await;
         self.forget_claim_if_unused(&id);
         outcome
     }
@@ -1312,15 +1331,17 @@ impl OutOfBand {
                 Err(refused) => return Err(self.unless_public_itself(payload, refused).await),
             },
         };
+        let size = payload.size();
+        let pool = self.pool_bar(&template);
         Ok(Quote {
             id,
             txids: payload.txids().to_vec(),
-            size: payload.size(),
+            size,
             fee,
             check_ms: check_time.as_millis() as u64,
-            bar: self.asked(payload, check_time, &template, Route::Local),
-            envelope_bar: self.asked(payload, check_time, &template, Route::Envelope),
-            envelope_burn: self.settings.envelope.price(payload.size()),
+            bar: pool.least_fee(size, check_time, Route::Local),
+            envelope_bar: pool.least_fee(size, check_time, Route::Envelope),
+            envelope_burn: pool.least_burn(size),
         })
     }
 
@@ -1354,10 +1375,29 @@ impl OutOfBand {
     /// note for it asks for no further check.
     fn kept_already(&self, id: &Txid) -> Option<Accepted> {
         let (held, placed) = self.passed_already(id)?;
-        let bar = self.latest.as_ref().map_or(0, |template| {
-            self.bar(&held.payload, held.check_time, template, held.route)
+        Some(self.accepted(held, placed))
+    }
+
+    /// `held` as the service answers for it, priced on the newest template.
+    fn accepted(&self, held: &HeldPayload, placed: Placed) -> Accepted {
+        let (payload, check_time, route) = (&held.payload, held.check_time, held.route);
+        let (bar, pool_bar) = self.latest.as_ref().map_or((0, 0), |template| {
+            let pool = self.pool_bar(template);
+            (
+                self.bar(payload, check_time, template, route),
+                pool.least_fee(payload.size(), check_time, route),
+            )
         });
-        Some(accepted(held, bar, placed))
+        Accepted {
+            id: payload.id(),
+            txids: payload.txids().to_vec(),
+            size: payload.size(),
+            fee: held.fee,
+            bar,
+            pool_bar,
+            check_ms: check_time.as_millis() as u64,
+            placed,
+        }
     }
 
     /// Forget the claim for `id` unless the payload is kept with a note's
@@ -1632,6 +1672,7 @@ impl OutOfBand {
         payload: Payload,
         route: Route,
         commit: Option<Commit>,
+        is_for_pool: bool,
     ) -> Result<Accepted, Refused> {
         let id = payload.id();
         // One kept without a verdict keeps the route it came by first, so a
@@ -1659,7 +1700,10 @@ impl OutOfBand {
             Some(unchecked) => unchecked.seen,
             None => self.held.next_seen(),
         };
-        match self.first_look(payload.clone(), route, seen).await {
+        let looked = self
+            .first_look(payload.clone(), route, seen, is_for_pool)
+            .await;
+        match looked {
             Ok(checked) => {
                 self.unchecked.remove(&id);
                 self.place(checked, commit).await
@@ -1668,6 +1712,7 @@ impl OutOfBand {
                 let kept = self.keep_unchecked(Unchecked {
                     payload,
                     route,
+                    is_for_pool,
                     seen,
                     tries: 0,
                 });
@@ -1731,30 +1776,33 @@ impl OutOfBand {
     }
 
     /// The first look at `payload`: its coins, the rules, its proposal and
-    /// the bar. Returns it ready to hold, with the bar it cleared.
+    /// the bar, the pool's if it `is_for_pool`. Returns it ready to hold.
     async fn first_look(
         &mut self,
         payload: Payload,
         route: Route,
         seen: u64,
-    ) -> Result<(HeldPayload, u64), Refused> {
+        is_for_pool: bool,
+    ) -> Result<HeldPayload, Refused> {
         let template = self.newest_template()?;
         let (fee, check_time) = self.look(&payload, &template).await?;
-        let bar = self.bar(&payload, check_time, &template, route);
+        let bar = if is_for_pool {
+            self.pool_bar(&template)
+                .least_fee(payload.size(), check_time, route)
+        } else {
+            self.bar(&payload, check_time, &template, route)
+        };
         if fee < bar {
             return Err(Refused::UnderBar { fee, bar });
         }
-        Ok((
-            HeldPayload {
-                payload,
-                fee,
-                route,
-                check_time,
-                seen,
-                taken_at: template.height,
-            },
-            bar,
-        ))
+        Ok(HeldPayload {
+            payload,
+            fee,
+            route,
+            check_time,
+            seen,
+            taken_at: template.height,
+        })
     }
 
     /// The newest template: without one there is no verdict on anything.
@@ -1822,32 +1870,7 @@ impl OutOfBand {
         template: &BlockTemplate,
         route: Route,
     ) -> u64 {
-        self.bar_by(&self.settings.bar, payload, check_time, template, route)
-    }
-
-    /// What `payload` must pay for the pool to take it: this node's bar, or
-    /// that of a node with the default settings when it is higher.
-    fn asked(
-        &self,
-        payload: &Payload,
-        check_time: Duration,
-        template: &BlockTemplate,
-        route: Route,
-    ) -> u64 {
-        let others = BarSettings::default();
-        self.bar(payload, check_time, template, route)
-            .max(self.bar_by(&others, payload, check_time, template, route))
-    }
-
-    fn bar_by(
-        &self,
-        settings: &BarSettings,
-        payload: &Payload,
-        check_time: Duration,
-        template: &BlockTemplate,
-        route: Route,
-    ) -> u64 {
-        settings.bar(
+        self.settings.bar.bar(
             payload.size(),
             check_time,
             template.coinbasevalue,
@@ -1856,16 +1879,25 @@ impl OutOfBand {
         )
     }
 
-    /// Hold `checked`, a payload that passed its first look, dropping any
+    /// What the whole pool asks of a payload on `template`.
+    fn pool_bar(&self, template: &BlockTemplate) -> PoolBar {
+        PoolBar {
+            bar: self.settings.bar.clone(),
+            envelope: self.settings.envelope,
+            reward: template.coinbasevalue,
+            interval: block_interval(self.settings.network, template.mintime),
+        }
+    }
+
+    /// Hold `held`, a payload that passed its first look, dropping any
     /// conflicting envelope rivals it beats (with clean jobs if in work),
     /// pushing out payloads paying less per byte, which then wait; or keep
     /// it waiting when the store is full of payloads paying as much or more.
     async fn place(
         &mut self,
-        checked: (HeldPayload, u64),
+        held: HeldPayload,
         commit: Option<Commit>,
     ) -> Result<Accepted, Refused> {
-        let (held, bar) = checked;
         let id = held.payload.id();
         let size = held.payload.size();
         if size > self.held.max_bytes() {
@@ -1879,7 +1911,7 @@ impl OutOfBand {
         }
         let held_losers = self.beats_held(&held.payload, commit)?;
         let waiting_losers = self.beats_waiting(&held.payload, commit)?;
-        let mut accepted = accepted(&held, bar, Placed::Held);
+        let mut accepted = self.accepted(&held, Placed::Held);
         let dropped_losers = self.drop_held_losers(id, &held_losers);
         for loser_id in &waiting_losers {
             if self.waiting_payloads.remove(loser_id).is_some() {
@@ -1894,8 +1926,8 @@ impl OutOfBand {
                     self.envelopes.insert(id, commit);
                 }
                 info!(
-                    "Holding payload {} ({} bytes, fee {} sat, bar {bar} sat, checked in {} ms)",
-                    accepted.id, accepted.size, accepted.fee, accepted.check_ms
+                    "Holding payload {} ({} bytes, fee {} sat, bar {} sat, checked in {} ms)",
+                    accepted.id, accepted.size, accepted.fee, accepted.bar, accepted.check_ms
                 );
                 for payload in &pushed {
                     info!(
@@ -2106,10 +2138,15 @@ impl OutOfBand {
                 continue;
             }
             let payload_for_proof = unchecked.payload.clone();
-            match self
-                .first_look(unchecked.payload, unchecked.route, unchecked.seen)
-                .await
-            {
+            let looked = self
+                .first_look(
+                    unchecked.payload,
+                    unchecked.route,
+                    unchecked.seen,
+                    unchecked.is_for_pool,
+                )
+                .await;
+            match looked {
                 Ok(checked) => {
                     self.unchecked.remove(&id);
                     match self.place(checked, commit).await {
@@ -2329,19 +2366,6 @@ impl OutOfBand {
         let dropped_one = !removed.is_empty();
         self.after_removal(&removed).await;
         dropped_one
-    }
-}
-
-/// `held` as the service answers for it.
-fn accepted(held: &HeldPayload, bar: u64, placed: Placed) -> Accepted {
-    Accepted {
-        id: held.payload.id(),
-        txids: held.payload.txids().to_vec(),
-        size: held.payload.size(),
-        fee: held.fee,
-        bar,
-        check_ms: held.check_time.as_millis() as u64,
-        placed,
     }
 }
 

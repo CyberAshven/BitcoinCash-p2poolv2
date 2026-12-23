@@ -191,7 +191,8 @@ Nginx is configured once per host (not per instance), Debian/Ubuntu only. The co
 - Optional redirect domains (e.g. a bare domain to a node subdomain)
 - Optional Grafana reverse proxy (set `p2poolv2_grafana_domain`)
 - TLS with Let's Encrypt certificates from `/etc/letsencrypt/live/<domain>/`
-- Basic auth header injection toward the API backend (derived from vault credentials)
+- Basic auth header injection toward the API backend (derived from vault credentials), except on the routes that send transactions with the node's own mining key: `/out_of_band`, `/out_of_band/quote` and `/dashboard/transaction`. Set `public_dashboard` on the instance, so that visitors can send from the page "Get a transaction mined"
+- Requests of up to 3 MB (`p2poolv2_nginx_max_body_size`), for the transactions sent from that page
 
 The role owns a single site, `p2poolv2.conf`, and leaves other sites on the host alone. To replace a hand-written site, list it in `p2poolv2_nginx_remove_sites`; it is removed only after `p2poolv2.conf` is in place. Every reload runs `nginx -t` first, so a broken config fails the play while nginx keeps serving the previous one.
 

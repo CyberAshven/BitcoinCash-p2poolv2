@@ -245,6 +245,9 @@ pub struct Unchecked {
     pub payload: Payload,
     /// How this node first saw it.
     pub route: Route,
+    /// Whether it pays what the whole pool asks, since this node is to
+    /// announce it for whoever handed it in.
+    pub is_for_pool: bool,
     /// Its place in the order payloads were first seen in.
     pub seen: u64,
     /// How many looks since have had no verdict either.

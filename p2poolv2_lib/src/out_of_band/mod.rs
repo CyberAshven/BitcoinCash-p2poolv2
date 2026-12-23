@@ -36,6 +36,8 @@
 //!   pool, and [`work`] the work that key must have done in the last week.
 //! - [`offer`]: what a node does for others with its share key: announce
 //!   their payloads with notes of its own.
+//! - [`voucher`]: what a miner signs in a wallet to have a node that is not
+//!   its own do so.
 //! - [`ledger`]: what each key's notes have cost this node.
 //! - [`notes`]: the task that trades notes and payloads with the pool, and
 //!   [`shelf`] the payloads it offers.
@@ -68,6 +70,7 @@ pub mod rules;
 pub mod service;
 pub mod shelf;
 pub mod template;
+pub mod voucher;
 pub mod work;
 
 #[cfg(test)]

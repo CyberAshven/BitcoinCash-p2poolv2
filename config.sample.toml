@@ -368,6 +368,9 @@ port = 46884
 # /blocked_ips and /jd_prepare keep requiring auth_user, and peers' IP
 # addresses and ports show only to a request with that login (to nobody when
 # no login is set). Default false: everything asks for the API login.
+# On a public node visitors can also send transactions from the page "Get a
+# transaction mined", once a miner's signature, a payment to relay_address or an
+# envelope answers for them ([out_of_band] below).
 # public_dashboard = false
 # Serve a self-hosted frontend: a folder with its build (index.html plus its
 # files, from TypeScript, Rust/WASM or anything that builds to static files).
@@ -435,8 +438,9 @@ port = 46884
 # share_key_path = "/etc/p2poolv2/share-key.wif"
 # With a share key, this node also announces transactions for other miners, so
 # that the pool does not learn who sent them ("announce": "private" on their
-# node). Only miners with shares can ask, this node checks a transaction before
-# it signs, and others use at most half of what your key may lose in a week.
+# node, or a line signed in their wallet on this node's page when it is public).
+# Only miners with shares can ask, this node checks a transaction before it
+# signs, and others use at most half of what your key may lose in a week.
 # relay_swap = true
 # Announce anyone's transactions that pay this many satoshis to relay_address in
 # one of their own outputs. 0 is off.

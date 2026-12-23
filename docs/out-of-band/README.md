@@ -15,10 +15,11 @@ checked, priced and mined, and so is one whose envelope commit is in the
 newest block. Pool nodes tell each other about both, by a note signed with a
 share key or by the envelope's commit, so what one node takes can be mined by
 all of them. The note is signed with the sender's own key (**Fast**, below)
-or with another miner's (**Private**, or paid relaying). A sender without a
-node hands a transaction to the pool from the command line; whoever runs one
-does it on the dashboard's page "Get a transaction mined". Getting P2Pool
-running on mainnet stays first. Nothing here is a consensus change or a share-chain rule.
+or with another miner's (**Private**, or paid relaying). Senders use the page
+"Get a transaction mined" on a node's dashboard: on their own node, or without
+a login on a public node of someone else. The command line does it too.
+Getting P2Pool running on mainnet stays first. Nothing here is a consensus
+change or a share-chain rule.
 
 ## Who does what, in plain words
 
@@ -28,17 +29,24 @@ blocks they work on and share its fee.
 
 ### Senders
 
-| Who you are | What you do | What it costs you | When it is mined |
-|---|---|---|---|
-| You mine in the pool, even with one Bitaxe | Press **Private** (the default): another miner checks your transaction and announces it with their own key (below) | Your miner's electricity, and your miner earns pool payouts anyway | In the next block the pool finds |
-| An app that sends these often (an oracle, a DEX, a liquidity service) | Buy one Bitaxe (about $100) and you are in the row above, for years | About $100 once, then electricity | In the next block the pool finds |
-| You do not mine, but you are in a hurry | Pay a miner who relays for others to send the note for you | Their relay fee, paid through an output of your transaction, so only if it is mined; up to about what the envelope would cost you extra | In the next block the pool finds |
-| You do not mine, or you mine and want privacy | Send it as an envelope: a small commit naming your transaction; once it confirms, your wallet hands the transaction to a few pool nodes before the next block; then go offline | The envelope's price, burned (each node sets it by your transaction's size), and twice the usual minimum fee on the transaction itself | One block later (about a minute once blocks are one minute) |
-| You just bought a Bitaxe | Plug it into your own node; until it finds its first weak share, use the envelope or a paid relayer | Nothing extra once it has found one, about a day on average | Your own node's blocks carry it from the start; the whole pool's once you have notes |
-| You find a block yourself | Put it in your own block | Nothing | When you find the block |
+Everyone uses the same page, "Get a transaction mined" on the dashboard of a
+P2Pool node. What sending takes depends on who you are, and mining in the pool
+is always the better side to be on. One Bitaxe is enough:
+
+| Who you are | What you do | What it costs you |
+|---|---|---|
+| You mine on your own P2Pool node | Open the page on your node and press **Private** (the default) or **Fast** ([below](#private-and-fast)) | Nothing more: your miner earns pool payouts anyway |
+| You mine on someone else's P2Pool node, with or without a Bitcoin Cash node of your own | Open the page on a public node of the pool. It shows a line to sign in your wallet, with the address that owns your shares ([below](#mining-on-a-node-that-is-not-yours)) | Nothing more |
+| You do not mine | Open the page on a public node. Pay its operator through an output of your transaction, or use an **envelope**: a small transaction of your own that goes first and names this one | The operator's price, paid only if your transaction is mined. Or the envelope's price, which is burned, and twice the usual minimum fee |
+| You send these often: an oracle, a DEX, a liquidity service | Buy one Bitaxe (about $100), and you are in the first or the second row for years | About $100 once, then electricity |
+| You just bought a Bitaxe | Connect it. Until it finds its first weak share, do as someone who does not mine | Nothing more once it has found one, about a day on average |
+| You run a public node | The first row, once you sign in. Visitors use the same page without a login | Nothing more |
+| You find a block yourself | Nothing: your own node's blocks carry your transaction from the start | Nothing |
 
 In every row the sender also pays the transaction's own fee. That fee goes to
-the pool and is shared among its miners like any other fee.
+the pool and is shared among its miners like any other fee. The transaction is
+mined in the next block that the pool finds. One that came in an envelope can
+be mined a block after it: about a minute once blocks are one minute.
 
 Mining is the best way in, because the same small miner does four things at
 once: it earns BCH from the pool, it gives its owner the fast way in, it helps
@@ -88,20 +96,18 @@ That is also why the dashboard shows what the whole pool earned with these
 fees, not one node's tally.
 
 **What a Bitaxe gets you.** The aim is that anyone who sends these more than
-now and then buys one. Two routes exist: **Fast**, a note signed by a miner,
-for miners only and free; and the **envelope**, for anyone, always paid. A
-Bitaxe owner has both:
+now and then buys one. Two routes exist: a note signed by a miner, which is
+free for miners; and the envelope, for anyone, always paid.
 
-| | Bitaxe owner | No miner |
-|---|---|---|
-| Fast: free, next pool block | Yes | No |
-| Private without paying: another miner signs your note (relay swap) | Yes | No |
-| The envelope, when wanted | Yes | Yes, the only route of their own |
-| Half the minimum fee an envelope transaction pays | Yes | No |
-| Held first when a node is full | Yes | No |
-| Pool payouts | Yes | No |
-| Can find the block themselves | Yes, rarely | No |
-| Income from relaying others' transactions | Yes, if switched on | No |
+| | Your miner on your own P2Pool node | Your miner on someone else's | No miner |
+|---|---|---|---|
+| Sending is free | Yes: press a button | Yes: sign a line in your wallet | No |
+| The pool does not learn who sent it | Yes, with Private | Yes; only the node you send it from does | Yes; only the node you send it from does |
+| Half the minimum fee of a transaction in an envelope | Yes | Yes | Only when you pay a node's operator |
+| Held first when a node is full | Yes | Yes | Only when you pay a node's operator |
+| Pool payouts | Yes | Yes | No |
+| Can find a block themselves | Yes, rarely | Yes, rarely | No |
+| Income from announcing for others | Yes, if switched on | No | No |
 
 Fast, relay swap, the lower minimum and being held first are on by default;
 relaying for others for money is a switch. Each node sets the envelope's
@@ -116,7 +122,11 @@ A new Bitaxe gets Fast once it finds its first weak share, about a day after
 you plug it in. Keys cost nothing to make, so a key with no work gets
 nothing; otherwise it would be free spam.
 
-**Private and Fast, in plain words.** A miner gets two buttons, both free.
+#### Private and Fast
+
+A miner with a P2Pool node of their own gets two buttons there. Both are free,
+and both are for miners only: what the node sends out is signed with a mining
+key that found shares in the last week.
 
 - **Private** (the default): your node asks another miner, picked at random
   among the miners it is connected to. That miner's node checks your
@@ -133,7 +143,37 @@ nothing; otherwise it would be free spam.
 Private needs no Tor: the pool gets the transaction from the other miner, not
 from you.
 
-Only miners get either button.
+#### Mining on a node that is not yours
+
+Your shares belong to the address you gave your miner after `p2p=`, and your
+own wallet has its key. So your wallet can answer for a transaction, and you
+need neither a node nor a login:
+
+1. Open "Get a transaction mined" on a public node of the pool: the one you
+   mine on, or another. Paste the signed transaction and press "Send it".
+2. The page shows one line: `P2Pool mainnet: my shares vouch for <transaction
+   id> until block <height>`. Sign it in your wallet with that address. The
+   wallet shows the address with `bitcoincash:` in front and another ending;
+   what is between is the same. Electron Cash signs under "Tools",
+   "Sign/verify message".
+3. Paste the signature and press "Send it with the signature".
+
+This works as Private does. The node looks whether your key found shares in the
+last week, checks the transaction, and announces it with its own key. The pool
+does not learn who sent it. That node does: it sees the address you sign with
+and the one you connect from.
+
+The signature moves no coins. It is good for one look at one transaction, so
+nobody can do much with a copy of it. A transaction that fails its check costs
+your shares one of the misses they allow at that node in a week, and nothing at
+any other.
+
+Two things to know. Without `p2p=` in your miner, your shares belong to the
+node it mines on, and only its operator sends for free. And a node announces
+for others only if its operator has a mining key there and leaves that switched
+on; the page says so when it does not.
+
+#### What it costs, and who sees it
 
 **The math: when a Bitaxe pays for itself.** Assuming a Bitaxe costs about
 $100 and about $1.60 a month in power (partly or wholly paid back by its pool
@@ -167,7 +207,9 @@ megabyte checked in about 140 ms. A heavy transaction pays more, and if a
 block is full it waits for the next one.
 
 **Privacy.** Mining keys carry no names. With Private, the default, another
-miner signs, and only that miner knows that the transaction came from you.
+miner signs, and only that miner knows that the transaction came from you. A
+signature from your wallet is seen only by the node you hand it to, which then
+announces the transaction with its own key.
 Fast signs with your share key. That is not your payout key, but your
 shares carry both addresses, so it ties the transaction to your payout
 address too. The envelope carries no mining key at all; its price is paid
@@ -208,6 +250,8 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 | A miner takes relay swaps and never sends them | The asker sees nothing in the pool, asks another miner and leaves that one alone for a day |
 | Someone asks another miner to sign for a fee he will not pay | The other miner's check finds the real fee; nothing is announced, and that miner takes nothing more from the asker for a week |
 | Someone with no miner asks for a relay swap | Refused: only a mining key with recent work can ask |
+| Strangers flood the page of a public node | The node checks nothing until something answers for it: a miner's signature, a payment to the node or a confirmed envelope. Each of these has a limit of its own, so visitors cannot crowd out the other pool nodes |
+| Someone copies a miner's signature | It holds for one transaction, and buys one look at it. So a copy does what the miner asked for, or costs him one of the misses of that week at the node it is handed to |
 | A big miner splits his work across many keys | Notes and relay picks follow work, not keys, so he gains nothing |
 | A miner names an envelope transaction in a note to dodge the higher minimum | Nothing changes: a transaction keeps the route by which a node first saw it |
 | Someone tries to swap a payment for a different one | The first one seen wins, and for payments to ordinary addresses a warning goes out to shops |
@@ -305,9 +349,11 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   sends it all through Tor, names included.
 - On the dashboard: "Get a transaction mined" (`/dashboard/transaction`) checks
   a pasted transaction, says what it has to pay, and sends it by the button
-  pressed; the overview, the web app and the terminal app show the extra fees
-  the pool earned. `GET /out_of_band/mined` answers that figure to anyone who
-  can read the dashboard.
+  pressed. On a public node (`public_dashboard`) anyone sends from it without a
+  login: a miner with a line signed in the wallet, someone else with the
+  node's price or an envelope. The overview, the web app and the terminal app
+  show the extra fees the pool earned, and `GET /out_of_band/mined` answers
+  that figure to anyone who can read the dashboard.
 - What is left is in [Build plan](build-plan.md).
 
 ## Picking up this work

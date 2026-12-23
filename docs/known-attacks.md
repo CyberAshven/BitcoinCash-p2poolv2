@@ -151,4 +151,9 @@ coinbase root instead of stalling a syncing node
   tip in Grafana.
 - Keep the clock in sync.
 - Put a rate-limiting reverse proxy in front of a public API
-  (`public_dashboard = true`); the Ansible nginx role does this.
+  (`public_dashboard = true`); the Ansible nginx role does this. It also holds a
+  slow upload until it is complete, so nobody can keep the 16 places for
+  visitors who send a transaction busy that way.
+- A proxy that adds the API login to requests makes everyone who reaches it the
+  operator. Never let it do so for `/out_of_band` and `/dashboard/transaction`,
+  which send with the node's own mining key.

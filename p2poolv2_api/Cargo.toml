@@ -35,6 +35,8 @@ maud = "0.28"
 p2poolv2_lib = { workspace = true, features = ["test-utils"] }
 tempfile.workspace = true
 test-log = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+tokio-stream = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tower = { workspace = true }
 http = "1"

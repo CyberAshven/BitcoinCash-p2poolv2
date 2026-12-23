@@ -20,6 +20,7 @@
 //! high, so the bar in satoshis stays about the same. The lab's numbers are
 //! in `docs/out-of-band/lab.md`, "Cost of a slow transaction".
 
+use crate::out_of_band::envelope::EnvelopeSettings;
 use std::time::Duration;
 
 /// How a payload reached this node. A payload keeps the route by which this
@@ -104,6 +105,39 @@ impl BarSettings {
         } else {
             bar.ceil() as u64
         }
+    }
+}
+
+/// What a payload must pay in the next block for the whole pool to take it.
+/// Each node sets its own prices and most keep the default ones, so it is the
+/// higher of this node's and those.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PoolBar {
+    /// This node's bar.
+    pub bar: BarSettings,
+    /// What this node asks of envelopes.
+    pub envelope: EnvelopeSettings,
+    /// What the next block is worth, in satoshis.
+    pub reward: u64,
+    /// How long it takes on average.
+    pub interval: Duration,
+}
+
+impl PoolBar {
+    /// The least fee, in satoshis, of a payload of `size` bytes that checks in
+    /// `check_time`, on `route`.
+    pub fn least_fee(&self, size: u64, check_time: Duration, route: Route) -> u64 {
+        let bar = |settings: &BarSettings| {
+            settings.bar(size, check_time, self.reward, self.interval, route)
+        };
+        bar(&self.bar).max(bar(&BarSettings::default()))
+    }
+
+    /// The least an envelope's commit burns, in satoshis, for a payload of
+    /// `size` bytes.
+    pub fn least_burn(&self, size: u64) -> u64 {
+        let usual = EnvelopeSettings::default().price(size);
+        self.envelope.price(size).max(usual)
     }
 }
 

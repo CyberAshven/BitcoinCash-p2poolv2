@@ -1506,13 +1506,18 @@ tr.uncle-row {
   font-size: 0.78rem;
   color: var(--pico-muted-color);
 }
-.transaction-form textarea {
+.transaction-form textarea,
+.transaction-form input {
   font-family: var(--pico-font-family-monospace);
   font-size: 0.75rem;
   line-height: 1.4;
+  height: auto;
   padding: 0.5rem 0.7rem;
   margin: 0.2rem 0 0;
   word-break: break-all;
+}
+.transaction-form input {
+  margin-bottom: 0.7rem;
 }
 .transaction button,
 .transaction [role="button"] {
@@ -1527,8 +1532,10 @@ tr.uncle-row {
   color: var(--pico-muted-color);
   margin: 0.45rem 0 0.8rem;
 }
+/* One click takes all of an id, an address or a line to sign. */
 .transaction-form .form-note .mono {
   word-break: break-all;
+  user-select: all;
 }
 .transaction-form details,
 .questions details {

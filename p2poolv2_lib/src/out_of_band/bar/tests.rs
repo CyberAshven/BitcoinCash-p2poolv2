@@ -86,6 +86,48 @@ fn no_risk_leaves_the_ordinary_fee() {
     );
 }
 
+/// The pool as a node sees it that has this margin and burn price.
+fn pool(margin: f64, price_per_kb: u64) -> PoolBar {
+    PoolBar {
+        bar: BarSettings {
+            margin,
+            ..BarSettings::default()
+        },
+        envelope: EnvelopeSettings {
+            price_per_kb,
+            ..EnvelopeSettings::default()
+        },
+        reward: SUBSIDY,
+        interval: TEN_MINUTES,
+    }
+}
+
+fn least_fee(margin: f64) -> u64 {
+    pool(margin, 1_000).least_fee(1_000, Duration::from_millis(4), Route::Note)
+}
+
+#[test]
+fn the_pool_asks_the_usual_fee_when_this_node_asks_less() {
+    assert_eq!(least_fee(1.5), least_fee(3.0));
+}
+
+#[test]
+fn the_pool_asks_this_nodes_fee_when_it_asks_more() {
+    let usual = least_fee(3.0) - 1_000;
+    let more = least_fee(6.0) - 1_000;
+    assert!(more.abs_diff(2 * usual) <= 1, "{usual} {more}");
+}
+
+#[test]
+fn the_pool_asks_the_usual_burn_when_this_node_asks_less() {
+    assert_eq!(pool(3.0, 999).least_burn(1_000), 1_000);
+}
+
+#[test]
+fn the_pool_asks_this_nodes_burn_when_it_asks_more() {
+    assert_eq!(pool(3.0, 1_001).least_burn(1_000), 1_001);
+}
+
 #[test]
 fn a_slower_check_raises_the_bar() {
     let settings = BarSettings::default();

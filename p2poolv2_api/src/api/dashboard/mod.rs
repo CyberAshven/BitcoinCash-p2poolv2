@@ -12,8 +12,9 @@
 //! The routes sit behind the API's authentication unless
 //! `[api] public_dashboard` opens them: a node with `auth_user` set answers
 //! a 401 that already carried credentials with a Basic challenge, which
-//! browsers turn into their own login prompt. The form of [`out_of_band`]
-//! always sits behind it, and gets the challenge on a first visit too.
+//! browsers turn into their own login prompt. The operator's form of
+//! [`out_of_band`] always sits behind it, and gets the challenge on a first
+//! visit too; the visitors of a public node have one of their own there.
 
 pub(crate) mod assets;
 pub(crate) mod chart;
@@ -96,8 +97,8 @@ pub(crate) fn router(
         .route("/dashboard/share/{hash}", get(share))
         .route("/dashboard/help", get(help))
         .route("/dashboard/search", get(search))
-        .route(out_of_band::PAGE, get(out_of_band::page))
         .route("/dashboard/assets/{name}", get(assets::serve))
+        .merge(out_of_band::visit::page_route())
         .with_state(Arc::new(DashboardState {
             app,
             history,

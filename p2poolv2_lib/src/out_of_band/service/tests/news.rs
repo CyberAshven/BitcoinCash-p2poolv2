@@ -118,6 +118,7 @@ async fn an_answer_is_news_once() {
                 payload: payload.clone(),
                 route: Route::Note,
                 claim: Some(claim(&payload)),
+                is_for_pool: false,
                 reply: None,
             })
             .await
@@ -513,5 +514,9 @@ async fn bytes_that_are_no_payload_are_refused_at_the_door() {
         handle.submit(raw, Route::Local).await,
         Err(Refused::stopped())
     );
-    assert!(!handle.submit_for_news(spend(1), Route::Note, None).await);
+    assert!(
+        !handle
+            .submit_for_news(spend(1), Route::Note, None, false)
+            .await
+    );
 }

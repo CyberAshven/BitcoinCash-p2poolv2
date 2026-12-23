@@ -79,6 +79,10 @@ pub(crate) fn start(
     let node = RpcOutOfBandNode::new(&config.bitcoinrpc, checks)
         .map_err(|error| format!("cannot create its RPC clients: {error}"))?;
     let bar = read_bar(settings);
+    let envelope = EnvelopeSettings {
+        price_per_kb: settings.envelope_price_per_kb,
+        max_claimed_bytes_per_block: settings.envelope_max_claimed_bytes_per_block,
+    };
     let out_of_band_settings = OutOfBandSettings {
         bar: bar.clone(),
         room: read_room(settings),
@@ -87,10 +91,7 @@ pub(crate) fn start(
         max_waiting_bytes: settings.max_waiting_bytes,
         max_unchecked_bytes: settings.max_unchecked_bytes,
         network,
-        envelope: EnvelopeSettings {
-            price_per_kb: settings.envelope_price_per_kb,
-            max_claimed_bytes_per_block: settings.envelope_max_claimed_bytes_per_block,
-        },
+        envelope,
     };
     let share_key = match settings.share_key_path.as_deref() {
         Some(path) => Some(read_share_key(path, network)?),
@@ -103,6 +104,7 @@ pub(crate) fn start(
         NotesSettings {
             genesis: genesis.block_hash(),
             bar,
+            envelope,
             max_payload_bytes: settings.max_held_bytes,
             offer,
             network,

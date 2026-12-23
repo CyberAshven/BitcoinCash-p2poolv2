@@ -18,6 +18,7 @@ fn unchecked(seed: u8, seen: u64) -> Unchecked {
     Unchecked {
         payload: Payload::from_transactions(vec![tx(&[coin(seed, 0)], &[1_000])]).unwrap(),
         route: Route::Note,
+        is_for_pool: false,
         seen,
         tries: 0,
     }

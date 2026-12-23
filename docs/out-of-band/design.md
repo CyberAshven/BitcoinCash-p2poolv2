@@ -182,11 +182,23 @@ Two routes:
   next block the pool finds.
 - **Envelope:** anyone, always pays its fee, one block later.
 
-- A miner has two buttons, both free. **Private** (the default):
-  [relay swap](#relay-swap), another miner checks the transaction and
+What a sender does depends on where he stands. The page and the documents
+count for each of these people, and put mining first:
+
+| The sender | Where he sends | What answers for his transaction |
+|---|---|---|
+| Mines on his own P2Pool node | His node's page: Private or Fast | His share key, kept in that node |
+| Mines on someone else's P2Pool node, with or without a Bitcoin Cash node of his own | The page of a public node, without a login | A line signed in the wallet that owns his shares |
+| Does not mine | The same page, without a login | An output that pays the node's operator, or an envelope |
+| Runs a public node | The same page, signed in: the first row | His share key, kept in that node |
+
+- A miner with his own node has two buttons, both free. **Private** (the
+  default): [relay swap](#relay-swap), another miner checks the transaction and
   announces it with his own key. **Fast**: his node signs with his own key and
   announces it at once. Nobody outside the pool sees the transaction before
-  the pool does either way. The envelope is for non-miners.
+  the pool does either way.
+- **A miner on someone else's node** gets the same from the page of a
+  [public node](#sending-from-a-public-node), for a signature from his wallet.
 - **Pool nodes do see it while it waits.** Anyone can run a pool node, and the
   bytes sit there until the pool finds a block: a median of 14 blocks at 5% of
   hashrate, 69 at 1%. A trade that cannot be seen that long before it is mined
@@ -198,8 +210,8 @@ Two routes:
   carries his transaction from the start, and the envelope or a paid relayer
   reaches the rest of the pool. Nothing for new keys: keys cost nothing to
   make, so a free allowance would be free spam.
-- A sender with no miner pays a miner to relay the note (Fast), or uses the
-  envelope.
+- A sender with no miner pays a miner to announce it, on that miner's page or
+  through another node, or uses the envelope.
 - On either route, a sender who wants it sooner raises the transaction's own
   fee (see [Two fees](#two-fees)).
 
@@ -317,9 +329,9 @@ no routing of our own.
   `relay_swap` off. A node tells its peers by a signed offer. The offer names
   the share key it mines with, so a peer learns which key a node has; a node
   without `share_key_path` sends none.
-- It needs a node: a Bitaxe on someone else's node signs with its owner's key
-  (Fast), or its owner runs a node of his own (the StartOS package). Where the
-  key is kept away from the node, `p2poolv2_cli out-of-band sign-note
+- It needs a node of the sender's own. A miner without one signs in his wallet
+  instead ([Sending from a public node](#sending-from-a-public-node)). Where
+  the key is kept away from the node, `p2poolv2_cli out-of-band sign-note
   --private` signs the request there.
 
 **Why the relayer checks.** Until 23 December the design had him sign blind,
@@ -357,6 +369,52 @@ an output of the transaction pays the relayer's price.
 - `p2poolv2_cli out-of-band offers` lists the relayers and their prices, and
   `send --paid` hands one the transaction. A pool node does the same with
   `"announce": "paid"`.
+
+#### Sending from a public node
+
+The page of a public node (`public_dashboard`) takes a transaction from anyone,
+without a login. The node announces it with its own share key, as it does for a
+peer. Nothing between nodes changes.
+
+A check costs the node time, and a stranger who sends rubbish pays for nothing.
+So the node checks nothing until something answers for the transaction, and it
+says what can:
+
+- **A signature, for a miner.** His shares belong to a share address, which is
+  a receiving address of his own wallet
+  ([address format](../architecture/address-format.md)). No wallet signs a
+  note, but wallets sign a line of text, so the page gives him one: `P2Pool
+  <network>: my shares vouch for <id> until block <height>`. The node reads the
+  key from the signature. From there it is a peer's swap request: the key needs
+  work in the last week and something left of its allowance, and a lost race
+  uses that up at this node.
+- **A payment, for anyone.** An output to `relay_address` of at least
+  `relay_price`, as for [paid relaying](#paid-relaying).
+- **An envelope, for anyone.** Its commit is in the newest block and names the
+  transaction.
+
+- **One signature buys one look.** It names the transaction, the network and
+  the last block, so a copy of it is good for nothing else. After a look that
+  came to nothing, a line for a later block buys another. The line gives no
+  fee, so it can claim nothing false, and costs the key one of its allowance
+  and never a week.
+- **Visitors have places of their own:** four who mine and four who pay, apart
+  from the places of peers. So a crowd on a web page does not hold up the
+  pool's nodes, and those who pay do not hold up those who mine. After a check
+  of a paid one that came to nothing, the next waits 60 times as long as it
+  took.
+- **The bounds are those of relaying:** half of the node's own allowance for
+  others, and half of that for pay. When that is used up, the page says so.
+- **The page** reads 2.5 MB at most, for 16 visitors at a time, and waits 30
+  seconds for a slow one.
+- **What this node learns:** the address the visitor connects from and the
+  share address he signs with. The pool learns neither.
+- **Which nodes take what.** A signature needs `relay_swap`, on by default, and
+  a payment needs `relay_price`; both need the node to have a share key of its
+  own. Envelopes need neither. A node whose dashboard is not public takes
+  nothing without its login.
+- **The outcome** is on the same page: sending the same transaction again tells
+  what became of it. The node keeps no accounts and no list of its visitors.
 
 #### The numbers
 
@@ -399,8 +457,11 @@ year, for one with no node, and for one who wants no miner to know who sent it.
 | His Bitaxe mined one day, then stopped | Fast for a week, any number of notes that get mined, and 2 or 3 lost races allowed; then nothing until he mines again |
 | He sends valid transactions and spends their inputs elsewhere first | Each lost race uses his allowance, about two per weak share; then Fast pauses until he mines more |
 | He just bought his Bitaxe | No Fast until its first weak share, about a day on average today; meanwhile his own node mines it in any block he finds, and the envelope or a paid relayer reaches the rest |
-| A Bitaxe on someone else's node | Signs notes with its owner's key, or its owner runs a node for relay swap |
-| A non-miner now and then | The envelope: its fee and twice the bar |
+| A Bitaxe on someone else's node | Its owner opens the page of a public node, signs one line in his wallet, and that node announces the transaction with its own key; free, and the pool does not learn who sent it |
+| He gave his Bitaxe no share address | The node he mines on owns its shares, so he has no key that answers for him: he sets `p2p=`, or sends as someone who does not mine |
+| Someone copies the signature | It holds for one transaction and one look: the copy does what the miner asked for, or uses one of his allowance at the node it is handed to |
+| Strangers flood the page of a public node | Nothing is checked before something answers for it; visitors wait in places of their own |
+| A non-miner now and then | The page of a public node: its operator's price, or the envelope with its fee and twice the bar |
 | A non-miner often | The page shows what the envelope cost him and when a Bitaxe pays off; or he pays a relayer up to about what the envelope would cost him extra |
 | Someone asks relayers to pass on junk | The relayer checks before he signs, so nothing reaches the pool; it is a false claim, and his key loses swaps and Fast at that relayer for a week |
 | A relayed transaction loses an honest race | An input was spent first: it uses one of the asker's allowance at the relayer, and one of the relayer's in the pool if he had announced it already |
@@ -769,8 +830,11 @@ speak in money.
   4. After sending, where it is; and how far another miner is with each
      transaction sent through one.
 
-  Anyone can read the page on a public node. Only the operator can send there,
-  because the node checks what is sent and signs with the operator's key.
+  On a public node a visitor gets the page without the login: one button,
+  "Send it", and below it what sending takes for each kind of sender, whoever
+  mines first ([Sending from a public node](#sending-from-a-public-node)). What
+  the node sends for itself stays behind the login, because that is signed with
+  the operator's key for nothing in return.
 - **Relay swap:** on by default for a node with a share key, so that Private
   finds relayers. What a node relays is bounded by half of its key's weekly
   allowance, and nobody keeps a tally of who relayed for whom.
@@ -876,6 +940,8 @@ speak in money.
 | 23 Dec 2026 | Build, PR #297 | Paid relaying: an unsigned request, and an output of the transaction to the relayer's address of at least his price. One at a time, and after a check for nothing the next waits 60 times as long as it took, since there is no key to charge. At most half of what a node relays |
 | 23 Dec 2026 | Build, PR #297 | A payload handed to a node stays on that node unless the request says how to announce it: fast, private, paid, a note or request signed elsewhere, or an envelope. The page picks Private for a miner |
 | 23 Dec 2026 | Maintainer | The page is called "Get a transaction mined", and what a user reads says "transaction", never "tx" |
+| 23 Dec 2026 | Maintainer | A public node's page takes transactions from its visitors, not only from its operator. The page and the documents count for each kind of user: a miner on his own P2Pool node, a miner on someone else's, someone who does not mine, and whoever runs the public node. Mining is the favoured way for all of them |
+| 23 Dec 2026 | Build, PR #297 | A miner without a node signs a line of text in the wallet that owns his shares, in the format wallets have for messages, and the public node announces the transaction with its own key. So no message between nodes changes, no key leaves the wallet and no account is needed. One signature buys one look. Visitors wait in places of their own, those who mine apart from those who pay. No new setting: `relay_swap` and `relay_price` say what a node does for visitors too |
 | 23 Dec 2026 | Build, PR #297 | The figure operators see is what the whole pool earned, kept in the store, not a per-node tally. What a node holds is shown to its operator only |
 | 23 Dec 2026 | Build, PR #297 | `preset` replaces the unreleased `enabled`: `balanced` (the lab's numbers), `max_earnings`, `careful`, `off`; `margin`, `max_payloads` and `max_check_ms` set by hand replace the preset's. A quote asks the default settings' bar when this node's is lower, since most nodes ask that |
 | 23 Dec 2026 | Build, PR #297 | Notes, after a review: asking a peer takes no fetch place and up to three are asked three seconds apart, so one silent peer holds up nobody; a payload that is already public costs its key one, unless it was mined after the note came; bytes that are a package's transactions joined in another order blame only the key that gave that size, and the peer that sent them; a payload that the node calls invalid is looked at once more after the next block, since the node may be a block behind |

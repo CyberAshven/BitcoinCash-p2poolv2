@@ -12,16 +12,20 @@ use super::{
     Crumb, Site, Tab, block_href, dashboard_crumb, fmt_count, fmt_duration, fmt_sats, kpi_card,
     layout, short, stat,
 };
+use crate::api::dashboard::out_of_band::visit::Terms;
 use crate::api::dashboard::out_of_band::{Checked, FORM, Outcome, PAGE, Way};
 use crate::api::endpoints::out_of_band::Figures;
 use bitcoin::Txid;
 use maud::{Html, html};
+use p2poolv2_lib::out_of_band::envelope::Note;
 use p2poolv2_lib::out_of_band::notes::{
     ErrandState, ErrandStatus, KeyStatus, NotesStatus, RelayerStatus, Submitted,
 };
 use p2poolv2_lib::out_of_band::payload::{MAX_PACKAGE_TRANSACTIONS, MAX_TRANSACTION_SIZE};
 use p2poolv2_lib::out_of_band::service::{Accepted, Placed, Refused};
 use p2poolv2_lib::store::mined_payload::PoolIncome;
+
+mod visitor;
 
 pub(crate) const TITLE: &str = "Get a transaction mined";
 
@@ -37,6 +41,25 @@ pub(crate) struct ExtraFees {
     pub(crate) figures: Option<Figures>,
 }
 
+/// Who reads the page.
+pub(crate) enum Reader {
+    /// The node's operator. Others can send from it too if it `is_public`.
+    Operator { is_public: bool },
+    /// Anyone else, on a public node, with what it asks of them; none while it
+    /// cannot say.
+    Visitor(Option<Terms>),
+}
+
+/// What the form holds.
+#[derive(Default)]
+pub(crate) struct Filled {
+    /// What the box holds.
+    pub(crate) transactions: String,
+    /// A visitor's signature and the block its line ends with, to be sent
+    /// again.
+    pub(crate) voucher: Option<(String, u32)>,
+}
+
 /// Everything the page shows.
 pub(crate) struct TransactionView {
     pub(crate) site: Site,
@@ -44,10 +67,8 @@ pub(crate) struct TransactionView {
     pub(crate) pool_block_every: Option<f64>,
     /// None when the service is off.
     pub(crate) extra_fees: Option<ExtraFees>,
-    /// Whether the node's operator reads the page; only they can send.
-    pub(crate) is_operator: bool,
-    /// What the box holds.
-    pub(crate) transactions: String,
+    pub(crate) reader: Reader,
+    pub(crate) filled: Filled,
     /// What came of the last button pressed.
     pub(crate) outcome: Option<Outcome>,
 }
@@ -56,6 +77,15 @@ impl TransactionView {
     fn notes(&self) -> Option<&NotesStatus> {
         let figures = self.extra_fees.as_ref()?.figures.as_ref()?;
         Some(&figures.notes)
+    }
+
+    /// Whether no other node of the pool is connected, as far as this node had
+    /// the time to say.
+    fn is_alone(&self) -> bool {
+        match &self.reader {
+            Reader::Operator { .. } => self.notes().is_some_and(|notes| notes.peers == 0),
+            Reader::Visitor(terms) => terms.as_ref().is_some_and(|terms| !terms.has_peers),
+        }
     }
 
     /// How often the pool finds a block, for the middle of a sentence.
@@ -82,9 +112,11 @@ pub(crate) fn transaction(view: &TransactionView) -> Html {
                 "very small outputs or more than 100,000 bytes. The miners of this pool put them in "
                 "their blocks for the fee they pay."
             }
-            @if view.extra_fees.is_none() { (service_off()) }
-            @else if view.is_operator { (form(view)) }
-            @else { (visitor(&view.site)) }
+            @match (&view.extra_fees, &view.reader) {
+                (None, _) => (service_off()),
+                (Some(_), Reader::Operator { .. }) => (form(view)),
+                (Some(_), Reader::Visitor(terms)) => (visitor::form(view, terms.as_ref())),
+            }
         }
         @if let Some(extra_fees) = &view.extra_fees { (tiles(view, extra_fees)) }
         @if let Some(notes) = view.notes() {
@@ -180,43 +212,49 @@ fn service_off() -> Html {
     }
 }
 
-fn visitor(site: &Site) -> Html {
-    html! {
-        p { "Only the operator of this node can send one from here." }
-        @if site.auth {
-            p { a.btn-primary role="button" href=(FORM) { "Sign in" } }
-        }
-        p {
-            "To send your own, run a P2Pool node of your own, or have a miner announce it for you. "
-            a href=(GUIDE) { "The guide" } " says how."
-        }
-    }
-}
-
-/// The box, what came of the last button pressed, and the ways to send.
+/// The operator's form: the box, what came of the last button pressed, and
+/// the ways to send.
 fn form(view: &TransactionView) -> Html {
     let is_checked = matches!(view.outcome, Some(Outcome::Checked(_)));
     html! {
         form.transaction-form method="post" action=(FORM) {
-            label for="transactions" { "Your signed transaction, in hex" }
-            textarea #transactions name="transactions" rows="6" spellcheck="false" autocomplete="off"
-                autocapitalize="off" placeholder="0200000001…" required { (view.transactions) }
-            p.form-note {
-                "Several that belong together go in one after another, the parent first, up to "
-                (MAX_PACKAGE_TRANSACTIONS) ". Each may have up to " (fmt_count(MAX_TRANSACTION_SIZE as u64))
-                " bytes. Every other coin they spend must be in a block already."
-            }
+            (paste_box(&view.filled.transactions))
             button.btn-primary[!is_checked].outline[is_checked] type="submit" {
                 @if is_checked { "Check it again" } @else { "Check it" }
             }
-            @if let Some(outcome) = &view.outcome {
-                @match outcome {
-                    Outcome::Checked(checked) => (checked_answer(view, checked)),
-                    Outcome::Sent { way, submitted } => (sent_answer(view, *way, submitted)),
-                    Outcome::Refused(refused) => (refused_answer(refused)),
-                }
-            }
+            @if let Some(outcome) = &view.outcome { (answer(view, outcome)) }
         }
+    }
+}
+
+/// The box to paste transactions into, with `transactions` in it.
+fn paste_box(transactions: &str) -> Html {
+    html! {
+        label for="transactions" { "Your signed transaction, in hex" }
+        textarea #transactions name="transactions" rows="6" spellcheck="false" autocomplete="off"
+            autocapitalize="off" placeholder="0200000001…" required { (transactions) }
+        p.form-note {
+            "Several that belong together go in one after another, the parent first, up to "
+            (MAX_PACKAGE_TRANSACTIONS) ". Each may have up to " (fmt_count(MAX_TRANSACTION_SIZE as u64))
+            " bytes. Every other coin they spend must be in a block already."
+        }
+    }
+}
+
+/// What came of the last button pressed.
+fn answer(view: &TransactionView, outcome: &Outcome) -> Html {
+    match outcome {
+        Outcome::Checked(checked) => checked_answer(view, checked),
+        Outcome::Sent { way, submitted } => sent_answer(view, *way, submitted),
+        Outcome::Refused(refused) => refused_answer(refused),
+        Outcome::Unpaid(unpaid) => visitor::unpaid_answer(unpaid),
+        Outcome::Waits => verdict(
+            "wait",
+            "It waits for its turn.",
+            html! {
+                "This node still checks others. Send it again in a minute to see what became of it."
+            },
+        ),
     }
 }
 
@@ -404,22 +442,27 @@ fn envelope(checked: &Checked) -> Html {
                 (warning(&format!("This way it must pay at least {}.", fmt_sats(quote.envelope_bar))))
             }
         }))
-        @if let Some(commit) = commit {
-            p.form-note {
-                "The first output of that small transaction holds at least " (fmt_sats(quote.envelope_burn))
-                " and has this script, good until block " (commit.expiry) ":"
-                br;
-                span.mono { (hex::encode(commit.script())) }
-                br;
-                "Pay it from coins that did not come from mining, or it tells who you are."
-            }
+        @if let Some(commit) = commit { (commit_script(&commit, quote.envelope_burn)) }
+    }
+}
+
+/// The output an envelope begins with: it says `commit` and burns at least
+/// `burn` satoshis.
+fn commit_script(commit: &Note, burn: u64) -> Html {
+    html! {
+        p.form-note {
+            "The first output of that small transaction holds at least " (fmt_sats(burn))
+            " and has this script, good until block " (commit.expiry) ":"
+            br;
+            span.mono { (hex::encode(commit.script())) }
+            br;
+            "Pay it from coins that did not come from mining, or it tells who you are."
         }
     }
 }
 
-fn sent_answer(view: &TransactionView, way: Way, submitted: &Submitted) -> Html {
+fn sent_answer(view: &TransactionView, way: Option<Way>, submitted: &Submitted) -> Html {
     let Accepted { txids, placed, .. } = &submitted.accepted;
-    let is_alone = view.notes().is_some_and(|notes| notes.peers == 0);
     let (class, title, text) = match (placed, &submitted.not_announced) {
         (Placed::WithRelayer, _) => (
             "good",
@@ -445,12 +488,12 @@ fn sent_answer(view: &TransactionView, way: Way, submitted: &Submitted) -> Html 
                 "a block."
             },
         ),
-        (Placed::Held, None) if way == Way::Local => (
+        (Placed::Held, None) if way == Some(Way::Local) => (
             "good",
             "This node keeps it.",
             html! { "It is mined when a miner of this node finds a block." },
         ),
-        (Placed::Held, None) if is_alone => (
+        (Placed::Held, None) if view.is_alone() => (
             "wait",
             "Only this node has it for now.",
             html! { "No other node of the pool is connected. They hear of it once they are." },
@@ -532,11 +575,19 @@ fn refused_answer(refused: &Refused) -> Html {
         Refused::UnderBar { fee, bar } => (
             "bad",
             "It pays too little.",
-            html! { "It pays " (fmt_sats(*fee)) " and must pay at least " (fmt_sats(*bar)) "." },
+            html! {
+                "It pays " (fmt_sats(*fee)) " and must pay at least " (fmt_sats(*bar)) ". Give it a little on "
+                "top, because the least moves with the time a check takes, and sign it again."
+            },
         ),
         Refused::Envelope(reason) => (
             "wait",
-            "Its envelope was not found.",
+            "Its envelope does not count.",
+            html! { (sentence(reason)) },
+        ),
+        Refused::Unpaid(reason) => (
+            "wait",
+            "Nothing answers for it.",
             html! { (sentence(reason)) },
         ),
         Refused::NoVerdict { reason, kept: true } => (
@@ -554,7 +605,7 @@ fn refused_answer(refused: &Refused) -> Html {
         ),
         Refused::NotRelayed(reason) => (
             "wait",
-            "No other miner announces it now.",
+            "Nobody announces it now.",
             html! { (sentence(reason)) " Try again later, or send it another way." },
         ),
     };
@@ -637,9 +688,9 @@ fn questions(view: &TransactionView) -> Html {
                 "An ordinary transaction does not need this page. Send it from your wallet."
             }))
             (question("What does it cost?", html! {
-                "The transaction's own fee, and nothing else. It has to cover what a larger block, or one that "
-                "takes longer to check, can cost the pool; the check tells you how much that is. The pool "
-                "shares it among its miners like any other fee."
+                "The transaction's own fee, and nothing else if you mine. It has to cover what a larger block, "
+                "or one that takes longer to check, can cost the pool, so it is more than an ordinary fee. The "
+                "pool shares it among its miners like any other."
             }))
             (question("When is it mined?", html! {
                 "When the pool finds a block"
@@ -652,17 +703,57 @@ fn questions(view: &TransactionView) -> Html {
                 "payment wins and this transaction is dropped, so a shop that takes payments at once stays "
                 "safe. This is always on; there is no setting for it."
             }))
-            (question("Who sees it before it is mined?", html! {
-                "Every node of the pool, and anyone can run one. Sent privately, only the miner who announces "
-                "it learns that it came from you. The coins it spends still show whose they are."
-            }))
-            (question("I do not mine. Can I use this?", html! {
-                "Yes. Pay a miner who announces it, or put it in an envelope: both are under \"Other ways\" "
-                "once it is checked. If you send these more than now and then, a small miner such as a Bitaxe "
-                "on your own node is the better deal: sending is free then. " a href=(GUIDE) { "The numbers" } "."
-            }))
+            @match &view.reader {
+                Reader::Operator { is_public } => {
+                    (operators_questions())
+                    @if *is_public { (visitors_here(view.notes())) }
+                }
+                Reader::Visitor(_) => (visitor::questions()),
+            }
         }
     }
+}
+
+fn operators_questions() -> Html {
+    html! {
+        (question("Who sees it before it is mined?", html! {
+            "Every node of the pool, and anyone can run one. Sent privately, only the miner who announces "
+            "it learns that it came from you. The coins it spends still show whose they are."
+        }))
+        (question("I do not mine. Can I use this?", html! {
+            "Yes. Pay a miner who announces it, or put it in an envelope: both are under \"Other ways\" "
+            "once it is checked. If you send these more than now and then, a small miner such as a Bitaxe "
+            "on your own node is the better deal: sending is free then. " a href=(GUIDE) { "The numbers" } "."
+        }))
+    }
+}
+
+/// What the operator of a public node wants to know of its visitors, by what
+/// `notes` say this node announces for others.
+fn visitors_here(notes: Option<&NotesStatus>) -> Html {
+    let relaying = notes.and_then(|notes| notes.relaying.as_ref());
+    let swaps = relaying.is_some_and(|relaying| relaying.swaps);
+    let price = relaying.and_then(|relaying| relaying.price_sats);
+    question(
+        "What can visitors of this node send?",
+        html! {
+            "This page is public, so anyone can send from it, without your login. "
+            @if swaps {
+                "Someone who mines in the pool sends for free, with a signature from the wallet that owns the "
+                "shares. "
+            }
+            @if let Some(price) = price {
+                "Someone who does not mine pays you " (fmt_sats(price)) ". "
+            } @else {
+                "Someone who does not mine needs an envelope, unless you set a price: " code { "relay_price" }
+                " under " code { "[out_of_band]" } ". "
+            }
+            @if relaying.is_some() {
+                "Your mining key announces what they send, and what fails uses up its misses: at most half of "
+                "them in a week. " code { "relay_swap = false" } " stops the free way."
+            }
+        },
+    )
 }
 
 #[cfg(test)]

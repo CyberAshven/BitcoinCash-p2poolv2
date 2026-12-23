@@ -2246,7 +2246,8 @@ pub struct OutOfBandConfig {
     pub share_key_path: Option<String>,
     /// Announce another miner's payload with this node's share key, for free,
     /// when a miner with work asks (`"announce": "private"` on that miner's
-    /// node). That uses at most half of what this key may lose in a week.
+    /// node, or a line signed in a wallet on a public node's page). That uses
+    /// at most half of what this key may lose in a week.
     /// Off without `share_key_path`.
     #[serde(default = "default_true")]
     pub relay_swap: bool,

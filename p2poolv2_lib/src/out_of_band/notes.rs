@@ -17,7 +17,10 @@
 //! A note tells the pool which key sent a payload. An operator who would
 //! rather not tell has another miner announce it ([`Announce::Private`]), who
 //! signs a note with a key of its own. Anyone can do the same without a share
-//! key by paying that miner in the payload itself ([`Announce::Paid`]).
+//! key by paying that miner in the payload itself ([`Announce::Paid`]). Both
+//! work without a node too, on that miner's public page
+//! ([`Announce::Visitor`]): whoever mines signs a line of text in the wallet
+//! that holds the share key ([`Voucher`]).
 //!
 //! The rules are in [`book`], which does no I/O. This module is the way in
 //! ([`NotesHandle`]) and the loop around it ([`NotesTask`]).
@@ -25,12 +28,14 @@
 use crate::node::SwarmSend;
 use crate::node::messages::Message;
 use crate::node::messages::out_of_band::OutOfBandMessage;
+use crate::out_of_band::bar::PoolBar;
 use crate::out_of_band::note::SignedClaim;
 use crate::out_of_band::notes::book::{Action, NoteBook, NotesSettings};
 use crate::out_of_band::offer::Price;
 use crate::out_of_band::payload::Payload;
 use crate::out_of_band::service::{Accepted, News, OutOfBandHandle, Quote, Refused, Settled, Tip};
 use crate::out_of_band::shelf::Shelf;
+use crate::out_of_band::voucher::Voucher;
 use crate::out_of_band::work::ShareWork;
 use crate::shares::bch_trade::TradeKey;
 #[cfg(test)]
@@ -59,7 +64,7 @@ const MESSAGE_CAPACITY: usize = 64;
 /// asked for comes this way.
 const ANSWER_CAPACITY: usize = 256;
 
-/// The operator's submissions and status requests waiting.
+/// Submissions and status requests waiting.
 const COMMAND_CAPACITY: usize = 64;
 
 /// How often late peers are looked for.
@@ -68,7 +73,8 @@ const TICK: Duration = Duration::from_secs(1);
 /// How often the share chain's new work is counted.
 const WORK_EVERY: Duration = Duration::from_secs(30);
 
-/// How a payload of the operator's is announced.
+/// How a payload handed to this node is announced: by its operator, but for
+/// [`Announce::Visitor`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Announce {
     /// With a note signed by this node's own share key.
@@ -84,9 +90,15 @@ pub enum Announce {
     Private,
     /// By another miner that the payload pays.
     Paid,
+    /// A visitor of this node's public page handed it in. It is checked only
+    /// when something answers for that: a commit in the newest block that names
+    /// it, which announces it, the work of the share key that signed the
+    /// voucher, or what it pays this node, which announces it with its own
+    /// share key for either.
+    Visitor(Option<Voucher>),
 }
 
-/// What became of a payload the operator sent to be announced.
+/// What became of a payload handed to this node to be announced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Submitted {
     /// How the service took it.
@@ -98,7 +110,7 @@ pub struct Submitted {
 }
 
 /// The notes a node trades with its peers, for the API and the dashboard.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct NotesStatus {
     /// Peers that take these messages.
     pub peers: usize,
@@ -120,6 +132,10 @@ pub struct NotesStatus {
     /// What this node announces for others; none when it does not.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub relaying: Option<RelayingStatus>,
+    /// What a payload must pay in the next block; none until this node has a
+    /// template.
+    #[serde(skip)]
+    pub pool_bar: Option<PoolBar>,
 }
 
 /// A peer that announces payloads for others with its own share key.
@@ -189,6 +205,8 @@ pub struct RelayingStatus {
     pub address: Option<String>,
     /// How many more payloads it takes on now.
     pub room: u64,
+    /// How many of those may be ones that pay it.
+    pub paid_room: u64,
     /// Payloads under way or offered to the pool for others.
     pub under_way: u64,
     /// Notes for others it lost in the last week.
@@ -227,7 +245,7 @@ enum PeerChange {
     Left(PeerId),
 }
 
-/// What the operator asks.
+/// What the API asks.
 #[derive(Debug)]
 enum NotesCmd {
     Submit {
@@ -238,7 +256,7 @@ enum NotesCmd {
     Status(oneshot::Sender<NotesStatus>),
 }
 
-/// The way in for the peers' messages and the operator's payloads.
+/// The way in for the peers' messages and the payloads handed to this node.
 #[derive(Debug, Clone)]
 pub struct NotesHandle {
     /// Unbounded, since a peer whose going is missed would be asked for
@@ -505,11 +523,15 @@ impl NotesTask {
                         payload,
                         route,
                         claim,
+                        is_for_pool,
                         after,
                     } => {
                         let service = self.service.clone();
-                        let check =
-                            async move { service.submit_for_news(payload, route, claim).await };
+                        let check = async move {
+                            service
+                                .submit_for_news(payload, route, claim, is_for_pool)
+                                .await
+                        };
                         if after.is_zero() {
                             check.await
                         } else {

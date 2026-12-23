@@ -214,6 +214,7 @@ fn sent_out(quote: &Quote) -> Submitted {
             size: quote.size,
             fee: quote.fee,
             bar: quote.bar,
+            pool_bar: quote.bar,
             check_ms: quote.check_ms,
             placed: Placed::WithRelayer,
         },

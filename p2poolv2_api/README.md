@@ -66,11 +66,19 @@ and pages for blocks, miners, shares and help under `/dashboard/`. It opens
 with the API login, or to anyone with `[api] public_dashboard = true`.
 
 `/dashboard/transaction` is "Get a transaction mined": what the pool earned
-with out-of-band transactions, and for the operator a form that checks a
-signed transaction, says what it has to pay and sends it
-(`docs/out-of-band/`). On a public node a visitor reads the page without the
-form. The form is at `/dashboard/transaction/send`, always behind the login,
-and it takes nothing that another web page sends.
+with out-of-band transactions, and a form that sends one (`docs/out-of-band/`).
+
+- **The operator's form** checks a signed transaction, says what it has to pay
+  and sends it with the node's own key or through another miner. It is at
+  `/dashboard/transaction/send`, always behind the login, and it takes nothing
+  that another web page sends.
+- **A visitor of a public node** gets a form without a login, which posts to
+  `/dashboard/transaction`: `transactions` in hex, and with a miner's signature
+  `signature` (base64) and `until`, the height the signed line ends at. The node
+  looks at a transaction only when that signature, a payment to `relay_address`
+  or an envelope answers for it. It takes 2.5 MB at most from 16 visitors at a
+  time. A login that comes along changes nothing. 403 on a node that is not
+  public.
 
 ### GET /health
 
@@ -434,7 +442,7 @@ Bitcoin Cash: hand this node a transaction, or a package of them, that
 consensus allows but default relay refuses. The node's out-of-band service
 checks it, prices it and mines it in the node's templates for its own fee
 (`docs/out-of-band/`). Always behind the login, also on a node whose share
-chain pages are public.
+chain pages are public: whoever has it sends with the node's own mining key.
 
 **Request:**
 
@@ -491,7 +499,7 @@ Under `notes`, what the node trades with the pool:
 | `own_key` | With a share key: its `key_hash`, the `worth` of its work in the last week in weak shares, the notes it `lost`, the `allowance_left`, and `paused_seconds` while a false claim pauses it |
 | `relayers` | The connected miners who announce for others: `key_hash`, `worth`, `swaps` (for free, for a miner), and `price_sats` with the `address` to pay it to |
 | `sent_through_relayers` | The transactions other miners are to announce for this node: `id`, `size`, `fee`, `state`, and the key hashes of the miners `told` of it |
-| `relaying` | What this node announces for others: `swaps`, `price_sats`, `address`, the `room` left this week, `under_way`, `lost`, and since the start the paid ones mined (`paid_mined`) and what they paid (`income_sats`) |
+| `relaying` | What this node announces for others: `swaps`, `price_sats`, `address`, the `room` left this week and the `paid_room` of it for those who pay, `under_way`, `lost`, and since the start the paid ones mined (`paid_mined`) and what they paid (`income_sats`) |
 
 Under `pool`, what `GET /out_of_band/mined` answers.
 

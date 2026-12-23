@@ -103,6 +103,7 @@ impl Node {
             route,
             claim,
             reply,
+            ..
         } = next(&mut self.commands).await
         else {
             panic!("expected a submission");
@@ -114,6 +115,7 @@ impl Node {
             size: payload.size(),
             fee,
             bar: 0,
+            pool_bar: 0,
             check_ms: 1,
             placed: Placed::Held,
         };

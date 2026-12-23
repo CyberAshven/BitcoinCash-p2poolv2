@@ -256,8 +256,17 @@ genesis re-pin.
   (`/dashboard/transaction`) for transactions that nodes do not pass on: paste
   one, see what it has to pay and how soon the pool usually mines one, and
   send it through another miner, with the node's own key, through a miner it
-  pays, or as an envelope. A visitor of a public node reads the page; only the
-  operator sends, and a form sent from another web page is refused.
+  pays, or as an envelope. A form sent from another web page is refused.
+- On a public node (`public_dashboard`) visitors send from that page without a
+  login. A miner without a P2Pool node signs a line in the wallet that owns
+  their shares, and the node announces the transaction with its own key, for
+  free (`relay_swap`); someone who does not mine pays the node through an output
+  (`relay_price`), or uses an envelope. The node checks nothing before one of
+  these answers for the transaction, and visitors wait in places of their own.
+- The nginx role passes requests of up to 3 MB
+  (`p2poolv2_nginx_max_body_size`), and no longer adds the API login to
+  requests for `/out_of_band`, `/out_of_band/quote` and
+  `/dashboard/transaction`, which send with the node's own mining key.
 - What the pool earned with out-of-band transactions, on the dashboard's
   overview, in the web app and in the terminal app. The node keeps in its
   store each of them that it saw mined, and counts those in the pool's blocks;

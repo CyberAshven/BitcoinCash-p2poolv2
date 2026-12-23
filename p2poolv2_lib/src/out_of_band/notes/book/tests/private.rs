@@ -220,6 +220,7 @@ fn a_payload_goes_to_one_other_miner() {
         payload: payload.clone(),
         route: Route::Note,
         claim: Some(note.claim),
+        is_for_pool: false,
         after: Duration::from_millis(CHECK_MS),
     };
     assert_eq!(pool.serve(watcher, &payload, 0), vec![check]);
@@ -702,7 +703,7 @@ fn a_payload_this_node_announces_goes_to_no_other_miner() {
     let relayer = pool.send_private(&payload);
     let given = note(&payload, 2, FEE);
     let (actions, _answer) = pool.submit(&payload, Announce::With(given.clone()));
-    let expected = check(&payload, Route::Local, Some(given.claim));
+    let expected = check_for_pool(&payload, Route::Local, Some(given.claim));
     assert_eq!(actions, vec![expected]);
     assert_eq!(pool.errand(), None);
     assert!(!pool.serves(&relayer, &payload));

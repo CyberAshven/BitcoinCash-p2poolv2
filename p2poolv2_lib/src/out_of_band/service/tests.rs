@@ -405,6 +405,77 @@ async fn a_quote_asks_the_bar_of_a_node_that_takes_more() {
     assert_eq!(quote.bar, accepted.bar);
 }
 
+/// A node that asks half of what most do, with what it sends and a payload
+/// that pays `short` satoshis less than the whole pool asks.
+async fn under_the_pools_bar(
+    short: u64,
+) -> (Arc<FakeNode>, OutOfBand, mpsc::Receiver<NotifyCmd>, Payload) {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let mut settings = settings();
+    settings.bar.margin /= 2.0;
+    let (mut service, received) = service_with(Arc::clone(&node), settings);
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    let asked = service.quote(&quoted(1, 1_000)).await.unwrap().bar;
+    let payload = quoted(1, COIN_VALUE - asked + short);
+    (node, service, received, payload)
+}
+
+async fn submit_for_pool(service: &mut OutOfBand, payload: &Payload) -> Result<Accepted, Refused> {
+    submit_as(service, payload.clone(), Route::Local, None, true).await
+}
+
+#[tokio::test]
+async fn a_payload_to_announce_pays_what_the_pool_asks() {
+    let (_node, mut service, _received, payload) = under_the_pools_bar(0).await;
+    let accepted = submit_for_pool(&mut service, &payload).await.unwrap();
+    assert_eq!(accepted.fee, accepted.pool_bar);
+    assert!(accepted.fee > accepted.bar);
+    assert_eq!(service.status().held, 1);
+}
+
+/// Held here alone, it would keep out a version that pays the pool enough.
+#[tokio::test]
+async fn a_payload_to_announce_that_pays_a_satoshi_less_is_not_held() {
+    let (_node, mut service, _received, payload) = under_the_pools_bar(1).await;
+    let refused = submit_for_pool(&mut service, &payload).await.unwrap_err();
+    assert!(
+        matches!(refused, Refused::UnderBar { fee, bar } if bar == fee + 1),
+        "{refused:?}"
+    );
+    assert_eq!(service.status().held, 0);
+}
+
+#[tokio::test]
+async fn a_payload_that_stays_here_pays_what_this_node_asks() {
+    let (_node, mut service, _received, payload) = under_the_pools_bar(1).await;
+    let accepted = submit_payload(&mut service, payload, Route::Local, None).await;
+    let accepted = accepted.unwrap();
+    assert_eq!(accepted.pool_bar, accepted.fee + 1);
+    assert_eq!(service.status().held, 1);
+}
+
+#[tokio::test]
+async fn a_payload_to_announce_still_pays_the_pools_bar_when_checked_again() {
+    let (node, mut service, _received, payload) = under_the_pools_bar(1).await;
+    *node.no_verdict.lock().unwrap() = true;
+    let refused = submit_for_pool(&mut service, &payload).await.unwrap_err();
+    assert!(
+        matches!(refused, Refused::NoVerdict { kept: true, .. }),
+        "{refused:?}"
+    );
+    *node.no_verdict.lock().unwrap() = false;
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    assert_eq!(service.status(), OutOfBandStatus::default());
+}
+
 #[tokio::test]
 async fn a_quote_refuses_what_cannot_be_mined_and_keeps_none_of_it() {
     let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
@@ -1823,6 +1894,16 @@ async fn submit_payload(
     route: Route,
     claim: Option<Claim>,
 ) -> Result<Accepted, Refused> {
+    submit_as(service, payload, route, claim, false).await
+}
+
+async fn submit_as(
+    service: &mut OutOfBand,
+    payload: Payload,
+    route: Route,
+    claim: Option<Claim>,
+    is_for_pool: bool,
+) -> Result<Accepted, Refused> {
     let (reply, answer) = oneshot::channel();
     assert!(
         service
@@ -1830,6 +1911,7 @@ async fn submit_payload(
                 payload,
                 route,
                 claim,
+                is_for_pool,
                 reply: Some(reply),
             })
             .await

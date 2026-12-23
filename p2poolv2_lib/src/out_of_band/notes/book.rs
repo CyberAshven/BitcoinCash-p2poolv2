@@ -39,13 +39,14 @@
 //! goes first, since its bytes are late after the next block, and a live
 //! payload whose first announcement ends goes on with the next.
 //!
-//! A peer may also ask this node to announce a payload with its own key
-//! ([`relay`]), and this node may ask a peer the same ([`private`]).
+//! A peer may also ask this node to announce a payload with its own key, and
+//! so may a visitor of its page ([`relay`]). This node may ask a peer the same
+//! ([`private`]).
 
 use crate::config::BitcoinCashNetwork;
 use crate::node::messages::out_of_band::{MAX_NOTES_PER_MESSAGE, OutOfBandMessage};
-use crate::out_of_band::bar::{BarSettings, Route};
-use crate::out_of_band::envelope::{Commit, MAX_EXPIRY_AHEAD};
+use crate::out_of_band::bar::{BarSettings, PoolBar, Route};
+use crate::out_of_band::envelope::{Commit, EnvelopeSettings, MAX_EXPIRY_AHEAD};
 use crate::out_of_band::ledger::{Allowance, Ledger};
 use crate::out_of_band::note::{Claim, KeyHash, Purpose, SignedClaim};
 use crate::out_of_band::notes::{Announce, KeyStatus, NotesStatus, Submitted};
@@ -69,7 +70,7 @@ mod private;
 mod relay;
 
 use private::{Against, Errands};
-use relay::{Relay, Relaying};
+use relay::{MAX_VISITORS, Relay, Relaying};
 
 /// Payloads announced by notes that are fetched, or wait for their check,
 /// at one time.
@@ -154,6 +155,8 @@ pub struct NotesSettings {
     /// The bar a note's claimed fee is held against before its payload is
     /// fetched.
     pub bar: BarSettings,
+    /// What this node asks of envelopes.
+    pub envelope: EnvelopeSettings,
     /// The largest payload the service can hold.
     pub max_payload_bytes: u64,
     /// What this node does for others with its key, if it has one.
@@ -172,6 +175,9 @@ pub enum Action {
         payload: Payload,
         route: Route,
         claim: Option<Claim>,
+        /// Whether it pays what the whole pool asks, since this node is to
+        /// announce it for whoever handed it in.
+        is_for_pool: bool,
         after: Duration,
     },
     /// Have the service work out what a payload pays, without holding it.
@@ -187,7 +193,8 @@ enum Want {
     Given(SignedClaim),
     /// A peer sent this note for it.
     Note(SignedClaim),
-    /// A peer asked this node to announce it.
+    /// A peer, or a visitor of this node's page, asked this node to announce
+    /// it.
     Relay(Relay),
     /// A commit in the newest block names it.
     Envelope(Commit),
@@ -229,6 +236,12 @@ impl Want {
         }
     }
 
+    /// Whether a visitor of this node's page handed it in, to announce with
+    /// this node's own key.
+    fn is_visitors(&self) -> bool {
+        matches!(self, Self::Relay(relay) if relay.peer.is_none())
+    }
+
     /// The size it gives the payload.
     fn size(&self) -> Option<u32> {
         match self {
@@ -248,6 +261,8 @@ impl Want {
             Self::Own | Self::Given(_) => (0, Reverse(0)),
             Self::Envelope(commit) => (1, Reverse(commit.burned)),
             Self::Note(note) => (2, Reverse(note.claim.fee)),
+            // It claims no fee, and someone waits for the answer.
+            Self::Relay(relay) if relay.lane() == Lane::Miner => (2, Reverse(u64::MAX)),
             Self::Relay(relay) if relay.key.is_some() => (2, Reverse(relay.claim.fee)),
             Self::Relay(_) => (3, Reverse(0)),
         }
@@ -257,20 +272,28 @@ impl Want {
     fn lane(&self) -> Lane {
         match self {
             Self::Envelope(_) => Lane::Envelope,
-            Self::Relay(relay) if relay.key.is_none() => Lane::Paid,
+            Self::Relay(relay) => relay.lane(),
             _ => Lane::Note,
         }
     }
 }
 
-/// The room a payload is fetched in. Each kind has its own, which no slow
-/// payload of another takes up.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The room a payload is fetched in, or waits for its check in. Each kind has
+/// its own, which no slow payload of another takes up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Lane {
     Note,
     Envelope,
+    /// A peer's that pays this node.
     Paid,
+    /// A visitor's whose share key vouches for it: its bytes came with it.
+    Miner,
+    /// A visitor's that pays this node: its bytes came with it.
+    Visitor,
 }
+
+/// How many kinds there are.
+const LANES: usize = Lane::Visitor as usize + 1;
 
 impl Lane {
     /// Payloads fetched in it, or waiting for their check, at one time.
@@ -279,6 +302,7 @@ impl Lane {
             Self::Note => MAX_NOTE_FETCHES,
             Self::Envelope => MAX_ENVELOPE_FETCHES,
             Self::Paid => MAX_PAID_FETCHES,
+            Self::Miner | Self::Visitor => MAX_VISITORS,
         }
     }
 }
@@ -297,8 +321,11 @@ enum Barred {
     Key(KeyHash),
     /// Its envelope, until the next block: another commit gets its own look.
     Envelope,
-    /// The requests to announce it for pay, which no key answers for.
+    /// The peers' requests to announce it for pay, which no key answers for.
     Paid,
+    /// What a visitor signed with this key, up to the height it was signed
+    /// for: one voucher buys one look, whoever hands it in.
+    Voucher(KeyHash),
 }
 
 impl Barred {
@@ -310,6 +337,7 @@ impl Barred {
             Self::Key(key) => want.peer_key() == Some(key),
             Self::Envelope => matches!(want, Want::Envelope(_)),
             Self::Paid => want.lane() == Lane::Paid,
+            Self::Voucher(key) => want.is_visitors() && want.peer_key() == Some(key),
         }
     }
 }
@@ -411,7 +439,7 @@ struct Entry {
     begun: Option<KeyHash>,
     /// What went wrong so far.
     doubt: Option<Doubt>,
-    /// The operator's submissions waiting for the outcome.
+    /// Who handed it to this node and waits for the outcome.
     replies: Vec<Reply>,
 }
 
@@ -542,7 +570,7 @@ impl Entry {
 
     fn answer(&mut self, outcome: &Result<Submitted, Refused>) {
         for reply in self.replies.drain(..) {
-            // The operator may have gone.
+            // Whoever asked may have gone.
             let _ = reply.send(outcome.clone());
         }
     }
@@ -710,6 +738,12 @@ impl NoteBook {
             relayers: self.relayers(),
             sent_through_relayers: self.errands_status(),
             relaying: self.relaying_status(now),
+            pool_bar: self.tip.as_ref().map(|tip| PoolBar {
+                bar: self.settings.bar.clone(),
+                envelope: self.settings.envelope,
+                reward: tip.reward,
+                interval: tip.interval,
+            }),
         }
     }
 
@@ -928,9 +962,14 @@ impl NoteBook {
     /// Forget the payload `id`, and stop offering it.
     fn remove(&mut self, id: &Txid, now: Instant) {
         self.end_work(id, now);
-        if let Some(entry) = self.entries.remove(id)
-            && matches!(entry.stage, Stage::Live(_))
-        {
+        let Some(mut entry) = self.entries.remove(id) else {
+            return;
+        };
+        // A visitor's may go before its check.
+        entry.answer(&Err(Refused::no_verdict(
+            "a block or another transaction of its key came first",
+        )));
+        if matches!(entry.stage, Stage::Live(_)) {
             self.shelf.remove(id);
         }
     }
@@ -1196,19 +1235,18 @@ impl NoteBook {
         let allowance = self.key_allowance(key, now);
         if allowance.weekly == 0 {
             return Err(
-                "the note's key has no share in the last week that is deep enough to count"
-                    .to_string(),
+                "its key has no share in the last week that is deep enough to count".to_string(),
             );
         }
         if let Some(paused) = allowance.paused {
             return Err(format!(
-                "a false claim pauses the note's key for {} more hours",
+                "a false claim pauses its key for {} more hours",
                 paused.as_secs().div_ceil(3_600)
             ));
         }
         if allowance.left() == 0 {
             return Err(format!(
-                "the note's key lost {} notes in the last week, all its shares allow",
+                "its key lost {} notes in the last week, all its shares allow",
                 allowance.lost
             ));
         }
@@ -1230,6 +1268,13 @@ impl NoteBook {
         let Some(key) = &self.key else {
             return Err(NO_KEY.to_string());
         };
+        // They would count it as lost, or not look at it at all.
+        if accepted.fee < accepted.pool_bar {
+            return Err(format!(
+                "other nodes take it for {} sat or more, and it pays {}",
+                accepted.pool_bar, accepted.fee
+            ));
+        }
         let claim = Claim {
             id: accepted.id,
             fee: accepted.fee,
@@ -1372,7 +1417,7 @@ impl NoteBook {
     }
 
     /// The operator sent `payload`, to check, hold and announce, or to have
-    /// another miner announce it.
+    /// another miner announce it; or a visitor did.
     pub fn on_submission(
         &mut self,
         payload: Payload,
@@ -1385,6 +1430,9 @@ impl NoteBook {
             Announce::Fast => Want::Own,
             Announce::Private => return self.send_out(payload, Against::OwnKey, reply, now),
             Announce::Paid => return self.send_out(payload, Against::Payment, reply, now),
+            Announce::Visitor(voucher) => {
+                return self.on_visitor(payload, voucher.as_ref(), reply, now);
+            }
             Announce::With(note) => {
                 if let Err(why) = self.note_names(&note, &payload) {
                     let _ = reply.send(Err(Refused::FalseClaim(why)));
@@ -1408,7 +1456,7 @@ impl NoteBook {
         // This node announces it itself, so no other is asked to.
         self.drop_errand(&id);
         let Some(entry) = self.entries.get_mut(&id) else {
-            let check = check_of(&want, &payload, Duration::ZERO);
+            let check = check_of(&want, &payload, true, Duration::ZERO);
             self.insert(id, want, Vec::new(), Stage::Checking(payload), vec![reply]);
             self.actions.push(check);
             return;
@@ -1432,7 +1480,8 @@ impl NoteBook {
                 }));
             }
             Stage::Queued | Stage::Asked(_) | Stage::Fetching(_) | Stage::Fetched(_) => {
-                self.actions.push(check_of(&want, &payload, Duration::ZERO));
+                self.actions
+                    .push(check_of(&want, &payload, true, Duration::ZERO));
                 entry.wants.push_front(want);
                 entry.stage = Stage::Checking(payload);
                 entry.replies.push(reply);
@@ -1816,7 +1865,7 @@ impl NoteBook {
         for want in false_wants {
             match (want.peer_key(), &want) {
                 (Some(key), _) => self.false_claim(key, now),
-                (None, Want::Relay(relay)) => self.shun(relay.peer, now, relay::FALSE_REQUEST),
+                (None, Want::Relay(relay)) => self.shun_asker(relay, now),
                 (None, _) => {}
             }
         }
@@ -1870,10 +1919,13 @@ impl NoteBook {
             // No key answered for it, so it says little of the others.
             (_, Want::Relay(relay)) if relay.key.is_none() => {
                 self.paid_check_failed(relay, &refused, now);
-                Some(Barred::Paid)
+                // A visitor may come again at once: the rest bounds the work.
+                relay.peer.map(|_| Barred::Paid)
             }
             // It needs no miner.
             (Refused::AlreadyPublic { .. }, _) => Some(Barred::All),
+            // Its key may vouch for it again after the next block.
+            (_, want) if want.is_visitors() => key.map(Barred::Voucher),
             (Refused::FalseClaim(_), _) => key.map(Barred::Key),
             // Its price, its timing, a rival or a coin not known yet: its
             // other way in gets its own look.
@@ -1888,7 +1940,8 @@ impl NoteBook {
         };
         match (&refused, key) {
             (_, None) => {}
-            (Refused::Invalid(_) | Refused::NotAPayload(_), Some(_)) => {
+            // A visitor could not check it first, and claims nothing of it.
+            (Refused::Invalid(_) | Refused::NotAPayload(_), Some(_)) if !front.is_visitors() => {
                 self.all_claims_false(id, now);
             }
             (Refused::FalseClaim(_), Some(key)) => self.false_claim(key, now),
@@ -1978,7 +2031,8 @@ impl NoteBook {
                 Stage::Checking(payload) | Stage::Unsettled(payload) => {
                     let is_local = matches!(want, Want::Own | Want::Given(_));
                     if is_local {
-                        self.actions.push(check_of(&want, &payload, Duration::ZERO));
+                        self.actions
+                            .push(check_of(&want, &payload, true, Duration::ZERO));
                         entry.stage = Stage::Checking(payload);
                     } else {
                         entry.stage = Stage::Fetched(payload);
@@ -2046,7 +2100,7 @@ impl NoteBook {
             .iter()
             .filter(|(_, entry)| matches!(entry.stage, Stage::Fetched(_)))
             .filter(|(_, entry)| !entry.is_early(next_height))
-            .filter(|(_, entry)| entry.lane() != Lane::Paid || !self.relaying.is_paused(now))
+            .filter(|(_, entry)| !self.relaying.is_resting(entry.lane(), now))
             .map(|(id, entry)| (entry.rank(), *id))
             .collect();
         here.sort_unstable();
@@ -2062,11 +2116,13 @@ impl NoteBook {
             let Some(want) = entry.wants.front() else {
                 continue;
             };
-            if want.lane() == Lane::Paid {
+            if matches!(want.lane(), Lane::Paid | Lane::Visitor) {
                 self.relaying.begin_paid_check(now);
             }
+            let is_for_pool = want.is_visitors() || !entry.replies.is_empty();
             if let Stage::Fetched(payload) = std::mem::replace(&mut entry.stage, Stage::Queued) {
-                self.actions.push(check_of(want, &payload, delay));
+                self.actions
+                    .push(check_of(want, &payload, is_for_pool, delay));
                 entry.stage = Stage::Checking(payload);
                 self.checking = Some(id);
                 return;
@@ -2086,8 +2142,8 @@ impl NoteBook {
         }
         let next_height = self.next_height();
         // For each lane, the payloads to check and those that are coming.
-        let mut to_check = [0; 3];
-        let mut coming = [0; 3];
+        let mut to_check = [0; LANES];
+        let mut coming = [0; LANES];
         let mut busy: Vec<(PeerId, Lane)> = Vec::new();
         for entry in self.entries.values() {
             let lane = entry.lane();
@@ -2112,9 +2168,10 @@ impl NoteBook {
                 continue;
             };
             let lane = entry.lane();
-            let room = match lane {
-                Lane::Paid if self.relaying.is_paused(now) => 0,
-                lane => lane.room(),
+            let room = if self.relaying.is_resting(lane, now) {
+                0
+            } else {
+                lane.room()
             };
             if let Stage::Fetching(fetch) = &mut entry.stage {
                 if to_check[lane as usize] + coming[lane as usize] < room {
@@ -2212,7 +2269,7 @@ fn check_claim(claim: &Claim, size: u64, fee: u64) -> Result<(), String> {
 
 /// The check `want` asks for `payload`, `after` a while. The operator's own
 /// claims no fee; a claim at all has a payload held already answered as held.
-fn check_of(want: &Want, payload: &Payload, after: Duration) -> Action {
+fn check_of(want: &Want, payload: &Payload, is_for_pool: bool, after: Duration) -> Action {
     let claim = match want {
         Want::Own => u32::try_from(payload.size()).ok().map(|size| Claim {
             id: payload.id(),
@@ -2228,6 +2285,7 @@ fn check_of(want: &Want, payload: &Payload, after: Duration) -> Action {
         payload: payload.clone(),
         route: want.route(),
         claim,
+        is_for_pool,
         after,
     }
 }

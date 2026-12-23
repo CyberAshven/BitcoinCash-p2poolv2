@@ -14,6 +14,8 @@ use bitcoin::{CompactTarget, NetworkKind, PrivateKey, ScriptBuf};
 
 mod private;
 mod relay;
+mod visitor;
+mod voucher;
 
 /// The height of the next block in most tests.
 const NEXT: u32 = 1_000;
@@ -26,6 +28,7 @@ fn settings() -> NotesSettings {
             margin: 0.0,
             ..BarSettings::default()
         },
+        envelope: EnvelopeSettings::default(),
         max_payload_bytes: 2_000_000,
         offer: Offer::default(),
         network: BitcoinCashNetwork::Regtest,
@@ -95,6 +98,7 @@ fn accepted(payload: &Payload, fee: u64) -> Accepted {
         size: payload.size(),
         fee,
         bar: 0,
+        pool_bar: 0,
         check_ms: 1,
         placed: Placed::Held,
     }
@@ -256,6 +260,18 @@ fn check(payload: &Payload, route: Route, claim: Option<Claim>) -> Action {
         payload: payload.clone(),
         route,
         claim,
+        is_for_pool: false,
+        after: Duration::ZERO,
+    }
+}
+
+/// The check of a payload handed to this node, to announce it.
+fn check_for_pool(payload: &Payload, route: Route, claim: Option<Claim>) -> Action {
+    Action::Check {
+        payload: payload.clone(),
+        route,
+        claim,
+        is_for_pool: true,
         after: Duration::ZERO,
     }
 }
@@ -1887,7 +1903,10 @@ fn the_operators_payload_is_announced_with_the_nodes_key() {
         size: payload.size() as u32,
         expiry: u32::MAX,
     };
-    assert_eq!(actions, vec![check(&payload, Route::Local, Some(checked))]);
+    assert_eq!(
+        actions,
+        vec![check_for_pool(&payload, Route::Local, Some(checked))]
+    );
     assert!(answer.try_recv().is_err());
     let own = signed(
         Claim {
@@ -2007,7 +2026,7 @@ fn a_payload_comes_with_a_note_signed_elsewhere() {
     let (actions, mut answer) = pool.submit(&payload, Announce::With(good.clone()));
     assert_eq!(
         actions,
-        vec![check(&payload, Route::Local, Some(good.claim))]
+        vec![check_for_pool(&payload, Route::Local, Some(good.claim))]
     );
     assert_eq!(
         pool.accept(&payload, 6_000),
@@ -2080,7 +2099,10 @@ fn the_operators_envelope_needs_its_commit() {
     pool.book
         .on_tip(tip(NEXT + 1, vec![commit(&payload, 9_000, 7)]), pool.now);
     let (actions, mut answer) = pool.submit(&payload, Announce::Envelope);
-    assert_eq!(actions, vec![check(&payload, Route::Envelope, None)]);
+    assert_eq!(
+        actions,
+        vec![check_for_pool(&payload, Route::Envelope, None)]
+    );
     assert_eq!(
         pool.accept(&payload, 9_000),
         vec![Action::Send(
