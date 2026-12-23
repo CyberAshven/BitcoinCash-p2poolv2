@@ -81,6 +81,18 @@ impl Default for PendingLimits {
     }
 }
 
+/// What the BlockReceiver did with a copy of a share block that passed the
+/// arrival gates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReceiveOutcome {
+    /// Stored, buffered, already known, or dropped for a reason any copy of
+    /// the block would be: its fetch is over.
+    Settled,
+    /// Dropped because this copy came with its weak shares pruned, which only
+    /// a block below the payout depth may: a whole copy is still wanted.
+    WeakSharesPruned,
+}
+
 /// Events sent to the BlockReceiver actor.
 #[allow(clippy::large_enum_variant)]
 pub enum BlockReceiverEvent {
@@ -88,7 +100,7 @@ pub enum BlockReceiverEvent {
     /// validation (validate_header_on_arrival) in handle_share_block.
     ShareBlockReceived {
         share_block: ShareBlock,
-        result_tx: oneshot::Sender<Result<(), Box<dyn Error + Send + Sync>>>,
+        result_tx: oneshot::Sender<Result<ReceiveOutcome, Box<dyn Error + Send + Sync>>>,
     },
     /// A check of a stored share, or the payout window, could not read these
     /// shares because this node has not stored them: ask peers for them.
@@ -439,8 +451,8 @@ impl BlockReceiver {
     /// bodies come from peers that pruned them one payout depth and an hour
     /// below their confirmed tip, so a node whose headers are synced always
     /// finds them below its zone; a node whose tip lags further drops them,
-    /// and the hash stays fetchable. False when the height or the tip is not
-    /// known.
+    /// and goes on asking for a whole copy (`ReceiveOutcome::WeakSharesPruned`).
+    /// False when the height or the tip is not known.
     fn below_payout_depth(&self, known_height: Option<u32>) -> bool {
         let Some(height) = known_height else {
             return false;
@@ -837,6 +849,11 @@ impl BlockReceiver {
     /// A block whose known height is below the prune height is dropped
     /// without storing: its body is never needed and would be pruned.
     ///
+    /// A copy whose weak shares were pruned is dropped inside the payout
+    /// depth, where they are needed whole. That says nothing about the block,
+    /// only about this copy, so its fetch goes on and a whole copy waiting in
+    /// pending stays there.
+    ///
     /// Otherwise, if the block's direct parent and all uncles are at
     /// HeaderValid+, validate ASERT, persist, then drive any
     /// descendants buffered in pending. If the parent or uncles are
@@ -849,7 +866,7 @@ impl BlockReceiver {
     async fn process_share_block(
         &mut self,
         share_block: ShareBlock,
-    ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    ) -> Result<ReceiveOutcome, Box<dyn Error + Send + Sync>> {
         self.process_share_block_at(share_block, Instant::now())
             .await
     }
@@ -861,7 +878,7 @@ impl BlockReceiver {
         &mut self,
         share_block: ShareBlock,
         now: Instant,
-    ) -> Result<(), Box<dyn Error + Send + Sync>> {
+    ) -> Result<ReceiveOutcome, Box<dyn Error + Send + Sync>> {
         self.expire_pending(now);
         let block_hash = share_block.block_hash();
 
@@ -874,16 +891,28 @@ impl BlockReceiver {
             Ok(metadata) => match metadata.status {
                 Status::BlockValid => {
                     debug!("Block {block_hash} already BlockValid, ignoring");
-                    return Ok(());
+                    return Ok(ReceiveOutcome::Settled);
                 }
                 Status::Invalid => {
                     debug!("Block {block_hash} already marked Invalid, dropping");
-                    return Ok(());
+                    return Ok(ReceiveOutcome::Settled);
                 }
                 _ => metadata.expected_height,
             },
             Err(_) => None,
         };
+
+        let prune_height = self.current_prune_height();
+        let below_prune_height = known_height.is_some_and(|height| height < prune_height);
+        if share_block.pruned_weak_shares.is_some()
+            && !below_prune_height
+            && !self.below_payout_depth(known_height)
+        {
+            debug!(
+                "Dropping block {block_hash}: its weak shares were pruned, and within the payout depth a body is stored only with them whole"
+            );
+            return Ok(ReceiveOutcome::WeakSharesPruned);
+        }
 
         // Notify block fetcher that we received this block so it can
         // clear any in-flight request.
@@ -892,34 +921,26 @@ impl BlockReceiver {
             .send(BlockFetcherEvent::BlockRequestCompleted(block_hash))
             .await;
 
-        let prune_height = self.current_prune_height();
-        if known_height.is_some_and(|height| height < prune_height) {
+        if below_prune_height {
             debug!("Dropping block {block_hash}: below prune height {prune_height}");
             self.remove_from_pending(&block_hash);
-            return Ok(());
-        }
-        if share_block.pruned_weak_shares.is_some() && !self.below_payout_depth(known_height) {
-            debug!(
-                "Dropping block {block_hash}: its weak shares were pruned, and within the payout depth a body is stored only with them whole"
-            );
-            self.remove_from_pending(&block_hash);
-            return Ok(());
+            return Ok(ReceiveOutcome::Settled);
         }
         if !self.ancestry_ready(&share_block, prune_height) {
             if self.needed_shares.contains(&block_hash) {
                 self.process_needed_share(block_hash, share_block, now)
                     .await;
-                return Ok(());
+                return Ok(ReceiveOutcome::Settled);
             }
             if !self.ancestors_known(&share_block) {
                 debug!(
                     "Dropping block {block_hash}: it names a parent or uncle with no known header"
                 );
-                return Ok(());
+                return Ok(ReceiveOutcome::Settled);
             }
             debug!("Block {block_hash} has unready ancestors, buffering");
             self.add_to_pending(block_hash, share_block, now);
-            return Ok(());
+            return Ok(ReceiveOutcome::Settled);
         }
 
         self.remove_from_pending(&block_hash);
@@ -927,13 +948,14 @@ impl BlockReceiver {
         // Ancestry is ready: check ASERT and the timestamp, then persist.
         if let Err(error) = self.validate_header_before_storing(&share_block) {
             warn!("Dropping block {block_hash}: {error}");
-            return Ok(());
+            return Ok(ReceiveOutcome::Settled);
         }
         self.store_and_emit_validation(&block_hash, share_block, now)
             .await?;
 
         // Drive any pending descendants now unblocked by this commit.
-        self.drive_descendants(block_hash, now).await
+        self.drive_descendants(block_hash, now).await?;
+        Ok(ReceiveOutcome::Settled)
     }
 
     /// Iteratively re-process pending descendants of `just_committed`,

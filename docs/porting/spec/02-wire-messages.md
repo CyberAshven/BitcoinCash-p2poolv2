@@ -266,7 +266,7 @@ The reference node answers with `Inventory` of kind 0 holding at most 500
 share hashes (`MAX_BLOCKS`, `handle_getblocks`,
 `lib/node/p2p_message_handlers/receivers/getblocks.rs:18`, `:24`). It never
 sends this request, and it ignores an `Inventory` that arrives as a
-response (`handle_response`, `lib/node/p2p_message_handlers/mod.rs:483`).
+response (`handle_response`, `lib/node/p2p_message_handlers/mod.rs:485`).
 
 ### 6.5 `ShareHeaders` (4) and `ShareHeadersWithBch` (10)
 
@@ -361,7 +361,7 @@ the reference node: share transactions are pushed, never served by id
 
 The reference node answers `Ack`, then offers the transaction to its share
 transaction pool; a refusal is not held against the peer
-(`handle_share_transaction`, `lib/node/p2p_message_handlers/mod.rs:342`).
+(`handle_share_transaction`, `lib/node/p2p_message_handlers/mod.rs:343`).
 
 ### 6.9 `Handshake` (8)
 
@@ -434,7 +434,7 @@ One byte. The response to every request that has no answer of its own
 
 As a request it pushes a checked weak share; the reference node answers
 `Ack` and queues it for its weak share worker (`handle_weak_share`,
-`lib/node/p2p_message_handlers/mod.rs:375`). As the answer to `GetData`
+`lib/node/p2p_message_handlers/mod.rs:376`). As the answer to `GetData`
 kind 2 it carries the weak share asked for.
 
 ### 6.12 `ShareWithWeakHashes` (13)
@@ -458,7 +458,7 @@ allocated (`decode_weak_hashes`, `decode_whole_weak_shares`,
 After decoding, the reference node also requires that the list has exactly
 the header's `weak_count` hashes, none twice, and that every prefilled weak
 share is listed and appears once (`check_weak_hashes_listed`,
-`lib/node/p2p_message_handlers/receivers/share_with_weak_hashes.rs:256`).
+`lib/node/p2p_message_handlers/receivers/share_with_weak_hashes.rs:264`).
 Filling the list is in [08](08-sync-and-relay.md). Answered with `Ack`.
 
 ### 6.13 `GetCarriedWeakShares` (14)
@@ -471,7 +471,7 @@ Filling the list is in [08](08-sync-and-relay.md). Answered with `Ack`.
 
 Encoder `lib/node/messages.rs:1002`-`1007`; decoder `:1096`-`1099`. Answered
 with `CarriedWeakShares` (`handle_get_carried_weak_shares`,
-`lib/node/p2p_message_handlers/receivers/share_with_weak_hashes.rs:218`).
+`lib/node/p2p_message_handlers/receivers/share_with_weak_hashes.rs:226`).
 
 ### 6.14 `CarriedWeakShares` (15)
 
@@ -486,7 +486,7 @@ Encoder `lib/node/messages.rs:1008`-`1021`; decoder `:1100`-`1103`. The
 reference node returns the carried weak shares whose proof-of-work hashes
 were asked for, in the order the share carries them, and none when it does
 not hold the share's body
-(`lib/node/p2p_message_handlers/receivers/share_with_weak_hashes.rs:225`-`235`).
+(`lib/node/p2p_message_handlers/receivers/share_with_weak_hashes.rs:233`-`235`).
 
 ### 6.15 `ShareWithoutPayouts` (16)
 
@@ -631,7 +631,7 @@ answers as in section 4. It answers `GetData` kind 1 (transaction id) with
 `NotFound` sent as a request with `Ack` (`:97`-`99`), so neither leaves the
 requester waiting for its request timeout. It sends no response, and closes
 the stream, for any message that is not a request: `ShareHeaders`,
-`ShareHeadersWithBch`, `Ack`, `CarriedWeakShares` (`:310`-`313`). An
+`ShareHeadersWithBch`, `Ack`, `CarriedWeakShares` (`:311`-`313`). An
 `OutOfBand` message always gets one (section 6.16).
 
 The requester then sees its request fail. A compatible peer MUST NOT send
@@ -642,7 +642,7 @@ reference node hands a `WeakShare` or `NotFound` of kind 2 to its weak share
 fetcher, a `CarriedWeakShares` to the share waiting for it, an `OutOfBand` to
 its out-of-band notes, and the rest to `handle_response` (`dispatch_response`,
 `lib/node/request_response_handler/mod.rs:571`-`645`;
-`lib/node/p2p_message_handlers/mod.rs:417`-`488`), which ignores message
+`lib/node/p2p_message_handlers/mod.rs:418`-`488`), which ignores message
 types it does not expect.
 
 ## 8. Choosing the share message

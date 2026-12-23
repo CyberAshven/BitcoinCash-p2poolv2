@@ -67,9 +67,9 @@ except the per-peer services and the StoreWriter thread:
 - **BlockReceiver** -- persists received share blocks, resolves dependencies,
   queues validation.
 - **BlockFetcher** -- distributes `GetData` requests across peers with timeouts.
-  A block a peer answers `NotFound` for, or had in flight when it
-  disconnected, is asked of another peer; one every peer failed is asked
-  again a minute later.
+  A block a peer answers `NotFound` for, sends a copy of that this node
+  cannot use, or had in flight when it disconnected, is asked of another
+  peer; one every peer failed is asked again a minute later.
 - **ValidationWorker** -- context-free validation, one spawned task per block,
   concurrency capped by a semaphore sized to the CPU count. Each block is
   checked once at a time: the loop keeps the blocks it has received and not

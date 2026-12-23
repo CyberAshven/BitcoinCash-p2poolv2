@@ -141,8 +141,9 @@ transaction after index 0 may be coinbase-shaped
 validation tiers, so a share that breaks it is Invalid at any depth,
 including below the payout depth.
 
-A body that fails is a bad copy, not a bad share: the node discards it and can
-fetch the share again from another peer. Once a body passes, the proof of
+A body that fails is a bad copy, not a bad share: the node discards it and
+goes on fetching the share, from another peer if the one it asked sent the bad
+copy. A bad copy never ends a fetch. Once a body passes, the proof of
 work fixes it, and any later failure rejects the share. That holds only
 because the header fixes every part of the body a later check reads, each
 carried weak share's every byte and their summary included
