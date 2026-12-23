@@ -378,6 +378,9 @@ genesis re-pin.
   `share-count-limit`, what more credited shares alone would do for a small
   miner at Bitcoin's hashrate; both answers are in
   `docs/sharechain/small-miners-design.md` (#294).
+- `docs/simulation/network-sim.md` compares the simulators with a day of the
+  live chipnet share chain: the share interval and the uncle rate at normal
+  difficulty agree (#294).
 - Payout simulator table `selfish-mining`: SM1 and the stubborn strategies
   against the share chain's fork choice and uncle rules, checked against
   Eyal and Sirer (#222).
