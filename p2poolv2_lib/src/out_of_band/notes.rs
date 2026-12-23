@@ -192,8 +192,7 @@ impl NotesHandle {
         raw: Vec<Vec<u8>>,
         announce: Announce,
     ) -> Result<Submitted, Refused> {
-        let payload =
-            Payload::from_raw(&raw).map_err(|error| Refused::NotAPayload(error.to_string()))?;
+        let payload = Payload::from_raw(&raw)?;
         let (reply, answer) = oneshot::channel();
         self.commands
             .send(NotesCmd::Submit {

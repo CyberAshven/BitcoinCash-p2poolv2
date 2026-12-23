@@ -27,6 +27,10 @@
 //!
 //! What was taken but could not be announced is held on this node all the
 //! same, and `not_announced` says why.
+//!
+//! `POST /out_of_band/quote` checks the same `transactions` and holds
+//! nothing: it answers what they pay and what each way in asks of them, or
+//! why no miner can take them.
 
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
@@ -36,7 +40,8 @@ use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
 use p2poolv2_lib::out_of_band::note::SignedClaim;
 use p2poolv2_lib::out_of_band::notes::{Announce, NotesStatus, Submitted};
-use p2poolv2_lib::out_of_band::service::{OutOfBandStatus, Refused};
+use p2poolv2_lib::out_of_band::payload::Payload;
+use p2poolv2_lib::out_of_band::service::{OutOfBandStatus, Quote, Refused};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -68,20 +73,37 @@ pub(crate) struct OutOfBandRequest {
     envelope: bool,
 }
 
-impl OutOfBandRequest {
-    /// The transactions' bytes.
-    fn raw(&self) -> Result<Vec<Vec<u8>>, ApiError> {
-        self.transactions
-            .iter()
-            .enumerate()
-            .map(|(index, hex)| {
-                hex::decode(hex.trim()).map_err(|error| {
-                    ApiError::BadRequest(format!("Transaction {index} is not hex: {error}"))
-                })
-            })
-            .collect()
-    }
+/// What `POST /out_of_band/quote` takes.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct QuoteRequest {
+    /// The signed transactions, as in [`OutOfBandRequest`].
+    transactions: Vec<String>,
+}
 
+/// The bytes of `transactions`.
+fn raw(transactions: &[String]) -> Result<Vec<Vec<u8>>, ApiError> {
+    transactions
+        .iter()
+        .enumerate()
+        .map(|(index, hex)| {
+            hex::decode(hex.trim()).map_err(|error| {
+                ApiError::BadRequest(format!("Transaction {index} is not hex: {error}"))
+            })
+        })
+        .collect()
+}
+
+/// The answer to a payload the service did not take: a 503 while there is
+/// no verdict on it.
+fn not_taken(refused: Refused) -> ApiError {
+    match refused {
+        Refused::NoVerdict { .. } => ApiError::ServiceUnavailable(refused.to_string()),
+        _ => ApiError::BadRequest(refused.to_string()),
+    }
+}
+
+impl OutOfBandRequest {
     /// How the pool hears of the transactions; `None` when they stay on
     /// this node.
     fn announce(&self) -> Result<Option<Announce>, ApiError> {
@@ -119,7 +141,7 @@ pub(crate) async fn submit(
     Json(request): Json<OutOfBandRequest>,
 ) -> Result<Json<Submitted>, ApiError> {
     let OutOfBandHandles { service, notes } = handles(&state)?;
-    let raw = request.raw()?;
+    let raw = raw(&request.transactions)?;
     let submitted = match request.announce()? {
         Some(announce) => notes.submit(raw, announce).await,
         None => service
@@ -130,13 +152,17 @@ pub(crate) async fn submit(
                 not_announced: None,
             }),
     };
-    match submitted {
-        Ok(submitted) => Ok(Json(submitted)),
-        Err(refused @ Refused::NoVerdict { .. }) => {
-            Err(ApiError::ServiceUnavailable(refused.to_string()))
-        }
-        Err(refused) => Err(ApiError::BadRequest(refused.to_string())),
-    }
+    submitted.map(Json).map_err(not_taken)
+}
+
+pub(crate) async fn quote(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<QuoteRequest>,
+) -> Result<Json<Quote>, ApiError> {
+    let OutOfBandHandles { service, .. } = handles(&state)?;
+    let payload =
+        Payload::from_raw(&raw(&request.transactions)?).map_err(|error| not_taken(error.into()))?;
+    service.quote(payload).await.map(Json).map_err(not_taken)
 }
 
 pub(crate) async fn status(State(state): State<Arc<AppState>>) -> Result<Json<Status>, ApiError> {
@@ -215,12 +241,20 @@ mod tests {
         assert!(announce(r#", "note": "zz""#).is_err());
         assert!(announce(r#", "announce": "slow""#).is_err());
         assert!(announce(r#", "route": "note""#).is_err());
-        assert!(
-            request(r#"{"transactions": ["00", "zz"]}"#)
-                .unwrap()
-                .raw()
-                .is_err()
-        );
+        let transactions = request(r#"{"transactions": ["00", "zz"]}"#)
+            .unwrap()
+            .transactions;
+        assert!(raw(&transactions).is_err());
+        assert_eq!(raw(&transactions[..1]).unwrap(), [[0]]);
+    }
+
+    /// A quote announces nothing, so a request that says how is a mistake.
+    #[test]
+    fn a_quote_takes_transactions_and_nothing_else() {
+        let quote = |json: &str| serde_json::from_str::<QuoteRequest>(json);
+        assert!(quote(r#"{"transactions": ["00"]}"#).is_ok());
+        assert!(quote(r#"{"transactions": ["00"], "announce": "fast"}"#).is_err());
+        assert!(quote("{}").is_err());
     }
 
     /// The service's figures stay at the top level, where they were before

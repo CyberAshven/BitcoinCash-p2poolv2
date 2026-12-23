@@ -317,6 +317,75 @@ async fn a_fee_under_the_bar_is_refused() {
     assert_eq!(service.status().held, 0);
 }
 
+/// The payload spending coin `n`, as a quote takes it.
+fn quoted(n: u8, left: u64) -> Payload {
+    Payload::from_raw(&[serialize(&tx(&[coin(n, 0)], &[left]))]).unwrap()
+}
+
+#[tokio::test]
+async fn a_quote_says_what_each_way_in_asks_and_holds_nothing() {
+    let node = Arc::new(
+        FakeNode::default()
+            .with_coin(coin(1, 0), COIN_VALUE)
+            .with_coin(coin(2, 0), 2_000),
+    );
+    let (mut service, mut received) = service(Arc::clone(&node));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    sent(&mut received);
+
+    let payload = quoted(1, 1_000);
+    let quote = service.quote(&payload).await.unwrap();
+    assert_eq!((quote.id, quote.fee), (payload.id(), COIN_VALUE - 1_000));
+    assert_eq!((quote.size, quote.check_ms), (payload.size(), 3));
+    assert_eq!(quote.envelope_burn, payload.size());
+    // Twice the bar, before either is rounded up.
+    assert!((2 * quote.bar - 1..=2 * quote.bar).contains(&quote.envelope_bar));
+    assert_eq!(service.status(), OutOfBandStatus::default());
+    assert!(sent(&mut received).is_empty());
+
+    // It is the bar the payload then clears, and a payload held already
+    // costs the node no other proposal.
+    let accepted = submit(&mut service, &payload.transactions()[0])
+        .await
+        .unwrap();
+    assert_eq!(accepted.bar, quote.bar);
+    let proposals = node.proposals();
+    assert_eq!(service.quote(&payload).await.unwrap(), quote);
+    assert_eq!(node.proposals(), proposals);
+
+    // One that pays too little still learns what it needs to pay.
+    let quote = service.quote(&quoted(2, 1_000)).await.unwrap();
+    assert_eq!(quote.fee, 1_000);
+    assert!(quote.bar > quote.fee);
+}
+
+#[tokio::test]
+async fn a_quote_refuses_what_cannot_be_mined_and_keeps_none_of_it() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (mut service, _received) = service(Arc::clone(&node));
+    let payload = quoted(1, 1_000);
+    let no_verdict = |refused| matches!(refused, Refused::NoVerdict { kept: false, .. });
+    assert!(no_verdict(service.quote(&payload).await.unwrap_err()));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    *node.no_verdict.lock().unwrap() = true;
+    assert!(no_verdict(service.quote(&payload).await.unwrap_err()));
+    *node.no_verdict.lock().unwrap() = false;
+    node.invalid.lock().unwrap().insert(payload.id());
+    let refused = service.quote(&payload).await.unwrap_err();
+    assert!(matches!(refused, Refused::Invalid(_)), "{refused:?}");
+    let refused = service.quote(&quoted(9, 1_000)).await.unwrap_err();
+    assert!(matches!(refused, Refused::LostRace(_)), "{refused:?}");
+    assert_eq!(service.status(), OutOfBandStatus::default());
+}
+
 #[tokio::test]
 async fn a_spent_coin_is_a_lost_race_and_costs_no_proposal() {
     let node = Arc::new(FakeNode::default());

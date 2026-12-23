@@ -245,6 +245,9 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   mempool spends one of its coins (BCHN's `rawtx` feed and a coin lookup on
   every template). A BCHN regtest test mines a refused transaction this way
   (`p2poolv2_tests/src/out_of_band_regtest_test.rs`).
+  `POST /out_of_band/quote` runs the same checks and holds nothing: it answers
+  the fee the transaction pays and the least the node takes it for, by a note
+  and in an envelope.
 - A reorg that undoes a block that mined a held transaction holds it again at
   once, for blocks BCHN has not finalized: 6,000 ticks deep (10 ten-minute or
   100 one-minute blocks, `-maxreorgticks`) and known for two hours

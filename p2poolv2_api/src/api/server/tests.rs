@@ -935,6 +935,119 @@ async fn get_json(app: Router, uri: &str) -> (http::StatusCode, serde_json::Valu
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
+/// Post `body` to `uri`, with the operator's `login` if given.
+async fn post_json(
+    state: &Arc<AppState>,
+    uri: &str,
+    login: Option<&str>,
+    body: String,
+) -> (http::StatusCode, serde_json::Value) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("Content-Type", "application/json");
+    if let Some(login) = login {
+        request = request.header("Authorization", format!("Basic {login}"));
+    }
+    let request = request.body(http_body_util::Full::from(body)).unwrap();
+    let app = build_router(state.clone(), state.app_config.clone());
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// The quote call hands the operator's transactions to the service and
+/// answers with its figures or its refusal.
+#[tokio::test]
+async fn test_out_of_band_quote() {
+    use p2poolv2_lib::out_of_band::bar::BarSettings;
+    use p2poolv2_lib::out_of_band::notes::NotesNetwork;
+    use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
+    use p2poolv2_lib::out_of_band::service::{OutOfBandCmd, OutOfBandHandle, Quote, Refused};
+
+    let transaction = bitcoin::Transaction {
+        version: bitcoin::transaction::Version::TWO,
+        lock_time: bitcoin::absolute::LockTime::ZERO,
+        input: vec![bitcoin::TxIn {
+            previous_output: bitcoin::OutPoint::new(bitcoin::Txid::from_byte_array([1; 32]), 0),
+            ..Default::default()
+        }],
+        output: vec![TxOut {
+            value: Amount::from_sat(1_000),
+            script_pubkey: bitcoin::ScriptBuf::from_bytes(vec![0x51; 25]),
+        }],
+    };
+    let hex = bitcoin::consensus::encode::serialize_hex(&transaction);
+    let body = format!(r#"{{"transactions": ["{hex}"]}}"#);
+    let uri = "/out_of_band/quote";
+
+    let (mut state, _temp_dir, login) = build_auth_test_state().await;
+    let (status, _) = post_json(&state, uri, None, body.clone()).await;
+    assert_eq!(status, http::StatusCode::UNAUTHORIZED);
+    let (status, answer) = post_json(&state, uri, Some(&login), body.clone()).await;
+    assert_eq!(status, http::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer["error"].as_str().unwrap().contains("is off"));
+
+    let (service, mut commands) = OutOfBandHandle::new();
+    let settings = NotesSettings {
+        genesis: genesis_block(Network::Regtest).block_hash(),
+        bar: BarSettings::default(),
+        max_payload_bytes: 1_000_000,
+    };
+    let ceiling = bitcoin::CompactTarget::from_consensus(0x207f_ffff);
+    let (notes, _news) = NotesNetwork::new(service.clone(), settings, ceiling, None);
+    Arc::get_mut(&mut state).unwrap().out_of_band = Some(OutOfBandHandles {
+        service,
+        notes: notes.handle,
+    });
+    let quote = Quote {
+        id: transaction.compute_txid(),
+        txids: vec![transaction.compute_txid()],
+        size: 85,
+        fee: 7,
+        check_ms: 3,
+        bar: 90,
+        envelope_bar: 180,
+        envelope_burn: 85,
+    };
+    let refused = Refused::Invalid("bad-txns".to_string());
+    let undecided = Refused::NoVerdict {
+        reason: "no template yet".to_string(),
+        kept: false,
+    };
+    let answers = [Ok(quote), Err(refused), Err(undecided)];
+    tokio::spawn(async move {
+        for answer in answers {
+            let Some(OutOfBandCmd::Quote { reply, .. }) = commands.recv().await else {
+                panic!("the quote call asked the service for something else");
+            };
+            reply.send(answer).unwrap();
+        }
+    });
+
+    let (status, answer) = post_json(&state, uri, Some(&login), body.clone()).await;
+    assert_eq!(status, http::StatusCode::OK);
+    let id = transaction.compute_txid().to_string();
+    assert_eq!(answer["id"], id);
+    assert_eq!(answer["txids"], serde_json::json!([id]));
+    assert_eq!((&answer["fee"], &answer["bar"]), (&7.into(), &90.into()));
+    let (status, answer) = post_json(&state, uri, Some(&login), body.clone()).await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(answer["error"].as_str().unwrap().contains("bad-txns"));
+    let (status, _) = post_json(&state, uri, Some(&login), body).await;
+    assert_eq!(status, http::StatusCode::SERVICE_UNAVAILABLE);
+
+    // What is no transaction never reaches the service.
+    let body = r#"{"transactions": ["00"]}"#.to_string();
+    let (status, answer) = post_json(&state, uri, Some(&login), body).await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(answer["error"].as_str().unwrap().contains("not a payload"));
+}
+
 #[tokio::test]
 async fn test_peers_route_opens_on_public_node_without_auth() {
     let (state, _temp_dir, _base64_credentials) = build_auth_test_state().await;

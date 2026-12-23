@@ -212,7 +212,10 @@ genesis re-pin.
   default with
   `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`; settings
   under `[out_of_band]`. No share-chain rule changes. `GET /out_of_band`
-  shows what is held. Design and remaining work: `docs/out-of-band/`.
+  shows what is held, and `POST /out_of_band/quote` checks a transaction and
+  answers its fee and the least the node takes it for, by a note and in an
+  envelope, without holding it. Design and remaining work:
+  `docs/out-of-band/`.
 - `cargo out-of-band-lab`: the out-of-band service's experiments on three
   throwaway BCHN regtest nodes, with ten-minute or one-minute blocks, and the
   cost bar for both (`docs/out-of-band/lab.md`). The nightly run includes it.

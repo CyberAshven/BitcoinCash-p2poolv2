@@ -64,7 +64,7 @@ use crate::out_of_band::kept::{
 };
 use crate::out_of_band::node::{ChainBlock, OutOfBandNode, Verdict};
 use crate::out_of_band::note::Claim;
-use crate::out_of_band::payload::Payload;
+use crate::out_of_band::payload::{Payload, PayloadError};
 use crate::out_of_band::proof::{DoubleSpendProof, ProofError, verify_p2pkh_spend};
 use crate::out_of_band::proposal::proposal_block;
 use crate::out_of_band::rules::{self, Coin, Refusal};
@@ -139,6 +139,29 @@ pub struct Accepted {
     pub placed: Placed,
 }
 
+/// What a payload pays, and what each way in asks of it in the next block:
+/// the answer to a check that holds nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Quote {
+    /// The payload's id: its txid, or the package hash.
+    pub id: Txid,
+    /// Its transactions' txids, parent first.
+    pub txids: Vec<Txid>,
+    /// Its size in bytes.
+    pub size: u64,
+    /// Its fee in satoshis.
+    pub fee: u64,
+    /// How long its proposal took, in milliseconds.
+    pub check_ms: u64,
+    /// The least fee this node takes it for, handed in here or announced by
+    /// a note, in satoshis.
+    pub bar: u64,
+    /// The same for a payload that comes in an envelope.
+    pub envelope_bar: u64,
+    /// The least the envelope's commit burns for its size, in satoshis.
+    pub envelope_burn: u64,
+}
+
 /// Where a payload that passed every check went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -209,6 +232,12 @@ impl fmt::Display for Refused {
 }
 
 impl std::error::Error for Refused {}
+
+impl From<PayloadError> for Refused {
+    fn from(error: PayloadError) -> Self {
+        Self::NotAPayload(error.to_string())
+    }
+}
 
 impl Refused {
     /// No verdict, before it is known whether the payload is kept.
@@ -321,6 +350,12 @@ pub enum OutOfBandCmd {
         claim: Option<Claim>,
         reply: Option<oneshot::Sender<Result<Accepted, Refused>>>,
     },
+    /// Check a payload and say what it pays and what it needs to pay,
+    /// without holding it.
+    Quote {
+        payload: Payload,
+        reply: oneshot::Sender<Result<Quote, Refused>>,
+    },
     /// A transaction the node has just taken, spending coins.
     PublicSpend(Transaction),
     /// Report what is held.
@@ -344,8 +379,7 @@ impl OutOfBandHandle {
 
     /// Check and hold `raw`, one serialized transaction each, parent first.
     pub async fn submit(&self, raw: Vec<Vec<u8>>, route: Route) -> Result<Accepted, Refused> {
-        let payload =
-            Payload::from_raw(&raw).map_err(|error| Refused::NotAPayload(error.to_string()))?;
+        let payload = Payload::from_raw(&raw)?;
         let (reply, answer) = oneshot::channel();
         self.commands
             .send(OutOfBandCmd::Submit {
@@ -377,6 +411,17 @@ impl OutOfBandHandle {
             })
             .await
             .is_ok()
+    }
+
+    /// Check `payload` and say what it pays and what it needs to pay,
+    /// without holding it.
+    pub async fn quote(&self, payload: Payload) -> Result<Quote, Refused> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(OutOfBandCmd::Quote { payload, reply })
+            .await
+            .map_err(|_| Refused::stopped())?;
+        answer.await.map_err(|_| Refused::stopped())?
     }
 
     /// Tell the service the node has taken `transaction`. Drops the news
@@ -757,6 +802,10 @@ impl OutOfBand {
                     let _ = reply.send(outcome);
                 }
                 listening
+            }
+            OutOfBandCmd::Quote { payload, reply } => {
+                let _ = reply.send(self.quote(&payload).await);
+                true
             }
             OutOfBandCmd::PublicSpend(public) => {
                 self.recent_spends.record(public.clone());
@@ -1204,16 +1253,7 @@ impl OutOfBand {
                 return Ok(kept);
             }
         }
-        if let Some(mined) = self
-            .mined
-            .iter()
-            .find(|mined| mined.payload.payload.id() == id)
-        {
-            return Err(Refused::AlreadyPublic(format!(
-                "{id} was mined in {}",
-                mined.block.hash
-            )));
-        }
+        self.refuse_mined(&id)?;
         if let Some(claim) = claim {
             self.claims.insert(id, claim);
         }
@@ -1222,19 +1262,65 @@ impl OutOfBand {
         outcome
     }
 
+    /// What `payload` pays and each way in asks of it on the newest
+    /// template. A payload kept already is not checked again, and none is
+    /// kept for it.
+    async fn quote(&mut self, payload: &Payload) -> Result<Quote, Refused> {
+        let id = payload.id();
+        self.refuse_mined(&id)?;
+        let template = self.newest_template()?;
+        let passed = self
+            .passed_already(&id)
+            .map(|(held, _)| (held.fee, held.check_time));
+        let (fee, check_time) = match passed {
+            Some(passed) => passed,
+            None => match self.look(payload, &template).await {
+                Ok(looked) => looked,
+                Err(refused) => return Err(self.unless_public_itself(payload, refused).await),
+            },
+        };
+        Ok(Quote {
+            id,
+            txids: payload.txids().to_vec(),
+            size: payload.size(),
+            fee,
+            check_ms: check_time.as_millis() as u64,
+            bar: self.bar(payload, check_time, &template, Route::Local),
+            envelope_bar: self.bar(payload, check_time, &template, Route::Envelope),
+            envelope_burn: self.settings.envelope.price(payload.size()),
+        })
+    }
+
+    /// Refuse the payload `id` if a block on the active chain mined it.
+    fn refuse_mined(&self, id: &Txid) -> Result<(), Refused> {
+        match self
+            .mined
+            .iter()
+            .find(|mined| mined.payload.payload.id() == *id)
+        {
+            Some(mined) => Err(Refused::AlreadyPublic(format!(
+                "{id} was mined in {}",
+                mined.block.hash
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// The payload `id`, if it is held or waits for room, and which of them.
+    fn passed_already(&self, id: &Txid) -> Option<(&HeldPayload, Placed)> {
+        if let Some(held) = self.held.get(id) {
+            return Some((held, Placed::Held));
+        }
+        self.waiting_payloads
+            .get(id)
+            .filter(|waiting| waiting.spent.is_none())
+            .map(|waiting| (&waiting.payload, Placed::Waiting))
+    }
+
     /// The payload `id` as accepted, if it is held or waits for room: a
     /// note for it asks for no further check.
     fn kept_already(&self, id: &Txid) -> Option<Accepted> {
-        let (held, placed) = match self.held.get(id) {
-            Some(held) => (held, Placed::Held),
-            None => {
-                let waiting = self.waiting_payloads.get(id)?;
-                if waiting.spent.is_some() {
-                    return None;
-                }
-                (&waiting.payload, Placed::Waiting)
-            }
-        };
+        let (held, placed) = self.passed_already(id)?;
         let bar = self.latest.as_ref().map_or(0, |template| {
             self.bar(&held.payload, held.check_time, template, held.route)
         });
@@ -1575,16 +1661,22 @@ impl OutOfBand {
     /// a lost race, whether the payload itself is what spent the coin, and
     /// if not, the double-spend proof is sent.
     async fn settle_lost_race(&mut self, payload: &Payload, refused: Refused) -> Refused {
-        if !matches!(refused, Refused::LostRace(_)) {
-            return refused;
+        let refused = self.unless_public_itself(payload, refused).await;
+        if matches!(refused, Refused::LostRace(_)) {
+            self.prove_lost_race(payload).await;
         }
-        if self.is_public_itself(payload).await {
+        refused
+    }
+
+    /// `refused` as it stands for `payload`: no race is lost to the payload
+    /// itself.
+    async fn unless_public_itself(&self, payload: &Payload, refused: Refused) -> Refused {
+        if matches!(refused, Refused::LostRace(_)) && self.is_public_itself(payload).await {
             return Refused::AlreadyPublic(format!(
                 "{} is in the chain or the public mempool",
                 payload.id()
             ));
         }
-        self.prove_lost_race(payload).await;
         refused
     }
 
@@ -1611,27 +1703,8 @@ impl OutOfBand {
         route: Route,
         seen: u64,
     ) -> Result<(HeldPayload, u64), Refused> {
-        let template = self
-            .latest
-            .clone()
-            .ok_or_else(|| Refused::no_verdict("no template yet"))?;
-        let fee = self.judge(&payload).await?;
-        if let Some(claim) = self.claims.get(&payload.id())
-            && fee < claim.fee
-        {
-            return Err(false_fee(claim, fee));
-        }
-        let claim = template.subsidy().saturating_add(fee);
-        let block = proposal_block(&template, payload.transactions().to_vec(), claim)
-            .map_err(Refused::no_verdict)?;
-        let check_time = match self.propose(&block).await {
-            Verdict::Valid(check_time) => check_time,
-            Verdict::Invalid(reason) if reason.contains("inputs-missingorspent") => {
-                return Err(Refused::LostRace(reason));
-            }
-            Verdict::Invalid(reason) => return Err(Refused::Invalid(reason)),
-            Verdict::NoVerdict(reason) => return Err(Refused::no_verdict(reason)),
-        };
+        let template = self.newest_template()?;
+        let (fee, check_time) = self.look(&payload, &template).await?;
         let bar = self.bar(&payload, check_time, &template, route);
         if fee < bar {
             return Err(Refused::UnderBar { fee, bar });
@@ -1646,6 +1719,40 @@ impl OutOfBand {
             },
             bar,
         ))
+    }
+
+    /// The newest template: without one there is no verdict on anything.
+    fn newest_template(&self) -> Result<Arc<BlockTemplate>, Refused> {
+        self.latest
+            .clone()
+            .ok_or_else(|| Refused::no_verdict("no template yet"))
+    }
+
+    /// Check `payload` alone: its coins, the rules, its note's claim if it
+    /// came with one, and a proposal of it on the parent of `template`.
+    /// Returns its fee and how long the proposal took.
+    async fn look(
+        &mut self,
+        payload: &Payload,
+        template: &BlockTemplate,
+    ) -> Result<(u64, Duration), Refused> {
+        let fee = self.judge(payload).await?;
+        if let Some(claim) = self.claims.get(&payload.id())
+            && fee < claim.fee
+        {
+            return Err(false_fee(claim, fee));
+        }
+        let claim = template.subsidy().saturating_add(fee);
+        let block = proposal_block(template, payload.transactions().to_vec(), claim)
+            .map_err(Refused::no_verdict)?;
+        match self.propose(&block).await {
+            Verdict::Valid(check_time) => Ok((fee, check_time)),
+            Verdict::Invalid(reason) if reason.contains("inputs-missingorspent") => {
+                Err(Refused::LostRace(reason))
+            }
+            Verdict::Invalid(reason) => Err(Refused::Invalid(reason)),
+            Verdict::NoVerdict(reason) => Err(Refused::no_verdict(reason)),
+        }
     }
 
     /// Look up `payload`'s coins and apply the rules that need no script.

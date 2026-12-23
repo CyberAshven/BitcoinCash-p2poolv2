@@ -80,8 +80,8 @@ pub(crate) struct AppState {
     /// the node does not pay from it (Hydrapool mode), which turns `/miner`
     /// off.
     pub(crate) pplns_window: Option<Arc<MinerWindowSource>>,
-    /// The out-of-band service `POST /out_of_band` hands transactions to,
-    /// or `None` when it is off.
+    /// The out-of-band service behind `/out_of_band`, or `None` when it is
+    /// off.
     pub(crate) out_of_band: Option<OutOfBandHandles>,
 }
 
@@ -270,6 +270,12 @@ pub(crate) fn build_router_with_history(
             )),
         )
         .route("/out_of_band", get(endpoints::out_of_band::status))
+        .route(
+            "/out_of_band/quote",
+            post(endpoints::out_of_band::quote).layer(axum::extract::DefaultBodyLimit::max(
+                endpoints::out_of_band::MAX_OUT_OF_BAND_REQUEST_BYTES,
+            )),
+        )
         .route("/metrics", get(metrics))
         .route("/blocked_ips", get(get_blocked_ips))
         .route("/blocked_ips", post(block_ip))
