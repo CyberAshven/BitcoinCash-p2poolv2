@@ -24,18 +24,39 @@ fn payload(transactions: Vec<Transaction>) -> Payload {
 fn the_fee_is_inputs_less_outputs() {
     let coins = HashMap::from([(coin(1, 0), confirmed(10_000, other_script()))]);
     let payload = payload(vec![tx(&[coin(1, 0)], &[7_000, 1_000])]);
-    assert_eq!(judge(&payload, &coins, DEFAULT_MAX_INPUTS), Ok(2_000));
+    assert_eq!(judge(&payload, &coins, DEFAULT_MAX_INPUTS), Ok(vec![2_000]));
+}
+
+/// A parent worth `value`, from a coin worth 10,000, and its child, which
+/// pays all but 6,000 of it.
+fn judged_package(value: u64) -> Result<Vec<u64>, Refusal> {
+    let parent = tx(&[coin(1, 0)], &[value]);
+    let child = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[6_000]);
+    let coins = HashMap::from([(coin(1, 0), confirmed(10_000, other_script()))]);
+    judge(&payload(vec![parent, child]), &coins, DEFAULT_MAX_INPUTS)
 }
 
 #[test]
-fn a_package_fee_counts_every_transaction_once() {
-    let parent = tx(&[coin(1, 0)], &[9_000]);
-    let child = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[6_000]);
-    let coins = HashMap::from([(coin(1, 0), confirmed(10_000, other_script()))]);
-    // 1,000 paid by the parent and 3,000 by the child.
+fn each_transaction_of_a_package_pays_its_own_fee() {
+    assert_eq!(judged_package(9_000), Ok(vec![1_000, 3_000]));
+}
+
+/// The child pays the missing satoshi many times over, but no block may hold
+/// such a parent.
+#[test]
+fn a_parent_worth_a_satoshi_more_than_its_coin_is_refused() {
+    assert_eq!(judged_package(10_000), Ok(vec![0, 4_000]));
+    assert_eq!(judged_package(10_001), Err(Refusal::OutputsOverInputs));
+}
+
+#[test]
+fn the_input_cap_is_checked_without_any_coin() {
+    let inputs: Vec<OutPoint> = (0..4).map(|vout| coin(1, vout)).collect();
+    let payload = payload(vec![tx(&inputs, &[1_000])]);
+    assert_eq!(check_input_count(&payload, 4), Ok(()));
     assert_eq!(
-        judge(&payload(vec![parent, child]), &coins, DEFAULT_MAX_INPUTS),
-        Ok(4_000)
+        check_input_count(&payload, 3),
+        Err(Refusal::TooManyInputs { count: 4, cap: 3 })
     );
 }
 
@@ -48,7 +69,7 @@ fn outputs_worth_more_than_inputs_are_refused() {
         Err(Refusal::OutputsOverInputs)
     );
     let exact = payload(vec![tx(&[coin(1, 0)], &[10_000])]);
-    assert_eq!(judge(&exact, &coins, DEFAULT_MAX_INPUTS), Ok(0));
+    assert_eq!(judge(&exact, &coins, DEFAULT_MAX_INPUTS), Ok(vec![0]));
 }
 
 #[test]
@@ -90,7 +111,7 @@ fn the_input_cap_takes_its_count_and_refuses_one_more() {
         .map(|&outpoint| (outpoint, confirmed(1_000, other_script())))
         .collect();
     let payload = payload(vec![tx(&inputs, &[1_000])]);
-    assert_eq!(judge(&payload, &coins, 4), Ok(3_000));
+    assert_eq!(judge(&payload, &coins, 4), Ok(vec![3_000]));
     assert_eq!(
         judge(&payload, &coins, 3),
         Err(Refusal::TooManyInputs { count: 4, cap: 3 })
@@ -121,7 +142,7 @@ fn a_p2pkh_input_signed_with_sighash_utxos_is_refused() {
         &[1_000],
         0,
     )]);
-    assert_eq!(judge(&plain, &coins, DEFAULT_MAX_INPUTS), Ok(9_000));
+    assert_eq!(judge(&plain, &coins, DEFAULT_MAX_INPUTS), Ok(vec![9_000]));
 }
 
 #[test]
@@ -133,7 +154,7 @@ fn sighash_utxos_on_a_coin_that_is_not_p2pkh_is_left_to_consensus() {
         &[1_000],
         0,
     )]);
-    assert_eq!(judge(&utxos, &coins, DEFAULT_MAX_INPUTS), Ok(9_000));
+    assert_eq!(judge(&utxos, &coins, DEFAULT_MAX_INPUTS), Ok(vec![9_000]));
 }
 
 #[test]

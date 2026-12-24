@@ -113,6 +113,7 @@ fn view(terms: Option<Terms>, outcome: Option<Outcome>) -> TransactionView {
             notes: None,
             ..extra_fees()
         }),
+        max_inputs: 500,
         reader: Reader::Visitor(terms),
         filled: Filled {
             transactions: "0200".to_string(),

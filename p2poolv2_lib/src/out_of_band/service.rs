@@ -10,8 +10,10 @@
 //! service then sends the same template with them in, once a proposal of the
 //! whole block has passed. It checks again only when the tip or the payloads
 //! change, or when the node's public transactions leave less for a payload
-//! whose SigChecks only the check could tell. A template that needs no new
-//! check goes out with the payloads in it, not plain first.
+//! whose SigChecks only the check could tell; on a Template Provider's
+//! template, which does not say what they leave, every time for such a one. A
+//! template that needs no new check goes out with the payloads in it, not
+//! plain first.
 //!
 //! A payload is taken from [`OutOfBandCmd::Submit`]: it must be a payload,
 //! spend no coin a held one spends, pass the checks that need no script,
@@ -24,12 +26,18 @@
 //! spend, or from a coin lookup on every template. A block found on a job
 //! handed out earlier would still carry the payload, so when a payload that
 //! may be in live work is dropped, the template goes out as
-//! [`NotifyCmd::Drop`]: clean jobs, and the jobs holding it forgotten.
+//! [`NotifyCmd::Drop`]: clean jobs, and the jobs holding it forgotten. Only
+//! the jobs of a payload that is all public itself stay: they are good.
 //! When the coin is P2PKH, the service also sends the node the
 //! double-spend proof of the payload and the public spend, so that the
 //! payment's receiver is warned; the node never makes one for a
 //! transaction it refuses. A payload refused because the payment came
 //! first gets the same proof.
+//!
+//! A payload whose check takes longer than [`PROPOSAL_TIMEOUT`] is refused.
+//! When the node gives no answer at all, the service asks it for no other
+//! check for three times as long as it waited, and passes templates and
+//! commands on meanwhile.
 //!
 //! A payload may also come in an envelope ([`Route::Envelope`]): a commit
 //! in the newest block names it, its size and an expiry height, and burns
@@ -58,7 +66,9 @@
 //! [`BCHN_FINALIZATION_TICKS`] deep (10 ten-minute or 100 one-minute
 //! blocks) and seen at least [`FINALIZATION_DELAY`] ago. When a reorg takes
 //! one of those blocks off the active chain, its payloads are held again at
-//! once, and then dropped as usual if the new chain spends their coins.
+//! once, and then dropped as usual if the new chain spends their coins. One
+//! whose coin went back into the mempool with its transaction goes into no
+//! template until a block holds that transaction again.
 
 use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::bar::{BarSettings, PoolBar, Route};
@@ -68,7 +78,9 @@ use crate::out_of_band::kept::{
     CheckTimes, DEFAULT_MAX_CHECK_TIMES, DEFAULT_MAX_RECENT_SPEND_BYTES, RecentSpends, Spent,
     Unchecked, UncheckedSet, Waiting, WaitingSet,
 };
-use crate::out_of_band::node::{ChainBlock, OutOfBandNode, Verdict};
+use crate::out_of_band::node::{
+    ChainBlock, OutOfBandNode, PROPOSAL_TIMEOUT, Verdict, WHOLE_BLOCK_TIMEOUT,
+};
 use crate::out_of_band::note::Claim;
 use crate::out_of_band::payload::{Payload, PayloadError};
 use crate::out_of_band::proof::{DoubleSpendProof, ProofError, verify_p2pkh_spend};
@@ -79,6 +91,7 @@ use crate::shares::bch_asert::{BCHN_FINALIZATION_TICKS, TickSchedule};
 use crate::store::mined_payload::MinedPayload;
 use crate::stratum::work::block_template::BlockTemplate;
 use crate::stratum::work::notify::{NotifyCmd, NotifyReceiver, NotifySender};
+use crate::stratum::work::tracker::CoinbaseSize;
 use bitcoin::{Block, BlockHash, OutPoint, Transaction, Txid};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -111,6 +124,11 @@ const MAX_UNREAD_TIPS: u32 = 3;
 /// found to fail, before the plain template is left to stand.
 const MAX_REFILLS: usize = 3;
 
+/// How many times as long as the service waited for a check without an answer
+/// it asks the node for no other. Each holds up this service, and the node's
+/// main lock too if the node is still at it.
+const REST_FACTOR: u64 = 3;
+
 /// The service's settings.
 #[derive(Debug, Clone)]
 pub struct OutOfBandSettings {
@@ -120,9 +138,10 @@ pub struct OutOfBandSettings {
     pub room: Room,
     /// The most inputs a payload may have.
     pub max_inputs: usize,
-    /// Bytes of payloads held at most.
+    /// Bytes of payloads held at most, and of those remembered for a spent
+    /// coin.
     pub max_held_bytes: u64,
-    /// Bytes of payloads that passed but are not held, at most.
+    /// Bytes of payloads that passed but wait for room, at most.
     pub max_waiting_bytes: u64,
     /// Bytes of payloads without a verdict, at most.
     pub max_unchecked_bytes: u64,
@@ -131,6 +150,8 @@ pub struct OutOfBandSettings {
     /// What envelopes must burn, and how many bytes one block's commits
     /// may claim.
     pub envelope: EnvelopeSettings,
+    /// The pool's coinbase, as the notifier builds it.
+    pub coinbase_size: CoinbaseSize,
 }
 
 /// A payload the service holds.
@@ -358,6 +379,8 @@ pub struct Tip {
     pub reward: u64,
     /// How long it takes on average.
     pub interval: Duration,
+    /// The largest payload it has room for, in bytes.
+    pub largest_payload: u64,
     /// The envelope commits of the block before it, open for their
     /// payloads' bytes until it is found.
     pub commits: Vec<Commit>,
@@ -571,15 +594,12 @@ enum Place {
     Unknown,
 }
 
-/// How much of a payload is public itself, in the chain or in the public
-/// mempool.
-enum Public {
-    /// All of it: it needs no miner. With the height of the block that
-    /// completed it, if all of it is known to be in the chain.
-    Whole(Option<u32>),
-    /// This transaction of it and not the last: as a whole it can no longer
-    /// be mined.
-    Part(Txid),
+/// A payload that lost a coin to a public spend, of which others are still to
+/// hear.
+struct Beaten {
+    payload: Payload,
+    /// Whether that ended its stay here, so that its fate is to be told too.
+    is_dropped: bool,
 }
 
 /// A whole block with payloads the node found valid.
@@ -589,17 +609,21 @@ struct Checked {
     /// Its payloads, in priority order.
     included: Vec<Txid>,
     /// The SigChecks its other transactions left for them: they run no more.
+    /// The least that may have been left on a Template Provider's template.
     sig_checks_left: u64,
 }
 
 impl Checked {
     /// Whether that check stands for `filled`, made from `plain`, too: the
     /// same payloads on the same parent, and as many SigChecks left for them
-    /// where their own count does not show that they fit.
+    /// where their own count does not show that they fit. What is left on a
+    /// Template Provider's template is not known, so there it never stands
+    /// for one that was tried.
     fn covers(&self, plain: &BlockTemplate, filled: &Filled) -> bool {
         self.parent == plain.previousblockhash
             && self.included == filled.included
-            && (filled.tried.is_none() || filled.sig_checks_left >= self.sig_checks_left)
+            && (filled.tried.is_none()
+                || (plain.provided.is_none() && filled.sig_checks_left >= self.sig_checks_left))
     }
 }
 
@@ -616,6 +640,9 @@ pub struct OutOfBand {
     in_work: HashSet<Txid>,
     /// The last whole block with payloads the node found valid.
     checked: Option<Checked>,
+    /// The template whose filled form miners have, as it came, and the
+    /// payloads in it.
+    filled: Option<(Arc<BlockTemplate>, Vec<Txid>)>,
     output: NotifySender,
     /// The relay's templates, read while a proposal runs so that a template
     /// is passed on at once even then. Set by [`run_out_of_band`].
@@ -646,6 +673,8 @@ pub struct OutOfBand {
     /// The commits of the newest block read, by what each names: open for
     /// their payloads' bytes until the next block.
     commits: BTreeMap<(Txid, u32), Commit>,
+    /// The block those are of; `None` while the node has not given it.
+    commits_of: Option<BlockHash>,
     /// The commit each payload kept here came in, for its expiry.
     envelopes: HashMap<Txid, Commit>,
     /// The claim of each payload kept here that came with a note, for its
@@ -653,11 +682,22 @@ pub struct OutOfBand {
     claims: HashMap<Txid, Claim>,
     /// Where payloads' fates and the tip go; `None` tells nobody.
     news: Option<News>,
+    /// The held payloads whose coins were all found in blocks since the tip
+    /// last moved. The others wait: a reorg may have put the transaction of a
+    /// coin back into the mempool, and that one may make way for a payload.
+    confirmed: HashSet<Txid>,
+    /// Which transaction of the latest template spends each coin, by its
+    /// index; read once somebody asks.
+    template_spends: Option<HashMap<OutPoint, usize>>,
     /// Recent public mempool transactions, so envelope bytes arriving
     /// between template refreshes still find their conflicting payment.
     recent_spends: RecentSpends,
     /// How long the node took over each transaction at its first look.
     check_times: CheckTimes,
+    /// The payloads others are still to hear of, first beaten first.
+    beaten: VecDeque<Beaten>,
+    /// Until when the node is asked for no check ([`REST_FACTOR`]).
+    rest_until: Instant,
 }
 
 impl OutOfBand {
@@ -668,7 +708,8 @@ impl OutOfBand {
         output: NotifySender,
     ) -> Self {
         let held = HeldSet::new(settings.max_held_bytes);
-        let waiting_payloads = WaitingSet::new(settings.max_waiting_bytes);
+        // One block can spend the coins of all that is held.
+        let waiting_payloads = WaitingSet::new(settings.max_waiting_bytes, settings.max_held_bytes);
         let unchecked = UncheckedSet::new(settings.max_unchecked_bytes);
         Self {
             node,
@@ -677,6 +718,7 @@ impl OutOfBand {
             latest: None,
             in_work: HashSet::new(),
             checked: None,
+            filled: None,
             output,
             input: None,
             waiting: None,
@@ -687,14 +729,19 @@ impl OutOfBand {
             waiting_payloads,
             unchecked,
             looks_due: false,
+            confirmed: HashSet::new(),
+            template_spends: None,
             proofs: None,
             proven: VecDeque::new(),
             commits: BTreeMap::new(),
+            commits_of: None,
             envelopes: HashMap::new(),
             claims: HashMap::new(),
             news: None,
             recent_spends: RecentSpends::new(DEFAULT_MAX_RECENT_SPEND_BYTES),
             check_times: CheckTimes::new(DEFAULT_MAX_CHECK_TIMES),
+            beaten: VecDeque::new(),
+            rest_until: Instant::now(),
         }
     }
 
@@ -724,45 +771,53 @@ impl OutOfBand {
                     next_height: template.height,
                     reward: template.coinbasevalue,
                     interval: block_interval(self.settings.network, template.mintime),
+                    largest_payload: largest_payload(template, self.settings.coinbase_size.get()),
                     commits: self.commits.values().copied().collect(),
                 }));
         }
     }
 
-    /// How much of `payload`, a coin of which is spent, is itself what
-    /// spends it; `None` when it is something else.
-    async fn found_public(&self, payload: &Payload) -> Option<Public> {
-        let mut places = Vec::with_capacity(payload.txids().len());
-        for (transaction, txid) in payload.transactions().iter().zip(payload.txids()) {
-            places.push(self.place_of(transaction, *txid).await);
+    /// Where `payload`, a coin of which is spent, is public as a whole, with
+    /// the height of the block that completed it if all of it is known to be
+    /// in the chain. Its last transactions stand on all the others, so one of
+    /// them that is nowhere ends the search.
+    async fn place_of_all(&mut self, payload: &Payload) -> Place {
+        let mut places = Vec::new();
+        for leaf in payload.leaves() {
+            let transaction = &payload.transactions()[leaf];
+            match self.place_of(transaction, payload.txids()[leaf]).await {
+                Place::Nowhere => return Place::Nowhere,
+                place => places.push(place),
+            }
         }
-        let first = places
-            .iter()
-            .position(|place| matches!(place, Place::Public(_)))?;
-        let leaves: Vec<Place> = payload
-            .leaves()
-            .into_iter()
-            .map(|leaf| places[leaf])
-            .collect();
-        if leaves.contains(&Place::Nowhere) {
-            return Some(Public::Part(payload.txids()[first]));
+        let is_told = places.iter().any(|place| *place != Place::Unknown);
+        if !is_told && self.first_public(payload).await.is_none() {
+            return Place::Unknown;
         }
-        let heights: Option<Vec<u32>> = leaves
+        let heights: Option<Vec<u32>> = places
             .into_iter()
-            .map(|leaf| match leaf {
+            .map(|place| match place {
                 Place::Public(height) => height,
                 Place::Nowhere | Place::Unknown => None,
             })
             .collect();
-        Some(Public::Whole(
-            heights.and_then(|heights| heights.into_iter().max()),
-        ))
+        Place::Public(heights.and_then(|heights| heights.into_iter().max()))
+    }
+
+    /// The first transaction of `payload` that is public itself.
+    async fn first_public(&mut self, payload: &Payload) -> Option<Txid> {
+        for (transaction, txid) in payload.transactions().iter().zip(payload.txids()) {
+            if matches!(self.place_of(transaction, *txid).await, Place::Public(_)) {
+                return Some(*txid);
+            }
+        }
+        None
     }
 
     /// Where `transaction` is public. Its outputs among the node's coins tell
     /// the block; that the node has just taken it does not, since the block
     /// may have come before that news.
-    async fn place_of(&self, transaction: &Transaction, txid: Txid) -> Place {
+    async fn place_of(&mut self, transaction: &Transaction, txid: Txid) -> Place {
         let spendable = transaction
             .output
             .iter()
@@ -787,7 +842,7 @@ impl OutOfBand {
                 }
             }
         }
-        if self.recent_spends.contains(&txid) {
+        if self.is_public(transaction, &txid) {
             return Place::Public(None);
         }
         if are_told || self.spends_a_coin_left(transaction).await {
@@ -807,53 +862,104 @@ impl OutOfBand {
         false
     }
 
-    /// Tell that accepted payloads lost a coin: a lost race, unless the
-    /// payload itself is what spent it.
-    async fn settle_spent(&self, payloads: &[HeldPayload]) {
-        if self.news.is_none() {
-            return;
+    /// Whether the node's feed or the latest template has `transaction`.
+    fn is_public(&mut self, transaction: &Transaction, txid: &Txid) -> bool {
+        if self.recent_spends.contains(txid) {
+            return true;
         }
-        for held in payloads {
-            if !matches!(
-                self.found_public(&held.payload).await,
-                Some(Public::Whole(_))
-            ) {
-                self.settle(held.payload.id(), Fate::LostRace);
+        let Some(input) = transaction.input.first() else {
+            return false;
+        };
+        let Some(&index) = self.template_spends().get(&input.previous_output) else {
+            return false;
+        };
+        self.latest
+            .as_ref()
+            .and_then(|latest| latest.transactions.get(index))
+            .is_some_and(|public| public.txid == txid.to_string())
+    }
+
+    /// Whether the node's feed or the latest template has every transaction
+    /// of `payload`. The jobs that hold it are good then: nothing else can
+    /// spend its coins. While only a part of it is public, a payment can
+    /// still spend the coins of the rest.
+    fn is_all_public(&mut self, payload: &Payload) -> bool {
+        // Another spend in the feed settles it without reading the template.
+        let is_beaten = payload.spends().any(|coin| {
+            let spender = self.recent_spends.spender(&coin);
+            spender.is_some_and(|txid| !payload.contains(&txid))
+        });
+        !is_beaten
+            && payload
+                .transactions()
+                .iter()
+                .zip(payload.txids())
+                .all(|(transaction, txid)| self.is_public(transaction, txid))
+    }
+
+    /// Send the double-spend proofs of the payloads that lost a coin, and
+    /// tell what became of those dropped for it. Both ask the node, so the
+    /// jobs that held them are gone by now, and a newer template leaves the
+    /// rest of them for later.
+    async fn tell_beaten(&mut self) {
+        while let Some(beaten) = self.beaten.pop_front() {
+            self.send_proofs(&beaten.payload).await;
+            if beaten.is_dropped {
+                self.settle_beaten(&beaten.payload).await;
+            }
+            if self.is_behind() {
+                return;
             }
         }
     }
 
-    /// Send the proof that `public`, a spend of `coin` the node has taken,
-    /// and `payload` spend the same coin, when one can be made: the coin is
-    /// P2PKH and still in the chain's coins (a mined spend needs no
-    /// warning), and neither signature sets `SIGHASH_UTXOS`. Without
-    /// `public`, the latest template's spend of the coin is used. One proof
-    /// per coin.
-    async fn prove(&mut self, payload: &Payload, coin: OutPoint, public: Option<&Transaction>) {
+    /// Tell what became of `payload`, dropped for a spent coin: it lost a
+    /// race, unless it is itself what spent the coin.
+    async fn settle_beaten(&mut self, payload: &Payload) {
+        let id = payload.id();
+        // Since then a reorg may have brought the coin back, or a block may
+        // have mined it.
+        let is_told = self.passed_already(&id).is_some() || self.refuse_mined(&id).is_err();
+        if self.news.is_none() || is_told {
+            return;
+        }
+        if !matches!(self.place_of_all(payload).await, Place::Public(_)) {
+            self.settle(id, Fate::LostRace);
+        } else if !self.waiting_payloads.contains(&id) {
+            // Forgotten here, it would not be seen when it is mined.
+            self.settle(id, Fate::Gone);
+        }
+    }
+
+    /// Send a double-spend proof for every coin of `payload` that is spent in
+    /// public too, as far as the node's feed or the latest template tells.
+    async fn send_proofs(&mut self, payload: &Payload) {
+        if self.proofs.is_none() {
+            return;
+        }
+        for coin in payload.spends() {
+            self.prove(payload, coin).await;
+        }
+    }
+
+    /// Send the proof that `payload` and a spend of `coin` the node has taken
+    /// spend the same coin, when one can be made: the coin is P2PKH and still
+    /// in the chain's coins (a mined spend needs no warning), and neither
+    /// signature sets `SIGHASH_UTXOS`. One proof per coin.
+    async fn prove(&mut self, payload: &Payload, coin: OutPoint) {
         let Some(proofs) = self.proofs.clone() else {
             return;
         };
         if self.proven.contains(&coin) {
             return;
         }
-        let from_cache;
-        let public = match public {
-            Some(public) => public,
-            None => match self
-                .recent_spends
-                .spending(&coin)
-                .cloned()
-                .or_else(|| self.template_spender(coin))
-            {
-                Some(found) => {
-                    from_cache = found;
-                    &from_cache
-                }
-                None => {
-                    debug!("No double-spend proof for {coin}: no public spend is known");
-                    return;
-                }
-            },
+        let public = self
+            .recent_spends
+            .spending(&coin)
+            .cloned()
+            .or_else(|| self.template_spender(coin));
+        let Some(public) = &public else {
+            return;
         };
         let Some(ours) = payload.transactions().iter().find(|transaction| {
             transaction
@@ -916,32 +1022,30 @@ impl OutOfBand {
         }
     }
 
-    /// Send double-spend proofs for every external input of `payload` that
-    /// is spent in the mempool.
-    async fn prove_lost_race(&mut self, payload: &Payload) {
-        if self.proofs.is_none() {
-            return;
-        }
-        for coin in payload.external_inputs() {
-            if matches!(self.node.coin(coin).await, Ok(None)) {
-                self.prove(payload, coin, None).await;
+    /// Which transaction of the latest template spends each coin, by its
+    /// index. The first question has the whole template read, the others none
+    /// of it.
+    fn template_spends(&mut self) -> &HashMap<OutPoint, usize> {
+        let transactions = self
+            .latest
+            .as_ref()
+            .map_or(&[][..], |latest| &latest.transactions);
+        self.template_spends.get_or_insert_with(|| {
+            let mut spends = HashMap::new();
+            for (index, transaction) in transactions.iter().enumerate() {
+                if let Ok(decoded) = Transaction::try_from(transaction) {
+                    let coins = decoded.input.iter().map(|input| input.previous_output);
+                    spends.extend(coins.map(|coin| (coin, index)));
+                }
             }
-        }
+            spends
+        })
     }
 
     /// The transaction in the latest template that spends `coin`.
-    fn template_spender(&self, coin: OutPoint) -> Option<Transaction> {
-        self.latest
-            .as_ref()?
-            .transactions
-            .iter()
-            .filter_map(|transaction| Transaction::try_from(transaction).ok())
-            .find(|transaction| {
-                transaction
-                    .input
-                    .iter()
-                    .any(|input| input.previous_output == coin)
-            })
+    fn template_spender(&mut self, coin: OutPoint) -> Option<Transaction> {
+        let index = *self.template_spends().get(&coin)?;
+        Transaction::try_from(self.latest.as_ref()?.transactions.get(index)?).ok()
     }
 
     /// Handle `command`. Returns false once the notifier has stopped.
@@ -981,45 +1085,39 @@ impl OutOfBand {
                 true
             }
             OutOfBandCmd::PublicSpend(public) => {
-                self.recent_spends.record(public.clone());
-                let coins: Vec<OutPoint> = public
+                let coins: HashSet<OutPoint> = public
                     .input
                     .iter()
                     .map(|input| input.previous_output)
                     .collect();
-                let removed = self.held.remove_spending(&coins);
-                let waiting: Vec<Payload> = self
-                    .waiting_payloads
-                    .spending(&coins)
-                    .map(|waiting| waiting.payload.payload.clone())
-                    .collect();
-                let unchecked: Vec<Payload> = self
-                    .unchecked
-                    .spending(&coins)
-                    .map(|unchecked| unchecked.payload.clone())
-                    .collect();
-                for payload in removed
-                    .iter()
-                    .map(|held| &held.payload)
-                    .chain(waiting.iter())
-                    .chain(unchecked.iter())
-                {
-                    for coin in payload.spends().filter(|coin| coins.contains(coin)) {
-                        self.prove(payload, coin, Some(&public)).await;
-                    }
+                self.recent_spends.record(public);
+                let mut removed = self.held.remove_spending(&coins);
+                if !self.after_removal(&removed).await {
+                    return false;
                 }
-                if removed.is_empty() {
-                    return true;
-                }
+                let has_room = !removed.is_empty();
+                removed.extend(self.waiting_payloads.remove_spending(&coins));
                 for payload in &removed {
                     info!(
-                        "Dropped held payload {}: a coin it spends was spent in public",
+                        "Dropped payload {}: a coin it spends was spent in public",
                         payload.payload.id()
                     );
                 }
-                self.settle_spent(&removed).await;
-                self.remember_spent(&removed, &coins);
-                self.after_removal(&removed).await && self.fill_and_publish().await
+                // These lost another coin before, or have no verdict yet.
+                let remembered = self.waiting_payloads.spending(&coins);
+                let unchecked = self.unchecked.spending(&coins);
+                let beaten: Vec<Beaten> = remembered
+                    .map(|waiting| &waiting.payload.payload)
+                    .chain(unchecked.map(|unchecked| &unchecked.payload))
+                    .map(|payload| Beaten {
+                        payload: payload.clone(),
+                        is_dropped: false,
+                    })
+                    .collect();
+                self.remember_spent(removed, &coins);
+                self.beaten.extend(beaten);
+                self.tell_beaten().await;
+                !has_room || self.fill_and_publish().await
             }
             OutOfBandCmd::Status { reply } => {
                 let _ = reply.send(self.status());
@@ -1069,55 +1167,78 @@ impl OutOfBand {
             .latest
             .as_ref()
             .is_none_or(|latest| latest.previousblockhash != template.previousblockhash);
-        let mut removed = Vec::new();
-        if new_tip {
-            match BlockHash::from_str(&template.previousblockhash) {
-                Ok(tip) => {
-                    removed.extend(self.follow_chain(tip).await);
-                    self.expire(template.height);
-                    self.open_commits(tip, template.height.saturating_sub(1))
-                        .await;
-                }
-                Err(error) => {
-                    warn!("Template parent is not a block hash: {error}");
-                    self.commits.clear();
-                }
+        // It takes the place of what the miners have, filled or not.
+        self.filled = None;
+        // Work on the old parent is lost, so the miners get the new one
+        // before the node is asked anything.
+        if new_tip && !passed_on {
+            let plain = NotifyCmd::SendToAll {
+                template: Arc::clone(&template),
+            };
+            if self.output.send(plain).await.is_err() {
+                return false;
             }
         }
-        // Jobs on another parent can no longer make a block on the tip.
+        let passed_on = passed_on || new_tip;
+        let tip = BlockHash::from_str(&template.previousblockhash)
+            .inspect_err(|error| warn!("Template parent is not a block hash: {error}"))
+            .ok();
+        let tip_height = template.height.saturating_sub(1);
+        let mut removed = Vec::new();
         if new_tip {
+            if let Some(tip) = tip {
+                removed.extend(self.follow_chain(tip).await);
+                self.expire(template.height);
+            }
+            self.open_commits(tip, tip_height).await;
+            // Jobs on another parent can no longer make a block on the tip.
             self.in_work.clear();
             self.checked = None;
+            self.confirmed.clear();
         }
-        removed.extend(self.drop_spent().await);
+        // It may hold the payment that took a coin of a held payload.
         self.latest = Some(Arc::clone(&template));
+        self.template_spends = None;
+        removed.extend(self.drop_spent().await);
         self.tell_tip();
         let dropped = self.dropped_from_work(&removed);
+        self.looks_due |= !removed.is_empty();
         // With the payloads that passed on this tip already it needs no
         // check, so it goes out with them in the plain one's place.
-        if !new_tip
-            && !passed_on
-            && !self.looks_due
+        let mut is_filled = false;
+        if !passed_on
             && dropped.is_empty()
             && let Some(filled) = self.checked_already(&template)
         {
-            return self.send_filled(filled).await;
-        }
-        let sent = if !dropped.is_empty() {
-            Some(NotifyCmd::Drop { template, dropped })
-        } else if passed_on {
-            None
+            is_filled = true;
+            if !self.send_filled(&template, filled).await {
+                return false;
+            }
         } else {
-            Some(NotifyCmd::SendToAll { template })
-        };
-        if let Some(sent) = sent
-            && self.output.send(sent).await.is_err()
-        {
-            return false;
+            let sent = if !dropped.is_empty() {
+                Some(NotifyCmd::Drop { template, dropped })
+            } else if passed_on {
+                None
+            } else {
+                Some(NotifyCmd::SendToAll { template })
+            };
+            if let Some(sent) = sent
+                && self.output.send(sent).await.is_err()
+            {
+                return false;
+            }
         }
-        // After the plain template went out: a look may run a proposal.
+        // The template is out, so the rest may take the node a while.
+        if !new_tip && self.commits_of != tip {
+            // It could not give the block with the template before.
+            self.open_commits(tip, tip_height).await;
+            self.tell_tip();
+        }
+        self.tell_beaten().await;
         if new_tip || self.looks_due {
             self.second_looks().await;
+        } else if is_filled {
+            return true;
         }
         self.fill_and_publish().await
     }
@@ -1309,7 +1430,7 @@ impl OutOfBand {
                 let losers = self.drop_held_losers(id, &held_losers);
                 pushed.extend(losers);
             }
-            match self.held.hold(mined.payload) {
+            match self.held.hold(mined.payload.clone()) {
                 Ok(out) => {
                     info!(
                         "Holding payload {id} again: a reorg undid block {}",
@@ -1320,58 +1441,110 @@ impl OutOfBand {
                     }
                     pushed.extend(out);
                 }
-                Err(error) => warn!("Cannot hold payload {id} again after a reorg: {error}"),
+                Err(HoldError::Full) => {
+                    info!(
+                        "Payload {id} waits: a reorg undid block {}, and the store is full of payloads paying as much per byte or more",
+                        mined.block.hash
+                    );
+                    self.wait(mined.payload, None);
+                }
+                Err(error) => {
+                    warn!("Cannot hold payload {id} again after a reorg: {error}");
+                    self.forget_envelope_if_unused(&id);
+                    self.settle(id, Fate::Gone);
+                }
+            }
+            // The last news of it was the block that is undone.
+            if let Some(accepted) = self.kept_already(&id) {
+                self.settle(id, Fate::Accepted(accepted));
             }
         }
         pushed
     }
 
     /// Drop every held payload a coin of which the node no longer has
-    /// unspent, counting its mempool. Returns them.
+    /// unspent, counting its mempool, and note which of the others spend
+    /// coins of blocks alone. Returns the dropped ones.
     async fn drop_spent(&mut self) -> Vec<HeldPayload> {
-        let mut spent = Vec::new();
+        let mut spent = HashSet::new();
+        let mut confirmed = std::mem::take(&mut self.confirmed);
         for held in self.held.by_priority() {
+            // They are all looked up again for the newer one.
+            if self.is_behind() {
+                break;
+            }
+            let id = held.payload.id();
+            let mut is_confirmed = true;
             for coin in held.payload.external_inputs() {
                 match self.node.coin(coin).await {
-                    Ok(Some(_)) => {}
+                    Ok(Some(found)) => is_confirmed &= found.confirmations > 0,
+                    Ok(None) if self.keeps_transaction_of(&coin) => is_confirmed = false,
                     Ok(None) => {
-                        spent.push(coin);
+                        spent.insert(coin);
                         break;
                     }
                     Err(error) => {
                         warn!("Cannot look up {coin} for a held payload: {error}");
+                        is_confirmed = confirmed.contains(&id);
                         break;
                     }
                 }
             }
+            if is_confirmed {
+                confirmed.insert(id);
+            } else {
+                confirmed.remove(&id);
+            }
         }
         let removed = self.held.remove_spending(&spent);
+        confirmed.retain(|id| self.held.get(id).is_some());
+        self.confirmed = confirmed;
         for payload in &removed {
             info!(
                 "Dropped held payload {}: a coin it spends is spent",
                 payload.payload.id()
             );
-            for coin in payload.payload.spends().filter(|coin| spent.contains(coin)) {
-                self.prove(&payload.payload, coin, None).await;
-            }
         }
-        self.settle_spent(&removed).await;
-        self.remember_spent(&removed, &spent);
+        self.remember_spent(removed.clone(), &spent);
         removed
     }
 
+    /// Whether the transaction that makes `coin` is in a payload that is
+    /// still to be mined here, as when a reorg undid its block: the coin
+    /// comes back with it.
+    fn keeps_transaction_of(&self, coin: &OutPoint) -> bool {
+        self.held.holding(&coin.txid).is_some()
+            || self
+                .waiting_payloads
+                .for_room()
+                .any(|waiting| waiting.payload.contains(&coin.txid))
+    }
+
+    /// Whether the relay sent something newer, read during a check or still
+    /// to be read. A run of lookups stops for it, so that no template waits
+    /// for more than one payload's.
+    fn is_behind(&self) -> bool {
+        self.waiting.is_some() || self.input.as_ref().is_some_and(|input| !input.is_empty())
+    }
+
     /// Keep `removed`, dropped because one of `coins` was spent, as
-    /// waiting: remembered while a reorg could bring the coin back.
-    fn remember_spent(&mut self, removed: &[HeldPayload], coins: &[OutPoint]) {
-        for payload in removed {
-            let coin = payload.payload.spends().find(|coin| coins.contains(coin));
-            self.wait(payload.clone(), coin);
+    /// waiting: remembered while a reorg could bring the coin back. What
+    /// became of them is still to be told ([`Self::tell_beaten`]).
+    fn remember_spent(&mut self, removed: Vec<HeldPayload>, coins: &HashSet<OutPoint>) {
+        for held in removed {
+            let spent = held.payload.spends().find(|coin| coins.contains(coin));
+            self.beaten.push_back(Beaten {
+                payload: held.payload.clone(),
+                is_dropped: true,
+            });
+            self.wait(held, spent);
         }
     }
 
     /// Keep `payload` as waiting; with `spent`, the coin found spent, it
-    /// is remembered until that spend could no longer be undone.
-    fn wait(&mut self, payload: HeldPayload, spent: Option<OutPoint>) {
+    /// is remembered until that spend could no longer be undone. Returns
+    /// whether there is room to keep it.
+    fn wait(&mut self, payload: HeldPayload, spent: Option<OutPoint>) -> bool {
         let id = payload.payload.id();
         let spent = spent.map(|coin| Spent {
             coin,
@@ -1383,14 +1556,16 @@ impl OutOfBand {
             spent,
             looked_at: None,
         });
-        for forgotten in forgotten {
-            self.settle(forgotten, Fate::Gone);
-            if forgotten == id {
-                info!("Payload {id} not kept: the waiting store is full of payloads paying more");
-            } else {
-                info!("Forgot waiting payload {forgotten}: the waiting store is full");
+        for forgotten in &forgotten {
+            // What became of one that lost a coin is told by itself.
+            let is_beaten =
+                |beaten: &Beaten| beaten.is_dropped && beaten.payload.id() == *forgotten;
+            if !self.beaten.iter().any(is_beaten) {
+                self.settle(*forgotten, Fate::Gone);
             }
+            info!("Forgot waiting payload {forgotten}: the waiting store is full");
         }
+        !forgotten.contains(&id)
     }
 
     /// Whether the spend `spent` could no longer be undone: BCHN has
@@ -1404,20 +1579,26 @@ impl OutOfBand {
 
     /// The txids of `removed` payloads that may be in live jobs, which
     /// then no longer count as in work: the jobs holding them are about to
-    /// be forgotten.
+    /// be forgotten. The jobs of one that is all public itself stay.
     fn dropped_from_work(&mut self, removed: &[HeldPayload]) -> Vec<Txid> {
         let mut dropped = Vec::new();
-        for payload in removed {
-            if self.in_work.remove(&payload.payload.id()) {
-                dropped.extend(payload.payload.txids().iter().copied());
+        for held in removed {
+            let id = held.payload.id();
+            if !self.in_work.remove(&id) {
+                continue;
+            }
+            if self.is_all_public(&held.payload) {
+                info!("Payload {id} is public itself, so the jobs that hold it stay");
+            } else {
+                dropped.extend(held.payload.txids().iter().copied());
             }
         }
         dropped
     }
 
     /// After `removed` left the store: if any may be in live jobs, send
-    /// the plain template with clean jobs. Returns false once the notifier
-    /// has stopped.
+    /// the newest template plain with clean jobs. Returns false once the
+    /// notifier has stopped.
     async fn after_removal(&mut self, removed: &[HeldPayload]) -> bool {
         if !removed.is_empty() {
             self.looks_due = true;
@@ -1426,10 +1607,13 @@ impl OutOfBand {
         if dropped.is_empty() {
             return true;
         }
-        let Some(template) = self.latest.clone() else {
+        // One that came during a check is with the miners already, and the
+        // one before it may be on an old tip.
+        let Some(template) = self.waiting.clone().or_else(|| self.latest.clone()) else {
             return true;
         };
         self.checked = None;
+        self.filled = None;
         self.output
             .send(NotifyCmd::Drop { template, dropped })
             .await
@@ -1499,7 +1683,7 @@ impl OutOfBand {
         let (fee, check_time) = match passed {
             Some(passed) => passed,
             None => match self.look(payload, &template).await {
-                Ok(looked) => looked,
+                Ok((fees, check_time)) => (fees.iter().sum(), check_time),
                 Err(refused) => return Err(self.unless_public_itself(payload, refused).await),
             },
         };
@@ -1756,6 +1940,9 @@ impl OutOfBand {
                 "its commit claims {size} bytes, it has {}",
                 payload.size()
             )),
+            None if self.commits_of.is_none() => {
+                Refused::no_verdict("this node could not read the newest block yet")
+            }
             None => Refused::no_commit(id),
         })
     }
@@ -1776,8 +1963,12 @@ impl OutOfBand {
     /// Read the commits of `tip`, at `height`: they replace those of the
     /// block before, whose payloads' bytes are late now. A commit for a
     /// payload already here puts its expiry off, never brings it forward.
-    async fn open_commits(&mut self, tip: BlockHash, height: u32) {
+    async fn open_commits(&mut self, tip: Option<BlockHash>, height: u32) {
         self.commits.clear();
+        self.commits_of = None;
+        let Some(tip) = tip else {
+            return;
+        };
         let transactions = match self.node.block_transactions(tip).await {
             Ok(transactions) => transactions,
             Err(error) => {
@@ -1785,6 +1976,7 @@ impl OutOfBand {
                 return;
             }
         };
+        self.commits_of = Some(tip);
         self.recent_spends.remove_mined(&transactions);
         for commit in envelope::read_commits(&transactions, tip, height, &self.settings.envelope) {
             if let Some(kept) = self.envelopes.get_mut(&commit.note.id)
@@ -1938,26 +2130,29 @@ impl OutOfBand {
     async fn settle_lost_race(&mut self, payload: &Payload, refused: Refused) -> Refused {
         let refused = self.unless_public_itself(payload, refused).await;
         if matches!(refused, Refused::LostRace(_)) {
-            self.prove_lost_race(payload).await;
+            self.send_proofs(payload).await;
         }
         refused
     }
 
     /// `refused` as it stands for `payload`: no race is lost to the payload
     /// itself, and one lost to a part of it says so.
-    async fn unless_public_itself(&self, payload: &Payload, refused: Refused) -> Refused {
+    async fn unless_public_itself(&mut self, payload: &Payload, refused: Refused) -> Refused {
         if !matches!(refused, Refused::LostRace(_)) {
             return refused;
         }
-        match self.found_public(payload).await {
-            Some(Public::Whole(mined_at)) => Refused::AlreadyPublic {
+        match self.place_of_all(payload).await {
+            Place::Public(mined_at) => Refused::AlreadyPublic {
                 reason: format!("{} is in the chain or the public mempool", payload.id()),
                 mined_at,
             },
-            Some(Public::Part(txid)) => Refused::LostRace(format!(
-                "its transaction {txid} is public already: once a block holds it, send the rest alone"
-            )),
-            None => refused,
+            Place::Nowhere if payload.txids().len() > 1 => match self.first_public(payload).await {
+                Some(txid) => Refused::LostRace(format!(
+                    "its transaction {txid} is public already: once a block holds it, send the rest alone"
+                )),
+                None => refused,
+            },
+            Place::Nowhere | Place::Unknown => refused,
         }
     }
 
@@ -1986,7 +2181,8 @@ impl OutOfBand {
         is_for_pool: bool,
     ) -> Result<HeldPayload, Refused> {
         let template = self.newest_template()?;
-        let (fee, check_time) = self.look(&payload, &template).await?;
+        let (fees, check_time) = self.look(&payload, &template).await?;
+        let fee = fees.iter().sum();
         let bar = if is_for_pool {
             self.pool_bar(&template)
                 .least_fee(payload.size(), check_time, route)
@@ -1999,6 +2195,7 @@ impl OutOfBand {
         Ok(HeldPayload {
             payload,
             fee,
+            fees,
             route,
             check_time,
             seen,
@@ -2016,20 +2213,22 @@ impl OutOfBand {
 
     /// Check `payload` alone: its size, its coins, the rules, its note's
     /// claim if it came with one, and a proposal of it on the parent of
-    /// `template`. Returns its fee and how long the proposal took.
+    /// `template`. Returns what each of its transactions pays and how long
+    /// the proposal took.
     async fn look(
         &mut self,
         payload: &Payload,
         template: &BlockTemplate,
-    ) -> Result<(u64, Duration), Refused> {
-        let most = largest_payload(template);
+    ) -> Result<(Vec<u64>, Duration), Refused> {
+        let most = largest_payload(template, self.settings.coinbase_size.get());
         if payload.size() > most {
             return Err(Refused::Rules(format!(
                 "it is {} bytes, and a block has room for {most} now",
                 payload.size()
             )));
         }
-        let fee = self.judge(payload).await?;
+        let fees = self.judge(payload).await?;
+        let fee = fees.iter().sum();
         if let Some(claim) = self.claims.get(&payload.id())
             && fee < claim.fee
         {
@@ -2038,19 +2237,31 @@ impl OutOfBand {
         let claim = template.subsidy().saturating_add(fee);
         let block = proposal_block(template, payload.transactions().to_vec(), claim)
             .map_err(Refused::no_verdict)?;
-        match self.propose(&block).await {
-            Verdict::Valid(measured) => Ok((fee, self.check_times.of(payload, measured))),
+        match self.propose(&block, PROPOSAL_TIMEOUT).await {
+            Verdict::Valid(measured) => Ok((fees, self.check_times.of(payload, measured))),
             Verdict::Invalid(reason) if reason.contains("inputs-missingorspent") => {
                 Err(Refused::LostRace(reason))
             }
             Verdict::Invalid(reason) => Err(Refused::Invalid(reason)),
             Verdict::NoVerdict(reason) => Err(Refused::no_verdict(reason)),
+            Verdict::TooSlow => {
+                // The node may still finish it and be through the next one at
+                // once. Other nodes will not.
+                self.check_times.of(payload, PROPOSAL_TIMEOUT);
+                Err(Refused::Rules(format!(
+                    "the node did not get through its check in {} seconds",
+                    PROPOSAL_TIMEOUT.as_secs()
+                )))
+            }
         }
     }
 
     /// Look up `payload`'s coins and apply the rules that need no script.
-    /// Returns its fee.
-    async fn judge(&self, payload: &Payload) -> Result<u64, Refused> {
+    /// Returns what each of its transactions pays.
+    async fn judge(&self, payload: &Payload) -> Result<Vec<u64>, Refused> {
+        // Each input costs a question to the node.
+        rules::check_input_count(payload, self.settings.max_inputs)
+            .map_err(|refusal| Refused::Rules(refusal.to_string()))?;
         let mut coins: HashMap<OutPoint, Option<Coin>> = HashMap::new();
         for coin in payload.external_inputs() {
             let found =
@@ -2131,6 +2342,7 @@ impl OutOfBand {
         }
         match self.held.hold(held.clone()) {
             Ok(pushed) => {
+                self.confirmed.insert(id);
                 if let Some(commit) = commit {
                     self.envelopes.insert(id, commit);
                 }
@@ -2155,14 +2367,18 @@ impl OutOfBand {
                 if let Some(commit) = commit {
                     self.envelopes.insert(id, commit);
                 }
+                let is_kept = self.wait(held, None);
+                self.after_removal(&dropped_losers).await;
+                if !is_kept {
+                    self.forget_envelope_if_unused(&id);
+                    return Err(Refused::no_verdict(
+                        "there is no room for it: what is here pays as much per byte or more",
+                    ));
+                }
                 info!(
                     "Payload {} waits: the store is full of payloads paying as much per byte or more",
                     accepted.id
                 );
-                self.wait(held, None);
-                if !dropped_losers.is_empty() {
-                    self.after_removal(&dropped_losers).await;
-                }
                 accepted.placed = Placed::Waiting;
                 Ok(accepted)
             }
@@ -2177,7 +2393,8 @@ impl OutOfBand {
     /// one for each new tip, finds the coin unspent. Payloads without a
     /// verdict go last, placed as at a first look. If the node does not
     /// answer, the pass ends and the next template starts another, so a
-    /// template costs at most one look without an answer.
+    /// template costs at most one look without an answer. It ends for a newer
+    /// template too, which goes on with it.
     async fn second_looks(&mut self) {
         self.looks_due = false;
         let Some(template) = self.latest.clone() else {
@@ -2186,6 +2403,10 @@ impl OutOfBand {
         let tip = template.previousblockhash.clone();
         let now = Instant::now();
         for id in self.waiting_payloads.in_look_order() {
+            if self.is_behind() {
+                self.looks_due = true;
+                return;
+            }
             let Some(waiting) = self.waiting_payloads.get(&id).cloned() else {
                 continue;
             };
@@ -2213,9 +2434,7 @@ impl OutOfBand {
                 if waiting.looked_at.as_deref() == Some(tip.as_str()) {
                     continue;
                 }
-                if let Some(waiting) = self.waiting_payloads.get_mut(&id) {
-                    waiting.looked_at = Some(tip.clone());
-                }
+                self.waiting_payloads.note_look(&id, &tip);
                 match self.node.coin(spent.coin).await {
                     Ok(Some(_)) => {}
                     Ok(None) => continue,
@@ -2240,30 +2459,28 @@ impl OutOfBand {
             {
                 continue;
             }
-            let fee = match self.judge(&waiting.payload.payload).await {
-                Ok(fee) => fee,
+            let fee: u64 = match self.judge(&waiting.payload.payload).await {
+                Ok(fees) => fees.iter().sum(),
                 Err(Refused::NoVerdict { reason, .. }) => {
                     debug!("No answer for waiting payload {id}: {reason}");
                     self.looks_due = true;
                     return;
                 }
                 Err(Refused::LostRace(reason)) => {
-                    let coin = self.spent_coin(&waiting.payload.payload).await;
-                    if let Some(waiting) = self.waiting_payloads.get_mut(&id)
-                        && waiting.spent.is_none()
+                    debug!("Waiting payload {id} cannot be mined: {reason}");
+                    if waiting.spent.is_none()
+                        && let Some(coin) = self.spent_coin(&waiting.payload.payload).await
                     {
-                        waiting.spent = coin.map(|coin| Spent {
-                            coin,
-                            ticks: self.chain.back().map_or(0, |entry| entry.ticks),
-                            at: now,
-                        });
-                        waiting.looked_at = Some(tip.clone());
+                        self.remember_spent(vec![waiting.payload], &HashSet::from([coin]));
+                        self.waiting_payloads.note_look(&id, &tip);
+                        self.tell_beaten().await;
                     }
-                    if waiting.spent.is_none() {
-                        self.settle_spent(std::slice::from_ref(&waiting.payload))
-                            .await;
-                    }
-                    debug!("Waiting payload {id} lost a race: {reason}");
+                    continue;
+                }
+                // It passed the rules before, so a reorg put the transaction
+                // of a coin back into the mempool.
+                Err(Refused::Rules(reason)) => {
+                    debug!("Waiting payload {id} waits for a block: {reason}");
                     continue;
                 }
                 Err(refused) => {
@@ -2309,6 +2526,7 @@ impl OutOfBand {
                 ..waiting.payload
             }) {
                 Ok(_) => {
+                    self.confirmed.insert(id);
                     info!("Holding payload {id} after waiting");
                     if !dropped_losers.is_empty() {
                         self.after_removal(&dropped_losers).await;
@@ -2325,6 +2543,10 @@ impl OutOfBand {
             }
         }
         for id in self.unchecked.in_look_order() {
+            if self.is_behind() {
+                self.looks_due = true;
+                return;
+            }
             let Some(unchecked) = self.unchecked.get(&id).cloned() else {
                 continue;
             };
@@ -2398,10 +2620,12 @@ impl OutOfBand {
         self.settle(*id, Fate::Gone);
     }
 
-    /// The first of `payload`'s coins the node does not have unspent.
+    /// The first of `payload`'s coins that is spent: the node does not have
+    /// it, and it does not come back with a payload kept here.
     async fn spent_coin(&self, payload: &Payload) -> Option<OutPoint> {
         for coin in payload.external_inputs() {
-            if let Ok(None) = self.node.coin(coin).await {
+            let is_gone = matches!(self.node.coin(coin).await, Ok(None));
+            if is_gone && !self.keeps_transaction_of(&coin) {
                 return Some(coin);
             }
         }
@@ -2427,8 +2651,7 @@ impl OutOfBand {
             if self.held.is_empty() {
                 return true;
             }
-            let priority = self.held.by_priority();
-            let Some(filled) = with_payloads(&plain, &priority, self.settings.room) else {
+            let Some(filled) = with_payloads(&plain, &self.ready(), self.room()) else {
                 return true;
             };
             if !filled.conflicting.is_empty() {
@@ -2438,23 +2661,26 @@ impl OutOfBand {
                         info!(
                             "Dropped held payload {id}: the node's template holds a public spend of its coins"
                         );
-                        for coin in payload.payload.external_inputs() {
-                            if let Some(public) = self.template_spender(coin) {
-                                self.prove(&payload.payload, coin, Some(&public)).await;
-                            }
-                        }
-                        let coin = self.spent_coin(&payload.payload).await;
-                        self.wait(payload.clone(), coin);
                         removed.push(payload);
                     }
                 }
-                self.settle_spent(&removed).await;
                 if !self.after_removal(&removed).await {
                     return false;
                 }
+                let spends = self.template_spends();
+                let coins: HashSet<OutPoint> = removed
+                    .iter()
+                    .flat_map(|held| held.payload.spends())
+                    .filter(|coin| spends.contains_key(coin))
+                    .collect();
+                self.remember_spent(removed, &coins);
+                self.tell_beaten().await;
                 continue;
             }
-            if filled.included.is_empty() {
+            let is_out = self.filled.as_ref().is_some_and(|(template, included)| {
+                Arc::ptr_eq(template, &plain) && *included == filled.included
+            });
+            if filled.included.is_empty() || is_out {
                 return true;
             }
             let is_checked = self
@@ -2474,20 +2700,32 @@ impl OutOfBand {
                         if filled.tried.is_none() {
                             warn!("A template with held payloads is invalid: {reason}");
                         }
-                        if !self.drop_failing(&plain, &filled.included).await {
-                            let Some((id, left)) = filled.tried else {
-                                return true;
-                            };
-                            info!(
-                                "Payload {id} waits: it runs more than the {left} SigChecks a block had left for it"
-                            );
-                            self.held.did_not_fit(&id, left);
+                        match self.drop_failing(&plain, &filled.included).await {
+                            Failing::Dropped => {}
+                            Failing::None => {
+                                let Some((id, left)) = filled.tried else {
+                                    return true;
+                                };
+                                info!(
+                                    "Payload {id} waits: it runs more than the {left} SigChecks a block had left for it"
+                                );
+                                self.held.did_not_fit(&id, left);
+                            }
+                            Failing::Unknown => return !self.stopped,
                         }
                         continue;
                     }
                     Verdict::NoVerdict(reason) => {
                         debug!("No verdict on a template with held payloads: {reason}");
                         return true;
+                    }
+                    Verdict::TooSlow => {
+                        warn!(
+                            "No verdict on a template with held payloads within {} seconds",
+                            WHOLE_BLOCK_TIMEOUT.as_secs()
+                        );
+                        self.rest_after(WHOLE_BLOCK_TIMEOUT);
+                        return !self.stopped;
                     }
                 }
             }
@@ -2498,23 +2736,39 @@ impl OutOfBand {
             if self.waiting.is_some() || !still_latest {
                 return !self.stopped;
             }
-            return self.send_filled(filled).await;
+            return self.send_filled(&plain, filled).await;
         }
         true
+    }
+
+    /// The held payloads a template can take now, by priority.
+    fn ready(&self) -> Vec<&HeldPayload> {
+        let mut ready = self.held.by_priority();
+        ready.retain(|held| self.confirmed.contains(&held.payload.id()));
+        ready
+    }
+
+    /// The room of the next template, with that of the pool's coinbase.
+    fn room(&self) -> Room {
+        Room {
+            coinbase: self.settings.coinbase_size.get(),
+            ..self.settings.room
+        }
     }
 
     /// `plain` with the held payloads in it, if the last check stands for it
     /// already.
     fn checked_already(&self, plain: &BlockTemplate) -> Option<Filled> {
         let checked = self.checked.as_ref()?;
-        let filled = with_payloads(plain, &self.held.by_priority(), self.settings.room)?;
+        let filled = with_payloads(plain, &self.ready(), self.room())?;
         (filled.conflicting.is_empty() && checked.covers(plain, &filled)).then_some(filled)
     }
 
-    /// Send the template of `filled`, whose payloads are in work from here
-    /// on. Returns false once the notifier has stopped.
-    async fn send_filled(&mut self, filled: Filled) -> bool {
-        self.in_work.extend(filled.included);
+    /// Send the template of `filled`, made from `plain`. Its payloads are in
+    /// work from here on. Returns false once the notifier has stopped.
+    async fn send_filled(&mut self, plain: &Arc<BlockTemplate>, filled: Filled) -> bool {
+        self.in_work.extend(filled.included.iter().copied());
+        self.filled = Some((Arc::clone(plain), filled.included));
         self.output
             .send(NotifyCmd::SendToAll {
                 template: Arc::new(filled.template),
@@ -2523,12 +2777,40 @@ impl OutOfBand {
             .is_ok()
     }
 
-    /// Ask the node to check `block`. Every template the relay sends
-    /// meanwhile is passed on plain at once, so miners never wait on a
-    /// check; the newest is filled once the check ends.
-    async fn propose(&mut self, block: &Block) -> Verdict {
+    /// Ask for no check for a while, after one took `lost` and gave no
+    /// answer.
+    fn rest_after(&mut self, lost: Duration) {
+        let rest = Duration::from_secs(REST_FACTOR * lost.as_secs());
+        self.rest_until = Instant::now() + rest;
+    }
+
+    /// The verdict on anything while the node is asked for no check.
+    fn no_verdict_yet(&self) -> Option<Verdict> {
+        (Instant::now() < self.rest_until).then(|| {
+            Verdict::NoVerdict("the node gave the last check no answer in time".to_string())
+        })
+    }
+
+    /// Ask the node to check `block`, which may take `within`. When it gives
+    /// no answer, it is asked for no other check for a while.
+    async fn propose(&mut self, block: &Block, within: Duration) -> Verdict {
+        if let Some(verdict) = self.no_verdict_yet() {
+            return verdict;
+        }
+        let asked = Instant::now();
+        let verdict = self.run_check(block, within).await;
+        if matches!(verdict, Verdict::NoVerdict(_)) {
+            self.rest_after(asked.elapsed());
+        }
+        verdict
+    }
+
+    /// Have the node check `block`. Every template the relay sends meanwhile
+    /// is passed on plain at once, so miners never wait on a check; the
+    /// newest is filled once the check ends.
+    async fn run_check(&mut self, block: &Block, within: Duration) -> Verdict {
         let node = Arc::clone(&self.node);
-        let check = node.propose(block);
+        let check = node.propose(block, within);
         tokio::pin!(check);
         loop {
             let Some(input) = self.input.as_mut() else {
@@ -2573,20 +2855,24 @@ impl OutOfBand {
     /// A proposal of `template` as a whole, its coinbase claiming the
     /// template's whole coinbase value: the subsidy and every fee it lists.
     async fn check_whole_block(&mut self, template: &BlockTemplate) -> Verdict {
+        if let Some(verdict) = self.no_verdict_yet() {
+            return verdict;
+        }
         let transactions = match template.decode_transactions() {
             Ok(transactions) => transactions,
             Err(error) => return Verdict::NoVerdict(error.to_string()),
         };
         match proposal_block(template, transactions, template.coinbasevalue) {
-            Ok(block) => self.propose(&block).await,
+            Ok(block) => self.propose(&block, WHOLE_BLOCK_TIMEOUT).await,
             Err(error) => Verdict::NoVerdict(error.to_string()),
         }
     }
 
     /// Check each of `included` alone on `plain`'s parent and drop those
-    /// the node finds invalid. Returns whether one was dropped.
-    async fn drop_failing(&mut self, plain: &BlockTemplate, included: &[Txid]) -> bool {
+    /// the node finds invalid.
+    async fn drop_failing(&mut self, plain: &BlockTemplate, included: &[Txid]) -> Failing {
         let mut removed = Vec::new();
+        let mut found = Failing::None;
         for id in included {
             let Some(held) = self
                 .held
@@ -2601,18 +2887,38 @@ impl OutOfBand {
             else {
                 continue;
             };
-            if let Verdict::Invalid(reason) = self.propose(&block).await
-                && let Some(payload) = self.held.remove(id)
-            {
-                info!("Dropped held payload {id}: {reason}");
-                self.settle(*id, Fate::Gone);
-                removed.push(payload);
+            match self.propose(&block, PROPOSAL_TIMEOUT).await {
+                Verdict::Valid(_) => {}
+                Verdict::Invalid(reason) => {
+                    if let Some(payload) = self.held.remove(id) {
+                        info!("Dropped held payload {id}: {reason}");
+                        self.settle(*id, Fate::Gone);
+                        removed.push(payload);
+                    }
+                }
+                Verdict::NoVerdict(_) => found = Failing::Unknown,
+                Verdict::TooSlow => {
+                    self.rest_after(PROPOSAL_TIMEOUT);
+                    found = Failing::Unknown;
+                }
             }
         }
-        let dropped_one = !removed.is_empty();
+        if !removed.is_empty() {
+            found = Failing::Dropped;
+        }
         self.after_removal(&removed).await;
-        dropped_one
+        found
     }
+}
+
+/// What the checks of a block's payloads, each alone, found.
+enum Failing {
+    /// Some fail, and were dropped.
+    Dropped,
+    /// None fails.
+    None,
+    /// The node gave no verdict on some, and none of the others fails.
+    Unknown,
 }
 
 /// The refusal of a payload that pays `fee`, less than `claim` says.

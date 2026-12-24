@@ -11,9 +11,11 @@
 //! counted: a coinbase may claim less than the block allows, never more.
 //! So one call proves the payload valid and its fee real. The subsidy is
 //! the template's coinbase value less the fees it lists
-//! ([`BlockTemplate::subsidy`]). A proposal of a whole template with every
-//! held payload, its coinbase claiming the template's whole coinbase value,
-//! checks that they also hold together.
+//! ([`BlockTemplate::subsidy`]). A Template Provider lists none, so on its
+//! template the coinbase claims the payload's fee alone, which shows nothing
+//! about that fee. A proposal of a whole template with every held payload,
+//! its coinbase claiming the template's whole coinbase value, checks that
+//! they also hold together, and then every fee is proved.
 
 use crate::stratum::work::block_template::BlockTemplate;
 use crate::stratum::work::error::WorkError;

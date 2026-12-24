@@ -7,15 +7,15 @@
 use super::*;
 
 /// What the service has told.
-struct Heard {
-    settled: mpsc::UnboundedReceiver<Settled>,
-    tip: watch::Receiver<Option<Tip>>,
-    mined: mpsc::UnboundedReceiver<MinedPayload>,
+pub struct Heard {
+    pub settled: mpsc::UnboundedReceiver<Settled>,
+    pub tip: watch::Receiver<Option<Tip>>,
+    pub mined: mpsc::UnboundedReceiver<MinedPayload>,
 }
 
 impl Heard {
     /// The payloads settled since the last call, in order.
-    fn fates(&mut self) -> Vec<(Txid, Fate)> {
+    pub fn fates(&mut self) -> Vec<(Txid, Fate)> {
         let mut fates = Vec::new();
         while let Ok(Settled { id, fate }) = self.settled.try_recv() {
             fates.push((id, fate));
@@ -24,25 +24,33 @@ impl Heard {
     }
 }
 
-/// Listen to `service`.
-fn listen(service: &mut OutOfBand) -> Heard {
+/// Where a service tells its news, and what is heard there.
+pub fn news() -> (News, Heard) {
     let (settled, settled_rx) = mpsc::unbounded_channel();
     let (tip, tip_rx) = watch::channel(None);
     let (mined, mined_rx) = mpsc::unbounded_channel();
-    service.send_news_to(News {
+    let news = News {
         settled,
         tip,
         mined,
-    });
-    Heard {
+    };
+    let heard = Heard {
         settled: settled_rx,
         tip: tip_rx,
         mined: mined_rx,
-    }
+    };
+    (news, heard)
+}
+
+/// Listen to `service`.
+pub fn listen(service: &mut OutOfBand) -> Heard {
+    let (news, heard) = news();
+    service.send_news_to(news);
+    heard
 }
 
 /// A listened-to service on block 200 whose node has coins 1 to 3.
-async fn on_block_200(
+pub async fn on_block_200(
     settings: OutOfBandSettings,
 ) -> (Arc<FakeNode>, OutOfBand, mpsc::Receiver<NotifyCmd>, Heard) {
     let node = Arc::new(
@@ -59,8 +67,18 @@ async fn on_block_200(
 }
 
 /// A spend of coin `seed` that pays [`FEE`].
-fn spend(seed: u8) -> Payload {
-    Payload::from_transactions(vec![tx(&[coin(seed, 0)], &[1_000])]).unwrap()
+pub fn spend(seed: u8) -> Payload {
+    leaving(coin(seed, 0), 1_000)
+}
+
+/// A spend of `spent` that leaves `left` of it.
+pub fn leaving(spent: OutPoint, left: u64) -> Payload {
+    Payload::from_transactions(vec![tx(&[spent], &[left])]).unwrap()
+}
+
+/// Hand `payload` in to stay on this node.
+pub async fn submit_here(service: &mut OutOfBand, payload: &Payload) -> Result<Accepted, Refused> {
+    submit_payload(service, payload.clone(), Route::Local, None).await
 }
 
 const FEE: u64 = COIN_VALUE - 1_000;
@@ -90,14 +108,17 @@ async fn every_tip_is_told_and_its_end() {
     assert_eq!(first.next_height, 201);
     assert_eq!(first.reward, 312_500_000);
     assert_eq!(first.interval, Duration::from_secs(600));
+    assert_eq!(first.largest_payload, 31_998_919);
     assert_eq!(first.commits, Vec::new());
 
     let payload = tx(&[coin(1, 0)], &[1_000]);
     let note = note_for(&payload, 210);
     block_with_commits(&node, 201, vec![commit_tx(coin(9, 0), note, 10_000)]);
+    service.settings.coinbase_size.set(2_370);
     on_block(&mut service, 201).await;
     let second = heard.tip.borrow_and_update().clone().unwrap();
     assert_eq!(second.next_height, 202);
+    assert_eq!(second.largest_payload, 31_998_919 - 2_370);
     assert_eq!(second.commits.len(), 1);
     assert_eq!(second.commits[0].note, note);
     assert_eq!(second.commits[0].burned, 10_000);
@@ -488,7 +509,7 @@ fn package() -> Payload {
 }
 
 /// A service on block 200 that holds [`package`].
-async fn holding_a_package() -> (
+pub async fn holding_a_package() -> (
     Arc<FakeNode>,
     OutOfBand,
     mpsc::Receiver<NotifyCmd>,

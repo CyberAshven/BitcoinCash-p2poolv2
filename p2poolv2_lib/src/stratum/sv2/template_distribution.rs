@@ -44,7 +44,8 @@
 //! A block found on a provided template goes back with `SubmitSolution`.
 //! The protocol has no reply to it, so whenever the provider cannot take the
 //! solution (its connection is gone, or the coinbase does not fit the
-//! message) the block goes to the node over RPC instead.
+//! message) the block goes to the node over RPC instead. So does a block with
+//! out-of-band transactions, which the provider does not know.
 //!
 //! The coinbase is the share chain's: version 2, input sequence `0xfffffffe`
 //! and lock time height - 1, which peers check when they validate a share. A

@@ -79,6 +79,8 @@ pub(crate) mod test_support;
 /// The ways in to a running service, for the API.
 #[derive(Debug, Clone)]
 pub struct OutOfBandHandles {
+    /// The most inputs the service takes in one payload.
+    pub max_inputs: usize,
     /// The service alone: what is sent here stays on this node.
     pub service: service::OutOfBandHandle,
     /// The service and then the pool: what is sent here is announced.

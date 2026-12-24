@@ -24,21 +24,44 @@ fn unchecked(seed: u8, seen: u64) -> Unchecked {
     }
 }
 
+/// [`waiting`], remembered since its coin was found spent, `after` seconds
+/// from now.
+fn spent(seed: u8, fee: u64, seen: u64, after: u64) -> Waiting {
+    Waiting {
+        spent: Some(Spent {
+            coin: coin(seed, 0),
+            ticks: 600,
+            at: Instant::now() + Duration::from_secs(after),
+        }),
+        ..waiting(seed, fee, seen)
+    }
+}
+
 /// The size of one test payload: every one here has one input and one
 /// output, so all are the same size.
 fn size() -> u64 {
     waiting(1, 0, 0).payload.payload.size()
 }
 
+/// A store with room for `count` payloads that wait, and as many remembered
+/// for a spent coin.
+fn room_for(count: u64) -> WaitingSet {
+    WaitingSet::new(count * size(), count * size())
+}
+
+fn id_of(waiting: &Waiting) -> Txid {
+    waiting.payload.payload.id()
+}
+
 #[test]
 fn the_waiting_store_takes_up_to_its_cap_and_not_a_byte_more() {
     // Exactly two payloads fit.
-    let mut set = WaitingSet::new(2 * size());
+    let mut set = WaitingSet::new(2 * size(), 0);
     assert!(set.keep(waiting(1, 1_000, 0)).is_empty());
     assert!(set.keep(waiting(2, 2_000, 1)).is_empty());
     assert_eq!(set.bytes(), 2 * size());
     // One byte less and the third pushes out the one paying least.
-    let mut set = WaitingSet::new(3 * size() - 1);
+    let mut set = WaitingSet::new(3 * size() - 1, 0);
     set.keep(waiting(1, 1_000, 0));
     set.keep(waiting(2, 2_000, 1));
     let cheapest = waiting(3, 500, 2).payload.payload.id();
@@ -46,9 +69,51 @@ fn the_waiting_store_takes_up_to_its_cap_and_not_a_byte_more() {
     assert_eq!(set.len(), 2);
 }
 
+/// What it pays does not count: the newest may just have been mined, in a
+/// block whose template is still to come.
+#[test]
+fn past_their_cap_the_payload_spent_first_is_forgotten() {
+    let first = spent(1, 9_000, 0, 1);
+    let kept = [spent(2, 2_000, 1, 2), spent(3, 1_000, 2, 3)];
+    let mut exact = WaitingSet::new(0, 3 * size());
+    let mut short = WaitingSet::new(0, 3 * size() - 1);
+    for set in [&mut exact, &mut short] {
+        assert!(set.keep(kept[0].clone()).is_empty());
+        assert!(set.keep(first.clone()).is_empty());
+    }
+    assert!(exact.keep(kept[1].clone()).is_empty());
+    assert_eq!(short.keep(kept[1].clone()), vec![id_of(&first)]);
+    assert_eq!((exact.bytes(), short.bytes()), (3 * size(), 2 * size()));
+}
+
+/// A public transaction can take a coin of all that is held, and pushes
+/// nothing out that waits to be mined.
+#[test]
+fn payloads_with_a_spent_coin_and_those_that_wait_take_no_room_from_each_other() {
+    let mut set = room_for(1);
+    let (waits, remembered) = (waiting(1, 1_000, 0), spent(2, 9_000, 1, 0));
+    assert!(set.keep(waits.clone()).is_empty());
+    assert!(set.keep(remembered.clone()).is_empty());
+    assert_eq!(set.bytes(), 2 * size());
+    let dearer = waiting(3, 2_000, 2);
+    assert_eq!(set.keep(dearer), vec![id_of(&waits)]);
+    assert_eq!(set.keep(spent(4, 1_000, 3, 1)), vec![id_of(&remembered)]);
+    assert_eq!((set.len(), set.bytes()), (2, 2 * size()));
+}
+
+/// The bytes go with a payload when it loses its coin.
+#[test]
+fn a_payload_that_loses_its_coin_makes_room_for_one_that_waits() {
+    let mut set = room_for(1);
+    set.keep(waiting(1, 1_000, 0));
+    assert!(set.keep(spent(1, 1_000, 0, 0)).is_empty());
+    assert!(set.keep(waiting(2, 500, 1)).is_empty());
+    assert_eq!(set.len(), 2);
+}
+
 #[test]
 fn a_full_waiting_store_forgets_the_payload_paying_least_per_byte() {
-    let mut set = WaitingSet::new(2 * size());
+    let mut set = room_for(2);
     let low = waiting(1, 1_000, 0);
     let low_id = low.payload.payload.id();
     set.keep(low);
@@ -61,7 +126,7 @@ fn a_full_waiting_store_forgets_the_payload_paying_least_per_byte() {
 
 #[test]
 fn at_the_same_fee_the_latest_seen_waiting_payload_is_forgotten() {
-    let mut set = WaitingSet::new(2 * size());
+    let mut set = room_for(2);
     set.keep(waiting(1, 1_000, 0));
     set.keep(waiting(2, 1_000, 1));
     let latest = waiting(3, 1_000, 2);
@@ -71,26 +136,22 @@ fn at_the_same_fee_the_latest_seen_waiting_payload_is_forgotten() {
 
 #[test]
 fn keeping_a_waiting_payload_again_replaces_it_and_counts_its_bytes_once() {
-    let mut set = WaitingSet::new(DEFAULT_MAX_WAITING_BYTES);
+    let mut set = room_for(2);
     set.keep(waiting(1, 1_000, 0));
-    let mut again = waiting(1, 1_000, 0);
-    again.spent = Some(Spent {
-        coin: coin(1, 0),
-        ticks: 600,
-        at: Instant::now(),
-    });
-    set.keep(again);
+    set.keep(spent(1, 1_000, 0, 0));
     assert_eq!(set.len(), 1);
     assert_eq!(set.bytes(), size());
-    let id = waiting(1, 1_000, 0).payload.payload.id();
-    assert!(set.get_mut(&id).unwrap().spent.is_some());
+    let id = id_of(&waiting(1, 1_000, 0));
+    assert!(set.get(&id).unwrap().spent.is_some());
+    set.note_look(&id, "tip");
+    assert_eq!(set.get(&id).unwrap().looked_at.as_deref(), Some("tip"));
     assert!(set.remove(&id).is_some());
     assert_eq!(set.bytes(), 0);
 }
 
 #[test]
 fn second_looks_take_waiting_payloads_first_seen_first_then_by_fee() {
-    let mut set = WaitingSet::new(DEFAULT_MAX_WAITING_BYTES);
+    let mut set = room_for(3);
     let later = waiting(1, 9_000, 5);
     let first_low = waiting(2, 1_000, 3);
     let first_high = waiting(3, 2_000, 3);
@@ -108,24 +169,37 @@ fn second_looks_take_waiting_payloads_first_seen_first_then_by_fee() {
 /// A payload remembered in case a reorg brings its coin back takes no room.
 #[test]
 fn a_payload_whose_coin_is_spent_does_not_wait_for_room() {
-    let mut set = WaitingSet::new(10 * size());
-    let mut spent = waiting(1, 3_000, 0);
-    spent.spent = Some(Spent {
-        coin: coin(1, 0),
-        ticks: 0,
-        at: Instant::now(),
-    });
-    set.keep(spent);
+    let mut set = room_for(10);
+    set.keep(spent(1, 3_000, 0, 0));
     set.keep(waiting(2, 1_000, 1));
     let fees: Vec<u64> = set.for_room().map(|held| held.fee).collect();
     assert_eq!(fees, vec![1_000]);
     assert_eq!(set.len(), 2);
 }
 
+/// One remembered for a spent coin stays: it lost another one before.
+#[test]
+fn only_payloads_that_wait_for_room_leave_with_a_coin_they_spend() {
+    let mut set = room_for(3);
+    let lost = [waiting(1, 1_000, 0), waiting(2, 1_000, 1)];
+    for payload in &lost {
+        set.keep(payload.clone());
+    }
+    set.keep(waiting(3, 1_000, 2));
+    set.keep(spent(4, 1_000, 3, 0));
+    let removed: Vec<Txid> = set
+        .remove_spending(&HashSet::from([coin(2, 0), coin(1, 0), coin(4, 0)]))
+        .iter()
+        .map(|payload| payload.payload.id())
+        .collect();
+    assert_eq!(removed, lost.each_ref().map(id_of));
+    assert_eq!((set.len(), set.bytes()), (2, 2 * size()));
+}
+
 /// A block that mines a payload takes it out, and its bytes with it.
 #[test]
 fn what_a_block_mined_no_longer_waits() {
-    let mut waiting_payloads = WaitingSet::new(10 * size());
+    let mut waiting_payloads = room_for(10);
     let ids: Vec<Txid> = (1..=3)
         .map(|seed| {
             let waiting = waiting(seed, 1_000, u64::from(seed));
@@ -190,17 +264,11 @@ fn one_that_got_no_verdict_again_goes_behind_the_others() {
 
 #[test]
 fn conflicting_unspent_skips_spent_waiting_payloads() {
-    let mut set = WaitingSet::new(DEFAULT_MAX_WAITING_BYTES);
+    let mut set = room_for(2);
     let unspent = waiting(1, 10_000, 0);
-    let unspent_id = unspent.payload.payload.id();
-    let mut spent_entry = waiting(2, 10_000, 1);
-    spent_entry.spent = Some(Spent {
-        coin: coin(2, 0),
-        ticks: 600,
-        at: Instant::now(),
-    });
+    let unspent_id = id_of(&unspent);
     set.keep(unspent);
-    set.keep(spent_entry);
+    set.keep(spent(2, 10_000, 1, 0));
 
     let rival = Payload::from_transactions(vec![
         tx(&[coin(1, 0)], &[2_000]),
@@ -274,7 +342,7 @@ fn unchecked_set_spending_finds_payloads_spending_the_coins() {
     set.keep(second);
 
     let matches: Vec<Txid> = set
-        .spending(&[coin(1, 0), coin(9, 0)])
+        .spending(&HashSet::from([coin(1, 0), coin(9, 0)]))
         .map(|entry| entry.payload.id())
         .collect();
     assert_eq!(matches, vec![first_id]);

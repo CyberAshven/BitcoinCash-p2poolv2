@@ -64,6 +64,7 @@ fn tip(next_height: u32, commits: Vec<Commit>) -> Option<Tip> {
         next_height,
         reward: 312_500_000,
         interval: Duration::from_secs(60),
+        largest_payload: 31_998_919,
         commits,
     })
 }
@@ -419,6 +420,25 @@ fn a_note_out_of_bounds_is_ignored() {
         assert_eq!(!actions.is_empty(), is_fetched, "{claim:?}");
         // The peer did nothing wrong: nodes set their own bounds.
         assert!(pool.book.peers.contains_key(&peer));
+    }
+}
+
+/// What the next block has no room for is refused here, so its bytes are not
+/// fetched.
+#[test]
+fn a_note_for_more_than_the_next_block_holds_is_ignored() {
+    let payload = payload(1);
+    let size = payload.size();
+    for (largest_payload, is_fetched) in [(size, true), (size - 1, false)] {
+        let mut pool = Pool::new();
+        let small = tip(NEXT, Vec::new()).map(|tip| Tip {
+            largest_payload,
+            ..tip
+        });
+        pool.book.on_tip(small, pool.now);
+        let peer = pool.peers(1)[0];
+        let actions = pool.note(peer, &signed(claim(&payload, size), 1));
+        assert_eq!(!actions.is_empty(), is_fetched);
     }
 }
 

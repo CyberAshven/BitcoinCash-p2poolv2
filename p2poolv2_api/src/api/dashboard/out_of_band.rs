@@ -35,6 +35,7 @@ use p2poolv2_lib::out_of_band::envelope::Note;
 use p2poolv2_lib::out_of_band::notes::book::OWN_NOTE_BLOCKS;
 use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, NotesStatus, Submitted};
 use p2poolv2_lib::out_of_band::payload::Payload;
+use p2poolv2_lib::out_of_band::rules::DEFAULT_MAX_INPUTS;
 use p2poolv2_lib::out_of_band::service::{Quote, Refused};
 use p2poolv2_lib::store::mined_payload::PoolIncome;
 use serde::Deserialize;
@@ -328,6 +329,10 @@ async fn answer(
         site: site(state),
         pool_block_every: pool_block_every(dashboard).await,
         extra_fees: extra_fees(state, is_operator).await,
+        max_inputs: state
+            .out_of_band
+            .as_ref()
+            .map_or(DEFAULT_MAX_INPUTS, |out_of_band| out_of_band.max_inputs),
         reader,
         filled,
         outcome,

@@ -39,7 +39,7 @@ pub(super) fn form(view: &TransactionView, terms: Option<&Terms>) -> Html {
     };
     html! {
         form.transaction-form method="post" action=(PAGE) {
-            (paste_box(transactions))
+            (paste_box(transactions, view.max_inputs))
             @if let Some((signature, until)) = voucher {
                 input type="hidden" name="signature" value=(signature);
                 input type="hidden" name="until" value=(until);

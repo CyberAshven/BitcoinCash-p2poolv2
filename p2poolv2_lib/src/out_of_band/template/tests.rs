@@ -5,7 +5,7 @@
 use super::*;
 use crate::out_of_band::bar::Route;
 use crate::out_of_band::test_support::{
-    coin, held, p2pkh_unlock, small_template, template, tx, tx_with,
+    coin, held, p2pkh_unlock, small_template, template, tx, tx_of_size, tx_with,
 };
 use crate::stratum::work::block_template::LightJob;
 use bitcoin::ScriptBuf;
@@ -48,26 +48,53 @@ fn payloads_go_in_canonical_order_and_raise_the_coinbase_value() {
     assert_eq!(order, sorted);
 }
 
+/// A parent that pays 1,000 and its two children, which pay 2,000 and 5,000.
+fn parent_with_two_children() -> HeldPayload {
+    let parent = tx(&[coin(1, 0)], &[3_000, 6_000]);
+    let child = |vout: u32| tx(&[OutPoint::new(parent.compute_txid(), vout)], &[1_000]);
+    let transactions = vec![parent.clone(), child(0), child(1)];
+    HeldPayload {
+        fees: vec![1_000, 2_000, 5_000],
+        ..held(transactions, 8_000, Route::Note, 0)
+    }
+}
+
 #[test]
-fn a_package_fee_rides_on_its_last_transaction() {
-    let parent = tx(&[coin(1, 0)], &[9_000]);
-    let child = tx(
-        &[bitcoin::OutPoint::new(parent.compute_txid(), 0)],
-        &[6_000],
-    );
-    let package = held(vec![parent.clone(), child.clone()], 4_000, Route::Note, 0);
+fn each_transaction_of_a_package_is_listed_with_its_own_fee() {
+    let package = parent_with_two_children();
     let filled = with_payloads(&template(&[]), &[&package], Room::default()).unwrap();
-    let fee_of = |txid: bitcoin::Txid| {
-        filled
-            .template
-            .transactions
-            .iter()
+    let listed = |txid: &Txid| {
+        let mut entries = filled.template.transactions.iter();
+        entries
             .find(|entry| entry.txid == txid.to_string())
             .unwrap()
-            .fee
     };
-    assert_eq!(fee_of(parent.compute_txid()), 0);
-    assert_eq!(fee_of(child.compute_txid()), 4_000);
+    let fees: Vec<u64> = package
+        .payload
+        .txids()
+        .iter()
+        .map(|txid| listed(txid).fee)
+        .collect();
+    assert_eq!(fees, package.fees);
+}
+
+/// The notifier takes the cheapest out of a block that the pool's coinbase
+/// does not fit, and no node checks the block again after that. A coinbase
+/// that still claimed the fee of a child taken out would make it invalid.
+#[test]
+fn a_package_that_loses_a_child_to_a_large_coinbase_claims_only_what_is_left() {
+    let package = parent_with_two_children();
+    let base = template(&[]);
+    let filled = with_payloads(&base, &[&package], Room::default()).unwrap();
+    let fees_without = |bytes: u64| {
+        let trimmed = filled.template.without_cheapest_transactions(bytes);
+        trimmed.unwrap().coinbasevalue - base.coinbasevalue
+    };
+    let child = package.payload.transactions()[1].total_size() as u64;
+    assert_eq!(fees_without(1), 6_000);
+    assert_eq!(fees_without(child), 6_000);
+    // Both children are gone, and the parent alone is left.
+    assert_eq!(fees_without(child + 1), 1_000);
 }
 
 #[test]
@@ -337,6 +364,71 @@ fn what_makes_way_leaves_its_sig_checks_too() {
     assert!(with_payloads(&base, &[&over], Room::default()).is_none());
 }
 
+/// One payload of a template may be tried with fewer SigChecks than its bytes
+/// allow. The next needs all of its own from what makes way for it.
+#[test]
+fn behind_a_tried_payload_another_goes_in_once_enough_sig_checks_make_way() {
+    for (freed, are_in) in [(3, 1), (4, 2)] {
+        let mut base = full_template(&three_public(), 0);
+        base.sigoplimit = 2 + u64::from(freed);
+        for transaction in &mut base.transactions {
+            if transaction.fee == 200 {
+                transaction.sigops = freed;
+            }
+        }
+        let [first, second] = [as_large(4, 500), as_large(5, 400)];
+        let filled = with_payloads(&base, &[&first, &second], Room::default()).unwrap();
+        assert_eq!(filled.included.len(), are_in, "{freed}");
+        assert_eq!(filled.tried, Some((first.payload.id(), 1)));
+    }
+}
+
+/// [`Room`] beside a pool coinbase of `coinbase` bytes.
+fn beside(coinbase: u64) -> Room {
+    Room {
+        coinbase,
+        ..Room::default()
+    }
+}
+
+/// Three public transactions of 2,000 bytes, paying 100, 300 and 200, in a
+/// block they fill but for the 1,000 bytes the node leaves for a coinbase.
+fn full_of_large_ones() -> BlockTemplate {
+    let public = [(1, 100), (2, 300), (3, 200)].map(|(seed, fee)| (tx_of_size(seed, 2_000), fee));
+    full_template(&public, 0)
+}
+
+/// Such a payload, paying `fee`.
+fn large_one(fee: u64) -> HeldPayload {
+    held(vec![tx_of_size(4, 2_000)], fee, Route::Note, 0)
+}
+
+/// The block has room for this coinbase, so without a payload all three stay.
+#[test]
+fn a_payload_beside_a_coinbase_that_fits_pays_for_all_that_makes_way() {
+    let base = full_of_large_ones();
+    assert!(with_payloads(&base, &[&large_one(300)], beside(1_000)).is_none());
+    let filled = with_payloads(&base, &[&large_one(301)], beside(1_000)).unwrap();
+    assert_eq!(filled.template.coinbasevalue, base.coinbasevalue + 1);
+    assert_eq!(filled.template.transactions.len(), 2);
+}
+
+/// One byte more, and the notifier takes the cheapest out for the coinbase
+/// with or without a payload. The payload has to beat the one after it.
+#[test]
+fn a_payload_does_not_pay_for_what_the_coinbase_pushes_out_in_any_case() {
+    let base = full_of_large_ones();
+    let without = base.without_cheapest_transactions(1 + TRIMMED_TEMPLATE_SPARE);
+    assert_eq!(without.unwrap().coinbasevalue, base.coinbasevalue - 100);
+    assert!(with_payloads(&base, &[&large_one(200)], beside(1_001)).is_none());
+    let filled = with_payloads(&base, &[&large_one(201)], beside(1_001)).unwrap();
+    assert_eq!(
+        filled.template.coinbasevalue,
+        base.coinbasevalue - 100 - 200 + 201
+    );
+    assert_eq!(filled.template.transactions.len(), 2);
+}
+
 /// A Template Provider's template: no fee and no SigChecks listed.
 fn provided(transactions: &[(Transaction, u64)]) -> BlockTemplate {
     let mut provided = template(transactions);
@@ -370,7 +462,9 @@ fn a_providers_transactions_never_make_way_and_its_coinbase_room_stays_free() {
     base.sizelimit -= 1;
     assert!(with_payloads(&base, &[&payload], Room::default()).is_none());
     base.sizelimit = 200_000;
-    assert_eq!(largest_payload(&base), 200_000 - room);
+    // The provider left enough for a coinbase of 64,535 bytes and 1,000 more.
+    assert_eq!(largest_payload(&base, 64_535), 200_000 - room);
+    assert_eq!(largest_payload(&base, 64_536), 200_000 - room - 1);
 }
 
 #[test]
@@ -493,17 +587,17 @@ fn a_block_as_small_as_chipnets_takes_a_full_package_without_trying_it() {
 /// What a block can hold it takes, and [`largest_payload`] says how much.
 #[test]
 fn the_largest_payload_goes_into_an_empty_block_and_not_with_one_byte_more() {
-    let sized = |pad: usize| {
-        let transaction = tx_with(&[coin(1, 0)], &p2pkh_unlock(0x41), &[1_000], pad);
-        held(vec![transaction], 1_000, Route::Note, 0)
-    };
-    let base = small_template(&[]);
-    let beside_pad = sized(100_000).payload.size() - 100_000;
-    let pad = usize::try_from(largest_payload(&base) - beside_pad).unwrap();
-    let largest = sized(pad);
-    assert_eq!(largest.payload.size(), 198_919);
-    assert!(with_payloads(&base, &[&largest], Room::default()).is_some());
-    assert!(with_payloads(&base, &[&sized(pad + 1)], Room::default()).is_none());
+    // Before the first job the pool's coinbase is not known, and the node's
+    // 1,000 bytes are left free. Then it is the coinbase and 1,000 bytes.
+    for (coinbase, most) in [(0, 198_919), (2_370, 196_549)] {
+        let base = small_template(&[]);
+        let is_in = |size: usize| {
+            let payload = held(vec![tx_of_size(1, size)], 1_000, Route::Note, 0);
+            with_payloads(&base, &[&payload], beside(coinbase)).is_some()
+        };
+        assert_eq!(largest_payload(&base, coinbase), most as u64);
+        assert!(is_in(most) && !is_in(most + 1), "{coinbase}");
+    }
 }
 
 #[test]

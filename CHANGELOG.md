@@ -174,16 +174,16 @@ genesis re-pin.
   plus three times its expected cost in orphan risk over two hops, from its
   size and measured check time. Held transactions go into templates in
   canonical order within one block's room (20 transactions and one second of
-  check time by default, a slower one alone), and a whole-block proposal runs
-  whenever the tip or the held set changes. When public transactions fill the
-  block, the cheapest of them make way for a held one that pays more than they
-  do together; a Template Provider's never do, since it does not say what they
-  pay. SigChecks are counted at the most
+  check time by default, a slower one alone), beside the pool's own coinbase,
+  and a whole-block proposal runs whenever the tip or the held set changes.
+  When public transactions fill the block, the cheapest of them make way for a
+  held one that pays more than they do together; a Template Provider's never
+  do, since it does not say what they pay. SigChecks are counted at the most
   a transaction's bytes allow, and one transaction of each template may go
-  over what is left, where the proposal decides, so blocks as small as
-  chipnet's take them too. The plain template goes out at
-  once and the filled one when its check is back, or at once when no new check
-  is needed. The public mempool wins: a held
+  over what is left, where the proposal decides, again whenever a template
+  leaves fewer, so blocks as small as chipnet's take them too. The plain
+  template goes out at once and the filled one when its check is back, or at
+  once when no new check is needed. The public mempool wins: a held
   transaction whose coin is spent elsewhere, seen on BCHN's `rawtx` feed
   (`zmqpubrawtx`), on a coin lookup at every template or in a template, is
   dropped, new jobs without it go out at once and the job tracker forgets
@@ -193,12 +193,14 @@ genesis re-pin.
   100 one-minute blocks, and known for two hours) holds it again at once.
   The bar's block interval follows the one-minute switch by median time
   past. A transaction that passed every check but finds the store full of
-  ones paying as much per byte or more, is pushed out by one paying more,
-  or is dropped for a spent coin waits (8 MB, `max_waiting_bytes`) and is
-  held once there is room or a reorg brings the coin back; `POST
-  /out_of_band` answers `placed: "waiting"` for it. One the node gave no
-  verdict on is kept (8 MB, `max_unchecked_bytes`) and checked again with
-  the next template, at most one unanswered check per template. When a
+  ones paying as much per byte or more, or is pushed out by one paying more,
+  waits (8 MB, `max_waiting_bytes`) and is held once there is room; `POST
+  /out_of_band` answers `placed: "waiting"` for it. One dropped for a spent
+  coin is remembered beside those, up to `max_held_bytes`, and held again when
+  a reorg brings the coin back. One the node gave no verdict on is kept (8 MB,
+  `max_unchecked_bytes`) and checked again with the next template, at most one
+  unanswered check per template and none for three times as long as the node
+  gave no answer; one it cannot check in 10 seconds is refused. When a
   public payment spends a P2PKH coin a held or waiting transaction spends,
   the double-spend proof of the two goes to the node as a peer over
   `[stratum] node_p2p_address` (`double_spend_proof_message`, default

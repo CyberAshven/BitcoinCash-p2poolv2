@@ -108,7 +108,8 @@ pub struct BlockTemplate<T = TemplateTransaction> {
     )]
     pub default_witness_commitment: Option<String>,
     /// Set when a Stratum V2 Template Provider sent this template: a block
-    /// found on it goes back to that provider with `SubmitSolution`. Never
+    /// found on it goes back to that provider with `SubmitSolution`, or to
+    /// the node over RPC once the pool has changed its transactions. Never
     /// part of a node's JSON template.
     #[serde(skip)]
     pub provided: Option<ProvidedTemplate>,

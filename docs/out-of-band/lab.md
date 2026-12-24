@@ -1,8 +1,10 @@
 # Lab results
 
 What toorik2's regtest lab proved for the envelope path, with the measured
-numbers. Everything on this page but the section on
-[the lab in Rust](#the-lab-in-rust) comes from
+numbers. Everything on this page but the sections on
+[the lab in Rust](#the-lab-in-rust), [the runs on
+chipnet](#on-chipnet-24-december-2026) and [blocks as large as
+mainnet's](#in-blocks-as-large-as-mainnets) comes from
 [gitlab.com/layer1-cash-group/bch-relay-envelope](https://gitlab.com/layer1-cash-group/bch-relay-envelope)
 at `main` `dddc9e9` (11 December 2026) unless it says otherwise. Run it again
 before relying on a number, and update this page with the new commit.
@@ -55,13 +57,75 @@ transaction profiles with ten-minute and one-minute blocks, from the
 service's own formula. It replaces `cost_bar.py`.
 
 The same rules run as integration tests against one node
-(`p2poolv2_tests/src/out_of_band_regtest_test.rs`), one of them with two pool
-nodes that pass each other a note's payload and an envelope's, and the
-nightly run does both on BCHN.
+(`p2poolv2_tests/src/out_of_band_regtest_test.rs`), some of them with two pool
+nodes that pass each other transactions, and the nightly run does both on
+BCHN.
 
 Not ported: chunks, which the design dropped; the offline cases and fuzz runs,
 whose rules the service's unit tests cover one step either side of each
 limit; and the Knuth runs, which wait for a Knuth with block proposals.
+
+## On chipnet (24 December 2026)
+
+Five transactions that a BCHN v29.2.1 node with its default policy refuses to
+relay, each sent another way, were mined by the pool in blocks 388,927 and
+388,940. Two pool nodes of the release build of `b992500d` ran on one host
+over the public chipnet, with BCHN behind them for templates and block
+proposals, and one ASIC of about 1.7 TH/s mined on the first. Both were test
+nodes with keys of their own.
+
+| Transaction | Bytes | What BCHN says | Way in | Fee (sats) | Block |
+|---|---|---|---|---|---|
+| Output of one satoshi | 219 | `dust` | Fast: the key of the node announces it | 4,674,988 | 388,927 |
+| Document and the child that pays for it | 60,185 | `oversize-op-return` | Private: another miner checks it and announces it with his own key | 4,677,754 | 388,927 |
+| Proof checked in script | 108,887 | `tx-size` | The page of a public node, by a miner without a node: a line signed in the wallet that owns his shares | 4,910,683 | 388,940 |
+| Data output of 5 kB | 5,000 | `oversize-op-return` | The same page, by someone without shares: an output pays the relayer 5,000 sats | 4,372,594 | 388,927 |
+| Data output of 120 kB | 120,000 | `tx-size` | The same page, by someone without shares: an envelope | 10,768,230 | 388,927 |
+
+Transaction ids, in the same order:
+
+- `b204acd9d18236602e0460cf712aec3ece8b8f5275457d3070a57f28f22dcd26`
+- `3ea51d8972aba9faa581fcf4e794dc8ff88555bb143be4e51a0fd9383931ed95`, `c12052b7b8aba89cb879f46ffda5bbde577d3c397248c77346f566f7f1fc9812`
+- `6f31cd0fca237d7131f7193f2f78194adc0550dd8717498eb865d4a36ed51a08`
+- `0b8bcdd022afb9f382949c6ae9d0833f188d0e5d76a9cd36233b64a58c44184b`
+- `19e5c97d36dc834e95f20e3e835f4e80bc0820e0323b839f752a1dcf6e583d96`
+
+The commit of the envelope is `8cd36676dfa16d8b9cccaab0712adba6ce0dbfa60137412d05a78841d14fd018`,
+243 bytes, and burns 120,000 sats. The fees are 1.5 times the least the node
+asked for. The two blocks are 199,050 and 198,260 bytes, of the 200,000 a
+chipnet block may have. A Knuth node that took no part has both in its chain,
+with every one of these transactions.
+
+It took three runs that day. Each of the first two found a fault that regtest
+had not shown, since the blocks there were never small or full:
+
+- The first mined none of them. Each was counted at 3,000 SigChecks, the most
+  consensus allows a transaction, and a chipnet block may run 1,418.
+- The second (`a1d24584`) mined four of five, in blocks 388,831 and 388,856.
+  The fifth, of 108,887 bytes and paying 45 satoshis a byte, stayed out of
+  seven blocks its node found in 34 minutes: public transactions at about one
+  satoshi a byte had taken the room.
+- The third is the one above. The node's cheapest transactions now make way
+  for one that pays more.
+
+## In blocks as large as mainnet's
+
+A mainnet block may have 32,000,000 bytes and run 226,950 SigChecks today, and
+never less than 3,200,000 and 22,695 once blocks come every minute. A chipnet
+block has 200,000 and 1,418. The regtest tests fill a block of each size with
+public transactions, and in each the cheapest make way for a held one that
+pays more, and BCHN takes the block.
+
+Measured on 24 December 2026 with a release build on BCHN v29.2.0, on a
+desktop computer of 8 cores, with 146,779 public transactions of 218 bytes in
+the template and a held one of 900,106 bytes, for which 4,124 of them made way:
+
+| Step | Time |
+|---|---|
+| The node's template goes out as it is | 1 ms |
+| From the transaction handed in to the jobs with it, the node's two checks included | 2.8 s |
+| The next template on the same tip goes out with it | 0.5 s |
+| BCHN takes the block | 2.2 s |
 
 ## The setup
 

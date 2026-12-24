@@ -30,6 +30,8 @@ pub struct HeldPayload {
     pub payload: Payload,
     /// Its fee in satoshis, over the whole package.
     pub fee: u64,
+    /// What each of its transactions pays, in their order.
+    pub fees: Vec<u64>,
     /// How this node first saw it.
     pub route: Route,
     /// How long its proposal took the node to check.

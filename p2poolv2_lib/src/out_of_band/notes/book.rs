@@ -1143,8 +1143,8 @@ impl NoteBook {
     }
 
     /// Whether a payload is worth fetching if `claim` is true of it: it can
-    /// still be mined, has a size a payload may have, and clears the bar if
-    /// its check takes no time.
+    /// still be mined, has a size a payload may have and the next block has
+    /// room for, and clears the bar if its check takes no time.
     fn is_worth_fetching(&self, claim: &Claim) -> bool {
         let Some(tip) = &self.tip else {
             return false;
@@ -1153,6 +1153,7 @@ impl NoteBook {
         expiry_is_open(claim.expiry, tip.next_height)
             && size >= MIN_TRANSACTION_SIZE as u64
             && size <= self.settings.max_payload_bytes
+            && size <= tip.largest_payload
             && claim.fee
                 >= self.settings.bar.bar(
                     size,
@@ -1875,6 +1876,15 @@ impl NoteBook {
             }
             Fate::Gone if matches!(self.outcomes.get(&id), Some((Ok(_), _))) => {
                 self.remember(id, no_longer_kept());
+            }
+            // A reorg undid the block that held it, and it is held again.
+            Fate::Accepted(ref accepted)
+                if matches!(
+                    self.outcomes.get(&id),
+                    Some((Err(Refused::AlreadyPublic { .. }), _))
+                ) =>
+            {
+                self.remember_answer(id, Ok(Submitted::announced(accepted.clone())));
             }
             _ => {}
         }

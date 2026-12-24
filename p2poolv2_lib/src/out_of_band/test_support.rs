@@ -140,6 +140,15 @@ pub fn tx(inputs: &[OutPoint], outputs: &[u64]) -> Transaction {
     tx_with(inputs, &p2pkh_unlock(0x41), outputs, 0)
 }
 
+/// A transaction of `size` bytes spending a coin of `seed`.
+pub fn tx_of_size(seed: u8, size: usize) -> Transaction {
+    let padded = |pad: usize| tx_with(&[coin(seed, 0)], &p2pkh_unlock(0x41), &[1_000], pad);
+    let beside_pad = padded(size).total_size() - size;
+    let transaction = padded(size - beside_pad);
+    assert_eq!(transaction.total_size(), size);
+    transaction
+}
+
 /// A commit spending `input`, burning `burned` in its output 0, which
 /// carries `note`, with change after it.
 pub fn commit_tx(input: OutPoint, note: Note, burned: u64) -> Transaction {
@@ -154,11 +163,17 @@ pub fn commit_tx(input: OutPoint, note: Note, burned: u64) -> Transaction {
     commit
 }
 
-/// A held payload of `transactions` paying `fee`, first seen at `seen`.
+/// A held payload of `transactions`, the last of which pays the whole `fee`,
+/// first seen at `seen`.
 pub fn held(transactions: Vec<Transaction>, fee: u64, route: Route, seen: u64) -> HeldPayload {
+    let mut fees = vec![0; transactions.len()];
+    if let Some(last) = fees.last_mut() {
+        *last = fee;
+    }
     HeldPayload {
         payload: Payload::from_transactions(transactions).unwrap(),
         fee,
+        fees,
         route,
         check_time: Duration::from_millis(1),
         seen,

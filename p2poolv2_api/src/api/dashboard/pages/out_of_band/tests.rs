@@ -153,6 +153,7 @@ fn view(outcome: Option<Outcome>) -> TransactionView {
         site: site(),
         pool_block_every: Some(11_400.0),
         extra_fees: Some(extra_fees()),
+        max_inputs: 500,
         reader: Reader::Operator { is_public: false },
         filled: Filled {
             transactions: "0200".to_string(),
@@ -466,13 +467,15 @@ fn what_the_pool_was_not_told_of_says_why() {
     let outcome = sent(Way::Fast, Placed::Held, Some("no template yet"));
     let page = page(&view(Some(outcome)));
     assert!(page.contains("Only this node has it."));
-    assert!(page.contains("The pool was not told. No template yet."));
+    assert!(page.contains("The pool was not told. No template yet. It is mined when a miner"));
+    assert!(page.contains("If the node restarts before that, send it again."));
 }
 
 #[test]
 fn what_is_kept_here_is_not_said_to_be_with_the_pool() {
     let page = page(&view(Some(sent(Way::Local, Placed::Held, None))));
     assert!(page.contains("This node keeps it."));
+    assert!(page.contains("If the node restarts before that, send it again."));
     assert!(!page.contains("The pool has it."));
     assert!(!page.contains("Look again"));
 }

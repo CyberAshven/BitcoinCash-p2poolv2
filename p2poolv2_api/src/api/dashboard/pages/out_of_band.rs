@@ -22,7 +22,6 @@ use p2poolv2_lib::out_of_band::notes::{
     ErrandState, ErrandStatus, NotesStatus, RelayerStatus, Submitted,
 };
 use p2poolv2_lib::out_of_band::payload::{MAX_PACKAGE_TRANSACTIONS, MAX_TRANSACTION_SIZE};
-use p2poolv2_lib::out_of_band::rules::DEFAULT_MAX_INPUTS;
 use p2poolv2_lib::out_of_band::service::{Accepted, OutOfBandStatus, Placed, Refused};
 use p2poolv2_lib::store::mined_payload::PoolIncome;
 
@@ -70,6 +69,8 @@ pub(crate) struct TransactionView {
     pub(crate) pool_block_every: Option<f64>,
     /// None when the service is off.
     pub(crate) extra_fees: Option<ExtraFees>,
+    /// The most inputs this node takes at once.
+    pub(crate) max_inputs: usize,
     pub(crate) reader: Reader,
     pub(crate) filled: Filled,
     /// What came of the last button pressed.
@@ -229,7 +230,7 @@ fn form(view: &TransactionView) -> Html {
     let is_checked = matches!(view.outcome, Some(Outcome::Checked(_)));
     html! {
         form.transaction-form method="post" action=(FORM) {
-            (paste_box(&view.filled.transactions))
+            (paste_box(&view.filled.transactions, view.max_inputs))
             button.btn-primary[!is_checked].outline[is_checked] type="submit" {
                 @if is_checked { "Check it again" } @else { "Check it" }
             }
@@ -238,8 +239,9 @@ fn form(view: &TransactionView) -> Html {
     }
 }
 
-/// The box to paste transactions into, with `transactions` in it.
-fn paste_box(transactions: &str) -> Html {
+/// The box to paste transactions into, with `transactions` in it, on a node
+/// that takes `max_inputs` inputs at once.
+fn paste_box(transactions: &str, max_inputs: usize) -> Html {
     html! {
         label for="transactions" { "Your signed transaction, in hex" }
         textarea #transactions name="transactions" rows="6" spellcheck="false" autocomplete="off"
@@ -247,7 +249,7 @@ fn paste_box(transactions: &str) -> Html {
         p.form-note {
             "Several that belong together go in one after another, the parent first, up to "
             (MAX_PACKAGE_TRANSACTIONS) ". Each may have up to " (fmt_count(MAX_TRANSACTION_SIZE as u64))
-            " bytes, and all of them together up to " (DEFAULT_MAX_INPUTS) " inputs. Every other coin "
+            " bytes, and all of them together up to " (max_inputs) " inputs. Every other coin "
             "they spend must be in a block already."
         }
     }
@@ -502,6 +504,10 @@ fn commit_script(commit: &Note, burn: u64) -> Html {
     }
 }
 
+/// What becomes of a transaction that no other node has.
+const ONLY_HERE: &str = "It is mined when a miner of this node finds a block. If the node restarts \
+                         before that, send it again.";
+
 fn sent_answer(view: &TransactionView, way: Option<Way>, submitted: &Submitted) -> Html {
     let Accepted {
         id, txids, placed, ..
@@ -528,15 +534,12 @@ fn sent_answer(view: &TransactionView, way: Option<Way>, submitted: &Submitted) 
             "wait",
             "Only this node has it.",
             html! {
-                "The pool was not told. " (sentence(reason)) " It is mined when a miner of this node finds "
-                "a block."
+                "The pool was not told. " (sentence(reason)) " " (ONLY_HERE)
             },
         ),
-        (Placed::Held, None) if way == Some(Way::Local) => (
-            "good",
-            "This node keeps it.",
-            html! { "It is mined when a miner of this node finds a block." },
-        ),
+        (Placed::Held, None) if way == Some(Way::Local) => {
+            ("good", "This node keeps it.", html! { (ONLY_HERE) })
+        }
         (Placed::Held, None) if view.is_alone() => (
             "wait",
             "Only this node has it for now.",

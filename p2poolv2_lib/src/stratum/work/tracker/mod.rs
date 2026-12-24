@@ -18,7 +18,7 @@ use bitcoin::pow::CompactTarget;
 use bitcoin::{TxMerkleNode, Txid};
 use dashmap::DashMap;
 use hex::FromHexError;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tracing::debug;
@@ -174,6 +174,23 @@ impl Drop for HeldJob {
     }
 }
 
+/// The size of the pool's coinbase, which the notifier learns for each
+/// template and whoever fills the next one leaves room for. Clones share it.
+#[derive(Debug, Clone, Default)]
+pub struct CoinbaseSize(Arc<AtomicU64>);
+
+impl CoinbaseSize {
+    /// Bytes of the largest coinbase in the newest jobs, 0 before the first.
+    pub fn get(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// It takes `bytes` now.
+    pub fn set(&self, bytes: u64) {
+        self.0.store(bytes, Ordering::Relaxed);
+    }
+}
+
 /// Lock-free job tracker using DashMap for concurrent access.
 #[derive(Debug)]
 pub struct JobTracker {
@@ -206,6 +223,9 @@ pub struct JobTracker {
     share_chain_id: RwLock<Option<ShareChainId>>,
     /// Ids for jobs miners declare, apart from `latest_job_id`.
     declared_job_id: AtomicU64,
+    /// Refreshed on every notify build of a Bitcoin Cash template, also when
+    /// the coinbase is too large for it.
+    coinbase_size: CoinbaseSize,
 }
 
 impl JobTracker {
@@ -224,6 +244,7 @@ impl JobTracker {
             pool_target: RwLock::new(None),
             share_chain_id: RwLock::new(None),
             declared_job_id: AtomicU64::new(DECLARED_JOB_ID_BASE),
+            coinbase_size: CoinbaseSize::default(),
         }
     }
 
@@ -291,6 +312,11 @@ impl JobTracker {
     /// Get job details by job id
     pub fn get_job(&self, job_id: JobId) -> Option<JobDetails> {
         self.job_details.get(&job_id).map(|r| r.clone())
+    }
+
+    /// The size of the coinbase in the newest jobs.
+    pub fn coinbase_size(&self) -> &CoinbaseSize {
+        &self.coinbase_size
     }
 
     /// Record the newest block template's `bits`.
@@ -436,19 +462,22 @@ impl JobTracker {
         if txids.is_empty() {
             return 0;
         }
-        let wanted: std::collections::HashSet<String> =
-            txids.iter().map(|txid| txid.to_string()).collect();
+        let wanted: HashSet<String> = txids.iter().map(|txid| txid.to_string()).collect();
+        // Every miner's job on a template shares it, so each is read once.
+        let mut templates: HashMap<*const BlockTemplate, (Arc<BlockTemplate>, bool)> =
+            HashMap::new();
         let before_count = self.job_details.len();
         self.job_details.retain(|job_id, details| {
-            let keep = !details
-                .blocktemplate
-                .transactions
-                .iter()
-                .any(|transaction| wanted.contains(&transaction.txid));
-            if !keep {
+            let template = &details.blocktemplate;
+            let (_, holds_one) = templates.entry(Arc::as_ptr(template)).or_insert_with(|| {
+                let mut transactions = template.transactions.iter();
+                let holds_one = transactions.any(|held| wanted.contains(&held.txid));
+                (Arc::clone(template), holds_one)
+            });
+            if *holds_one {
                 self.job_shares.remove(job_id);
             }
-            keep
+            !*holds_one
         });
         before_count - self.job_details.len()
     }
@@ -850,6 +879,54 @@ mod tests {
         assert!(tracker.get_job(JobId(2)).is_some());
         assert!(tracker.get_job(JobId(3)).is_some());
         assert_eq!(tracker.forget_jobs_holding(&[dropped]), 0);
+    }
+
+    #[test]
+    fn a_clone_of_the_coinbase_size_follows_it() {
+        let tracker = JobTracker::new();
+        let clone = tracker.coinbase_size().clone();
+        assert_eq!(clone.get(), 0);
+        tracker.coinbase_size().set(2_370);
+        assert_eq!(clone.get(), 2_370);
+    }
+
+    /// Miners' jobs on one template go or stay together, whatever other
+    /// template the jobs between them are on.
+    #[test]
+    fn jobs_that_share_a_template_are_forgotten_together() {
+        let plain: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../../p2poolv2_tests/test_data/gbt/signet/gbt-no-transactions.json"
+        ))
+        .unwrap();
+        let held = crate::test_utils::bch_template_transaction(1);
+        let mut holding = plain.clone();
+        holding.transactions.push(held.clone());
+        // The first two hold it, each a template of its own.
+        let templates = [holding.clone(), holding, plain].map(Arc::new);
+        let tracker = JobTracker::new();
+        for job_id in 0..30 {
+            tracker.insert_job(
+                Arc::clone(&templates[job_id % 3]),
+                String::new(),
+                String::new(),
+                None,
+                TEST_COINBASE_NSECS,
+                vec![],
+                JobId(job_id as u64),
+            );
+        }
+        assert_eq!(
+            tracker.forget_jobs_holding(&[held.txid.parse().unwrap()]),
+            20
+        );
+        for job_id in 0..30 {
+            let is_kept = tracker.get_job(JobId(job_id)).is_some();
+            assert_eq!(is_kept, job_id % 3 == 2, "{job_id}");
+        }
+        assert_eq!(
+            templates.map(|template| Arc::strong_count(&template)),
+            [1, 1, 11]
+        );
     }
 
     #[test]

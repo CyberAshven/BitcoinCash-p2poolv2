@@ -244,7 +244,14 @@ fn build_prepared_notify(
             pays_paying_share_alone.then(|| context.config.bootstrap_address().clone()),
         );
 
-        let trimmed = match builder.bch_block_excess()? {
+        // The out-of-band service leaves this much room in the next template
+        // it fills, so it is told also when the block below fails for want
+        // of it.
+        let fit = builder.bch_coinbase_fit()?;
+        if let Some(fit) = fit {
+            context.tracker.coinbase_size().set(fit.size);
+        }
+        let trimmed = match fit.and_then(|fit| fit.excess) {
             Some(excess) if round < MAX_TEMPLATE_TRIMS => template
                 .without_cheapest_transactions(excess.saturating_add(TRIMMED_TEMPLATE_SPARE)),
             _ => None,
@@ -919,6 +926,8 @@ mod tests {
 
     /// An oversized BCH job withdraws the old work, and the next fitting
     /// template is published with clean_jobs even at the same BCH chain tip.
+    /// Either says how large the coinbase is, so that whoever fills the next
+    /// template can leave room for it.
     #[tokio::test]
     async fn test_start_notify_recovers_after_an_oversized_bch_template() {
         let (template_tx, mut template_rx) = watch::channel(None);
@@ -960,6 +969,8 @@ mod tests {
                     amount,
                 }]))
             });
+        let tracker = start_tracker_actor();
+        let coinbase_size = tracker.coinbase_size().clone();
         let task_handle = tokio::spawn(async move {
             start_notify(
                 notify_rx,
@@ -972,7 +983,7 @@ mod tests {
                 PoolTransactionCache::new(),
                 None,
                 None,
-                start_tracker_actor(),
+                tracker,
             )
             .await;
         });
@@ -991,6 +1002,9 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(template_rx.borrow_and_update().is_some());
+        let size = coinbase_size.get();
+        assert!(size > 0);
+        coinbase_size.set(0);
 
         let mut oversized = template.clone();
         oversized.sizelimit = 81;
@@ -1007,6 +1021,7 @@ mod tests {
             .unwrap();
         assert!(template_rx.borrow_and_update().is_none());
         assert!(!task_handle.is_finished());
+        assert_eq!(coinbase_size.get(), size);
 
         notify_tx
             .send(NotifyCmd::SendToAll {
@@ -1274,6 +1289,12 @@ mod tests {
         let (miner_prefix_length, miner_suffix_length) = miner_params.coinbase_part_lengths();
         assert_eq!(miner_prefix_length, prefix_length);
         assert_eq!(miner_suffix_length, suffix_length + 128);
+        // Whoever fills the next template leaves room for the largest.
+        let node_coinbase_bytes = prefix_length + EXTRANONCE_SEPARATOR.len() + suffix_length;
+        assert_eq!(
+            context.tracker.coinbase_size().get(),
+            node_coinbase_bytes as u64 + 128
+        );
 
         // The header, the count, every transaction and the node's coinbase
         // fill the block to the byte. The trim makes room for the 128 bytes
@@ -1283,7 +1304,6 @@ mod tests {
             .iter()
             .map(|transaction| transaction.data.len() / 2)
             .sum();
-        let node_coinbase_bytes = prefix_length + EXTRANONCE_SEPARATOR.len() + suffix_length;
         template.sizelimit = (80 + 1 + transaction_bytes + node_coinbase_bytes) as u64;
         let full = build_prepared_notify(&Arc::new(template), true, &mut context).unwrap();
         full.for_miner(Some(1_000), Some(&miner)).unwrap().unwrap();

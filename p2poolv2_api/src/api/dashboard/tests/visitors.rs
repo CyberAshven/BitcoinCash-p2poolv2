@@ -55,6 +55,7 @@ impl PublicNode {
             next_height: NEXT,
             reward: 312_500_000,
             interval: Duration::from_secs(600),
+            largest_payload: 31_998_919,
             commits,
         }));
         let notes = &state.out_of_band.as_ref().unwrap().notes;

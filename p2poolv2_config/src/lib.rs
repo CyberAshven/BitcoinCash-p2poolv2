@@ -2188,8 +2188,9 @@ pub struct OutOfBandConfig {
     /// Bytes of held transactions at most.
     #[serde(default = "default_out_of_band_max_held_bytes")]
     pub max_held_bytes: u64,
-    /// Bytes of transactions that passed every check but are not held, at
-    /// most: no room, or a coin found spent that a reorg could bring back.
+    /// Bytes of transactions that passed every check but wait for room, at
+    /// most. Those dropped for a spent coin are remembered beside them, up to
+    /// `max_held_bytes`, in case a reorg brings the coin back.
     #[serde(default = "default_out_of_band_max_held_bytes")]
     pub max_waiting_bytes: u64,
     /// Bytes of transactions the checking node gave no verdict on yet, at

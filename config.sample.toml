@@ -382,10 +382,10 @@ port = 46884
 # them in its templates for their own fee, which PPLNS splits like any other.
 # On by default on a Bitcoin Cash node with template_source "rpc" or "sv2"; off
 # with "rpc_light". Each is checked by a block proposal, must pay at least its
-# cost to the pool (the bar), and is dropped at once if the public mempool
-# spends one of its coins. The dashboard takes them on its page "Get a
-# transaction mined" and the API at POST /out_of_band. See docs/out-of-band/.
-# Every value has a default.
+# cost to the pool (the bar), and is dropped when the public mempool spends one
+# of its coins: at the next template, or at once with zmqpubrawtx (below). The
+# dashboard takes them on its page "Get a transaction mined" and the API at
+# POST /out_of_band. See docs/out-of-band/. Every value has a default.
 # [out_of_band]
 # What this node takes: "balanced", "max_earnings" (for lower fees, and more of
 # them in a block), "careful" (for higher fees, and fewer) or "off".
@@ -394,11 +394,13 @@ port = 46884
 # transaction at once rather than at the next template.
 # zmqpubrawtx = "tcp://127.0.0.1:28332"
 # Check proposals on the first [[submit_nodes]] node, which spares the main
-# lock of the node templates come from.
+# lock of the node templates come from. That node should be near: a check has
+# 10 seconds, with the time its bytes take to get there.
 # check_on_submit_node = true
 # max_held_bytes = 8000000
-# Transactions that passed but wait for room or for a reorg, and those the
-# checking node gave no verdict on yet, each kept up to this many bytes.
+# Transactions that passed but wait for room, and those the checking node gave
+# no verdict on yet, each kept up to this many bytes. Those that lost a coin are
+# remembered beside them for a reorg, up to max_held_bytes.
 # max_waiting_bytes = 8000000
 # max_unchecked_bytes = 8000000
 # max_inputs = 500

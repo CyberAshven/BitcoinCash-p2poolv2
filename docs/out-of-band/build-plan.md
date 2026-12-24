@@ -73,21 +73,19 @@ months.
       times today's hashrate. (PR #297, `cargo payout-sim --scenario ticket`
       and `ticket-load`: 18 hours, 2.4% and 52%, with the pool at 10%.)
 
-## A chipnet trial with no new code
+## A run on chipnet
 
-BCHN's `-acceptnonstdtxn` ("Relay and mine non-standard transactions") is
-allowed on test chains, chipnet included, and refused on mainnet. A P2Pool
-node whose BCHN has it on takes refused transactions into its mempool, and the
-node's normal template mines them. First-seen, no replacement and BCHN's own
-double-spend proofs then come for free. There is no ticket and no bar, which
-is fine where coins are worthless.
-
-- [ ] Set `acceptnonstdtxn=1` on the BCHN behind one chipnet P2Pool node (a
-      restart).
-- [ ] Connect two or more such nodes with `addnode`.
-- [ ] Send a valid non-standard transaction (for example one over 100 kB) and
-      record the P2Pool block that includes it.
-- [ ] Post the txid and block on #194.
+- [x] Five transactions that BCHN refuses to relay, one sent each way the
+      design has (Fast, Private, a line signed in a wallet, paying a relayer,
+      an envelope), mined by the pool on chipnet and in the chains of BCHN and
+      Knuth.
+      (PR #297, 24 December 2026:
+      [Lab results](lab.md#on-chipnet-24-december-2026). It ran with the
+      service itself, on a BCHN with its default policy, so the trial planned
+      here with `-acceptnonstdtxn=1` was not needed.)
+- [x] A full block of chipnet's size, one of mainnet's floor with one-minute
+      blocks (3.2 MB) and one of 32 MB of small transactions, on regtest.
+      (PR #297: [Lab results](lab.md#in-blocks-as-large-as-mainnets).)
 
 ## The out-of-band service
 
@@ -130,9 +128,10 @@ Taking transactions in:
       a full store pushes out only payloads paying less per byte. (PR #297)
 - [x] Stores with caps for payloads waiting and without a verdict, 8 MB
       each. Waiting: passed every check but not held (the store full of
-      payloads paying as much per byte or more, pushed out by one paying
-      more, or a coin found spent, remembered until that spend is final in
-      case a reorg brings the coin back); the lowest fee per byte is
+      payloads paying as much per byte or more, or pushed out by one paying
+      more); the lowest fee per byte is forgotten. Beside them, with a cap of
+      their own: those with a coin found spent, remembered until that spend is
+      final in case a reorg brings the coin back; the one spent first is
       forgotten. Without a verdict: checked again with the next template;
       the oldest is forgotten. Second looks after a new block or when a hold
       ends take only free room, and a template costs at most one look
@@ -151,9 +150,11 @@ Judging a payload:
       round trip. (PR #297)
 - [x] Proposal of coinbase plus payload through `validate_block_proposal`
       (`bitcoindrpc/src/lib.rs`), timed; the time goes into the bar, with no
-      cap per transaction. Preferably on a second node from
-      `[[submit_nodes]]`. (PR #297: on the first submit node when there is
-      one.)
+      cap per transaction but the 10 seconds a check has. Preferably on a
+      second node from `[[submit_nodes]]`. (PR #297: on the first submit node
+      when there is one; tests `a_check_is_timed_from_when_the_node_gets_to_it`
+      and
+      `a_payload_whose_check_takes_too_long_is_refused_and_not_tried_again`.)
 - [x] Packages: parent first, fee over the whole package, one proposal, all or
       nothing, at most 25 transactions. (PR #297)
 - [x] Two payloads on one coin handed to one node: the first seen holds.
@@ -188,7 +189,9 @@ Templates:
       runs goes out plain at once; one that needs no new check goes out with
       the payloads in it, not plain first.)
 - [x] Whole-block proposal whenever the held set or the tip changes; on
-      failure, find and drop the payload that fails. (PR #297)
+      failure, find and drop the payload that fails. (PR #297: also when a
+      payload went over the SigChecks left and a new template leaves fewer, or
+      does not say how many.)
 - [x] On for `template_source = "rpc"` and `"sv2"`, off for `"rpc_light"`
       (`p2poolv2_lib/src/stratum/work/gbt.rs`). (PR #297: a Template Provider
       names neither fees nor SigChecks, so a payload checked alone claims its
@@ -229,7 +232,7 @@ Evidence:
       harness in `p2poolv2_tools`, following
       `.agents/skills/bch-e2e-evidence`. (PR #297: `cargo out-of-band-lab`,
       ten experiments on three BCHN nodes, 10 of 10 with ten-minute blocks on
-      BCHN 29.2.0 and with one-minute blocks on a BCHN 29.2.1 build; nine
+      BCHN 29.2.0 and with one-minute blocks on a BCHN 29.2.1 build; 17
       integration tests on one node; both in the nightly run, BCHN only until
       Knuth has block proposals. [What each proves](lab.md#the-lab-in-rust).)
 - [x] Every rule tested one step either side of its limit (input cap, block

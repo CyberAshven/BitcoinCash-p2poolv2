@@ -9,13 +9,18 @@ use crate::out_of_band::rules::Coin;
 use async_trait::async_trait;
 use bitcoin::{Block, BlockHash, OutPoint, ScriptBuf, Transaction, Txid};
 use bitcoindrpc::{BitcoinRpcConfig, BitcoindRpcClient, BitcoindRpcError};
+use std::future::Future;
 use std::str::FromStr;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
-/// The most a proposal check may take before the service gives up on it.
-/// A megabyte of the slowest scripts checked in under four seconds in the
-/// lab; a node that takes longer is not answering.
+/// The most the node's check of one payload may take. A megabyte of the
+/// slowest scripts checked in under four seconds in the lab.
 pub const PROPOSAL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The most its check of a whole block may take: more than any payload in it
+/// may alone.
+pub const WHOLE_BLOCK_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// What the node said about a block proposal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,9 +29,11 @@ pub enum Verdict {
     Valid(Duration),
     /// Invalid, for this reason in the node's words.
     Invalid(String),
-    /// No verdict: the node is on another tip, checks no proposals, timed
-    /// out or did not answer.
+    /// No verdict: the node is on another tip, checks no proposals, is busy
+    /// or did not answer.
     NoVerdict(String),
+    /// None either: the node was at the check for as long as it may take.
+    TooSlow,
 }
 
 /// A block as the node sees it.
@@ -58,8 +65,9 @@ pub trait OutOfBandNode: Send + Sync {
     /// `outpoint` as the chain alone sees it, not counting the mempool: a
     /// confirmed coin the mempool spends is still found.
     async fn confirmed_coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String>;
-    /// Check `block` as a proposal, timing the check.
-    async fn propose(&self, block: &Block) -> Verdict;
+    /// Check `block` as a proposal, timing the check, which may take
+    /// `within`.
+    async fn propose(&self, block: &Block, within: Duration) -> Verdict;
     /// The block `hash`, with its txids when `txids` is set and otherwise
     /// from its header alone.
     async fn block(&self, hash: BlockHash, txids: bool) -> Result<ChainBlock, String>;
@@ -124,6 +132,43 @@ impl RpcOutOfBandNode {
             .await
             .map_err(|error| error.to_string())?;
         coin_from_gettxout(&answer)
+    }
+}
+
+/// Time `check`, a proposal, for at most `within`, from when the node has
+/// answered `question`, which waits for the same lock as a proposal. What a
+/// busy node makes both wait for is so not taken for the check's own time.
+async fn time_check<T>(
+    question: impl Future<Output = Result<T, BitcoindRpcError>>,
+    check: impl Future<Output = Result<(), BitcoindRpcError>>,
+    within: Duration,
+) -> Verdict {
+    match tokio::time::timeout(PROPOSAL_TIMEOUT, question).await {
+        Ok(Err(error)) if error.is_transient() => return Verdict::NoVerdict(error.to_string()),
+        // Any other error is an answer.
+        Ok(_) => {}
+        Err(_) => {
+            return Verdict::NoVerdict(format!(
+                "the node is busy or away: no answer within {} seconds",
+                PROPOSAL_TIMEOUT.as_secs()
+            ));
+        }
+    }
+    let started = Instant::now();
+    match tokio::time::timeout(within, check).await {
+        Ok(Ok(())) => Verdict::Valid(started.elapsed()),
+        Ok(Err(error)) if error.is_proposal_off_best_block() => {
+            Verdict::NoVerdict(error.to_string())
+        }
+        Ok(Err(BitcoindRpcError::ProposalRejected { reason })) => Verdict::Invalid(reason),
+        // A node that checks no proposals says nothing about the block;
+        // one that cannot read it does (`Block decode failed`).
+        Ok(Err(error)) if error.is_proposal_unsupported() || error.is_transient() => {
+            Verdict::NoVerdict(error.to_string())
+        }
+        Ok(Err(error @ BitcoindRpcError::RpcError { .. })) => Verdict::Invalid(error.to_string()),
+        Ok(Err(error)) => Verdict::NoVerdict(error.to_string()),
+        Err(_) => Verdict::TooSlow,
     }
 }
 
@@ -234,30 +279,9 @@ impl OutOfBandNode for RpcOutOfBandNode {
         self.gettxout(outpoint, false).await
     }
 
-    async fn propose(&self, block: &Block) -> Verdict {
-        let started = Instant::now();
-        match tokio::time::timeout(PROPOSAL_TIMEOUT, self.checks.validate_block_proposal(block))
-            .await
-        {
-            Ok(Ok(())) => Verdict::Valid(started.elapsed()),
-            Ok(Err(error)) if error.is_proposal_off_best_block() => {
-                Verdict::NoVerdict(error.to_string())
-            }
-            Ok(Err(BitcoindRpcError::ProposalRejected { reason })) => Verdict::Invalid(reason),
-            // A node that checks no proposals says nothing about the block;
-            // one that cannot read it does (`Block decode failed`).
-            Ok(Err(error)) if error.is_proposal_unsupported() || error.is_transient() => {
-                Verdict::NoVerdict(error.to_string())
-            }
-            Ok(Err(error @ BitcoindRpcError::RpcError { .. })) => {
-                Verdict::Invalid(error.to_string())
-            }
-            Ok(Err(error)) => Verdict::NoVerdict(error.to_string()),
-            Err(_) => Verdict::NoVerdict(format!(
-                "no answer within {} seconds",
-                PROPOSAL_TIMEOUT.as_secs()
-            )),
-        }
+    async fn propose(&self, block: &Block, within: Duration) -> Verdict {
+        let question = self.checks.get_best_block_hash();
+        time_check(question, self.checks.validate_block_proposal(block), within).await
     }
 
     async fn block(&self, hash: BlockHash, txids: bool) -> Result<ChainBlock, String> {

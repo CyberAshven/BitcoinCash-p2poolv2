@@ -6,7 +6,7 @@ use super::*;
 use crate::out_of_band::envelope::{EnvelopeSettings, Note};
 use crate::out_of_band::test_support::{
     coin, commit_tx, other_script, p2pkh_unlock, signed, signing_key, small_template, template, tx,
-    tx_with,
+    tx_of_size, tx_with,
 };
 use crate::stratum::sv2::ProvidedTemplate;
 use async_trait::async_trait;
@@ -14,8 +14,13 @@ use bitcoin::consensus::serialize;
 use bitcoin::{Block, ScriptBuf, Transaction};
 use std::collections::HashSet;
 use std::sync::Mutex;
+use tokio::sync::Semaphore;
 
+mod beaten;
+mod newest;
 mod news;
+mod reorg;
+mod slow;
 
 /// A node that knows `coins`, finds a proposal holding any of `invalid`
 /// invalid, knows which txids each block mined and the parent and height
@@ -41,7 +46,11 @@ struct FakeNode {
     unreadable: Mutex<HashSet<BlockHash>>,
     /// Blocks the node cannot give at all.
     missing: Mutex<HashSet<BlockHash>>,
-    proposals: Mutex<usize>,
+    /// Each proposal so far: its parent, and how long its check might take.
+    proposed: Mutex<Vec<(BlockHash, Duration)>>,
+    /// The verdicts on the next proposals, each after that long. One that is
+    /// `None` is judged as the others are.
+    next_verdicts: Mutex<VecDeque<Option<(Duration, Verdict)>>>,
     /// SigChecks by transaction; one that is not here runs one.
     sig_checks: Mutex<HashMap<Txid, u64>>,
     /// The SigChecks a block may run; any number when not set.
@@ -52,6 +61,10 @@ struct FakeNode {
     no_verdict: Mutex<bool>,
     /// When set, a proposal waits for this before its verdict.
     gate: Mutex<Option<Arc<tokio::sync::Notify>>>,
+    /// Coins asked for with [`OutOfBandNode::coin`].
+    lookups: Mutex<usize>,
+    /// When set, the answer to each of those uses up a permit.
+    answers: Mutex<Option<Arc<Semaphore>>>,
 }
 
 impl FakeNode {
@@ -82,7 +95,49 @@ impl FakeNode {
     }
 
     fn proposals(&self) -> usize {
-        *self.proposals.lock().unwrap()
+        self.proposed.lock().unwrap().len()
+    }
+
+    /// Wait until the node was asked for `count` checks.
+    async fn asked_to_check(&self, count: usize) {
+        while self.proposals() < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// From here on a check waits at the gate.
+    fn hold_checks(&self) {
+        *self.gate.lock().unwrap() = Some(Arc::new(tokio::sync::Notify::new()));
+    }
+
+    /// Let the check that waits at the gate go on, and all after it.
+    fn release_checks(&self) {
+        if let Some(gate) = self.gate.lock().unwrap().take() {
+            gate.notify_one();
+        }
+    }
+
+    /// Give `verdicts` on the next proposals.
+    fn answer_next(&self, verdicts: impl IntoIterator<Item = Option<(Duration, Verdict)>>) {
+        self.next_verdicts.lock().unwrap().extend(verdicts);
+    }
+
+    fn lookups(&self) -> usize {
+        *self.lookups.lock().unwrap()
+    }
+
+    /// From here on no coin is looked up without a permit.
+    fn hold_answers(&self) -> Arc<Semaphore> {
+        let answers = Arc::new(Semaphore::new(0));
+        *self.answers.lock().unwrap() = Some(Arc::clone(&answers));
+        answers
+    }
+
+    /// Wait until the node was asked for `count` coins.
+    async fn asked_for(&self, count: usize) {
+        while self.lookups() < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
     }
 
     fn runs_too_many_sig_checks(&self, block: &Block) -> bool {
@@ -119,6 +174,23 @@ impl FakeNode {
         }
     }
 
+    /// The opposite of [`Self::publish`], as when a reorg undoes a block.
+    fn unpublish(&self, transaction: &Transaction) {
+        let txid = transaction.compute_txid();
+        let mut coins = self.coins.lock().unwrap();
+        coins.retain(|outpoint, _| outpoint.txid != txid);
+        let mut spent = self.spent_in_mempool.lock().unwrap();
+        for input in &transaction.input {
+            coins.extend(spent.remove_entry(&input.previous_output));
+        }
+    }
+
+    /// Give `outpoint` this many confirmations: none in the mempool.
+    fn confirm(&self, outpoint: &OutPoint, confirmations: u32) {
+        let mut coins = self.coins.lock().unwrap();
+        coins.get_mut(outpoint).unwrap().confirmations = confirmations;
+    }
+
     /// Block `hash` at `height` on `parent`, mining `txids`.
     fn add_block(&self, hash: BlockHash, parent: BlockHash, height: u32, txids: Vec<Txid>) {
         self.parents.lock().unwrap().insert(hash, (parent, height));
@@ -129,6 +201,11 @@ impl FakeNode {
 #[async_trait]
 impl OutOfBandNode for FakeNode {
     async fn coin(&self, outpoint: OutPoint) -> Result<Option<Coin>, String> {
+        *self.lookups.lock().unwrap() += 1;
+        let answers = self.answers.lock().unwrap().clone();
+        if let Some(answers) = answers {
+            answers.acquire().await.unwrap().forget();
+        }
         Ok(self.coins.lock().unwrap().get(&outpoint).cloned())
     }
 
@@ -143,8 +220,11 @@ impl OutOfBandNode for FakeNode {
         }))
     }
 
-    async fn propose(&self, block: &Block) -> Verdict {
-        *self.proposals.lock().unwrap() += 1;
+    async fn propose(&self, block: &Block, within: Duration) -> Verdict {
+        self.proposed
+            .lock()
+            .unwrap()
+            .push((block.header.prev_blockhash, within));
         self.claims
             .lock()
             .unwrap()
@@ -152,6 +232,11 @@ impl OutOfBandNode for FakeNode {
         let gate = self.gate.lock().unwrap().clone();
         if let Some(gate) = gate {
             gate.notified().await;
+        }
+        let next = self.next_verdicts.lock().unwrap().pop_front().flatten();
+        if let Some((after, verdict)) = next {
+            tokio::time::sleep(after).await;
+            return verdict;
         }
         if *self.no_verdict.lock().unwrap() {
             return Verdict::NoVerdict("node busy".to_string());
@@ -220,6 +305,7 @@ fn settings() -> OutOfBandSettings {
         max_unchecked_bytes: crate::out_of_band::kept::DEFAULT_MAX_UNCHECKED_BYTES,
         network: BitcoinCashNetwork::Regtest,
         envelope: EnvelopeSettings::default(),
+        coinbase_size: CoinbaseSize::default(),
     }
 }
 
@@ -235,6 +321,67 @@ fn service_with(
 ) -> (OutOfBand, mpsc::Receiver<NotifyCmd>) {
     let (output, received) = mpsc::channel(64);
     (OutOfBand::new(node, settings, output), received)
+}
+
+/// The service on `node` as it runs in a pool node: what submits to it, what
+/// the relay sends templates to, and what the notifier gets.
+fn running(
+    node: &Arc<FakeNode>,
+    settings: OutOfBandSettings,
+) -> (
+    OutOfBandHandle,
+    mpsc::Sender<NotifyCmd>,
+    mpsc::Receiver<NotifyCmd>,
+) {
+    running_telling(node, settings, None)
+}
+
+/// [`running`], with what becomes of payloads told to `news`.
+fn running_telling(
+    node: &Arc<FakeNode>,
+    settings: OutOfBandSettings,
+    news: Option<News>,
+) -> (
+    OutOfBandHandle,
+    mpsc::Sender<NotifyCmd>,
+    mpsc::Receiver<NotifyCmd>,
+) {
+    let (handle, commands) = OutOfBandHandle::new();
+    let (input, out_of_band_input) = mpsc::channel(16);
+    let (out_of_band_output, output) = mpsc::channel(16);
+    tokio::spawn(run_out_of_band(
+        Arc::clone(node) as Arc<dyn OutOfBandNode>,
+        settings,
+        out_of_band_input,
+        out_of_band_output,
+        commands,
+        None,
+        news,
+    ));
+    (handle, input, output)
+}
+
+/// The next command the notifier gets.
+async fn next_command(output: &mut mpsc::Receiver<NotifyCmd>) -> NotifyCmd {
+    let command = tokio::time::timeout(Duration::from_secs(5), output.recv()).await;
+    command
+        .expect("no command came")
+        .expect("the service stopped")
+}
+
+/// The next template the notifier gets.
+async fn next_job(output: &mut mpsc::Receiver<NotifyCmd>) -> Arc<BlockTemplate> {
+    match next_command(output).await {
+        NotifyCmd::SendToAll { template } => template,
+        _ => panic!("expected a template"),
+    }
+}
+
+/// Hand `template` to a [`running`] service.
+async fn relay(input: &mpsc::Sender<NotifyCmd>, template: &Arc<BlockTemplate>) {
+    let template = Arc::clone(template);
+    let sent = input.send(NotifyCmd::SendToAll { template }).await;
+    assert!(sent.is_ok());
 }
 
 fn sent(received: &mut mpsc::Receiver<NotifyCmd>) -> Vec<NotifyCmd> {
@@ -505,25 +652,156 @@ async fn large_scripts_are_checked_again_when_fewer_sig_checks_are_left() {
     assert_eq!(node.proposals(), proposals + 1);
 }
 
-/// No block could hold it, so the node is not asked and nobody waits.
+/// Give `service` a Template Provider's template on the same tip, in a small
+/// block, with `public` in it: neither what it pays nor its SigChecks are
+/// known.
+async fn refresh_provided(service: &mut OutOfBand, public: &Transaction) {
+    let mut provided = small_template(&[(public.clone(), 0)]);
+    provided.transactions[0].sigops = 0;
+    provided.provided = Some(ProvidedTemplate::disconnected());
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(provided),
+        })
+        .await;
+}
+
+/// What a provider's template gets when, on the same tip, its public
+/// transaction is replaced by one of the same size that runs `sig_checks`,
+/// beside a payload that runs 1,000 and may run more than the 1,418 of the
+/// block. Returns the txids in each job and how many proposals it took.
+async fn after_a_provider_changed_its_template(sig_checks: u64) -> (Vec<Vec<String>>, usize) {
+    let (node, mut service, mut received, large) = holding_large_scripts(&[], 1_000).await;
+    let [first, second] = [3, 4].map(|seed| tx(&[coin(seed, 0)], &[1_000]));
+    node.sig_checks
+        .lock()
+        .unwrap()
+        .insert(second.compute_txid(), sig_checks);
+    refresh_provided(&mut service, &first).await;
+    let job = jobs(&mut received).pop().unwrap();
+    assert!(job.contains(&large.compute_txid().to_string()));
+    let proposals = node.proposals();
+    refresh_provided(&mut service, &second).await;
+    (jobs(&mut received), node.proposals() - proposals)
+}
+
+/// Both templates count the same SigChecks by their bytes, so only the node
+/// tells whether the second takes the payload too.
 #[tokio::test]
-async fn a_payload_larger_than_a_block_is_refused_and_the_largest_is_not() {
+async fn a_providers_new_template_is_checked_again_with_a_payload_that_was_tried() {
+    let (jobs, proposals) = after_a_provider_changed_its_template(418).await;
+    let sizes: Vec<usize> = jobs.iter().map(Vec::len).collect();
+    assert_eq!((sizes, proposals), (vec![1, 2], 1));
+}
+
+#[tokio::test]
+async fn one_sig_check_too_many_on_a_providers_new_template_reaches_no_miner() {
+    let (jobs, _) = after_a_provider_changed_its_template(419).await;
+    let sizes: Vec<usize> = jobs.iter().map(Vec::len).collect();
+    assert_eq!(sizes, vec![1]);
+}
+
+/// Its bytes show that it fits, whatever the provider's transactions run.
+#[tokio::test]
+async fn a_payload_that_fits_by_its_bytes_needs_no_new_check_on_a_providers_template() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (mut service, mut received) = service(Arc::clone(&node));
+    let [first, second] = [3, 4].map(|seed| tx(&[coin(seed, 0)], &[1_000]));
+    refresh_provided(&mut service, &first).await;
+    submit(&mut service, &tx(&[coin(1, 0)], &[1_000]))
+        .await
+        .unwrap();
+    jobs(&mut received);
+    let proposals = node.proposals();
+    refresh_provided(&mut service, &second).await;
+    let sizes: Vec<usize> = jobs(&mut received).iter().map(Vec::len).collect();
+    assert_eq!(sizes, vec![2]);
+    assert_eq!(node.proposals(), proposals);
+}
+
+/// The most a payload may have in a small block beside a pool coinbase of
+/// `coinbase` bytes: one byte more is refused before the node is asked, and
+/// nobody waits.
+async fn a_small_block_takes_at_most(most: usize, coinbase: u64) {
     let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
     let (mut service, _received) = service(Arc::clone(&node));
+    service.settings.coinbase_size.set(coinbase);
     refresh(&mut service, &[]).await;
-    let sized = |pad: usize| tx_with(&[coin(1, 0)], &p2pkh_unlock(0x41), &[1_000], pad);
-    let beside_pad = serialize(&sized(100_000)).len() - 100_000;
-    let refused = submit(&mut service, &sized(198_920 - beside_pad)).await;
+    let refused = submit(&mut service, &tx_of_size(1, most + 1)).await;
     assert_eq!(
         refused,
-        Err(Refused::Rules(
-            "it is 198920 bytes, and a block has room for 198919 now".to_string()
-        ))
+        Err(Refused::Rules(format!(
+            "it is {} bytes, and a block has room for {most} now",
+            most + 1
+        )))
     );
-    assert_eq!(node.proposals(), 0);
-    let accepted = submit(&mut service, &sized(198_919 - beside_pad)).await;
-    assert_eq!(accepted.unwrap().size, 198_919);
+    assert_eq!((node.lookups(), node.proposals()), (0, 0));
+    let accepted = submit(&mut service, &tx_of_size(1, most)).await;
+    assert_eq!(accepted.unwrap().size, most as u64);
     assert_eq!(service.status().in_work, 1);
+}
+
+#[tokio::test]
+async fn a_payload_larger_than_a_block_is_refused_and_the_largest_is_not() {
+    a_small_block_takes_at_most(198_919, 0).await;
+}
+
+/// Held but too large for every job, it would wait for nothing.
+#[tokio::test]
+async fn a_large_pool_coinbase_leaves_less_room_for_a_payload() {
+    a_small_block_takes_at_most(196_549, 2_370).await;
+}
+
+/// Each input costs the node a lookup, so a payload with too many costs none.
+#[tokio::test]
+async fn a_payload_with_an_input_too_many_costs_no_lookup() {
+    let inputs: Vec<OutPoint> = (0..3).map(|vout| coin(1, vout)).collect();
+    let node = inputs.iter().fold(FakeNode::default(), |node, &input| {
+        node.with_coin(input, COIN_VALUE)
+    });
+    let node = Arc::new(node);
+    let two = OutOfBandSettings {
+        max_inputs: 2,
+        ..settings()
+    };
+    let (mut service, _received) = service_with(Arc::clone(&node), two);
+    refresh(&mut service, &[]).await;
+    assert!(matches!(
+        submit(&mut service, &tx(&inputs, &[1_000])).await,
+        Err(Refused::Rules(_))
+    ));
+    assert_eq!(node.lookups(), 0);
+    submit(&mut service, &tx(&inputs[..2], &[1_000]))
+        .await
+        .unwrap();
+    assert_eq!(node.lookups(), 2);
+}
+
+/// What the notifier may take out of a block has to say what it pays.
+#[tokio::test]
+async fn a_package_goes_out_with_what_each_of_its_transactions_pays() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (mut service, mut received) = service(Arc::clone(&node));
+    refresh(&mut service, &[]).await;
+    sent(&mut received);
+    let parent = tx(&[coin(1, 0)], &[3_000_000, 1_500_000]);
+    let child = |vout: u32| tx(&[OutPoint::new(parent.compute_txid(), vout)], &[1_000_000]);
+    let package = [parent.clone(), child(0), child(1)];
+    let raw = package.iter().map(serialize).collect();
+    submit_raw_by(&mut service, raw, Route::Local)
+        .await
+        .unwrap();
+    let commands = sent(&mut received);
+    let [NotifyCmd::SendToAll { template }] = &commands[..] else {
+        panic!("expected one template");
+    };
+    let listed: HashMap<&str, u64> = template
+        .transactions
+        .iter()
+        .map(|transaction| (transaction.txid.as_str(), transaction.fee))
+        .collect();
+    let fees = package.map(|transaction| listed[transaction.compute_txid().to_string().as_str()]);
+    assert_eq!(fees, [500_000, 2_000_000, 500_000]);
 }
 
 #[tokio::test]
@@ -902,6 +1180,28 @@ async fn a_public_spend_of_a_payload_in_work_cleans_the_jobs_holding_it() {
     assert_eq!(service.status().in_work, 0);
 }
 
+/// The node tells each transaction of a block it takes, the payload's own
+/// among them, before it gives a template on that block. The jobs that hold
+/// it stay as they are.
+#[tokio::test]
+async fn a_payload_that_became_public_itself_leaves_the_jobs_holding_it() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (mut service, mut received) = service(Arc::clone(&node));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    let payload = tx(&[coin(1, 0)], &[1_000]);
+    submit(&mut service, &payload).await.unwrap();
+    sent(&mut received);
+
+    assert!(service.on_command(OutOfBandCmd::PublicSpend(payload)).await);
+    assert!(sent(&mut received).is_empty());
+    assert_eq!(service.status().held, 0);
+    assert_eq!(service.status().in_work, 0);
+}
+
 #[tokio::test]
 async fn a_public_spend_of_a_coin_no_held_payload_spends_changes_nothing() {
     let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
@@ -1131,6 +1431,33 @@ async fn a_payload_that_lost_the_race_to_a_payment_still_sends_the_proof() {
     assert_eq!(sent[0].coin(), coin(1, 0));
 }
 
+/// The template is read once for all the coins asked for, and the next
+/// template anew.
+#[tokio::test]
+async fn the_payment_for_a_proof_is_found_in_the_newest_template() {
+    let script = signing_key().p2pkh_script();
+    let node = Arc::new(
+        FakeNode::default()
+            .with_locked_coin(coin(1, 0), COIN_VALUE, script.clone())
+            .with_locked_coin(coin(2, 0), COIN_VALUE, script),
+    );
+    let (mut service, _received, mut proofs) = proving_service(Arc::clone(&node));
+    for paid in [coin(1, 0), coin(2, 0)] {
+        node.spend(&paid);
+        let payment = p2pkh_spend(paid, 2_000);
+        service
+            .on_template_command(NotifyCmd::SendToAll {
+                template: Arc::new(template(&[(payment, 500)])),
+            })
+            .await;
+        let refused = submit(&mut service, &p2pkh_spend(paid, 1_000)).await;
+        assert!(matches!(refused, Err(Refused::LostRace(_))));
+        let sent = proofs_sent(&mut proofs);
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].coin(), paid);
+    }
+}
+
 #[tokio::test]
 async fn no_proof_without_a_template_holding_the_payment() {
     let node = node_with_p2pkh_coin(coin(1, 0));
@@ -1173,6 +1500,47 @@ async fn a_coin_found_spent_on_the_next_template_drops_the_payload_with_clean_jo
     assert!(
         matches!(&commands[0], NotifyCmd::Drop { dropped, .. } if dropped == &vec![payload.compute_txid()])
     );
+}
+
+/// Jobs handed out before may hold a payload that the newest template has no
+/// room for. The same payloads as before fill this one, but those jobs go.
+#[tokio::test]
+async fn a_spent_payload_that_only_older_jobs_hold_cleans_them() {
+    let node = Arc::new(
+        FakeNode::default()
+            .with_coin(coin(1, 0), COIN_VALUE)
+            .with_coin(coin(2, 0), COIN_VALUE),
+    );
+    let one = OutOfBandSettings {
+        room: Room {
+            max_payloads: 1,
+            ..Room::default()
+        },
+        ..settings()
+    };
+    let (mut service, mut received) = service_with(Arc::clone(&node), one);
+    let plain = Arc::new(template(&[]));
+    let refresh = || NotifyCmd::SendToAll {
+        template: Arc::clone(&plain),
+    };
+    service.on_template_command(refresh()).await;
+    let older = tx(&[coin(1, 0)], &[900_000]);
+    submit(&mut service, &older).await.unwrap();
+    let better = tx(&[coin(2, 0)], &[1_000]);
+    submit(&mut service, &better).await.unwrap();
+    let last = sent(&mut received).pop();
+    assert!(
+        matches!(last, Some(NotifyCmd::SendToAll { template }) if template_txids(&template) == [better.compute_txid().to_string()])
+    );
+
+    node.spend(&coin(1, 0));
+    service.on_template_command(refresh()).await;
+    let commands = sent(&mut received);
+    assert_eq!(commands.len(), 2);
+    assert!(
+        matches!(&commands[0], NotifyCmd::Drop { dropped, .. } if dropped == &vec![older.compute_txid()])
+    );
+    assert!(filled_with(&commands[1..], better.compute_txid()));
 }
 
 #[tokio::test]
@@ -1300,76 +1668,134 @@ async fn withdraw_passes_on_and_forgets_the_template() {
 #[tokio::test]
 async fn a_template_is_passed_on_while_a_proposal_runs_and_filled_after() {
     let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
-    let (handle, commands) = OutOfBandHandle::new();
-    let (input, out_of_band_input) = mpsc::channel(16);
-    let (out_of_band_output, mut output) = mpsc::channel(16);
-    tokio::spawn(run_out_of_band(
-        Arc::clone(&node) as Arc<dyn OutOfBandNode>,
-        settings(),
-        out_of_band_input,
-        out_of_band_output,
-        commands,
-        None,
-        None,
-    ));
+    let (handle, input, mut output) = running(&node, settings());
     let first = Arc::new(template(&[]));
-    input
-        .send(NotifyCmd::SendToAll {
-            template: Arc::clone(&first),
-        })
-        .await
-        .unwrap();
-    assert!(
-        matches!(output.recv().await, Some(NotifyCmd::SendToAll { template }) if Arc::ptr_eq(&template, &first))
-    );
+    relay(&input, &first).await;
+    assert!(Arc::ptr_eq(&next_job(&mut output).await, &first));
 
-    // The payload's proposal waits at the gate.
-    let gate = Arc::new(tokio::sync::Notify::new());
-    *node.gate.lock().unwrap() = Some(Arc::clone(&gate));
+    node.hold_checks();
     let payload = tx(&[coin(1, 0)], &[1_000]);
     let raw = vec![serialize(&payload)];
     let submitting = tokio::spawn(async move { handle.submit(raw, Route::Local).await });
-    while node.proposals() == 0 {
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    node.asked_to_check(1).await;
 
     // A template on a new tip goes out plain while the check runs.
     let mut next = template(&[]);
     next.previousblockhash =
         "00000000000000000000000000000000000000000000000000000000000beef2".to_string();
     let second = Arc::new(next);
-    input
-        .send(NotifyCmd::SendToAll {
-            template: Arc::clone(&second),
-        })
-        .await
-        .unwrap();
-    let passed = tokio::time::timeout(Duration::from_secs(5), output.recv())
-        .await
-        .expect("the template waited on the check");
-    assert!(
-        matches!(passed, Some(NotifyCmd::SendToAll { template }) if Arc::ptr_eq(&template, &second))
-    );
+    relay(&input, &second).await;
+    assert!(Arc::ptr_eq(&next_job(&mut output).await, &second));
 
     // Once the check ends the payload is held, and the newer template, not
     // the one it was checked on, goes out filled, once and not plain again.
-    *node.gate.lock().unwrap() = None;
-    gate.notify_one();
+    node.release_checks();
     let accepted = submitting.await.unwrap().unwrap();
     assert_eq!(accepted.id, payload.compute_txid());
-    let filled = tokio::time::timeout(Duration::from_secs(5), output.recv())
-        .await
-        .unwrap()
-        .unwrap();
-    let NotifyCmd::SendToAll { template: filled } = filled else {
-        panic!("expected the filled template");
-    };
+    let filled = next_job(&mut output).await;
     assert_eq!(filled.previousblockhash, second.previousblockhash);
     assert_eq!(
         template_txids(&filled),
         vec![payload.compute_txid().to_string()]
     );
     assert!(output.try_recv().is_err());
+}
+
+/// A [`running_telling`] service on block 100 that holds the payloads
+/// spending coins 1 to `count`, all in work.
+async fn running_with(
+    count: u8,
+    news: Option<News>,
+) -> (
+    Arc<FakeNode>,
+    OutOfBandHandle,
+    mpsc::Sender<NotifyCmd>,
+    mpsc::Receiver<NotifyCmd>,
+) {
+    let node = (1..=count).fold(FakeNode::default(), |node, seed| {
+        node.with_coin(coin(seed, 0), COIN_VALUE)
+    });
+    node.add_block(block_hash(101), block_hash(100), 101, Vec::new());
+    let node = Arc::new(node);
+    let (handle, input, mut output) = running_telling(&node, settings(), news);
+    relay(&input, &template_on(block_hash(100))).await;
+    next_job(&mut output).await;
+    for seed in 1..=count {
+        let raw = vec![serialize(&tx(&[coin(seed, 0)], &[1_000]))];
+        handle.submit(raw, Route::Local).await.unwrap();
+        next_job(&mut output).await;
+    }
+    (node, handle, input, output)
+}
+
+/// Miners have work on the new tip before the node answers anything.
+#[tokio::test]
+async fn work_on_a_new_tip_does_not_wait_for_the_coin_lookups() {
+    let (node, _handle, input, mut output) = running_with(1, None).await;
+    let answers = node.hold_answers();
+    let next = template_on(block_hash(101));
+    relay(&input, &next).await;
+    assert!(Arc::ptr_eq(&next_job(&mut output).await, &next));
+    answers.add_permits(1);
+    assert_eq!(next_job(&mut output).await.transactions.len(), 1);
+}
+
+/// The lookups for a refresh of the old tip end with the one under way.
+#[tokio::test]
+async fn work_on_a_new_tip_waits_for_one_lookup_of_the_template_before_it() {
+    let (node, _handle, input, mut output) = running_with(3, None).await;
+    let before = node.lookups();
+    let answers = node.hold_answers();
+    relay(&input, &template_on(block_hash(100))).await;
+    node.asked_for(before + 1).await;
+    let next = template_on(block_hash(101));
+    relay(&input, &next).await;
+    answers.add_permits(1);
+    // The refresh still goes out as it was checked.
+    assert_eq!(next_job(&mut output).await.transactions.len(), 3);
+    assert!(Arc::ptr_eq(&next_job(&mut output).await, &next));
+    answers.add_permits(3);
+    assert_eq!(next_job(&mut output).await.transactions.len(), 3);
+}
+
+/// Payloads that wait for room are looked at once a block makes some, one
+/// after another. A newer block does not wait for all of them.
+#[tokio::test]
+async fn work_on_a_new_tip_waits_for_one_second_look() {
+    let node = (1..=4).fold(FakeNode::default(), |node, seed| {
+        node.with_coin(coin(seed, 0), COIN_VALUE)
+    });
+    let payloads = [(1, 1_000), (2, 1_000), (3, 900_000), (4, 900_000)]
+        .map(|(seed, left)| tx(&[coin(seed, 0)], &[left]));
+    let mined = payloads[..2].iter().map(Transaction::compute_txid);
+    node.add_block(block_hash(101), block_hash(100), 101, mined.collect());
+    node.add_block(block_hash(102), block_hash(101), 102, Vec::new());
+    let node = Arc::new(node);
+    let two = OutOfBandSettings {
+        max_held_bytes: 2 * one_payload_store().max_held_bytes,
+        ..settings()
+    };
+    let (handle, input, mut output) = running(&node, two);
+    relay(&input, &template_on(block_hash(100))).await;
+    next_job(&mut output).await;
+    for payload in &payloads {
+        let raw = vec![serialize(payload)];
+        handle.submit(raw, Route::Local).await.unwrap();
+    }
+    assert_eq!(handle.status().await.unwrap().waiting, 2);
+
+    let before = node.lookups();
+    let answers = node.hold_answers();
+    relay(&input, &template_on(block_hash(101))).await;
+    node.asked_for(before + 1).await;
+    let next = template_on(block_hash(102));
+    relay(&input, &next).await;
+    answers.add_permits(1);
+    while !Arc::ptr_eq(&next_job(&mut output).await, &next) {}
+    // The pass goes on with the newer block.
+    answers.add_permits(10);
+    while next_job(&mut output).await.transactions.len() < 2 {}
+    assert_eq!(handle.status().await.unwrap().waiting, 0);
 }
 
 /// Block hash `n`, ending in its number.
@@ -1459,6 +1885,71 @@ async fn a_reorg_holds_again_at_once_what_an_undone_block_mined() {
         .await;
     assert_eq!(service.status().held, 1);
     assert!(filled_with(&sent(&mut received), payload.compute_txid()));
+}
+
+/// Better paying payloads may have taken its room meanwhile.
+#[tokio::test]
+async fn a_reorg_lets_what_an_undone_block_mined_wait_while_the_store_is_full() {
+    let node = Arc::new(
+        FakeNode::default()
+            .with_coin(coin(1, 0), COIN_VALUE)
+            .with_coin(coin(2, 0), COIN_VALUE),
+    );
+    let cheap = tx(&[coin(1, 0)], &[1_000_000]);
+    let dear = tx(&[coin(2, 0)], &[1_000]);
+    let (mut service, mut received) = service_with(Arc::clone(&node), one_payload_store());
+    node.add_block(block_hash(100), block_hash(99), 100, Vec::new());
+    on_block(&mut service, 100).await;
+    submit(&mut service, &cheap).await.unwrap();
+    node.add_block(
+        block_hash(101),
+        block_hash(100),
+        101,
+        vec![cheap.compute_txid()],
+    );
+    on_block(&mut service, 101).await;
+    submit(&mut service, &dear).await.unwrap();
+    assert_eq!(service.status().held, 1);
+
+    // Block 201 replaces 101 at the same height, without the cheap one.
+    node.add_block(block_hash(201), block_hash(100), 101, Vec::new());
+    node.inactive.lock().unwrap().insert(block_hash(101));
+    on_block(&mut service, 201).await;
+    assert_eq!(service.status().held, 1);
+    assert_eq!(service.status().waiting, 1);
+    assert!(service.waiting_payloads.contains(&cheap.compute_txid()));
+
+    // A block mines the other one: the cheap one takes its room.
+    node.add_block(
+        block_hash(202),
+        block_hash(201),
+        102,
+        vec![dear.compute_txid()],
+    );
+    sent(&mut received);
+    on_block(&mut service, 202).await;
+    assert_eq!(service.status().waiting, 0);
+    assert!(filled_with(&sent(&mut received), cheap.compute_txid()));
+}
+
+/// A reorg may put the transaction of a payload's coin back into the mempool.
+/// Beside another payload that one might make way, and the block would hold
+/// the payload without it.
+#[tokio::test]
+async fn a_payload_waits_until_a_block_holds_the_transaction_of_its_coin_again() {
+    let (node, mut service, mut received, payload) = holding_on_block_100().await;
+    for (block, confirmations, is_in) in [(101, 0, false), (102, 1, true)] {
+        node.add_block(block_hash(block), block_hash(block - 1), block, Vec::new());
+        node.confirm(&coin(1, 0), confirmations);
+        service
+            .on_template_command(NotifyCmd::SendToAll {
+                template: template_on(block_hash(block)),
+            })
+            .await;
+        assert_eq!(service.status().held, 1);
+        let commands = sent(&mut received);
+        assert_eq!(filled_with(&commands, payload.compute_txid()), is_in);
+    }
 }
 
 #[tokio::test]
@@ -1842,6 +2333,18 @@ fn template_at(parent: BlockHash, height: u32) -> Arc<BlockTemplate> {
     Arc::new(next)
 }
 
+/// The template on block `n`, at height `n`, with `public` in it.
+fn template_with(n: u32, public: &[Transaction]) -> Arc<BlockTemplate> {
+    let public: Vec<(Transaction, u64)> = public
+        .iter()
+        .map(|transaction| (transaction.clone(), 500))
+        .collect();
+    let mut next = template(&public);
+    next.previousblockhash = block_hash(n).to_string();
+    next.height = n + 1;
+    Arc::new(next)
+}
+
 /// The note naming `payload`, expiring at `expiry`.
 fn note_for(payload: &Transaction, expiry: u32) -> Note {
     Note {
@@ -2087,8 +2590,10 @@ async fn a_payload_handed_in_first_keeps_its_route_and_has_no_expiry() {
     assert_eq!(service.held.get(&accepted.id).unwrap().route, Route::Local);
 }
 
+/// Whoever paid for a commit in it is not told that there is none, and the
+/// next template on it has the node asked again.
 #[tokio::test]
-async fn a_block_whose_transactions_cannot_be_read_opens_no_commits() {
+async fn the_commits_of_a_block_the_node_gives_later_open_then() {
     let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
     let payload = tx(&[coin(1, 0)], &[1_000]);
     block_with_commits(
@@ -2098,11 +2603,23 @@ async fn a_block_whose_transactions_cannot_be_read_opens_no_commits() {
     );
     node.unreadable.lock().unwrap().insert(block_hash(200));
     let (mut service, _received) = service(Arc::clone(&node));
+    let heard = news::listen(&mut service);
+    let commits_told = || heard.tip.borrow().as_ref().unwrap().commits.len();
     on_block(&mut service, 200).await;
-    let refused = submit_by(&mut service, &payload, Route::Envelope)
+    assert_eq!(commits_told(), 0);
+    let unread = "this node could not read the newest block yet";
+    assert_eq!(
+        submit_by(&mut service, &payload, Route::Envelope).await,
+        Err(Refused::no_verdict(unread))
+    );
+    assert_eq!(service.status(), OutOfBandStatus::default());
+
+    node.unreadable.lock().unwrap().clear();
+    on_block(&mut service, 200).await;
+    assert_eq!(commits_told(), 1);
+    submit_by(&mut service, &payload, Route::Envelope)
         .await
-        .unwrap_err();
-    assert!(matches!(refused, Refused::Envelope(_)), "{refused:?}");
+        .unwrap();
 }
 
 #[tokio::test]

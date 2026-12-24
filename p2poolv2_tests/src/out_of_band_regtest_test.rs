@@ -75,8 +75,10 @@ use p2poolv2_lib::shares::share_block::ShareBlock;
 use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
 use p2poolv2_lib::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
+use p2poolv2_lib::stratum::work::tracker::CoinbaseSize;
 use p2poolv2_lib::test_utils::{TRADE_BUYER_SECRET_KEY, TRADE_SELLER_SECRET_KEY};
 use serde_json::json;
+use std::collections::HashSet;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -247,6 +249,7 @@ fn run_service(
         max_unchecked_bytes: DEFAULT_MAX_UNCHECKED_BYTES,
         network: BitcoinCashNetwork::Regtest,
         envelope: EnvelopeSettings::default(),
+        coinbase_size: CoinbaseSize::default(),
     };
     let (input, out_of_band_input) = mpsc::channel(16);
     let (out_of_band_output, output) = mpsc::channel(16);
@@ -1303,6 +1306,17 @@ fn sign_p2pkh_sighash_utxos(mut transaction: Transaction, value: u64) -> Transac
 /// Mine one coinbase splitting its subsidy across `scripts`, then mature it.
 /// Returns the created outpoints and their equal value.
 async fn many_coins(node: &BitcoindRpcClient, scripts: Vec<ScriptBuf>) -> (Vec<OutPoint>, u64) {
+    let paid = paid_in_one_block(node, scripts).await;
+    mine(node, 100).await;
+    paid
+}
+
+/// Mine a block whose coinbase pays each of `scripts` the same. Returns the
+/// coins, which are not mature yet, and what each is worth.
+async fn paid_in_one_block(
+    node: &BitcoindRpcClient,
+    scripts: Vec<ScriptBuf>,
+) -> (Vec<OutPoint>, u64) {
     let next = next_block(node).await;
     let value = next.coinbase_value / scripts.len() as u64;
     let mut outputs = Vec::with_capacity(scripts.len());
@@ -1314,7 +1328,6 @@ async fn many_coins(node: &BitcoindRpcClient, scripts: Vec<ScriptBuf>) -> (Vec<O
     }
     let paying = coinbase(next.height, outputs);
     submit_block(node, &next, paying.clone(), Vec::new()).await;
-    mine(node, 100).await;
     let txid = paying.compute_txid();
     let coins = (0..paying.output.len())
         .map(|index| OutPoint::new(txid, index as u32))
@@ -1574,6 +1587,58 @@ async fn node_regtest_out_of_band_mines_a_package_and_refuses_a_bad_child() {
     );
     let status = handle.status().await.unwrap();
     assert_eq!((status.held, status.held_fees), (1, fee));
+}
+
+/// An output of `value` that anyone can spend.
+fn pays(value: u64) -> TxOut {
+    TxOut {
+        value: Amount::from_sat(value),
+        script_pubkey: anyone_can_spend(),
+    }
+}
+
+/// The notifier takes the cheapest out of a job that the pool's coinbase does
+/// not fit, and does not ask the node again. A job that loses one child of a
+/// package and the fee listed for that child still makes a valid block.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_a_job_that_lost_a_child_of_a_package_is_valid() {
+    let node = regtest_node();
+    mine(&node, 1).await;
+    let (coin, _, value) = two_coins(&node).await;
+    let part = value / 8;
+    let parent = spend(
+        coin,
+        vec![data_output(), pays(3 * part), pays(value - 5 * part)],
+    );
+    let child = |vout: u32, left: u64| {
+        let from_parent = OutPoint::new(parent.compute_txid(), vout);
+        spend(from_parent, vec![data_output(), pays(left)])
+    };
+    let children = [child(1, 2 * part), child(2, part)];
+    let (handle, input, mut output) = start_service(None);
+    let next = next_block(&node).await;
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(template_on(&next)),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+    let raw = [&parent, &children[0], &children[1]].map(serialize);
+    handle.submit(raw.to_vec(), Route::Local).await.unwrap();
+    let NotifyCmd::SendToAll { template } = received(&mut output).await else {
+        panic!("expected a job with the package");
+    };
+
+    let mut job = BlockTemplate::clone(&template);
+    let cheapest = children[0].compute_txid().to_string();
+    let index = txids(&job).iter().position(|txid| *txid == cheapest);
+    let dropped = job.transactions.remove(index.unwrap());
+    assert_eq!(dropped.fee, part);
+    job.coinbasevalue -= dropped.fee;
+    assert_eq!(job.transactions.len(), 2);
+    mine_job(&node, &next, &job, None).await;
 }
 
 /// Relay and consensus boundaries proven on BCHN: 1-satoshi dust and >100 kB
@@ -1909,27 +1974,41 @@ fn data_spend(coin: OutPoint, value: u64, data: usize, fee: u64) -> Transaction 
     )
 }
 
-/// A block of `size_limit` bytes and `sig_checks` that as many public
-/// transactions fill as fit it, each with `data` bytes of data, as in a flood
-/// of them: the cheapest makes way for a held one that pays more, the others
+/// The most coins [`paid_in_one_block`] is asked for: its coinbase stays under
+/// the 1,000,000 bytes a transaction may have.
+const MOST_COINS_OF_A_BLOCK: usize = 29_000;
+
+/// A block of `size_limit` bytes and `sig_checks` that public transactions,
+/// each with `data` bytes of data, fill, as in a flood of them: the cheapest
+/// make way for a held one with `held_data` bytes that pays more, the others
 /// stay, and the node takes the block.
-async fn takes_the_place_of_the_cheapest(size_limit: u64, sig_checks: u64, data: usize) {
+async fn takes_the_place_of_the_cheapest(
+    size_limit: u64,
+    sig_checks: u64,
+    data: usize,
+    held_data: usize,
+) {
     let node = regtest_node();
     let info = call(&node, "getblockchaininfo", Vec::new()).await;
     assert_eq!(info["chain"], "regtest");
     mine(&node, 1).await;
-    let count = usize::try_from(size_limit).unwrap() / (data + 1_000);
-    let (coins, value) = many_coins(&node, vec![anyone_can_spend(); count + 1]).await;
-    let (held_coin, public_coins) = coins.split_last().unwrap();
-    // One satoshi for each byte of data, and a little more for each next one.
-    let public: Vec<(Transaction, u64)> = public_coins
-        .iter()
-        .enumerate()
-        .map(|(index, &coin)| {
-            let fee = (data + 1_000 * index) as u64;
-            (data_spend(coin, value, data, fee), fee)
-        })
-        .collect();
+    let (held_coins, held_value) = paid_in_one_block(&node, vec![anyone_can_spend()]).await;
+    let fee = fee_for(held_value);
+    let payload = data_spend(held_coins[0], held_value, held_data, fee);
+    let size = serialize(&data_spend(held_coins[0], held_value, data, fee)).len();
+    // The node keeps some bytes of a block for the coinbase.
+    let count = (usize::try_from(size_limit).unwrap() - 2_000) / size;
+    let mut public: Vec<(Transaction, u64)> = Vec::with_capacity(count);
+    while public.len() < count {
+        let coins = (count - public.len()).min(MOST_COINS_OF_A_BLOCK);
+        let (coins, value) = paid_in_one_block(&node, vec![anyone_can_spend(); coins]).await;
+        for coin in coins {
+            // A satoshi for each byte of data, and up to 999 more.
+            let fee = (data + public.len() % 1_000) as u64;
+            public.push((data_spend(coin, value, data, fee), fee));
+        }
+    }
+    mine(&node, 100).await;
 
     let (handle, input, mut output) = start_service(None);
     let next = next_block(&node).await;
@@ -1960,9 +2039,6 @@ async fn takes_the_place_of_the_cheapest(size_limit: u64, sig_checks: u64, data:
         .await
         .unwrap();
     received(&mut output).await;
-
-    let fee = fee_for(value);
-    let payload = data_spend(*held_coin, value, data * 9 / 10, fee);
     handle
         .submit(vec![serialize(&payload)], Route::Local)
         .await
@@ -1970,21 +2046,30 @@ async fn takes_the_place_of_the_cheapest(size_limit: u64, sig_checks: u64, data:
     let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
         panic!("expected a job with the payload");
     };
-    let (cheapest, cheapest_fee) = &public[0];
-    assert_eq!(filled.transactions.len(), public.len());
-    assert_eq!(
-        filled.coinbasevalue,
-        full.coinbasevalue + fee - cheapest_fee
+
+    let listed: HashSet<String> = txids(&filled).into_iter().collect();
+    let (stayed, gone): (Vec<_>, Vec<_>) = public
+        .iter()
+        .partition(|(transaction, _)| listed.contains(&transaction.compute_txid().to_string()));
+    assert_eq!(listed.len(), stayed.len() + 1);
+    let most_gone = gone.iter().map(|(_, fee)| *fee).max().unwrap();
+    let least_stayed = stayed.iter().map(|(_, fee)| *fee).min().unwrap();
+    assert!(most_gone <= least_stayed, "the cheapest make way");
+    assert!(
+        (gone.len() - 1) * size < serialize(&payload).len() + size,
+        "no more of them than the payload needs"
     );
+    let gone_fees: u64 = gone.iter().map(|(_, fee)| fee).sum();
+    assert_eq!(filled.coinbasevalue, full.coinbasevalue + fee - gone_fees);
     mine_job(&node, &next, &filled, None).await;
     let change = |transaction: &Transaction| {
         let txid = json!(transaction.compute_txid().to_string());
         call(&node, "gettxout", vec![txid, json!(1), json!(false)])
     };
     assert_eq!(change(&payload).await["confirmations"], 1);
-    assert_eq!(change(&public[1].0).await["confirmations"], 1);
+    assert_eq!(change(&stayed[0].0).await["confirmations"], 1);
     assert!(
-        change(cheapest).await.is_null(),
+        change(&gone[0].0).await.is_null(),
         "it waits for a next block"
     );
 }
@@ -1993,23 +2078,24 @@ async fn takes_the_place_of_the_cheapest(size_limit: u64, sig_checks: u64, data:
 #[tokio::test]
 #[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
 async fn node_regtest_out_of_band_a_better_paid_one_goes_into_a_full_small_block() {
-    takes_the_place_of_the_cheapest(200_000, 1_418, 60_000).await;
+    takes_the_place_of_the_cheapest(200_000, 1_418, 60_000, 54_000).await;
 }
 
 /// In the smallest block mainnet has once it mines one a minute.
 #[tokio::test]
 #[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
 async fn node_regtest_out_of_band_a_better_paid_one_goes_into_a_full_3_mb_block() {
-    takes_the_place_of_the_cheapest(3_200_000, 22_695, 990_000).await;
+    takes_the_place_of_the_cheapest(3_200_000, 22_695, 990_000, 890_000).await;
 }
 
-/// In a block as large as mainnet's, the node's own limit. An unoptimised
-/// build is too slow for the ten seconds a check may take.
+/// In a block as large as mainnet's, the node's own limit, full of small
+/// transactions. An unoptimised build is too slow for the ten seconds a check
+/// may take.
 #[cfg(not(debug_assertions))]
 #[tokio::test]
 #[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
 async fn node_regtest_out_of_band_a_better_paid_one_goes_into_a_full_32_mb_block() {
-    takes_the_place_of_the_cheapest(32_000_000, 226_950, 990_000).await;
+    takes_the_place_of_the_cheapest(32_000_000, 226_950, 119, 900_000).await;
 }
 
 /// When a reorganisation takes a block carrying a mined payload off the
@@ -2136,4 +2222,64 @@ async fn reorg_regtest_out_of_band_reholds_mined_payload_after_reorg() {
     )
     .await;
     assert_eq!(confirmed["confirmations"], 1);
+}
+
+/// A reorganisation can put the transaction that a held payload spends back
+/// into the node's mempool. A block with the payload alone is invalid then, so
+/// the payload stays held and out of the jobs until a block holds that
+/// transaction again.
+#[tokio::test]
+#[ignore = "needs a BCHN regtest node that reorganises onto a branch submitted over submitblock"]
+async fn reorg_regtest_out_of_band_waits_for_the_block_of_the_transaction_it_spends() {
+    let node = regtest_node();
+    mine(&node, 1).await;
+    let (coins, value) = many_coins(&node, vec![anyone_can_spend()]).await;
+    // The node relays this one and refuses the payload that spends it.
+    let paying = spend(coins[0], vec![pays(value - 10_000)]);
+    let payload = refused_spend(OutPoint::new(paying.compute_txid(), 0), value - 10_000);
+    let before = next_block(&node).await;
+    mine_job(&node, &before, &template_on(&before), Some(paying.clone())).await;
+
+    let (handle, input, mut output) = start_service(None);
+    let give = |next: &NextBlock| NotifyCmd::SendToAll {
+        template: Arc::new(template_on(next)),
+    };
+    input.send(give(&next_block(&node).await)).await.unwrap();
+    received(&mut output).await;
+    handle
+        .submit(vec![serialize(&payload)], Route::Local)
+        .await
+        .unwrap();
+    received(&mut output).await;
+
+    // A longer branch without the block that paid it.
+    let mut parent = before.previous;
+    for (index, tag) in ["first", "second"].into_iter().enumerate() {
+        let index = index as u32;
+        let height = before.height + u64::from(index);
+        let block = build_side_block(parent, height, before.time + 1 + index, before.bits, tag);
+        submit_side(&node, &block).await;
+        parent = block.block_hash();
+    }
+    let mempool = call(&node, "getrawmempool", Vec::new()).await;
+    assert_eq!(mempool, json!([paying.compute_txid().to_string()]));
+
+    let next = next_block(&node).await;
+    assert_eq!(next.previous, parent);
+    input.send(give(&next)).await.unwrap();
+    // The answer comes after all jobs of this template: the plain one alone.
+    received(&mut output).await;
+    let status = handle.status().await.unwrap();
+    assert_eq!((status.held, status.in_work), (1, 0));
+    assert!(output.try_recv().is_err());
+
+    mine_job(&node, &next, &template_on(&next), Some(paying)).await;
+    let next = next_block(&node).await;
+    input.send(give(&next)).await.unwrap();
+    received(&mut output).await;
+    let NotifyCmd::SendToAll { template: job } = received(&mut output).await else {
+        panic!("expected a job with the payload");
+    };
+    assert_eq!(txids(&job), vec![payload.compute_txid().to_string()]);
+    mine_job(&node, &next, &job, None).await;
 }

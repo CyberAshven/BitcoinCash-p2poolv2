@@ -674,8 +674,9 @@ Two stands.
 - An attacker's payloads are valid while the nodes check them; then he spends
   their coins in public. With 1% of the pool's work (3.7 PH/s, the pool at 10%
   of today's) he may lose 341 an hour, which keeps a node's check busy 1.2% of
-  the time with a megabyte of hash-heavy inputs each, and 9.5% with the
-  slowest the `balanced` preset takes. With 10% of the work, 12% and 95%. Only
+  the time with a megabyte of hash-heavy inputs each, 9.5% with ones that take
+  a second each, and about 35% with the slowest megabyte in the lab's table,
+  3.7 seconds. With 10% of the work it is 12%, 95% and all of the time. Only
   other miners' notes wait then: a node checks its operator's own payloads and
   the envelopes first, and passes its templates on meanwhile.
 

@@ -418,6 +418,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         &stratum_config,
         bitcoin_cash_network,
         &genesis.header,
+        tracker_handle.coinbase_size().clone(),
         notify_tx.clone(),
     ) {
         Ok(Some(started)) => (

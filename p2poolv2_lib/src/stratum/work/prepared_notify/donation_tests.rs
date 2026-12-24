@@ -623,10 +623,15 @@ fn a_window_paying_no_entry_needs_128_bytes_past_the_nodes_coinbase() {
     // The header, the count of the one transaction and the coinbase.
     let node_block_bytes = (Header::SIZE + 1 + coinbase.total_size()) as u64;
 
-    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes + 128;
-    assert_eq!(builder.bch_block_excess().unwrap(), None);
-    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes + 127;
-    assert_eq!(builder.bch_block_excess().unwrap(), Some(1));
+    let size = coinbase.total_size() as u64 + 128;
+    for (sizelimit, excess) in [
+        (node_block_bytes + 128, None),
+        (node_block_bytes + 127, Some(1)),
+    ] {
+        Arc::make_mut(&mut builder.template).sizelimit = sizelimit;
+        let fit = builder.bch_coinbase_fit().unwrap();
+        assert_eq!(fit, Some(CoinbaseFit { size, excess }));
+    }
 }
 
 /// In a window that pays entries every miner's coinbase is the size of the
@@ -648,10 +653,12 @@ fn a_window_paying_entries_needs_no_room_past_the_nodes_coinbase() {
     // The header, the count of the one transaction and the coinbase.
     let node_block_bytes = (Header::SIZE + 1 + coinbase.total_size()) as u64;
 
-    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes;
-    assert_eq!(builder.bch_block_excess().unwrap(), None);
-    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes - 1;
-    assert_eq!(builder.bch_block_excess().unwrap(), Some(1));
+    let size = coinbase.total_size() as u64;
+    for (sizelimit, excess) in [(node_block_bytes, None), (node_block_bytes - 1, Some(1))] {
+        Arc::make_mut(&mut builder.template).sizelimit = sizelimit;
+        let fit = builder.bch_coinbase_fit().unwrap();
+        assert_eq!(fit, Some(CoinbaseFit { size, excess }));
+    }
 }
 
 /// A template the node's coinbase fills to the byte still carries the job of

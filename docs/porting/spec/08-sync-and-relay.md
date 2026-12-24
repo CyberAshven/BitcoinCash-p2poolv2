@@ -939,7 +939,8 @@ checks, the cheapest first:
 1. Its purpose is a note.
 2. Its expiry is the next block's height or later, and at most 1,000 blocks
    above the tip (`MAX_EXPIRY_AHEAD`).
-3. Its size is at least 65 bytes and at most what the node can hold.
+3. Its size is at least 65 bytes, and no more than the node can hold and its
+   next block has room for.
 4. Its claimed fee reaches the node's bar for that size.
 5. The payload was not refused before, for every way in or for this one, and
    is not held already.

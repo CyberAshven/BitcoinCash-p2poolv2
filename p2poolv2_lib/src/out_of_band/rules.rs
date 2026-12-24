@@ -73,17 +73,9 @@ impl fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
-/// Check `payload` against `coins`, the node's answer for each of its
-/// external inputs (`None`: spent or unknown), and return its fee: every
-/// input's value less every output's, over the whole package.
-///
-/// The inputs are checked in order, so the refusal names the first coin
-/// that fails.
-pub fn judge(
-    payload: &Payload,
-    coins: &HashMap<OutPoint, Option<Coin>>,
-    max_inputs: usize,
-) -> Result<u64, Refusal> {
+/// Refuse a payload of more than `max_inputs` inputs. It needs no coin, so it
+/// comes before the node is asked for any.
+pub fn check_input_count(payload: &Payload, max_inputs: usize) -> Result<(), Refusal> {
     let count = payload.input_count();
     if count > max_inputs {
         return Err(Refusal::TooManyInputs {
@@ -91,6 +83,21 @@ pub fn judge(
             cap: max_inputs,
         });
     }
+    Ok(())
+}
+
+/// Check `payload` against `coins`, the node's answer for each of its
+/// external inputs (`None`: spent or unknown), and return what each of its
+/// transactions pays, in their order: its inputs' value less its outputs'.
+///
+/// The inputs are checked in order, so the refusal names the first coin
+/// that fails.
+pub fn judge(
+    payload: &Payload,
+    coins: &HashMap<OutPoint, Option<Coin>>,
+    max_inputs: usize,
+) -> Result<Vec<u64>, Refusal> {
+    check_input_count(payload, max_inputs)?;
     let package_outputs: HashMap<OutPoint, (u64, &ScriptBuf)> = payload
         .transactions()
         .iter()
@@ -108,9 +115,10 @@ pub fn judge(
                 })
         })
         .collect();
-    let mut inputs: u64 = 0;
-    let mut outputs: u64 = 0;
+    let mut fees = Vec::with_capacity(payload.transactions().len());
     for (index, transaction) in payload.transactions().iter().enumerate() {
+        let mut inputs: u64 = 0;
+        let mut outputs: u64 = 0;
         for (input_index, input) in transaction.input.iter().enumerate() {
             let outpoint = input.previous_output;
             let (value, script_pubkey) = match package_outputs.get(&outpoint) {
@@ -138,10 +146,11 @@ pub fn judge(
                 .checked_add(output.value.to_sat())
                 .ok_or(Refusal::OutputsOverInputs)?;
         }
+        let fee = inputs.checked_sub(outputs);
+        fees.push(fee.ok_or(Refusal::OutputsOverInputs)?);
     }
-    inputs
-        .checked_sub(outputs)
-        .ok_or(Refusal::OutputsOverInputs)
+    let sum = fees.iter().try_fold(0u64, |sum, fee| sum.checked_add(*fee));
+    sum.map(|_| fees).ok_or(Refusal::OutputsOverInputs)
 }
 
 /// Whether a P2PKH unlocking script, `<signature> <public key>`, carries a

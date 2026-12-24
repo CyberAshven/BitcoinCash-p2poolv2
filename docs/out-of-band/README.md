@@ -214,16 +214,17 @@ Burning adds no bytes; the price sits in the commit's data output, which is
 there anyway. To get mined sooner, raise the transaction's own fee. No fee
 ever buys replacing a payment that is already public.
 
-**Big contracts are welcome.** A transaction is never refused for being slow to
+**Big contracts are welcome.** A transaction is not refused for being slow to
 check, nor for its size up to Bitcoin Cash's 1 MB limit, as long as a block can
 hold it. Bitcoin Cash already limits how slow a valid transaction can be: a
 megabyte with heavy hashing checked in about 140 ms in the lab, and the worst
-megabyte is put at up to 3.7 seconds. A heavy transaction pays more. When
-public transactions fill a block, the cheapest of them make way for yours if it
-pays more than they do together; otherwise it waits for the next block. On
-mainnet a block holds 32 MB now, and at least 3.2 MB once it has one-minute
-blocks. On chipnet a whole block holds only 200 kB, and nothing larger can be
-mined there at all.
+megabyte is put at up to 3.7 seconds. A heavy transaction pays more. Only what
+a node cannot check within 10 seconds is refused, such as a package of several
+of those worst megabytes. When public transactions fill a block, the cheapest
+of them make way for yours if it pays more than they do together; otherwise it
+waits for the next block. On mainnet a block holds 32 MB now, and at least 3.2
+MB once it has one-minute blocks. On chipnet a whole block holds only 200 kB,
+and nothing larger can be mined there at all.
 
 What is refused, whatever it pays: more than 500 inputs in all, more than 25
 transactions in a package, a coin that is neither in a block nor from the same
@@ -258,7 +259,7 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 |---|---|
 | Checks every such transaction with its Bitcoin Cash node before using it | A transaction the network would reject never goes into a block, so the miner never loses a block over one |
 | Takes it only if the fee is worth the extra work and the slightly slower block | The fee has to pay for the risk; the node works out the price itself |
-| Never refuses a valid transaction that pays for being big or slow | If a block is full, it waits for the next one; big contracts are customers |
+| Does not refuse a valid transaction that pays for being slow (the check has 10 seconds), or for being big while a block can hold it | If a block is full, it waits for the next one; big contracts are customers |
 | Puts it in the blocks it works on | Whichever pool miner finds the block, the fee is shared across the pool |
 | Never lets it replace a payment that is already public | Shops that accept payments before they confirm stay safe |
 | Lets the operator pick Balanced, Max earnings, Careful or Off | One switch, on by default; no need to understand the numbers |
@@ -289,7 +290,7 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 | [Lab results](lab.md) | What toorik2's regtest lab proved, with the measured numbers, and how to run it again |
 | [Build plan](build-plan.md) | The work in order, as checklists. Done items link their evidence |
 
-## Status on 24 December 2026
+## Status on 25 December 2026
 
 - The design is settled in the issue body and in the
   [reply of 10 December](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7615998354).
@@ -320,11 +321,15 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 - A reorg that undoes a block that mined a held transaction holds it again at
   once, for blocks BCHN has not finalized: 6,000 ticks deep (10 ten-minute or
   100 one-minute blocks, `-maxreorgticks`) and known for two hours
-  (`-finalizationdelay`), whichever is later.
+  (`-finalizationdelay`), whichever is later. It is mined again once a block
+  holds the coins it spends.
 - A transaction that passed but finds the held store full waits, as does one
-  pushed out of it or dropped for a spent coin; it is held once there is room
-  or the coin is back. One the node gave no verdict on is checked again with
-  the next template. Each store keeps 8 MB.
+  pushed out of it; it is held once there is room. One dropped for a spent coin
+  is remembered apart from those, and held again if a reorg brings the coin
+  back. One the node gave no verdict on is checked again with the next
+  template, and one it cannot check in 10 seconds is refused. Each store keeps
+  8 MB. What no store has room for is not kept, and its sender is told to send
+  it again.
 - P2PKH coins are taken by default, with double-spend proofs; only inputs
   signed with `SIGHASH_UTXOS` are refused (maintainer, 17 December).
 - When a public payment spends a P2PKH coin a held or waiting transaction
@@ -384,6 +389,11 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   transaction. The overview, the web app and the terminal app
   show the extra fees the pool earned, and `GET /out_of_band/mined` answers
   that figure to anyone who can read the dashboard.
+- On chipnet, 24 December 2026: five transactions that BCHN refuses to relay,
+  one sent each way (Fast, Private, a line signed in a wallet, paying a
+  relayer, an envelope), were mined by the pool in blocks 388,927 and 388,940,
+  and Knuth has the same blocks
+  ([Lab results](lab.md#on-chipnet-24-december-2026)).
 - What is left is in [Build plan](build-plan.md).
 
 ## Picking up this work

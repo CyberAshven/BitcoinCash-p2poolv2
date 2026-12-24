@@ -46,8 +46,9 @@ use tracing::{debug, error, info};
 /// statistical block-find path. See docs/simulation/load-test-plan.md.
 ///
 /// A block on a template from a Stratum V2 Template Provider goes back to
-/// that provider; when the provider's connection cannot take it, it goes to
-/// the node over RPC like every other block. Over RPC the node gets it again
+/// that provider; when the provider's connection cannot take it, or the pool
+/// changed the template's transactions, it goes to the node over RPC like
+/// every other block. Over RPC the node gets it again
 /// after a connection error or time-out, for up to two minutes on a running
 /// node ([`crate::stratum::block_submit::FOUND_BLOCK_RETRY_POLICY`]). Every
 /// node in `[[submit_nodes]]` gets it too, provider or not, from background

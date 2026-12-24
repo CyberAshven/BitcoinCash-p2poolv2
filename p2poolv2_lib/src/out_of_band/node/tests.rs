@@ -191,3 +191,104 @@ fn getblock_at_verbosity_zero_gives_the_block_transactions() {
     assert!(transactions_from_raw_block(hash, &json!("zz")).is_err());
     assert!(transactions_from_raw_block(hash, &json!({"hex": "00"})).is_err());
 }
+
+/// `answer`, after `delay`.
+async fn after<T>(delay: Duration, answer: T) -> T {
+    tokio::time::sleep(delay).await;
+    answer
+}
+
+const MOMENT: Duration = Duration::from_millis(1);
+
+/// The verdict of a node that is busy for `busy` before it gets to a check
+/// of a whole block, which takes it `takes`.
+async fn verdict_after(busy: Duration, takes: Duration) -> Verdict {
+    let question = after(busy, Ok(()));
+    time_check(question, after(takes, Ok(())), WHOLE_BLOCK_TIMEOUT).await
+}
+
+/// A block it connects may keep the node busy for seconds, which says nothing
+/// of the check that waits for it.
+#[tokio::test(start_paused = true)]
+async fn a_check_is_timed_from_when_the_node_gets_to_it() {
+    let takes = Duration::from_secs(1);
+    let verdict = verdict_after(PROPOSAL_TIMEOUT - MOMENT, takes).await;
+    assert!(
+        matches!(verdict, Verdict::Valid(took) if (takes..takes + 2 * MOMENT).contains(&took)),
+        "{verdict:?}"
+    );
+    let verdict = verdict_after(PROPOSAL_TIMEOUT + MOMENT, takes).await;
+    assert!(matches!(verdict, Verdict::NoVerdict(_)), "{verdict:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_check_past_its_limit_is_too_slow() {
+    let limit = WHOLE_BLOCK_TIMEOUT;
+    let verdict = verdict_after(Duration::ZERO, limit - MOMENT).await;
+    assert!(matches!(verdict, Verdict::Valid(_)), "{verdict:?}");
+    let verdict = verdict_after(Duration::ZERO, limit + MOMENT).await;
+    assert_eq!(verdict, Verdict::TooSlow);
+}
+
+fn rpc_error(code: i32) -> BitcoindRpcError {
+    BitcoindRpcError::RpcError {
+        code,
+        message: "why".to_string(),
+    }
+}
+
+/// One that was not reached or is still starting does not. An error to the
+/// question alone is an answer.
+#[tokio::test]
+async fn a_node_is_asked_for_a_check_once_it_answers_anything() {
+    let unreached = BitcoindRpcError::Transport {
+        message: "refused".to_string(),
+    };
+    let (starting, no_such_method) = (rpc_error(-28), rpc_error(-32601));
+    for (error, is_checked) in [
+        (unreached, false),
+        (starting, false),
+        (no_such_method, true),
+    ] {
+        let question = after(Duration::ZERO, Err::<(), _>(error));
+        let check = after(Duration::ZERO, Ok(()));
+        match time_check(question, check, PROPOSAL_TIMEOUT).await {
+            Verdict::Valid(_) => assert!(is_checked),
+            Verdict::NoVerdict(_) => assert!(!is_checked),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// A payload is dropped for what the node says of it, never for what it says
+/// of the call.
+#[tokio::test]
+async fn only_an_answer_about_the_block_is_a_verdict() {
+    let rejected = |reason: &str| BitcoindRpcError::ProposalRejected {
+        reason: reason.to_string(),
+    };
+    let busy = BitcoindRpcError::HttpError {
+        status_code: 503,
+        message: "Work queue depth exceeded".to_string(),
+    };
+    for (error, is_verdict) in [
+        (rejected("bad-cb-amount"), true),
+        // `Block decode failed`.
+        (rpc_error(-22), true),
+        (rejected("inconclusive-not-best-prevblk"), false),
+        // It checks no proposals.
+        (rpc_error(-8), false),
+        (rpc_error(-28), false),
+        (busy, false),
+        (BitcoindRpcError::Other("why".to_string()), false),
+    ] {
+        let said = error.to_string();
+        let question = after(Duration::ZERO, Ok(()));
+        let check = after(Duration::ZERO, Err(error));
+        match time_check(question, check, PROPOSAL_TIMEOUT).await {
+            Verdict::Invalid(_) => assert!(is_verdict, "{said}"),
+            Verdict::NoVerdict(_) => assert!(!is_verdict, "{said}"),
+            other => panic!("{said}: {other:?}"),
+        }
+    }
+}

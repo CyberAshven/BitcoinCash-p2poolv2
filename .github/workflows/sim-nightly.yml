@@ -340,6 +340,21 @@ jobs:
             --run-ignored only -E 'test(dsproof_regtest)' -j 1 --no-fail-fast \
             2>&1 | tee "$RUNNER_TEMP/dsproof-${{ matrix.node }}.log"
 
+      # Optimised: a debug build is too slow for the ten seconds a check of a
+      # block this large may take, so there the test is not compiled.
+      - name: Run the full 32 MB block test against BCHN
+        if: matrix.node == 'bchn'
+        env:
+          P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18443
+          P2POOL_TEST_NODE_RPC_USER: p2pool
+          P2POOL_TEST_NODE_RPC_PASSWORD: p2pool
+          RUST_BACKTRACE: '1'
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked --release -p p2poolv2_tests --no-default-features \
+            --run-ignored only -E 'test(full_32_mb_block)' -j 1 --no-fail-fast \
+            2>&1 | tee "$RUNNER_TEMP/full-block-${{ matrix.node }}.log"
+
       # Its own three throwaway nodes on random ports, so the node above is
       # not touched.
       - name: Run the out-of-band lab against BCHN
@@ -399,5 +414,6 @@ jobs:
             ${{ runner.temp }}/kth-error.log
             ${{ runner.temp }}/payout-tree-${{ matrix.node }}.log
             ${{ runner.temp }}/dsproof-${{ matrix.node }}.log
+            ${{ runner.temp }}/full-block-${{ matrix.node }}.log
           if-no-files-found: ignore
           retention-days: 7

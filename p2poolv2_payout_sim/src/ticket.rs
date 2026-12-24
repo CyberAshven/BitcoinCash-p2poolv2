@@ -73,8 +73,8 @@ const LOAD_POOLS: [(f64, f64); 2] = [(1.0, 0.10), (10.0, 0.30)];
 const LOAD_PARTS: [f64; 4] = [0.001, 0.01, 0.10, 0.30];
 
 /// Seconds a node checks a payload for (`docs/out-of-band/lab.md`, "Cost of
-/// a slow transaction"): 100 kB and 1 MB of hash-heavy inputs, and the most
-/// the balanced preset allows.
+/// a slow transaction"): 100 kB and 1 MB of hash-heavy inputs, and a slower
+/// one. The slowest megabyte in its table takes 3.7.
 const CHECK_SECONDS: [f64; 3] = [0.013, 0.13, 1.0];
 
 /// The largest transaction Bitcoin Cash allows, bytes.

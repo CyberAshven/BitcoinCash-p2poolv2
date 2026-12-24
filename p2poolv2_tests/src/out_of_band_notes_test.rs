@@ -309,6 +309,7 @@ impl PlayedNode {
             next_height: NEXT_HEIGHT,
             reward: 312_500_000,
             interval: Duration::from_secs(600),
+            largest_payload: 31_998_919,
             commits,
         }));
         let (checked_tx, checked) = mpsc::unbounded_channel();

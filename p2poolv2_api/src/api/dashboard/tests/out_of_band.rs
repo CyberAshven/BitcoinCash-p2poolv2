@@ -85,6 +85,7 @@ pub(super) async fn build_state_with_offer(
     let chain = state.chain_store_handle.clone();
     tokio::spawn(notes.task.run(swarm, chain, OWN_PEER.parse().unwrap()));
     let handles = OutOfBandHandles {
+        max_inputs: 40,
         service,
         notes: notes.handle,
     };
@@ -178,6 +179,14 @@ async fn the_operator_gets_the_form_on_the_page_of_a_public_node() {
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(r#"action="/dashboard/transaction/send""#));
     assert!(body.contains("Waiting for a block"));
+}
+
+/// `max_inputs` as the operator set it, not its default.
+#[tokio::test]
+async fn the_form_says_how_many_inputs_this_node_takes() {
+    let (state, _requests, _folders) = build_state_with_service(None).await;
+    let (_, form, _) = get(&state, FORM).await;
+    assert!(form.contains("up to 40 inputs"));
 }
 
 /// A check may take longer than a reader waits, and the service says nothing

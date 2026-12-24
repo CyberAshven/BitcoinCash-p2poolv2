@@ -9,8 +9,12 @@
 //!   held store was full of payloads paying as much per byte or more, a
 //!   payload paying more pushed them out, or a coin they spend was spent.
 //!   One whose coin was spent is remembered until the block that spent it
-//!   could no longer be undone, in case a reorg brings the coin back. When
-//!   the store is full the payload paying least per byte is forgotten.
+//!   could no longer be undone, in case a reorg brings the coin back. Each
+//!   kind has a cap of its own, so what no block can take now pushes none out
+//!   that waits for room. Of those that wait for room the one paying least
+//!   per byte is forgotten when they are too many, of the others the one
+//!   spent first: the newest may just have been mined, in a block whose
+//!   template is still to come.
 //! - [`UncheckedSet`]: payloads the checking node gave no verdict on, to be
 //!   checked again with the next template. When the store is full the
 //!   oldest is forgotten.
@@ -68,17 +72,42 @@ pub struct Waiting {
 #[derive(Debug, Clone)]
 pub struct WaitingSet {
     payloads: HashMap<Txid, Waiting>,
-    bytes: u64,
-    max_bytes: u64,
+    for_room: Bytes,
+    spent: Bytes,
+}
+
+/// The bytes of some of the payloads kept, and their cap.
+#[derive(Debug, Clone, Copy)]
+struct Bytes {
+    kept: u64,
+    max: u64,
+}
+
+impl Bytes {
+    fn are_too_many(&self) -> bool {
+        self.kept > self.max
+    }
 }
 
 impl WaitingSet {
-    /// An empty store keeping at most `max_bytes` of payloads.
-    pub fn new(max_bytes: u64) -> Self {
+    /// An empty store keeping at most `max_bytes` of payloads that wait for
+    /// room, and `max_spent_bytes` of those remembered for a spent coin.
+    pub fn new(max_bytes: u64, max_spent_bytes: u64) -> Self {
+        let none_of = |max| Bytes { kept: 0, max };
         Self {
             payloads: HashMap::new(),
-            bytes: 0,
-            max_bytes,
+            for_room: none_of(max_bytes),
+            spent: none_of(max_spent_bytes),
+        }
+    }
+
+    /// The bytes of those remembered for a spent coin, or of those that wait
+    /// for room.
+    fn bytes_of(&mut self, is_spent: bool) -> &mut Bytes {
+        if is_spent {
+            &mut self.spent
+        } else {
+            &mut self.for_room
         }
     }
 
@@ -92,9 +121,9 @@ impl WaitingSet {
         self.payloads.is_empty()
     }
 
-    /// Their bytes.
+    /// The bytes of all of them.
     pub fn bytes(&self) -> u64 {
-        self.bytes
+        self.for_room.kept + self.spent.kept
     }
 
     /// Whether the payload `id` waits.
@@ -107,9 +136,12 @@ impl WaitingSet {
         self.payloads.get(id)
     }
 
-    /// The waiting payload `id`, to change.
-    pub fn get_mut(&mut self, id: &Txid) -> Option<&mut Waiting> {
-        self.payloads.get_mut(id)
+    /// Remember that the spent coin of the payload `id` was looked up at
+    /// `tip`.
+    pub fn note_look(&mut self, id: &Txid, tip: &str) {
+        if let Some(waiting) = self.payloads.get_mut(id) {
+            waiting.looked_at = Some(tip.to_string());
+        }
     }
 
     /// The payloads that wait for room, not those remembered for a spent
@@ -122,7 +154,10 @@ impl WaitingSet {
     }
 
     /// The waiting payloads that spend any of `coins`.
-    pub fn spending<'a>(&'a self, coins: &'a [OutPoint]) -> impl Iterator<Item = &'a Waiting> {
+    pub fn spending<'a>(
+        &'a self,
+        coins: &'a HashSet<OutPoint>,
+    ) -> impl Iterator<Item = &'a Waiting> {
         self.payloads.values().filter(|waiting| {
             waiting
                 .payload
@@ -169,56 +204,78 @@ impl WaitingSet {
     }
 
     /// Keep `waiting`, replacing what was kept for the same id, then forget
-    /// the payloads paying least per byte (the latest seen first among
-    /// equals) while the store is over its cap. Returns the ids forgotten,
-    /// which may include `waiting`'s own.
+    /// others like it while their bytes are too many. Returns the ids
+    /// forgotten, which may include `waiting`'s own.
     pub fn keep(&mut self, waiting: Waiting) -> Vec<Txid> {
         let id = waiting.payload.payload.id();
         self.remove(&id);
-        self.bytes += waiting.payload.payload.size();
+        let is_spent = waiting.spent.is_some();
+        self.bytes_of(is_spent).kept += waiting.payload.payload.size();
         self.payloads.insert(id, waiting);
         let mut forgotten = Vec::new();
-        while self.bytes > self.max_bytes {
-            let Some(cheapest) = self
-                .payloads
-                .values()
-                .min_by(|a, b| {
-                    a.payload
-                        .cmp_fee_rate(&b.payload)
-                        .then_with(|| b.payload.seen.cmp(&a.payload.seen))
-                })
-                .map(|waiting| waiting.payload.payload.id())
-            else {
-                break;
-            };
-            self.remove(&cheapest);
-            forgotten.push(cheapest);
+        while self.bytes_of(is_spent).are_too_many()
+            && let Some(next) = self.next_to_forget(is_spent)
+        {
+            self.remove(&next);
+            forgotten.push(next);
         }
         forgotten
+    }
+
+    /// The payload to forget first: of those remembered for a spent coin the
+    /// one spent first, of those that wait for room the one paying least per
+    /// byte, the latest seen among equals.
+    fn next_to_forget(&self, is_spent: bool) -> Option<Txid> {
+        let mut alike: Vec<&Waiting> = self.payloads.values().collect();
+        alike.retain(|waiting| waiting.spent.is_some() == is_spent);
+        let next = alike.into_iter().min_by(|a, b| match (&a.spent, &b.spent) {
+            (Some(first), Some(second)) => first
+                .at
+                .cmp(&second.at)
+                .then_with(|| a.payload.seen.cmp(&b.payload.seen)),
+            _ => a
+                .payload
+                .cmp_fee_rate(&b.payload)
+                .then_with(|| b.payload.seen.cmp(&a.payload.seen)),
+        });
+        next.map(|waiting| waiting.payload.payload.id())
     }
 
     /// Stop keeping `id`, returning it.
     pub fn remove(&mut self, id: &Txid) -> Option<Waiting> {
         let waiting = self.payloads.remove(id)?;
-        self.bytes -= waiting.payload.payload.size();
+        self.bytes_of(waiting.spent.is_some()).kept -= waiting.payload.payload.size();
         Some(waiting)
+    }
+
+    /// Stop keeping the payloads that are `wanted`, and return them in the
+    /// order second looks take them.
+    fn take(&mut self, wanted: impl Fn(&Waiting) -> bool) -> Vec<HeldPayload> {
+        let mut ids = self.in_look_order();
+        ids.retain(|id| self.get(id).is_some_and(&wanted));
+        ids.iter()
+            .filter_map(|id| self.remove(id))
+            .map(|waiting| waiting.payload)
+            .collect()
     }
 
     /// Stop keeping every payload that a block of `txids` completes, and
     /// return them: the block mined them.
     pub fn remove_mined(&mut self, txids: &HashSet<Txid>) -> Vec<HeldPayload> {
-        let ids: Vec<Txid> = self
-            .in_look_order()
-            .into_iter()
-            .filter(|id| {
-                self.get(id)
-                    .is_some_and(|waiting| waiting.payload.payload.is_completed_by(txids))
-            })
-            .collect();
-        ids.iter()
-            .filter_map(|id| self.remove(id))
-            .map(|waiting| waiting.payload)
-            .collect()
+        self.take(|waiting| waiting.payload.payload.is_completed_by(txids))
+    }
+
+    /// Stop keeping every payload that waits for room and spends any of
+    /// `coins`, and return them: none can be mined now.
+    pub fn remove_spending(&mut self, coins: &HashSet<OutPoint>) -> Vec<HeldPayload> {
+        self.take(|waiting| {
+            waiting.spent.is_none()
+                && waiting
+                    .payload
+                    .payload
+                    .spends()
+                    .any(|coin| coins.contains(&coin))
+        })
     }
 
     /// The ids in the order second looks take them: first seen first, then
@@ -298,7 +355,10 @@ impl UncheckedSet {
     }
 
     /// The unchecked payloads that spend any of `coins`.
-    pub fn spending<'a>(&'a self, coins: &'a [OutPoint]) -> impl Iterator<Item = &'a Unchecked> {
+    pub fn spending<'a>(
+        &'a self,
+        coins: &'a HashSet<OutPoint>,
+    ) -> impl Iterator<Item = &'a Unchecked> {
         self.payloads
             .values()
             .filter(|unchecked| unchecked.payload.spends().any(|coin| coins.contains(&coin)))
@@ -419,6 +479,11 @@ impl RecentSpends {
         self.by_txid.contains_key(txid)
     }
 
+    /// The txid of the cached transaction that spends `coin`, if any.
+    pub fn spender(&self, coin: &OutPoint) -> Option<Txid> {
+        self.by_coin.get(coin).copied()
+    }
+
     /// A cached transaction spending `coin`, if any.
     pub fn spending(&self, coin: &OutPoint) -> Option<&Transaction> {
         self.by_coin
@@ -456,9 +521,9 @@ impl RecentSpends {
 }
 
 /// How long the node took over the payload it first checked each transaction
-/// in. It keeps the signatures and scripts it has found good, so it is through
-/// a second look at them sooner than any other node is at its first: what a
-/// payload costs the pool is what the first look took.
+/// in. It keeps the signatures it has found good, so it is through a second
+/// look at them sooner than any other node is at its first: what a payload
+/// costs the pool is what the first look took.
 ///
 /// Which of a payload's transactions took the time is not known, so each
 /// stands for all of it, once. A time is not measured anew later, however

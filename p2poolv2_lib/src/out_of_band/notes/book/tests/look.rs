@@ -129,6 +129,16 @@ fn a_payload_mined_again_is_known_with_its_new_block() {
     assert_eq!(pool.look(&payload), mined_in(NEXT + 1));
 }
 
+/// That chain does not hold it, so this node holds it again.
+#[test]
+fn a_mined_payload_that_is_held_again_is_with_the_pool_once_more() {
+    let (mut pool, payload) = offering();
+    pool.settle(&payload, Fate::Mined { height: NEXT });
+    pool.accept(&payload, 5_000);
+    let announced = Submitted::announced(accepted(&payload, 5_000));
+    assert_eq!(pool.look(&payload), Some(Ok(announced)));
+}
+
 #[test]
 fn a_mined_payload_that_never_came_here_is_not_known() {
     let mut pool = Pool::new();

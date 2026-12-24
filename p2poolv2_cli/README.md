@@ -228,9 +228,11 @@ p2poolv2_cli out-of-band commit --expiry 332600 <transaction hex>
 It prints the payload's `id`, `size` and `expiry`, the `script` of the commit's
 first output, and `usual_burn_sats`, what that output burns at the price nodes
 ask by default. It refuses what nodes take in no envelope: more than 500 inputs
-or 8,000,000 bytes. The transaction in the envelope must pay enough too, twice
-the usual minimum by default: a node refuses one that pays less, and what the
-commit burned is gone then. This command does not know that minimum. The page
+or 8,000,000 bytes. It does not know how large a block may be: a node also
+refuses a transaction that its next block has no room for, which on chipnet is
+one of more than about 198,000 bytes. The transaction in the envelope must pay
+enough too, twice the usual minimum by default. When a node refuses it, what
+the commit burned is gone. This command does not know that minimum. The page
 "Get a transaction mined" of a public node shows it, and so does
 `POST /out_of_band/quote` on a node of your own (`envelope_bar`). Then prepare
 the commit in your wallet: an ordinary transaction whose first output pays

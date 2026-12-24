@@ -1006,6 +1006,7 @@ async fn test_out_of_band_quote() {
     let ceiling = bitcoin::CompactTarget::from_consensus(0x207f_ffff);
     let (notes, _news) = NotesNetwork::new(service.clone(), settings, ceiling, None);
     let handles = OutOfBandHandles {
+        max_inputs: 500,
         service,
         notes: notes.handle,
     };

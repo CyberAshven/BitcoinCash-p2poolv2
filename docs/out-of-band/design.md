@@ -484,7 +484,7 @@ year, for one with no node, and for one who wants no miner to know who sent it.
 | A relayed transaction loses an honest race | An input was spent first: it uses one of the asker's allowance at the relayer, and one of the relayer's in the pool if he had announced it already |
 | A relayer lies about a fee | It cannot gain: it computes the fee from the inputs itself, and a false claim costs its key Fast for a week |
 | A relayer takes swaps and never announces | The asker sees no note within the deadline, asks another and leaves this one alone for a day |
-| A relayer uses what he saw, or tells someone | He sees it seconds before every other pool node does, so he gains seconds; a trade that must not be seen while it waits is exposed on every route here |
+| A relayer uses what he saw, or tells someone | He sees it seconds before every other pool node does; if he announces nothing, more than five minutes before, until the node asks the next one. A trade that must not be seen while it waits is exposed on every route here |
 | A big miner splits his work across many keys | The allowance and relayer picks follow work and there is no floor per key, so he gains nothing |
 | A miner names an envelope transaction in a note to lower its bar | At a node that holds it nothing changes: it keeps the route by which that node first saw it. A node that refused it, because it pays less than an envelope has to, checks it again at a note's bar |
 | A reorg undoes the block that mined his transaction | Out-of-band services hold it again at once; payees wait a few more blocks |
@@ -529,10 +529,11 @@ pay the pool.
   transaction checked it first, so only a liar pays. Without the split, no
   one would relay for others.
 - What one listener does not take although it is valid (more inputs than its
-  cap, more bytes than a block has room for, a fee under its bar once the
-  check is timed) and a payload that no peer delivers use one of the
-  allowance too. That is no lie, since a signer cannot know every node's
-  settings, but it made the listener work for nothing.
+  cap, a fee under its bar once the check is timed) and a payload that no peer
+  delivers use one of the allowance too. That is no lie, since a signer cannot
+  know every node's settings, but it made the listener work for nothing. A
+  note for more bytes than the next block has room for is not looked at, and
+  costs nothing.
 - A coin that seems spent, a rule that seems broken or a transaction that is
   public already may only mean that the listener is a block behind the signer.
   It looks once more after the next block before the key pays. A transaction
@@ -559,7 +560,10 @@ pay the pool.
   fee: past 256 notes the one with the lowest claimed fee is dropped. A
   block's room still limits what goes in, so a paying transaction waits: a
   node holds up to 8 MB of them, lets another 8 MB wait, and past that forgets
-  the one that pays least per byte.
+  the one that pays least per byte. One that neither has room for is not kept,
+  and its sender is told to send it again. Those that lost a coin to a public
+  spend are remembered apart, up to as many bytes as are held, in case a reorg
+  brings the coin back. They take no room from those that can be mined.
 - When a transaction that came in an envelope conflicts with the mempool, the
   sidecar sends the double-spend proof as soon as it has the transaction's
   bytes. The commit alone names no coin.
@@ -578,9 +582,10 @@ Whatever way a transaction came in:
    burning at least the node's price for the claimed size, and its bytes from
    any peer before the next block, fetched in order of the amount burned.
 2. **Rebuild and match.** The bytes must hash to the announced or noted txid.
-3. **Rules that need no script.** Input count cap. Inputs confirmed or inside
-   the same package. Unspent, counting the mempool. The fee is inputs minus
-   outputs; an announced fee that turns out lower is a lie.
+3. **Rules that need no script.** Input count cap, before any coin is looked
+   up. Inputs confirmed or inside the same package. Unspent, counting the
+   mempool. The fee is inputs minus outputs, for each transaction of a
+   package; an announced fee that turns out lower is a lie.
 4. **The bar.** The fee must cover the transaction's cost to the miner:
    `fee >= ordinary fee + margin x hops x expected loss per hop`, where the
    expected loss comes from the delay the transaction adds to a block's spread
@@ -606,10 +611,25 @@ Whatever way a transaction came in:
    would for one the node relayed. The parent of a transaction that stays never
    makes way, and one that conflicts with a held transaction wins even when it
    makes way. What does not fit waits for the next block; a valid transaction
-   that pays is never refused for being slow, or for being big while a block
+   that pays is not refused for being slow while the node can check it at all
+   (see [Unusual scripts](#unusual-scripts)), or for being big while a block
    can hold it. One that takes longer to check than a whole block's room for
    it goes in alone. Insert in canonical (txid) order, and the coinbase value
    gains the fees that came and loses those that went.
+
+   The pool's coinbase has room too: as many bytes as it took in the last
+   jobs, and 1,000 to spare. What it pushes out of a full block goes in any
+   case, so no held transaction has to pay for that. If it grows past its room
+   after all, the job gives up its cheapest transactions, held ones too, and
+   claims the fees of those left. So each transaction of a package is listed
+   with the fee it pays itself.
+
+   A held transaction whose coin a reorg put back into the mempool waits until
+   a block holds that coin again. Until then the transaction it spends from
+   may make way for another, and the block would not be valid. The same goes
+   for one that spends a coin of another held transaction, when a reorg undoes
+   that one's block: the coin is gone until that one is mined again, which is
+   no lost race.
 
    No node tells how many SigChecks a transaction runs, so it is counted at
    the most its bytes allow: one for each 32.5 bytes of an input, which is
@@ -619,10 +639,13 @@ Whatever way a transaction came in:
    blocks (3.2 MB at least, and about 22,700) for a package of eight or more.
    So one transaction of each template may go over what is left, and the check
    of the whole block decides.
-7. **Check the whole block** with a proposal whenever the held set or the tip
-   has changed. If it fails, find and drop the transaction that fails alone.
-   If none does, the one that went over the SigChecks left stays held and
-   waits for a block with more of them.
+7. **Check the whole block** with a proposal whenever the tip or the held
+   transactions in it have changed. When one of them went over the SigChecks
+   left, check again as soon as a new template leaves fewer, and on a Template
+   Provider's template each time, since it does not say what its own run. If
+   the check fails, find and drop the transaction that fails alone. If none
+   does, the one that went over the SigChecks left stays held and waits for a
+   block with more of them.
 8. **Relay** an accepted transaction to pool peers, so whichever node finds the
    block can include it. One handed in without saying how to announce it stays
    on this node. Never relay one that failed any check.
@@ -699,6 +722,10 @@ order of a node's checks are in the porting specification
   behind them.
 - What a key lost is kept in memory. After a restart, somebody can send a node
   old notes that are still open, and each costs its key one more at that node.
+- The transactions a node holds are kept in memory too. After a restart it asks
+  its peers for their notes and fetches those transactions again. One that it
+  alone held has to be handed in again, and an envelope from before the newest
+  block stays with the nodes that have it.
 
 ### Template sources
 
@@ -715,9 +742,11 @@ order of a node's checks are in the porting specification
   these transactions. Full-Template Job Declaration clients need the
   out-of-band service on their side.
 - Publish the plain template at once and the one with held transactions when
-  its checks are back, so miners never wait on a check. When the same held
+  its checks are back, so miners never wait on a check. After a new block it
+  goes out before the node is asked about any coin. When the same held
   transactions passed on the same tip before, the new template goes out with
-  them at once and not plain first. On chipnet that decides whether they are
+  them at once and not plain first, unless it needs a check for one that went
+  over the SigChecks left (step 7). On chipnet that decides whether they are
   mined: two minutes after a block anyone may mine the next one at the lowest
   difficulty, and a miner finds it on the first job he gets.
 
@@ -725,13 +754,23 @@ order of a node's checks are in the porting specification
 
 The out-of-band service never asks why relay refused a transaction, only
 whether it is valid and whether it pays. Price by size and measured check time;
-no cap per transaction, except that a check without an answer after 10 seconds
-gives no verdict and is tried again with the next template. BCH's VM limits
-already bound a valid transaction's script work by its size: the lab's
-hash-heavy transaction of 974,144 bytes checked in 137 to 139 ms, and the
-slowest megabyte in its table takes 1.9 to 3.7 seconds. A heavy transaction
-pays more, and if a block's room is full it waits for the next one. Covenants
-and large contracts are customers, not a risk to refuse.
+no cap per transaction but the time the node has for a check, 10 seconds. BCH's
+VM limits already bound a valid transaction's script work by its size: the
+lab's hash-heavy transaction of 974,144 bytes checked in 137 to 139 ms, and the
+slowest megabyte in its table takes 1.9 to 3.7 seconds. So on a machine like
+the lab's only a package of several such megabytes gets there. A heavy
+transaction pays more, and if a block's room is full it waits for the next one.
+Covenants and large contracts are customers, not a risk to refuse.
+
+What the node is not through in that time is refused, and not tried again with
+each template. A check holds the node's main lock, so no template comes
+meanwhile, and the node keeps the signatures it found good but not whole
+scripts, so the next check takes as long. The time counts from when the node
+has answered another question, which waits for the same lock: a node that is
+busy, with a new block for example, has given no verdict, and the transaction
+is checked again later. A whole block has 20 seconds. After a check without an
+answer the service asks for none for three times as long as it waited for it,
+and passes templates on meanwhile.
 
 ## Protecting 0-conf
 
@@ -769,16 +808,21 @@ That is why they ship on, and why no preset turns them off.
   jobs, about two minutes of work, and the node submits it as a block if it
   meets the network target (`stratum/sv2/mining.rs`). Without the removal a rig
   that ignores `clean_jobs` could still get a dropped transaction mined; with
-  it, a share for such a job is refused as stale.
+  it, a share for such a job is refused as stale. The new jobs go out before
+  the node is asked what became of the transaction, and are always made from
+  the newest template.
 - **Reorgs.** A reorg can undo a block that mined a held transaction, and then
   a public spend could win again. Out-of-band services hold such a transaction
-  again at once, and payees of these transactions should wait a few more
-  blocks.
+  again at once, and mine it once a block holds the coins it spends. Payees of
+  these transactions should wait a few more blocks.
 - **Follow the mempool live.** With `zmqpubrawtx` set under `[out_of_band]` the
   service reads its node's feed of raw transactions (BCHN `-zmqpubrawtx`) and
-  drops a held transaction as soon as a public one spends its coin. It is not
-  set by default; without it the service looks up the held coins at every
-  template, so a public spend is found with the next one.
+  drops a held transaction as soon as a public one spends its coin. When that
+  is the held transaction itself, as in each block that mines one, its jobs
+  stay: they are good. A package's stay once all of it is public; until then a
+  payment can still take the coins of the rest. The feed is not set by default;
+  without it the service looks up the held coins at every template, so a public
+  spend is found with the next one.
 - **The sidecar builds and sends the double-spend proof.** A node refuses a
   non-standard transaction before its double-spend path, so it never makes the
   proof. The sidecar holds both spends, builds the proof and sends it to peers
@@ -787,7 +831,10 @@ That is why they ship on, and why no preset turns them off.
   P2P, so it is a setting (`double_spend_proof_message`, default
   `dsproof-beta`), not a constant in the code. BCHN has RPCs to read proofs
   and none to submit one, so the service sends each proof to its own node as
-  a peer, on a short connection of its own, and the node relays it.
+  a peer, on a short connection of its own, and the node relays it. It does so
+  whether it learned of the payment from the feed, from a template or from a
+  coin it found spent, and for each coin the two share that a proof can be made
+  for.
 - **Take P2PKH coins and send proofs.** A payload may spend P2PKH coins by
   default, and the sidecar sends the double-spend proof when one conflicts
   with a public payment. Proofs cover P2PKH coins only. For other coins the
@@ -1031,3 +1078,6 @@ speak in money.
 | 24 Dec 2026 | Build, PR #297 | From the first run on chipnet: each transaction was counted at 3,000 SigChecks, the most consensus allows one, and a chipnet block may run 1,418 in all, so no template ever took one there. It is now counted at the most its bytes allow, one transaction of each template may go over what is left, and the check of the whole block decides. A template whose held transactions passed already goes out with them at once, and one that is larger than a block may be is refused in plain words |
 | 24 Dec 2026 | Build, PR #297 | From the second run on chipnet: public transactions at about one satoshi a byte took 97 to 198 kB of its 200 kB blocks, and a held one of 108,887 bytes that paid 45 a byte stayed out of seven blocks its node found in 34 minutes, since held ones took only the room the node's own left. The node's cheapest transactions now make way for a held one that pays more than they do together. A public transaction that conflicts with a held one wins even when it makes way |
 | 24 Dec 2026 | Build, PR #297 | A Template Provider names neither the fees nor the SigChecks of its transactions. The check of a transaction alone took those fees for subsidy, so a node on a provider would have called every transaction invalid once a public one paid a fee. The check claims the transaction's own fee alone now. None of the provider's transactions makes way, their SigChecks are counted at the most their bytes allow, and the room it leaves to the coinbase stays free |
+| 24 Dec 2026 | Build, PR #297 | From the third run on chipnet, which mined all five: a node that follows the live feed is told each transaction of a new block, so every pool block with a held transaction in it looked like a public spend of that one's coin, and the jobs that held it were thrown away. The jobs stay now when the public transaction is the held one itself |
+| 25 Dec 2026 | Build, PR #297 | After the last review, so that no block is lost over a held transaction: each transaction of a package is listed with its own fee, since a job that the coinbase does not fit gives up its cheapest ones; a template leaves room for the pool's coinbase, and no held transaction pays for what that pushes out; on a Template Provider's template one that went over the SigChecks left is checked each time; one whose coin a reorg put back into the mempool waits for the block that holds it again; after a new block the plain template goes out before the node is asked anything |
+| 25 Dec 2026 | Build, PR #297 | From the check of those changes: a transaction that the node cannot check in 10 seconds is refused, where it was checked again with each template and held up the node and the others every time; a node that gives no answer is left alone for three times as long; clean jobs are always on the newest block, and go out before the node is asked anything; a package's jobs stay only once all of it is public; transactions that lost a coin take no room from those that wait; a payment's proof goes out however the node learned of the payment; and one that spends a coin of another held one waits when a reorg undoes that one's block |

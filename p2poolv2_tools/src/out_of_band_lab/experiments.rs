@@ -40,6 +40,7 @@ use p2poolv2_lib::shares::bch_asert::BCH_COINBASE_MATURITY_TICKS;
 use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
 use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
+use p2poolv2_lib::stratum::work::tracker::CoinbaseSize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -334,6 +335,7 @@ pub async fn run_all(endpoints: &ClusterEndpoints, upgrade_2027: bool) -> ToolRe
         max_unchecked_bytes: DEFAULT_MAX_UNCHECKED_BYTES,
         network: BitcoinCashNetwork::Regtest,
         envelope: EnvelopeSettings::default(),
+        coinbase_size: CoinbaseSize::default(),
     };
     let (handle, commands) = OutOfBandHandle::new();
     let (input, service_input) = mpsc::channel(32);

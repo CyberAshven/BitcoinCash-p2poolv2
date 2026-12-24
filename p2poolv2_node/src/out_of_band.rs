@@ -26,6 +26,7 @@ use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_lib::shares::share_block::ShareHeader;
 use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
+use p2poolv2_lib::stratum::work::tracker::CoinbaseSize;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -44,7 +45,8 @@ pub(crate) struct Started {
 
 /// Start the service on a Bitcoin Cash P2Pool node whose templates hold
 /// their transactions, sending to the notifier on `notify_tx`. `None` when
-/// it is off. `genesis` is the share chain's genesis.
+/// it is off. `genesis` is the share chain's genesis, and `coinbase_size`
+/// where the notifier keeps the size of the pool's coinbase.
 ///
 /// Proposals are checked on the first `[[submit_nodes]]` node when there is
 /// one and `check_on_submit_node` is set: a proposal holds BCHN's main lock
@@ -54,6 +56,7 @@ pub(crate) fn start(
     stratum_config: &StratumConfig<Parsed>,
     bitcoin_cash_network: Option<BitcoinCashNetwork>,
     genesis: &ShareHeader,
+    coinbase_size: CoinbaseSize,
     notify_tx: mpsc::Sender<NotifyCmd>,
 ) -> Result<Option<Started>, String> {
     let settings = &config.out_of_band;
@@ -92,6 +95,7 @@ pub(crate) fn start(
         max_unchecked_bytes: settings.max_unchecked_bytes,
         network,
         envelope,
+        coinbase_size,
     };
     let share_key = match settings.share_key_path.as_deref() {
         Some(path) => Some(read_share_key(path, network)?),
@@ -158,6 +162,7 @@ pub(crate) fn start(
     Ok(Some(Started {
         templates,
         handles: OutOfBandHandles {
+            max_inputs: settings.max_inputs,
             service,
             notes: notes.handle.clone(),
         },
@@ -183,6 +188,7 @@ fn read_room(settings: &OutOfBandConfig) -> Room {
     Room {
         max_payloads: limits.max_payloads,
         max_check_time: Duration::from_millis(limits.max_check_ms),
+        ..Room::default()
     }
 }
 
@@ -288,6 +294,7 @@ mod tests {
             Room {
                 max_payloads: 5,
                 max_check_time: Duration::from_millis(250),
+                coinbase: 0,
             }
         );
     }

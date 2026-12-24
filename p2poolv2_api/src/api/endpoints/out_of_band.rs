@@ -164,6 +164,7 @@ const INCOME_SPAN: Duration = Duration::from_secs(30);
 /// The out-of-band service, as the API and the dashboard ask it.
 #[derive(Clone)]
 pub(crate) struct OutOfBand {
+    pub(crate) max_inputs: usize,
     pub(crate) service: OutOfBandHandle,
     pub(crate) notes: NotesHandle,
     pub(crate) income: Income,
@@ -171,8 +172,13 @@ pub(crate) struct OutOfBand {
 
 impl From<OutOfBandHandles> for OutOfBand {
     fn from(handles: OutOfBandHandles) -> Self {
-        let OutOfBandHandles { service, notes } = handles;
+        let OutOfBandHandles {
+            max_inputs,
+            service,
+            notes,
+        } = handles;
         Self {
+            max_inputs,
             service,
             notes,
             income: Income::default(),

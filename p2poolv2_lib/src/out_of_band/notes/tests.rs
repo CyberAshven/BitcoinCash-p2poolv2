@@ -68,6 +68,7 @@ impl Node {
             next_height: 1_000,
             reward: 312_500_000,
             interval: Duration::from_secs(60),
+            largest_payload: 31_998_919,
             commits: Vec::new(),
         }));
         let (swarm, swarm_rx) = mpsc::channel(64);
@@ -419,6 +420,7 @@ async fn the_work_is_counted_once_the_share_chain_is_current() {
         next_height: 1_000,
         reward: 312_500_000,
         interval: Duration::from_secs(60),
+        largest_payload: 31_998_919,
         commits: Vec::new(),
     }));
     let peer = PeerId::random();
