@@ -38,6 +38,9 @@ pub struct HeldPayload {
     pub seen: u64,
     /// The height of the next block when the service took it.
     pub taken_at: u32,
+    /// The most SigChecks a block had left when it did not fit: it runs more
+    /// than these. 0 until then.
+    pub sig_checks_over: u64,
 }
 
 impl HeldPayload {
@@ -249,6 +252,14 @@ impl HeldSet {
         self.bytes += size;
         self.payloads.insert(id, held);
         Ok(pushed)
+    }
+
+    /// Remember that the payload `id` did not fit into the `left` SigChecks
+    /// of a block.
+    pub fn did_not_fit(&mut self, id: &Txid, left: u64) {
+        if let Some(held) = self.payloads.get_mut(id) {
+            held.sig_checks_over = held.sig_checks_over.max(left);
+        }
     }
 
     /// Stop holding the payload `id`, returning it.

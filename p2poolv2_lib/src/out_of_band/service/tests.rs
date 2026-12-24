@@ -5,7 +5,8 @@
 use super::*;
 use crate::out_of_band::envelope::{EnvelopeSettings, Note};
 use crate::out_of_band::test_support::{
-    coin, commit_tx, other_script, p2pkh_unlock, signed, signing_key, template, tx, tx_with,
+    coin, commit_tx, other_script, p2pkh_unlock, signed, signing_key, small_template, template, tx,
+    tx_with,
 };
 use async_trait::async_trait;
 use bitcoin::consensus::serialize;
@@ -40,6 +41,10 @@ struct FakeNode {
     /// Blocks the node cannot give at all.
     missing: Mutex<HashSet<BlockHash>>,
     proposals: Mutex<usize>,
+    /// SigChecks by transaction; one that is not here runs one.
+    sig_checks: Mutex<HashMap<Txid, u64>>,
+    /// The SigChecks a block may run; any number when not set.
+    max_sig_checks: Mutex<Option<u64>>,
     /// How long a proposal takes; 3 ms when not set.
     check_time: Mutex<Option<Duration>>,
     claims: Mutex<Vec<u64>>,
@@ -77,6 +82,20 @@ impl FakeNode {
 
     fn proposals(&self) -> usize {
         *self.proposals.lock().unwrap()
+    }
+
+    fn runs_too_many_sig_checks(&self, block: &Block) -> bool {
+        let counts = self.sig_checks.lock().unwrap();
+        let run: u64 = block
+            .txdata
+            .iter()
+            .skip(1)
+            .map(|transaction| counts.get(&transaction.compute_txid()).unwrap_or(&1))
+            .sum();
+        self.max_sig_checks
+            .lock()
+            .unwrap()
+            .is_some_and(|most| run > most)
     }
 
     /// Have the node know the outputs of `transaction` as coins with
@@ -143,6 +162,8 @@ impl OutOfBandNode for FakeNode {
             .any(|transaction| invalid.contains(&transaction.compute_txid()))
         {
             Verdict::Invalid("mandatory-script-verify-flag-failed".to_string())
+        } else if self.runs_too_many_sig_checks(block) {
+            Verdict::Invalid("blk-bad-inputs".to_string())
         } else {
             let check_time = *self.check_time.lock().unwrap();
             Verdict::Valid(check_time.unwrap_or(Duration::from_millis(3)))
@@ -317,13 +338,165 @@ async fn the_same_tip_and_payloads_are_not_checked_again() {
             template: Arc::clone(&plain),
         })
         .await;
+    // The filled template alone, with no new proposal.
     let commands = sent(&mut received);
-    // The plain template, then the filled one, with no new proposal.
-    assert_eq!(commands.len(), 2);
+    assert_eq!(commands.len(), 1);
     assert!(
-        matches!(&commands[1], NotifyCmd::SendToAll { template } if template.transactions.len() == 1)
+        matches!(&commands[0], NotifyCmd::SendToAll { template } if template.transactions.len() == 1)
     );
     assert_eq!(node.proposals(), proposals);
+}
+
+/// A spend of coins 0 to 4 of `seed` whose unlocking scripts hold 10,000
+/// bytes each: they allow it 1,540 SigChecks, more than a block as small as
+/// chipnet's.
+fn large_scripts(seed: u8) -> Transaction {
+    let coins: Vec<OutPoint> = (0..5).map(|vout| coin(seed, vout)).collect();
+    let unlock = ScriptBuf::from_bytes(vec![0x51; 10_000]);
+    tx_with(&coins, &unlock, &[1_000], 0)
+}
+
+/// The txids of each template sent, and none for any other command.
+fn jobs(received: &mut mpsc::Receiver<NotifyCmd>) -> Vec<Vec<String>> {
+    sent(received)
+        .iter()
+        .map(|command| match command {
+            NotifyCmd::SendToAll { template } => template_txids(template),
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
+/// A service on a node whose blocks run 1,418 SigChecks at most, with the
+/// template of `public` in it, that holds [`large_scripts`] of coin 1
+/// running `sig_checks` of them.
+async fn holding_large_scripts(
+    public: &[(Transaction, u64)],
+    sig_checks: u64,
+) -> (
+    Arc<FakeNode>,
+    OutOfBand,
+    mpsc::Receiver<NotifyCmd>,
+    Transaction,
+) {
+    let mut node = FakeNode::default().with_coin(coin(2, 0), COIN_VALUE);
+    for vout in 0..5 {
+        node = node.with_coin(coin(1, vout), COIN_VALUE);
+    }
+    let node = Arc::new(node);
+    *node.max_sig_checks.lock().unwrap() = Some(1_418);
+    let large = large_scripts(1);
+    node.sig_checks
+        .lock()
+        .unwrap()
+        .insert(large.compute_txid(), sig_checks);
+    let (mut service, mut received) = service(Arc::clone(&node));
+    refresh(&mut service, public).await;
+    assert_eq!(jobs(&mut received).len(), 1);
+    submit(&mut service, &large).await.unwrap();
+    (node, service, received, large)
+}
+
+/// Give `service` a template on the same tip, in a small block, with
+/// `public` in it.
+async fn refresh(service: &mut OutOfBand, public: &[(Transaction, u64)]) {
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(small_template(public)),
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn large_scripts_go_into_a_small_block_once_the_node_takes_it_whole() {
+    let public = tx(&[coin(3, 0)], &[1_000]);
+    let (node, _service, mut received, large) =
+        holding_large_scripts(&[(public.clone(), 500)], 1_417).await;
+    let job = jobs(&mut received).pop().unwrap();
+    assert_eq!(job.len(), 2);
+    assert!(job.contains(&large.compute_txid().to_string()));
+    // Alone, then the whole block.
+    assert_eq!(node.proposals(), 2);
+}
+
+#[tokio::test]
+async fn one_sig_check_too_many_beside_the_public_ones_waits_and_others_go_in() {
+    let public = tx(&[coin(3, 0)], &[1_000]);
+    let base = [(public.clone(), 500)];
+    let (node, mut service, mut received, large) = holding_large_scripts(&base, 1_418).await;
+    // Valid alone, so it is held; no job has it.
+    assert_eq!(jobs(&mut received), Vec::<Vec<String>>::new());
+    assert_eq!((service.status().held, service.status().in_work), (1, 0));
+
+    // It is not tried again where as many are left, and does not hold up one
+    // that pays less per byte.
+    let behind = tx_with(&[coin(2, 0)], &p2pkh_unlock(0x41), &[1_000], 50_000);
+    submit(&mut service, &behind).await.unwrap();
+    assert!(
+        service.held.by_priority()[0]
+            .payload
+            .contains(&large.compute_txid())
+    );
+    let job = jobs(&mut received).pop().unwrap();
+    assert!(job.contains(&behind.compute_txid().to_string()));
+    assert!(!job.contains(&large.compute_txid().to_string()));
+    let proposals = node.proposals();
+    refresh(&mut service, &base).await;
+    assert_eq!(jobs(&mut received), vec![job]);
+    assert_eq!(node.proposals(), proposals);
+
+    // With the public transaction gone there is one more for it.
+    node.spend(&coin(2, 0));
+    refresh(&mut service, &[]).await;
+    let job = jobs(&mut received).pop().unwrap();
+    assert_eq!(job, vec![large.compute_txid().to_string()]);
+}
+
+/// A check that alone could tell that a payload fits says nothing of a
+/// block with less left for it.
+#[tokio::test]
+async fn large_scripts_are_checked_again_when_fewer_sig_checks_are_left() {
+    let public = tx(&[coin(3, 0)], &[1_000]);
+    let (node, mut service, mut received, large) = holding_large_scripts(&[], 1_417).await;
+    let filled = vec![large.compute_txid().to_string()];
+    assert_eq!(jobs(&mut received), vec![filled.clone()]);
+    let proposals = node.proposals();
+    // As many as when it passed.
+    refresh(&mut service, &[]).await;
+    assert_eq!(jobs(&mut received), vec![filled]);
+    assert_eq!(node.proposals(), proposals);
+    // One less: the plain template goes out while the node checks.
+    refresh(&mut service, &[(public.clone(), 500)]).await;
+    let sent = jobs(&mut received);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], vec![public.compute_txid().to_string()]);
+    assert_eq!(sent[1].len(), 2);
+    assert_eq!(node.proposals(), proposals + 1);
+    // More again than at the last check.
+    refresh(&mut service, &[]).await;
+    assert_eq!(jobs(&mut received).len(), 1);
+    assert_eq!(node.proposals(), proposals + 1);
+}
+
+/// No block could hold it, so the node is not asked and nobody waits.
+#[tokio::test]
+async fn a_payload_larger_than_a_block_is_refused_and_the_largest_is_not() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (mut service, _received) = service(Arc::clone(&node));
+    refresh(&mut service, &[]).await;
+    let sized = |pad: usize| tx_with(&[coin(1, 0)], &p2pkh_unlock(0x41), &[1_000], pad);
+    let beside_pad = serialize(&sized(100_000)).len() - 100_000;
+    let refused = submit(&mut service, &sized(198_920 - beside_pad)).await;
+    assert_eq!(
+        refused,
+        Err(Refused::Rules(
+            "it is 198920 bytes, and a block has room for 198919 now".to_string()
+        ))
+    );
+    assert_eq!(node.proposals(), 0);
+    let accepted = submit(&mut service, &sized(198_919 - beside_pad)).await;
+    assert_eq!(accepted.unwrap().size, 198_919);
+    assert_eq!(service.status().in_work, 1);
 }
 
 #[tokio::test]

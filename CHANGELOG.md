@@ -175,8 +175,12 @@ genesis re-pin.
   size and measured check time. Held transactions go into templates in
   canonical order within one block's room (20 transactions and one second of
   check time by default, a slower one alone), and a whole-block proposal runs
-  whenever the tip or the held set changes. The plain template goes out at
-  once and the filled one when its check is back. The public mempool wins: a held
+  whenever the tip or the held set changes. SigChecks are counted at the most
+  a transaction's bytes allow, and one transaction of each template may go
+  over what is left, where the proposal decides, so blocks as small as
+  chipnet's take them too. The plain template goes out at
+  once and the filled one when its check is back, or at once when no new check
+  is needed. The public mempool wins: a held
   transaction whose coin is spent elsewhere, seen on BCHN's `rawtx` feed
   (`zmqpubrawtx`), on a coin lookup at every template or in a template, is
   dropped, new jobs without it go out at once and the job tracker forgets

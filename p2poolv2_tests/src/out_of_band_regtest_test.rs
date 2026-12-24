@@ -178,7 +178,9 @@ fn commit_to(payload: &Transaction, coin: OutPoint, value: u64, next_height: u64
     )
 }
 
-/// The template the node would serve on its tip, with no transactions.
+/// The template the node would serve on its tip, with no transactions, in a
+/// block as small as chipnet's since it mines one a minute: 200,000 bytes
+/// and 1,418 SigChecks, fewer than one transaction may run.
 fn template_on(next: &NextBlock) -> BlockTemplate {
     let mut template: BlockTemplate = serde_json::from_str(BCHN_TEMPLATE).unwrap();
     template.previousblockhash = next.previous.to_string();
@@ -187,6 +189,8 @@ fn template_on(next: &NextBlock) -> BlockTemplate {
     template.mintime = next.time;
     template.bits = format!("{:08x}", next.bits.to_consensus());
     template.coinbasevalue = next.coinbase_value;
+    template.sizelimit = 200_000;
+    template.sigoplimit = 1_418;
     template.transactions.clear();
     template
 }
@@ -1798,6 +1802,90 @@ async fn node_regtest_out_of_band_checks_policy_and_consensus_boundaries() {
         ),
         "{err:?}"
     );
+}
+
+/// As far as their size tells, the unlocking scripts of one payload may run
+/// 1,530 SigChecks, more than its small block may in all. They run none, and
+/// the node's check of the whole block says so: it is mined beside a payload
+/// that needs no such check.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_mines_large_scripts_in_a_small_block() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let redeem = Builder::new()
+        .push_opcode(OP_DROP)
+        .push_opcode(OP_TRUE)
+        .into_script();
+    let mut locks = vec![ScriptBuf::new_p2sh(&redeem.script_hash()); 5];
+    locks.push(anyone_can_spend());
+    let (coins, value) = many_coins(&node, locks).await;
+    let (small_coin, large_coins) = coins.split_last().unwrap();
+
+    let (handle, input, mut output) = start_service(None);
+    let next = next_block(&node).await;
+    let plain = Arc::new(template_on(&next));
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::clone(&plain),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+
+    let small = refused_spend(*small_coin, value);
+    let dropped = PushBytesBuf::try_from(vec![0x6f; 9_900]).unwrap();
+    let unlock = Builder::new()
+        .push_slice(dropped)
+        .push_slice(PushBytesBuf::try_from(redeem.into_bytes()).unwrap())
+        .into_script();
+    let fee = fee_for(value);
+    let mut large = spend(
+        large_coins[0],
+        vec![
+            data_output(),
+            TxOut {
+                value: Amount::from_sat(5 * value - fee),
+                script_pubkey: anyone_can_spend(),
+            },
+        ],
+    );
+    large.input = large_coins
+        .iter()
+        .map(|&previous_output| TxIn {
+            previous_output,
+            script_sig: unlock.clone(),
+            sequence: Sequence::MAX,
+            witness: Witness::new(),
+        })
+        .collect();
+    for payload in [&small, &large] {
+        handle
+            .submit(vec![serialize(payload)], Route::Local)
+            .await
+            .unwrap();
+    }
+    received(&mut output).await;
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected a job with both payloads");
+    };
+    assert_eq!(filled.coinbasevalue, plain.coinbasevalue + 2 * fee);
+    mine_job(&node, &next, &filled, None).await;
+    for payload in [&small, &large] {
+        let change = call(
+            &node,
+            "gettxout",
+            vec![
+                json!(payload.compute_txid().to_string()),
+                json!(1),
+                json!(false),
+            ],
+        )
+        .await;
+        assert_eq!(change["confirmations"], 1);
+    }
 }
 
 /// When a reorganisation takes a block carrying a mined payload off the

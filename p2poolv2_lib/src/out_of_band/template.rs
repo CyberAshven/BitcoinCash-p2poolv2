@@ -8,13 +8,21 @@
 //! one block's room: a count, a total check time, the block size limit
 //! less what BCHN keeps for the coinbase, and the block's SigChecks. A
 //! payload that does not fit waits for the next block; it is never
-//! refused for being big or slow. One that takes longer to check than the
-//! whole room allows goes in alone, once none pays better. The template's
-//! transactions and the payloads' are then listed in canonical order, and
-//! the coinbase value grows by the payloads' fees.
+//! refused for being slow, or for being big while a block can hold it. One
+//! that takes longer to check than the whole room allows goes in alone,
+//! once none pays better. The template's transactions and the payloads' are
+//! then listed in canonical order, and the coinbase value grows by the
+//! payloads' fees.
+//!
+//! How many SigChecks a payload runs no node tells, so it is counted at the
+//! most its bytes allow ([`most_sig_checks`]), often far too many. One
+//! payload of a template may therefore go over what is left: it takes all
+//! of that, and the node's check of the whole block tells whether it fits
+//! ([`Filled::tried`]).
 
 use crate::out_of_band::held::HeldPayload;
 use crate::out_of_band::proposal::ctor_key;
+use crate::shares::bch_script::MAX_TX_SIGCHECKS;
 use crate::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
 use bitcoin::block::Header;
 use bitcoin::consensus::encode::{VarInt, serialize_hex};
@@ -22,9 +30,17 @@ use bitcoin::{OutPoint, Transaction, Txid};
 use std::collections::HashSet;
 use std::time::Duration;
 
-/// SigChecks one transaction may hold under consensus. A payload's own
-/// count is not known before it runs, so it is counted at this bound.
-pub const MAX_TRANSACTION_SIGCHECKS: u64 = 3_000;
+/// Bytes of an input beside its unlocking script that count towards what its
+/// scripts may cost: BCHN's `INPUT_SCRIPT_SIZE_FIXED_CREDIT`
+/// (`src/script/vm_limits.h`, as the next two).
+const INPUT_BYTES_BESIDE_SCRIPT: u64 = 41;
+
+/// Operation cost each of those bytes and the script's allows: BCHN's
+/// `OP_COST_BUDGET_PER_INPUT_BYTE`.
+const OPERATION_COST_PER_INPUT_BYTE: u64 = 800;
+
+/// Operation cost of one SigCheck: BCHN's `SIG_CHECK_COST_FACTOR`.
+const OPERATION_COST_PER_SIG_CHECK: u64 = 26_000;
 
 /// Bytes BCHN keeps free in its own template for the coinbase. A pool
 /// coinbase that needs more trims the template's cheapest transactions
@@ -56,6 +72,30 @@ impl Default for Room {
     }
 }
 
+/// The most SigChecks `transaction` can run. Since the May 2025 upgrade the
+/// bytes of an input bound what its scripts may cost, and each SigCheck costs
+/// a part of that; a transaction runs at most [`MAX_TX_SIGCHECKS`].
+fn most_sig_checks(transaction: &Transaction) -> u64 {
+    let of_inputs: u64 = transaction
+        .input
+        .iter()
+        .map(|input| {
+            let bytes = input.script_sig.len() as u64 + INPUT_BYTES_BESIDE_SCRIPT;
+            bytes * OPERATION_COST_PER_INPUT_BYTE / OPERATION_COST_PER_SIG_CHECK
+        })
+        .sum();
+    of_inputs.min(MAX_TX_SIGCHECKS as u64)
+}
+
+/// The largest payload a block on `template`'s parent can hold: the block
+/// size limit less the header, the coinbase's room and one byte, the count
+/// of a payload's few transactions.
+pub fn largest_payload(template: &BlockTemplate) -> u64 {
+    template
+        .sizelimit
+        .saturating_sub(Header::SIZE as u64 + COINBASE_RESERVE + 1)
+}
+
 /// What [`with_payloads`] did with a template.
 #[derive(Debug, Clone)]
 pub struct Filled {
@@ -67,6 +107,12 @@ pub struct Filled {
     /// coin they spend, or holds one of their transactions. The node's
     /// mempool has the public spend, and the public mempool wins.
     pub conflicting: Vec<Txid>,
+    /// The SigChecks the template's own transactions leave for payloads.
+    pub sig_checks_left: u64,
+    /// The payload of `included` that may run more SigChecks than were left
+    /// for it, and how many those were. Only the node's check of the whole
+    /// block tells whether it fits.
+    pub tried: Option<(Txid, u64)>,
 }
 
 /// `template` with as many of `held` (in priority order) as fit `room`, or
@@ -87,7 +133,7 @@ pub fn with_payloads(
     let mut template_txids: HashSet<Txid> = HashSet::new();
     let mut template_coins: HashSet<OutPoint> = HashSet::new();
     let mut size = Header::SIZE as u64 + COINBASE_RESERVE;
-    let mut sigchecks: u64 = 0;
+    let mut public_sig_checks: u64 = 0;
     for transaction in &template.transactions {
         if let Ok(txid) = transaction.txid.parse::<Txid>() {
             template_txids.insert(txid);
@@ -96,8 +142,11 @@ pub fn with_payloads(
             template_coins.extend(decoded.input.iter().map(|input| input.previous_output));
         }
         size += transaction.data.len() as u64 / 2;
-        sigchecks += u64::from(transaction.sigops);
+        public_sig_checks += u64::from(transaction.sigops);
     }
+    let sig_checks_left = template.sigoplimit.saturating_sub(public_sig_checks);
+    let mut left = sig_checks_left;
+    let mut tried = None;
     let mut count = template.transactions.len() as u64;
     let mut included = Vec::new();
     let mut conflicting = Vec::new();
@@ -127,11 +176,18 @@ pub fn with_payloads(
         // The header, the coinbase's room and every transaction; the
         // transaction count's own bytes are added in the check below.
         let new_size = size + payload.payload.size();
-        let new_sigchecks = sigchecks + transactions * MAX_TRANSACTION_SIGCHECKS;
+        let sig_checks: u64 = payload
+            .payload
+            .transactions()
+            .iter()
+            .map(most_sig_checks)
+            .sum();
+        // It is tried with what is left, unless that was too little before.
+        let is_tried = sig_checks > left;
         let new_check_time = check_time + payload.check_time;
         let is_too_slow = !included.is_empty() && new_check_time > room.max_check_time;
         if new_size + VarInt(new_count + 1).size() as u64 > template.sizelimit
-            || new_sigchecks > template.sigoplimit
+            || (is_tried && left <= payload.sig_checks_over)
             || is_too_slow
         {
             continue;
@@ -141,7 +197,11 @@ pub fn with_payloads(
         };
         count = new_count;
         size = new_size;
-        sigchecks = new_sigchecks;
+        if is_tried {
+            tried = Some((id, left));
+        }
+        // One that is tried leaves nothing, so no other is.
+        left = left.saturating_sub(sig_checks);
         check_time = new_check_time;
         fees = new_fees;
         included.push(id);
@@ -157,7 +217,7 @@ pub fn with_payloads(
                 hash: txid.to_string(),
                 depends: Vec::new(),
                 fee: 0,
-                sigops: MAX_TRANSACTION_SIGCHECKS as u32,
+                sigops: most_sig_checks(transaction) as u32,
                 weight: 0,
             });
         }
@@ -190,6 +250,8 @@ pub fn with_payloads(
         template: filled,
         included,
         conflicting,
+        sig_checks_left,
+        tried,
     })
 }
 

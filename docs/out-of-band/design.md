@@ -588,11 +588,22 @@ Whatever way a transaction came in:
 6. **Hold it** and add it to templates by fee, highest first, within one
    block's room: a count, total check time, the block size limit, and
    SigChecks. What does not fit waits for the next block; a valid transaction
-   that pays is never refused for being big or slow. One that takes longer to
-   check than a whole block's room for it goes in alone. Insert in canonical
-   (txid) order and raise the coinbase value.
+   that pays is never refused for being slow, or for being big while a block
+   can hold it. One that takes longer to check than a whole block's room for
+   it goes in alone. Insert in canonical (txid) order and raise the coinbase
+   value.
+
+   No node tells how many SigChecks a transaction runs, so it is counted at
+   the most its bytes allow: one for each 32.5 bytes of an input, which is
+   what BCH's VM limits leave room for, and 3,000 at most. That is often far
+   too many. In a small block (1,418 SigChecks on chipnet, about 22,700 on
+   mainnet once it has one-minute blocks) it can be more than the whole block
+   has. So one transaction of each template may go over what is left, and the
+   check of the whole block decides.
 7. **Check the whole block** with a proposal whenever the held set or the tip
-   has changed. If it fails, find and drop the transaction that fails.
+   has changed. If it fails, find and drop the transaction that fails alone.
+   If none does, the one that went over the SigChecks left stays held and
+   waits for a block with more of them.
 8. **Relay** an accepted transaction to pool peers, so whichever node finds the
    block can include it. Never relay one that failed any check.
 
@@ -679,7 +690,11 @@ order of a node's checks are in the porting specification
   these transactions. Full-Template Job Declaration clients need the
   out-of-band service on their side.
 - Publish the plain template at once and the one with held transactions when
-  its checks are back, so miners never wait on a check.
+  its checks are back, so miners never wait on a check. When the same held
+  transactions passed on the same tip before, the new template goes out with
+  them at once and not plain first. On chipnet that decides whether they are
+  mined: two minutes after a block anyone may mine the next one at the lowest
+  difficulty, and a miner finds it on the first job he gets.
 
 ### Unusual scripts
 
@@ -977,3 +992,4 @@ speak in money.
 | 24 Dec 2026 | Build, PR #297 | After a review of the service: a package is mined once the chain holds its last transactions, and one that is public in part is a lost race; the first check of a transaction sets its price, since a node is faster at the next; one that takes longer than a block's whole check time goes into a block alone; a transaction dropped for a spent coin is kept for a reorg, but no longer shown as waiting |
 | 24 Dec 2026 | Build, PR #297 | After a review of the public page: "Look again" tells what became of a transaction, from what a node remembers for about 990 blocks, and is silent about one that another miner is to announce for this node; a signature for a transaction that a block had already costs the visitor's key one, like a note; on a public node without a login the API routes that send with the node's key answer nobody (403, before the body is read); what the pool earned is read from the store at most twice a minute |
 | 24 Dec 2026 | Build, PR #297 | After a second review: an envelope for a transaction that a node holds already has the node announce it and keep it until the envelope's expiry, where it was refused with its price burned; `send` tells up to 16 nodes at once of an envelope's transaction, and again every ten seconds, since a node forgets an id that its next block does not name; `commit` refuses what nodes take in no envelope; whoever hands in a transaction that spends the same coin as one held here is told so only after its check, and a visitor never which one it is; "Look again" also knows what only this node has, and an envelope's transaction after the next block; a package that is mined in two blocks adds nothing to what the pool earned, since the rest may have been sent once more alone |
+| 24 Dec 2026 | Build, PR #297 | From the first run on chipnet: each transaction was counted at 3,000 SigChecks, the most consensus allows one, and a chipnet block may run 1,418 in all, so no template ever took one there. It is now counted at the most its bytes allow, one transaction of each template may go over what is left, and the check of the whole block decides. A template whose held transactions passed already goes out with them at once, and one that is larger than a block may be is refused in plain words |

@@ -4,7 +4,9 @@
 
 use super::*;
 use crate::out_of_band::bar::Route;
-use crate::out_of_band::test_support::{coin, held, template, tx, tx_with};
+use crate::out_of_band::test_support::{
+    coin, held, p2pkh_unlock, small_template, template, tx, tx_with,
+};
 use crate::stratum::work::block_template::LightJob;
 use bitcoin::ScriptBuf;
 
@@ -207,14 +209,120 @@ fn the_block_size_limit_takes_a_payload_that_fits_exactly_and_not_one_byte_more(
     assert!(with_payloads(&base, &[&payload], Room::default()).is_none());
 }
 
+/// `count` inputs, each with an unlocking script of `length` bytes.
+fn with_scripts(count: u32, length: usize) -> Transaction {
+    let coins: Vec<OutPoint> = (0..count).map(|vout| coin(9, vout)).collect();
+    tx_with(
+        &coins,
+        &ScriptBuf::from_bytes(vec![0x51; length]),
+        &[1_000],
+        0,
+    )
+}
+
 #[test]
-fn sigchecks_count_each_payload_transaction_at_the_consensus_bound() {
-    let payload = held(vec![tx(&[coin(1, 0)], &[1_000])], 1_000, Route::Note, 0);
-    let mut base = template(&[]);
-    base.sigoplimit = MAX_TRANSACTION_SIGCHECKS;
-    assert!(with_payloads(&base, &[&payload], Room::default()).is_some());
-    base.sigoplimit = MAX_TRANSACTION_SIGCHECKS - 1;
-    assert!(with_payloads(&base, &[&payload], Room::default()).is_none());
+fn an_input_allows_as_many_sig_checks_as_its_bytes_pay_for() {
+    // 41 bytes and the script's, 800 each, against 26,000 a SigCheck.
+    for (length, most) in [(0, 1), (23, 1), (24, 2), (56, 2), (57, 3), (10_000, 308)] {
+        assert_eq!(most_sig_checks(&with_scripts(1, length)), most, "{length}");
+    }
+    assert_eq!(p2pkh_unlock(0x41).len(), 100);
+    assert_eq!(most_sig_checks(&tx(&[coin(1, 0)], &[1_000])), 4);
+    // A transaction runs 3,000 at most, whatever its inputs allow.
+    assert_eq!(most_sig_checks(&with_scripts(9, 10_000)), 2_772);
+    assert_eq!(most_sig_checks(&with_scripts(10, 10_000)), 3_000);
+}
+
+/// Two payments, and a template with one public transaction and
+/// `sig_checks` for them.
+fn two_payments(sig_checks: u64) -> (BlockTemplate, [HeldPayload; 2]) {
+    let mut base = template(&[(tx(&[coin(1, 0)], &[1_000]), 500)]);
+    base.sigoplimit = 1 + sig_checks;
+    let payment = |seed: u8| {
+        let transactions = vec![tx(&[coin(seed, 0)], &[1_000])];
+        held(transactions, 1_000, Route::Note, seed.into())
+    };
+    (base, [payment(2), payment(3)])
+}
+
+#[test]
+fn payloads_that_fit_the_sig_checks_left_whatever_they_run_are_not_tried() {
+    let (base, [first, second]) = two_payments(8);
+    let filled = with_payloads(&base, &[&first, &second], Room::default()).unwrap();
+    assert_eq!(filled.included.len(), 2);
+    assert_eq!((filled.sig_checks_left, filled.tried), (8, None));
+}
+
+#[test]
+fn a_payload_that_may_run_one_more_sig_check_than_is_left_is_tried() {
+    let (base, [first, second]) = two_payments(7);
+    let filled = with_payloads(&base, &[&first, &second], Room::default()).unwrap();
+    assert_eq!(filled.included.len(), 2);
+    assert_eq!(filled.sig_checks_left, 7);
+    assert_eq!(filled.tried, Some((second.payload.id(), 3)));
+}
+
+#[test]
+fn a_template_tries_one_payload_and_those_after_it_wait() {
+    let (base, [first, second]) = two_payments(3);
+    let filled = with_payloads(&base, &[&first, &second], Room::default()).unwrap();
+    assert_eq!(filled.included, vec![first.payload.id()]);
+    assert_eq!(filled.tried, Some((first.payload.id(), 3)));
+}
+
+#[test]
+fn a_block_with_no_sig_checks_left_takes_no_payload() {
+    let (base, [first, second]) = two_payments(0);
+    assert!(with_payloads(&base, &[&first, &second], Room::default()).is_none());
+}
+
+#[test]
+fn a_payload_that_did_not_fit_is_tried_again_with_one_more_sig_check() {
+    let (base, [mut first, second]) = two_payments(3);
+    first.sig_checks_over = 3;
+    let filled = with_payloads(&base, &[&first, &second], Room::default()).unwrap();
+    assert_eq!(filled.included, vec![second.payload.id()]);
+    first.sig_checks_over = 2;
+    let filled = with_payloads(&base, &[&first, &second], Room::default()).unwrap();
+    assert_eq!(filled.included, vec![first.payload.id()]);
+}
+
+#[test]
+fn a_block_as_small_as_chipnets_takes_a_full_package_without_trying_it() {
+    let mut package = vec![tx(&[coin(2, 0)], &[1_000])];
+    for _ in 1..25 {
+        let parent = OutPoint::new(package.last().unwrap().compute_txid(), 0);
+        package.push(tx(&[parent], &[1_000]));
+    }
+    let package = held(package, 90_000, Route::Note, 0);
+    let base = small_template(&[(tx(&[coin(1, 0)], &[1_000]), 500)]);
+    let filled = with_payloads(&base, &[&package], Room::default()).unwrap();
+    assert_eq!(filled.included, vec![package.payload.id()]);
+    assert_eq!((filled.sig_checks_left, filled.tried), (1_417, None));
+    // Its SigChecks as the template lists them.
+    let listed: u32 = filled
+        .template
+        .transactions
+        .iter()
+        .map(|tx| tx.sigops)
+        .sum();
+    assert_eq!(listed, 1 + 25 * 4);
+}
+
+/// What a block can hold it takes, and [`largest_payload`] says how much.
+#[test]
+fn the_largest_payload_goes_into_an_empty_block_and_not_with_one_byte_more() {
+    let sized = |pad: usize| {
+        let transaction = tx_with(&[coin(1, 0)], &p2pkh_unlock(0x41), &[1_000], pad);
+        held(vec![transaction], 1_000, Route::Note, 0)
+    };
+    let base = small_template(&[]);
+    let beside_pad = sized(100_000).payload.size() - 100_000;
+    let pad = usize::try_from(largest_payload(&base) - beside_pad).unwrap();
+    let largest = sized(pad);
+    assert_eq!(largest.payload.size(), 198_919);
+    assert!(with_payloads(&base, &[&largest], Room::default()).is_some());
+    assert!(with_payloads(&base, &[&sized(pad + 1)], Room::default()).is_none());
 }
 
 #[test]

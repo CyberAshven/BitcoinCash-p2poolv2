@@ -999,7 +999,8 @@ the same chain count the same.
 A key may send any number of notes whose payloads are mined. It loses one of
 an allowance of two for each weak share's worth when a note of its made the
 node work for nothing: the payload lost a coin to another spend, broke one
-of the node's rules, missed its bar once measured, or was never delivered.
+of the node's rules, is larger than a block may be, missed its bar once
+measured, or was never delivered.
 Notes under way never outnumber what is left. A payload the
 public mempool or a block had already costs one, unless it was mined after
 its note came, which costs nothing. A false claim, one whose payload

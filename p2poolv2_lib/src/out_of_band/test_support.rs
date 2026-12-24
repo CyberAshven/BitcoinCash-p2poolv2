@@ -163,6 +163,7 @@ pub fn held(transactions: Vec<Transaction>, fee: u64, route: Route, seen: u64) -
         check_time: Duration::from_millis(1),
         seen,
         taken_at: 201,
+        sig_checks_over: 0,
     }
 }
 
@@ -216,5 +217,16 @@ pub fn template(transactions: &[(Transaction, u64)]) -> BlockTemplate {
         provided: None,
         light: None,
         min_difficulty_mark: None,
+    }
+}
+
+/// [`template`] in a block as small as chipnet's since it mines one a
+/// minute: 200,000 bytes and 1,418 SigChecks, fewer than one transaction
+/// may run.
+pub fn small_template(transactions: &[(Transaction, u64)]) -> BlockTemplate {
+    BlockTemplate {
+        sizelimit: 200_000,
+        sigoplimit: 1_418,
+        ..template(transactions)
     }
 }

@@ -220,3 +220,15 @@ fn conflicting_returns_every_distinct_held_payload_sharing_a_coin_or_tx() {
         Payload::from_transactions(vec![first.payload.transactions()[0].clone(), child]).unwrap();
     assert_eq!(set.conflicting(&package), vec![first_id]);
 }
+
+#[test]
+fn a_payload_remembers_the_most_sig_checks_it_did_not_fit_into() {
+    let payload = held(vec![tx(&[coin(1, 0)], &[1_000])], 1_000, Route::Note, 0);
+    let id = payload.payload.id();
+    let mut set = HeldSet::new(DEFAULT_MAX_HELD_BYTES);
+    set.hold(payload).unwrap();
+    assert_eq!(set.get(&id).unwrap().sig_checks_over, 0);
+    set.did_not_fit(&id, 5);
+    set.did_not_fit(&id, 3);
+    assert_eq!(set.get(&id).unwrap().sig_checks_over, 5);
+}

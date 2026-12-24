@@ -4,12 +4,14 @@
 
 //! The out-of-band service: a task between the template relay and the notifier.
 //!
-//! Every template passes through at once, unchanged, so miners never wait
-//! on a check: a template that comes while the node checks a proposal is
-//! passed on plain at once and filled once the check ends. When payloads
-//! are held, the service then sends the same template with them in, once a
-//! proposal of the whole block has passed; it checks again only when the
-//! tip or the payloads in it change.
+//! Every template passes through at once, so miners never wait on a check: a
+//! template that comes while the node checks a proposal is passed on plain
+//! at once and filled once the check ends. When payloads are held, the
+//! service then sends the same template with them in, once a proposal of the
+//! whole block has passed. It checks again only when the tip or the payloads
+//! change, or when the node's public transactions leave less for a payload
+//! whose SigChecks only the check could tell. A template that needs no new
+//! check goes out with the payloads in it, not plain first.
 //!
 //! A payload is taken from [`OutOfBandCmd::Submit`]: it must be a payload,
 //! spend no coin a held one spends, pass the checks that need no script,
@@ -72,7 +74,7 @@ use crate::out_of_band::payload::{Payload, PayloadError};
 use crate::out_of_band::proof::{DoubleSpendProof, ProofError, verify_p2pkh_spend};
 use crate::out_of_band::proposal::proposal_block;
 use crate::out_of_band::rules::{self, Coin, Refusal};
-use crate::out_of_band::template::{Room, with_payloads};
+use crate::out_of_band::template::{Filled, Room, largest_payload, with_payloads};
 use crate::shares::bch_asert::{BCHN_FINALIZATION_TICKS, TickSchedule};
 use crate::store::mined_payload::MinedPayload;
 use crate::stratum::work::block_template::BlockTemplate;
@@ -580,6 +582,27 @@ enum Public {
     Part(Txid),
 }
 
+/// A whole block with payloads the node found valid.
+struct Checked {
+    /// The block's parent.
+    parent: String,
+    /// Its payloads, in priority order.
+    included: Vec<Txid>,
+    /// The SigChecks its other transactions left for them: they run no more.
+    sig_checks_left: u64,
+}
+
+impl Checked {
+    /// Whether that check stands for `filled`, made from `plain`, too: the
+    /// same payloads on the same parent, and as many SigChecks left for them
+    /// where their own count does not show that they fit.
+    fn covers(&self, plain: &BlockTemplate, filled: &Filled) -> bool {
+        self.parent == plain.previousblockhash
+            && self.included == filled.included
+            && (filled.tried.is_none() || filled.sig_checks_left >= self.sig_checks_left)
+    }
+}
+
 /// The service's state.
 pub struct OutOfBand {
     node: Arc<dyn OutOfBandNode>,
@@ -591,8 +614,8 @@ pub struct OutOfBand {
     /// the jobs were last cleaned. A template on the same parent does not
     /// clean jobs, so the earlier jobs, and their payloads, stay live.
     in_work: HashSet<Txid>,
-    /// The parent and payloads of the last whole block found valid.
-    checked: Option<(String, Vec<Txid>)>,
+    /// The last whole block with payloads the node found valid.
+    checked: Option<Checked>,
     output: NotifySender,
     /// The relay's templates, read while a proposal runs so that a template
     /// is passed on at once even then. Set by [`run_out_of_band`].
@@ -1070,6 +1093,16 @@ impl OutOfBand {
         self.latest = Some(Arc::clone(&template));
         self.tell_tip();
         let dropped = self.dropped_from_work(&removed);
+        // With the payloads that passed on this tip already it needs no
+        // check, so it goes out with them in the plain one's place.
+        if !new_tip
+            && !passed_on
+            && !self.looks_due
+            && dropped.is_empty()
+            && let Some(filled) = self.checked_already(&template)
+        {
+            return self.send_filled(filled).await;
+        }
         let sent = if !dropped.is_empty() {
             Some(NotifyCmd::Drop { template, dropped })
         } else if passed_on {
@@ -1970,6 +2003,7 @@ impl OutOfBand {
             check_time,
             seen,
             taken_at: template.height,
+            sig_checks_over: 0,
         })
     }
 
@@ -1980,14 +2014,21 @@ impl OutOfBand {
             .ok_or_else(|| Refused::no_verdict("no template yet"))
     }
 
-    /// Check `payload` alone: its coins, the rules, its note's claim if it
-    /// came with one, and a proposal of it on the parent of `template`.
-    /// Returns its fee and how long the proposal took.
+    /// Check `payload` alone: its size, its coins, the rules, its note's
+    /// claim if it came with one, and a proposal of it on the parent of
+    /// `template`. Returns its fee and how long the proposal took.
     async fn look(
         &mut self,
         payload: &Payload,
         template: &BlockTemplate,
     ) -> Result<(u64, Duration), Refused> {
+        let most = largest_payload(template);
+        if payload.size() > most {
+            return Err(Refused::Rules(format!(
+                "it is {} bytes, and a block has room for {most} now",
+                payload.size()
+            )));
+        }
         let fee = self.judge(payload).await?;
         if let Some(claim) = self.claims.get(&payload.id())
             && fee < claim.fee
@@ -2370,7 +2411,9 @@ impl OutOfBand {
     /// Send the latest template with the held payloads in it, once a
     /// proposal of the whole block passes. A payload the template's own
     /// transactions conflict with is dropped; a payload that fails is found
-    /// by checking each alone, and dropped. Returns false once the notifier
+    /// by checking each alone, and dropped. When none fails alone, the one
+    /// that was tried runs too many SigChecks beside the others: it waits
+    /// for a block with more of them left. Returns false once the notifier
     /// has stopped.
     async fn fill_and_publish(&mut self) -> bool {
         for _ in 0..MAX_REFILLS {
@@ -2414,14 +2457,31 @@ impl OutOfBand {
             if filled.included.is_empty() {
                 return true;
             }
-            let key = (plain.previousblockhash.clone(), filled.included.clone());
-            if self.checked.as_ref() != Some(&key) {
+            let is_checked = self
+                .checked
+                .as_ref()
+                .is_some_and(|checked| checked.covers(&plain, &filled));
+            if !is_checked {
                 match self.check_whole_block(&filled.template).await {
-                    Verdict::Valid(_) => self.checked = Some(key),
+                    Verdict::Valid(_) => {
+                        self.checked = Some(Checked {
+                            parent: plain.previousblockhash.clone(),
+                            included: filled.included.clone(),
+                            sig_checks_left: filled.sig_checks_left,
+                        });
+                    }
                     Verdict::Invalid(reason) => {
-                        warn!("A template with held payloads is invalid: {reason}");
+                        if filled.tried.is_none() {
+                            warn!("A template with held payloads is invalid: {reason}");
+                        }
                         if !self.drop_failing(&plain, &filled.included).await {
-                            return true;
+                            let Some((id, left)) = filled.tried else {
+                                return true;
+                            };
+                            info!(
+                                "Payload {id} waits: it runs more than the {left} SigChecks a block had left for it"
+                            );
+                            self.held.did_not_fit(&id, left);
                         }
                         continue;
                     }
@@ -2438,16 +2498,29 @@ impl OutOfBand {
             if self.waiting.is_some() || !still_latest {
                 return !self.stopped;
             }
-            self.in_work.extend(filled.included.iter().copied());
-            return self
-                .output
-                .send(NotifyCmd::SendToAll {
-                    template: Arc::new(filled.template),
-                })
-                .await
-                .is_ok();
+            return self.send_filled(filled).await;
         }
         true
+    }
+
+    /// `plain` with the held payloads in it, if the last check stands for it
+    /// already.
+    fn checked_already(&self, plain: &BlockTemplate) -> Option<Filled> {
+        let checked = self.checked.as_ref()?;
+        let filled = with_payloads(plain, &self.held.by_priority(), self.settings.room)?;
+        (filled.conflicting.is_empty() && checked.covers(plain, &filled)).then_some(filled)
+    }
+
+    /// Send the template of `filled`, whose payloads are in work from here
+    /// on. Returns false once the notifier has stopped.
+    async fn send_filled(&mut self, filled: Filled) -> bool {
+        self.in_work.extend(filled.included);
+        self.output
+            .send(NotifyCmd::SendToAll {
+                template: Arc::new(filled.template),
+            })
+            .await
+            .is_ok()
     }
 
     /// Ask the node to check `block`. Every template the relay sends

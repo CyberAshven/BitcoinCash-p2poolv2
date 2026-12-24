@@ -207,7 +207,8 @@ ever buys replacing a payment that is already public.
 or slow to check, up to Bitcoin Cash's 1 MB limit. Bitcoin Cash already
 limits how slow a valid transaction can be, and the lab's near-worst
 megabyte checked in about 140 ms. A heavy transaction pays more, and if a
-block is full it waits for the next one.
+block is full it waits for the next one. On chipnet a whole block holds only
+200 kB, so nothing larger can be mined there.
 
 **Privacy.** Mining keys carry no names. With Private, the default, another
 miner signs, and only that miner knows that the transaction came from you. A

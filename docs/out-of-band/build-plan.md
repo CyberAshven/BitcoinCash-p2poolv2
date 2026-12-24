@@ -175,12 +175,16 @@ Templates:
       (`p2poolv2_lib/src/stratum/work/block_template.rs`) in canonical txid
       order; raise `coinbasevalue`; keep size, check time and SigChecks under
       one block's room with the largest coinbase. What does not fit waits for
-      the next block. (PR #297)
+      the next block. (PR #297: SigChecks are counted at the most a
+      transaction's bytes allow, and one transaction of each template may go
+      over what is left; the regtest tests run in blocks as small as
+      chipnet's.)
 - [x] Publish the plain template at once and the one with payloads when its
       checks are back, beside `relay_templates_learning_prevs`
       (`p2poolv2_lib/src/node/bch_header_feeder.rs`), which already alters and
       republishes templates. (PR #297: a template that comes while a check
-      runs goes out plain at once.)
+      runs goes out plain at once; one that needs no new check goes out with
+      the payloads in it, not plain first.)
 - [x] Whole-block proposal whenever the held set or the tip changes; on
       failure, find and drop the payload that fails. (PR #297)
 - [x] On for `template_source = "rpc"` and `"sv2"`, off for `"rpc_light"`
