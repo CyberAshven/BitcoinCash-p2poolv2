@@ -10,7 +10,7 @@
 //! free, what the transaction pays this node, or its envelope. Whoever sends
 //! one with none of these reads what each would take.
 
-use super::{FIGURES_WAIT, Outcome, PAGE, Unpaid, answer, page, raw, read_pasted};
+use super::{Outcome, PAGE, Unpaid, answer, page, raw, read_pasted, soon, told};
 use crate::api::dashboard::pages::out_of_band::Filled;
 use crate::api::dashboard::{DashboardState, error_page};
 use crate::api::error::ApiError;
@@ -67,6 +67,9 @@ pub(crate) struct Terms {
     pub(crate) bar: PoolBar,
     /// Whether another node of the pool is connected.
     pub(crate) has_peers: bool,
+    /// Whether this node has counted the shares of the last week, without which
+    /// it announces nothing for others.
+    pub(crate) work_counted: bool,
     /// What this node announces for others; none when it does not.
     pub(crate) relaying: Option<RelayingStatus>,
 }
@@ -106,7 +109,7 @@ async fn visit(
         Err(message) => return error_page(state, ApiError::BadRequest(message)),
     };
     let outcome = match &state.out_of_band {
-        Some(handles) => Some(visit.outcome(&handles.notes).await),
+        Some(out_of_band) => Some(visit.outcome(&out_of_band.notes).await),
         None => None,
     };
     let filled = visit.filled_after(outcome.as_ref());
@@ -144,6 +147,7 @@ impl Visit {
             Err(refused) => return Outcome::Refused(refused),
         };
         let signed = self.signed();
+        let id = payload.id();
         let raw = raw(&payload);
         let unpaid = |reason: String| {
             Outcome::Unpaid(Unpaid {
@@ -159,13 +163,9 @@ impl Visit {
         };
         let submitted = notes.submit(raw, Announce::Visitor(voucher));
         match timeout(VISIT_WAIT, submitted).await {
-            Ok(Ok(submitted)) => Outcome::Sent {
-                way: None,
-                submitted,
-            },
             Ok(Err(Refused::Unpaid(reason))) => unpaid(reason),
-            Ok(Err(refused)) => Outcome::Refused(refused),
-            Err(_) => Outcome::Waits,
+            Ok(answer) => told(id, answer),
+            Err(_) => Outcome::Waits { id, reason: None },
         }
     }
 
@@ -174,7 +174,7 @@ impl Visit {
     fn filled_after(self, outcome: Option<&Outcome>) -> Filled {
         let voucher = match outcome {
             Some(
-                Outcome::Waits
+                Outcome::Waits { .. }
                 | Outcome::Refused(Refused::NoVerdict { .. } | Refused::NotRelayed(_)),
             ) => self
                 .signed()
@@ -195,13 +195,13 @@ impl Visit {
 /// What this node asks of its visitors; `None` while it has no template, or no
 /// time to say.
 pub(super) async fn terms(state: &AppState) -> Option<Terms> {
-    let handles = state.out_of_band.as_ref()?;
-    let notes = timeout(FIGURES_WAIT, handles.notes.status()).await.ok()??;
+    let notes = soon(state.out_of_band.as_ref()?.notes.status()).await?;
     Some(Terms {
         network: BitcoinCashNetwork::from_share_network(state.app_config.cash_network?),
         next_height: notes.next_height,
         bar: notes.pool_bar?,
         has_peers: notes.peers > 0,
+        work_counted: notes.work_counted,
         relaying: notes.relaying,
     })
 }

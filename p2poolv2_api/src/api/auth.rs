@@ -2,8 +2,10 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::api::error::ApiError;
 use crate::api::server::{AppState, WebOptions};
 use axum::{
+    Extension,
     extract::{Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::Next,
@@ -134,4 +136,23 @@ pub(crate) async fn auth_middleware(
             Err(StatusCode::UNAUTHORIZED)
         }
     }
+}
+
+/// Lets only the node's operator through ([`is_operator`]), before the body of
+/// the request is read. It stands behind [`auth_middleware`], which lets
+/// everyone through while no login is configured: on a public node that is
+/// anyone on the internet.
+pub(crate) async fn operator_middleware(
+    State(state): State<Arc<AppState>>,
+    Extension(web): Extension<WebOptions>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if is_operator(&state, &web, &headers) {
+        return Ok(next.run(request).await);
+    }
+    Err(ApiError::Forbidden(
+        "This public node has no login, so nobody can show that it is theirs. Set auth_user and auth_token under [api] to use this route.".to_string(),
+    ))
 }

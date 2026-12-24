@@ -14,15 +14,15 @@ use super::{
 };
 use crate::api::dashboard::out_of_band::visit::Terms;
 use crate::api::dashboard::out_of_band::{Checked, FORM, Outcome, PAGE, Way};
-use crate::api::endpoints::out_of_band::Figures;
 use bitcoin::Txid;
 use maud::{Html, html};
 use p2poolv2_lib::out_of_band::envelope::Note;
+use p2poolv2_lib::out_of_band::notes::book::OWN_NOTE_BLOCKS;
 use p2poolv2_lib::out_of_band::notes::{
-    ErrandState, ErrandStatus, KeyStatus, NotesStatus, RelayerStatus, Submitted,
+    ErrandState, ErrandStatus, NotesStatus, RelayerStatus, Submitted,
 };
 use p2poolv2_lib::out_of_band::payload::{MAX_PACKAGE_TRANSACTIONS, MAX_TRANSACTION_SIZE};
-use p2poolv2_lib::out_of_band::service::{Accepted, Placed, Refused};
+use p2poolv2_lib::out_of_band::service::{Accepted, OutOfBandStatus, Placed, Refused};
 use p2poolv2_lib::store::mined_payload::PoolIncome;
 
 mod visitor;
@@ -37,8 +37,10 @@ const GUIDE: &str =
 pub(crate) struct ExtraFees {
     /// What the pool earned with them.
     pub(crate) income: PoolIncome,
-    /// What the service reports, to the operator, when it has the time.
-    pub(crate) figures: Option<Figures>,
+    /// What the service holds, for the operator, when it has the time to say.
+    pub(crate) service: Option<OutOfBandStatus>,
+    /// What it trades with the pool, likewise.
+    pub(crate) notes: Option<NotesStatus>,
 }
 
 /// Who reads the page.
@@ -75,8 +77,7 @@ pub(crate) struct TransactionView {
 
 impl TransactionView {
     fn notes(&self) -> Option<&NotesStatus> {
-        let figures = self.extra_fees.as_ref()?.figures.as_ref()?;
-        Some(&figures.notes)
+        self.extra_fees.as_ref()?.notes.as_ref()
     }
 
     /// Whether no other node of the pool is connected, as far as this node had
@@ -140,16 +141,18 @@ pub(crate) fn transaction(view: &TransactionView) -> Html {
 
 /// What the overview shows while the service runs.
 pub(crate) fn overview_panel(extra_fees: &ExtraFees) -> Html {
-    let ExtraFees { income, figures } = extra_fees;
+    let ExtraFees {
+        income, service, ..
+    } = extra_fees;
     html! {
         div.panel {
             h2 { "Extra fees" span.panel-note { "from transactions that nodes do not pass on" } }
             div.stat-list {
                 (stat("Earned by the pool", html! { (fmt_sats(income.fees)) }))
                 (stat("Transactions mined", html! { (fmt_count(income.payloads)) }))
-                @if let Some(figures) = figures {
-                    (stat("Waiting for a block", html! { (fmt_count(waiting(figures))) }))
-                    (stat("Largest fee waiting", html! { (fmt_sats(largest_fee(figures))) }))
+                @if let Some(service) = service {
+                    (stat("Waiting for a block", html! { (fmt_count(waiting(service))) }))
+                    (stat("Largest fee waiting", html! { (fmt_sats(largest_fee(service))) }))
                 }
             }
             div.panel-more { a href=(PAGE) { (TITLE) " →" } }
@@ -159,19 +162,21 @@ pub(crate) fn overview_panel(extra_fees: &ExtraFees) -> Html {
 
 /// The transactions this node has ready for a block, or keeps until there is
 /// room.
-fn waiting(figures: &Figures) -> u64 {
-    (figures.service.held + figures.service.waiting) as u64
+fn waiting(service: &OutOfBandStatus) -> u64 {
+    (service.held + service.waiting) as u64
 }
 
-fn largest_fee(figures: &Figures) -> u64 {
-    figures
-        .service
-        .largest_fee
-        .max(figures.service.largest_waiting_fee)
+fn largest_fee(service: &OutOfBandStatus) -> u64 {
+    service.largest_fee.max(service.largest_waiting_fee)
 }
 
 fn tiles(view: &TransactionView, extra_fees: &ExtraFees) -> Html {
-    let ExtraFees { income, figures } = extra_fees;
+    let ExtraFees {
+        income,
+        service,
+        notes,
+    } = extra_fees;
+    let is_operator = matches!(view.reader, Reader::Operator { .. });
     html! {
         div.kpi-grid {
             (kpi_card("Extra fees the pool earned", fmt_sats(income.fees), "kpi-value-green", None,
@@ -179,15 +184,20 @@ fn tiles(view: &TransactionView, extra_fees: &ExtraFees) -> Html {
             (kpi_card("The pool finds a block every",
                 view.pool_block_every().unwrap_or_else(|| "—".to_string()), "", None,
                 &["On average, at its hashrate now".to_string()]))
-            @if let Some(figures) = figures {
-                (kpi_card("Waiting for a block", fmt_count(waiting(figures)), "", None,
-                    &[format!("Largest fee {}", fmt_sats(largest_fee(figures)))]))
-                @if let Some(key) = &figures.notes.own_key {
+            @if let Some(service) = service {
+                (kpi_card("Waiting for a block", fmt_count(waiting(service)), "", None,
+                    &[format!("Largest fee {}", fmt_sats(largest_fee(service)))]))
+            } @else if is_operator {
+                (kpi_card("Waiting for a block", "—".to_string(), "", None,
+                    &["This node is busy with a check".to_string()]))
+            }
+            @if let Some(notes) = notes {
+                @if let Some(key) = &notes.own_key {
                     (kpi_card("Your mining key",
-                        if key_trouble(Some(key)).is_none() { "Ready" } else { "Not ready" }.to_string(), "", None,
+                        if key_trouble(notes).is_none() { "Ready" } else { "Not ready" }.to_string(), "", None,
                         &[format!("Misses left this week: {}", fmt_count(key.allowance_left))]))
                 }
-                @if let Some(relaying) = figures.notes.relaying.as_ref().filter(|relaying| relaying.price_sats.is_some()) {
+                @if let Some(relaying) = notes.relaying.as_ref().filter(|relaying| relaying.price_sats.is_some()) {
                     (kpi_card("Earned by announcing", fmt_sats(relaying.income_sats), "", None,
                         &[format!("{} of others mined since the start", count_of(relaying.paid_mined, "transaction"))]))
                 }
@@ -248,14 +258,37 @@ fn answer(view: &TransactionView, outcome: &Outcome) -> Html {
         Outcome::Sent { way, submitted } => sent_answer(view, *way, submitted),
         Outcome::Refused(refused) => refused_answer(refused),
         Outcome::Unpaid(unpaid) => visitor::unpaid_answer(unpaid),
-        Outcome::Waits => verdict(
+        Outcome::Waits { id, reason } => verdict(
             "wait",
             "It waits for its turn.",
             html! {
-                "This node still checks others. Send it again in a minute to see what became of it."
+                @if let Some(reason) = reason {
+                    (sentence(reason)) " It is kept until then. "
+                } @else {
+                    "This node is still busy with others. "
+                }
+                (look_again(view, id)) " in a minute to see what became of it."
+            },
+        ),
+        Outcome::Unknown => verdict(
+            "wait",
+            "This node does not know it.",
+            html! {
+                "It was not sent here, or too long ago: this node remembers what became of one for about "
+                (OWN_NOTE_BLOCKS) " blocks, and nothing from before it was last started. A block explorer "
+                "shows whether it is mined. If it is not, send it again."
             },
         ),
     }
+}
+
+/// A link that asks this node what became of the transaction `id`.
+fn look_again(view: &TransactionView, id: &Txid) -> Html {
+    let page = match view.reader {
+        Reader::Operator { .. } => FORM,
+        Reader::Visitor(_) => PAGE,
+    };
+    html! { a href=(format!("{page}?id={id}")) { "Look again" } }
 }
 
 /// One line that says how it went, and what follows from it.
@@ -315,7 +348,7 @@ fn ids(txids: &[Txid]) -> Html {
 
 /// The ways to send what pays enough.
 fn ways(notes: &NotesStatus, checked: &Checked) -> Html {
-    let key = key_trouble(notes.own_key.as_ref());
+    let key = key_trouble(notes);
     let has_key = key.is_none();
     let swaps = notes.relayers.iter().any(|relayer| relayer.swaps);
     html! {
@@ -370,16 +403,22 @@ fn way(way: Way, label: &str, is_open: bool, text: Html) -> Html {
 }
 
 /// Why this node's share key announces nothing now; `None` when it does.
-fn key_trouble(key: Option<&KeyStatus>) -> Option<String> {
-    let Some(key) = key else {
+fn key_trouble(notes: &NotesStatus) -> Option<String> {
+    let Some(key) = &notes.own_key else {
         return Some(
             "This node has none: put the key your shares are owned by in a file, and set share_key_path under [out_of_band] to it."
                 .to_string(),
         );
     };
+    if !notes.work_counted {
+        return Some(
+            "This node still counts the shares of the last week. Try again in a few minutes."
+                .to_string(),
+        );
+    }
     if key.worth == 0 {
         return Some(
-            "Yours found no share in the last seven days. A Bitaxe finds one in about a day."
+            "Yours has no share that counts now. One counts from about 17 minutes after it was found, for a week. A Bitaxe finds one in about a day."
                 .to_string(),
         );
     }
@@ -462,7 +501,9 @@ fn commit_script(commit: &Note, burn: u64) -> Html {
 }
 
 fn sent_answer(view: &TransactionView, way: Option<Way>, submitted: &Submitted) -> Html {
-    let Accepted { txids, placed, .. } = &submitted.accepted;
+    let Accepted {
+        id, txids, placed, ..
+    } = &submitted.accepted;
     let (class, title, text) = match (placed, &submitted.not_announced) {
         (Placed::WithRelayer, _) => (
             "good",
@@ -476,8 +517,9 @@ fn sent_answer(view: &TransactionView, way: Option<Way>, submitted: &Submitted) 
             "wait",
             "It waits for room.",
             html! {
-                "This node is full of transactions that pay more for each byte. It goes in as soon as "
-                "there is room."
+                "When it came, this node was full of transactions that pay more for each byte. It goes in "
+                "as soon as there is room."
+                @if way != Some(Way::Local) { " " (look_again(view, id)) " later." }
             },
         ),
         (Placed::Held, Some(reason)) => (
@@ -496,7 +538,10 @@ fn sent_answer(view: &TransactionView, way: Option<Way>, submitted: &Submitted) 
         (Placed::Held, None) if view.is_alone() => (
             "wait",
             "Only this node has it for now.",
-            html! { "No other node of the pool is connected. They hear of it once they are." },
+            html! {
+                "No other node of the pool is connected. They hear of it once they are. "
+                (look_again(view, id)) " later."
+            },
         ),
         (Placed::Held, None) => (
             "good",
@@ -506,6 +551,7 @@ fn sent_answer(view: &TransactionView, way: Option<Way>, submitted: &Submitted) 
                 @if let Some(every) = view.pool_block_every() {
                     " The pool finds one about every " (every) "."
                 }
+                " " (look_again(view, id)) " later to see whether it is mined."
             },
         ),
     };
@@ -625,7 +671,7 @@ fn sent_through_others(errands: &[ErrandStatus]) -> Html {
                             @for errand in errands {
                                 tr {
                                     td.mono title=(errand.id) { (short(&errand.id.to_string())) }
-                                    td { (errand_state(&errand.state)) }
+                                    td { (how_far(errand)) }
                                     td { (errand.fee.map_or_else(|| "—".to_string(), fmt_sats)) }
                                     td { (fmt_count(errand.size)) " bytes" }
                                 }
@@ -638,10 +684,16 @@ fn sent_through_others(errands: &[ErrandStatus]) -> Html {
     }
 }
 
-fn errand_state(state: &ErrandState) -> String {
-    match state {
+fn how_far(errand: &ErrandStatus) -> String {
+    match &errand.state {
         ErrandState::Quoting => "This node checks it".to_string(),
-        ErrandState::Waiting => "Waits for a miner to ask, or for the next block".to_string(),
+        ErrandState::Waiting if errand.told.is_empty() => {
+            "Waits for a miner to ask, or for the next block".to_string()
+        }
+        ErrandState::Waiting => format!(
+            "Waits for another miner to ask, or for the next block. Asked so far: {}",
+            errand.told.len()
+        ),
         ErrandState::Asked { .. } => "Another miner checks it".to_string(),
         ErrandState::Announced { expiry } => format!("The pool has it, until block {expiry}"),
         ErrandState::Stopped { reason } => format!("Stopped: {reason}"),
@@ -706,7 +758,7 @@ fn questions(view: &TransactionView) -> Html {
             @match &view.reader {
                 Reader::Operator { is_public } => {
                     (operators_questions())
-                    @if *is_public { (visitors_here(view.notes())) }
+                    @if let Some(notes) = view.notes().filter(|_| *is_public) { (visitors_here(notes)) }
                 }
                 Reader::Visitor(_) => (visitor::questions()),
             }
@@ -730,8 +782,8 @@ fn operators_questions() -> Html {
 
 /// What the operator of a public node wants to know of its visitors, by what
 /// `notes` say this node announces for others.
-fn visitors_here(notes: Option<&NotesStatus>) -> Html {
-    let relaying = notes.and_then(|notes| notes.relaying.as_ref());
+fn visitors_here(notes: &NotesStatus) -> Html {
+    let relaying = notes.relaying.as_ref();
     let swaps = relaying.is_some_and(|relaying| relaying.swaps);
     let price = relaying.and_then(|relaying| relaying.price_sats);
     question(

@@ -158,6 +158,8 @@ need neither a node nor a login:
    what is between is the same. Electron Cash signs under "Tools",
    "Sign/verify message".
 3. Paste the signature and press "Send it with the signature".
+4. The page says when the pool has it. Keep its link "Look again": for about 990
+   blocks it tells whether the transaction is mined.
 
 This works as Private does. The node looks whether your key found shares in the
 last week, checks the transaction, and announces it with its own key. The pool
@@ -265,7 +267,7 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 | [Lab results](lab.md) | What toorik2's regtest lab proved, with the measured numbers, and how to run it again |
 | [Build plan](build-plan.md) | The work in order, as checklists. Done items link their evidence |
 
-## Status on 23 December 2026
+## Status on 24 December 2026
 
 - The design is settled in the issue body and in the
   [reply of 10 December](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/194#issuecomment-7615998354).
@@ -352,7 +354,8 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   a pasted transaction, says what it has to pay, and sends it by the button
   pressed. On a public node (`public_dashboard`) anyone sends from it without a
   login: a miner with a line signed in the wallet, someone else with the
-  node's price or an envelope. The overview, the web app and the terminal app
+  node's price or an envelope. A link on it tells later what became of a
+  transaction. The overview, the web app and the terminal app
   show the extra fees the pool earned, and `GET /out_of_band/mined` answers
   that figure to anyone who can read the dashboard.
 - What is left is in [Build plan](build-plan.md).

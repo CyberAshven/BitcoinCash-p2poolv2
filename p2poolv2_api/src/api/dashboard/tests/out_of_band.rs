@@ -3,12 +3,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! "Get a transaction mined" over HTTP: who may open it, and what becomes of
-//! what its form sends.
+//! what its form sends. The JSON routes beside it open to the same people.
 
 use super::*;
 use crate::api::dashboard::out_of_band::{FORM, PAGE};
 use base64::Engine;
 use bitcoin::hashes::Hash;
+use bitcoin::secp256k1::SecretKey;
+use bitcoin::{NetworkKind, PrivateKey};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::node::SwarmSend;
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
@@ -82,10 +84,11 @@ pub(super) async fn build_state_with_offer(
     let (swarm, sends) = mpsc::channel::<SwarmSend<()>>(1);
     let chain = state.chain_store_handle.clone();
     tokio::spawn(notes.task.run(swarm, chain, OWN_PEER.parse().unwrap()));
-    Arc::get_mut(&mut state).unwrap().out_of_band = Some(OutOfBandHandles {
+    let handles = OutOfBandHandles {
         service,
         notes: notes.handle,
-    });
+    };
+    Arc::get_mut(&mut state).unwrap().out_of_band = Some(handles.into());
     let (asked, requests) = mpsc::unbounded_channel();
     let running = (news.clone(), sends);
     tokio::spawn(async move {
@@ -99,6 +102,17 @@ pub(super) async fn build_state_with_offer(
         }
     });
     (state, requests, news, [store, metrics])
+}
+
+/// A share key.
+pub(super) fn share_key() -> TradeKey {
+    let secret = SecretKey::from_slice(&[7; 32]).unwrap();
+    TradeKey::new(PrivateKey::new(secret, NetworkKind::Test))
+}
+
+/// A body that never comes.
+pub(super) fn silence() -> Body {
+    Body::from_stream(tokio_stream::pending::<Result<Vec<u8>, std::io::Error>>())
 }
 
 /// The header that carries [`LOGIN`].
@@ -166,6 +180,21 @@ async fn the_operator_gets_the_form_on_the_page_of_a_public_node() {
     assert!(body.contains("Waiting for a block"));
 }
 
+/// A check may take longer than a reader waits, and the service says nothing
+/// before it ends.
+#[tokio::test]
+async fn a_long_check_hides_nothing_of_what_the_notes_say() {
+    let (mut state, _requests, _news, _folders) =
+        build_state_with_offer(None, Offer::default(), Some(share_key())).await;
+    let (busy, _asked) = OutOfBandHandle::new();
+    let service = Arc::get_mut(&mut state).unwrap().out_of_band.as_mut();
+    service.unwrap().service = busy;
+    let (status, page, _) = get(&state, FORM).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("This node is busy with a check"));
+    assert!(page.contains("Your mining key"));
+}
+
 #[tokio::test]
 async fn the_page_of_a_node_with_the_service_off_says_so() {
     let (state, _store, _metrics) = build_state(None, None).await;
@@ -178,6 +207,15 @@ async fn the_page_of_a_node_with_the_service_off_says_so() {
 async fn a_first_visit_to_the_form_asks_for_the_login() {
     let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
     let (status, _, headers) = get_with(&state, FORM, public()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(headers.contains_key(header::WWW_AUTHENTICATE));
+}
+
+/// The guide and the overview link to it.
+#[tokio::test]
+async fn a_first_visit_to_the_page_of_a_private_node_asks_for_the_login() {
+    let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
+    let (status, _, headers) = get(&state, PAGE).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(headers.contains_key(header::WWW_AUTHENTICATE));
 }
@@ -283,6 +321,55 @@ async fn a_public_node_without_a_login_has_no_operator() {
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains(r#"action="/dashboard/transaction""#));
     assert!(requests.try_recv().is_err());
+}
+
+/// It is told so before what it sends is read.
+#[tokio::test]
+async fn nobody_sends_through_the_api_of_a_public_node_without_a_login() {
+    let (state, _requests, _folders) = build_state_with_service(None).await;
+    let app = routes(&state, public());
+    let (status, answer, _) = post_to(app, "/out_of_band", &[], silence()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(answer.contains("This public node has no login"));
+}
+
+#[tokio::test]
+async fn nobody_has_a_public_node_without_a_login_check_through_the_api() {
+    let (state, _requests, _folders) = build_state_with_service(None).await;
+    let app = routes(&state, public());
+    let (status, _, _) = post_to(app, "/out_of_band/quote", &[], silence()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_public_node_without_a_login_keeps_its_figures_to_itself() {
+    let (state, _requests, _folders) = build_state_with_service(None).await;
+    let (status, _, _) = get_with(&state, "/out_of_band", public()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_operator_of_a_public_node_reads_its_figures() {
+    let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
+    let login = credentials();
+    let headers = [("authorization", login.as_str())];
+    let (status, answer, _) = get_with_headers(&state, "/out_of_band", public(), &headers).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(answer.contains(r#""held":0"#));
+}
+
+#[tokio::test]
+async fn a_visitor_does_not_read_the_figures_of_a_public_node() {
+    let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
+    let (status, _, _) = get_with(&state, "/out_of_band", public()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn a_node_that_is_not_public_needs_no_login_for_its_figures() {
+    let (state, _requests, _folders) = build_state_with_service(None).await;
+    let (status, _, _) = get(&state, "/out_of_band").await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]

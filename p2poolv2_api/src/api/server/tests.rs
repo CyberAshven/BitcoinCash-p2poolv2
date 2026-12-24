@@ -1005,10 +1005,11 @@ async fn test_out_of_band_quote() {
     };
     let ceiling = bitcoin::CompactTarget::from_consensus(0x207f_ffff);
     let (notes, _news) = NotesNetwork::new(service.clone(), settings, ceiling, None);
-    Arc::get_mut(&mut state).unwrap().out_of_band = Some(OutOfBandHandles {
+    let handles = OutOfBandHandles {
         service,
         notes: notes.handle,
-    });
+    };
+    Arc::get_mut(&mut state).unwrap().out_of_band = Some(handles.into());
     let quote = Quote {
         id: transaction.compute_txid(),
         txids: vec![transaction.compute_txid()],

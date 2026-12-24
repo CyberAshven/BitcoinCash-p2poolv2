@@ -11,6 +11,10 @@
 //! reports only the last, to whoever may read the share chain. The
 //! dashboard's page for people is `crate::api::dashboard::out_of_band`.
 //!
+//! All but the last are the operator's alone: what they send goes out with the
+//! node's own mining key. A public node without a login cannot tell who its
+//! operator is, and answers them with a 403.
+//!
 //! The answer to a submission is the service's: taken, with the fee, the
 //! bar it cleared and where it went (`placed`: `held`, or `waiting` for
 //! room), or refused with the reason. No verdict yet (no template, the node
@@ -42,19 +46,27 @@
 //! nothing: it answers what they pay and what each way in asks of them, or
 //! why no miner can take them.
 
+use crate::api::auth::operator_middleware;
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
-use axum::{Json, extract::State};
+use axum::extract::{DefaultBodyLimit, State};
+use axum::routing::{get, post};
+use axum::{Json, Router, middleware};
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
 use p2poolv2_lib::out_of_band::note::SignedClaim;
-use p2poolv2_lib::out_of_band::notes::{Announce, NotesStatus, Submitted};
+use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, NotesStatus, Submitted};
 use p2poolv2_lib::out_of_band::payload::Payload;
-use p2poolv2_lib::out_of_band::service::{OutOfBandStatus, Quote, Refused};
+use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, OutOfBandStatus, Quote, Refused};
+use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use p2poolv2_lib::store::mined_payload::PoolIncome;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+use tokio::task::spawn_blocking;
+use tokio::time::Instant;
 
 /// Largest request body the route reads: the held store's default size in
 /// hex, and room for the JSON around it.
@@ -141,51 +153,94 @@ impl OutOfBandRequest {
     }
 }
 
-/// The service's own figures, and under `notes` what it trades with the
-/// pool.
-#[derive(Default, Serialize)]
-pub(crate) struct Figures {
-    #[serde(flatten)]
-    pub(crate) service: OutOfBandStatus,
-    pub(crate) notes: NotesStatus,
+/// The newest payloads of the pool's blocks that these routes and the
+/// dashboard list.
+const LATEST_MINED: usize = 20;
+
+/// How long what the pool earned is told without reading it again. A read goes
+/// through every payload ever mined, and anyone may ask a public node.
+const INCOME_SPAN: Duration = Duration::from_secs(30);
+
+/// The out-of-band service, as the API and the dashboard ask it.
+#[derive(Clone)]
+pub(crate) struct OutOfBand {
+    pub(crate) service: OutOfBandHandle,
+    pub(crate) notes: NotesHandle,
+    pub(crate) income: Income,
 }
 
-impl Figures {
-    /// What the service of `handles` reports, between two checks; `None`
-    /// once it has stopped.
-    pub(crate) async fn read(handles: &OutOfBandHandles) -> Option<Self> {
-        let (service, notes) = tokio::join!(handles.service.status(), handles.notes.status());
-        Some(Self {
-            service: service?,
-            notes: notes?,
-        })
+impl From<OutOfBandHandles> for OutOfBand {
+    fn from(handles: OutOfBandHandles) -> Self {
+        let OutOfBandHandles { service, notes } = handles;
+        Self {
+            service,
+            notes,
+            income: Income::default(),
+        }
     }
 }
 
-/// The newest payloads of the pool's blocks that these routes and the
-/// dashboard list.
-pub(crate) const LATEST_MINED: usize = 20;
+/// What the pool earned with these transactions, and when that was read.
+#[derive(Clone, Default)]
+pub(crate) struct Income(Arc<Mutex<Option<(Instant, PoolIncome)>>>);
+
+impl Income {
+    /// What the pool earned, as `chain` had it at most [`INCOME_SPAN`] ago.
+    pub(crate) async fn read(&self, chain: &ChainStoreHandle) -> Result<PoolIncome, ApiError> {
+        let mut known = Arc::clone(&self.0).lock_owned().await;
+        let now = Instant::now();
+        if let Some((read_at, income)) = &*known
+            && now - *read_at < INCOME_SPAN
+        {
+            return Ok(income.clone());
+        }
+        let chain = chain.clone();
+        // Whoever asked may leave before the read ends. It goes on all the
+        // same, and whoever asks next waits for it instead of starting another.
+        let read = spawn_blocking(move || {
+            let income = chain.get_pool_income(LATEST_MINED).map_err(|error| {
+                ApiError::ServerError(format!("Failed to read the pool's income: {error}"))
+            })?;
+            *known = Some((now, income.clone()));
+            Ok(income)
+        });
+        read.await
+            .map_err(|error| ApiError::ServerError(format!("Store read failed: {error}")))?
+    }
+}
 
 /// What `GET /out_of_band` answers.
 #[derive(Serialize)]
 pub(crate) struct Status {
+    /// The service's own figures.
     #[serde(flatten)]
-    figures: Figures,
+    service: OutOfBandStatus,
+    /// What it trades with the pool.
+    notes: NotesStatus,
     /// What the pool earned with these transactions, as far as this node saw.
     pool: PoolIncome,
 }
 
-fn handles(state: &AppState) -> Result<&OutOfBandHandles, ApiError> {
+/// The routes that are the operator's alone.
+pub(crate) fn operators_router(state: Arc<AppState>) -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/out_of_band", get(status).post(submit))
+        .route("/out_of_band/quote", post(quote))
+        .layer(DefaultBodyLimit::max(MAX_OUT_OF_BAND_REQUEST_BYTES))
+        .layer(middleware::from_fn_with_state(state, operator_middleware))
+}
+
+fn service_of(state: &AppState) -> Result<&OutOfBand, ApiError> {
     state.out_of_band.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("the out-of-band service is off on this node".to_string())
     })
 }
 
-pub(crate) async fn submit(
+async fn submit(
     State(state): State<Arc<AppState>>,
     Json(request): Json<OutOfBandRequest>,
 ) -> Result<Json<Submitted>, ApiError> {
-    let OutOfBandHandles { service, notes } = handles(&state)?;
+    let OutOfBand { service, notes, .. } = service_of(&state)?;
     let raw = raw(&request.transactions)?;
     let submitted = match request.announce()? {
         Some(announce) => notes.submit(raw, announce).await,
@@ -200,43 +255,47 @@ pub(crate) async fn submit(
     submitted.map(Json).map_err(not_taken)
 }
 
-pub(crate) async fn quote(
+async fn quote(
     State(state): State<Arc<AppState>>,
     Json(request): Json<QuoteRequest>,
 ) -> Result<Json<Quote>, ApiError> {
-    let OutOfBandHandles { service, .. } = handles(&state)?;
+    let OutOfBand { service, .. } = service_of(&state)?;
     let payload =
         Payload::from_raw(&raw(&request.transactions)?).map_err(|error| not_taken(error.into()))?;
     service.quote(payload).await.map(Json).map_err(not_taken)
 }
 
-pub(crate) async fn status(State(state): State<Arc<AppState>>) -> Result<Json<Status>, ApiError> {
-    let figures = Figures::read(handles(&state)?).await.ok_or_else(|| {
-        ApiError::ServiceUnavailable("the out-of-band service has stopped".to_string())
-    })?;
-    let pool = pool_income(&state)?;
-    Ok(Json(Status { figures, pool }))
+async fn status(State(state): State<Arc<AppState>>) -> Result<Json<Status>, ApiError> {
+    let out_of_band = service_of(&state)?;
+    let (service, notes) = tokio::join!(out_of_band.service.status(), out_of_band.notes.status());
+    let (Some(service), Some(notes)) = (service, notes) else {
+        return Err(ApiError::ServiceUnavailable(
+            "the out-of-band service has stopped".to_string(),
+        ));
+    };
+    let pool = out_of_band.income.read(&state.chain_store_handle).await?;
+    Ok(Json(Status {
+        service,
+        notes,
+        pool,
+    }))
 }
 
 pub(crate) async fn mined(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<PoolIncome>, ApiError> {
-    handles(&state)?;
-    pool_income(&state).map(Json)
-}
-
-fn pool_income(state: &AppState) -> Result<PoolIncome, ApiError> {
-    state
-        .chain_store_handle
-        .get_pool_income(LATEST_MINED)
-        .map_err(|error| {
-            ApiError::ServerError(format!("Failed to read the pool's income: {error}"))
-        })
+    let income = &service_of(&state)?.income;
+    income.read(&state.chain_store_handle).await.map(Json)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bitcoin::hashes::Hash;
+    use bitcoin::{BlockHash, Txid};
+    use p2poolv2_lib::store::found_block::FoundBlock;
+    use p2poolv2_lib::store::mined_payload::MinedPayload;
+    use p2poolv2_lib::test_utils::setup_test_chain_store_handle;
 
     /// `chipnet_note_compressed_key` of
     /// `docs/porting/vectors/out_of_band.json`.
@@ -320,12 +379,60 @@ mod tests {
         assert!(quote("{}").is_err());
     }
 
+    /// A block of the pool at `height` mined a payload.
+    async fn mine(chain: &ChainStoreHandle, height: u32) {
+        let block = BlockHash::from_byte_array([height as u8; 32]);
+        let mined = MinedPayload {
+            id: Txid::all_zeros(),
+            fee: 25_000,
+            size: 12_345,
+            taken_at: height,
+            mined_at: height,
+            block,
+        };
+        let found = FoundBlock {
+            bitcoin_height: u64::from(height),
+            bitcoin_blockhash: block,
+            share_blockhash: BlockHash::all_zeros(),
+            bitcoin_time: 1_700_000_000,
+            miner_bitcoin_address: "address".to_string(),
+            effort: None,
+        };
+        chain.record_mined_payload(mined).await.unwrap();
+        chain.record_accepted_found_block(found).await.unwrap();
+    }
+
+    /// How many payloads the pool mined, asked before it mines its second and
+    /// again `later`.
+    async fn payloads_after(later: Duration) -> [u64; 2] {
+        let (chain, _folder) = setup_test_chain_store_handle(true).await;
+        let income = Income::default();
+        tokio::time::pause();
+        mine(&chain, 1).await;
+        let first = income.read(&chain).await.unwrap().payloads;
+        mine(&chain, 2).await;
+        tokio::time::advance(later).await;
+        [first, income.read(&chain).await.unwrap().payloads]
+    }
+
+    #[tokio::test]
+    async fn what_the_pool_earned_is_told_again_for_half_a_minute() {
+        let later = INCOME_SPAN - Duration::from_millis(1);
+        assert_eq!(payloads_after(later).await, [1, 1]);
+    }
+
+    #[tokio::test]
+    async fn what_the_pool_earned_is_read_again_after_half_a_minute() {
+        assert_eq!(payloads_after(INCOME_SPAN).await, [1, 2]);
+    }
+
     /// The service's figures stay at the top level, where they were before
     /// there were notes.
     #[test]
     fn the_status_holds_every_part() {
         let status = serde_json::to_value(Status {
-            figures: Figures::default(),
+            service: OutOfBandStatus::default(),
+            notes: NotesStatus::default(),
             pool: PoolIncome::default(),
         })
         .unwrap();

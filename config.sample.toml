@@ -409,7 +409,8 @@ port = 46884
 # hops = 2
 # Advanced: these three come with the preset, and a value here replaces the
 # preset's. The margin of the bar, how many of these transactions a block of
-# this node holds, and how long a node may take to check them all.
+# this node holds, and how long a node may take to check them all. One that
+# takes longer by itself goes into a block alone.
 #                 margin   max_payloads   max_check_ms
 #   balanced         3.0             20           1000
 #   max_earnings     1.5             50           2000

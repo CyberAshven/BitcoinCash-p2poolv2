@@ -46,7 +46,11 @@
 //! the next block asks of one as a [`Tip`], to the task that trades notes
 //! with the pool ([`crate::out_of_band::notes`]).
 //!
-//! A payload leaves the store when a block on the active chain mines it.
+//! A payload leaves the store when a block on the active chain mines it. A
+//! package is mined once a block holds the last of it: with only a parent of
+//! it in a block, or in the public mempool, it has lost a race, since it can
+//! no longer be mined as it is.
+//!
 //! The service reads every block since the last one it saw, not only the
 //! tip, and keeps what each block mined until BCHN would finalize the block:
 //! [`BCHN_FINALIZATION_TICKS`] deep (10 ten-minute or 100 one-minute
@@ -59,8 +63,8 @@ use crate::out_of_band::bar::{BarSettings, PoolBar, Route};
 use crate::out_of_band::envelope::{self, Commit, EnvelopeSettings};
 use crate::out_of_band::held::{HeldPayload, HeldSet, HoldError};
 use crate::out_of_band::kept::{
-    DEFAULT_MAX_RECENT_SPEND_BYTES, RecentSpends, Spent, Unchecked, UncheckedSet, Waiting,
-    WaitingSet,
+    CheckTimes, DEFAULT_MAX_CHECK_TIMES, DEFAULT_MAX_RECENT_SPEND_BYTES, RecentSpends, Spent,
+    Unchecked, UncheckedSet, Waiting, WaitingSet,
 };
 use crate::out_of_band::node::{ChainBlock, OutOfBandNode, Verdict};
 use crate::out_of_band::note::Claim;
@@ -91,9 +95,14 @@ const COMMAND_CAPACITY: usize = 1_024;
 /// each gets one. A node keeps one proof per coin and ignores the rest.
 const MAX_PROVEN_COINS: usize = 1_000;
 
-/// Outputs of a payload looked up to tell whether it is itself in the chain
-/// or the public mempool, when its coins are spent.
+/// Outputs of each transaction of a payload looked up to tell whether it is
+/// itself in the chain or the public mempool, when its coins are spent.
 const MAX_OWN_OUTPUTS_LOOKED_UP: usize = 8;
+
+/// How many tips one after another the service leaves unread when the node
+/// cannot give a block, before it goes on from the newest one it can read.
+/// The next tip it can read leads back to them, and to what they mined.
+const MAX_UNREAD_TIPS: u32 = 3;
 
 /// How many times one template is filled again after a payload in it is
 /// found to fail, before the plain template is left to stand.
@@ -273,6 +282,25 @@ impl Refused {
         Self::no_verdict("the out-of-band service has stopped")
     }
 
+    /// Whether it says something of the payload itself, not of how it came or
+    /// of this node.
+    pub(crate) fn is_of_payload(&self) -> bool {
+        match self {
+            Self::Held(_)
+            | Self::Rules(_)
+            | Self::LostRace(_)
+            | Self::Invalid(_)
+            | Self::AlreadyPublic { .. }
+            | Self::UnderBar { .. } => true,
+            Self::NotAPayload(_)
+            | Self::FalseClaim(_)
+            | Self::Envelope(_)
+            | Self::NoVerdict { .. }
+            | Self::NotRelayed(_)
+            | Self::Unpaid(_) => false,
+        }
+    }
+
     /// No commit in the newest block names the payload `id`.
     pub(crate) fn no_commit(id: Txid) -> Self {
         Self::Envelope(format!(
@@ -291,7 +319,7 @@ pub enum Fate {
     /// It was accepted, and then a coin it spends was spent first.
     LostRace,
     /// A block on the active chain mined it.
-    Mined,
+    Mined { height: u32 },
     /// It is no longer kept, for no fault of its own: it expired, was
     /// pushed out of a full store, or an envelope with priority took its
     /// coin.
@@ -348,8 +376,8 @@ pub struct OutOfBandStatus {
     pub largest_fee: u64,
     /// Payloads in the work miners have now.
     pub in_work: usize,
-    /// Payloads that passed but are not held: no room, or a coin found
-    /// spent that a reorg could bring back.
+    /// Payloads that passed and wait for room. Those remembered for a spent
+    /// coin, in case a reorg brings it back, are not counted.
     pub waiting: usize,
     /// Their bytes.
     pub waiting_bytes: u64,
@@ -518,6 +546,17 @@ struct Mined {
     payload: HeldPayload,
 }
 
+/// How much of a payload is public itself, in the chain or in the public
+/// mempool.
+enum Public {
+    /// All of it: it needs no miner. With the height of the block that
+    /// completed it, if all of it is known to be in the chain.
+    Whole(Option<u32>),
+    /// This transaction of it and not the last: as a whole it can no longer
+    /// be mined.
+    Part(Txid),
+}
+
 /// The service's state.
 pub struct OutOfBand {
     node: Arc<dyn OutOfBandNode>,
@@ -545,6 +584,8 @@ pub struct OutOfBand {
     chain: VecDeque<ChainEntry>,
     /// What those blocks mined.
     mined: Vec<Mined>,
+    /// How many of the newest tips could not be read, one after another.
+    unread_tips: u32,
     /// Payloads that passed but are not held.
     waiting_payloads: WaitingSet,
     /// Payloads the node gave no verdict on.
@@ -569,6 +610,8 @@ pub struct OutOfBand {
     /// Recent public mempool transactions, so envelope bytes arriving
     /// between template refreshes still find their conflicting payment.
     recent_spends: RecentSpends,
+    /// How long the node took over each transaction at its first look.
+    check_times: CheckTimes,
 }
 
 impl OutOfBand {
@@ -594,6 +637,7 @@ impl OutOfBand {
             stopped: false,
             chain: VecDeque::new(),
             mined: Vec::new(),
+            unread_tips: 0,
             waiting_payloads,
             unchecked,
             looks_due: false,
@@ -604,6 +648,7 @@ impl OutOfBand {
             claims: HashMap::new(),
             news: None,
             recent_spends: RecentSpends::new(DEFAULT_MAX_RECENT_SPEND_BYTES),
+            check_times: CheckTimes::new(DEFAULT_MAX_CHECK_TIMES),
         }
     }
 
@@ -638,35 +683,48 @@ impl OutOfBand {
         }
     }
 
-    /// Whether `payload`, a coin of which is spent, is itself what spends
-    /// it: it is in the public mempool, or its own outputs are among the
-    /// node's coins, so a block or the mempool holds it. A payload whose
-    /// outputs are all spent or unspendable cannot be told.
-    async fn is_public_itself(&self, payload: &Payload) -> bool {
-        self.found_public(payload).await.is_some()
+    /// How much of `payload`, a coin of which is spent, is itself what
+    /// spends it; `None` when it is something else.
+    async fn found_public(&self, payload: &Payload) -> Option<Public> {
+        let mut places = Vec::with_capacity(payload.txids().len());
+        for (transaction, txid) in payload.transactions().iter().zip(payload.txids()) {
+            places.push(self.public_place(transaction, *txid).await);
+        }
+        let leaves: Option<Vec<Option<u32>>> = payload
+            .leaves()
+            .into_iter()
+            .map(|leaf| places[leaf])
+            .collect();
+        match leaves {
+            Some(heights) => {
+                let heights: Option<Vec<u32>> = heights.into_iter().collect();
+                Some(Public::Whole(
+                    heights.and_then(|heights| heights.into_iter().max()),
+                ))
+            }
+            None => places
+                .iter()
+                .position(Option::is_some)
+                .map(|index| Public::Part(payload.txids()[index])),
+        }
     }
 
-    /// Where `payload` is public itself: `Some(None)` in the mempool, and
-    /// `Some` of a block's height in the chain.
-    async fn found_public(&self, payload: &Payload) -> Option<Option<u32>> {
-        let in_mempool = payload.external_inputs().iter().any(|coin| {
-            self.recent_spends
-                .spending(coin)
-                .is_some_and(|public| payload.contains(&public.compute_txid()))
-        });
-        if in_mempool {
+    /// Where `transaction` is public: `Some(None)` in the mempool, and
+    /// `Some` of a block's height in the chain. The node has just taken it,
+    /// or its outputs are among the node's coins. One whose outputs are all
+    /// spent or unspendable cannot be told by them.
+    async fn public_place(&self, transaction: &Transaction, txid: Txid) -> Option<Option<u32>> {
+        if self.recent_spends.contains(&txid) {
             return Some(None);
         }
-        let last = payload.transactions().last()?;
-        let txid = payload.txids().last()?;
-        let spendable = last
+        let spendable = transaction
             .output
             .iter()
             .enumerate()
             .filter(|(_, output)| !output.script_pubkey.is_op_return())
             .take(MAX_OWN_OUTPUTS_LOOKED_UP);
         for (vout, _) in spendable {
-            if let Ok(Some(coin)) = self.node.coin(OutPoint::new(*txid, vout as u32)).await {
+            if let Ok(Some(coin)) = self.node.coin(OutPoint::new(txid, vout as u32)).await {
                 // The next block is one above a coin with one confirmation.
                 let next_height = self.latest.as_ref().map(|template| template.height);
                 let mined_at = next_height
@@ -685,7 +743,10 @@ impl OutOfBand {
             return;
         }
         for held in payloads {
-            if !self.is_public_itself(&held.payload).await {
+            if !matches!(
+                self.found_public(&held.payload).await,
+                Some(Public::Whole(_))
+            ) {
                 self.settle(held.payload.id(), Fate::LostRace);
             }
         }
@@ -914,15 +975,16 @@ impl OutOfBand {
 
     fn status(&self) -> OutOfBandStatus {
         let payloads = self.held.by_priority();
+        let waiting: Vec<&HeldPayload> = self.waiting_payloads.for_room().collect();
         OutOfBandStatus {
             held: payloads.len(),
             held_bytes: self.held.bytes(),
             held_fees: payloads.iter().map(|held| held.fee).sum(),
             largest_fee: payloads.iter().map(|held| held.fee).max().unwrap_or(0),
             in_work: self.in_work.len(),
-            waiting: self.waiting_payloads.len(),
-            waiting_bytes: self.waiting_payloads.bytes(),
-            largest_waiting_fee: self.waiting_payloads.largest_fee(),
+            waiting: waiting.len(),
+            waiting_bytes: waiting.iter().map(|held| held.payload.size()).sum(),
+            largest_waiting_fee: waiting.iter().map(|held| held.fee).max().unwrap_or(0),
             unchecked: self.unchecked.len(),
             unchecked_bytes: self.unchecked.bytes(),
         }
@@ -1017,10 +1079,15 @@ impl OutOfBand {
                 }
                 Err(error) => {
                     warn!("Cannot read block {hash} for mined payloads: {error}");
+                    if !self.chain.is_empty() && self.unread_tips < MAX_UNREAD_TIPS {
+                        self.unread_tips += 1;
+                        return Vec::new();
+                    }
                     break;
                 }
             }
         }
+        self.unread_tips = 0;
         let undone = match fork {
             Some(at) => self
                 .chain
@@ -1051,13 +1118,19 @@ impl OutOfBand {
                 next_interval,
                 seen: now,
             };
-            let mut mined = self.held.remove_holding(&block.txids);
+            let txids: HashSet<Txid> = block.txids.into_iter().collect();
+            let mut mined = self.held.remove_mined(&txids);
             // One waiting for room may be mined by another node.
-            mined.extend(self.waiting_payloads.remove_holding(&block.txids));
+            mined.extend(self.waiting_payloads.remove_mined(&txids));
             for payload in mined {
                 let id = payload.payload.id();
                 info!("Payload {id} was mined in {hash}");
-                self.settle(id, Fate::Mined);
+                self.settle(
+                    id,
+                    Fate::Mined {
+                        height: block.height,
+                    },
+                );
                 if let Some(news) = &self.news {
                     let _ = news.mined.send(MinedPayload {
                         id,
@@ -1688,13 +1761,14 @@ impl OutOfBand {
         self.beats_held(&payload, commit)?;
         self.beats_waiting(&payload, commit)?;
         if let Some(waiting) = self.waiting_payloads.get(&id) {
-            return Err(match waiting.spent {
+            let refused = match waiting.spent {
                 Some(spent) => Refused::LostRace(format!(
                     "{} is spent; kept in case a reorg brings it back",
                     spent.coin
                 )),
                 None => Refused::Held(format!("{id} waits already for room")),
-            });
+            };
+            return Err(self.unless_public_itself(&payload, refused).await);
         }
         let seen = match self.unchecked.get(&id) {
             Some(unchecked) => unchecked.seen,
@@ -1747,17 +1821,21 @@ impl OutOfBand {
     }
 
     /// `refused` as it stands for `payload`: no race is lost to the payload
-    /// itself.
+    /// itself, and one lost to a part of it says so.
     async fn unless_public_itself(&self, payload: &Payload, refused: Refused) -> Refused {
-        if matches!(refused, Refused::LostRace(_))
-            && let Some(mined_at) = self.found_public(payload).await
-        {
-            return Refused::AlreadyPublic {
+        if !matches!(refused, Refused::LostRace(_)) {
+            return refused;
+        }
+        match self.found_public(payload).await {
+            Some(Public::Whole(mined_at)) => Refused::AlreadyPublic {
                 reason: format!("{} is in the chain or the public mempool", payload.id()),
                 mined_at,
-            };
+            },
+            Some(Public::Part(txid)) => Refused::LostRace(format!(
+                "its transaction {txid} is public already: once a block holds it, send the rest alone"
+            )),
+            None => refused,
         }
-        refused
     }
 
     /// Keep `unchecked` for a look with the next template. Returns whether
@@ -1830,7 +1908,7 @@ impl OutOfBand {
         let block = proposal_block(template, payload.transactions().to_vec(), claim)
             .map_err(Refused::no_verdict)?;
         match self.propose(&block).await {
-            Verdict::Valid(check_time) => Ok((fee, check_time)),
+            Verdict::Valid(measured) => Ok((fee, self.check_times.of(payload, measured))),
             Verdict::Invalid(reason) if reason.contains("inputs-missingorspent") => {
                 Err(Refused::LostRace(reason))
             }

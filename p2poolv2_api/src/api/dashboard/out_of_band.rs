@@ -10,7 +10,8 @@
 //! ([`crate::api::endpoints::out_of_band`]). The operator's form is at
 //! [`FORM`], behind the node's login: this node checks whatever it sends, and
 //! announces it as the button says. On a public node anyone can open [`PAGE`],
-//! whose form needs no login and gets less ([`visit`]).
+//! whose form needs no login and gets less ([`visit`]). Either says what became
+//! of a transaction sent before when its address ends with `?id=` and the id.
 
 use super::history::{block_interval_seconds, pool_hashrate};
 use super::pages::out_of_band::{ExtraFees, Filled, Reader, TransactionView};
@@ -19,21 +20,21 @@ use super::{
     read_store, site, unix_now,
 };
 use crate::api::auth::is_operator;
-use crate::api::endpoints::out_of_band::{Figures, LATEST_MINED, MAX_OUT_OF_BAND_REQUEST_BYTES};
+use crate::api::endpoints::out_of_band::{MAX_OUT_OF_BAND_REQUEST_BYTES, OutOfBand};
 use crate::api::error::ApiError;
 use crate::api::server::{AppState, WebOptions};
 use axum::extract::rejection::FormRejection;
-use axum::extract::{DefaultBodyLimit, Form, State};
+use axum::extract::{DefaultBodyLimit, Form, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Router};
+use bitcoin::Txid;
 use bitcoin::consensus::serialize;
-use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::envelope::Note;
 use p2poolv2_lib::out_of_band::notes::book::OWN_NOTE_BLOCKS;
-use p2poolv2_lib::out_of_band::notes::{Announce, NotesStatus, Submitted};
+use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, NotesStatus, Submitted};
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::service::{Quote, Refused};
 use p2poolv2_lib::store::mined_payload::PoolIncome;
@@ -52,8 +53,8 @@ pub(crate) const PAGE: &str = "/dashboard/transaction";
 /// The page with the operator's form, and where that form goes.
 pub(crate) const FORM: &str = "/dashboard/transaction/send";
 
-/// How long a page waits for the service's figures. It answers between two
-/// checks, and one check may take longer than a reader waits.
+/// How long a page waits for each answer of the service. It answers between
+/// two checks, and one check may take longer than a reader waits.
 const FIGURES_WAIT: Duration = Duration::from_millis(500);
 
 /// How the pool is to hear of a transaction: the button pressed.
@@ -84,6 +85,13 @@ impl Way {
     }
 }
 
+/// What the page's address asks for.
+#[derive(Debug, Deserialize)]
+struct Asked {
+    /// The id of a transaction sent before.
+    id: Option<String>,
+}
+
 /// What the operator's form sends.
 #[derive(Debug, Default, Deserialize)]
 struct Pasted {
@@ -97,7 +105,8 @@ struct Pasted {
 pub(crate) enum Outcome {
     /// They were checked and not sent.
     Checked(Checked),
-    /// They were sent: the operator said how, a visitor did not.
+    /// They were sent: the operator said how. A visitor did not, nor does
+    /// whoever looks again.
     Sent {
         way: Option<Way>,
         submitted: Submitted,
@@ -106,8 +115,11 @@ pub(crate) enum Outcome {
     Refused(Refused),
     /// A visitor sent them, and nothing answers for them.
     Unpaid(Unpaid),
-    /// A visitor sent them, and they are not checked yet.
-    Waits,
+    /// They are here and not checked yet: `reason` says why, if the service
+    /// had the time to.
+    Waits { id: Txid, reason: Option<String> },
+    /// Someone asks for a transaction that this node knows nothing of.
+    Unknown,
 }
 
 /// What a sender chooses a way in by.
@@ -146,14 +158,53 @@ fn refuse_other_site(_error: ProtectionError) -> Response {
         .into_response()
 }
 
-/// The page before a button is pressed.
+/// The page before a button is pressed, with what became of the transaction its
+/// address asks for.
 async fn page(
     State(dashboard): State<Arc<DashboardState>>,
     Extension(web): Extension<WebOptions>,
+    Query(asked): Query<Asked>,
     headers: HeaderMap,
 ) -> Response {
-    let is_operator = is_operator(&dashboard.app, &web, &headers);
-    answer(&dashboard, &web, is_operator, Filled::default(), None).await
+    let state = &dashboard.app;
+    let is_operator = is_operator(state, &web, &headers);
+    let outcome = match (&state.out_of_band, asked.id) {
+        (Some(out_of_band), Some(id)) => Some(look(&out_of_band.notes, &id).await),
+        _ => None,
+    };
+    answer(&dashboard, &web, is_operator, Filled::default(), outcome).await
+}
+
+/// What became of the transaction `id`, as far as this node tells whoever asks.
+async fn look(notes: &NotesHandle, id: &str) -> Outcome {
+    let Ok(id) = id.trim().parse::<Txid>() else {
+        return Outcome::Unknown;
+    };
+    match timeout(FIGURES_WAIT, notes.look(id)).await {
+        Ok(Some(answer)) => told(id, answer),
+        Ok(None) => Outcome::Unknown,
+        Err(_) => Outcome::Waits { id, reason: None },
+    }
+}
+
+/// What the service told of the transaction `id`.
+fn told(id: Txid, answer: Result<Submitted, Refused>) -> Outcome {
+    match answer {
+        Ok(submitted) => Outcome::Sent {
+            way: None,
+            submitted,
+        },
+        Err(Refused::NoVerdict { reason, kept: true }) => Outcome::Waits {
+            id,
+            reason: Some(reason),
+        },
+        Err(refused) => Outcome::Refused(refused),
+    }
+}
+
+/// What the service answers, if it has the time before a page is due.
+async fn soon<T>(answer: impl Future<Output = Option<T>>) -> Option<T> {
+    timeout(FIGURES_WAIT, answer).await.ok().flatten()
 }
 
 /// Check what was pasted, or send it when the button says how.
@@ -173,8 +224,8 @@ async fn send(
     // With no login configured, everyone reaches this route of a public node.
     let is_operator = is_operator(state, &web, &headers);
     let outcome = match &state.out_of_band {
-        Some(handles) if is_operator => Some(
-            outcome(handles, &pasted)
+        Some(out_of_band) if is_operator => Some(
+            outcome(out_of_band, &pasted)
                 .await
                 .unwrap_or_else(Outcome::Refused),
         ),
@@ -192,8 +243,8 @@ async fn send(
 }
 
 /// What the service says to `pasted`.
-async fn outcome(handles: &OutOfBandHandles, pasted: &Pasted) -> Result<Outcome, Refused> {
-    let OutOfBandHandles { service, notes } = handles;
+async fn outcome(out_of_band: &OutOfBand, pasted: &Pasted) -> Result<Outcome, Refused> {
+    let OutOfBand { service, notes, .. } = out_of_band;
     let payload = read_pasted(&pasted.transactions)?;
     let Some(way) = pasted.way else {
         let quote = service.quote(payload.clone()).await?;
@@ -302,26 +353,24 @@ async fn pool_block_every(dashboard: &DashboardState) -> Option<f64> {
 /// What out-of-band transactions bring in; `None` when the service is off.
 /// What it holds is the operator's to see.
 pub(super) async fn extra_fees(state: &Arc<AppState>, is_operator: bool) -> Option<ExtraFees> {
-    let handles = state.out_of_band.as_ref()?;
-    let figures = if is_operator {
-        let read = timeout(FIGURES_WAIT, Figures::read(handles)).await;
-        read.ok().flatten()
+    let out_of_band = state.out_of_band.as_ref()?;
+    // The service is silent during a check, and the notes are not.
+    let (service, notes) = if is_operator {
+        tokio::join!(
+            soon(out_of_band.service.status()),
+            soon(out_of_band.notes.status())
+        )
     } else {
-        None
+        (None, None)
     };
-    let income = read_store(state, |state| {
-        state.chain_store_handle.get_pool_income(LATEST_MINED)
+    let income = out_of_band.income.read(&state.chain_store_handle).await;
+    let income = income.unwrap_or_else(|error| {
+        warn!("Dashboard could not read the pool's extra fees: {error}");
+        PoolIncome::default()
     });
-    let income = match income.await {
-        Ok(Ok(income)) => income,
-        Ok(Err(error)) => {
-            warn!("Dashboard could not read the pool's extra fees: {error}");
-            PoolIncome::default()
-        }
-        Err(error) => {
-            warn!("Dashboard could not read the pool's extra fees: {error}");
-            PoolIncome::default()
-        }
-    };
-    Some(ExtraFees { income, figures })
+    Some(ExtraFees {
+        income,
+        service,
+        notes,
+    })
 }

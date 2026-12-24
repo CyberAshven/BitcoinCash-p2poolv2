@@ -8,7 +8,7 @@ use super::*;
 use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
 use p2poolv2_lib::out_of_band::envelope::Note;
-use p2poolv2_lib::out_of_band::notes::RelayingStatus;
+use p2poolv2_lib::out_of_band::notes::{KeyStatus, RelayingStatus};
 use p2poolv2_lib::out_of_band::service::{OutOfBandStatus, Quote};
 use p2poolv2_lib::store::mined_payload::{EarnedPayload, MinedPayload};
 
@@ -20,6 +20,15 @@ fn key() -> KeyStatus {
         lost: 0,
         allowance_left: 18,
         paused_seconds: None,
+    }
+}
+
+/// What the notes report of a node with this share `key`.
+fn notes_of(key: KeyStatus) -> NotesStatus {
+    NotesStatus {
+        work_counted: true,
+        own_key: Some(key),
+        ..NotesStatus::default()
     }
 }
 
@@ -58,41 +67,38 @@ pub(crate) fn extra_fees() -> ExtraFees {
                 pool_blocks: 1,
             }],
         },
-        figures: Some(Figures {
-            service: OutOfBandStatus {
-                held: 2,
-                largest_fee: 30_000,
-                ..OutOfBandStatus::default()
-            },
-            notes: NotesStatus {
-                peers: 4,
-                next_height: 960_005,
-                own_key: Some(key()),
-                relayers: vec![relayer(None), relayer(Some(20_000))],
-                sent_through_relayers: vec![
-                    errand(ErrandState::Quoting),
-                    errand(ErrandState::Waiting),
-                    errand(ErrandState::Asked {
-                        relayer: "22".repeat(20),
-                    }),
-                    errand(ErrandState::Announced { expiry: 960_990 }),
-                    errand(ErrandState::Stopped {
-                        reason: "a coin it spends is spent".to_string(),
-                    }),
-                ],
-                relaying: Some(RelayingStatus {
-                    swaps: true,
-                    price_sats: Some(20_000),
-                    address: Some("bchtest:qown".to_string()),
-                    room: 9,
-                    paid_room: 4,
-                    under_way: 0,
-                    lost: 0,
-                    paid_mined: 1,
-                    income_sats: 20_000,
+        service: Some(OutOfBandStatus {
+            held: 2,
+            largest_fee: 30_000,
+            ..OutOfBandStatus::default()
+        }),
+        notes: Some(NotesStatus {
+            peers: 4,
+            next_height: 960_005,
+            relayers: vec![relayer(None), relayer(Some(20_000))],
+            sent_through_relayers: vec![
+                errand(ErrandState::Quoting),
+                errand(ErrandState::Waiting),
+                errand(ErrandState::Asked {
+                    relayer: "22".repeat(20),
                 }),
-                ..NotesStatus::default()
-            },
+                errand(ErrandState::Announced { expiry: 960_990 }),
+                errand(ErrandState::Stopped {
+                    reason: "a coin it spends is spent".to_string(),
+                }),
+            ],
+            relaying: Some(RelayingStatus {
+                swaps: true,
+                price_sats: Some(20_000),
+                address: Some("bchtest:qown".to_string()),
+                room: 9,
+                paid_room: 4,
+                under_way: 0,
+                lost: 0,
+                paid_mined: 1,
+                income_sats: 20_000,
+            }),
+            ..notes_of(key())
         }),
     }
 }
@@ -164,8 +170,7 @@ fn page(view: &TransactionView) -> String {
 /// notes report.
 fn page_with(change: impl FnOnce(&mut NotesStatus), outcome: Outcome) -> String {
     let mut view = view(Some(outcome));
-    let figures = view.extra_fees.as_mut().unwrap().figures.as_mut().unwrap();
-    change(&mut figures.notes);
+    change(view.extra_fees.as_mut().unwrap().notes.as_mut().unwrap());
     page(&view)
 }
 
@@ -239,38 +244,49 @@ fn a_node_without_a_mining_key_offers_the_other_ways() {
 
 #[test]
 fn a_key_with_a_share_and_a_miss_left_may_announce() {
-    let key = KeyStatus {
+    let notes = notes_of(KeyStatus {
         worth: 1,
         allowance_left: 1,
         ..key()
-    };
-    assert_eq!(key_trouble(Some(&key)), None);
+    });
+    assert_eq!(key_trouble(&notes), None);
 }
 
 #[test]
 fn a_key_without_shares_may_not_announce() {
-    let key = KeyStatus { worth: 0, ..key() };
-    let trouble = key_trouble(Some(&key)).unwrap();
-    assert!(trouble.contains("found no share in the last seven days"));
+    let notes = notes_of(KeyStatus { worth: 0, ..key() });
+    let trouble = key_trouble(&notes).unwrap();
+    assert!(trouble.contains("Yours has no share that counts now."));
+}
+
+/// Until then no key has any.
+#[test]
+fn a_key_waits_until_the_week_is_counted() {
+    let notes = NotesStatus {
+        work_counted: false,
+        ..notes_of(KeyStatus { worth: 0, ..key() })
+    };
+    let trouble = key_trouble(&notes).unwrap();
+    assert!(trouble.contains("This node still counts the shares of the last week."));
 }
 
 #[test]
 fn a_paused_key_says_for_how_long() {
-    let key = KeyStatus {
+    let notes = notes_of(KeyStatus {
         paused_seconds: Some(5_400),
         ..key()
-    };
-    let trouble = key_trouble(Some(&key)).unwrap();
+    });
+    let trouble = key_trouble(&notes).unwrap();
     assert!(trouble.contains("paused for 1h 30m"));
 }
 
 #[test]
 fn a_key_without_a_miss_left_may_not_announce() {
-    let key = KeyStatus {
+    let notes = notes_of(KeyStatus {
         allowance_left: 0,
         ..key()
-    };
-    let trouble = key_trouble(Some(&key)).unwrap();
+    });
+    let trouble = key_trouble(&notes).unwrap();
     assert!(trouble.contains("no misses left this week"));
 }
 
@@ -358,12 +374,21 @@ fn an_envelope_waits_for_the_first_template() {
 }
 
 #[test]
-fn a_busy_service_asks_for_another_check() {
+fn a_node_that_cannot_say_which_ways_are_open_asks_for_another_check() {
     let mut view = view(Some(checked(15_200)));
-    view.extra_fees.as_mut().unwrap().figures = None;
+    view.extra_fees.as_mut().unwrap().notes = None;
     let page = page(&view);
     assert!(page.contains("This node is busy checking."));
     assert!(!page.contains(r#"name="way""#));
+}
+
+#[test]
+fn a_service_in_a_check_does_not_keep_the_operator_from_sending() {
+    let mut view = view(Some(checked(15_200)));
+    view.extra_fees.as_mut().unwrap().service = None;
+    let page = page(&view);
+    assert!(page.contains(r#"value="private">"#));
+    assert!(page.contains("This node is busy with a check"));
 }
 
 #[test]
@@ -373,10 +398,67 @@ fn what_another_miner_announces_can_be_followed() {
     assert!(page.contains(r#"<a href="/dashboard/transaction/send">Look again</a>"#));
 }
 
+/// How far a transaction is that waits for a miner, `told` of whom know it.
+fn waiting_for_a_miner(told: Vec<String>) -> String {
+    how_far(&ErrandStatus {
+        id: Txid::all_zeros(),
+        size: 12_345,
+        fee: Some(25_000),
+        state: ErrandState::Waiting,
+        told,
+    })
+}
+
+#[test]
+fn what_no_miner_was_asked_for_waits_for_one() {
+    let expected = "Waits for a miner to ask, or for the next block";
+    assert_eq!(waiting_for_a_miner(Vec::new()), expected);
+}
+
+#[test]
+fn what_a_miner_was_asked_for_waits_for_another() {
+    let expected = "Waits for another miner to ask, or for the next block. Asked so far: 1";
+    assert_eq!(waiting_for_a_miner(vec!["22".repeat(20)]), expected);
+}
+
+/// The link to what became of the transaction of [`sent`].
+fn look_again_link() -> String {
+    let id = Txid::all_zeros();
+    format!(r#"<a href="/dashboard/transaction/send?id={id}">Look again</a>"#)
+}
+
 #[test]
 fn what_finds_no_room_waits() {
     let page = page(&view(Some(sent(Way::Fast, Placed::Waiting, None))));
     assert!(page.contains("It waits for room."));
+    assert!(page.contains(&look_again_link()));
+}
+
+/// Only what the pool was told of can be asked for.
+#[test]
+fn what_finds_no_room_and_stays_here_cannot_be_looked_at_again() {
+    let page = page(&view(Some(sent(Way::Local, Placed::Waiting, None))));
+    assert!(page.contains("It waits for room."));
+    assert!(!page.contains("Look again"));
+}
+
+#[test]
+fn what_waits_for_its_check_says_why() {
+    let outcome = Outcome::Waits {
+        id: Txid::all_zeros(),
+        reason: Some("it waits for its check".to_string()),
+    };
+    let page = page(&view(Some(outcome)));
+    assert!(page.contains("It waits for its turn."));
+    assert!(page.contains("It waits for its check. It is kept until then."));
+    assert!(page.contains(&look_again_link()));
+}
+
+#[test]
+fn what_is_not_known_says_how_long_one_is() {
+    let page = page(&view(Some(Outcome::Unknown)));
+    assert!(page.contains("This node does not know it."));
+    assert!(page.contains("for about 990 blocks"));
 }
 
 #[test]
@@ -392,6 +474,7 @@ fn what_is_kept_here_is_not_said_to_be_with_the_pool() {
     let page = page(&view(Some(sent(Way::Local, Placed::Held, None))));
     assert!(page.contains("This node keeps it."));
     assert!(!page.contains("The pool has it."));
+    assert!(!page.contains("Look again"));
 }
 
 #[test]
@@ -399,6 +482,7 @@ fn what_is_announced_to_no_peer_waits_for_one() {
     let outcome = sent(Way::Fast, Placed::Held, None);
     let page = page_with(|notes| notes.peers = 0, outcome);
     assert!(page.contains("Only this node has it for now."));
+    assert!(page.contains(&look_again_link()));
 }
 
 #[test]
@@ -406,6 +490,7 @@ fn what_is_announced_to_one_peer_is_with_the_pool() {
     let outcome = sent(Way::Fast, Placed::Held, None);
     let page = page_with(|notes| notes.peers = 1, outcome);
     assert!(page.contains("The pool has it."));
+    assert!(page.contains(&look_again_link()));
 }
 
 #[test]
@@ -472,9 +557,17 @@ fn the_operator_of_a_node_that_is_not_public_reads_nothing_of_visitors() {
 fn public_page_with(change: impl FnOnce(&mut Option<RelayingStatus>)) -> String {
     let mut view = view(None);
     view.reader = Reader::Operator { is_public: true };
-    let figures = view.extra_fees.as_mut().unwrap().figures.as_mut().unwrap();
-    change(&mut figures.notes.relaying);
+    let notes = view.extra_fees.as_mut().unwrap().notes.as_mut().unwrap();
+    change(&mut notes.relaying);
     page(&view)
+}
+
+#[test]
+fn a_node_that_cannot_say_what_it_announces_says_nothing_of_visitors() {
+    let mut view = view(None);
+    view.reader = Reader::Operator { is_public: true };
+    view.extra_fees.as_mut().unwrap().notes = None;
+    assert!(!page(&view).contains("What can visitors of this node send?"));
 }
 
 #[test]
@@ -533,7 +626,8 @@ fn the_overview_shows_the_operator_what_waits() {
 #[test]
 fn the_overview_shows_a_visitor_only_what_was_earned() {
     let panel = overview_panel(&ExtraFees {
-        figures: None,
+        service: None,
+        notes: None,
         ..extra_fees()
     })
     .into_string();

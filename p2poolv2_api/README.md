@@ -79,6 +79,8 @@ with out-of-band transactions, and a form that sends one (`docs/out-of-band/`).
   or an envelope answers for it. It takes 2.5 MB at most from 16 visitors at a
   time. A login that comes along changes nothing. 403 on a node that is not
   public.
+- **What became of it:** either page with `?id=<the id it gave>` says so without
+  another check, for about 990 blocks.
 
 ### GET /health
 
@@ -443,6 +445,9 @@ consensus allows but default relay refuses. The node's out-of-band service
 checks it, prices it and mines it in the node's templates for its own fee
 (`docs/out-of-band/`). Always behind the login, also on a node whose share
 chain pages are public: whoever has it sends with the node's own mining key.
+A public node without a login of its own answers this route, the quote and
+`GET /out_of_band` with 403 for everyone, since nobody can show that it is
+theirs.
 
 **Request:**
 
@@ -457,7 +462,8 @@ Give at most one of the last three. With none of them the transaction stays
 on this node.
 
 **Response:** `id` (the txid, or the package's hash), `txids`, `size`, `fee`,
-`bar` (the least it had to pay), `check_ms` and `placed`: `"held"`,
+`bar` (the least it had to pay for this node to take it), `pool_bar` (the least
+the pool takes it for), `check_ms` and `placed`: `"held"`,
 `"waiting"` while the store is full of transactions that pay as much per byte
 or more, or `"with_relayer"` when another miner is to announce it and this node
 does not hold it. `not_announced`, when present, says why the pool was not told of a
@@ -485,9 +491,9 @@ more.
 ### GET /out_of_band
 
 What the service holds: `held`, `held_bytes`, `held_fees`, `largest_fee`,
-`in_work` (in the jobs miners have now), `waiting`, `waiting_bytes`,
-`largest_waiting_fee`, `unchecked` and `unchecked_bytes` (no verdict yet).
-Behind the login, like the submission.
+`in_work` (in the jobs miners have now), `waiting`, `waiting_bytes` and
+`largest_waiting_fee` (those that wait for room), `unchecked` and
+`unchecked_bytes` (no verdict yet). Behind the login, like the submission.
 
 Under `notes`, what the node trades with the pool:
 
@@ -496,12 +502,14 @@ Under `notes`, what the node trades with the pool:
 | `peers` | Connected pool nodes that take these messages |
 | `queued`, `under_way`, `live` | Transactions noted by others that wait, are being fetched or checked, and are offered to the pool |
 | `next_height` | The height of the next block |
+| `work_counted` | Whether the node has counted the shares of the last week. Until then, for some minutes after it starts, no note counts |
 | `own_key` | With a share key: its `key_hash`, the `worth` of its work in the last week in weak shares, the notes it `lost`, the `allowance_left`, and `paused_seconds` while a false claim pauses it |
-| `relayers` | The connected miners who announce for others: `key_hash`, `worth`, `swaps` (for free, for a miner), and `price_sats` with the `address` to pay it to |
+| `relayers` | The connected miners who would announce for others now: `key_hash`, `worth`, `swaps` (for free, for a miner), and `price_sats` with the `address` to pay it to |
 | `sent_through_relayers` | The transactions other miners are to announce for this node: `id`, `size`, `fee`, `state`, and the key hashes of the miners `told` of it |
 | `relaying` | What this node announces for others: `swaps`, `price_sats`, `address`, the `room` left this week and the `paid_room` of it for those who pay, `under_way`, `lost`, and since the start the paid ones mined (`paid_mined`) and what they paid (`income_sats`) |
 
-Under `pool`, what `GET /out_of_band/mined` answers.
+Under `pool`, what `GET /out_of_band/mined` answers. The node reads that from
+its store at most twice a minute.
 
 ### GET /out_of_band/mined
 

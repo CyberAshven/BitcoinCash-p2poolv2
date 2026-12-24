@@ -154,6 +154,10 @@ coinbase root instead of stalling a syncing node
   (`public_dashboard = true`); the Ansible nginx role does this. It also holds a
   slow upload until it is complete, so nobody can keep the 16 places for
   visitors who send a transaction busy that way.
+- Set the API login (`p2poolv2_cli gen-auth`) also on a node whose API listens on
+  localhost only. A web page open in a browser on the same machine can point a
+  name of its own at that address (DNS rebinding), and without a login the
+  node cannot tell the page from its operator.
 - A proxy that adds the API login to requests makes everyone who reaches it the
   operator. Never let it do so for `/out_of_band` and `/dashboard/transaction`,
   which send with the node's own mining key.

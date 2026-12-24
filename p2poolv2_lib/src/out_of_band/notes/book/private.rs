@@ -16,7 +16,8 @@
 //!
 //! A relayer learns the key, this node and the payload. So this node turns
 //! to the same relayers for a week, drawn at random with the odds their work
-//! gives them, and tells at most [`MAX_TOLD`] of them about one payload.
+//! gives them, and asks at most [`MAX_TOLD`] of them to announce one payload,
+//! and as many more if the operator turns from a request to payment.
 //!
 //! Errands are kept in memory alone.
 
@@ -33,7 +34,8 @@ use bitcoin::secp256k1::rand::random;
 /// the largest payload.
 pub(super) const MAX_ERRANDS: usize = 100;
 
-/// Relayers that learn of one payload at most.
+/// Relayers asked to announce one payload at most, against a request and for
+/// payment.
 pub(super) const MAX_TOLD: usize = 3;
 
 /// How long a relayer has to announce a payload, before what its size adds.
@@ -70,6 +72,19 @@ pub(super) enum Against {
     Payment,
 }
 
+impl Against {
+    /// Whether a relayer with this `offer` announces `payload` for it.
+    fn is_enough_for(&self, offer: &Offer, payload: &Payload) -> bool {
+        match self {
+            Self::OwnKey | Self::Given(_) => offer.swaps,
+            Self::Payment => offer
+                .price
+                .as_ref()
+                .is_some_and(|price| price.is_met_by(payload)),
+        }
+    }
+}
+
 /// How far an errand has come.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum State {
@@ -104,13 +119,25 @@ struct Errand {
     quoted_at: Option<u32>,
     /// The height of the next block when the service was last asked.
     tried_at: Option<u32>,
-    /// The relayers that know of it.
+    /// The relayers asked this way: against a request, or for payment.
     told: Vec<KeyHash>,
+    /// Those asked the other way before.
+    told_otherwise: Vec<KeyHash>,
+    /// Those asked once more after their note came without the payload.
+    repeated: Vec<KeyHash>,
     /// The operator's submissions waiting for the first quote.
     replies: Vec<Reply>,
 }
 
 impl Errand {
+    /// The relayers that know of it.
+    fn knowing(&self) -> impl Iterator<Item = &KeyHash> {
+        let otherwise = self.told_otherwise.iter();
+        self.told
+            .iter()
+            .chain(otherwise.filter(|relayer| !self.told.contains(relayer)))
+    }
+
     fn answer(&mut self, outcome: &Result<Submitted, Refused>) {
         for reply in self.replies.drain(..) {
             // The operator may have gone.
@@ -232,11 +259,10 @@ impl NoteBook {
         now: Instant,
     ) {
         let id = payload.id();
-        if let Some(Stage::Live(accepted)) = self.entries.get(&id).map(|entry| &entry.stage) {
-            let _ = reply.send(Ok(Submitted {
-                accepted: accepted.clone(),
-                not_announced: None,
-            }));
+        if let Some(entry) = self.entries.get(&id)
+            && matches!(entry.stage, Stage::Live(_))
+        {
+            let _ = reply.send(entry.report(self.next_height()));
             return;
         }
         if let Some(errand) = self.errands.get_mut(&id)
@@ -257,23 +283,37 @@ impl NoteBook {
             return;
         }
         self.shelf.take_back(&id);
-        let (told, mut replies) = match self.errands.remove(&id) {
-            Some(before) => (before.told, before.replies),
-            None => Default::default(),
-        };
-        replies.push(reply);
         self.actions.push(Action::Quote(payload.clone()));
-        let tried_at = Some(self.next_height());
-        self.errands.list.push(Errand {
+        let mut errand = Errand {
             payload,
             against,
             state: State::Quoting,
             quote: None,
             quoted_at: None,
-            tried_at,
-            told,
-            replies,
-        });
+            tried_at: Some(self.next_height()),
+            told: Vec::new(),
+            told_otherwise: Vec::new(),
+            repeated: Vec::new(),
+            replies: vec![reply],
+        };
+        if let Some(before) = self.errands.remove(&id) {
+            let was_paid = before.against == Against::Payment;
+            let is_same_way = was_paid == (errand.against == Against::Payment);
+            (errand.told, errand.told_otherwise) = if is_same_way {
+                (before.told, before.told_otherwise)
+            } else {
+                (before.told_otherwise, before.told)
+            };
+            errand.repeated = before.repeated;
+            errand.replies.extend(before.replies);
+        }
+        self.errands.list.push(errand);
+    }
+
+    /// Whether another miner is to announce the payload `id` for this node,
+    /// or was.
+    pub(super) fn has_errand(&self, id: &Txid) -> bool {
+        self.errands.get(id).is_some()
     }
 
     /// Whether a relayer would take `payload`, as far as this node can tell.
@@ -302,15 +342,15 @@ impl NoteBook {
                 self.may_announce(&request.key_hash(), now)
             }
             Against::Payment => {
-                let is_paid = self
-                    .peers
-                    .values()
-                    .filter_map(|known| known.offer.as_ref()?.offer.price.as_ref())
-                    .any(|price| price.is_met_by(payload));
+                let willing = self.willing_relayers(now);
+                let is_paid = willing
+                    .iter()
+                    .filter_map(|(_, peer)| self.offer_of(peer))
+                    .any(|offer| against.is_enough_for(offer, payload));
                 if is_paid {
                     Ok(())
                 } else {
-                    Err("it pays the price of no connected relayer".to_string())
+                    Err("it pays the price of no connected miner that takes one now".to_string())
                 }
             }
         }
@@ -391,8 +431,11 @@ impl NoteBook {
                     is_heard,
                     ..
                 } if now >= until => {
-                    // One whose note came did its part.
-                    let span = if is_heard {
+                    // One whose note came did its part, though no peer
+                    // delivered the payload here: it is asked once more.
+                    let is_repeated = is_heard && !errand.repeated.contains(&relayer);
+                    let span = if is_repeated {
+                        errand.repeated.push(relayer);
                         Duration::ZERO
                     } else {
                         SILENT_SPAN
@@ -481,53 +524,59 @@ impl NoteBook {
     /// week's order. `None` when no peer that would do it is connected, or
     /// none may learn of it any more.
     fn next_relayer(&mut self, id: &Txid, now: Instant) -> Option<(KeyHash, PeerId)> {
+        let willing = self.willing_relayers(now);
         let errand = self.errands.get(id)?;
-        let told = errand.told.clone();
         // It would be no other miner.
         let asker = match &errand.against {
             Against::Given(request) => Some(request.key_hash()),
             Against::OwnKey | Against::Payment => None,
         };
-        let own = self.own_key();
-        let fitting: Vec<(KeyHash, PeerId, bool)> = self
-            .peers
-            .iter()
-            .filter_map(|(peer, known)| {
-                let signed = known.offer.as_ref()?;
-                let key = signed.key_hash();
-                let does_it = match &errand.against {
-                    Against::OwnKey | Against::Given(_) => signed.offer.swaps,
-                    Against::Payment => signed
-                        .offer
-                        .price
-                        .as_ref()
-                        .is_some_and(|price| price.is_met_by(&errand.payload)),
-                };
-                let may_know = told.contains(&key) || told.len() < MAX_TOLD;
-                let is_other = Some(key) != own && Some(key) != asker;
-                let unwilling = self.errands.unwilling.get(&key);
-                let is_willing = unwilling.is_none_or(|until| *until <= now);
-                (does_it && may_know && is_other && is_willing).then_some((
-                    key,
-                    *peer,
-                    known.is_dialed,
-                ))
-            })
-            .collect();
         let week = self.week();
         let mut best = None;
-        for (key, peer, is_dialed) in fitting {
-            // Its notes are ignored without work, or with too many lost.
-            if self.key_allowance(&key, now).left() == 0 {
+        for (key, peer) in willing {
+            let is_known = errand.knowing().any(|relayer| *relayer == key);
+            let may_know = is_known || errand.told.len() < MAX_TOLD;
+            let does_it = self
+                .offer_of(&peer)
+                .is_some_and(|offer| errand.against.is_enough_for(offer, &errand.payload));
+            if !does_it || !may_know || Some(key) == asker {
                 continue;
             }
+            let is_dialed = self.peers.get(&peer).is_some_and(|known| known.is_dialed);
             let score = self.errands.score(&key, self.work.worth(&key), week);
-            let place = (!told.contains(&key), !is_dialed, score, peer);
+            let place = (!is_known, !is_dialed, score, peer);
             if best.is_none_or(|(first, _)| place < first) {
                 best = Some((place, key));
             }
         }
         best.map(|((.., peer), key)| (key, peer))
+    }
+
+    /// What `peer` does for others.
+    fn offer_of(&self, peer: &PeerId) -> Option<&Offer> {
+        let signed = self.peers.get(peer)?.offer.as_ref()?;
+        Some(&signed.offer)
+    }
+
+    /// The peers that would announce a payload for others now, each with its
+    /// key: other miners whose notes the pool listens to, and that have not
+    /// just declined one or fallen silent.
+    fn willing_relayers(&mut self, now: Instant) -> Vec<(KeyHash, PeerId)> {
+        let own = self.own_key();
+        let mut willing: Vec<(KeyHash, PeerId)> = self
+            .peers
+            .iter()
+            .filter_map(|(peer, known)| Some((known.offer.as_ref()?, *peer)))
+            .filter(|(signed, _)| !signed.offer.is_empty())
+            .map(|(signed, peer)| (signed.key_hash(), peer))
+            .filter(|(key, _)| Some(*key) != own)
+            .filter(|(key, _)| {
+                let unwilling = self.errands.unwilling.get(key);
+                unwilling.is_none_or(|until| *until <= now)
+            })
+            .collect();
+        willing.retain(|(key, _)| self.key_allowance(key, now).left() > 0);
+        willing
     }
 
     /// The number of this week, by the chain's height.
@@ -609,6 +658,37 @@ impl NoteBook {
         }
     }
 
+    /// The payload `id` was `refused` here, for `note`. Returns whether this
+    /// node had asked that note's miner for it, which costs the miner nothing
+    /// unless the note is false.
+    pub(super) fn errand_is_refused(
+        &mut self,
+        id: &Txid,
+        note: &SignedClaim,
+        refused: &Refused,
+        now: Instant,
+    ) -> bool {
+        let key = note.key_hash();
+        let is_asked = self.errands.get(id).is_some_and(
+            |errand| matches!(errand.state, State::Asked { relayer, .. } if relayer == key),
+        );
+        if !is_asked {
+            return false;
+        }
+        match refused {
+            Refused::FalseClaim(_) => return false,
+            // It needs no miner any more.
+            Refused::AlreadyPublic { .. } => self.drop_errand(id),
+            // This node does not hold it, and the pool has it all the same.
+            Refused::Held(_) | Refused::UnderBar { .. } => {
+                self.shelf.take_back(id);
+                self.errand_is_live(id, Some(note));
+            }
+            _ => self.stop_errand(id, &refused.to_string(), now),
+        }
+        true
+    }
+
     /// The payload `id` is offered to the pool, announced with `note` if it
     /// has one.
     pub(super) fn errand_is_live(&mut self, id: &Txid, note: Option<&SignedClaim>) {
@@ -654,20 +734,19 @@ impl NoteBook {
             })
     }
 
-    /// The peers that announce payloads for others, most work first.
-    pub(super) fn relayers(&self) -> Vec<RelayerStatus> {
-        let mut relayers: Vec<RelayerStatus> = self
-            .peers
-            .values()
-            .filter_map(|known| known.offer.as_ref())
-            .filter(|signed| !signed.offer.is_empty())
-            .map(|signed| {
-                let key = signed.key_hash();
-                let price = signed.offer.price.as_ref();
+    /// The peers that would announce a payload for others now, most work
+    /// first.
+    pub(super) fn relayers(&mut self, now: Instant) -> Vec<RelayerStatus> {
+        let willing = self.willing_relayers(now);
+        let mut relayers: Vec<RelayerStatus> = willing
+            .iter()
+            .filter_map(|(key, peer)| Some((key, self.offer_of(peer)?)))
+            .map(|(key, offer)| {
+                let price = offer.price.as_ref();
                 RelayerStatus {
                     key_hash: hex::encode(key),
-                    worth: self.work.worth(&key),
-                    swaps: signed.offer.swaps,
+                    worth: self.work.worth(key),
+                    swaps: offer.swaps,
                     price_sats: price.map(|price| price.sats),
                     address: price
                         .and_then(|price| pay_address(&price.script, self.settings.network)),
@@ -700,7 +779,7 @@ impl NoteBook {
                         reason: why.clone(),
                     },
                 },
-                told: errand.told.iter().map(hex::encode).collect(),
+                told: errand.knowing().map(hex::encode).collect(),
             })
             .collect()
     }

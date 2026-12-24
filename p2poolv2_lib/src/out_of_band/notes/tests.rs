@@ -218,7 +218,7 @@ async fn a_payload_goes_from_one_node_to_the_next() {
         .settled
         .send(Settled {
             id: payload.id(),
-            fate: Fate::Mined,
+            fate: Fate::Mined { height: 1_000 },
         })
         .unwrap();
     assert_eq!(second.handle.status().await.unwrap().live, 0);
@@ -233,6 +233,25 @@ async fn a_payload_goes_from_one_node_to_the_next() {
         ),
         OutOfBandMessage::NotFound(payload.id())
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_task_says_what_became_of_a_payload() {
+    let mut node = Node::start(1);
+    let handle = node.handle.clone();
+    let submission =
+        tokio::spawn(async move { handle.submit(vec![raw_transaction()], Announce::Fast).await });
+    let (payload, ..) = node.service_accepts(5_000_000).await;
+    let submitted = submission.await.unwrap();
+    assert!(submitted.is_ok(), "{submitted:?}");
+    assert_eq!(node.handle.look(payload.id()).await, Some(submitted));
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_task_knows_nothing_of_a_payload_nobody_sent() {
+    let node = Node::start(1);
+    let id = Txid::from_byte_array([7; 32]);
+    assert_eq!(node.handle.look(id).await, None);
 }
 
 /// Requests are answered without the task, and a full queue drops what
@@ -325,6 +344,8 @@ async fn the_task_ends_with_the_service_or_the_node() {
             handle.submit(vec![raw_transaction()], Announce::Fast).await,
             Err(Refused::stopped())
         );
+        let id = Txid::from_byte_array([7; 32]);
+        assert_eq!(handle.look(id).await, Some(Err(Refused::stopped())));
     }
     let Node {
         news, task, handle, ..

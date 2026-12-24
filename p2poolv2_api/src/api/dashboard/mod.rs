@@ -169,6 +169,7 @@ async fn read_store<T: Send + 'static>(
 fn error_page(state: &AppState, error: ApiError) -> Response {
     let (status, message) = match error {
         ApiError::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+        ApiError::Forbidden(message) => (StatusCode::FORBIDDEN, message),
         ApiError::NotFound(message) => (StatusCode::NOT_FOUND, message),
         ApiError::ServiceUnavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
         ApiError::ServerError(message) => (StatusCode::INTERNAL_SERVER_ERROR, message),

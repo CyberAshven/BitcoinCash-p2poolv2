@@ -21,7 +21,11 @@
 //! one at a time ([`Lane::Paid`]), and after a check of one for nothing the
 //! next waits [`PAID_REST`] times as long as that took. The visitors' wait and
 //! rest by themselves ([`Lane::Visitor`]), so they hold up no peer, and no
-//! visitor who mines ([`Lane::Miner`]).
+//! visitor who mines ([`Lane::Miner`]). When peers told this node of a payload
+//! already, a visitor's bytes spare it the fetch.
+//!
+//! What another miner is to announce for this node ([`private`]) it announces
+//! for no one else.
 //!
 //! The peer hears how it went: it gets the note, or that this node declined.
 
@@ -114,6 +118,12 @@ impl Relaying {
     /// The check of a paid payload begins at `now`.
     pub(super) fn begin_paid_check(&mut self, now: Instant) {
         self.paid_check_began = Some(now);
+    }
+
+    /// The node gives no verdict on that payload yet, and how long it takes
+    /// to says nothing of the payload.
+    pub(super) fn forget_paid_check(&mut self) {
+        self.paid_check_began = None;
     }
 
     /// Whether the payloads in `lane` wait at `now`.
@@ -268,42 +278,86 @@ impl NoteBook {
         now: Instant,
     ) {
         let id = payload.id();
+        let next_height = self.next_height();
+        // One that is late after the next block does not wait for it with a
+        // note that came too early.
+        let has_envelope = matches!(self.visitors_envelope(&payload), Some(Ok(_)));
         if let Some(entry) = self.entries.get_mut(&id) {
-            let is_of_no_peer = entry
-                .wants
-                .front()
-                .is_some_and(|want| want.is_visitors() || want.peer_key().is_none());
-            let is_under_way = |reason: &str| {
-                Err(Refused::NoVerdict {
-                    reason: reason.to_string(),
-                    kept: true,
-                })
-            };
-            let answer = match &entry.stage {
-                Stage::Live(accepted) => Ok(Submitted {
-                    accepted: accepted.clone(),
-                    not_announced: None,
-                }),
-                // The visitor came again before its turn.
-                Stage::Fetched(_) | Stage::Checking(_) if is_of_no_peer => {
-                    entry.replies.push(reply);
-                    return;
-                }
-                Stage::Unsettled(_) => is_under_way("it waits for the node's verdict already"),
-                _ => is_under_way("the pool told this node of it already"),
-            };
-            let _ = reply.send(answer);
+            let is_judged = matches!(entry.stage, Stage::Live(_) | Stage::Unsettled(_));
+            if is_judged || (entry.is_early(next_height) && !has_envelope) {
+                let _ = reply.send(entry.report(next_height));
+                return;
+            }
+            // Someone who handed it in waits for that check already.
+            if entry.is_here() && !entry.wants.iter().all(Want::is_of_peer) {
+                entry.replies.push(reply);
+                return;
+            }
+        } else if self.is_refused(&id, &[Barred::All])
+            && let Some((refused, _)) = self.outcomes.get(&id)
+        {
+            // It needs no miner, or can have none, which costs no look.
+            let _ = reply.send(Err(refused.clone()));
             return;
         }
-        let vouched = voucher.map(|voucher| self.vouched_for(&payload, voucher, now));
+        let ways = self.visitors_ways(&payload, voucher, now);
+        if let Some(entry) = self.entries.get(&id)
+            && !entry.is_here()
+        {
+            let front = entry.wants.front().into_iter();
+            let lane = front
+                .chain(ways.iter().flatten())
+                .min_by_key(|want| want.rank().0)
+                .map_or(Lane::Note, Want::lane);
+            if !self.has_room(lane, &id) {
+                let _ = reply.send(Err(Refused::no_verdict("others wait before it")));
+                return;
+            }
+            self.on_bytes(payload.clone(), now);
+        }
+        match ways {
+            Ok(wants) => match self.entries.get_mut(&id) {
+                Some(entry) => {
+                    for want in wants {
+                        if !entry.wants.contains(&want) {
+                            entry.add_want(want);
+                        }
+                    }
+                    entry.replies.push(reply);
+                }
+                None => self.insert(id, wants, Vec::new(), Stage::Fetched(payload), vec![reply]),
+            },
+            Err(_) if self.entries.contains_key(&id) => {
+                let _ = reply.send(Err(Refused::NoVerdict {
+                    reason: "the pool told this node of it already, and it waits for its check"
+                        .to_string(),
+                    kept: true,
+                }));
+            }
+            Err(refused) => {
+                let _ = reply.send(Err(refused));
+            }
+        }
+    }
+
+    /// What stands behind `payload`, which a visitor handed in with this
+    /// `voucher`, in the order it is looked at for it; when nothing does, why
+    /// not.
+    fn visitors_ways(
+        &mut self,
+        payload: &Payload,
+        voucher: Option<&Voucher>,
+        now: Instant,
+    ) -> Result<Vec<Want>, Refused> {
+        let vouched = voucher.map(|voucher| self.vouched_for(payload, voucher, now));
         // Either way it is looked at in the same way, so once is enough.
         let paid = match vouched {
             Some(Ok(_)) => None,
-            _ => self.visitors_payment(&payload, now),
+            _ => self.visitors_payment(payload, now),
         };
         let mut wants = Vec::new();
         let mut refused = None;
-        for way in [self.visitors_envelope(&payload), paid, vouched] {
+        for way in [self.visitors_envelope(payload), paid, vouched] {
             match way {
                 Some(Ok(want)) => wants.push(want),
                 // The last of them is what the visitor did most for.
@@ -311,30 +365,38 @@ impl NoteBook {
                 None => {}
             }
         }
-        let Some(first) = wants.pop() else {
-            let refused = refused.unwrap_or_else(|| self.unpaid(&payload));
-            let _ = reply.send(Err(refused));
-            return;
-        };
-        self.insert(id, first, Vec::new(), Stage::Fetched(payload), vec![reply]);
-        if let Some(entry) = self.entries.get_mut(&id) {
-            for want in wants {
-                entry.add_want(want);
-            }
+        if wants.is_empty() {
+            return Err(refused.unwrap_or_else(|| self.unpaid(payload)));
         }
+        Ok(wants)
     }
 
-    /// Why nobody looks at `payload`, which a visitor handed in.
+    /// Why nobody looks at `payload`, which a visitor handed in, and what came
+    /// of the last look at it.
     fn unpaid(&self, payload: &Payload) -> Refused {
-        let no_envelope = "no envelope in the newest block names it";
-        let paid = self.settings.offer.price.as_ref();
-        let paid = paid.map(|price| (price.paid_by(payload), price.sats));
-        Refused::Unpaid(match paid {
-            Some((paid, asked)) if paid > 0 => {
-                format!("it pays this node {paid} of {asked} sat, and {no_envelope}")
+        let mut reason = "no envelope in the newest block names it and burns enough".to_string();
+        if let Some(price) = &self.settings.offer.price {
+            let paid = price.paid_by(payload);
+            if paid > 0 {
+                let asked = price.sats;
+                reason = format!("it pays this node {paid} of {asked} sat, and {reason}");
             }
-            _ => no_envelope.to_string(),
-        })
+        }
+        if let Some((refused, _)) = self.outcomes.get(&payload.id()) {
+            reason = format!("{reason}. The last look at it: {refused}");
+        }
+        Refused::Unpaid(reason)
+    }
+
+    /// Whether this node can judge yet what a visitor hands in.
+    fn can_judge_visitors(&self) -> Result<(), Refused> {
+        if self.tip.is_none() {
+            return Err(Refused::no_verdict("there is no template yet"));
+        }
+        if !self.work.is_ready() {
+            return Err(Refused::no_verdict(NOT_COUNTED));
+        }
+        Ok(())
     }
 
     /// `payload` as the commit in the newest block that names it wants it;
@@ -363,8 +425,11 @@ impl NoteBook {
         if paid < price.sats {
             return None;
         }
+        if let Err(early) = self.can_judge_visitors() {
+            return Some(Err(early));
+        }
         // For as long as one of this node's own.
-        let expiry = (self.next_height() + OWN_NOTE_BLOCKS).saturating_sub(1);
+        let expiry = self.next_height() - 1 + OWN_NOTE_BLOCKS;
         let relay = Relay {
             peer: None,
             claim: visitors_claim(payload, expiry)?,
@@ -387,9 +452,9 @@ impl NoteBook {
         if !self.settings.offer.swaps {
             return unpaid("this node announces nothing for other miners".to_string());
         }
+        self.can_judge_visitors()?;
         let expiry = voucher.expiry;
-        let next_height = self.next_height();
-        if next_height > 0 && !expiry_is_open(expiry, next_height) {
+        if !expiry_is_open(expiry, self.next_height()) {
             return unpaid(format!("it was signed for until block {expiry}"));
         }
         let key = voucher.key_hash(network, &id);
@@ -417,19 +482,15 @@ impl NoteBook {
 
     /// The visitor's request `relay`, if this node has room for it now.
     fn take_on_visitor(&mut self, relay: Relay, now: Instant) -> Result<Want, Refused> {
-        if self.tip.is_none() {
-            return Err(Refused::no_verdict("there is no template yet"));
-        }
-        if self.room_for_others(relay.key.is_none(), now) == 0 {
+        let id = relay.claim.id;
+        // Of one it had another miner announce it says no more than when it
+        // is full.
+        if self.has_errand(&id) || self.room_for_others(relay.key.is_none(), now) == 0 {
             return Err(Refused::NotRelayed(
                 "this node announces as much for others as its mining key may".to_string(),
             ));
         }
-        let lane = relay.lane();
-        let waiting = self.entries.values().filter(|entry| {
-            entry.lane() == lane && matches!(entry.stage, Stage::Fetched(_) | Stage::Checking(_))
-        });
-        if waiting.count() >= lane.room() {
+        if !self.has_room(relay.lane(), &id) {
             return Err(Refused::no_verdict("others wait before it"));
         }
         if let Some(key) = relay.key {
@@ -448,6 +509,9 @@ impl NoteBook {
     fn may_take_on(&mut self, claim: &Claim, by: Barred, now: Instant) -> Result<(), &'static str> {
         if !self.is_worth_fetching(claim) {
             return Err("it is not worth fetching as it says it is");
+        }
+        if self.has_errand(&claim.id) {
+            return Err("another miner is to announce it for this node");
         }
         if self.is_refused_as(claim, by) {
             return Err("it was refused before");
@@ -600,9 +664,8 @@ impl NoteBook {
     pub(super) fn paid_check_failed(&mut self, relay: &Relay, refused: &Refused, now: Instant) {
         let began = self.relaying.paid_check_began.take();
         let took = began.map_or(Duration::ZERO, |began| now.duration_since(began));
-        self.relaying
-            .resting
-            .insert(relay.lane(), now + took * PAID_REST);
+        let rested = self.relaying.resting.entry(relay.lane()).or_insert(now);
+        *rested = (now + took * PAID_REST).max(*rested);
         if matches!(refused, Refused::FalseClaim(_)) {
             self.shun_asker(relay, now);
         }

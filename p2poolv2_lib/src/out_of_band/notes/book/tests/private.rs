@@ -136,6 +136,17 @@ impl Pool {
         news(self.tell(peer, OutOfBandMessage::Declined(payload.id())))
     }
 
+    /// Every miner that is asked to announce `payload` declines, `first` to
+    /// begin with. Returns how many were asked.
+    fn everyone_declines(&mut self, payload: &Payload, first: PeerId) -> usize {
+        let (mut asked, mut count) = (first, 1);
+        while !self.decline(asked, payload).is_empty() {
+            asked = self.asked_after_quote(payload);
+            count += 1;
+        }
+        count
+    }
+
     /// What there is to do `span` later.
     fn later(&mut self, span: Duration) -> Vec<Action> {
         self.now += span;
@@ -230,7 +241,7 @@ fn a_payload_goes_to_one_other_miner() {
     let expiry = note.claim.expiry;
     assert_eq!(pool.errand(), Some(ErrandState::Announced { expiry }));
     assert!(relayers.iter().all(|peer| pool.serves(peer, &payload)));
-    pool.settle(&payload, Fate::Mined);
+    pool.settle(&payload, MINED);
     assert_eq!(pool.errand(), None);
 }
 
@@ -357,6 +368,83 @@ fn a_miner_whose_note_came_is_asked_again() {
     assert_eq!(pool.asked_after_quote(&payload), first);
 }
 
+/// A second time is no accident: the next miner is asked, and this one is
+/// left alone for a day.
+#[test]
+fn a_miner_whose_note_came_twice_without_the_payload_is_followed_by_the_next() {
+    let (mut pool, peers) = sender(&[1, 2]);
+    let watcher = pool.peers(1)[0];
+    let payload = payload(1);
+    let first = pool.send_private(&payload);
+    let signer = if first == peers[0] { 1 } else { 2 };
+    let note = note(&payload, signer, FEE);
+    let span = RELAYER_DEADLINE + Duration::from_secs(1);
+    let asked = [0, 1].map(|_| {
+        pool.note(watcher, &note);
+        pool.tell(watcher, OutOfBandMessage::NotFound(payload.id()));
+        assert_eq!(pool.later(span), vec![Action::Quote(payload.clone())]);
+        pool.asked_after_quote(&payload)
+    });
+    assert_eq!((asked[0], asked[1] == first), (first, false));
+}
+
+/// A payload the only other miner announced as this node asked, and `refused`
+/// here: once more after the next block, if it may have come too early.
+fn announced_and_refused(refused: &Refused) -> (Pool, PeerId, Payload) {
+    let (mut pool, peers) = sender(&[1]);
+    let payload = payload(1);
+    pool.send_private(&payload);
+    pool.note(peers[0], &note(&payload, 1, FEE));
+    pool.serve(peers[0], &payload, 0);
+    pool.refuse(&payload, refused.clone());
+    if !pool.on_block(NEXT + 1, Vec::new()).is_empty() {
+        pool.refuse(&payload, refused.clone());
+    }
+    (pool, peers[0], payload)
+}
+
+/// The pool has it all the same.
+#[test]
+fn a_miner_does_not_pay_for_a_payload_this_node_cannot_hold() {
+    let held = Refused::Held(String::new());
+    let (mut pool, relayer, payload) = announced_and_refused(&held);
+    assert_eq!(pool.left(1), 200);
+    let expiry = NEXT + 100;
+    assert_eq!(pool.errand(), Some(ErrandState::Announced { expiry }));
+    assert!(!pool.serves(&relayer, &payload));
+}
+
+#[test]
+fn a_miner_does_not_pay_for_a_payload_under_this_nodes_bar() {
+    let (mut pool, ..) = announced_and_refused(&under_bar());
+    assert_eq!(pool.left(1), 200);
+    let expiry = NEXT + 100;
+    assert_eq!(pool.errand(), Some(ErrandState::Announced { expiry }));
+}
+
+/// It needs no miner any more.
+#[test]
+fn a_miner_does_not_pay_for_a_payload_that_became_public() {
+    let (mut pool, ..) = announced_and_refused(&already_public(None));
+    assert_eq!(pool.left(1), 200);
+    assert_eq!(pool.errand(), None);
+}
+
+/// It was this node that asked for it.
+#[test]
+fn a_miner_does_not_pay_for_a_payload_whose_coin_was_spent() {
+    let (mut pool, ..) = announced_and_refused(&lost_race());
+    assert_eq!(pool.left(1), 200);
+    assert_eq!(pool.errand(), stopped(&lost_race().to_string()));
+}
+
+/// The note is the miner's own, and says more than the payload pays.
+#[test]
+fn a_miner_that_announces_with_a_false_note_is_paused() {
+    let (mut pool, ..) = announced_and_refused(&Refused::FalseClaim(String::new()));
+    assert_eq!(pool.left(1), 0);
+}
+
 /// Three miners learn of a payload at most, however often it is sent.
 #[test]
 fn three_miners_learn_of_a_payload() {
@@ -386,6 +474,41 @@ fn three_miners_learn_of_a_payload() {
     let again = asked_peer(pool.later(DECLINED_SPAN));
     assert!(asked.contains(&again));
     assert_eq!(pool.errands()[0].told.len(), MAX_TOLD);
+}
+
+/// The miners asked against a request want no pay, and those that do are
+/// others.
+#[test]
+fn three_more_miners_learn_of_a_payload_that_pays_after_all() {
+    let (mut pool, _) = sender(&[1, 2, 3, 4]);
+    let payees = pool.peers(4);
+    for (peer, signer) in payees.iter().zip(5..) {
+        pool.offer(*peer, signer, for_pay());
+    }
+    let payload = paying(PRICE);
+    let first = pool.send_private(&payload);
+    assert_eq!(pool.everyone_declines(&payload, first), MAX_TOLD);
+    let (_, _answer) = pool.submit(&payload, Announce::Paid);
+    let first = pool.asked_after_quote(&payload);
+    assert_eq!(pool.everyone_declines(&payload, first), MAX_TOLD);
+    assert_eq!(pool.errands()[0].told.len(), 2 * MAX_TOLD);
+}
+
+#[test]
+fn a_payload_sent_against_a_request_again_goes_to_no_fourth_miner() {
+    let (mut pool, _) = sender(&[1, 2, 3, 4]);
+    let payee = pool.peers(1)[0];
+    pool.offer(payee, 5, for_pay());
+    let payload = paying(PRICE);
+    let first = pool.send_private(&payload);
+    pool.everyone_declines(&payload, first);
+    let (_, _paid) = pool.submit(&payload, Announce::Paid);
+    assert_eq!(pool.asked_after_quote(&payload), payee);
+    pool.decline(payee, &payload);
+    let (_, _again) = pool.submit(&payload, Announce::Private);
+    assert_eq!(pool.quoted(&payload, Ok(quote(&payload, FEE))), Vec::new());
+    assert_eq!(pool.errand(), Some(ErrandState::Waiting));
+    assert_eq!(pool.errands()[0].told.len(), MAX_TOLD + 1);
 }
 
 /// One that came to nothing is shown for a day.
@@ -477,7 +600,7 @@ fn each_week_has_its_miner() {
             pool.on_block(height, Vec::new());
             let payload = small(height);
             let peer = pool.send_private(&payload);
-            pool.settle(&payload, Fate::Mined);
+            pool.settle(&payload, MINED);
             peer
         });
         assert_eq!(asked[0], asked[1]);
@@ -633,6 +756,24 @@ fn a_payload_that_pays_goes_to_a_miner_whose_price_it_meets() {
     }
 }
 
+/// The pool takes no more notes from it, so it could do nothing for its price.
+#[test]
+fn a_miner_with_nothing_left_is_not_paid() {
+    let mut pool = Pool::new();
+    let peer = pool.peers(1)[0];
+    pool.offer(peer, 2, for_pay());
+    for _ in 0..200 {
+        pool.book.ledger.lost(&hash_of(2), pool.now);
+    }
+    let (actions, mut answer) = pool.submit(&paying(PRICE), Announce::Paid);
+    assert_eq!(actions, Vec::new());
+    let nobody = "it pays the price of no connected miner that takes one now";
+    assert_eq!(
+        answer.try_recv().unwrap(),
+        Err(Refused::NotRelayed(nobody.to_string()))
+    );
+}
+
 /// What other miners announce for this node is held in memory: a hundred
 /// payloads at most, and no more bytes than the largest payload has.
 #[test]
@@ -772,4 +913,28 @@ fn the_status_lists_the_miners_that_announce_for_others() {
     assert!(!pool.book.peers.contains_key(&peers[2]));
     pool.book.on_peer_left(peers[0], pool.now);
     assert_eq!(relayers(&mut pool), Vec::new());
+}
+
+#[test]
+fn the_status_does_not_list_this_nodes_own_key() {
+    let (mut pool, _) = sender(&[9]);
+    assert_eq!(pool.book.status(pool.now).relayers, Vec::new());
+}
+
+#[test]
+fn the_status_lists_no_miner_without_work() {
+    let (mut pool, _) = sender(&[10]);
+    assert_eq!(pool.book.status(pool.now).relayers, Vec::new());
+}
+
+#[test]
+fn the_status_lists_a_miner_that_declined_again_after_an_hour() {
+    let (mut pool, _) = sender(&[1]);
+    let payload = payload(1);
+    let asked = pool.send_private(&payload);
+    pool.decline(asked, &payload);
+    pool.now += DECLINED_SPAN - MOMENT;
+    assert_eq!(pool.book.status(pool.now).relayers, Vec::new());
+    pool.now += MOMENT;
+    assert_eq!(pool.book.status(pool.now).relayers.len(), 1);
 }

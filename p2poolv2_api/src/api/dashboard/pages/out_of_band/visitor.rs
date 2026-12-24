@@ -15,6 +15,7 @@ use crate::api::dashboard::out_of_band::visit::Terms;
 use crate::api::dashboard::out_of_band::{FORM, Outcome, PAGE, Unpaid, commit_at};
 use maud::{Html, html};
 use p2poolv2_lib::out_of_band::bar::Route;
+use p2poolv2_lib::out_of_band::notes::book::OWN_NOTE_BLOCKS;
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::voucher;
 use std::time::Duration;
@@ -93,10 +94,13 @@ fn ways(terms: &Terms, unpaid: Option<&Payload>) -> Html {
     }
 }
 
-/// What this node says of a way in while its key has nothing to spare.
-fn if_full(room: u64) -> Html {
+/// Why this node's key announces nothing for a visitor now, if it has no `room`
+/// for one or does not know yet.
+fn if_closed(terms: &Terms, room: u64) -> Html {
     html! {
-        @if room == 0 {
+        @if !terms.work_counted {
+            p { (warning("Not right now: this node still counts the shares of the last week. Try again in a few minutes.")) }
+        } @else if room == 0 {
             p { (warning("Not right now: this node announces as much for others as its own mining key may. Try again later.")) }
         }
     }
@@ -118,14 +122,15 @@ fn mining(terms: &Terms, unpaid: Option<&Payload>) -> Html {
     html! {
         details open[unpaid.is_some()] {
             summary { "You mine in this pool: free" }
-            (if_full(relaying.room))
+            (if_closed(terms, relaying.room))
             @if let Some(payload) = unpaid {
                 (signing(terms, payload))
             } @else {
                 p {
                     "Send it from here first. This node then shows a line to sign in your wallet, and your "
                     "shares answer for the transaction. A small miner is enough, on this node or any other of "
-                    "the pool: a Bitaxe finds a share in about a day, and each counts for a week."
+                    "the pool: a Bitaxe finds a share in about a day, and each counts from about 17 minutes "
+                    "after it was found, for a week."
                 }
             }
         }
@@ -171,7 +176,7 @@ fn paying(terms: &Terms, is_known: bool) -> Html {
     html! {
         details {
             summary { "You do not mine: " (fmt_sats(sats)) " to this node" }
-            (if_full(room))
+            (if_closed(terms, room))
             p {
                 @if is_known {
                     "Give it an output of at least " (fmt_sats(sats)) " to this address, sign it again and "
@@ -292,8 +297,9 @@ pub(super) fn questions() -> Html {
             "P2Pool node of your own."
         }))
         (question("How do I see that it is mined?", html! {
-            "Your wallet and any block explorer show it once it is. This page lists the newest under \"Mined by "
-            "the pool\". You can also send the same one again: this node then says what became of it."
+            "Your wallet and any block explorer show it once it is, and this page lists the newest under "
+            "\"Mined by the pool\". Once it is sent, \"Look again\" says how it stands. Keep that link: this node "
+            "answers it for about " (OWN_NOTE_BLOCKS) " blocks."
         }))
         (question("I send these often. What is the best way?", html! {
             "Mine. A Bitaxe or another small miner in this pool makes sending free, and with a P2Pool node of "

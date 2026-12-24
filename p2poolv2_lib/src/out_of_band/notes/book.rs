@@ -31,8 +31,13 @@
 //!
 //! A failure that may be a peer's or this node's own gets a second chance
 //! before the key pays ([`Doubt`]): another peer may deliver the payload, and
-//! the next block may confirm a coin this node does not know yet or bring the
-//! height a transaction waits for.
+//! the next block may confirm a coin this node does not know yet, bring the
+//! height a transaction waits for, or show that what was public already was
+//! mined after its note came. Whoever handed the payload in here hears of the
+//! first look and does not wait for the second.
+//!
+//! Why a payload was given up is remembered for a while ([`NoteBook::look`]),
+//! for whoever handed it in and asks later.
 //!
 //! One payload may be announced by the notes of several keys and by the
 //! commit of an envelope. Each is judged by itself ([`Barred`]). The envelope
@@ -61,6 +66,7 @@ use bitcoin::{BlockHash, Txid};
 use libp2p::PeerId;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::hash::Hash;
 use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
@@ -109,7 +115,8 @@ const SIGNATURE_BURST: u64 = 2 * MAX_NOTES_PER_MESSAGE as u64;
 /// peer sends one note for each payload it had checked itself.
 const SIGNATURES_PER_SECOND: u64 = 10;
 
-/// Refused payloads remembered, so none is fetched twice.
+/// Refused payloads remembered, so none is fetched twice, and as many
+/// reasons for whoever asks.
 const MAX_REFUSED: usize = 10_000;
 
 /// How long a peer has for one chunk: a request's ten seconds, and some.
@@ -146,6 +153,12 @@ pub const OWN_NOTE_BLOCKS: u32 = MAX_EXPIRY_AHEAD - 10;
 
 /// Why a node that has no share key signs nothing.
 const NO_KEY: &str = "this node has no share key ([out_of_band] share_key_path)";
+
+/// Why no key has any work yet.
+const NOT_COUNTED: &str = "this node has not counted the shares of the last week yet";
+
+/// Why a payload that lost a race is given up.
+const SPENT_FIRST: &str = "a coin it spends was spent first";
 
 /// The settings of the note book.
 #[derive(Debug, Clone)]
@@ -240,6 +253,11 @@ impl Want {
     /// this node's own key.
     fn is_visitors(&self) -> bool {
         matches!(self, Self::Relay(relay) if relay.peer.is_none())
+    }
+
+    /// Whether a peer sent a note or a request for it.
+    fn is_of_peer(&self) -> bool {
+        self.peer_claim().is_some() && !self.is_visitors()
     }
 
     /// The size it gives the payload.
@@ -554,6 +572,19 @@ impl Entry {
         matches!(&self.stage, Stage::Fetching(fetch) if fetch.asked.is_none())
     }
 
+    /// Whether a peer is sending the rest of it.
+    fn is_coming(&self) -> bool {
+        matches!(&self.stage, Stage::Fetching(fetch) if fetch.asked.is_some())
+    }
+
+    /// Whether all its bytes are here.
+    fn is_here(&self) -> bool {
+        !matches!(
+            self.stage,
+            Stage::Queued | Stage::Asked(_) | Stage::Fetching(_)
+        )
+    }
+
     /// Whether the service has yet to judge it, its bytes being here, with
     /// the next block at `next_height`. The operator's own takes no room.
     fn is_to_check(&self, next_height: u32) -> bool {
@@ -566,6 +597,24 @@ impl Entry {
     fn rank(&self) -> Rank {
         let (class, value) = self.wants.front().map_or((u8::MAX, Reverse(0)), Want::rank);
         (class, value, self.seen)
+    }
+
+    /// What to say to whoever asks about it, with the next block at
+    /// `next_height`.
+    fn report(&self, next_height: u32) -> Result<Submitted, Refused> {
+        let reason = match &self.stage {
+            Stage::Live(accepted) => return Ok(Submitted::announced(accepted.clone())),
+            Stage::Unsettled(_) => "it waits for the node's verdict already",
+            _ if self.is_early(next_height) => "this node looks at it again after the next block",
+            Stage::Fetched(_) | Stage::Checking(_) => "it waits for its check",
+            Stage::Queued | Stage::Asked(_) | Stage::Fetching(_) => {
+                "the pool told this node of it, and a peer is to send it"
+            }
+        };
+        Err(Refused::NoVerdict {
+            reason: reason.to_string(),
+            kept: self.is_here(),
+        })
     }
 
     fn answer(&mut self, outcome: &Result<Submitted, Refused>) {
@@ -635,6 +684,9 @@ pub struct NoteBook {
     entries: HashMap<Txid, Entry>,
     /// Payloads not to fetch, for whom, and the last height that holds for.
     refused: HashMap<(Txid, Barred), u32>,
+    /// Why payloads were given up, and the last height that is remembered
+    /// for.
+    outcomes: HashMap<Txid, (Refused, u32)>,
     /// The ids each peer sent that no known commit names yet.
     early: HashMap<PeerId, Vec<Txid>>,
     arrivals: u64,
@@ -672,6 +724,7 @@ impl NoteBook {
             shunned: HashMap::new(),
             entries: HashMap::new(),
             refused: HashMap::new(),
+            outcomes: HashMap::new(),
             early: HashMap::new(),
             arrivals: 0,
             checking: None,
@@ -725,6 +778,7 @@ impl NoteBook {
             under_way,
             live,
             next_height: self.next_height(),
+            work_counted: self.work.is_ready(),
             own_key: self.own_key().map(|key| {
                 let allowance = self.key_allowance(&key, now);
                 KeyStatus {
@@ -735,7 +789,7 @@ impl NoteBook {
                     paused_seconds: allowance.paused.map(|paused| paused.as_secs()),
                 }
             }),
-            relayers: self.relayers(),
+            relayers: self.relayers(now),
             sent_through_relayers: self.errands_status(),
             relaying: self.relaying_status(now),
             pool_bar: self.tip.as_ref().map(|tip| PoolBar {
@@ -744,6 +798,20 @@ impl NoteBook {
                 reward: tip.reward,
                 interval: tip.interval,
             }),
+        }
+    }
+
+    /// What this node can say of the payload `id` to whoever asks: that the
+    /// pool has it, that it has no verdict yet, or why it was given up. `None`
+    /// when it knows nothing of it, and nothing of one that another miner is to
+    /// announce for this node.
+    pub fn look(&self, id: &Txid) -> Option<Result<Submitted, Refused>> {
+        match self.entries.get(id) {
+            Some(entry) => Some(entry.report(self.next_height())),
+            None => self
+                .outcomes
+                .get(id)
+                .map(|(refused, _)| Err(refused.clone())),
         }
     }
 
@@ -899,6 +967,7 @@ impl NoteBook {
         self.commits = commits;
         self.refused
             .retain(|(_, barred), until| *until >= next_height && *barred != Barred::Envelope);
+        self.outcomes.retain(|_, (_, until)| *until >= next_height);
         self.drop_late(now);
         for (peer, ids) in std::mem::take(&mut self.early) {
             for id in ids {
@@ -913,7 +982,7 @@ impl NoteBook {
 
     /// Drop the notes past their expiry and the envelopes whose block is no
     /// longer the newest. A live payload goes on with the next that wants
-    /// it, and this node's own notes are signed again.
+    /// it, and this node's notes for its own payloads are signed again.
     fn drop_late(&mut self, now: Instant) {
         let next_height = self.next_height();
         let ids: Vec<Txid> = self.entries.keys().copied().collect();
@@ -938,6 +1007,13 @@ impl NoteBook {
                         continue;
                     }
                     let accepted = accepted.clone();
+                    // The request may be good for some blocks more. A note for
+                    // those alone would show that it was asked for.
+                    if matches!(entry.wants.front(), Some(Want::Relay(_)))
+                        && let Some(entry) = self.entries.get_mut(&id)
+                    {
+                        entry.wants.pop_front();
+                    }
                     match self.next_note(&accepted, now) {
                         Ok(note) => {
                             self.shelf.announce_with(&id, note.clone());
@@ -990,18 +1066,19 @@ impl NoteBook {
     }
 
     /// Refuse the announcements of the payload `id` that `barred` covers
-    /// until the block at `until` is past.
+    /// until the block at `until` is past, or longer if they are already.
     fn refuse_until(&mut self, id: Txid, barred: Barred, until: u32) {
-        if self.refused.len() >= MAX_REFUSED
-            && let Some(oldest) = self
-                .refused
-                .iter()
-                .min_by_key(|(_, until)| **until)
-                .map(|(refused, _)| *refused)
-        {
-            self.refused.remove(&oldest);
-        }
-        self.refused.insert((id, barred), until);
+        make_room(&mut self.refused, &(id, barred), |until| *until);
+        let last = self.refused.entry((id, barred)).or_insert(until);
+        *last = until.max(*last);
+    }
+
+    /// Remember why the payload `id` was given up, for as long as a note of
+    /// this node's holds.
+    fn remember(&mut self, id: Txid, refused: Refused) {
+        make_room(&mut self.outcomes, &id, |(_, until)| *until);
+        let until = (self.next_height() + OWN_NOTE_BLOCKS).saturating_sub(1);
+        self.outcomes.insert(id, (refused, until));
     }
 
     /// Whether the payload `id` is refused from all of `barred`.
@@ -1169,13 +1246,15 @@ impl NoteBook {
     }
 
     fn queue(&mut self, id: Txid, want: Want, source: Source) {
-        self.insert(id, want, vec![source], Stage::Queued, Vec::new());
+        self.insert(id, vec![want], vec![source], Stage::Queued, Vec::new());
     }
 
+    /// Take the payload `id` on for `wants`, which are in the order of their
+    /// classes ([`Want::rank`]).
     fn insert(
         &mut self,
         id: Txid,
-        want: Want,
+        wants: Vec<Want>,
         sources: Vec<Source>,
         stage: Stage,
         replies: Vec<Reply>,
@@ -1185,7 +1264,7 @@ impl NoteBook {
         self.entries.insert(
             id,
             Entry {
-                wants: VecDeque::from([want]),
+                wants: wants.into(),
                 seen: self.arrivals,
                 came_at,
                 sources,
@@ -1232,6 +1311,9 @@ impl NoteBook {
     /// Whether other nodes take a note by `key` now, as far as this node
     /// can tell.
     fn may_announce(&mut self, key: &KeyHash, now: Instant) -> Result<(), String> {
+        if !self.work.is_ready() {
+            return Err(NOT_COUNTED.to_string());
+        }
         let allowance = self.key_allowance(key, now);
         if allowance.weekly == 0 {
             return Err(
@@ -1455,18 +1537,17 @@ impl NoteBook {
         };
         // This node announces it itself, so no other is asked to.
         self.drop_errand(&id);
+        let next_height = self.next_height();
         let Some(entry) = self.entries.get_mut(&id) else {
             let check = check_of(&want, &payload, true, Duration::ZERO);
-            self.insert(id, want, Vec::new(), Stage::Checking(payload), vec![reply]);
+            let stage = Stage::Checking(payload);
+            self.insert(id, vec![want], Vec::new(), stage, vec![reply]);
             self.actions.push(check);
             return;
         };
         match &entry.stage {
-            Stage::Live(accepted) => {
-                let _ = reply.send(Ok(Submitted {
-                    accepted: accepted.clone(),
-                    not_announced: None,
-                }));
+            Stage::Live(_) => {
+                let _ = reply.send(entry.report(next_height));
             }
             Stage::Checking(_) => {
                 entry.wants.push_back(want);
@@ -1474,10 +1555,7 @@ impl NoteBook {
             }
             Stage::Unsettled(_) => {
                 entry.wants.push_back(want);
-                let _ = reply.send(Err(Refused::NoVerdict {
-                    reason: "it waits for the node's verdict already".to_string(),
-                    kept: true,
-                }));
+                let _ = reply.send(entry.report(next_height));
             }
             Stage::Queued | Stage::Asked(_) | Stage::Fetching(_) | Stage::Fetched(_) => {
                 self.actions
@@ -1576,10 +1654,7 @@ impl NoteBook {
             known.misses = 0;
         }
         match Payload::from_bytes(id, &fetch.bytes) {
-            Ok(payload) => {
-                entry.stage = Stage::Fetched(payload);
-                self.look_for_payment(id, now);
-            }
+            Ok(payload) => self.on_bytes(payload, now),
             Err(BytesError::WrongBytes) => {
                 self.shun(peer, now, "it sent other bytes than the payload it named");
             }
@@ -1589,6 +1664,28 @@ impl NoteBook {
                 self.shun(peer, now, "it announced bytes that are no payload");
             }
         }
+    }
+
+    /// All bytes of `payload` are here. It waits for its check, unless it was
+    /// to pay this node and does not.
+    fn on_bytes(&mut self, payload: Payload, now: Instant) {
+        let id = payload.id();
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.stage = Stage::Fetched(payload);
+        }
+        self.look_for_payment(id, now);
+    }
+
+    /// Whether the payload `id` may wait here for its check in `lane`: the
+    /// others that do, and those that are coming, take up its room.
+    fn has_room(&self, lane: Lane, id: &Txid) -> bool {
+        let next_height = self.next_height();
+        let taken = self.entries.iter().filter(|(other, entry)| {
+            *other != id
+                && entry.lane() == lane
+                && (entry.is_to_check(next_height) || entry.is_coming())
+        });
+        taken.count() < lane.room()
     }
 
     /// What has `size` bytes and hashes to `id` is no payload: the txids of a
@@ -1744,8 +1841,18 @@ impl NoteBook {
         let Settled { id, fate } = settled;
         match fate {
             // It needs no one's help any more.
-            Fate::Mined => self.drop_errand(&id),
-            Fate::LostRace => self.stop_errand(&id, "a coin it spends was spent first", now),
+            Fate::Mined { height } => {
+                self.drop_errand(&id);
+                // After a reorg it may be mined again, at another height.
+                if self.entries.contains_key(&id) || self.outcomes.contains_key(&id) {
+                    let refused = Refused::AlreadyPublic {
+                        reason: format!("block {height} holds it"),
+                        mined_at: Some(height),
+                    };
+                    self.remember(id, refused);
+                }
+            }
+            Fate::LostRace => self.stop_errand(&id, SPENT_FIRST, now),
             _ => {}
         }
         let Some(entry) = self.entries.get(&id) else {
@@ -1768,10 +1875,14 @@ impl NoteBook {
             // What it met before the check under way.
             _ if is_checking => {}
             Fate::LostRace if is_unsettled || is_live => self.lost_race(id, now),
-            Fate::LostRace | Fate::Mined => {
+            Fate::LostRace | Fate::Mined { .. } => {
                 let until = self.last_height_wanted(&entry.wants);
-                if let (Fate::Mined, Some(Want::Relay(relay))) = (&fate, entry.wants.front()) {
+                if let (Fate::Mined { .. }, Some(Want::Relay(relay))) = (&fate, entry.wants.front())
+                {
                     self.relaying.mined(relay);
+                }
+                if fate == Fate::LostRace {
+                    self.remember(id, Refused::LostRace(SPENT_FIRST.to_string()));
                 }
                 self.settle_doubt(&id, now);
                 self.refuse_until(id, Barred::All, until);
@@ -1816,6 +1927,7 @@ impl NoteBook {
         for key in payers {
             self.ledger.lost(&key, now);
         }
+        self.remember(id, Refused::LostRace(SPENT_FIRST.to_string()));
         self.refuse_until(id, Barred::All, until);
         self.remove(&id, now);
     }
@@ -1823,6 +1935,7 @@ impl NoteBook {
     /// The service took the payload `id`: offer it to the pool, for the
     /// first of its wants it can be announced for.
     fn accept(&mut self, id: Txid, accepted: Accepted, now: Instant) {
+        self.outcomes.remove(&id);
         self.settle_doubt(&id, now);
         self.drop_false_claims(&accepted, now);
         let announced = self.next_note(&accepted, now);
@@ -1884,6 +1997,9 @@ impl NoteBook {
     fn refuse(&mut self, id: Txid, refused: Refused, now: Instant) {
         if let Refused::NoVerdict { kept, .. } = refused {
             if let Some(entry) = self.entries.get_mut(&id) {
+                if matches!(entry.lane(), Lane::Paid | Lane::Visitor) {
+                    self.relaying.forget_paid_check();
+                }
                 entry.answer(&Err(refused));
                 entry.stage = match std::mem::replace(&mut entry.stage, Stage::Queued) {
                     Stage::Checking(payload) => Stage::Unsettled(payload),
@@ -1902,18 +2018,22 @@ impl NoteBook {
             return;
         };
         let key = front.peer_key();
+        let came_at = entry.came_at;
         let is_second_look = matches!(entry.doubt, Some(Doubt::TooEarly { .. }));
-        let may_be_early = matches!(
-            refused,
-            Refused::LostRace(_) | Refused::Rules(_) | Refused::Invalid(_)
-        );
-        if may_be_early && key.is_some() && entry.replies.is_empty() && !is_second_look {
+        let may_be_early = match &refused {
+            Refused::LostRace(_) | Refused::Rules(_) | Refused::Invalid(_) => true,
+            // The service may be a block behind its node.
+            Refused::AlreadyPublic { mined_at, .. } => {
+                mined_at.is_none_or(|height| height < came_at)
+            }
+            _ => false,
+        };
+        if may_be_early && key.is_some() && !front.is_visitors() && !is_second_look {
             debug!("Payload {id} is looked at again after the next block: {refused}");
-            self.look_again(id);
+            self.look_again(id, refused);
             return;
         }
         let wants = entry.wants.clone();
-        let came_at = entry.came_at;
         self.settle_doubt(&id, now);
         let barred = match (&refused, &front) {
             // No key answered for it, so it says little of the others.
@@ -1938,8 +2058,14 @@ impl NoteBook {
             (_, Want::Own | Want::Given(_)) if may_be_early => None,
             _ => Some(Barred::Notes),
         };
+        let was_asked_for = match &front {
+            Want::Note(note) => self.errand_is_refused(&id, note, &refused, now),
+            _ => false,
+        };
         match (&refused, key) {
             (_, None) => {}
+            // Its miner did what this node asked of it.
+            _ if was_asked_for => {}
             // A visitor could not check it first, and claims nothing of it.
             (Refused::Invalid(_) | Refused::NotAPayload(_), Some(_)) if !front.is_visitors() => {
                 self.all_claims_false(id, now);
@@ -1970,15 +2096,18 @@ impl NoteBook {
         }
         debug!("Payload {id} refused: {refused}");
         if let Some(entry) = self.entries.get_mut(&id) {
-            entry.answer(&Err(refused));
+            entry.answer(&Err(refused.clone()));
+        }
+        if refused.is_of_payload() {
+            self.remember(id, refused);
         }
         self.remove(&id, now);
     }
 
-    /// Look at the payload `id`, which was refused, once more after the next
-    /// block. Its bytes stay here until then, while all that wait like this
-    /// come to no more than the largest payload.
-    fn look_again(&mut self, id: Txid) {
+    /// Look at the payload `id`, which was `refused`, once more after the
+    /// next block. Its bytes stay here until then, while all that wait like
+    /// this come to no more than the largest payload.
+    fn look_again(&mut self, id: Txid, refused: Refused) {
         let next_height = self.next_height();
         let waiting: u64 = self
             .entries
@@ -1996,6 +2125,16 @@ impl NoteBook {
         entry.doubt = Some(Doubt::TooEarly {
             next_height: next_height + 1,
         });
+        // Whoever handed it in here had a look, and may come again.
+        entry.answer(&Err(refused));
+        entry
+            .wants
+            .retain(|want| want.is_of_peer() || matches!(want, Want::Envelope(_)));
+        // An envelope that came during the check does not wait.
+        entry
+            .wants
+            .make_contiguous()
+            .sort_by_key(|want| want.rank().0);
         entry.stage = match std::mem::replace(&mut entry.stage, Stage::Queued) {
             Stage::Checking(payload) | Stage::Unsettled(payload) if payload.size() <= room => {
                 Stage::Fetched(payload)
@@ -2119,7 +2258,9 @@ impl NoteBook {
             if matches!(want.lane(), Lane::Paid | Lane::Visitor) {
                 self.relaying.begin_paid_check(now);
             }
-            let is_for_pool = want.is_visitors() || !entry.replies.is_empty();
+            // One that a peer told of is announced as that peer said.
+            let is_for_pool =
+                want.is_visitors() || (!want.is_of_peer() && !entry.replies.is_empty());
             if let Stage::Fetched(payload) = std::mem::replace(&mut entry.stage, Stage::Queued) {
                 self.actions
                     .push(check_of(want, &payload, is_for_pool, delay));
@@ -2245,6 +2386,21 @@ impl NoteBook {
             entry.begun = Some(key);
         }
         true
+    }
+}
+
+/// Make room for `key` in `map`, which holds [`MAX_REFUSED`] at most: the one
+/// that is forgotten first goes, by the height `until` finds.
+fn make_room<K: Copy + Eq + Hash, V>(map: &mut HashMap<K, V>, key: &K, until: impl Fn(&V) -> u32) {
+    if map.len() < MAX_REFUSED || map.contains_key(key) {
+        return;
+    }
+    let first = map
+        .iter()
+        .min_by_key(|(_, value)| until(value))
+        .map(|(key, _)| *key);
+    if let Some(first) = first {
+        map.remove(&first);
     }
 }
 

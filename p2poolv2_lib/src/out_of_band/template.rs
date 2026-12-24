@@ -8,9 +8,10 @@
 //! one block's room: a count, a total check time, the block size limit
 //! less what BCHN keeps for the coinbase, and the block's SigChecks. A
 //! payload that does not fit waits for the next block; it is never
-//! refused for being big or slow. The template's transactions and the
-//! payloads' are then listed in canonical order, and the coinbase value
-//! grows by the payloads' fees.
+//! refused for being big or slow. One that takes longer to check than the
+//! whole room allows goes in alone, once none pays better. The template's
+//! transactions and the payloads' are then listed in canonical order, and
+//! the coinbase value grows by the payloads' fees.
 
 use crate::out_of_band::held::HeldPayload;
 use crate::out_of_band::proposal::ctor_key;
@@ -42,7 +43,7 @@ pub const DEFAULT_MAX_CHECK_TIME: Duration = Duration::from_secs(1);
 pub struct Room {
     /// How many payloads.
     pub max_payloads: usize,
-    /// Their check time in all.
+    /// Their check time in all; a payload over it alone goes in alone.
     pub max_check_time: Duration,
 }
 
@@ -128,9 +129,10 @@ pub fn with_payloads(
         let new_size = size + payload.payload.size();
         let new_sigchecks = sigchecks + transactions * MAX_TRANSACTION_SIGCHECKS;
         let new_check_time = check_time + payload.check_time;
+        let is_too_slow = !included.is_empty() && new_check_time > room.max_check_time;
         if new_size + VarInt(new_count + 1).size() as u64 > template.sizelimit
             || new_sigchecks > template.sigoplimit
-            || new_check_time > room.max_check_time
+            || is_too_slow
         {
             continue;
         }

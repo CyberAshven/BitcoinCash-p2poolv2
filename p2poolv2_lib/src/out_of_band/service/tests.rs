@@ -37,7 +37,11 @@ struct FakeNode {
     transactions: Mutex<HashMap<BlockHash, Vec<Transaction>>>,
     /// Blocks whose transactions the node cannot give.
     unreadable: Mutex<HashSet<BlockHash>>,
+    /// Blocks the node cannot give at all.
+    missing: Mutex<HashSet<BlockHash>>,
     proposals: Mutex<usize>,
+    /// How long a proposal takes; 3 ms when not set.
+    check_time: Mutex<Option<Duration>>,
     claims: Mutex<Vec<u64>>,
     no_verdict: Mutex<bool>,
     /// When set, a proposal waits for this before its verdict.
@@ -73,6 +77,26 @@ impl FakeNode {
 
     fn proposals(&self) -> usize {
         *self.proposals.lock().unwrap()
+    }
+
+    /// Have the node know the outputs of `transaction` as coins with
+    /// `confirmations`, none in the mempool, and those it spends as spent.
+    fn publish(&self, transaction: &Transaction, confirmations: u32) {
+        for input in &transaction.input {
+            self.spend(&input.previous_output);
+        }
+        let txid = transaction.compute_txid();
+        let mut coins = self.coins.lock().unwrap();
+        for (vout, output) in transaction.output.iter().enumerate() {
+            coins.insert(
+                OutPoint::new(txid, vout as u32),
+                Coin {
+                    value: output.value.to_sat(),
+                    script_pubkey: output.script_pubkey.clone(),
+                    confirmations,
+                },
+            );
+        }
     }
 
     /// Block `hash` at `height` on `parent`, mining `txids`.
@@ -120,11 +144,15 @@ impl OutOfBandNode for FakeNode {
         {
             Verdict::Invalid("mandatory-script-verify-flag-failed".to_string())
         } else {
-            Verdict::Valid(Duration::from_millis(3))
+            let check_time = *self.check_time.lock().unwrap();
+            Verdict::Valid(check_time.unwrap_or(Duration::from_millis(3)))
         }
     }
 
     async fn block(&self, hash: BlockHash, txids: bool) -> Result<ChainBlock, String> {
+        if self.missing.lock().unwrap().contains(&hash) {
+            return Err(format!("cannot give {hash}"));
+        }
         let txids = if txids {
             self.mined
                 .lock()
@@ -361,6 +389,28 @@ async fn a_quote_says_what_each_way_in_asks_and_holds_nothing() {
     let quote = service.quote(&quoted(2, 1_000)).await.unwrap();
     assert_eq!(quote.fee, 1_000);
     assert!(quote.bar > quote.fee);
+}
+
+/// The node is through its second look at a payload sooner, since it kept
+/// the signatures. No other node has them.
+#[tokio::test]
+async fn a_payload_quoted_first_pays_for_the_first_check() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (mut service, _received) = service(Arc::clone(&node));
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(template(&[])),
+        })
+        .await;
+    *node.check_time.lock().unwrap() = Some(Duration::from_millis(300));
+    let payload = quoted(1, 1_000);
+    let quote = service.quote(&payload).await.unwrap();
+    assert_eq!(quote.check_ms, 300);
+    *node.check_time.lock().unwrap() = Some(Duration::from_millis(1));
+    let accepted = submit(&mut service, &payload.transactions()[0])
+        .await
+        .unwrap();
+    assert_eq!((accepted.check_ms, accepted.bar), (300, quote.bar));
 }
 
 /// Any node of the pool may mine it, and most ask for the default margin.
@@ -1506,7 +1556,9 @@ async fn a_payload_dropped_for_a_spent_coin_is_held_again_when_a_reorg_brings_th
         })
         .await;
     assert_eq!(service.status().held, 0);
-    assert_eq!(service.status().waiting, 1);
+    assert!(service.waiting_payloads.contains(&payload.compute_txid()));
+    // It does not wait for room.
+    assert_eq!(service.status(), OutOfBandStatus::default());
     // Sent again meanwhile, it is a lost race.
     assert!(matches!(
         submit(&mut service, &payload).await,
@@ -1519,7 +1571,7 @@ async fn a_payload_dropped_for_a_spent_coin_is_held_again_when_a_reorg_brings_th
             template: template_on(block_hash(101)),
         })
         .await;
-    assert_eq!(service.status().waiting, 1);
+    assert!(service.waiting_payloads.contains(&payload.compute_txid()));
     // A reorg takes the spend out: the coin is back, and so is the payload.
     node.add_block(block_hash(201), block_hash(100), 101, Vec::new());
     node.add_block(block_hash(202), block_hash(201), 102, Vec::new());
@@ -1537,7 +1589,7 @@ async fn a_payload_dropped_for_a_spent_coin_is_held_again_when_a_reorg_brings_th
             template: template_on(block_hash(202)),
         })
         .await;
-    assert_eq!(service.status().waiting, 0);
+    assert!(service.waiting_payloads.is_empty());
     assert_eq!(service.status().held, 1);
     assert!(service.held.holding(&payload.compute_txid()).is_some());
 }
@@ -1554,7 +1606,7 @@ async fn remembered_after(blocks: u32, known_for: Duration) -> bool {
             template: template_on(block_hash(100)),
         })
         .await;
-    assert_eq!(service.status().waiting, 1);
+    assert_eq!(service.waiting_payloads.len(), 1);
     tokio::time::advance(known_for).await;
     for height in 101..=100 + blocks {
         node.add_block(
@@ -1570,7 +1622,7 @@ async fn remembered_after(blocks: u32, known_for: Duration) -> bool {
             .await;
         sent(&mut received);
     }
-    service.status().waiting == 1
+    service.waiting_payloads.len() == 1
 }
 
 /// A spend found on block 100 is final once BCHN would finalize every block

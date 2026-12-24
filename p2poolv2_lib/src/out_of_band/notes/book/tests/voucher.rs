@@ -94,6 +94,21 @@ fn the_announcement_ends_where_the_signature_does() {
     assert!(pool.book.entries.is_empty());
 }
 
+/// One signed again for the last ten blocks would show that someone asked for
+/// it.
+#[test]
+fn an_announcement_for_a_signature_is_not_signed_again() {
+    let (mut pool, _) = relayer(100, 0);
+    let payload = payload(1);
+    let (_, _answer) = pool.vouched_until(&payload, 1, NEXT + 999);
+    pool.accept(&payload, 5_000);
+    pool.on_block(EXPIRY, Vec::new());
+    assert_eq!(pool.book.shelf.len(), 1);
+    pool.on_block(EXPIRY + 1, Vec::new());
+    assert!(pool.book.shelf.is_empty());
+    assert!(pool.book.entries.is_empty());
+}
+
 #[test]
 fn a_key_without_work_vouches_for_nothing() {
     let (mut pool, _) = relayer(100, 0);
@@ -334,6 +349,22 @@ fn miners_share_what_the_key_may_lose_for_others() {
     );
 }
 
+/// The answer is the one of a node that is full, so that it does not tell
+/// where the payload came from.
+#[test]
+fn what_another_miner_announces_for_this_node_it_announces_for_no_visitor() {
+    let (mut pool, _) = relayer(100, 0);
+    let payload = payload(1);
+    let (_, _private) = pool.submit(&payload, Announce::Private);
+    let (actions, mut answer) = pool.vouched(&payload, 1);
+    assert_eq!(actions, Vec::new());
+    let full = "this node announces as much for others as its mining key may";
+    assert_eq!(
+        told_visitor(&mut answer),
+        Some(Err(Refused::NotRelayed(full.to_string())))
+    );
+}
+
 /// The pool lost it by this node's note, which the miner had asked for.
 #[test]
 fn a_race_lost_later_costs_both_keys_one() {
@@ -352,7 +383,7 @@ fn a_miners_payload_that_is_mined_costs_nothing() {
     let payload = payload(1);
     let (_, _answer) = pool.vouched(&payload, 1);
     pool.accept(&payload, 5_000);
-    pool.settle(&payload, Fate::Mined);
+    pool.settle(&payload, MINED);
     assert_eq!((pool.left(1), pool.left(9)), (200, 200));
     assert_eq!(pool.relaying().paid_mined, 0);
 }
@@ -403,5 +434,16 @@ fn a_miner_is_not_served_before_the_first_template() {
     let (actions, mut answer) = pool.vouched(&payload(1), 1);
     assert_eq!(actions, Vec::new());
     let early = Refused::no_verdict("there is no template yet");
+    assert_eq!(told_visitor(&mut answer), Some(Err(early)));
+}
+
+/// Until then this node knows of no key that has work.
+#[test]
+fn a_miner_waits_until_the_week_is_counted() {
+    let (mut pool, _) = relayer(100, 0);
+    pool.book.work = uncounted();
+    let (actions, mut answer) = pool.vouched(&payload(1), 1);
+    assert_eq!(actions, Vec::new());
+    let early = Refused::no_verdict(NOT_COUNTED);
     assert_eq!(told_visitor(&mut answer), Some(Err(early)));
 }

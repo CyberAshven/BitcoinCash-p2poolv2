@@ -6,14 +6,12 @@
 //! HTTP.
 
 use super::out_of_band::{
-    LOGIN, TRANSACTION, build_state_with_offer, credentials, post_to, routes,
+    LOGIN, TRANSACTION, build_state_with_offer, credentials, post_to, routes, share_key, silence,
 };
 use super::*;
 use crate::api::dashboard::out_of_band::PAGE;
 use crate::api::dashboard::out_of_band::visit::{MAX_VISIT_BYTES, MAX_VISITS, VISIT_WAIT};
 use bitcoin::hashes::Hash;
-use bitcoin::secp256k1::SecretKey;
-use bitcoin::{NetworkKind, PrivateKey};
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::envelope::{Commit, Note};
@@ -23,7 +21,6 @@ use p2poolv2_lib::out_of_band::service::{
     Accepted, Fate, News, OutOfBandCmd, Placed, Settled, Tip,
 };
 use p2poolv2_lib::out_of_band::voucher;
-use p2poolv2_lib::shares::bch_trade::TradeKey;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::task::{JoinHandle, JoinSet};
@@ -48,14 +45,12 @@ struct PublicNode {
 impl PublicNode {
     /// The node once it has a template, after a block with these `commits`.
     async fn new(commits: Vec<Commit>) -> Self {
-        let secret = SecretKey::from_slice(&[7; 32]).unwrap();
-        let key = TradeKey::new(PrivateKey::new(secret, NetworkKind::Test));
         let offer = Offer {
             swaps: true,
             price: None,
         };
         let (state, requests, news, folders) =
-            build_state_with_offer(Some(LOGIN), offer, Some(key)).await;
+            build_state_with_offer(Some(LOGIN), offer, Some(share_key())).await;
         news.tip.send_replace(Some(Tip {
             next_height: NEXT,
             reward: 312_500_000,
@@ -118,9 +113,16 @@ async fn wait_for(
     visiting.await.unwrap()
 }
 
-/// A body that never comes.
-fn silence() -> Body {
-    Body::from_stream(tokio_stream::pending::<Result<Vec<u8>, std::io::Error>>())
+/// The address of the page that says what became of the transaction `id`.
+fn address_of(id: &str) -> String {
+    format!("{PAGE}?id={id}")
+}
+
+/// What the node with this `state` says later of the transaction `id`.
+async fn look(state: &Arc<AppState>, id: &str) -> String {
+    let (status, page, _) = get_with(state, &address_of(id), public()).await;
+    assert_eq!(status, StatusCode::OK);
+    page
 }
 
 #[tokio::test]
@@ -149,14 +151,16 @@ async fn what_nothing_answers_for_gets_a_line_to_sign_and_no_check() {
     assert!(node.requests.try_recv().is_err());
 }
 
+/// Nobody's shares count before that, on a node that has just started.
 #[tokio::test]
-async fn a_signature_of_someone_without_shares_names_their_address() {
+async fn a_signature_waits_until_the_node_has_counted_the_shares() {
     let mut node = PublicNode::new(Vec::new()).await;
     let fields = format!("&signature={SIGNATURE}&until={UNTIL}");
     let (_, page, _) = visit(&node.state, form(&fields)).await;
-    assert!(page.contains("The signature does not count."));
-    assert!(page.contains("Signed by bchtest:q"));
-    assert!(page.contains("has no share in the last week"));
+    assert!(page.contains("It is not checked yet."));
+    assert!(page.contains("This node has not counted the shares of the last week yet."));
+    // It is there to be sent again.
+    assert!(page.contains(r#"<input type="hidden" name="until" value="960995">"#));
     assert!(node.requests.try_recv().is_err());
 }
 
@@ -177,14 +181,8 @@ async fn an_empty_signature_is_none() {
     assert!(page.contains("It is not sent yet."));
 }
 
-#[tokio::test]
-async fn what_an_envelope_names_is_checked_and_announced() {
-    let PublicNode {
-        state,
-        mut requests,
-        news,
-        _folders,
-    } = PublicNode::with_envelope().await;
+/// The service takes the payload of [`payload`]'s envelope.
+fn take_one(mut requests: UnboundedReceiver<OutOfBandCmd>, news: News) {
     tokio::spawn(async move {
         let Some(OutOfBandCmd::Submit {
             payload,
@@ -211,11 +209,59 @@ async fn what_an_envelope_names_is_checked_and_announced() {
         };
         news.settled.send(settled).unwrap();
     });
-    let (status, page, _) = visit(&state, form("")).await;
+}
+
+#[tokio::test]
+async fn what_an_envelope_names_is_checked_and_announced() {
+    let node = PublicNode::with_envelope().await;
+    take_one(node.requests, node.news);
+    let (status, page, _) = visit(&node.state, form("")).await;
     assert_eq!(status, StatusCode::OK);
     // No other node is connected.
     assert!(page.contains("Only this node has it for now."));
+    assert!(page.contains(&address_of(&payload().id().to_string())));
     assert!(!page.contains(TRANSACTION));
+}
+
+#[tokio::test]
+async fn what_was_announced_is_known_later() {
+    let node = PublicNode::with_envelope().await;
+    take_one(node.requests, node.news);
+    visit(&node.state, form("")).await;
+    let page = look(&node.state, &payload().id().to_string()).await;
+    assert!(page.contains("Only this node has it for now."));
+}
+
+#[tokio::test]
+async fn what_is_being_checked_says_so_to_whoever_looks() {
+    let mut node = PublicNode::with_envelope().await;
+    let state = Arc::clone(&node.state);
+    let _visiting = tokio::spawn(async move { visit(&state, form("")).await });
+    node.requests.recv().await.unwrap();
+    let page = look(&node.state, &payload().id().to_string()).await;
+    assert!(page.contains("It waits for its turn."));
+    assert!(page.contains("It waits for its check."));
+}
+
+#[tokio::test]
+async fn a_transaction_nobody_sent_is_not_known() {
+    let node = PublicNode::with_envelope().await;
+    let page = look(&node.state, &payload().id().to_string()).await;
+    assert!(page.contains("This node does not know it."));
+}
+
+#[tokio::test]
+async fn what_is_no_id_is_not_known() {
+    let node = PublicNode::with_envelope().await;
+    let page = look(&node.state, "hello").await;
+    assert!(page.contains("This node does not know it."));
+}
+
+#[tokio::test]
+async fn a_node_with_the_service_off_says_so_to_whoever_looks() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let page = look(&state, &payload().id().to_string()).await;
+    assert!(page.contains("its out-of-band service is off"));
 }
 
 #[tokio::test]
@@ -230,6 +276,7 @@ async fn a_check_that_takes_long_keeps_nobody_waiting() {
     let (status, page, _) = wait_for(visiting).await;
     assert_eq!(status, StatusCode::OK);
     assert!(page.contains("It waits for its turn."));
+    assert!(page.contains(&address_of(&payload().id().to_string())));
     // Both are there to be sent again.
     assert!(page.contains(&format!(">{TRANSACTION}</textarea>")));
     assert!(page.contains(r#"<input type="hidden" name="until" value="960995">"#));

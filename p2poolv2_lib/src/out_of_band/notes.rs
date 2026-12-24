@@ -109,6 +109,16 @@ pub struct Submitted {
     pub not_announced: Option<String>,
 }
 
+impl Submitted {
+    /// The pool was told of the payload the service took as `accepted`.
+    fn announced(accepted: Accepted) -> Self {
+        Self {
+            accepted,
+            not_announced: None,
+        }
+    }
+}
+
 /// The notes a node trades with its peers, for the API and the dashboard.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct NotesStatus {
@@ -122,10 +132,14 @@ pub struct NotesStatus {
     pub live: usize,
     /// The height of the next block; 0 until this node has a template.
     pub next_height: u32,
+    /// Whether this node has counted the shares of the last week. Until then
+    /// no key has any work.
+    pub work_counted: bool,
     /// The share key this node signs its own notes with; none without one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub own_key: Option<KeyStatus>,
-    /// The peers that announce payloads for others, most work first.
+    /// The peers that would announce a payload for others now, most work
+    /// first.
     pub relayers: Vec<RelayerStatus>,
     /// The payloads this node has other miners announce.
     pub sent_through_relayers: Vec<ErrandStatus>,
@@ -253,6 +267,10 @@ enum NotesCmd {
         announce: Box<Announce>,
         reply: oneshot::Sender<Result<Submitted, Refused>>,
     },
+    Look {
+        id: Txid,
+        reply: oneshot::Sender<Option<Result<Submitted, Refused>>>,
+    },
     Status(oneshot::Sender<NotesStatus>),
 }
 
@@ -336,6 +354,20 @@ impl NotesHandle {
             .await
             .map_err(|_| Refused::stopped())?;
         answer.await.map_err(|_| Refused::stopped())?
+    }
+
+    /// What this node can say of the payload `id`: that the pool has it, that
+    /// it has no verdict yet, or why it was given up. `None` when it knows
+    /// nothing of it.
+    pub async fn look(&self, id: Txid) -> Option<Result<Submitted, Refused>> {
+        let (reply, answer) = oneshot::channel();
+        let look = NotesCmd::Look { id, reply };
+        if self.commands.send(look).await.is_err() {
+            return Some(Err(Refused::stopped()));
+        }
+        answer
+            .await
+            .unwrap_or_else(|_| Some(Err(Refused::stopped())))
     }
 
     /// What is traded with the pool; `None` once the task has stopped.
@@ -500,6 +532,9 @@ impl NotesTask {
                     announce,
                     reply,
                 }) => self.book.on_submission(payload, *announce, reply, now),
+                Event::Command(NotesCmd::Look { id, reply }) => {
+                    let _ = reply.send(self.book.look(&id));
+                }
                 Event::Command(NotesCmd::Status(reply)) => {
                     let _ = reply.send(self.book.status(now));
                 }

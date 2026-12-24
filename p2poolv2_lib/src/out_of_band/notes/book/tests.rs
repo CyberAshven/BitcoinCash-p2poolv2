@@ -12,6 +12,7 @@ use bitcoin::consensus::encode::serialize;
 use bitcoin::hashes::Hash;
 use bitcoin::{CompactTarget, NetworkKind, PrivateKey, ScriptBuf};
 
+mod look;
 mod private;
 mod relay;
 mod visitor;
@@ -19,6 +20,9 @@ mod voucher;
 
 /// The height of the next block in most tests.
 const NEXT: u32 = 1_000;
+
+/// Mined in the next block.
+const MINED: Fate = Fate::Mined { height: NEXT };
 
 /// The bar's settings make it the ordinary fee alone: one satoshi a byte.
 fn settings() -> NotesSettings {
@@ -41,6 +45,18 @@ fn key(seed: u8) -> TradeKey {
 
 fn hash_of(seed: u8) -> KeyHash {
     key(seed).pubkey_hash()
+}
+
+/// The week's work before this node counted it.
+fn uncounted() -> ShareWork {
+    ShareWork::new(CompactTarget::from_consensus(0x1d00_ffff))
+}
+
+/// An id of its own for each `index`.
+fn numbered(index: u32) -> Txid {
+    let mut bytes = [0; 32];
+    bytes[..4].copy_from_slice(&index.to_le_bytes());
+    Txid::from_byte_array(bytes)
 }
 
 fn tip(next_height: u32, commits: Vec<Commit>) -> Option<Tip> {
@@ -741,10 +757,7 @@ fn a_refused_payload_costs_its_key_what_it_is_to_blame_for() {
         (Refused::Held(text()), 199, false),
         (under_bar(), 199, false),
         (Refused::FalseClaim(text()), 0, false),
-        // In the public mempool, in a block found before the note came, and
-        // in one found since.
-        (already_public(None), 199, false),
-        (already_public(Some(NEXT - 1)), 199, false),
+        // In a block found since the note came.
         (already_public(Some(NEXT)), 200, false),
         (
             Refused::NoVerdict {
@@ -770,8 +783,9 @@ fn a_refused_payload_costs_its_key_what_it_is_to_blame_for() {
 }
 
 /// A peer may be a block ahead of this node, with a coin confirmed that this
-/// one does not know yet. The payload, whose bytes stay here, is looked at
-/// once more after the next block, and its key pays only if that fails too.
+/// one does not know yet, or the next block may mine what is public already.
+/// The payload, whose bytes stay here, is looked at once more after that
+/// block, and its key pays only if that fails too.
 #[test]
 fn a_payload_that_came_too_early_is_looked_at_again() {
     /// A pool whose first look at a payload ended with `refused`, after the
@@ -801,6 +815,9 @@ fn a_payload_that_came_too_early_is_looked_at_again() {
     for (refused, left) in [
         (Refused::LostRace(String::new()), 199),
         (Refused::Rules(String::new()), 199),
+        // In the public mempool, and in a block found before the note came.
+        (already_public(None), 199),
+        (already_public(Some(NEXT - 1)), 199),
         // Looked at twice, it can never be mined: a false claim.
         (Refused::Invalid(String::new()), 0),
     ] {
@@ -832,6 +849,40 @@ fn a_payload_that_came_too_early_is_looked_at_again() {
         assert_eq!(pool.left(1), 199);
         assert!(pool.book.entries.is_empty());
     }
+}
+
+/// It was public at the first look, and the block that came since mined it:
+/// its note was in time.
+#[test]
+fn a_payload_mined_by_the_block_it_waited_for_costs_nothing() {
+    let mut pool = Pool::new();
+    let peer = pool.peers(1)[0];
+    let payload = payload(1);
+    let note = note(&payload, 1, 5_000);
+    pool.note(peer, &note);
+    pool.serve(peer, &payload, 0);
+    pool.refuse(&payload, already_public(None));
+    let again = check(&payload, Route::Note, Some(note.claim));
+    assert_eq!(pool.on_block(NEXT + 1, Vec::new()), vec![again]);
+    pool.refuse(&payload, already_public(Some(NEXT)));
+    assert_eq!(pool.left(1), 200);
+    assert!(pool.book.entries.is_empty());
+}
+
+/// The operator had a look, and the note still has its second.
+#[test]
+fn the_operator_hears_at_once_that_a_payload_came_too_early() {
+    let mut pool = Pool::new();
+    let peer = pool.peers(1)[0];
+    let payload = payload(1);
+    let note = note(&payload, 1, 5_000);
+    pool.note(peer, &note);
+    pool.serve(peer, &payload, 0);
+    let (_, mut answer) = pool.submit(&payload, Announce::Fast);
+    assert_eq!(pool.refuse(&payload, lost_race()), Vec::new());
+    assert_eq!(answer.try_recv().unwrap(), Err(lost_race()));
+    let again = check(&payload, Route::Note, Some(note.claim));
+    assert_eq!(pool.on_block(NEXT + 1, Vec::new()), vec![again]);
 }
 
 /// The bytes kept for a second look come to no more than the largest
@@ -947,6 +998,22 @@ fn an_envelope_does_not_wait_with_its_early_note() {
     assert_eq!(pool.left(1), 200);
 }
 
+/// Its commit came while the note was being checked.
+#[test]
+fn an_envelope_that_came_during_the_check_of_an_early_note_goes_on() {
+    let mut pool = Pool::new();
+    let peer = pool.peers(1)[0];
+    let payload = payload(1);
+    pool.note(peer, &note(&payload, 1, 5_000));
+    pool.serve(peer, &payload, 0);
+    pool.on_block(NEXT, vec![commit(&payload, 9_000, 7)]);
+    assert_eq!(pool.id(peer, &payload), Vec::new());
+    assert_eq!(
+        pool.refuse(&payload, lost_race()),
+        vec![check(&payload, Route::Envelope, None)]
+    );
+}
+
 /// What refused an envelope ends with its block: another commit for the
 /// payload gets its own look, in the next block or in a rival of this one.
 #[test]
@@ -1007,7 +1074,7 @@ fn a_payload_in_doubt_costs_its_key_one_at_most() {
     for (fate, left) in [
         (Fate::LostRace, 199),
         (Fate::Gone, 199),
-        (Fate::Mined, 200),
+        (MINED, 200),
         (Fate::Refused(lost_race()), 199),
     ] {
         let mut pool = Pool::new();
@@ -1511,12 +1578,7 @@ fn a_peer_has_only_so_many_signatures_checked() {
 #[test]
 fn peers_are_asked_for_their_notes() {
     let now = Instant::now();
-    let mut book = NoteBook::new(
-        settings(),
-        None,
-        Shelf::default(),
-        ShareWork::new(CompactTarget::from_consensus(0x1d00_ffff)),
-    );
+    let mut book = NoteBook::new(settings(), None, Shelf::default(), uncounted());
     let mut pool = {
         let first = PeerId::random();
         book.on_peer_joined(first, false, now);
@@ -1991,6 +2053,17 @@ fn a_payload_that_cannot_be_announced_is_held_here() {
 }
 
 #[test]
+fn the_operators_payload_is_not_announced_before_the_week_is_counted() {
+    let mut pool = Pool::new();
+    pool.book.work = uncounted();
+    let payload = payload(1);
+    let (_, mut answer) = pool.submit(&payload, Announce::Fast);
+    assert_eq!(pool.accept(&payload, 5_000), Vec::new());
+    let submitted = answer.try_recv().unwrap().unwrap();
+    assert_eq!(submitted.not_announced, Some(NOT_COUNTED.to_string()));
+}
+
+#[test]
 fn a_lost_race_of_the_nodes_own_note_counts() {
     let mut pool = Pool::new();
     pool.peers(1);
@@ -2159,7 +2232,7 @@ fn a_submission_joins_the_check_under_way() {
 #[test]
 fn a_live_payload_leaves_with_its_fate() {
     for (fate, left, again) in [
-        (Fate::Mined, 200, false),
+        (MINED, 200, false),
         (Fate::LostRace, 199, false),
         (Fate::Gone, 200, true),
     ] {
@@ -2209,22 +2282,29 @@ fn a_live_note_leaves_at_its_expiry() {
 #[test]
 fn what_was_refused_is_forgotten_in_time() {
     let mut pool = Pool::new();
-    let id = |index: u32| {
-        let mut bytes = [0; 32];
-        bytes[..4].copy_from_slice(&index.to_le_bytes());
-        Txid::from_byte_array(bytes)
-    };
     for index in 0..=MAX_REFUSED as u32 {
-        pool.book.refuse_until(id(index), Barred::All, NEXT + index);
+        pool.book
+            .refuse_until(numbered(index), Barred::All, NEXT + index);
     }
     assert_eq!(pool.book.refused.len(), MAX_REFUSED);
     // The one that would have been forgotten first made room.
-    assert!(!pool.book.is_refused(&id(0), &[Barred::All]));
-    assert!(pool.book.is_refused(&id(1), &[Barred::All]));
+    assert!(!pool.book.is_refused(&numbered(0), &[Barred::All]));
+    assert!(pool.book.is_refused(&numbered(1), &[Barred::All]));
     pool.book.on_tip(tip(NEXT + 1, Vec::new()), pool.now);
-    assert!(pool.book.is_refused(&id(1), &[Barred::All]));
+    assert!(pool.book.is_refused(&numbered(1), &[Barred::All]));
     pool.book.on_tip(tip(NEXT + 2, Vec::new()), pool.now);
-    assert!(!pool.book.is_refused(&id(1), &[Barred::All]));
+    assert!(!pool.book.is_refused(&numbered(1), &[Barred::All]));
+}
+
+/// A note that ends sooner may be the last that was refused.
+#[test]
+fn a_payload_stays_refused_as_long_as_it_ever_was() {
+    let mut pool = Pool::new();
+    pool.book
+        .refuse_until(numbered(0), Barred::Notes, NEXT + 10);
+    pool.book.refuse_until(numbered(0), Barred::Notes, NEXT);
+    pool.on_block(NEXT + 10, Vec::new());
+    assert!(pool.book.is_refused(&numbered(0), &[Barred::Notes]));
 }
 
 #[test]
@@ -2243,6 +2323,19 @@ fn the_status_counts_what_the_book_holds() {
     );
     assert_eq!(status.next_height, NEXT);
     assert_eq!(status.own_key.unwrap().key_hash, hex::encode(hash_of(9)));
+}
+
+#[test]
+fn the_status_says_when_the_week_is_counted() {
+    let mut pool = Pool::new();
+    assert!(pool.book.status(pool.now).work_counted);
+}
+
+#[test]
+fn the_status_says_that_the_week_is_not_counted_yet() {
+    let mut pool = Pool::new();
+    pool.book.work = uncounted();
+    assert!(!pool.book.status(pool.now).work_counted);
 }
 
 /// The bytes a peer sends are the payload's transactions one after another.

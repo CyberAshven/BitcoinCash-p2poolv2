@@ -256,7 +256,10 @@ async fn a_mined_payload_is_news_and_needs_no_miner_again() {
     node.add_block(block_hash(201), block_hash(200), 201, vec![payload.id()]);
     node.spend(&coin(1, 0));
     on_block(&mut service, 201).await;
-    assert_eq!(heard.fates(), vec![(payload.id(), Fate::Mined)]);
+    assert_eq!(
+        heard.fates(),
+        vec![(payload.id(), Fate::Mined { height: 201 })]
+    );
     assert_eq!(
         heard.mined.try_recv(),
         Ok(MinedPayload {
@@ -296,7 +299,10 @@ async fn a_waiting_payload_mined_by_another_node_is_news() {
     node.add_block(block_hash(201), block_hash(200), 201, vec![waiting.id()]);
     node.spend(&coin(2, 0));
     on_block(&mut service, 201).await;
-    assert_eq!(heard.fates(), vec![(waiting.id(), Fate::Mined)]);
+    assert_eq!(
+        heard.fates(),
+        vec![(waiting.id(), Fate::Mined { height: 201 })]
+    );
     assert_eq!(service.status().waiting, 0);
     assert_eq!(service.status().held, 1);
 }
@@ -350,6 +356,200 @@ async fn a_held_payload_that_became_public_is_no_lost_race() {
         assert_eq!(service.status().held, 0);
         assert_eq!(heard.fates(), fates);
     }
+}
+
+/// Coin 1 split in two by a parent, and a child on each half.
+fn package() -> Payload {
+    let parent = tx(&[coin(1, 0)], &[2_000_000, 2_000_000]);
+    let child = |vout: u32| tx(&[OutPoint::new(parent.compute_txid(), vout)], &[1_000]);
+    let (first, second) = (child(0), child(1));
+    Payload::from_transactions(vec![parent, first, second]).unwrap()
+}
+
+/// A service on block 200 that holds [`package`].
+async fn holding_a_package() -> (
+    Arc<FakeNode>,
+    OutOfBand,
+    mpsc::Receiver<NotifyCmd>,
+    Heard,
+    Payload,
+) {
+    let (node, mut service, received, mut heard) = on_block_200(settings()).await;
+    let package = package();
+    submit_payload(&mut service, package.clone(), Route::Local, None)
+        .await
+        .unwrap();
+    heard.fates();
+    (node, service, received, heard, package)
+}
+
+/// How a first look at [`package`] ends once its transactions are public,
+/// each with this many confirmations.
+async fn refused_when_public(confirmations: [Option<u32>; 3]) -> Refused {
+    let (node, mut service, _received, _heard) = on_block_200(settings()).await;
+    let package = package();
+    for (transaction, confirmations) in package.transactions().iter().zip(confirmations) {
+        if let Some(confirmations) = confirmations {
+            node.publish(transaction, confirmations);
+        }
+    }
+    submit_payload(&mut service, package, Route::Local, None)
+        .await
+        .unwrap_err()
+}
+
+/// The rest can be mined without it, but not the package.
+#[tokio::test]
+async fn a_package_with_only_its_parent_public_has_lost_a_race() {
+    let refused = refused_when_public([Some(0), None, None]).await;
+    let parent = package().txids()[0];
+    assert!(
+        matches!(&refused, Refused::LostRace(reason) if reason.contains(&parent.to_string())),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_package_with_one_child_not_public_has_lost_a_race() {
+    let refused = refused_when_public([Some(1), Some(1), None]).await;
+    assert!(matches!(refused, Refused::LostRace(_)), "{refused:?}");
+}
+
+#[tokio::test]
+async fn a_package_in_the_chain_was_mined_with_its_last_transaction() {
+    let refused = refused_when_public([Some(3), Some(3), Some(2)]).await;
+    assert!(
+        matches!(
+            refused,
+            Refused::AlreadyPublic {
+                mined_at: Some(199),
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_package_partly_in_the_mempool_is_public_and_not_mined() {
+    let refused = refused_when_public([Some(2), Some(2), Some(0)]).await;
+    assert!(
+        matches!(refused, Refused::AlreadyPublic { mined_at: None, .. }),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_held_package_whose_parent_is_published_has_lost_a_race() {
+    let (_node, mut service, _received, mut heard, package) = holding_a_package().await;
+    let parent = package.transactions()[0].clone();
+    service.on_command(OutOfBandCmd::PublicSpend(parent)).await;
+    assert_eq!(service.status().held, 0);
+    assert_eq!(heard.fates(), vec![(package.id(), Fate::LostRace)]);
+}
+
+#[tokio::test]
+async fn a_block_with_only_a_parent_has_not_mined_the_package() {
+    let (node, mut service, _received, mut heard, package) = holding_a_package().await;
+    let parent = package.txids()[0];
+    node.add_block(block_hash(201), block_hash(200), 201, vec![parent]);
+    node.publish(&package.transactions()[0], 1);
+    on_block(&mut service, 201).await;
+    assert_eq!(heard.fates(), vec![(package.id(), Fate::LostRace)]);
+    assert!(heard.mined.try_recv().is_err());
+    assert_eq!(service.status().held, 0);
+}
+
+/// The parent went into the block before, with the children in the mempool.
+#[tokio::test]
+async fn a_package_mined_in_two_blocks_is_mined_with_the_second() {
+    let (node, mut service, _received, mut heard, package) = holding_a_package().await;
+    let txids = package.txids().to_vec();
+    node.add_block(block_hash(201), block_hash(200), 201, vec![txids[0]]);
+    for transaction in package.transactions() {
+        node.publish(transaction, 0);
+    }
+    on_block(&mut service, 201).await;
+    assert_eq!(heard.fates(), Vec::new());
+    node.add_block(
+        block_hash(202),
+        block_hash(201),
+        202,
+        vec![txids[1], txids[2]],
+    );
+    on_block(&mut service, 202).await;
+    assert_eq!(
+        heard.fates(),
+        vec![(package.id(), Fate::Mined { height: 202 })]
+    );
+}
+
+/// Kept in case a reorg brings its coin back, it is still no lost race.
+#[tokio::test]
+async fn a_payload_that_became_public_needs_no_miner_when_sent_again() {
+    let (_node, mut service, _received, _heard) = on_block_200(settings()).await;
+    let payload = spend(1);
+    submit_payload(&mut service, payload.clone(), Route::Local, None)
+        .await
+        .unwrap();
+    let public = payload.transactions()[0].clone();
+    service.on_command(OutOfBandCmd::PublicSpend(public)).await;
+    let again = submit_payload(&mut service, payload, Route::Local, None).await;
+    assert!(
+        matches!(again, Err(Refused::AlreadyPublic { mined_at: None, .. })),
+        "{again:?}"
+    );
+}
+
+/// A service on block 200 that holds a payload block 201 mines, which the
+/// node cannot give.
+async fn mined_in_a_missing_block() -> (
+    Arc<FakeNode>,
+    OutOfBand,
+    mpsc::Receiver<NotifyCmd>,
+    Heard,
+    Payload,
+) {
+    let (node, mut service, received, mut heard) = on_block_200(settings()).await;
+    let payload = spend(1);
+    submit_payload(&mut service, payload.clone(), Route::Local, None)
+        .await
+        .unwrap();
+    heard.fates();
+    node.add_block(block_hash(201), block_hash(200), 201, vec![payload.id()]);
+    node.publish(&payload.transactions()[0], 1);
+    node.missing.lock().unwrap().insert(block_hash(201));
+    on_block(&mut service, 201).await;
+    (node, service, received, heard, payload)
+}
+
+#[tokio::test]
+async fn a_block_the_node_could_not_give_is_read_with_the_next_tip() {
+    let (node, mut service, _received, mut heard, payload) = mined_in_a_missing_block().await;
+    assert_eq!(heard.fates(), Vec::new());
+    node.missing.lock().unwrap().clear();
+    node.add_block(block_hash(202), block_hash(201), 202, Vec::new());
+    on_block(&mut service, 202).await;
+    assert_eq!(
+        heard.fates(),
+        vec![(payload.id(), Fate::Mined { height: 201 })]
+    );
+}
+
+/// Three tips are left unread, and the fourth is where the service goes on.
+#[tokio::test]
+async fn a_block_the_node_never_gives_is_given_up_on() {
+    let (node, mut service, _received, _heard, _payload) = mined_in_a_missing_block().await;
+    let read_up_to = |service: &OutOfBand| service.chain.back().unwrap().height;
+    for n in [202, 203] {
+        node.add_block(block_hash(n), block_hash(n - 1), n, Vec::new());
+        on_block(&mut service, n).await;
+    }
+    assert_eq!(read_up_to(&service), 200);
+    node.add_block(block_hash(204), block_hash(203), 204, Vec::new());
+    on_block(&mut service, 204).await;
+    assert_eq!(read_up_to(&service), 204);
+    assert_eq!(service.unread_tips, 0);
 }
 
 /// A coin found spent on the next template is a lost race too, told once.

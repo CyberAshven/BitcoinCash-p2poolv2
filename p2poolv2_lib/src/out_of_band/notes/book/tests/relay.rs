@@ -134,8 +134,23 @@ fn a_block_found_meanwhile_does_not_show_in_the_note() {
     }
 }
 
-/// A note for another is signed again like one of this node's own, up to the
-/// last height the request is good for.
+/// The request is good for a few blocks more than the note. One signed again
+/// for those alone would show that someone asked for it.
+#[test]
+fn a_note_for_another_is_not_signed_again() {
+    let (mut pool, peers) = relayer(100, 1);
+    let payload = payload(1);
+    pool.swap(peers[0], &payload, 1);
+    pool.checks(peers[0], &payload);
+    pool.accept(&payload, 5_000);
+    pool.on_block(NEXT - 1 + OWN_NOTE_BLOCKS, Vec::new());
+    assert_eq!(pool.book.shelf.len(), 1);
+    pool.on_block(NEXT + OWN_NOTE_BLOCKS, Vec::new());
+    assert!(pool.book.shelf.is_empty());
+    assert!(pool.book.entries.is_empty());
+}
+
+/// A request that ends sooner than a note of this node's own.
 #[test]
 fn a_note_for_another_ends_with_the_request() {
     let (mut pool, peers) = relayer(100, 1);
@@ -202,6 +217,18 @@ fn a_request_this_node_cannot_meet_is_declined() {
     assert_eq!(actions, vec![declined(peers[0], &payload)]);
 }
 
+/// Another miner is to announce it, which this node says to no one.
+#[test]
+fn what_this_node_sent_out_it_announces_for_no_peer() {
+    let (mut pool, peers) = relayer(100, 1);
+    let payload = payload(1);
+    let (_, _answer) = pool.submit(&payload, Announce::Private);
+    assert_eq!(
+        pool.swap(peers[0], &payload, 1),
+        vec![declined(peers[0], &payload)]
+    );
+}
+
 #[test]
 fn a_peer_with_a_badly_signed_request_is_shunned() {
     let (mut pool, peers) = relayer(100, 1);
@@ -247,7 +274,7 @@ fn a_swap_uses_the_allowance_of_the_key_that_asked() {
         assert_eq!(pool.relaying().lost, 0);
     }
     for (fate, left, lost) in [
-        (Fate::Mined, 200, 0),
+        (MINED, 200, 0),
         (Fate::Gone, 200, 0),
         (Fate::LostRace, 199, 1),
     ] {
@@ -304,7 +331,7 @@ fn half_of_the_allowance_is_for_others() {
         pool.serve(*peer, payload, 0);
         pool.accept(payload, 5_000);
     }
-    pool.settle(&payloads[0], Fate::Mined);
+    pool.settle(&payloads[0], MINED);
     assert_eq!(pool.relaying().room, 1);
     pool.settle(&payloads[1], Fate::LostRace);
     assert_eq!((pool.relaying().room, pool.relaying().under_way), (1, 0));
@@ -381,7 +408,7 @@ fn a_peer_that_does_not_deliver_is_not_waited_for() {
 /// other. The payment counts once it is mined.
 #[test]
 fn a_payload_that_pays_is_announced() {
-    for (fate, mined) in [(Fate::Mined, 1), (Fate::LostRace, 0), (Fate::Gone, 0)] {
+    for (fate, mined) in [(MINED, 1), (Fate::LostRace, 0), (Fate::Gone, 0)] {
         let (mut pool, peers) = relayer(100, 2);
         let payload = paying(1, PRICE + 5);
         assert_eq!(

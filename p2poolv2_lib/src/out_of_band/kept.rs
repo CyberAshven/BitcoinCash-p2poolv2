@@ -14,6 +14,9 @@
 //! - [`UncheckedSet`]: payloads the checking node gave no verdict on, to be
 //!   checked again with the next template. When the store is full the
 //!   oldest is forgotten.
+//!
+//! [`CheckTimes`] remembers how long the node took over each transaction at
+//! first, whatever becomes of its payload.
 
 use crate::out_of_band::bar::Route;
 use crate::out_of_band::held::HeldPayload;
@@ -21,6 +24,7 @@ use crate::out_of_band::payload::Payload;
 use bitcoin::consensus::serialize;
 use bitcoin::{OutPoint, Transaction, Txid};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::Duration;
 use tokio::time::Instant;
 
 /// Bytes of waiting payloads one node keeps, as in the lab.
@@ -32,6 +36,9 @@ pub const DEFAULT_MAX_UNCHECKED_BYTES: u64 = 8_000_000;
 /// Bytes of recent public mempool spends kept so an envelope arriving
 /// between template refreshes can still build a double-spend proof.
 pub const DEFAULT_MAX_RECENT_SPEND_BYTES: u64 = 4_000_000;
+
+/// Transactions whose check time one node remembers.
+pub const DEFAULT_MAX_CHECK_TIMES: usize = 10_000;
 
 /// A coin found spent, and where the chain was then.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,13 +112,13 @@ impl WaitingSet {
         self.payloads.get_mut(id)
     }
 
-    /// The largest fee among them.
-    pub fn largest_fee(&self) -> u64 {
+    /// The payloads that wait for room, not those remembered for a spent
+    /// coin.
+    pub fn for_room(&self) -> impl Iterator<Item = &HeldPayload> {
         self.payloads
             .values()
-            .map(|waiting| waiting.payload.fee)
-            .max()
-            .unwrap_or(0)
+            .filter(|waiting| waiting.spent.is_none())
+            .map(|waiting| &waiting.payload)
     }
 
     /// The waiting payloads that spend any of `coins`.
@@ -197,22 +204,15 @@ impl WaitingSet {
         Some(waiting)
     }
 
-    /// Stop keeping every payload that holds one of `txids`, and return
-    /// them: a block mined them.
-    pub fn remove_holding(&mut self, txids: &[Txid]) -> Vec<HeldPayload> {
-        let mined: HashSet<Txid> = txids.iter().copied().collect();
+    /// Stop keeping every payload that a block of `txids` completes, and
+    /// return them: the block mined them.
+    pub fn remove_mined(&mut self, txids: &HashSet<Txid>) -> Vec<HeldPayload> {
         let ids: Vec<Txid> = self
             .in_look_order()
             .into_iter()
             .filter(|id| {
-                self.get(id).is_some_and(|waiting| {
-                    waiting
-                        .payload
-                        .payload
-                        .txids()
-                        .iter()
-                        .any(|txid| mined.contains(txid))
-                })
+                self.get(id)
+                    .is_some_and(|waiting| waiting.payload.payload.is_completed_by(txids))
             })
             .collect();
         ids.iter()
@@ -414,6 +414,11 @@ impl RecentSpends {
         self.order.push_back(txid);
     }
 
+    /// Whether the transaction `txid` is kept.
+    pub fn contains(&self, txid: &Txid) -> bool {
+        self.by_txid.contains_key(txid)
+    }
+
     /// A cached transaction spending `coin`, if any.
     pub fn spending(&self, coin: &OutPoint) -> Option<&Transaction> {
         self.by_coin
@@ -447,6 +452,68 @@ impl RecentSpends {
         }
         self.bytes -= size;
         true
+    }
+}
+
+/// How long the node took over each transaction when it first checked it.
+/// It keeps the signatures and scripts it has found good, so it is through a
+/// second look at them sooner than any other node is at its first: what a
+/// payload costs the pool is what the first look took.
+#[derive(Debug, Clone)]
+pub struct CheckTimes {
+    by_txid: HashMap<Txid, Duration>,
+    order: VecDeque<Txid>,
+    max: usize,
+}
+
+impl CheckTimes {
+    /// No times yet, remembering those of at most `max` transactions.
+    pub fn new(max: usize) -> Self {
+        Self {
+            by_txid: HashMap::new(),
+            order: VecDeque::new(),
+            max,
+        }
+    }
+
+    /// The check time of `payload`, whose proposal just took `measured`:
+    /// what each transaction known took at first, and `measured` for those
+    /// that are new, which share it by their size.
+    pub fn of(&mut self, payload: &Payload, measured: Duration) -> Duration {
+        let mut time = Duration::ZERO;
+        let mut new = Vec::new();
+        for (txid, &size) in payload.txids().iter().zip(payload.sizes()) {
+            match self.by_txid.get(txid) {
+                Some(&first) => time += first,
+                None => new.push((*txid, size as u64)),
+            }
+        }
+        let mut size_left: u64 = new.iter().map(|(_, size)| size).sum();
+        let mut time_left = if new.is_empty() {
+            Duration::ZERO
+        } else {
+            measured
+        };
+        time += time_left;
+        for (txid, size) in new {
+            // Of what is left, so that the shares add up to the whole.
+            let share = time_left.as_nanos() * u128::from(size) / u128::from(size_left);
+            let share = Duration::from_nanos(u64::try_from(share).unwrap_or(u64::MAX));
+            size_left -= size;
+            time_left = time_left.saturating_sub(share);
+            self.remember(txid, share);
+        }
+        time
+    }
+
+    fn remember(&mut self, txid: Txid, time: Duration) {
+        self.by_txid.insert(txid, time);
+        self.order.push_back(txid);
+        if self.order.len() > self.max
+            && let Some(oldest) = self.order.pop_front()
+        {
+            self.by_txid.remove(&oldest);
+        }
     }
 }
 

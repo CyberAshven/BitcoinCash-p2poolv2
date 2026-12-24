@@ -35,6 +35,7 @@ use crate::out_of_band_notes_test::{PoolNode, notes_network, share_chain};
 use crate::payout_tree_regtest_test::{
     NextBlock, burn_script, call, coinbase, mine, next_block, regtest_node, submit_block,
 };
+use base64::prelude::{BASE64_STANDARD, Engine};
 use bitcoin::absolute::LockTime;
 use bitcoin::block::{Header, Version as BlockVersion};
 use bitcoin::blockdata::opcodes::all::{OP_DROP, OP_RETURN};
@@ -44,6 +45,8 @@ use bitcoin::consensus::encode::{serialize, serialize_hex};
 use bitcoin::hashes::{Hash, sha256d};
 use bitcoin::hex::DisplayHex;
 use bitcoin::script::{Builder, PushBytesBuf};
+use bitcoin::secp256k1::{Message, Secp256k1};
+use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
 use bitcoin::transaction::Version;
 use bitcoin::{
     Amount, Block, BlockHash, CompactTarget, Network, NetworkKind, OutPoint, PrivateKey, ScriptBuf,
@@ -62,9 +65,10 @@ use p2poolv2_lib::out_of_band::proof::{DEFAULT_PROOF_MESSAGE, DoubleSpendProof, 
 use p2poolv2_lib::out_of_band::proposal::{canonical_order, proposal_block};
 use p2poolv2_lib::out_of_band::rules::{DEFAULT_MAX_INPUTS, SIGHASH_UTXOS};
 use p2poolv2_lib::out_of_band::service::{
-    News, OutOfBandCmd, OutOfBandHandle, OutOfBandSettings, Placed, run_out_of_band,
+    News, OutOfBandCmd, OutOfBandHandle, OutOfBandSettings, Placed, Refused, run_out_of_band,
 };
 use p2poolv2_lib::out_of_band::template::Room;
+use p2poolv2_lib::out_of_band::voucher::{self, Voucher};
 use p2poolv2_lib::shares::bch_schnorr;
 use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_lib::shares::share_block::ShareBlock;
@@ -521,8 +525,9 @@ async fn node_regtest_out_of_band_mines_a_refused_transaction() {
     assert!(template.transactions.is_empty());
     let status = handle.status().await.unwrap();
     assert_eq!((status.held, status.in_work), (0, 0));
-    // Remembered in case a reorg takes the public spend out.
-    assert_eq!(status.waiting, 1);
+    // It is remembered in case a reorg takes the public spend out, but it
+    // does not wait for room.
+    assert_eq!(status.waiting, 0);
 
     // The same payload is now a lost race.
     let refused = handle
@@ -765,6 +770,67 @@ async fn node_regtest_out_of_band_another_node_mines_a_private_transaction() {
         .await;
     sender.pool.stop().await;
     relayer.pool.stop().await;
+}
+
+/// A miner on someone else's pool node hands that node a refused transaction
+/// with a line signed in the wallet that owns his shares. The node announces
+/// it with its own key, another pool node's block mines it, and the first one
+/// says so to whoever asks after that.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_a_wallets_signature_gets_a_transaction_mined() {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let (coins, value) = many_coins(&node, vec![anyone_can_spend()]).await;
+    let sent = refused_spend(coins[0], value);
+    let id = sent.compute_txid();
+
+    let wallet = PrivateKey::from_slice(&TRADE_BUYER_SECRET_KEY, NetworkKind::Test).unwrap();
+    let chain = share_chain(&[key(), TradeKey::new(wallet)]);
+    let mut host = Member::start(7914, &[], &chain, Some(key())).await;
+    let mut miner = Member::start(7915, &[7914], &chain, None).await;
+    let next = next_block(&node).await;
+    host.work_on(&next).await;
+    miner.work_on(&next).await;
+    host.pool
+        .wait_for("a peer and work of its own", |status| {
+            status.peers == 1 && status.own_key.as_ref().is_some_and(|key| key.worth > 0)
+        })
+        .await;
+
+    let mined_at = u32::try_from(next.height).unwrap();
+    let until = mined_at + 900;
+    let line = voucher::text(BitcoinCashNetwork::Regtest, &id, until);
+    let digest = Message::from_digest(signed_msg_hash(&line).to_byte_array());
+    let signature = Secp256k1::new().sign_ecdsa_recoverable(&digest, &wallet.inner);
+    let signature = BASE64_STANDARD.encode(MessageSignature::new(signature, true).serialize());
+    let voucher = Voucher::from_base64(&signature, until).unwrap();
+    let submitted = host
+        .pool
+        .notes
+        .submit(vec![serialize(&sent)], Announce::Visitor(Some(voucher)))
+        .await
+        .unwrap();
+    assert_eq!(submitted.accepted.fee, fee_for(value));
+    assert_eq!(submitted.not_announced, None);
+    host.job_with(&sent).await;
+    let job = miner.job_with(&sent).await;
+    mine_job(&node, &next, &job, None).await;
+
+    let next = next_block(&node).await;
+    host.work_on(&next).await;
+    host.pool
+        .wait_for("nothing offered", |status| status.live == 0)
+        .await;
+    let outcome = host.pool.notes.look(id).await;
+    assert!(
+        matches!(&outcome, Some(Err(Refused::AlreadyPublic { mined_at: Some(height), .. })) if *height == mined_at),
+        "{outcome:?}"
+    );
+    host.pool.stop().await;
+    miner.pool.stop().await;
 }
 
 /// Two rival envelope commits for the same coin mined in one block are

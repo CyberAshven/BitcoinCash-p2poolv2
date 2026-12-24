@@ -986,9 +986,13 @@ its note came, which costs nothing. A false claim, one whose payload
 is no valid transaction, has another size or pays less than claimed, pauses
 the key for a week. Lost notes count for a week too.
 
-A lost coin, a broken rule or an invalid transaction may be this node's own
-lag, so the payload is checked once more after the next block before its key
-pays.
+A lost coin, a broken rule, an invalid transaction or a payload that is public
+already may be this node's own lag, so the payload is checked once more after
+the next block before its key pays.
+
+A package is mined, or public, when its last transactions are: those that no
+other of its transactions spends. One of which only another part is public
+lost a coin.
 
 The bytes may be a package's transactions joined in another order: whole
 transactions, but not the package the id names. Then only the keys whose
@@ -1041,13 +1045,15 @@ The node that wants a payload announced, the **asker**:
    `NotFound`.
 4. Counts the payload as announced once the peer's note came and the payload
    passed its own checks again, like any payload announced to it. It then
-   offers it on like any other.
+   offers it on like any other. One that only the asker's own bar or a payload
+   it holds keeps out counts as announced too, since the pool has it.
 
 The peer asked, the **relayer**, treats the request like a note (12a.2), with
 the purpose and the source the request gives, and against the key that signed
 the request. When the payload passes, it signs a note with its own key, with
 the expiry of the request at most, and announces it to its peers, the asker
-included. Otherwise it answers `Declined`. A relayer MUST NOT send the request
+included. When that note expires it SHOULD NOT sign another, which would show
+that it was asked for. Otherwise it answers `Declined`. A relayer MUST NOT send the request
 or anything that names the asker to anyone.
 
 ```text
@@ -1070,7 +1076,8 @@ Node A (asker)                 Node B (relayer)               Node C
 | Paid payloads fetched or waiting for their check | 1, and 1 for each peer | `MAX_PAID_FETCHES`, `may_be_paid` |
 | Wait after a paid payload was checked for nothing | 60 times as long as the check took | `PAID_REST` |
 | Time a relayer has | 5 min, and 1 s for each 32 KiB | `RELAYER_DEADLINE`, `book/private.rs` |
-| Relayers that may learn of one payload | 3 | `MAX_TOLD` |
+| Relayers asked to announce one payload | 3 against a request, and 3 for payment | `MAX_TOLD` |
+| Asked again when its note came but no peer delivered the payload | Once | `repeated`, `Errand` |
 | Not asked again after it declined, or announced nothing in time | 1 h, 24 h | `DECLINED_SPAN`, `SILENT_SPAN` |
 | Payloads an asker has out at one time | 100, and as many bytes together as its largest payload may have | `MAX_ERRANDS` |
 | Expiry of a request | 995 blocks ahead, five more than a note of the relayer's own | `REQUEST_BLOCKS` |

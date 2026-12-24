@@ -7,6 +7,7 @@ use crate::api::dashboard;
 use crate::api::dashboard::share_series_cache::ShareSeriesCache;
 use crate::api::endpoints;
 use crate::api::endpoints::miner::MinerWindowSource;
+use crate::api::endpoints::out_of_band::OutOfBand;
 use crate::api::error::ApiError;
 use crate::api::websocket::websocket_handler;
 use axum::{
@@ -82,7 +83,7 @@ pub(crate) struct AppState {
     pub(crate) pplns_window: Option<Arc<MinerWindowSource>>,
     /// The out-of-band service behind `/out_of_band`, or `None` when it is
     /// off.
-    pub(crate) out_of_band: Option<OutOfBandHandles>,
+    pub(crate) out_of_band: Option<OutOfBand>,
 }
 
 /// Stores application config values that don't change across requests
@@ -146,11 +147,12 @@ fn build_router(app_state: Arc<AppState>, app_config: AppConfig) -> Router {
 /// login prompt again. A request with no `Authorization`, and the WASM
 /// app's probes marked with `X-Requested-With`, get the bare 401: a
 /// challenge there would raise the dialog over the app's own error state.
-/// The form behind [`dashboard::out_of_band::FORM`], which only a person
-/// opens, asks for the login on a first visit too.
+/// The pages of [`dashboard::out_of_band`], which only a person opens, ask for
+/// the login on a first visit too.
 async fn add_basic_challenge(request: Request, next: Next) -> Response {
     let asks_for_login = request.headers().contains_key(header::AUTHORIZATION)
-        || request.uri().path() == dashboard::out_of_band::FORM;
+        || [dashboard::out_of_band::PAGE, dashboard::out_of_band::FORM]
+            .contains(&request.uri().path());
     let marked_script = request.headers().contains_key("x-requested-with");
     let mut response = next.run(request).await;
     if response.status() == StatusCode::UNAUTHORIZED
@@ -267,19 +269,7 @@ pub(crate) fn build_router_with_history(
                 endpoints::share_transaction::MAX_SHARE_TRANSACTION_REQUEST_BYTES,
             )),
         )
-        .route(
-            "/out_of_band",
-            post(endpoints::out_of_band::submit).layer(axum::extract::DefaultBodyLimit::max(
-                endpoints::out_of_band::MAX_OUT_OF_BAND_REQUEST_BYTES,
-            )),
-        )
-        .route("/out_of_band", get(endpoints::out_of_band::status))
-        .route(
-            "/out_of_band/quote",
-            post(endpoints::out_of_band::quote).layer(axum::extract::DefaultBodyLimit::max(
-                endpoints::out_of_band::MAX_OUT_OF_BAND_REQUEST_BYTES,
-            )),
-        )
+        .merge(endpoints::out_of_band::operators_router(app_state.clone()))
         .route("/metrics", get(metrics))
         .route("/blocked_ips", get(get_blocked_ips))
         .route("/blocked_ips", post(block_ip))
@@ -382,7 +372,7 @@ pub async fn start_api_server(
         node_fee_bp,
         donation_bp,
         pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
-        out_of_band,
+        out_of_band: out_of_band.map(OutOfBand::from),
     });
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();

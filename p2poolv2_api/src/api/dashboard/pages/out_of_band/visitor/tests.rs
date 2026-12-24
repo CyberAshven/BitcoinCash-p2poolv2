@@ -29,6 +29,7 @@ fn terms() -> Terms {
             interval: Duration::from_secs(600),
         },
         has_peers: true,
+        work_counted: true,
         relaying: Some(RelayingStatus {
             swaps: true,
             price_sats: Some(20_000),
@@ -64,8 +65,22 @@ fn unpaid(is_signed: bool) -> Outcome {
     Outcome::Unpaid(Unpaid {
         payload: payload(),
         is_signed,
-        reason: "no envelope in the newest block names it".to_string(),
+        reason: "no envelope in the newest block names it and burns enough".to_string(),
     })
+}
+
+/// What came of [`payload`] while this node had no time for it.
+fn waits() -> Outcome {
+    Outcome::Waits {
+        id: payload().id(),
+        reason: None,
+    }
+}
+
+/// The link to what became of [`payload`].
+fn look_again_link() -> String {
+    let id = payload().id();
+    format!(r#"<a href="/dashboard/transaction?id={id}">Look again</a>"#)
 }
 
 /// What came of [`payload`] once this node announced it.
@@ -94,7 +109,8 @@ fn view(terms: Option<Terms>, outcome: Option<Outcome>) -> TransactionView {
         site: site(),
         pool_block_every: Some(11_400.0),
         extra_fees: Some(ExtraFees {
-            figures: None,
+            service: None,
+            notes: None,
             ..extra_fees()
         }),
         reader: Reader::Visitor(terms),
@@ -119,7 +135,8 @@ pub(crate) fn visitors_pages() -> Vec<String> {
         page(terms(), Some(unpaid(false))),
         page(terms(), Some(unpaid(true))),
         page(terms(), Some(sent())),
-        page(terms(), Some(Outcome::Waits)),
+        page(terms(), Some(waits())),
+        page(terms(), Some(Outcome::Unknown)),
         transaction(&view(None, None)).into_string(),
     ]
 }
@@ -189,7 +206,7 @@ fn nobody_is_asked_to_sign_before_the_transaction_is_known() {
 fn a_signature_that_does_not_count_says_why() {
     let page = page(terms(), Some(unpaid(true)));
     assert!(page.contains("The signature does not count."));
-    assert!(page.contains("No envelope in the newest block names it."));
+    assert!(page.contains("No envelope in the newest block names it and burns enough."));
     // A new one is asked for, and the old one is gone.
     assert!(page.contains(r#"name="signature" autocomplete"#));
 }
@@ -288,6 +305,21 @@ fn a_node_without_room_for_a_payment_says_so() {
 }
 
 #[test]
+fn a_node_that_still_counts_the_week_is_closed_to_who_mines_and_who_pays() {
+    let terms = Terms {
+        work_counted: false,
+        ..terms_with(|relaying| {
+            relaying.room = 0;
+            relaying.paid_room = 0;
+        })
+    };
+    let page = page(terms, None);
+    let counting = "Not right now: this node still counts the shares of the last week.";
+    assert_eq!(page.matches(counting).count(), 2);
+    assert_eq!(page.matches("Not right now").count(), 2);
+}
+
+#[test]
 fn a_busy_node_takes_transactions_and_says_no_terms() {
     let page = transaction(&view(None, None)).into_string();
     assert!(page.contains("<textarea"));
@@ -297,17 +329,18 @@ fn a_busy_node_takes_transactions_and_says_no_terms() {
 
 #[test]
 fn what_waits_for_its_turn_is_sent_again_with_its_signature() {
-    let mut view = view(Some(terms()), Some(Outcome::Waits));
+    let mut view = view(Some(terms()), Some(waits()));
     view.filled.voucher = Some(("SGVsbG8=".to_string(), 960_900));
     let page = transaction(&view).into_string();
     assert!(page.contains("It waits for its turn."));
+    assert!(page.contains(&look_again_link()));
     assert!(page.contains(r#"<input type="hidden" name="signature" value="SGVsbG8=">"#));
     assert!(page.contains(r#"<input type="hidden" name="until" value="960900">"#));
 }
 
 #[test]
 fn a_signature_stays_text() {
-    let mut view = view(Some(terms()), Some(Outcome::Waits));
+    let mut view = view(Some(terms()), Some(waits()));
     view.filled.voucher = Some((r#""><b>"#.to_string(), 960_900));
     let page = transaction(&view).into_string();
     assert!(page.contains(r#"value="&quot;&gt;&lt;b&gt;""#));
@@ -317,6 +350,7 @@ fn a_signature_stays_text() {
 fn what_this_node_announced_is_with_the_pool() {
     let page = page(terms(), Some(sent()));
     assert!(page.contains("The pool has it."));
+    assert!(page.contains(&look_again_link()));
 }
 
 #[test]

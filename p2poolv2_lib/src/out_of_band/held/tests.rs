@@ -160,16 +160,30 @@ fn a_public_spend_removes_the_payload_and_frees_its_coins() {
     .unwrap();
 }
 
-#[test]
-fn a_mined_transaction_removes_its_whole_package() {
+/// A store that holds a parent and its child, with their txids.
+fn holding_a_package() -> (HeldSet, Txid, Txid) {
     let mut set = HeldSet::new(DEFAULT_MAX_HELD_BYTES);
     let parent = tx(&[coin(1, 0)], &[9_000]);
     let child = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[6_000]);
-    set.hold(held(vec![parent, child.clone()], 4_000, Route::Note, 0))
+    let txids = (parent.compute_txid(), child.compute_txid());
+    set.hold(held(vec![parent, child], 4_000, Route::Note, 0))
         .unwrap();
-    assert_eq!(set.remove_holding(&[child.compute_txid()]).len(), 1);
+    (set, txids.0, txids.1)
+}
+
+#[test]
+fn a_package_is_mined_with_its_last_transaction() {
+    let (mut set, _parent, child) = holding_a_package();
+    assert_eq!(set.remove_mined(&HashSet::from([child])).len(), 1);
     assert!(set.is_empty());
     assert_eq!(set.bytes(), 0);
+}
+
+#[test]
+fn a_package_is_not_mined_with_its_parent_alone() {
+    let (mut set, parent, _child) = holding_a_package();
+    assert!(set.remove_mined(&HashSet::from([parent])).is_empty());
+    assert_eq!(set.len(), 1);
 }
 
 #[test]

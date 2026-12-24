@@ -294,6 +294,24 @@ impl Payload {
             .map(|input| input.previous_output)
     }
 
+    /// The payload's last transactions, by their place in it: those no other
+    /// of it spends. Once they are public or mined so is the rest, which
+    /// they stand on.
+    pub fn leaves(&self) -> Vec<usize> {
+        let spent: HashSet<Txid> = self.spends().map(|coin| coin.txid).collect();
+        (0..self.txids.len())
+            .filter(|&index| !spent.contains(&self.txids[index]))
+            .collect()
+    }
+
+    /// Whether a block of `txids` completes the payload: it holds all of the
+    /// last transactions. One that holds only what they stand on does not.
+    pub fn is_completed_by(&self, txids: &HashSet<Txid>) -> bool {
+        self.leaves()
+            .iter()
+            .all(|&leaf| txids.contains(&self.txids[leaf]))
+    }
+
     /// How many inputs the payload has in all.
     pub fn input_count(&self) -> usize {
         self.transactions

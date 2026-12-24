@@ -150,6 +150,34 @@ fn check_time_takes_its_room_and_one_more_waits() {
     );
 }
 
+/// Two payloads, the first of which takes longer to check than the room
+/// allows in all.
+fn one_too_slow(fee_of_the_slow: u64) -> [HeldPayload; 2] {
+    let mut slow = held(
+        vec![tx(&[coin(1, 0)], &[1_000])],
+        fee_of_the_slow,
+        Route::Note,
+        0,
+    );
+    slow.check_time = DEFAULT_MAX_CHECK_TIME + Duration::from_millis(1);
+    let fast = held(vec![tx(&[coin(2, 0)], &[1_000])], 1_000, Route::Note, 1);
+    [slow, fast]
+}
+
+#[test]
+fn a_payload_slower_than_the_limit_goes_in_alone() {
+    let [slow, fast] = one_too_slow(2_000);
+    let filled = with_payloads(&template(&[]), &[&slow, &fast], Room::default()).unwrap();
+    assert_eq!(filled.included, vec![slow.payload.id()]);
+}
+
+#[test]
+fn a_payload_slower_than_the_limit_waits_behind_a_better_paid_one() {
+    let [slow, fast] = one_too_slow(500);
+    let filled = with_payloads(&template(&[]), &[&fast, &slow], Room::default()).unwrap();
+    assert_eq!(filled.included, vec![fast.payload.id()]);
+}
+
 #[test]
 fn the_block_size_limit_takes_a_payload_that_fits_exactly_and_not_one_byte_more() {
     let payload = held(

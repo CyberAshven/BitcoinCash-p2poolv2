@@ -327,7 +327,8 @@ no routing of our own.
   32 KiB. One that declines is left alone for an hour, one that stays silent
   for a day. After three the node stops and says so; the sender can ask again
   later, use the envelope, or pick Fast, which signs with his own key. The
-  node never picks Fast by itself.
+  node never picks Fast by itself. If he pays a relayer instead, up to three
+  more may learn of it.
 - **Which nodes relay.** Every node with a share key, unless its operator turns
   `relay_swap` off. A node tells its peers by a signed offer. The offer names
   the share key it mines with, so a peer learns which key a node has; a node
@@ -416,8 +417,13 @@ says what can:
   a payment needs `relay_price`; both need the node to have a share key of its
   own. Envelopes need neither. A node whose dashboard is not public takes
   nothing without its login.
-- **The outcome** is on the same page: sending the same transaction again tells
-  what became of it. The node keeps no accounts and no list of its visitors.
+- **Only a login makes someone the operator.** On a public node that has none,
+  nobody can show that the node is theirs. There everyone sends as a visitor,
+  and the API routes that send with the node's own key answer nobody.
+- **The outcome** is on the same page. "Look again" asks for it by the
+  transaction's id, for about 990 blocks, and costs no check. It says nothing of
+  a transaction that another miner is to announce for this node. The node keeps
+  no accounts and no list of its visitors.
 
 #### The numbers
 
@@ -517,9 +523,10 @@ pay the pool.
   check is timed) and a payload that no peer delivers use one of the
   allowance too. That is no lie, since a signer cannot know every node's
   settings, but it made the listener work for nothing.
-- A coin that seems spent, or a rule that seems broken, may only mean that the
-  listener is a block behind the signer. It looks once more after the next
-  block before the key pays.
+- A coin that seems spent, a rule that seems broken or a transaction that is
+  public already may only mean that the listener is a block behind the signer.
+  It looks once more after the next block before the key pays. A transaction
+  mined after its note came costs nothing.
 - A relayer answers for the notes it signs, like any signer, so it checks a
   transaction before it signs. What a swap request costs, it costs the
   asker's key, and only at that relayer.
@@ -571,11 +578,14 @@ Whatever way a transaction came in:
    transaction, with the coinbase claiming subsidy plus the fee. The subsidy
    is the template's coinbase value less the fees it lists. One call
    proves the transaction valid and the fee real. Time the call: the time goes
-   into the bar. A high fee never overrides consensus.
+   into the bar. The first check of a transaction counts, since a node keeps the
+   signatures it found good and is faster at the next. A high fee never
+   overrides consensus.
 6. **Hold it** and add it to templates by fee, highest first, within one
    block's room: a count, total check time, the block size limit, and
    SigChecks. What does not fit waits for the next block; a valid transaction
-   that pays is never refused for being big or slow. Insert in canonical
+   that pays is never refused for being big or slow. One that takes longer to
+   check than a whole block's room for it goes in alone. Insert in canonical
    (txid) order and raise the coinbase value.
 7. **Check the whole block** with a proposal whenever the held set or the tip
    has changed. If it fails, find and drop the transaction that fails.
@@ -594,6 +604,10 @@ Whatever way a transaction came in:
 - One block proposal with the whole package is the validity check.
 - All or nothing, with caps on count and bytes. The lab caps a package at 25
   transactions.
+- A package is mined once the chain holds its last transactions, those that no
+  other in it spends. When only another part of it is public, it can no longer
+  be mined as a whole and counts as a lost race. Once a block holds that part,
+  the sender hands in the rest alone.
 
 ### Between pool nodes
 
@@ -631,14 +645,24 @@ order of a node's checks are in the porting specification
   peer joins, and one peer every ten minutes after that.
 - **The node signs with a key its operator gives it** (`share_key_path`) and
   never makes one. A node without a key still takes the pool's payloads and
-  passes them on. Its own notes end 990 blocks ahead, ten short of the limit
-  since other nodes may be behind it, and are signed again while the
-  transaction is still held.
+  passes them on. A note it signs ends 990 blocks ahead, ten short of the limit
+  since other nodes may be behind it. While the transaction is still held, the
+  note is signed again, but not one signed for another miner.
+- **A node remembers for about 990 blocks why it gave a payload up,** so it can
+  answer whoever asks again without another check.
 
-**Known limit.** A miner with enough work in the week can announce payloads
-that its own peers deliver slowly or not at all, and so hold up other notes
-at the nodes it connects to. Each one uses its allowance, and three in a row
-end the listening to that peer. Envelopes are not held up.
+**Known limits.**
+
+- A miner with enough work in the week can announce payloads that its own
+  peers deliver slowly or not at all, and so hold up other notes at the nodes
+  it connects to. Each one uses its allowance, and three in a row end the
+  listening to that peer. Envelopes are not held up.
+- Those who pay a relayer wait for one another: he takes one such payload at a
+  time, so a stranger whose bytes come slowly holds up the next one until the
+  time for a fetch is over. Miners' requests, notes and envelopes do not wait
+  behind them.
+- What a key lost is kept in memory. After a restart, somebody can send a node
+  old notes that are still open, and each costs its key one more at that node.
 
 ### Template sources
 
@@ -830,8 +854,8 @@ speak in money.
      keep it on this node; and the envelope, with the script of its commit and
      what it costs more than a mining key. A way that is closed says why: no
      key, no share in the last week, no miner who does it now.
-  4. After sending, where it is; and how far another miner is with each
-     transaction sent through one.
+  4. After sending, where it is, with a link that tells later what became of it;
+     and how far another miner is with each transaction sent through one.
 
   On a public node a visitor gets the page without the login: one button,
   "Send it", and below it what sending takes for each kind of sender, whoever
@@ -946,3 +970,5 @@ speak in money.
 | 23 Dec 2026 | Build, PR #297 | `preset` replaces the unreleased `enabled`: `balanced` (the lab's numbers), `max_earnings`, `careful`, `off`; `margin`, `max_payloads` and `max_check_ms` set by hand replace the preset's. A quote asks the default settings' bar when this node's is lower, since most nodes ask that |
 | 23 Dec 2026 | Build, PR #297 | Notes, after a review: asking a peer takes no fetch place and up to three are asked three seconds apart, so one silent peer holds up nobody; a payload that is already public costs its key one, unless it was mined after the note came; bytes that are a package's transactions joined in another order blame only the key that gave that size, and the peer that sent them; a payload that the node calls invalid is looked at once more after the next block, since the node may be a block behind |
 | 24 Dec 2026 | Build, PR #297 | Two lost notes for each weak share stand, from the payout simulator (`ticket`, `ticket-load`): one would hold back 12% of the notes of a Bitaxe that sends ten a week and loses one in ten at ten times today's hashrate, two 4.6%, four 2.5%, and four lets an attacker cost nodes twice as much |
+| 24 Dec 2026 | Build, PR #297 | After a review of the service: a package is mined once the chain holds its last transactions, and one that is public in part is a lost race; the first check of a transaction sets its price, since a node is faster at the next; one that takes longer than a block's whole check time goes into a block alone; a transaction dropped for a spent coin is kept for a reorg, but no longer shown as waiting |
+| 24 Dec 2026 | Build, PR #297 | After a review of the public page: "Look again" tells what became of a transaction, from what a node remembers for about 990 blocks, and is silent about one that another miner is to announce for this node; a signature for a transaction that a block had already costs the visitor's key one, like a note; on a public node without a login the API routes that send with the node's key answer nobody (403, before the body is read); what the pool earned is read from the store at most twice a minute |

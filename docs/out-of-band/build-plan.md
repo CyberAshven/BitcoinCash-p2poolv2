@@ -399,7 +399,16 @@ below are in that directory unless a file is given.
       `a_wallets_signature_gives_the_key_it_was_made_with`,
       `a_miner_has_a_payload_announced_for_a_signature`,
       `a_visitors_payload_that_pays_is_announced_with_this_nodes_key` and
-      `the_login_makes_no_operator_of_a_visitor`.)
+      `the_login_makes_no_operator_of_a_visitor`; on BCHN regtest,
+      `node_regtest_out_of_band_a_wallets_signature_gets_a_transaction_mined`.)
+- [x] Whoever sent a transaction can look later what became of it, without
+      another check. (PR #297: `NotesHandle::look`; tests in
+      `notes/book/tests/look.rs` and
+      `what_is_being_checked_says_so_to_whoever_looks`.)
+- [x] On a public node without a login nobody is the operator: the API routes
+      that send with the node's own key answer nobody. (PR #297: tests
+      `a_public_node_without_a_login_has_no_operator` and
+      `nobody_sends_through_the_api_of_a_public_node_without_a_login`.)
 - [x] Visitors cost the node little: nothing is checked before something answers
       for it, one signature buys one look, and visitors wait in places of their
       own. (PR #297: tests

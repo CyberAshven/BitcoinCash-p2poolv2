@@ -16,7 +16,7 @@ use crate::out_of_band::bar::Route;
 use crate::out_of_band::payload::Payload;
 use bitcoin::{OutPoint, Txid};
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::time::Duration;
 
@@ -279,18 +279,16 @@ impl HeldSet {
         ids.iter().filter_map(|id| self.remove(id)).collect()
     }
 
-    /// Stop holding every payload one of whose transactions is `txids`,
-    /// returning them: a block mined them.
-    pub fn remove_holding<'a>(
-        &mut self,
-        txids: impl IntoIterator<Item = &'a Txid>,
-    ) -> Vec<HeldPayload> {
-        let mut ids: Vec<Txid> = txids
-            .into_iter()
-            .filter_map(|txid| self.by_txid.get(txid).copied())
+    /// Stop holding every payload that a block of `txids` completes, and
+    /// return them: the block mined them.
+    pub fn remove_mined(&mut self, txids: &HashSet<Txid>) -> Vec<HeldPayload> {
+        let mut ids: Vec<Txid> = self
+            .payloads
+            .iter()
+            .filter(|(_, held)| held.payload.is_completed_by(txids))
+            .map(|(id, _)| *id)
             .collect();
         ids.sort();
-        ids.dedup();
         ids.iter().filter_map(|id| self.remove(id)).collect()
     }
 

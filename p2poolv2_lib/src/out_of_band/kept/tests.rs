@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
-use crate::out_of_band::test_support::{coin, held, tx};
+use crate::out_of_band::test_support::{coin, held, p2pkh_unlock, tx, tx_with};
 use bitcoin::hashes::Hash;
 
 fn waiting(seed: u8, fee: u64, seen: u64) -> Waiting {
@@ -55,7 +55,8 @@ fn a_full_waiting_store_forgets_the_payload_paying_least_per_byte() {
     set.keep(waiting(2, 3_000, 1));
     assert_eq!(set.keep(waiting(3, 2_000, 2)), vec![low_id]);
     assert!(!set.contains(&low_id));
-    assert_eq!(set.largest_fee(), 3_000);
+    let best = set.for_room().map(|held| held.fee).max();
+    assert_eq!(best, Some(3_000));
 }
 
 #[test]
@@ -104,8 +105,24 @@ fn second_looks_take_waiting_payloads_first_seen_first_then_by_fee() {
     assert_eq!(set.in_look_order(), order);
 }
 
-/// A block that mines one transaction of a payload takes the payload out,
-/// and its bytes with it.
+/// A payload remembered in case a reorg brings its coin back takes no room.
+#[test]
+fn a_payload_whose_coin_is_spent_does_not_wait_for_room() {
+    let mut set = WaitingSet::new(10 * size());
+    let mut spent = waiting(1, 3_000, 0);
+    spent.spent = Some(Spent {
+        coin: coin(1, 0),
+        ticks: 0,
+        at: Instant::now(),
+    });
+    set.keep(spent);
+    set.keep(waiting(2, 1_000, 1));
+    let fees: Vec<u64> = set.for_room().map(|held| held.fee).collect();
+    assert_eq!(fees, vec![1_000]);
+    assert_eq!(set.len(), 2);
+}
+
+/// A block that mines a payload takes it out, and its bytes with it.
 #[test]
 fn what_a_block_mined_no_longer_waits() {
     let mut waiting_payloads = WaitingSet::new(10 * size());
@@ -119,13 +136,18 @@ fn what_a_block_mined_no_longer_waits() {
         .collect();
     let unknown = Txid::from_byte_array([0xee; 32]);
     let mined: Vec<Txid> = waiting_payloads
-        .remove_holding(&[ids[2], unknown, ids[0]])
+        .remove_mined(&HashSet::from([ids[2], unknown, ids[0]]))
         .iter()
         .map(|payload| payload.payload.id())
         .collect();
     assert_eq!(mined, vec![ids[0], ids[2]]);
     assert_eq!(waiting_payloads.in_look_order(), vec![ids[1]]);
-    assert!(waiting_payloads.remove_holding(&[unknown]).is_empty());
+    assert_eq!(waiting_payloads.bytes(), size());
+    assert!(
+        waiting_payloads
+            .remove_mined(&HashSet::from([unknown]))
+            .is_empty()
+    );
 }
 
 #[test]
@@ -256,4 +278,74 @@ fn unchecked_set_spending_finds_payloads_spending_the_coins() {
         .map(|entry| entry.payload.id())
         .collect();
     assert_eq!(matches, vec![first_id]);
+}
+
+/// A payload of one transaction for each `seed`.
+fn checked(seeds: &[u8]) -> Payload {
+    let transactions = seeds
+        .iter()
+        .map(|&seed| tx(&[coin(seed, 0)], &[1_000]))
+        .collect();
+    Payload::from_transactions(transactions).unwrap()
+}
+
+const FAST: Duration = Duration::from_millis(1);
+const SLOW: Duration = Duration::from_millis(800);
+
+/// The node has the signatures by then.
+#[test]
+fn a_second_faster_check_leaves_the_first_time() {
+    let mut times = CheckTimes::new(10);
+    assert_eq!(times.of(&checked(&[1]), SLOW), SLOW);
+    assert_eq!(times.of(&checked(&[1]), FAST), SLOW);
+}
+
+/// The node was busy with something else.
+#[test]
+fn a_second_slower_check_leaves_the_first_time() {
+    let mut times = CheckTimes::new(10);
+    assert_eq!(times.of(&checked(&[1]), FAST), FAST);
+    assert_eq!(times.of(&checked(&[1]), SLOW), FAST);
+}
+
+#[test]
+fn a_package_takes_what_its_known_transaction_took_and_what_the_new_one_takes() {
+    let mut times = CheckTimes::new(10);
+    times.of(&checked(&[1]), SLOW);
+    assert_eq!(times.of(&checked(&[1, 2]), FAST), SLOW + FAST);
+    assert_eq!(times.of(&checked(&[2]), SLOW), FAST);
+}
+
+/// By their size, which is the same here, and to the last nanosecond.
+#[test]
+fn the_transactions_of_a_package_share_its_check_time() {
+    let mut times = CheckTimes::new(10);
+    let measured = Duration::from_nanos(1_000);
+    assert_eq!(times.of(&checked(&[1, 2, 3]), measured), measured);
+    let shares = [1, 2, 3].map(|seed| times.of(&checked(&[seed]), SLOW).as_nanos());
+    assert_eq!(shares, [333, 333, 334]);
+}
+
+#[test]
+fn a_larger_transaction_takes_the_larger_share() {
+    let mut times = CheckTimes::new(10);
+    let small = tx(&[coin(1, 0)], &[1_000]);
+    let large = tx_with(&[coin(2, 0)], &p2pkh_unlock(0x41), &[1_000], 10_000);
+    let payload = Payload::from_transactions(vec![small, large.clone()]).unwrap();
+    times.of(&payload, SLOW);
+    let large = Payload::from_transactions(vec![large]).unwrap();
+    let share = times.of(&large, FAST).as_secs_f64() / SLOW.as_secs_f64();
+    let expected = large.size() as f64 / payload.size() as f64;
+    assert!((share - expected).abs() < 0.000_001, "{share}");
+}
+
+#[test]
+fn the_oldest_check_time_is_forgotten_past_the_cap() {
+    let mut times = CheckTimes::new(2);
+    times.of(&checked(&[1]), SLOW);
+    times.of(&checked(&[2]), SLOW);
+    assert_eq!(times.of(&checked(&[1]), FAST), SLOW);
+    times.of(&checked(&[3]), SLOW);
+    assert_eq!(times.of(&checked(&[2]), FAST), SLOW);
+    assert_eq!(times.of(&checked(&[1]), FAST), FAST);
 }

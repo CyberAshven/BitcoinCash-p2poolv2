@@ -276,3 +276,37 @@ fn a_witness_put_into_a_package_makes_other_bytes() {
     let bytes = [serialize(&parent), serialize(&child)].concat();
     assert_eq!(Payload::from_bytes(id, &bytes), Err(BytesError::WrongBytes));
 }
+
+/// A parent with two children and a transaction that stands alone.
+fn family() -> Payload {
+    let parent = tx(&[coin(1, 0)], &[5_000, 5_000]);
+    let first = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[4_000]);
+    let second = tx(&[OutPoint::new(parent.compute_txid(), 1)], &[4_000]);
+    let alone = tx(&[coin(2, 0)], &[4_000]);
+    Payload::from_transactions(vec![parent, first, alone, second]).unwrap()
+}
+
+#[test]
+fn the_leaves_of_a_package_are_what_no_other_of_it_spends() {
+    assert_eq!(family().leaves(), vec![1, 2, 3]);
+}
+
+#[test]
+fn a_lone_transaction_is_its_own_leaf() {
+    let payload = Payload::from_transactions(vec![tx(&[coin(1, 0)], &[5_000])]).unwrap();
+    assert_eq!(payload.leaves(), vec![0]);
+}
+
+#[test]
+fn a_block_with_every_leaf_completes_a_package() {
+    let family = family();
+    let leaves: HashSet<Txid> = family.txids()[1..].iter().copied().collect();
+    assert!(family.is_completed_by(&leaves));
+}
+
+#[test]
+fn a_block_without_one_leaf_does_not_complete_a_package() {
+    let family = family();
+    let others: HashSet<Txid> = family.txids()[..3].iter().copied().collect();
+    assert!(!family.is_completed_by(&others));
+}

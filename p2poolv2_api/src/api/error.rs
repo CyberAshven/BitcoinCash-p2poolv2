@@ -14,6 +14,8 @@ use std::fmt;
 #[derive(Debug)]
 pub enum ApiError {
     BadRequest(String),
+    /// Only the node's operator may ask that.
+    Forbidden(String),
     NotFound(String),
     ServerError(String),
     /// The node cannot answer yet, e.g. its PPLNS window is still loading.
@@ -24,6 +26,7 @@ impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ApiError::BadRequest(msg) => write!(f, "bad request: {msg}"),
+            ApiError::Forbidden(msg) => write!(f, "forbidden: {msg}"),
             ApiError::NotFound(msg) => write!(f, "not found: {msg}"),
             ApiError::ServerError(msg) => write!(f, "axum server error: {msg}"),
             ApiError::ServiceUnavailable(msg) => write!(f, "service unavailable: {msg}"),
@@ -37,6 +40,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             ApiError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+            ApiError::Forbidden(msg) => (StatusCode::FORBIDDEN, msg),
             ApiError::NotFound(msg) => (StatusCode::NOT_FOUND, msg),
             ApiError::ServerError(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg),
             ApiError::ServiceUnavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg),
