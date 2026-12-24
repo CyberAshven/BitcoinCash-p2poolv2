@@ -13,7 +13,7 @@ connection limits a joining peer meets. The bytes of each message are in
 [02](02-wire-messages.md); what a node does with a peer's tip after the
 handshake is in [08](08-sync-and-relay.md).
 
-Source of truth: commit `8a853a5f` (branch `alpha`). All paths are relative
+Source of truth: commit `bbf040e3` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. The stack
@@ -240,7 +240,7 @@ Kademlia string the same with `/kad/1.0.0`
   not exactly its own request-response string.
 - The Identify protocol version is informational. The reference node logs
   the remote's value and does not compare it
-  (`lib/node/mod.rs:1301`-`1304`, `handle_identify_event`); the Noise
+  (`lib/node/mod.rs:1308`-`1311`, `handle_identify_event`); the Noise
   prologue is the check.
 - Each rule change so far has been a flag day: a new segment, a new string,
   and a fresh store ([rule-history.md](../../sharechain/rule-history.md)).
@@ -275,7 +275,7 @@ the network's default port, or on the port written as `host:port`
 |---|---|---|
 | chipnet | `p2poolv2-chipnet.realbitcoin.cash`, port 6886 | `lib/node/dns_seeds.rs:64`, `BITCOIN_CASH_CHIPNET_SEED_HOSTNAMES` |
 | mainnet | `p2poolv2.realbitcoin.cash`, port 6884 | `lib/node/dns_seeds.rs:59`, `BITCOIN_CASH_MAINNET_SEED_HOSTNAMES` |
-| regtest, scalenet | none | `lib/node/dns_seeds.rs:115`-`118`, `dns_seeds_for_bitcoin_cash` |
+| regtest, scalenet | none | `lib/node/dns_seeds.rs:128`-`131`, `dns_seeds_for_bitcoin_cash` |
 
 The reference node takes at most 16 addresses from one seed
 (`MAX_ADDRESSES_PER_SEED`, `lib/node/dns_seeds.rs:43`), gives each lookup
@@ -283,7 +283,7 @@ The reference node takes at most 16 addresses from one seed
 when it has no `dial_peers`, or 10 s in when none of them connected
 (`DNS_SEED_FALLBACK_DELAY_SECS`, `:39`). It looks all seeds up at once, with
 the hickory resolver configured from `/etc/resolv.conf`, and dials each
-seed's addresses as that seed answers (`dial_dns_seeds_with`, `:222`).
+seed's addresses as that seed answers (`dial_dns_seeds_with`, `:235`).
 `[network] dns_seed_hosts` replaces the built-in list. A compatible peer MAY
 use the same seeds.
 
@@ -310,9 +310,9 @@ the same network and rules.
 ### 3.4 Kademlia and Identify
 
 After the first Identify exchange, the reference node starts a Kademlia
-bootstrap (`attempt_kademlia_bootstrap`, `lib/node/mod.rs:1339`). It adds
+bootstrap (`attempt_kademlia_bootstrap`, `lib/node/mod.rs:1346`). It adds
 each peer's reachable Identify listen addresses to Kademlia and to its book
-of candidate peers (`lib/node/mod.rs:1307`-`1325`). Kademlia is used for
+of candidate peers (`lib/node/mod.rs:1314`-`1332`). Kademlia is used for
 routing only; the node stores no records in it. A compatible peer SHOULD
 support Identify, which is how reference nodes learn its listen addresses,
 and MAY support Kademlia.
@@ -376,19 +376,19 @@ discriminant 17, then height u32 little-endian, the 32-byte hash, and the
 version u32 little-endian. A Bitcoin node sends discriminant 8 without the
 version) (`build_handshake_message`,
 `lib/node/p2p_message_handlers/senders/handshake.rs:21`; sent at
-`lib/node/mod.rs:1145`). Both sides do this; neither waits for the other.
+`lib/node/mod.rs:1152`). Both sides do this; neither waits for the other.
 The receiver answers `Ack` (`handle_handshake`,
 `lib/node/p2p_message_handlers/receivers/handshake.rs:52`-`73`).
 
 The reference node sends no further `Handshake` on a second connection to a
-peer it is already connected to (`lib/node/mod.rs:1108`-`1131`), except when
+peer it is already connected to (`lib/node/mod.rs:1109`-`1135`), except when
 that peer was so far reached only through a Kademlia lookup and the new
 connection is not a lookup: it then clears the lookup-only mark and sends
-its `Handshake` (`:1116`-`1129`). It also sends
+its `Handshake` (`:1120`-`1133`). It also sends
 none on an outbound connection opened by its own Kademlia lookup while its
 outgoing peer target is on, and answers a `Handshake` on such a connection
-with `Ack` without starting a sync (`lib/node/mod.rs:1132`-`1138`;
-`dispatch_request`, `lib/node/request_response_handler/mod.rs:461`-`483`).
+with `Ack` without starting a sync (`lib/node/mod.rs:1136`-`1142`;
+`dispatch_request`, `lib/node/request_response_handler/mod.rs:470`-`492`).
 An inbound connection is never a lookup, so a peer that dials a reference
 node always receives its `Handshake`.
 
@@ -398,7 +398,7 @@ A compatible peer:
   once per peer, after the connection is established. The reference node
   relays shares, weak shares and share transactions only to peers that have
   sent it a `Handshake` and are not lookup-only (`is_share_chain_peer`,
-  `lib/node/request_response_handler/mod.rs:326`; `share_chain_peers`,
+  `lib/node/request_response_handler/mod.rs:334`; `share_chain_peers`,
   `lib/node/mod.rs:861`).
 - MUST answer a received `Handshake` with `Ack` within the request timeout.
 - On Bitcoin Cash, MUST send the handshake with its message version (17),
@@ -432,7 +432,7 @@ Any `tip_hash` is accepted, including an unknown hash or all zeros.
 The reference node does not require a `Handshake` before it serves other
 requests: `GetShareHeaders`, `GetData` and the other requests of
 [02](02-wire-messages.md) are answered whether or not the peer has sent one
-(`dispatch_request`, `lib/node/request_response_handler/mod.rs:451`). Only
+(`dispatch_request`, `lib/node/request_response_handler/mod.rs:460`). Only
 outbound relay depends on it.
 
 ### 6.3 What makes joining fail
@@ -441,11 +441,11 @@ outbound relay depends on it.
 |---|---|---|
 | Prologue differs in any byte (other network, genesis, rule or message tag) | Noise handshake | No connection |
 | Connection setup (TCP, Noise plus Yamux) slower than `dial_timeout_secs` | Connection timeout | No connection |
-| IP in `blocked_ips` | Connection established | Disconnected at once (`lib/node/mod.rs:1100`-`1107`) |
+| IP in `blocked_ips` | Connection established | Disconnected at once (`lib/node/mod.rs:1101`-`1108`) |
 | Over a connection limit (section 8) | Connection established | Connection refused |
 | Request-response string differs, for example a peer offering only `/1.0.0` | Stream negotiation | The request fails as unsupported; no share-chain traffic on that connection |
-| `Handshake` payload fails to decode | Inbound stream | Stream dropped without a response; failure counted and logged; peer stays connected (`lib/node/request_response_handler/mod.rs:220`-`231`) |
-| No `Ack` to the reference node's `Handshake` within 10 s | Outbound request | Failure counted and logged; the handshake is not resent; peer stays connected (`lib/node/request_response_handler/mod.rs:207`-`219`) |
+| `Handshake` payload fails to decode | Inbound stream | Stream dropped without a response; failure counted and logged; peer stays connected (`lib/node/request_response_handler/mod.rs:223`-`234`) |
+| No `Ack` to the reference node's `Handshake` within 10 s | Outbound request | Failure counted and logged; the handshake is not resent; peer stays connected (`lib/node/request_response_handler/mod.rs:210`-`222`) |
 | Peer never sends a `Handshake` | | Peer is served but receives no relayed shares, weak shares or transactions |
 | Handling the `Handshake` fails (store error, or the follow-up request cannot be queued) | Request handler | Peer disconnected (`run_peer_service`, `lib/service/mod.rs:133`-`138`) |
 | Requests faster than the per-peer rate limit | Request queue | Peer disconnected ([09](09-limits-and-anti-spam.md), section 4.3) |
@@ -456,8 +456,8 @@ outbound relay depends on it.
 |---|---|---|
 | Ping interval | 30 s | `PING_INTERVAL_SECS`, `lib/node/behaviour/mod.rs:28` |
 | Ping timeout | 20 s | `PING_TIMEOUT_SECS`, `lib/node/behaviour/mod.rs` |
-| Connection closed after | 3 reported ping failures | `PING_FAILURE_THRESHOLD`, `lib/node/connection_tracker.rs:22`; `handle_ping_event`, `lib/node/mod.rs:1379`-`1419` |
-| Ping not supported | Logged; not counted, connection kept | `lib/node/mod.rs:1387`-`1395` |
+| Connection closed after | 3 reported ping failures | `PING_FAILURE_THRESHOLD`, `lib/node/connection_tracker.rs:22`; `handle_ping_event`, `lib/node/mod.rs:1386`-`1426` |
+| Ping not supported | Logged; not counted, connection kept | `lib/node/mod.rs:1394`-`1402` |
 | Idle connection closed after | 600 s with no stream in use | `IDLE_CONNECTION_TIMEOUT_SECS`, `lib/node/mod.rs:157` |
 | Identify interval | 5 min | `IDENTIFY_INTERVAL_SECS`, `lib/node/behaviour/mod.rs` |
 

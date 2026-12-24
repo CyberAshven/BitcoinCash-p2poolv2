@@ -17,7 +17,7 @@ share and share transaction inside these messages are in
 [03](03-share-format.md); when each message is sent is in
 [08](08-sync-and-relay.md).
 
-Source of truth: commit `8a853a5f` (branch `alpha`). All paths are relative
+Source of truth: commit `bbf040e3` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding
@@ -92,8 +92,8 @@ reference decoder ignored such bytes; it never sent any.
 
 | Failure | Reference behaviour | Source |
 |---|---|---|
-| Inbound request: oversize length, short read, bad checksum, decoding error or bytes left over | The stream is dropped with no response. The failure is counted and logged. The peer stays connected | libp2p-request-response 0.30.0 `on_fully_negotiated_inbound`; `RequestResponseEvent::InboundFailure`, `lib/node/request_response_handler/mod.rs:220`-`231` |
-| Outbound request: the response fails the same checks | The request fails. The failure is counted and logged. The peer stays connected; retries are up to the caller ([08](08-sync-and-relay.md)) | `RequestResponseEvent::OutboundFailure`, `lib/node/request_response_handler/mod.rs:207`-`219` |
+| Inbound request: oversize length, short read, bad checksum, decoding error or bytes left over | The stream is dropped with no response. The failure is counted and logged. The peer stays connected | libp2p-request-response 0.30.0 `on_fully_negotiated_inbound`; `RequestResponseEvent::InboundFailure`, `lib/node/request_response_handler/mod.rs:223`-`234` |
+| Outbound request: the response fails the same checks | The request fails. The failure is counted and logged. The peer stays connected; retries are up to the caller ([08](08-sync-and-relay.md)) | `RequestResponseEvent::OutboundFailure`, `lib/node/request_response_handler/mod.rs:210`-`222` |
 | A request that decodes, but its handler fails (for example a share failing the checks of [09](09-limits-and-anti-spam.md), section 4.1) | The peer is disconnected | `run_peer_service`, `lib/service/mod.rs:133`-`138` |
 
 A compatible peer MUST NOT treat a frame it cannot decode as a valid
@@ -641,7 +641,7 @@ A node handles a response only for a request it made on that stream. The
 reference node hands a `WeakShare` or `NotFound` of kind 2 to its weak share
 fetcher, a `CarriedWeakShares` to the share waiting for it, an `OutOfBand` to
 its out-of-band notes, and the rest to `handle_response` (`dispatch_response`,
-`lib/node/request_response_handler/mod.rs:562`-`636`;
+`lib/node/request_response_handler/mod.rs:571`-`645`;
 `lib/node/p2p_message_handlers/mod.rs:417`-`488`), which ignores message
 types it does not expect.
 
@@ -711,7 +711,7 @@ transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
 (`lib/node/messages/tests.rs:134`, `:89`) guard the margin. Carried
 Bitcoin Cash headers take what the share leaves:
 `test_largest_bch_share_block_with_its_carried_header_room_fits_max_message_size`
-(`:1860`).
+(`:1908`).
 
 Lists without a count limit of their own (locators, `Inventory` hashes,
 share transactions in a share block) are bounded only by the frame size.
@@ -724,11 +724,11 @@ Every vector in this section is asserted by a reference test and published
 for porters in `docs/porting/vectors/wire.json` (field names are described
 in the file). The frame vectors are under `frames`, by the name in the first
 column; each is asserted by `wire_vector_<name>` in
-`lib/node/messages/tests.rs` (`:1167` to `:1553`), which builds the message
+`lib/node/messages/tests.rs` (`:1167` to `:1601`), which builds the message
 from the file's `inputs`, frames it with `RawMessage`, checks the frame
 bytes against `frame_hex` and decodes them back to the same message. The
 must-fail vectors are under `must_fail`; each is asserted by
-`wire_vector_must_fail_<name>` (`:1572` to `:1851`), which checks the
+`wire_vector_must_fail_<name>` (`:1620` to `:1899`), which checks the
 decoder refuses the bytes for the reason given. Hashes in the inputs are in
 display order, as the tests write them; on the wire they are reversed.
 
