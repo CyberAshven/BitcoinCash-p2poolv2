@@ -177,8 +177,10 @@ Templates:
       one block's room with the largest coinbase. What does not fit waits for
       the next block. (PR #297: SigChecks are counted at the most a
       transaction's bytes allow, and one transaction of each template may go
-      over what is left; the regtest tests run in blocks as small as
-      chipnet's.)
+      over what is left. In a full block the node's cheapest transactions make
+      way for a payload that pays more than they do together. The regtest
+      tests run in blocks as small as chipnet's, 200 kB, and the full one also
+      at mainnet's 3.2 MB with one-minute blocks and its 32 MB of today.)
 - [x] Publish the plain template at once and the one with payloads when its
       checks are back, beside `relay_templates_learning_prevs`
       (`p2poolv2_lib/src/node/bch_header_feeder.rs`), which already alters and
@@ -188,7 +190,10 @@ Templates:
 - [x] Whole-block proposal whenever the held set or the tip changes; on
       failure, find and drop the payload that fails. (PR #297)
 - [x] On for `template_source = "rpc"` and `"sv2"`, off for `"rpc_light"`
-      (`p2poolv2_lib/src/stratum/work/gbt.rs`). (PR #297)
+      (`p2poolv2_lib/src/stratum/work/gbt.rs`). (PR #297: a Template Provider
+      names neither fees nor SigChecks, so a payload checked alone claims its
+      own fee and no subsidy, none of the provider's transactions makes way,
+      and the room it leaves to the coinbase stays free.)
 
 Protecting 0-conf:
 

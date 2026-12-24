@@ -22,6 +22,7 @@ use p2poolv2_lib::out_of_band::notes::{
     ErrandState, ErrandStatus, NotesStatus, RelayerStatus, Submitted,
 };
 use p2poolv2_lib::out_of_band::payload::{MAX_PACKAGE_TRANSACTIONS, MAX_TRANSACTION_SIZE};
+use p2poolv2_lib::out_of_band::rules::DEFAULT_MAX_INPUTS;
 use p2poolv2_lib::out_of_band::service::{Accepted, OutOfBandStatus, Placed, Refused};
 use p2poolv2_lib::store::mined_payload::PoolIncome;
 
@@ -246,7 +247,8 @@ fn paste_box(transactions: &str) -> Html {
         p.form-note {
             "Several that belong together go in one after another, the parent first, up to "
             (MAX_PACKAGE_TRANSACTIONS) ". Each may have up to " (fmt_count(MAX_TRANSACTION_SIZE as u64))
-            " bytes. Every other coin they spend must be in a block already."
+            " bytes, and all of them together up to " (DEFAULT_MAX_INPUTS) " inputs. Every other coin "
+            "they spend must be in a block already."
         }
     }
 }
@@ -353,8 +355,8 @@ fn ways(notes: &NotesStatus, checked: &Checked) -> Html {
     let swaps = notes.relayers.iter().any(|relayer| relayer.swaps);
     html! {
         (way(Way::Private, "Send it privately", has_key && swaps, html! {
-            "Free. Another miner checks it and announces it with their key. Only that miner learns that "
-            "it came from you."
+            "Free. Another miner checks it and announces it with their key. Only the miners this node asks "
+            "learn that it came from you: one, and a few more only if the first decline."
             @if has_key && !swaps {
                 (warning("No miner connected to this node does so right now. Try again later."))
             }
@@ -769,8 +771,8 @@ fn questions(view: &TransactionView) -> Html {
 fn operators_questions() -> Html {
     html! {
         (question("Who sees it before it is mined?", html! {
-            "Every node of the pool, and anyone can run one. Sent privately, only the miner who announces "
-            "it learns that it came from you. The coins it spends still show whose they are."
+            "Every node of the pool, and anyone can run one. Sent privately, only the miners this node asks "
+            "learn that it came from you. The coins it spends still show whose they are."
         }))
         (question("I do not mine. Can I use this?", html! {
             "Yes. Pay a miner who announces it, or put it in an envelope: both are under \"Other ways\" "
@@ -798,7 +800,8 @@ fn visitors_here(notes: &NotesStatus) -> Html {
                 "Someone who does not mine pays you " (fmt_sats(price)) ". "
             } @else {
                 "Someone who does not mine needs an envelope, unless you set a price: " code { "relay_price" }
-                " under " code { "[out_of_band]" } ". "
+                " and " code { "relay_address" } " under " code { "[out_of_band]" } ", beside "
+                code { "share_key_path" } ". "
             }
             @if relaying.is_some() {
                 "Your mining key announces what they send, and what fails uses up its misses: at most half of "

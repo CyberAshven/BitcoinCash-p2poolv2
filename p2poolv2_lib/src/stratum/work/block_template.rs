@@ -59,6 +59,13 @@ pub struct TemplateTransaction {
     pub weight: u32,
 }
 
+impl TemplateTransaction {
+    /// Its bytes in a block, which `data` lists in hex.
+    pub(crate) fn size(&self) -> u64 {
+        self.data.len() as u64 / 2
+    }
+}
+
 /// Template fields shared by Bitcoin Core and BCHN. BCH has no block weight.
 #[derive(Debug, Deserialize, Serialize, Clone)]
 pub struct BlockTemplate<T = TemplateTransaction> {
@@ -169,8 +176,12 @@ impl BlockTemplate {
     /// The block subsidy this template's coinbase may claim: its
     /// `coinbasevalue` less the fees of the transactions it lists. Zero if
     /// the listed fees are more than the coinbase value, which a node never
-    /// sends.
+    /// sends, and for a Template Provider's template: the provider does not
+    /// say which part of the value is fees.
     pub fn subsidy(&self) -> u64 {
+        if self.provided.is_some() {
+            return 0;
+        }
         let fees = self.transactions.iter().fold(0u64, |fees, transaction| {
             fees.saturating_add(transaction.fee)
         });
@@ -211,8 +222,9 @@ impl BlockTemplate {
     /// mark, or whose nBits are already `bits`.
     ///
     /// A block found on it goes to the node over RPC, never back to a
-    /// Template Provider: `SubmitSolution` carries no nBits, so the provider
-    /// would rebuild the block with ASERT's.
+    /// Template Provider ([`ProvidedTemplate::changed`]): `SubmitSolution`
+    /// carries no nBits, so the provider would rebuild the block with
+    /// ASERT's.
     pub fn past_min_difficulty_mark(&self, bits: CompactTarget) -> Option<Self> {
         let Some(MinDifficultyMark::Until(mark)) = self.min_difficulty_mark else {
             return None;
@@ -224,7 +236,7 @@ impl BlockTemplate {
         variant.bits = format!("{:08x}", bits.to_consensus());
         variant.target = hex::encode(Target::from_compact(bits).to_be_bytes());
         variant.mintime = variant.mintime.max(mark.saturating_add(1));
-        variant.provided = None;
+        variant.provided = self.provided.as_ref().map(ProvidedTemplate::changed);
         variant.bound_by_min_difficulty_mark(MinDifficultyMark::After(mark));
         Some(variant)
     }
@@ -333,7 +345,7 @@ impl BlockTemplate {
         self.transactions
             .iter()
             .try_fold(prefix_size, |size, transaction| {
-                size.checked_add(transaction.data.len() as u64 / 2)
+                size.checked_add(transaction.size())
             })
     }
 
@@ -377,6 +389,22 @@ impl BlockTemplate {
     /// the block. A template whose fees are more than its coinbase value is
     /// therefore never trimmed.
     pub(crate) fn without_cheapest_transactions(&self, bytes: u64) -> Option<BlockTemplate> {
+        let cheapest = self.cheapest_first()?;
+        let (mut freed, mut count) = (0u64, 0usize);
+        while freed < bytes {
+            freed = freed.saturating_add(self.transactions[*cheapest.get(count)?].size());
+            count += 1;
+        }
+        Some(self.without_transactions(&cheapest[..count]))
+    }
+
+    /// The order this template's transactions make room in, as indexes into
+    /// them: first the one with the lowest fee per byte among those no other
+    /// transaction spends, then the same of the rest, and so on. Dropping
+    /// the first few therefore never keeps a transaction without the parent
+    /// it spends. `None` for a template that is never trimmed
+    /// ([`Self::without_cheapest_transactions`]).
+    pub(crate) fn cheapest_first(&self) -> Option<Vec<usize>> {
         if self.light.is_some() || self.provided.is_some() {
             return None;
         }
@@ -420,59 +448,62 @@ impl BlockTemplate {
             parents.push(spent);
         }
 
-        let size = |index: usize| self.transactions[index].data.len() as u64 / 2;
+        let leaf = |index: usize| {
+            let transaction = &self.transactions[index];
+            CheapestFirst::new(index, transaction.fee, transaction.size())
+        };
         let mut leaves: std::collections::BinaryHeap<CheapestFirst> = (0..count)
             .filter(|index| children[*index] == 0)
-            .map(|index| CheapestFirst::new(index, self.transactions[index].fee, size(index)))
+            .map(leaf)
             .collect();
-        let mut dropped = vec![false; count];
-        let (mut freed, mut dropped_fees) = (0u64, 0u64);
-        while freed < bytes {
-            let leaf = leaves.pop()?;
-            dropped[leaf.index] = true;
-            freed = freed.saturating_add(leaf.size);
-            dropped_fees = dropped_fees.checked_add(leaf.fee)?;
-            for parent in &parents[leaf.index] {
+        let mut cheapest = Vec::with_capacity(count);
+        while let Some(CheapestFirst { index, .. }) = leaves.pop() {
+            cheapest.push(index);
+            for parent in &parents[index] {
                 children[*parent] -= 1;
                 if children[*parent] == 0 {
-                    leaves.push(CheapestFirst::new(
-                        *parent,
-                        self.transactions[*parent].fee,
-                        size(*parent),
-                    ));
+                    leaves.push(leaf(*parent));
                 }
             }
         }
+        Some(cheapest)
+    }
 
-        let mut new_position = vec![0u32; count];
+    /// This template without the transactions at the indexes `dropped`,
+    /// the first few of [`Self::cheapest_first`]. The others keep their
+    /// order, `depends` is renumbered, and the coinbase value loses the
+    /// dropped fees.
+    pub(crate) fn without_transactions(&self, dropped: &[usize]) -> BlockTemplate {
+        let mut is_dropped = vec![false; self.transactions.len()];
+        let mut trimmed = self.clone();
+        for index in dropped {
+            is_dropped[*index] = true;
+            let fee = self.transactions[*index].fee;
+            trimmed.coinbasevalue = trimmed.coinbasevalue.saturating_sub(fee);
+        }
+        let mut new_position = vec![0u32; is_dropped.len()];
         let mut kept = 0u32;
-        for (index, position) in new_position.iter_mut().enumerate() {
-            if !dropped[index] {
+        for (position, is_dropped) in new_position.iter_mut().zip(&is_dropped) {
+            if !is_dropped {
                 kept += 1;
                 *position = kept;
             }
         }
-        let mut trimmed = self.clone();
-        trimmed.coinbasevalue = self.coinbasevalue.checked_sub(dropped_fees)?;
-        trimmed.transactions = self
+        let mut is_kept = is_dropped.iter().map(|is_dropped| !is_dropped);
+        trimmed
             .transactions
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !dropped[*index])
-            .map(|(_, transaction)| {
-                let mut transaction = transaction.clone();
-                transaction.depends = transaction
-                    .depends
-                    .iter()
-                    .filter_map(|depend| {
-                        let old = usize::try_from(*depend).ok()?.checked_sub(1)?;
-                        new_position.get(old).copied().filter(|new| *new != 0)
-                    })
-                    .collect();
-                transaction
-            })
-            .collect();
-        Some(trimmed)
+            .retain(|_| is_kept.next().unwrap_or(true));
+        for transaction in &mut trimmed.transactions {
+            transaction.depends = transaction
+                .depends
+                .iter()
+                .filter_map(|depend| {
+                    let old = usize::try_from(*depend).ok()?.checked_sub(1)?;
+                    new_position.get(old).copied().filter(|new| *new != 0)
+                })
+                .collect();
+        }
+        trimmed
     }
 
     /// Check the final size of an already validated BCH template with its coinbase.
@@ -1098,6 +1129,21 @@ mod tests {
                 .coinbasevalue,
             1_000
         );
+    }
+
+    /// A Template Provider lists no fees, so its coinbase value says nothing
+    /// about the subsidy, and none of its transactions is dropped.
+    #[test]
+    fn a_providers_template_tells_no_subsidy_and_is_never_trimmed() {
+        let mut template = template_with(vec![paying(bch_template_transaction(1), 0)]);
+        template.sizelimit = 81;
+        let coinbase = test_coinbase_transaction(1);
+        assert_eq!(template.subsidy(), template.coinbasevalue);
+        assert!(template.bch_block_excess(&coinbase, 0).is_some());
+        template.provided = Some(ProvidedTemplate::disconnected());
+        assert_eq!(template.subsidy(), 0);
+        assert_eq!(template.bch_block_excess(&coinbase, 0), None);
+        assert!(template.without_cheapest_transactions(0).is_none());
     }
 
     /// A light template lists no transactions to drop and is never trimmed.

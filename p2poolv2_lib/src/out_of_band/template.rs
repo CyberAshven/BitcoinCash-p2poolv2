@@ -6,13 +6,15 @@
 //!
 //! Payloads go in by priority ([`HeldPayload::cmp_priority`]) while they fit
 //! one block's room: a count, a total check time, the block size limit
-//! less what BCHN keeps for the coinbase, and the block's SigChecks. A
-//! payload that does not fit waits for the next block; it is never
-//! refused for being slow, or for being big while a block can hold it. One
-//! that takes longer to check than the whole room allows goes in alone,
+//! less what BCHN keeps for the coinbase, and the block's SigChecks. In a
+//! block the node's own transactions fill, the cheapest of them make way for
+//! a payload that pays more than they do together, as they would for one the
+//! node relayed. A payload that does not fit waits for the next block; it is
+//! never refused for being slow, or for being big while a block can hold it.
+//! One that takes longer to check than the whole room allows goes in alone,
 //! once none pays better. The template's transactions and the payloads' are
 //! then listed in canonical order, and the coinbase value grows by the
-//! payloads' fees.
+//! payloads' fees less those of the transactions that made way.
 //!
 //! How many SigChecks a payload runs no node tells, so it is counted at the
 //! most its bytes allow ([`most_sig_checks`]), often far too many. One
@@ -21,14 +23,17 @@
 //! ([`Filled::tried`]).
 
 use crate::out_of_band::held::HeldPayload;
+use crate::out_of_band::payload::Payload;
 use crate::out_of_band::proposal::ctor_key;
 use crate::shares::bch_script::MAX_TX_SIGCHECKS;
+use crate::stratum::sv2::ProvidedTemplate;
 use crate::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
 use bitcoin::block::Header;
 use bitcoin::consensus::encode::{VarInt, serialize_hex};
 use bitcoin::{OutPoint, Transaction, Txid};
 use std::collections::HashSet;
 use std::time::Duration;
+use tracing::debug;
 
 /// Bytes of an input beside its unlocking script that count towards what its
 /// scripts may cost: BCHN's `INPUT_SCRIPT_SIZE_FIXED_CREDIT`
@@ -93,7 +98,116 @@ fn most_sig_checks(transaction: &Transaction) -> u64 {
 pub fn largest_payload(template: &BlockTemplate) -> u64 {
     template
         .sizelimit
-        .saturating_sub(Header::SIZE as u64 + COINBASE_RESERVE + 1)
+        .saturating_sub(empty_block_size(template) + 1)
+}
+
+/// Bytes of a block on `template` before any transaction and their count:
+/// the header and the coinbase's room, [`COINBASE_RESERVE`] or what a
+/// Template Provider was asked to leave.
+fn empty_block_size(template: &BlockTemplate) -> u64 {
+    let coinbase_room = template
+        .provided
+        .as_ref()
+        .map_or(COINBASE_RESERVE, ProvidedTemplate::coinbase_room);
+    Header::SIZE as u64 + coinbase_room
+}
+
+/// The node's own transactions of a template, public ones all.
+struct Public<'a> {
+    template: &'a BlockTemplate,
+    txids: HashSet<Txid>,
+    /// The coins they spend.
+    coins: HashSet<OutPoint>,
+    /// Their bytes.
+    size: u64,
+    /// The SigChecks they leave for payloads.
+    sig_checks_left: u64,
+    /// Their indexes, cheapest first, worked out once a payload needs room.
+    /// Empty when none of them ever makes way.
+    cheapest: Option<Vec<usize>>,
+    /// How many of `cheapest` made way for payloads.
+    gone: usize,
+}
+
+/// The transactions that make way for one payload.
+#[derive(Default)]
+struct Way {
+    count: usize,
+    size: u64,
+    fees: u64,
+    sig_checks: u64,
+}
+
+impl<'a> Public<'a> {
+    fn of(template: &'a BlockTemplate) -> Self {
+        let mut public = Self {
+            template,
+            txids: HashSet::new(),
+            coins: HashSet::new(),
+            size: 0,
+            sig_checks_left: 0,
+            cheapest: None,
+            gone: 0,
+        };
+        // A Template Provider tells no SigChecks, so its transactions are
+        // counted at the most their bytes allow, as a payload's are.
+        let is_provided = template.provided.is_some();
+        let mut sig_checks: u64 = 0;
+        for transaction in &template.transactions {
+            if let Ok(txid) = transaction.txid.parse::<Txid>() {
+                public.txids.insert(txid);
+            }
+            let mut listed = u64::from(transaction.sigops);
+            if let Ok(decoded) = Transaction::try_from(transaction) {
+                if is_provided {
+                    listed = most_sig_checks(&decoded);
+                }
+                let spent = decoded.input.iter().map(|input| input.previous_output);
+                public.coins.extend(spent);
+            }
+            sig_checks += listed;
+            public.size += transaction.size();
+        }
+        // That count is often far too high, so one payload is tried even
+        // when it takes up the whole block.
+        let least = u64::from(is_provided);
+        public.sig_checks_left = template.sigoplimit.saturating_sub(sig_checks).max(least);
+        public
+    }
+
+    /// Whether one of them is in `payload` or spends a coin that it spends.
+    fn conflicts_with(&self, payload: &Payload) -> bool {
+        payload.txids().iter().any(|txid| self.txids.contains(txid))
+            || payload.spends().any(|coin| self.coins.contains(&coin))
+    }
+
+    /// The cheapest of those left that free `bytes`, or `None` when they pay
+    /// `fee` or more together, or are not enough.
+    fn way(&mut self, bytes: u64, fee: u64) -> Option<Way> {
+        let mut way = Way::default();
+        if bytes == 0 {
+            return Some(way);
+        }
+        let template = self.template;
+        let cheapest = self
+            .cheapest
+            .get_or_insert_with(|| template.cheapest_first().unwrap_or_default());
+        while way.size < bytes {
+            let index = *cheapest.get(self.gone + way.count)?;
+            let transaction = &template.transactions[index];
+            way.count += 1;
+            way.size += transaction.size();
+            way.fees = way.fees.saturating_add(transaction.fee);
+            way.sig_checks += u64::from(transaction.sigops);
+        }
+        (way.fees < fee).then_some(way)
+    }
+
+    /// The template without those that made way.
+    fn left(&self) -> BlockTemplate {
+        let gone = &self.cheapest.as_deref().unwrap_or_default()[..self.gone];
+        self.template.without_transactions(gone)
+    }
 }
 
 /// What [`with_payloads`] did with a template.
@@ -107,7 +221,8 @@ pub struct Filled {
     /// coin they spend, or holds one of their transactions. The node's
     /// mempool has the public spend, and the public mempool wins.
     pub conflicting: Vec<Txid>,
-    /// The SigChecks the template's own transactions leave for payloads.
+    /// The SigChecks the template's own transactions, those that did not
+    /// make way, leave for payloads.
     pub sig_checks_left: u64,
     /// The payload of `included` that may run more SigChecks than were left
     /// for it, and how many those were. Only the node's check of the whole
@@ -121,7 +236,8 @@ pub struct Filled {
 ///
 /// A Template Provider's template with payloads goes to the node over RPC
 /// when a block is found on it, never back to the provider, which does not
-/// know them.
+/// know them. None of its own transactions makes way, since the provider
+/// does not say what they pay.
 pub fn with_payloads(
     template: &BlockTemplate,
     held: &[&HeldPayload],
@@ -130,24 +246,12 @@ pub fn with_payloads(
     if template.light.is_some() {
         return None;
     }
-    let mut template_txids: HashSet<Txid> = HashSet::new();
-    let mut template_coins: HashSet<OutPoint> = HashSet::new();
-    let mut size = Header::SIZE as u64 + COINBASE_RESERVE;
-    let mut public_sig_checks: u64 = 0;
-    for transaction in &template.transactions {
-        if let Ok(txid) = transaction.txid.parse::<Txid>() {
-            template_txids.insert(txid);
-        }
-        if let Ok(decoded) = Transaction::try_from(transaction) {
-            template_coins.extend(decoded.input.iter().map(|input| input.previous_output));
-        }
-        size += transaction.data.len() as u64 / 2;
-        public_sig_checks += u64::from(transaction.sigops);
-    }
-    let sig_checks_left = template.sigoplimit.saturating_sub(public_sig_checks);
+    let mut public = Public::of(template);
+    let mut size = empty_block_size(template) + public.size;
+    let mut count = template.transactions.len();
+    let mut sig_checks_left = public.sig_checks_left;
     let mut left = sig_checks_left;
     let mut tried = None;
-    let mut count = template.transactions.len() as u64;
     let mut included = Vec::new();
     let mut conflicting = Vec::new();
     let mut check_time = Duration::ZERO;
@@ -155,53 +259,48 @@ pub fn with_payloads(
     let mut added: Vec<TemplateTransaction> = Vec::new();
     for payload in held {
         let id = payload.payload.id();
-        if payload
-            .payload
-            .txids()
-            .iter()
-            .any(|txid| template_txids.contains(txid))
-            || payload
-                .payload
-                .spends()
-                .any(|coin| template_coins.contains(&coin))
-        {
+        // Those that made way count too: the public mempool wins.
+        if public.conflicts_with(&payload.payload) {
             conflicting.push(id);
             continue;
         }
-        if included.len() >= room.max_payloads {
+        let new_check_time = check_time + payload.check_time;
+        let is_too_slow = !included.is_empty() && new_check_time > room.max_check_time;
+        if included.len() >= room.max_payloads || is_too_slow {
             continue;
         }
-        let transactions = payload.payload.transactions().len() as u64;
-        let new_count = count + transactions;
-        // The header, the coinbase's room and every transaction; the
-        // transaction count's own bytes are added in the check below.
+        let new_count = count + payload.payload.transactions().len();
+        // The header, the coinbase's room and every transaction; the bytes
+        // of their count, with the coinbase, come on top.
         let new_size = size + payload.payload.size();
+        let needed = new_size + VarInt(new_count as u64 + 1).size() as u64;
+        let Some(way) = public.way(needed.saturating_sub(template.sizelimit), payload.fee) else {
+            continue;
+        };
         let sig_checks: u64 = payload
             .payload
             .transactions()
             .iter()
             .map(most_sig_checks)
             .sum();
+        let left_for_it = left + way.sig_checks;
         // It is tried with what is left, unless that was too little before.
-        let is_tried = sig_checks > left;
-        let new_check_time = check_time + payload.check_time;
-        let is_too_slow = !included.is_empty() && new_check_time > room.max_check_time;
-        if new_size + VarInt(new_count + 1).size() as u64 > template.sizelimit
-            || (is_tried && left <= payload.sig_checks_over)
-            || is_too_slow
-        {
+        let is_tried = sig_checks > left_for_it;
+        if is_tried && left_for_it <= payload.sig_checks_over {
             continue;
         }
         let Some(new_fees) = fees.checked_add(payload.fee) else {
             continue;
         };
-        count = new_count;
-        size = new_size;
+        public.gone += way.count;
+        count = new_count - way.count;
+        size = new_size - way.size;
+        sig_checks_left += way.sig_checks;
         if is_tried {
-            tried = Some((id, left));
+            tried = Some((id, left_for_it));
         }
         // One that is tried leaves nothing, so no other is.
-        left = left.saturating_sub(sig_checks);
+        left = left_for_it.saturating_sub(sig_checks);
         check_time = new_check_time;
         fees = new_fees;
         included.push(id);
@@ -231,7 +330,15 @@ pub fn with_payloads(
     if included.is_empty() && conflicting.is_empty() {
         return None;
     }
-    let mut filled = template.clone();
+    let mut filled = public.left();
+    if public.gone > 0 {
+        debug!(
+            "{} of the node's {} transactions, paying {} sat, make way for held payloads that pay more",
+            public.gone,
+            template.transactions.len(),
+            template.coinbasevalue - filled.coinbasevalue
+        );
+    }
     if !included.is_empty() {
         filled.transactions.extend(added);
         filled.transactions.sort_by_cached_key(|transaction| {
@@ -244,7 +351,7 @@ pub fn with_payloads(
             transaction.depends.clear();
         }
         filled.coinbasevalue = filled.coinbasevalue.saturating_add(fees);
-        filled.provided = None;
+        filled.provided = template.provided.as_ref().map(ProvidedTemplate::changed);
     }
     Some(Filled {
         template: filled,

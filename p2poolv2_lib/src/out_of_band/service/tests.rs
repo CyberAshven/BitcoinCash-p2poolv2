@@ -8,6 +8,7 @@ use crate::out_of_band::test_support::{
     coin, commit_tx, other_script, p2pkh_unlock, signed, signing_key, small_template, template, tx,
     tx_with,
 };
+use crate::stratum::sv2::ProvidedTemplate;
 use async_trait::async_trait;
 use bitcoin::consensus::serialize;
 use bitcoin::{Block, ScriptBuf, Transaction};
@@ -315,6 +316,32 @@ async fn a_payload_is_checked_held_and_sent_in_the_template() {
     );
     assert_eq!(plain.subsidy(), 312_500_000);
     assert_eq!(service.status().in_work, 1);
+}
+
+/// What a Template Provider's coinbase value has in fees it does not say, so
+/// a payload alone claims its own fee and nothing more: with the public fees
+/// on top the node would call it invalid.
+#[tokio::test]
+async fn a_payload_on_a_providers_template_claims_its_own_fee_alone() {
+    let node = Arc::new(FakeNode::default().with_coin(coin(1, 0), COIN_VALUE));
+    let (mut service, mut received) = service(Arc::clone(&node));
+    let mut provided = template(&[(tx(&[coin(2, 0)], &[1_000]), 700)]);
+    provided.transactions[0].fee = 0;
+    provided.provided = Some(ProvidedTemplate::disconnected());
+    service
+        .on_template_command(NotifyCmd::SendToAll {
+            template: Arc::new(provided.clone()),
+        })
+        .await;
+    sent(&mut received);
+
+    let accepted = submit(&mut service, &tx(&[coin(1, 0)], &[1_000]))
+        .await
+        .unwrap();
+    assert_eq!(
+        *node.claims.lock().unwrap(),
+        vec![accepted.fee, provided.coinbasevalue + accepted.fee]
+    );
 }
 
 #[tokio::test]

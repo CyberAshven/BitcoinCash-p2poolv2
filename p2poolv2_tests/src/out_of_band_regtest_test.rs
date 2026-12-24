@@ -62,7 +62,7 @@ use p2poolv2_lib::out_of_band::node::RpcOutOfBandNode;
 use p2poolv2_lib::out_of_band::notes::{Announce, ErrandState};
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::proof::{DEFAULT_PROOF_MESSAGE, DoubleSpendProof, send_proofs};
-use p2poolv2_lib::out_of_band::proposal::{canonical_order, proposal_block};
+use p2poolv2_lib::out_of_band::proposal::{canonical_order, ctor_key, proposal_block};
 use p2poolv2_lib::out_of_band::rules::{DEFAULT_MAX_INPUTS, SIGHASH_UTXOS};
 use p2poolv2_lib::out_of_band::service::{
     News, OutOfBandCmd, OutOfBandHandle, OutOfBandSettings, Placed, Refused, run_out_of_band,
@@ -73,7 +73,7 @@ use p2poolv2_lib::shares::bch_schnorr;
 use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_lib::shares::share_block::ShareBlock;
 use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
-use p2poolv2_lib::stratum::work::block_template::BlockTemplate;
+use p2poolv2_lib::stratum::work::block_template::{BlockTemplate, TemplateTransaction};
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
 use p2poolv2_lib::test_utils::{TRADE_BUYER_SECRET_KEY, TRADE_SELLER_SECRET_KEY};
 use serde_json::json;
@@ -1886,6 +1886,130 @@ async fn node_regtest_out_of_band_mines_large_scripts_in_a_small_block() {
         .await;
         assert_eq!(change["confirmations"], 1);
     }
+}
+
+/// A spend of `coin`, worth `value`, with `data` bytes of data, paying `fee`.
+fn data_spend(coin: OutPoint, value: u64, data: usize, fee: u64) -> Transaction {
+    let data = PushBytesBuf::try_from(vec![0x6f; data]).unwrap();
+    spend(
+        coin,
+        vec![
+            TxOut {
+                value: Amount::ZERO,
+                script_pubkey: Builder::new()
+                    .push_opcode(OP_RETURN)
+                    .push_slice(data)
+                    .into_script(),
+            },
+            TxOut {
+                value: Amount::from_sat(value - fee),
+                script_pubkey: anyone_can_spend(),
+            },
+        ],
+    )
+}
+
+/// A block of `size_limit` bytes and `sig_checks` that as many public
+/// transactions fill as fit it, each with `data` bytes of data, as in a flood
+/// of them: the cheapest makes way for a held one that pays more, the others
+/// stay, and the node takes the block.
+async fn takes_the_place_of_the_cheapest(size_limit: u64, sig_checks: u64, data: usize) {
+    let node = regtest_node();
+    let info = call(&node, "getblockchaininfo", Vec::new()).await;
+    assert_eq!(info["chain"], "regtest");
+    mine(&node, 1).await;
+    let count = usize::try_from(size_limit).unwrap() / (data + 1_000);
+    let (coins, value) = many_coins(&node, vec![anyone_can_spend(); count + 1]).await;
+    let (held_coin, public_coins) = coins.split_last().unwrap();
+    // One satoshi for each byte of data, and a little more for each next one.
+    let public: Vec<(Transaction, u64)> = public_coins
+        .iter()
+        .enumerate()
+        .map(|(index, &coin)| {
+            let fee = (data + 1_000 * index) as u64;
+            (data_spend(coin, value, data, fee), fee)
+        })
+        .collect();
+
+    let (handle, input, mut output) = start_service(None);
+    let next = next_block(&node).await;
+    let mut full = template_on(&next);
+    full.sizelimit = size_limit;
+    full.sigoplimit = sig_checks;
+    full.coinbasevalue += public.iter().map(|(_, fee)| fee).sum::<u64>();
+    let listed = public.iter().map(|(transaction, fee)| {
+        let txid = transaction.compute_txid().to_string();
+        TemplateTransaction {
+            data: serialize_hex(transaction),
+            txid: txid.clone(),
+            hash: txid,
+            depends: Vec::new(),
+            fee: *fee,
+            sigops: 0,
+            weight: 0,
+        }
+    });
+    full.transactions = listed.collect();
+    full.transactions
+        .sort_by_cached_key(|listed| ctor_key(&listed.txid.parse().unwrap()));
+    let full = Arc::new(full);
+    input
+        .send(NotifyCmd::SendToAll {
+            template: Arc::clone(&full),
+        })
+        .await
+        .unwrap();
+    received(&mut output).await;
+
+    let fee = fee_for(value);
+    let payload = data_spend(*held_coin, value, data * 9 / 10, fee);
+    handle
+        .submit(vec![serialize(&payload)], Route::Local)
+        .await
+        .unwrap();
+    let NotifyCmd::SendToAll { template: filled } = received(&mut output).await else {
+        panic!("expected a job with the payload");
+    };
+    let (cheapest, cheapest_fee) = &public[0];
+    assert_eq!(filled.transactions.len(), public.len());
+    assert_eq!(
+        filled.coinbasevalue,
+        full.coinbasevalue + fee - cheapest_fee
+    );
+    mine_job(&node, &next, &filled, None).await;
+    let change = |transaction: &Transaction| {
+        let txid = json!(transaction.compute_txid().to_string());
+        call(&node, "gettxout", vec![txid, json!(1), json!(false)])
+    };
+    assert_eq!(change(&payload).await["confirmations"], 1);
+    assert_eq!(change(&public[1].0).await["confirmations"], 1);
+    assert!(
+        change(cheapest).await.is_null(),
+        "it waits for a next block"
+    );
+}
+
+/// In a block as small as chipnet's.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_a_better_paid_one_goes_into_a_full_small_block() {
+    takes_the_place_of_the_cheapest(200_000, 1_418, 60_000).await;
+}
+
+/// In the smallest block mainnet has once it mines one a minute.
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_a_better_paid_one_goes_into_a_full_3_mb_block() {
+    takes_the_place_of_the_cheapest(3_200_000, 22_695, 990_000).await;
+}
+
+/// In a block as large as mainnet's, the node's own limit. An unoptimised
+/// build is too slow for the ten seconds a check may take.
+#[cfg(not(debug_assertions))]
+#[tokio::test]
+#[ignore = "needs a regtest node: set P2POOL_TEST_NODE_RPC_URL"]
+async fn node_regtest_out_of_band_a_better_paid_one_goes_into_a_full_32_mb_block() {
+    takes_the_place_of_the_cheapest(32_000_000, 226_950, 990_000).await;
 }
 
 /// When a reorganisation takes a block carrying a mined payload off the

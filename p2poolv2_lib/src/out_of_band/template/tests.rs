@@ -209,6 +209,187 @@ fn the_block_size_limit_takes_a_payload_that_fits_exactly_and_not_one_byte_more(
     assert!(with_payloads(&base, &[&payload], Room::default()).is_none());
 }
 
+/// A block that `transactions` fill but for `spare` bytes.
+fn full_template(transactions: &[(Transaction, u64)], spare: u64) -> BlockTemplate {
+    let mut full = template(transactions);
+    let size: u64 = full
+        .transactions
+        .iter()
+        .map(TemplateTransaction::size)
+        .sum();
+    full.sizelimit = Header::SIZE as u64 + COINBASE_RESERVE + 1 + size + spare;
+    full
+}
+
+/// Three public transactions of the same size, paying 100, 300 and 200.
+fn three_public() -> [(Transaction, u64); 3] {
+    [(1, 100), (2, 300), (3, 200)].map(|(seed, fee)| (tx(&[coin(seed, 0)], &[1_000]), fee))
+}
+
+/// A payload as large as each of [`three_public`], paying `fee`.
+fn as_large(seed: u8, fee: u64) -> HeldPayload {
+    let transactions = vec![tx(&[coin(seed, 0)], &[1_000])];
+    held(transactions, fee, Route::Note, seed.into())
+}
+
+/// Whether `filled` still has `transaction`.
+fn has(filled: &Filled, transaction: &Transaction) -> bool {
+    txids(&filled.template).contains(&transaction.compute_txid().to_string())
+}
+
+#[test]
+fn a_full_block_takes_a_payload_in_place_of_what_pays_one_satoshi_less() {
+    let public = three_public();
+    let base = full_template(&public, 0);
+    assert!(with_payloads(&base, &[&as_large(4, 100)], Room::default()).is_none());
+    let payload = as_large(4, 101);
+    let filled = with_payloads(&base, &[&payload], Room::default()).unwrap();
+    assert_eq!(filled.included, vec![payload.payload.id()]);
+    assert_eq!(filled.template.coinbasevalue, base.coinbasevalue + 1);
+    assert_eq!(filled.template.transactions.len(), 3);
+    assert!(!has(&filled, &public[0].0));
+    assert!(has(&filled, &public[1].0) && has(&filled, &public[2].0));
+    assert!(filled.template.validate_bch().is_ok());
+}
+
+#[test]
+fn public_transactions_make_way_only_for_the_bytes_that_are_missing() {
+    let public = three_public();
+    let payload = as_large(4, 301);
+    let size = payload.payload.size();
+    let left = |spare: u64| {
+        let base = full_template(&public, spare);
+        let filled = with_payloads(&base, &[&payload], Room::default()).unwrap();
+        let fees = filled.template.coinbasevalue - 312_500_000;
+        (filled.template.transactions.len(), fees)
+    };
+    assert_eq!(left(size), (4, 600 + 301));
+    assert_eq!(left(size - 1), (3, 500 + 301));
+    // One byte more than one of them has takes the two cheapest: 300.
+    let mut larger = held(
+        vec![tx_with(&[coin(4, 0)], &p2pkh_unlock(0x41), &[1_000], 1)],
+        301,
+        Route::Note,
+        0,
+    );
+    assert!(larger.payload.size() > size && larger.payload.size() <= 2 * size);
+    let base = full_template(&public, 0);
+    let filled = with_payloads(&base, &[&larger], Room::default()).unwrap();
+    assert_eq!(filled.template.transactions.len(), 2);
+    assert_eq!(filled.template.coinbasevalue, base.coinbasevalue + 1);
+    larger.fee = 300;
+    assert!(with_payloads(&base, &[&larger], Room::default()).is_none());
+}
+
+#[test]
+fn each_payload_has_to_beat_the_cheapest_that_are_left() {
+    let public = three_public();
+    let base = full_template(&public, 0);
+    let payloads = [as_large(4, 500), as_large(5, 201), as_large(6, 200)];
+    let refs: Vec<&HeldPayload> = payloads.iter().collect();
+    let filled = with_payloads(&base, &refs, Room::default()).unwrap();
+    let taken = [payloads[0].payload.id(), payloads[1].payload.id()];
+    assert_eq!(filled.included, taken);
+    assert_eq!(filled.template.coinbasevalue, 312_500_000 + 300 + 701);
+}
+
+#[test]
+fn a_public_parent_does_not_make_way_before_its_child() {
+    let parent = tx(&[coin(1, 0)], &[1_000]);
+    let child = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[900]);
+    let other = tx(&[coin(2, 0)], &[1_000]);
+    let base = full_template(
+        &[
+            (parent.clone(), 0),
+            (child.clone(), 1_000),
+            (other.clone(), 50),
+        ],
+        0,
+    );
+    let filled = with_payloads(&base, &[&as_large(4, 900)], Room::default()).unwrap();
+    assert!(has(&filled, &parent) && has(&filled, &child));
+    assert!(!has(&filled, &other));
+}
+
+#[test]
+fn a_payload_conflicts_with_a_public_transaction_that_makes_way_too() {
+    let public = three_public();
+    let base = full_template(&public, 0);
+    let payload = as_large(4, 5_000);
+    let rival = held(vec![tx(&[coin(1, 0)], &[900])], 4_000, Route::Note, 1);
+    let filled = with_payloads(&base, &[&payload, &rival], Room::default()).unwrap();
+    assert!(!has(&filled, &public[0].0));
+    assert_eq!(filled.included, vec![payload.payload.id()]);
+    assert_eq!(filled.conflicting, vec![rival.payload.id()]);
+}
+
+#[test]
+fn what_makes_way_leaves_its_sig_checks_too() {
+    let mut base = full_template(&three_public(), 0);
+    base.sigoplimit = 3;
+    let payload = as_large(4, 101);
+    let filled = with_payloads(&base, &[&payload], Room::default()).unwrap();
+    assert_eq!(filled.sig_checks_left, 1);
+    assert_eq!(filled.tried, Some((payload.payload.id(), 1)));
+    // One SigCheck that is not enough: it waits, and nothing makes way.
+    let mut over = payload;
+    over.sig_checks_over = 1;
+    assert!(with_payloads(&base, &[&over], Room::default()).is_none());
+}
+
+/// A Template Provider's template: no fee and no SigChecks listed.
+fn provided(transactions: &[(Transaction, u64)]) -> BlockTemplate {
+    let mut provided = template(transactions);
+    for transaction in &mut provided.transactions {
+        transaction.fee = 0;
+        transaction.sigops = 0;
+    }
+    provided.provided = Some(ProvidedTemplate::disconnected());
+    provided
+}
+
+#[test]
+fn a_providers_transactions_never_make_way_and_its_coinbase_room_stays_free() {
+    let payload = as_large(4, 1_000_000);
+    let mut base = provided(&three_public());
+    let size: u64 = base
+        .transactions
+        .iter()
+        .map(TemplateTransaction::size)
+        .sum();
+    let room = Header::SIZE as u64 + 65_535 + 1;
+    base.sizelimit = room + size + payload.payload.size();
+    let filled = with_payloads(&base, &[&payload], Room::default()).unwrap();
+    assert_eq!(filled.template.transactions.len(), 4);
+    assert_eq!(
+        filled.template.coinbasevalue,
+        base.coinbasevalue + 1_000_000
+    );
+    // Still a provider's: the coinbase drops none of its transactions.
+    assert!(filled.template.without_cheapest_transactions(1).is_none());
+    base.sizelimit -= 1;
+    assert!(with_payloads(&base, &[&payload], Room::default()).is_none());
+    base.sizelimit = 200_000;
+    assert_eq!(largest_payload(&base), 200_000 - room);
+}
+
+#[test]
+fn a_providers_transactions_count_the_most_sig_checks_their_bytes_allow() {
+    let mut base = provided(&three_public()[..1]);
+    let payload = as_large(4, 1_000);
+    let filled = |base: &BlockTemplate| with_payloads(base, &[&payload], Room::default()).unwrap();
+    base.sigoplimit = 8;
+    assert_eq!(
+        (filled(&base).sig_checks_left, filled(&base).tried),
+        (4, None)
+    );
+    base.sigoplimit = 7;
+    assert_eq!(filled(&base).tried, Some((payload.payload.id(), 3)));
+    // Counted out, one payload is tried still: the count may be too high.
+    base.sigoplimit = 4;
+    assert_eq!(filled(&base).tried, Some((payload.payload.id(), 1)));
+}
+
 /// `count` inputs, each with an unlocking script of `length` bytes.
 fn with_scripts(count: u32, length: usize) -> Transaction {
     let coins: Vec<OutPoint> = (0..count).map(|vout| coin(9, vout)).collect();

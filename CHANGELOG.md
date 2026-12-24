@@ -175,7 +175,10 @@ genesis re-pin.
   size and measured check time. Held transactions go into templates in
   canonical order within one block's room (20 transactions and one second of
   check time by default, a slower one alone), and a whole-block proposal runs
-  whenever the tip or the held set changes. SigChecks are counted at the most
+  whenever the tip or the held set changes. When public transactions fill the
+  block, the cheapest of them make way for a held one that pays more than they
+  do together; a Template Provider's never do, since it does not say what they
+  pay. SigChecks are counted at the most
   a transaction's bytes allow, and one transaction of each template may go
   over what is left, where the proposal decides, so blocks as small as
   chipnet's take them too. The plain template goes out at
@@ -276,7 +279,9 @@ genesis re-pin.
   `/dashboard/transaction`, which send with the node's own mining key.
 - What the pool earned with out-of-band transactions, on the dashboard's
   overview, in the web app and in the terminal app. The node keeps in its
-  store each of them that it saw mined, and counts those in the pool's blocks;
+  store each of them that it saw mined, and counts those in the pool's blocks.
+  The store gets a column family for them at the first start, after which an
+  earlier version cannot open it;
   `GET /out_of_band/mined` answers the sum and the newest 20 to anyone who can
   read the dashboard. Both Umbrel apps and the terminal app's config editor
   have the preset as a field.

@@ -228,20 +228,25 @@ p2poolv2_cli out-of-band commit --expiry 332600 <transaction hex>
 It prints the payload's `id`, `size` and `expiry`, the `script` of the commit's
 first output, and `usual_burn_sats`, what that output burns at the price nodes
 ask by default. It refuses what nodes take in no envelope: more than 500 inputs
-or 8,000,000 bytes. Prepare an ordinary transaction in your wallet that pays
-that amount to the script, with that output first. Before you send it, start:
+or 8,000,000 bytes. The transaction in the envelope must pay enough too, twice
+the usual minimum by default: a node refuses one that pays less, and what the
+commit burned is gone then. This command does not know that minimum. The page
+"Get a transaction mined" of a public node shows it, and so does
+`POST /out_of_band/quote` on a node of your own (`envelope_bar`). Then prepare
+the commit in your wallet: an ordinary transaction whose first output pays
+`usual_burn_sats` to the script. Before you send it, start:
 
 ```sh
 p2poolv2_cli out-of-band send --network chipnet <transaction hex>
 ```
 
 It finds pool nodes by the pool's DNS seeds, or takes those given with
-`--node`, such as `/ip4/203.0.113.5/tcp/6884`. It tells up to 16 of them the id,
-again every ten seconds, and hands each the bytes when it asks for them, which
-it does once it has the commit's block. It ends when three nodes have them, or
-after an hour (`--wait <seconds>`). So send the commit now, and leave this
-running: the bytes are late after the block that follows the commit's, and what
-the commit burned is gone either way.
+`--node`, such as `/ip4/203.0.113.5/tcp/6886` (6884 on mainnet). It tells up
+to 16 of them the id, again every ten seconds, and hands each the bytes when it
+asks for them, which it does once it has the commit's block. It ends when three
+nodes have them, or after an hour (`--wait <seconds>`). So send the commit now,
+and leave this running: the bytes are late after the block that follows the
+commit's, and what the commit burned is gone either way.
 
 Any node it tells can ask for the bytes at once. Nobody can change a signed
 transaction. But if somebody else can spend the same coins, as with some

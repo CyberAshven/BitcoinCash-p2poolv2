@@ -148,7 +148,9 @@ impl Bench {
             .ok_or_else(|| ToolError::message("out-of-band service stopped"))
     }
 
-    async fn feed_plain_template(&mut self) -> ToolResult<(NextBlock, Arc<BlockTemplate>)> {
+    /// Send the service a template on the builder's tip. Returns it and the
+    /// first command the service answers it with.
+    async fn feed_template(&mut self) -> ToolResult<(NextBlock, Arc<BlockTemplate>, NotifyCmd)> {
         let next = self.next_on(&self.builder_client).await?;
         let plain = Arc::new(template_on(&next));
         self.input
@@ -157,7 +159,13 @@ impl Bench {
             })
             .await
             .map_err(|_| ToolError::message("out-of-band input channel closed"))?;
-        let _ = self.recv_cmd().await?;
+        let answer = self.recv_cmd().await?;
+        Ok((next, plain, answer))
+    }
+
+    /// Send the service a template that it passes on plain.
+    async fn feed_plain_template(&mut self) -> ToolResult<(NextBlock, Arc<BlockTemplate>)> {
+        let (next, plain, _passed_on) = self.feed_template().await?;
         Ok((next, plain))
     }
 
@@ -740,15 +748,20 @@ async fn exp_package(bench: &mut Bench) -> ToolResult<(BTreeMap<String, Value>, 
         "package reusing held parent was not refused",
     )?;
     // Mine parent_two so the next experiment starts with an empty held set.
-    let (next_clean, _plain_clean) = bench.feed_plain_template().await?;
+    // It passed on this tip, so the next template comes with it in at once.
+    let (next_clean, _plain_clean, answer) = bench.feed_template().await?;
     let NotifyCmd::SendToAll {
         template: clean_fill,
-    } = bench.recv_cmd().await?
+    } = answer
     else {
         return Err(ToolError::message(
             "expected filled template for parent_two",
         ));
     };
+    ensure(
+        template_txids(&clean_fill) == vec![parent_two.compute_txid().to_string()],
+        "a payload that passed on this tip was not in the next template at once",
+    )?;
     let clean_decoded = clean_fill
         .decode_transactions()
         .map_err(|err| ToolError::message(err.to_string()))?;

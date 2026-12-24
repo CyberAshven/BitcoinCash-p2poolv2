@@ -264,12 +264,15 @@ pub(crate) struct Solution {
 }
 
 /// A template that came from a Template Provider, and the way back to the
-/// provider connection that sent it.
+/// provider connection that sent it. The provider does not say what each
+/// transaction pays or how many SigChecks it runs, so the template lists 0
+/// for both.
 #[derive(Debug, Clone)]
 pub struct ProvidedTemplate {
     template_id: u64,
     height: u64,
-    solutions: mpsc::Sender<Solution>,
+    /// `None` once the pool changed the template ([`Self::changed`]).
+    solutions: Option<mpsc::Sender<Solution>>,
     /// The consensus bounds the provider sent for this template in
     /// `TemplateLimits` (`0x09`), when it sent them.
     bounds: Option<ConsensusBounds>,
@@ -282,13 +285,43 @@ impl ProvidedTemplate {
         self.bounds
     }
 
+    /// The marker of a template whose provider is gone.
+    #[cfg(test)]
+    pub(crate) fn disconnected() -> Self {
+        Self {
+            template_id: 1,
+            height: 200,
+            solutions: None,
+            bounds: None,
+        }
+    }
+
+    /// Bytes of a block the provider was asked to leave to the coinbase. Its
+    /// template is never trimmed for a larger one.
+    pub(crate) fn coinbase_room(&self) -> u64 {
+        u64::from(MAX_SUBMITTED_COINBASE)
+    }
+
+    /// This template once the pool changed it. The provider would build the
+    /// block from its own, so [`Self::submit`] gives the block back.
+    pub(crate) fn changed(&self) -> Self {
+        Self {
+            solutions: None,
+            ..*self
+        }
+    }
+
     /// Queue `block` for the provider connection that sent this template.
     ///
-    /// Gives the block back when that connection has closed or its queue is
-    /// full, so the caller can submit it over RPC instead.
+    /// Gives the block back when the pool changed the template, or when that
+    /// connection has closed or its queue is full, so the caller can submit
+    /// it over RPC instead.
     #[cfg_attr(feature = "sim", allow(dead_code))]
     pub(crate) fn submit(&self, block: Block) -> Result<(), Block> {
-        self.solutions
+        let Some(solutions) = &self.solutions else {
+            return Err(block);
+        };
+        solutions
             .try_send(Solution {
                 template_id: self.template_id,
                 height: self.height,
@@ -1027,7 +1060,7 @@ fn provided_block_template(
         provided: Some(ProvidedTemplate {
             template_id,
             height,
-            solutions,
+            solutions: Some(solutions),
             bounds,
         }),
         light: None,

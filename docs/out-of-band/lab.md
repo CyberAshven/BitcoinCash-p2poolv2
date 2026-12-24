@@ -36,7 +36,7 @@ report says which block interval the node used.
 | `refused_op_return_mined_and_propagated` | A 1,000-byte data output, refused by all three nodes, is mined and reaches far |
 | `dust_and_oversized_payloads` | The same for a 1-satoshi output and a transaction of 102,489 bytes |
 | `proposal_fee_and_script_boundaries` | A failing script is refused; a proposal claiming the exact fee passes and one satoshi more is `bad-cb-amount` |
-| `package_all_or_nothing` | A parent paying nothing and a child paying for both are mined together; a child first, an overspending child and a parent already held are refused |
+| `package_all_or_nothing` | A parent paying nothing and a child paying for both are mined together, and the next template on that tip holds them at once; a child first, an overspending child and a parent already held are refused |
 | `envelope_commit_burn_and_deadlines` | The burned output never becomes a coin; bytes in time are mined, bytes a block late refused |
 | `same_block_rival_envelopes_draw` | The draw's winner displaces the held loser; a rival committed a block later is refused |
 | `reorg_reholds_mined_payload` | A two-block reorg undoes a mined payload; the service holds it again and it is mined again |

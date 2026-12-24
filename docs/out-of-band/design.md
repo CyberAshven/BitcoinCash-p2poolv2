@@ -32,9 +32,11 @@ Words used here:
 
 - **Keep it simple. Do not build a second network.** No channels and no
   separate gossip network. Notes and envelope bytes travel between pool nodes
-  on the links they already have. The one new link is a wallet handing
-  envelope bytes to a few pool nodes; it finds them the way a new pool node
-  does, from the pool's DNS seeds.
+  on the links they already have. The one new link is a sender who hands a
+  transaction to a few pool nodes from the command line: in an envelope, with
+  a note or a request signed elsewhere, or for a relayer's price. The command
+  finds them the way a new pool node does, from the pool's DNS seeds, unless
+  he names them.
 - **One design.** This page is the design as it will run. The
   [Build plan](build-plan.md) only says in what order to build it; there are
   no interim routes.
@@ -238,9 +240,10 @@ own fee stays the only payment to the pool.
 2. **Relay income.** A miner announces other people's transactions with his
    own key, for a price. The sender pays him through an output of the
    transaction itself, so he is paid only if it is mined: no trust, no
-   channel. The node has a "Relay for others" switch and a price, and the
-   "Get a transaction mined" page lists relayers' prices next to the
-   envelope's. A paid relayer sees the transaction, and a relayer that passes
+   channel. He switches it on with a price and an address (`relay_price`,
+   where 0 is off, and `relay_address`), and the "Get a transaction mined"
+   page lists relayers' prices next to the envelope's. A paid relayer sees the
+   transaction, and a relayer that passes
    on junk loses Fast for a week, so his node checks it first, payment
    included ([Paid relaying](#paid-relaying)). This is not a payment to the block builder: the relayer carries
    no orphan risk and is paid for his note whoever finds the block. A non-miner
@@ -250,12 +253,13 @@ own fee stays the only payment to the pool.
 3. **Miner discount.** A transaction that came in an envelope must clear twice
    the bar of one that came with a note (a 100% surcharge by default, set by
    each node). The extra is part of the transaction's own fee, so it goes to
-   the pool. It is a price per route, not an auction. A transaction keeps the
-   route by which a node first saw it, so a note that names an envelope
-   transaction does not lower its bar.
-4. **Notes first.** At the same fee, a transaction that came with a note is
-   held before one that came in an envelope when a block's room for count,
-   check time or space is full.
+   the pool. It is a price per route, not an auction. A transaction that a node
+   holds keeps the route by which that node first saw it, so a note that names
+   it does not lower its bar. One that a node refused, because it pays less
+   than an envelope has to, can still come with a note, at a note's bar.
+4. **Notes first.** At the same fee per byte, a transaction that came with a
+   note goes in before one that came in an envelope when a block's room for
+   count, check time or space is full.
 5. **A Bitaxe sends without limit.** Any number of notes whose transactions
    are mined; only lost races use an allowance, about two for each weak
    share's worth found in the last week, so $100 covers about 18 lost races a
@@ -294,9 +298,9 @@ no routing of our own.
 3. The relayer's node checks the transaction as it checks any other, holds it,
    signs an ordinary note with its own key and announces it to the pool. Or it
    declines, and the sender's node asks another.
-4. The note comes back to the sender's node like any note, and the sender sees
-   "announced". From here the transaction is in the sender's templates too,
-   like every other node's.
+4. The note comes back to the sender's node like any note, and his page says
+   that the pool has the transaction, and until which block. From here it is in
+   the sender's templates too, like every other node's.
 
 - **What the pool learns.** The note carries the relayer's key and the bytes
   come from the relayer. Everyone else learns only that he, or a miner he is
@@ -419,7 +423,8 @@ says what can:
 - **Which nodes take what.** A signature needs `relay_swap`, on by default, and
   a payment needs `relay_price`; both need the node to have a share key of its
   own. Envelopes need neither. A node whose dashboard is not public takes
-  nothing without its login.
+  nothing without its login. One that has no login set takes whoever reaches
+  its API for the operator.
 - **Only a login makes someone the operator.** On a public node that has none,
   nobody can show that the node is theirs. There everyone sends as a visitor,
   and the API routes that send with the node's own key answer nobody.
@@ -467,21 +472,21 @@ year, for one with no node, and for one who wants no miner to know who sent it.
 | His Bitaxe stops | Notes already sent live to their expiry; he loses Fast once its last share is a week old |
 | His Bitaxe loses its connection for a night | Nothing lost: his shares stay in the week and his notes go on |
 | His Bitaxe mined one day, then stopped | Fast for a week, any number of notes that get mined, and 2 or 3 lost races allowed; then nothing until he mines again |
-| He sends valid transactions and spends their inputs elsewhere first | Each lost race uses his allowance, two per weak share; then Fast pauses until he mines more. With 1% of the pool's work he can lose 341 an hour at today's hashrate and the pool at 10%, which keeps a node's check busy 1.2% of the time with a megabyte each, 9.5% with the slowest the `balanced` preset takes; meanwhile only other notes wait |
+| He sends valid transactions and spends their inputs elsewhere first | Each lost race uses his allowance, two per weak share; then Fast pauses until he mines more. With 1% of the pool's work he can lose 341 an hour at today's hashrate and the pool at 10%, which keeps a node's check busy 1.2% of the time with a hash-heavy megabyte each, 9.5% with transactions that take a second each, and about 35% with the slowest megabyte in the lab's table, 3.7 seconds; meanwhile only other notes wait |
 | He just bought his Bitaxe | No Fast until its first weak share counts, 18 hours on average today with the pool at 10%; meanwhile his own node mines it in any block he finds, and the envelope or a paid relayer reaches the rest |
 | A Bitaxe on someone else's node | Its owner opens the page of a public node, signs one line in his wallet, and that node announces the transaction with its own key; free, and the pool does not learn who sent it |
-| He gave his Bitaxe no share address | The node he mines on owns its shares, so he has no key that answers for him: he sets `p2p=`, or sends as someone who does not mine |
+| He gave his Bitaxe no share address | The node he mines on owns its shares and takes no other share address, so he has no key that answers for him: he mines on a node that leaves `miner_address` unset, with his own address after `p2p=`, or sends as someone who does not mine |
 | Someone copies the signature | It holds for one transaction and one look: the copy does what the miner asked for, or uses one of his allowance at the node it is handed to |
 | Strangers flood the page of a public node | Nothing is checked before something answers for it; visitors wait in places of their own |
 | A non-miner now and then | The page of a public node: its operator's price, or the envelope with its fee and twice the bar |
-| A non-miner often | The page shows what the envelope cost him and when a Bitaxe pays off; or he pays a relayer up to about what the envelope would cost him extra |
+| A non-miner often | The page shows what an envelope costs and links the table of when a Bitaxe pays off; or he pays a relayer up to about what the envelope would cost him extra |
 | Someone asks relayers to pass on junk | The relayer checks before he signs, so nothing reaches the pool; it is a false claim, and his key loses swaps and Fast at that relayer for a week |
 | A relayed transaction loses an honest race | An input was spent first: it uses one of the asker's allowance at the relayer, and one of the relayer's in the pool if he had announced it already |
 | A relayer lies about a fee | It cannot gain: it computes the fee from the inputs itself, and a false claim costs its key Fast for a week |
 | A relayer takes swaps and never announces | The asker sees no note within the deadline, asks another and leaves this one alone for a day |
 | A relayer uses what he saw, or tells someone | He sees it seconds before every other pool node does, so he gains seconds; a trade that must not be seen while it waits is exposed on every route here |
 | A big miner splits his work across many keys | The allowance and relayer picks follow work and there is no floor per key, so he gains nothing |
-| A miner names an envelope transaction in a note to lower its bar | Nothing changes: a transaction keeps the route by which a node first saw it |
+| A miner names an envelope transaction in a note to lower its bar | At a node that holds it nothing changes: it keeps the route by which that node first saw it. A node that refused it, because it pays less than an envelope has to, checks it again at a note's bar |
 | A reorg undoes the block that mined his transaction | Out-of-band services hold it again at once; payees wait a few more blocks |
 | A non-miner tries to ask for a swap | Refused: a swap request needs a share key with work in the last week |
 
@@ -510,10 +515,11 @@ pay the pool.
   same answer. Uncles count too. Nodes keep whole weak shares for about 14
   days, so the week is always there.
 - An announcement made while the key had work in the last week stays valid
-  until its own expiry, even if that work later ages out.
+  until its own expiry at every node that took it, even if that work later
+  ages out. A node that hears of it only after that does not take it.
 - A key may send any number of notes. A note whose transaction is mined, or
   is still waiting for room, costs nothing.
-- Penalties are split. A note whose txid or fee claim is false costs the
+- Penalties are split. A note whose size or fee claim is false costs the
   signing key Fast for a week. A transaction that fails only because an
   input was already spent (`bad-txns-inputs-missingorspent`) uses one of the
   key's allowance, about two per weak share in the last week: that is an
@@ -522,7 +528,8 @@ pay the pool.
   consensus failure counts as a false claim; a signer who saw the
   transaction checked it first, so only a liar pays. Without the split, no
   one would relay for others.
-- What one listener's own settings refuse (its input cap, or its bar once the
+- What one listener does not take although it is valid (more inputs than its
+  cap, more bytes than a block has room for, a fee under its bar once the
   check is timed) and a payload that no peer delivers use one of the
   allowance too. That is no lie, since a signer cannot know every node's
   settings, but it made the listener work for nothing.
@@ -544,14 +551,18 @@ pay the pool.
   (the code never derives one from the other), but every share header
   carries both, so a share-key signature links the transaction to that mining
   identity and its payout address. Private, the default (relay swap), has
-  another miner sign instead, and only that miner knows who asked. A sender
+  another miner sign instead, and only the miners it asks, at most three,
+  learn who asked. A sender
   who wants no miner to know uses the envelope, which carries no mining key.
 - Each listener counts a key's lost races itself, in a local ledger that
   needs no shared rule. Each listener's queue stays bounded and ordered by
-  fee, and a block's room still limits what goes in; a paying transaction
-  waits, it is never refused.
-- When a transaction carried in an envelope conflicts with the mempool, the
-  sidecar sends the double-spend proof as soon as it reads the envelope.
+  fee: past 256 notes the one with the lowest claimed fee is dropped. A
+  block's room still limits what goes in, so a paying transaction waits: a
+  node holds up to 8 MB of them, lets another 8 MB wait, and past that forgets
+  the one that pays least per byte.
+- When a transaction that came in an envelope conflicts with the mempool, the
+  sidecar sends the double-spend proof as soon as it has the transaction's
+  bytes. The commit alone names no coin.
 - Announcements between pool peers are a new message, type 18 of P2P message
   version 2. A node sends it only to peers that give version 2 in their
   handshake, so older nodes never see it and keep peering. It is not a
@@ -580,45 +591,55 @@ Whatever way a transaction came in:
 5. **Consensus check.** A block proposal (BIP 22/23) of a coinbase plus the
    transaction, with the coinbase claiming subsidy plus the fee. The subsidy
    is the template's coinbase value less the fees it lists. One call
-   proves the transaction valid and the fee real. Time the call: the time goes
+   proves the transaction valid and the fee real. A Template Provider does not
+   say what its transactions pay, so on its template the coinbase claims the
+   transaction's own fee alone, and the check of the whole block (step 7)
+   proves it. Time the call: the time goes
    into the bar. The first check of a transaction counts, since a node keeps the
    signatures it found good and is faster at the next. Which transaction of a
    package was the slow one is not known, so each stands for the time of the
    whole check. A high fee never overrides consensus.
-6. **Hold it** and add it to templates by fee, highest first, within one
-   block's room: a count, total check time, the block size limit, and
-   SigChecks. What does not fit waits for the next block; a valid transaction
+6. **Hold it** and add it to templates by fee per byte, highest first, within
+   one block's room: a count, total check time, the block size limit, and
+   SigChecks. When the node's own transactions fill the block, the cheapest of
+   them make way for a held one that pays more than they do together, as they
+   would for one the node relayed. The parent of a transaction that stays never
+   makes way, and one that conflicts with a held transaction wins even when it
+   makes way. What does not fit waits for the next block; a valid transaction
    that pays is never refused for being slow, or for being big while a block
    can hold it. One that takes longer to check than a whole block's room for
-   it goes in alone. Insert in canonical (txid) order and raise the coinbase
-   value.
+   it goes in alone. Insert in canonical (txid) order, and the coinbase value
+   gains the fees that came and loses those that went.
 
    No node tells how many SigChecks a transaction runs, so it is counted at
    the most its bytes allow: one for each 32.5 bytes of an input, which is
    what BCH's VM limits leave room for, and 3,000 at most. That is often far
-   too many. In a small block (1,418 SigChecks on chipnet, about 22,700 on
-   mainnet once it has one-minute blocks) it can be more than the whole block
-   has. So one transaction of each template may go over what is left, and the
-   check of the whole block decides.
+   too many. It can be more than a whole small block has: on chipnet (200 kB
+   and 1,418 SigChecks) for one transaction, on mainnet once it has one-minute
+   blocks (3.2 MB at least, and about 22,700) for a package of eight or more.
+   So one transaction of each template may go over what is left, and the check
+   of the whole block decides.
 7. **Check the whole block** with a proposal whenever the held set or the tip
    has changed. If it fails, find and drop the transaction that fails alone.
    If none does, the one that went over the SigChecks left stays held and
    waits for a block with more of them.
 8. **Relay** an accepted transaction to pool peers, so whichever node finds the
-   block can include it. Never relay one that failed any check.
+   block can include it. One handed in without saying how to announce it stays
+   on this node. Never relay one that failed any check.
 
 ### Packages
 
-- Announce the txids in parent-to-child order. An envelope's commit names
-  the package by one hash over the txids in that order, plus the total
+- A note and an envelope's commit both name the package by one hash over its
+  txids in parent-to-child order, plus the total
   size: double SHA-256 over the 32-byte txids joined parent first, each in
   its internal byte order (the reverse of how it is displayed). A single
   transaction is named by its txid.
 - The fee is checked for the whole package against total size and check time.
   A cheap parent can ride on a child that pays well.
 - One block proposal with the whole package is the validity check.
-- All or nothing, with caps on count and bytes. The lab caps a package at 25
-  transactions.
+- All or nothing, with caps on count and bytes: at most 25 transactions, as in
+  the lab, each of up to 1,000,000 bytes, and 8 MB in all by default
+  (`max_held_bytes`).
 - A package is mined once the chain holds its last transactions, those that no
   other in it spends. When only another part of it is public, it can no longer
   be mined as a whole and counts as a lost race. Once a block holds that part,
@@ -682,7 +703,11 @@ order of a node's checks are in the porting specification
 ### Template sources
 
 - `template_source = "rpc"` and `"sv2"`: the node holds the template's
-  transactions, so the out-of-band service can insert and check.
+  transactions, so the out-of-band service can insert and check. With `"sv2"`
+  the Template Provider names neither the fees nor the SigChecks of its
+  transactions. So none of them makes way for a held one, their SigChecks are
+  counted at the most their bytes allow too, and the room the provider was
+  asked to leave to the coinbase stays free.
 - `template_source = "rpc_light"`: off. The node holds no transactions, so the
   whole block cannot be checked, and BCHN does not check the scripts of
   `additional_txs`.
@@ -700,18 +725,24 @@ order of a node's checks are in the porting specification
 
 The out-of-band service never asks why relay refused a transaction, only
 whether it is valid and whether it pays. Price by size and measured check time;
-no cap per transaction. BCH's VM limits already bound a valid transaction's
-script work by its size, and the lab's near-worst 974,144-byte transaction
-checked in 137 to 140 ms. A heavy transaction pays more, and if a block's room
-is full it waits for the next one. Covenants and large contracts are customers,
-not a risk to refuse.
+no cap per transaction, except that a check without an answer after 10 seconds
+gives no verdict and is tried again with the next template. BCH's VM limits
+already bound a valid transaction's script work by its size: the lab's
+hash-heavy transaction of 974,144 bytes checked in 137 to 139 ms, and the
+slowest megabyte in its table takes 1.9 to 3.7 seconds. A heavy transaction
+pays more, and if a block's room is full it waits for the next one. Covenants
+and large contracts are customers, not a risk to refuse.
 
 ## Protecting 0-conf
 
-These are on in every preset and are shown to operators as "Protects 0-conf",
-not as settings. Nothing outside an out-of-band service can enforce them: a
-greedy one earns more by ignoring them. That is why they ship on, and why no
-preset turns them off.
+These are on in every preset, and no setting changes them. The page "Get a
+transaction mined" says so in plain words: a public payment wins, and no fee
+replaces a transaction. Two of them need a connection to the node that is not
+set by default: double-spend proofs go out only with `node_p2p_address` under
+`[stratum]`, and only with `zmqpubrawtx` under `[out_of_band]` is a public
+spend seen at once and not with the next template. Nothing outside an
+out-of-band service can enforce them: a greedy one earns more by ignoring them.
+That is why they ship on, and why no preset turns them off.
 
 - **The public mempool always wins** a conflict, whichever arrived first. A
   held transaction is dropped as soon as a conflicting one appears there.
@@ -734,20 +765,20 @@ preset turns them off.
   found on a job handed out earlier still carries it (shown in the lab). When a
   held transaction is dropped, the out-of-band service replaces its live jobs
   at once with `clean_jobs`, and removes the jobs that carry it from the job
-  tracker. Today the tracker keeps a job 15 to 30 minutes and takes a share for
-  any job it still holds, submitting it as a block if it meets the network
-  target (`stratum/work/tracker/mod.rs`, `stratum/message_handlers/submit.rs`),
-  so a rig that ignores `clean_jobs` could still get a dropped transaction
-  mined.
+  tracker. A miner may still send a share for one of its channel's newest 32
+  jobs, about two minutes of work, and the node submits it as a block if it
+  meets the network target (`stratum/sv2/mining.rs`). Without the removal a rig
+  that ignores `clean_jobs` could still get a dropped transaction mined; with
+  it, a share for such a job is refused as stale.
 - **Reorgs.** A reorg can undo a block that mined a held transaction, and then
   a public spend could win again. Out-of-band services hold such a transaction
   again at once, and payees of these transactions should wait a few more
   blocks.
-- **Follow the mempool live.** The node hears only `hashblock` over ZMQ today,
-  and its P2P listener asks for no transactions. A public spend must be seen
-  when it arrives, not at the next template: subscribe to the node's
-  transaction feed (BCHN ZMQ `hashtx`/`rawtx`) or check held inputs on every
-  mempool change.
+- **Follow the mempool live.** With `zmqpubrawtx` set under `[out_of_band]` the
+  service reads its node's feed of raw transactions (BCHN `-zmqpubrawtx`) and
+  drops a held transaction as soon as a public one spends its coin. It is not
+  set by default; without it the service looks up the held coins at every
+  template, so a public spend is found with the next one.
 - **The sidecar builds and sends the double-spend proof.** A node refuses a
   non-standard transaction before its double-spend path, so it never makes the
   proof. The sidecar holds both spends, builds the proof and sends it to peers
@@ -854,10 +885,12 @@ speak in money.
   watching costs next to nothing, so the dashboard shows what the pool earns
   together. Each node keeps what it saw mined and counts a transaction while
   its block is one of the pool's; a block that a reorg takes off the chain no
-  longer counts.
-- **Always on, shown as such:** the consensus check, first-seen with the public
-  mempool winning, no replacement, double-spend proofs ("Protects 0-conf").
-  There is no setting for any of them, and the page says so.
+  longer counts. The figure is what these transactions paid. In a full block
+  it leaves out what the public ones that made way would have.
+- **Always on:** the consensus check, first seen with the public mempool
+  winning, and no replacement. There is no setting for any of them, and the
+  page says so of the last two. Double-spend proofs go out only when
+  `node_p2p_address` is set under `[stratum]`, which it is not by default.
 - **For senders, a "Get a transaction mined" page** on the dashboard:
   1. Paste the signed transaction and press "Check it". The node runs its
      checks and holds nothing.
@@ -867,8 +900,9 @@ speak in money.
      estimate of who includes, from the pool's own blocks: a commit names only
      a txid, so commits alone cannot show who included what.
   3. The ways in, each with what it costs and who learns what. A miner has two
-     buttons: Private (the default: free, and only the miner who announces it
-     knows who sent it) and Fast (his own key, if he picks it). Behind them:
+     buttons: Private (the default: free, and only the miners it asks, at most
+     three, learn who sent it) and Fast (his own key, if he picks it). Behind
+     them:
      pay a miner who announces for a price, with their prices and addresses;
      keep it on this node; and the envelope, with the script of its commit and
      what it costs more than a mining key. A way that is closed says why: no
@@ -884,8 +918,9 @@ speak in money.
 - **Relay swap:** on by default for a node with a share key, so that Private
   finds relayers. What a node relays is bounded by half of its key's weekly
   allowance, and nobody keeps a tally of who relayed for whom.
-- **Relay for others:** a switch and a price. The page shows what relaying
-  earned next to the extra fees.
+- **Relay for others:** a price and an address (`relay_price`, where 0 is off,
+  and `relay_address`). With a price set, the page shows the operator what
+  relaying earned next to the extra fees.
 - **Where it lives:** the P2Pool dashboard; the web app and the terminal app,
   which show the extra fees; the terminal app's config editor and the Umbrel
   apps, where the preset is one field. `GET /out_of_band/mined` answers the
@@ -932,9 +967,10 @@ speak in money.
   can still see that the keys' shares come from one node.
 - **How long** a held transaction may sit in templates, and how many odd
   transactions one node checks per template.
-- **A cost that does not move with load.** The lab times each check on the
-  wall clock. A real out-of-band service should price by the VM's operation
-  cost and SigChecks instead; a proposal returns only yes or a reason today.
+- **A cost that does not move with load.** The service times each check on the
+  wall clock, as the lab did, so a busy node asks more. Pricing by the VM's
+  operation cost and SigChecks would be better; a proposal returns only yes or
+  a reason today.
 - **What would prove the design wrong:** operators turn the out-of-band service
   off rather than run it; honest announcements cannot beat spam without a
   ticket that costs more than the fee; fetches become the denial-of-service
@@ -993,3 +1029,5 @@ speak in money.
 | 24 Dec 2026 | Build, PR #297 | After a review of the public page: "Look again" tells what became of a transaction, from what a node remembers for about 990 blocks, and is silent about one that another miner is to announce for this node; a signature for a transaction that a block had already costs the visitor's key one, like a note; on a public node without a login the API routes that send with the node's key answer nobody (403, before the body is read); what the pool earned is read from the store at most twice a minute |
 | 24 Dec 2026 | Build, PR #297 | After a second review: an envelope for a transaction that a node holds already has the node announce it and keep it until the envelope's expiry, where it was refused with its price burned; `send` tells up to 16 nodes at once of an envelope's transaction, and again every ten seconds, since a node forgets an id that its next block does not name; `commit` refuses what nodes take in no envelope; whoever hands in a transaction that spends the same coin as one held here is told so only after its check, and a visitor never which one it is; "Look again" also knows what only this node has, and an envelope's transaction after the next block; a package that is mined in two blocks adds nothing to what the pool earned, since the rest may have been sent once more alone |
 | 24 Dec 2026 | Build, PR #297 | From the first run on chipnet: each transaction was counted at 3,000 SigChecks, the most consensus allows one, and a chipnet block may run 1,418 in all, so no template ever took one there. It is now counted at the most its bytes allow, one transaction of each template may go over what is left, and the check of the whole block decides. A template whose held transactions passed already goes out with them at once, and one that is larger than a block may be is refused in plain words |
+| 24 Dec 2026 | Build, PR #297 | From the second run on chipnet: public transactions at about one satoshi a byte took 97 to 198 kB of its 200 kB blocks, and a held one of 108,887 bytes that paid 45 a byte stayed out of seven blocks its node found in 34 minutes, since held ones took only the room the node's own left. The node's cheapest transactions now make way for a held one that pays more than they do together. A public transaction that conflicts with a held one wins even when it makes way |
+| 24 Dec 2026 | Build, PR #297 | A Template Provider names neither the fees nor the SigChecks of its transactions. The check of a transaction alone took those fees for subsidy, so a node on a provider would have called every transaction invalid once a public one paid a fee. The check claims the transaction's own fee alone now. None of the provider's transactions makes way, their SigChecks are counted at the most their bytes allow, and the room it leaves to the coinbase stays free |
