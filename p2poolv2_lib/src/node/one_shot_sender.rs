@@ -29,7 +29,7 @@ use super::messages::{
 use super::onion::{OnionProxy, OnionTransport};
 use super::{SwarmSend, dns_or_tcp_transport, secured};
 use crate::config::{BitcoinCashNetwork, Chain};
-use crate::out_of_band::note::{Claim, SignedClaim};
+use crate::out_of_band::note::{Claim, Purpose, SignedClaim};
 use crate::out_of_band::offer::SignedOffer;
 use crate::out_of_band::shelf::Shelf;
 use bitcoin::{BlockHash, Txid};
@@ -61,6 +61,10 @@ pub struct Patience {
     /// Until it announces a payload whose bytes it has, when it was asked
     /// to: it checks the payload first, and others may come before it.
     pub announce: Duration,
+    /// Until it tells a node once more of an envelope's payload that the node
+    /// has not asked for: a node forgets an id that the commits of its next
+    /// block do not name, and the envelope may come in a later one.
+    pub reminder: Duration,
     /// For everything, however many nodes there are to try.
     pub delivery: Duration,
 }
@@ -71,10 +75,16 @@ impl Default for Patience {
             greeting: Duration::from_secs(60),
             request: Duration::from_secs(60),
             announce: Duration::from_secs(300),
+            reminder: Duration::from_secs(10),
             delivery: Duration::from_secs(300),
         }
     }
 }
+
+/// Nodes told of an envelope's payload at one time. Whether one of them will
+/// ask for it shows only after the block with its commit, and the bytes are
+/// late after the next.
+const ENVELOPE_VISITS: usize = 16;
 
 /// How long a connection has to close once the last byte is sent.
 const CLOSING: Duration = Duration::from_secs(5);
@@ -122,6 +132,12 @@ impl Parcel {
             is_request: true,
             ..Self::new(claim.id, bytes, OutOfBandMessage::Relay(claim))
         }
+    }
+
+    /// Whether an envelope names the payload, so that a node asks for it once
+    /// a block has the commit.
+    fn is_of_envelope(&self) -> bool {
+        matches!(self.opening, OutOfBandMessage::Inventory(_))
     }
 
     fn new(id: Txid, bytes: Vec<u8>, opening: OutOfBandMessage) -> Self {
@@ -253,18 +269,23 @@ impl Errand<'_> {
         said: &OutOfBandMessage,
         peer: &PeerId,
         genesis: BlockHash,
-    ) -> Option<Result<Option<SignedOffer>, NotTaken>> {
+    ) -> Option<Result<Option<(PeerId, SignedOffer)>, NotTaken>> {
         match (self, said) {
             (Self::AskOffer, OutOfBandMessage::Offer(offer)) => {
                 Some(if offer.is_of(genesis, peer) {
-                    Ok(Some(offer.clone()))
+                    Ok(Some((*peer, offer.clone())))
                 } else {
                     Err(NotTaken::FalseOffer)
                 })
             }
             (Self::Bring(parcel), OutOfBandMessage::Notes(notes)) if parcel.is_request => notes
                 .iter()
-                .any(|note| note.claim.id == parcel.id && note.is_signed(genesis))
+                .any(|note| {
+                    // The sender's own request comes back as no note.
+                    note.purpose == Purpose::Note
+                        && note.claim.id == parcel.id
+                        && note.is_signed(genesis)
+                })
                 .then_some(Ok(None)),
             (Self::Bring(parcel), OutOfBandMessage::Declined(id)) if parcel.is_request => {
                 (*id == parcel.id).then_some(Err(NotTaken::Declined))
@@ -274,20 +295,23 @@ impl Errand<'_> {
     }
 }
 
-/// What the pool node at `address` does for others; `None` when it says
-/// nothing of it.
+/// What the pool node at `address` does for others, and its peer id; `None`
+/// when it says nothing of it.
 pub async fn ask_offer(
     route: &PoolRoute,
     address: &Multiaddr,
     patience: Patience,
-) -> Result<Option<SignedOffer>, NotTaken> {
-    visit(Errand::AskOffer, route, address, &patience).await
+) -> Result<Option<(PeerId, SignedOffer)>, NotTaken> {
+    let until = Instant::now() + patience.delivery;
+    visit(Errand::AskOffer, route, address, &patience, until).await
 }
 
 /// Bring `parcel` to the pool nodes at `addresses`, in that order, until
 /// `wanted` of them have all its bytes, and have announced it if they are to.
 /// At most as many are visited at once as are still wanted, so no node is
-/// left with half a payload. Returns what came of each visit that ended.
+/// left with half a payload. An envelope's goes to many at once, for the ones
+/// that take it to have it before the next block, and those that are left with
+/// half of it get it from these. Returns what came of each visit that ended.
 pub async fn send(
     parcel: &Parcel,
     route: &PoolRoute,
@@ -295,30 +319,36 @@ pub async fn send(
     wanted: usize,
     patience: Patience,
 ) -> Vec<(Multiaddr, Result<(), NotTaken>)> {
-    let deadline = Instant::now() + patience.delivery;
+    let until = Instant::now() + patience.delivery;
+    let at_once = if parcel.is_of_envelope() {
+        ENVELOPE_VISITS.max(wanted)
+    } else {
+        wanted
+    };
     let mut addresses = addresses.into_iter();
     let mut visits = FuturesUnordered::new();
     let mut outcomes: Vec<(Multiaddr, Result<(), NotTaken>)> = Vec::new();
     loop {
         let taken = outcomes.iter().filter(|(_, taken)| taken.is_ok()).count();
-        while taken + visits.len() < wanted {
+        if taken >= wanted {
+            return outcomes;
+        }
+        while taken + visits.len() < at_once && Instant::now() < until {
             let Some(address) = addresses.next() else {
                 break;
             };
             visits.push(async {
-                let taken = visit(Errand::Bring(parcel), route, &address, &patience).await;
+                let taken = visit(Errand::Bring(parcel), route, &address, &patience, until).await;
                 (address, taken.map(|_| ()))
             });
         }
-        match timeout_at(deadline, visits.next()).await {
-            Ok(Some((address, taken))) => {
-                if let Err(why) = &taken {
-                    debug!("{address} did not take the payload: {why}");
-                }
-                outcomes.push((address, taken));
-            }
-            Ok(None) | Err(_) => return outcomes,
+        let Some((address, taken)) = visits.next().await else {
+            return outcomes;
+        };
+        if let Err(why) = &taken {
+            debug!("{address} did not take the payload: {why}");
         }
+        outcomes.push((address, taken));
     }
 }
 
@@ -338,13 +368,14 @@ struct Visit {
     brought: bool,
 }
 
-/// Go to the one pool node at `address` on `errand`.
+/// Go to the one pool node at `address` on `errand`, and be back at `until`.
 async fn visit(
     errand: Errand<'_>,
     route: &PoolRoute,
     address: &Multiaddr,
     patience: &Patience,
-) -> Result<Option<SignedOffer>, NotTaken> {
+    until: Instant,
+) -> Result<Option<(PeerId, SignedOffer)>, NotTaken> {
     use request_response::{Event, Message as Exchange};
 
     let unreachable = |error: &dyn std::fmt::Display| NotTaken::Unreachable(error.to_string());
@@ -353,9 +384,25 @@ async fn visit(
         .dial(address.clone())
         .map_err(|error| unreachable(&error))?;
     let mut visit = Visit::default();
-    let mut deadline = Instant::now() + patience.greeting;
+    let within = |wait: Duration| (Instant::now() + wait).min(until);
+    let mut deadline = within(patience.greeting);
+    // When to tell a node again of a payload it has not asked for.
+    let mut reminder: Option<(Instant, PeerId)> = None;
     loop {
-        let event = match timeout_at(deadline, swarm.select_next_some()).await {
+        let next = reminder.map_or(deadline, |(at, _)| at.min(deadline));
+        let event = timeout_at(next, swarm.select_next_some()).await;
+        if event.is_err()
+            && let Some((at, peer)) = reminder
+            && at < deadline
+            && let Errand::Bring(parcel) = errand
+        {
+            swarm
+                .behaviour_mut()
+                .send_request(&peer, Message::OutOfBand(parcel.opening.clone()));
+            reminder = Some((Instant::now() + patience.reminder, peer));
+            continue;
+        }
+        let event = match event {
             Ok(event) => event,
             Err(_) if !visit.opened => {
                 return Err(NotTaken::Unreachable("no answer in time".to_string()));
@@ -382,7 +429,7 @@ async fn visit(
             }) if visit.last == Some(request_id) => {
                 if matches!(errand, Errand::Bring(parcel) if parcel.is_request) {
                     visit.brought = true;
-                    deadline = Instant::now() + patience.announce;
+                    deadline = within(patience.announce);
                     continue;
                 }
                 hang_up(&mut swarm, peer).await;
@@ -414,7 +461,8 @@ async fn visit(
                                     Errand::AskOffer => None,
                                 };
                                 if let Some(OutOfBandMessage::Payload(chunk)) = &answer {
-                                    deadline = Instant::now() + patience.request;
+                                    reminder = None;
+                                    deadline = within(patience.request);
                                     if chunk.offset as usize + chunk.bytes.len()
                                         == chunk.size as usize
                                     {
@@ -437,8 +485,11 @@ async fn visit(
                 }
                 if visit.known && visit.greeted && !visit.opened {
                     visit.opened = true;
-                    deadline = Instant::now() + patience.request;
+                    deadline = within(patience.request);
                     if let Errand::Bring(parcel) = errand {
+                        if parcel.is_of_envelope() {
+                            reminder = Some((Instant::now() + patience.reminder, peer));
+                        }
                         swarm
                             .behaviour_mut()
                             .send_request(&peer, Message::OutOfBand(parcel.opening.clone()));

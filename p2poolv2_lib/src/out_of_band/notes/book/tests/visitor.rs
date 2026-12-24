@@ -152,6 +152,39 @@ fn an_envelope_buys_a_visitor_one_look() {
     assert!(matches!(told, Some(Err(Refused::Envelope(_)))), "{told:?}");
 }
 
+/// The pool has it, so nothing more has to be paid for it.
+#[test]
+fn a_visitor_who_comes_again_after_the_envelopes_block_pays_nothing_more() {
+    let (mut pool, _) = relayer(100, 0);
+    let payload = payload(1);
+    pool.with_envelope(commit(&payload, 5_000, 1));
+    let (_, _first) = pool.visit(&payload);
+    pool.accept(&payload, 5_000);
+    pool.on_block(NEXT + 1, Vec::new());
+    let (actions, mut second) = pool.visit(&payload);
+    assert_eq!(actions, Vec::new());
+    assert_eq!(told_visitor(&mut second), announced(&payload, 5_000));
+}
+
+/// The coin's other transaction may be on its way in private.
+#[test]
+fn a_visitor_reads_no_id_of_the_transaction_that_spends_the_same_coin() {
+    let (mut pool, _) = relayer(100, 0);
+    let payload = paying(1, PRICE);
+    let (_, _first) = pool.visit(&payload);
+    pool.refuse(
+        &payload,
+        Refused::Held("spent by 77, seen first".to_string()),
+    );
+    pool.book.settings.offer.price = None;
+    let (_, mut second) = pool.visit(&payload);
+    let Some(Err(Refused::Unpaid(reason))) = told_visitor(&mut second) else {
+        panic!("something answered for it");
+    };
+    assert!(reason.contains("another transaction here"), "{reason}");
+    assert!(!reason.contains("77"), "{reason}");
+}
+
 #[test]
 fn a_visitors_payment_counts_when_its_envelope_does_not() {
     let (mut pool, _) = relayer(100, 0);

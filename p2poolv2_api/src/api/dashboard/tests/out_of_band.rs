@@ -323,6 +323,16 @@ async fn a_public_node_without_a_login_has_no_operator() {
     assert!(requests.try_recv().is_err());
 }
 
+/// Anyone may send this form there, and it takes up to 16 MB.
+#[tokio::test]
+async fn a_public_node_without_a_login_does_not_read_the_operators_form() {
+    let (state, _requests, _folders) = build_state_with_service(None).await;
+    let app = routes(&state, public());
+    let (status, page, _) = post_to(app, FORM, &[], silence()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains(r#"action="/dashboard/transaction""#));
+}
+
 /// It is told so before what it sends is read.
 #[tokio::test]
 async fn nobody_sends_through_the_api_of_a_public_node_without_a_login() {

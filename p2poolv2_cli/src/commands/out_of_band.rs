@@ -25,7 +25,7 @@
 use super::bch_trade::read_key;
 use bitcoin::BlockHash;
 use clap::Subcommand;
-use libp2p::Multiaddr;
+use libp2p::{Multiaddr, PeerId};
 use p2poolv2_lib::address::bch_share::BchShareAddress;
 use p2poolv2_lib::config::{BitcoinCashNetwork, Chain};
 use p2poolv2_lib::node::one_shot_sender::{
@@ -35,6 +35,7 @@ use p2poolv2_lib::out_of_band::envelope::{EnvelopeSettings, Note};
 use p2poolv2_lib::out_of_band::note::{Claim, Purpose, SignedClaim};
 use p2poolv2_lib::out_of_band::offer::SignedOffer;
 use p2poolv2_lib::out_of_band::payload::Payload;
+use p2poolv2_lib::out_of_band::rules::DEFAULT_MAX_INPUTS;
 use p2poolv2_lib::shares::bch_genesis;
 use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_wallet::payout_address::PayoutAddress;
@@ -84,8 +85,9 @@ pub enum OutOfBandCommand {
     /// transaction in an envelope
     ///
     /// The commit is an ordinary transaction whose first output has this
-    /// script and burns at least what the pool's nodes ask. Once a block has
-    /// it, bring them the transactions with `send`.
+    /// script and burns at least what the pool's nodes ask. It names the
+    /// transactions as they are signed now, and what it burns is gone. Bring
+    /// the nodes the transactions with `send`.
     Commit {
         /// Last height the transactions may be mined at, at most 1,000
         /// blocks ahead
@@ -101,9 +103,12 @@ pub enum OutOfBandCommand {
     },
     /// Bring transactions to pool nodes
     ///
-    /// Without `--note` and `--paid` they came in an envelope: nodes ask for
-    /// them once a block has the commit, so run it as soon as the commit is
-    /// sent.
+    /// Without `--note` and `--paid` they come in an envelope. Nodes ask for
+    /// them once a block has the commit, and take them only until the next
+    /// block: start this before you send the commit, and leave it running. Any
+    /// node it tells can ask at once. So if somebody else can spend the same
+    /// coins, as with some contracts, start it only when your wallet shows the
+    /// commit in a block.
     Send {
         #[command(flatten)]
         way: Way,
@@ -248,8 +253,19 @@ fn sign_note(
     }))
 }
 
-/// The first output of the commit that announces `payload` in an envelope.
+/// The first output of the commit that announces `payload` in an envelope. An
+/// error for one that nodes take in no envelope: its price would be gone all
+/// the same.
 fn commit(payload: &Payload, expiry: u32) -> Result<Value, Box<dyn Error>> {
+    let envelope = EnvelopeSettings::default();
+    let (inputs, size) = (payload.input_count(), payload.size());
+    if inputs > DEFAULT_MAX_INPUTS {
+        return Err(format!("nodes take {DEFAULT_MAX_INPUTS} inputs, not {inputs}").into());
+    }
+    let most = envelope.max_claimed_bytes_per_block;
+    if size > most {
+        return Err(format!("nodes take {most} bytes in envelopes a block, not {size}").into());
+    }
     let note = Note {
         id: payload.id(),
         size: u32::try_from(payload.size())?,
@@ -261,7 +277,7 @@ fn commit(payload: &Payload, expiry: u32) -> Result<Value, Box<dyn Error>> {
         "expiry": note.expiry,
         "script": note.script().to_hex_string(),
         // Each node sets its own; its `POST /out_of_band/quote` says it.
-        "usual_burn_sats": EnvelopeSettings::default().price(payload.size()),
+        "usual_burn_sats": envelope.price(size),
     }))
 }
 
@@ -314,21 +330,23 @@ async fn offers(way: &Way) -> Result<Value, Box<dyn Error>> {
     let offers = visits.join_all().await;
     Ok(offers
         .into_iter()
-        .map(|(node, offer)| offer_line(&node.to_string(), offer, way.network))
+        .map(|(node, offer)| offer_line(node, offer, way.network))
         .collect())
 }
 
-/// One node's line of [`offers`].
+/// One node's line of [`offers`]. One with an offer is printed with its own
+/// id, so that a visit there meets no other node behind the same seed's name.
 fn offer_line(
-    node: &str,
-    offer: Result<Option<SignedOffer>, NotTaken>,
+    node: Multiaddr,
+    offer: Result<Option<(PeerId, SignedOffer)>, NotTaken>,
     network: BitcoinCashNetwork,
 ) -> Value {
-    let signed = match offer {
-        Ok(Some(signed)) => signed,
+    let (peer, signed) = match offer {
+        Ok(Some(offer)) => offer,
         Ok(None) => return json!({"node": node, "announces": false}),
         Err(why) => return json!({"node": node, "error": why.to_string()}),
     };
+    let node = node.with_p2p(peer).unwrap_or_else(|node| node);
     let price = signed.offer.price.as_ref().map(|price| {
         let address = PayoutAddress::from_script(&price.script, network.legacy_network())
             .ok()
@@ -533,6 +551,57 @@ mod tests {
         assert_eq!(printed["usual_burn_sats"], payload.size());
     }
 
+    /// A transaction of `size` bytes that spends a coin of its own for each
+    /// `seed`.
+    fn transaction_of(seed: u8, size: usize) -> Transaction {
+        let mut large = transaction(OutPoint::new(Txid::from_byte_array([seed; 32]), 0));
+        large.output[0].script_pubkey = ScriptBuf::from_bytes(vec![0x6a; size]);
+        let excess = large.total_size() - size;
+        large.output[0].script_pubkey = ScriptBuf::from_bytes(vec![0x6a; size - excess]);
+        large
+    }
+
+    fn commit_for(transactions: Vec<Transaction>) -> Result<Value, Box<dyn Error>> {
+        commit(&Payload::from_transactions(transactions).unwrap(), 332_600)
+    }
+
+    fn with_inputs(count: u32) -> Transaction {
+        let coin = |vout| OutPoint::new(Txid::from_byte_array([7; 32]), vout);
+        let input = (0..count).flat_map(|vout| transaction(coin(vout)).input);
+        Transaction {
+            input: input.collect(),
+            ..transaction(coin(0))
+        }
+    }
+
+    #[test]
+    fn a_commit_names_as_many_inputs_as_nodes_take() {
+        assert!(commit_for(vec![with_inputs(500)]).is_ok());
+    }
+
+    #[test]
+    fn nothing_is_burned_for_an_input_more_than_nodes_take() {
+        let error = commit_for(vec![with_inputs(501)]).unwrap_err();
+        assert_eq!(error.to_string(), "nodes take 500 inputs, not 501");
+    }
+
+    #[test]
+    fn a_commit_names_as_many_bytes_as_nodes_take() {
+        let full = (0..8).map(|seed| transaction_of(seed, 1_000_000));
+        assert!(commit_for(full.collect()).is_ok());
+    }
+
+    #[test]
+    fn nothing_is_burned_for_a_byte_more_than_nodes_take() {
+        let full = (0..7).map(|seed| transaction_of(seed, 1_000_000));
+        let rest = [transaction_of(7, 500_000), transaction_of(8, 500_001)];
+        let error = commit_for(full.chain(rest).collect()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "nodes take 8000000 bytes in envelopes a block, not 8000001"
+        );
+    }
+
     /// Without a note or a payment the transactions came in an envelope,
     /// which several nodes are to have. One that a node announces with its
     /// own key goes to one node.
@@ -587,11 +656,9 @@ mod tests {
     #[test]
     fn an_offer_is_printed_with_its_address() {
         let network = BitcoinCashNetwork::Chipnet;
-        let line = |offer| offer_line("a node", offer, network);
-        assert_eq!(
-            line(Ok(None)),
-            json!({"node": "a node", "announces": false})
-        );
+        let node = "/ip4/203.0.113.5/tcp/6884";
+        let line = |offer| offer_line(node.parse().unwrap(), offer, network);
+        assert_eq!(line(Ok(None)), json!({"node": node, "announces": false}));
         assert_eq!(line(Err(NotTaken::HungUp))["error"], "it hung up");
         let offer = Offer {
             swaps: false,
@@ -601,10 +668,10 @@ mod tests {
             }),
         };
         let genesis = genesis(network).unwrap();
-        let signed = offer
-            .sign(&key(), genesis, &libp2p::PeerId::random())
-            .unwrap();
-        let printed = line(Ok(Some(signed)));
+        let peer = PeerId::random();
+        let signed = offer.sign(&key(), genesis, &peer).unwrap();
+        let printed = line(Ok(Some((peer, signed))));
+        assert_eq!(printed["node"], format!("{node}/p2p/{peer}"));
         assert_eq!(
             (&printed["announces"], &printed["for_miners"]),
             (&json!(true), &json!(false))

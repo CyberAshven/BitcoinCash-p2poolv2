@@ -1875,10 +1875,9 @@ async fn a_payload_handed_in_first_keeps_its_route_and_has_no_expiry() {
     let accepted = submit_by(&mut service, &payload, Route::Local)
         .await
         .unwrap();
-    let refused = submit_by(&mut service, &payload, Route::Envelope)
+    submit_by(&mut service, &payload, Route::Envelope)
         .await
-        .unwrap_err();
-    assert!(matches!(refused, Refused::Held(_)), "{refused:?}");
+        .unwrap();
     assert!(service.envelopes.is_empty());
     for n in [201, 202, 203] {
         block_with_commits(&node, n, Vec::new());

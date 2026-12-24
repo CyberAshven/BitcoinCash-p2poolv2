@@ -141,7 +141,10 @@ pool node.
   to a few pool nodes at once, and they pass them on. Tor, where the wallet
   has it, hides where they came from; without it the envelope still works.
   Before that, nobody has the bytes, so nobody can race them. The bytes must
-  hash to the committed txid, so no node can swap them.
+  hash to the committed txid, so no node can swap them. A sender whose coins
+  nobody else can spend has no race to fear: `p2poolv2_cli out-of-band send`
+  is best started before the commit, and hands the bytes to the nodes as soon
+  as they ask.
 - **The bytes must arrive before the next block.** After that the commit is
   void. Without a deadline a commit would be a free option: commit several
   versions of a spend and reveal later whichever hurts someone else. The
@@ -357,9 +360,9 @@ an output of the transaction pays the relayer's price.
 - A relayer offers it by setting `relay_price`, in satoshis per transaction,
   and `relay_address`. The price is off by default and is part of his signed
   offer.
-- The transaction pays through an output to that address, of at least the
-  price. No mined transaction, no payment: the relayer trusts nobody and needs
-  no channel.
+- The transaction pays in its outputs to that address, which come to at least
+  the price together. No mined transaction, no payment: the relayer trusts
+  nobody and needs no channel.
 - The relayer's node fetches the bytes, looks for the output, then checks the
   transaction as any other, holds it and announces it with its own key.
 - Nobody signs for it, so a relayer who checks for nothing has nobody to charge.
@@ -579,8 +582,9 @@ Whatever way a transaction came in:
    is the template's coinbase value less the fees it lists. One call
    proves the transaction valid and the fee real. Time the call: the time goes
    into the bar. The first check of a transaction counts, since a node keeps the
-   signatures it found good and is faster at the next. A high fee never
-   overrides consensus.
+   signatures it found good and is faster at the next. Which transaction of a
+   package was the slow one is not known, so each stands for the time of the
+   whole check. A high fee never overrides consensus.
 6. **Hold it** and add it to templates by fee, highest first, within one
    block's room: a count, total check time, the block size limit, and
    SigChecks. What does not fit waits for the next block; a valid transaction
@@ -968,7 +972,8 @@ speak in money.
 | 23 Dec 2026 | Build, PR #297 | A miner without a node signs a line of text in the wallet that owns his shares, in the format wallets have for messages, and the public node announces the transaction with its own key. So no message between nodes changes, no key leaves the wallet and no account is needed. One signature buys one look. Visitors wait in places of their own, those who mine apart from those who pay. No new setting: `relay_swap` and `relay_price` say what a node does for visitors too |
 | 23 Dec 2026 | Build, PR #297 | The figure operators see is what the whole pool earned, kept in the store, not a per-node tally. What a node holds is shown to its operator only |
 | 23 Dec 2026 | Build, PR #297 | `preset` replaces the unreleased `enabled`: `balanced` (the lab's numbers), `max_earnings`, `careful`, `off`; `margin`, `max_payloads` and `max_check_ms` set by hand replace the preset's. A quote asks the default settings' bar when this node's is lower, since most nodes ask that |
-| 23 Dec 2026 | Build, PR #297 | Notes, after a review: asking a peer takes no fetch place and up to three are asked three seconds apart, so one silent peer holds up nobody; a payload that is already public costs its key one, unless it was mined after the note came; bytes that are a package's transactions joined in another order blame only the key that gave that size, and the peer that sent them; a payload that the node calls invalid is looked at once more after the next block, since the node may be a block behind |
+| 23 Dec 2026 | Build, PR #297 | Notes, after a review: asking a peer takes no fetch place and up to three are asked three seconds apart, so one silent peer holds up nobody; a payload that is already public costs its key one, unless it was mined after the note came; bytes that hash to the id and are no payload blame only the keys that gave that size, and bytes that do not hash to it only the peer that sent them; a payload that the node calls invalid is looked at once more after the next block, since the node may be a block behind |
 | 24 Dec 2026 | Build, PR #297 | Two lost notes for each weak share stand, from the payout simulator (`ticket`, `ticket-load`): one would hold back 12% of the notes of a Bitaxe that sends ten a week and loses one in ten at ten times today's hashrate, two 4.6%, four 2.5%, and four lets an attacker cost nodes twice as much |
 | 24 Dec 2026 | Build, PR #297 | After a review of the service: a package is mined once the chain holds its last transactions, and one that is public in part is a lost race; the first check of a transaction sets its price, since a node is faster at the next; one that takes longer than a block's whole check time goes into a block alone; a transaction dropped for a spent coin is kept for a reorg, but no longer shown as waiting |
 | 24 Dec 2026 | Build, PR #297 | After a review of the public page: "Look again" tells what became of a transaction, from what a node remembers for about 990 blocks, and is silent about one that another miner is to announce for this node; a signature for a transaction that a block had already costs the visitor's key one, like a note; on a public node without a login the API routes that send with the node's key answer nobody (403, before the body is read); what the pool earned is read from the store at most twice a minute |
+| 24 Dec 2026 | Build, PR #297 | After a second review: an envelope for a transaction that a node holds already has the node announce it and keep it until the envelope's expiry, where it was refused with its price burned; `send` tells up to 16 nodes at once of an envelope's transaction, and again every ten seconds, since a node forgets an id that its next block does not name; `commit` refuses what nodes take in no envelope; whoever hands in a transaction that spends the same coin as one held here is told so only after its check, and a visitor never which one it is; "Look again" also knows what only this node has, and an envelope's transaction after the next block; a package that is mined in two blocks adds nothing to what the pool earned, since the rest may have been sent once more alone |

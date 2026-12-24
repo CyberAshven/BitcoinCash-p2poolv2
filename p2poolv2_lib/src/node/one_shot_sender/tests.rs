@@ -17,6 +17,7 @@ const PATIENT: Patience = Patience {
     greeting: Duration::from_secs(20),
     request: Duration::from_secs(20),
     announce: Duration::from_secs(20),
+    reminder: Duration::from_secs(20),
     delivery: Duration::from_secs(60),
 };
 
@@ -45,6 +46,7 @@ struct Manners {
 
 /// A pool node reduced to what a visit needs of it.
 struct PoolNode {
+    peer: PeerId,
     address: SocketAddr,
     seen: mpsc::UnboundedReceiver<Seen>,
 }
@@ -64,7 +66,8 @@ impl PoolNode {
     /// A node with the manners `of` gives the peer id it has.
     async fn with(of: impl Fn(&PeerId) -> Manners) -> Self {
         let mut swarm = route(None).swarm(&PATIENT).unwrap();
-        let manners = of(swarm.local_peer_id());
+        let peer = *swarm.local_peer_id();
+        let manners = of(&peer);
         swarm
             .listen_on("/ip4/127.0.0.1/tcp/0".parse().unwrap())
             .unwrap();
@@ -80,7 +83,11 @@ impl PoolNode {
                 Self::step(&mut swarm, &manners, &tell).await;
             }
         });
-        Self { address, seen }
+        Self {
+            peer,
+            address,
+            seen,
+        }
     }
 
     async fn step(
@@ -255,6 +262,57 @@ async fn an_envelopes_payload_is_told_by_its_id() {
     );
 }
 
+/// The block with the envelope may not be the next one, and a node forgets an
+/// id that the next block does not name.
+#[tokio::test]
+async fn a_node_is_told_again_of_an_envelopes_payload_until_it_asks() {
+    let mut node = PoolNode::start(BCH_MESSAGE_VERSION, false).await;
+    let id = Txid::from_byte_array(ID);
+    let parcel = Parcel::of_envelope(id, payload(300));
+    let patience = Patience {
+        reminder: Duration::from_millis(100),
+        request: Duration::from_millis(1_500),
+        ..PATIENT
+    };
+    let outcomes = send(&parcel, &route(None), vec![node.multiaddr()], 1, patience).await;
+    assert_eq!(outcomes[0].1, Err(NotTaken::NotAsked));
+    node.next_peer().await;
+    let told = Seen::Told(OutOfBandMessage::Inventory(vec![id]));
+    assert_eq!(node.next().await, told);
+    assert_eq!(node.next().await, told);
+}
+
+/// Its key may lose one of its allowance for each.
+#[tokio::test]
+async fn a_node_is_told_of_a_note_once() {
+    let mut node = PoolNode::start(BCH_MESSAGE_VERSION, false).await;
+    let parcel = Parcel::with_note(payload(10), note(10));
+    let patience = Patience {
+        reminder: Duration::from_millis(100),
+        request: Duration::from_millis(1_500),
+        ..PATIENT
+    };
+    let outcomes = send(&parcel, &route(None), vec![node.multiaddr()], 1, patience).await;
+    assert_eq!(outcomes[0].1, Err(NotTaken::NotAsked));
+    node.next_peer().await;
+    assert!(matches!(node.next().await, Seen::Told(_)));
+    assert_eq!(node.next().await, Seen::Left);
+}
+
+/// Which nodes take it shows only after the block with the envelope, and by
+/// the next block it is late.
+#[tokio::test]
+async fn a_node_that_does_not_ask_holds_up_no_envelope() {
+    let silent = PoolNode::start(BCH_MESSAGE_VERSION, false).await;
+    let asking = PoolNode::start(BCH_MESSAGE_VERSION, true).await;
+    let parcel = Parcel::of_envelope(Txid::from_byte_array(ID), payload(300));
+    let addresses = vec![silent.multiaddr(), asking.multiaddr()];
+    let begun = Instant::now();
+    let outcomes = send(&parcel, &route(None), addresses, 1, PATIENT).await;
+    assert_eq!(outcomes, vec![(asking.multiaddr(), Ok(()))]);
+    assert!(begun.elapsed() < PATIENT.request);
+}
+
 /// Through the proxy every visit asks for a circuit of its own and brings a
 /// peer id of its own, and no name is looked up here.
 #[tokio::test]
@@ -370,9 +428,24 @@ async fn a_delivery_ends_at_its_deadline() {
     };
     let begun = Instant::now();
     let outcomes = send(&parcel, &route(None), vec![address], 1, patience).await;
-    assert!(outcomes.is_empty());
+    let why = NotTaken::Unreachable("no answer in time".to_string());
+    assert_eq!(outcomes[0].1, Err(why));
     assert!(begun.elapsed() >= patience.delivery);
     assert!(begun.elapsed() < PATIENT.greeting);
+}
+
+/// Behind a seed's name another node may answer than the one that was asked
+/// for its price.
+#[tokio::test]
+async fn a_node_that_is_not_the_one_named_is_told_nothing() {
+    let mut node = PoolNode::start(BCH_MESSAGE_VERSION, true).await;
+    let another = node.multiaddr().with_p2p(PeerId::random()).unwrap();
+    let parcel = Parcel::for_pay(payload(10), claim(10));
+    let outcomes = send(&parcel, &route(None), vec![another], 1, PATIENT).await;
+    assert!(matches!(&outcomes[0].1, Err(NotTaken::Unreachable(_))));
+    while let Ok(Some(seen)) = timeout(Duration::from_millis(300), node.seen.recv()).await {
+        assert!(matches!(seen, Seen::Came(_) | Seen::Left), "{seen:?}");
+    }
 }
 
 /// Asked to announce the payload with its own key, the node has the sender
@@ -431,6 +504,13 @@ async fn a_sender_waits_for_the_node_to_announce() {
             notes(elsewhere),
             Err(NotTaken::NotAnnounced),
         ),
+        // Nor is the sender's own request.
+        (
+            &swap,
+            OutOfBandMessage::Swap(request.clone()),
+            notes(request.clone()),
+            Err(NotTaken::NotAnnounced),
+        ),
     ] {
         let mut node = PoolNode::with(|_| Manners {
             version: BCH_MESSAGE_VERSION,
@@ -479,7 +559,7 @@ async fn a_node_is_asked_for_its_offer() {
         .await;
         let asked = ask_offer(&route(None), &node.multiaddr(), impatient).await;
         match case {
-            "its own" => assert_eq!(asked.unwrap().unwrap().offer, offer),
+            "its own" => assert_eq!(asked, Ok(Some((node.peer, signed_for(&node.peer))))),
             "another's" => assert_eq!(asked, Err(NotTaken::FalseOffer)),
             _ => assert_eq!(asked, Ok(None)),
         }

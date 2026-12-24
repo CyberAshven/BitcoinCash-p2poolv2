@@ -164,7 +164,7 @@ impl Visit {
         let submitted = notes.submit(raw, Announce::Visitor(voucher));
         match timeout(VISIT_WAIT, submitted).await {
             Ok(Err(Refused::Unpaid(reason))) => unpaid(reason),
-            Ok(answer) => told(id, answer),
+            Ok(answer) => told(id, answer.map_err(Refused::for_visitors)),
             Err(_) => Outcome::Waits { id, reason: None },
         }
     }

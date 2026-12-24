@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
-use crate::out_of_band::test_support::{coin, held, p2pkh_unlock, tx, tx_with};
+use crate::out_of_band::test_support::{coin, held, tx};
 use bitcoin::hashes::Hash;
 
 fn waiting(seed: u8, fee: u64, seen: u64) -> Waiting {
@@ -316,27 +316,28 @@ fn a_package_takes_what_its_known_transaction_took_and_what_the_new_one_takes() 
     assert_eq!(times.of(&checked(&[2]), SLOW), FAST);
 }
 
-/// By their size, which is the same here, and to the last nanosecond.
+/// Which of them was slow is not known, so none gets in for less later.
 #[test]
-fn the_transactions_of_a_package_share_its_check_time() {
+fn each_transaction_of_a_package_stands_for_its_whole_check() {
     let mut times = CheckTimes::new(10);
-    let measured = Duration::from_nanos(1_000);
-    assert_eq!(times.of(&checked(&[1, 2, 3]), measured), measured);
-    let shares = [1, 2, 3].map(|seed| times.of(&checked(&[seed]), SLOW).as_nanos());
-    assert_eq!(shares, [333, 333, 334]);
+    assert_eq!(times.of(&checked(&[1, 2]), SLOW), SLOW);
+    assert_eq!(times.of(&checked(&[1]), FAST), SLOW);
+    assert_eq!(times.of(&checked(&[2]), FAST), SLOW);
 }
 
 #[test]
-fn a_larger_transaction_takes_the_larger_share() {
+fn a_check_counts_once_for_all_transactions_that_were_in_it() {
     let mut times = CheckTimes::new(10);
-    let small = tx(&[coin(1, 0)], &[1_000]);
-    let large = tx_with(&[coin(2, 0)], &p2pkh_unlock(0x41), &[1_000], 10_000);
-    let payload = Payload::from_transactions(vec![small, large.clone()]).unwrap();
-    times.of(&payload, SLOW);
-    let large = Payload::from_transactions(vec![large]).unwrap();
-    let share = times.of(&large, FAST).as_secs_f64() / SLOW.as_secs_f64();
-    let expected = large.size() as f64 / payload.size() as f64;
-    assert!((share - expected).abs() < 0.000_001, "{share}");
+    times.of(&checked(&[1, 2]), SLOW);
+    assert_eq!(times.of(&checked(&[1, 2, 3]), FAST), SLOW + FAST);
+}
+
+#[test]
+fn transactions_checked_apart_take_the_time_of_both_checks() {
+    let mut times = CheckTimes::new(10);
+    times.of(&checked(&[1]), SLOW);
+    times.of(&checked(&[2]), FAST);
+    assert_eq!(times.of(&checked(&[1, 2]), Duration::ZERO), SLOW + FAST);
 }
 
 #[test]

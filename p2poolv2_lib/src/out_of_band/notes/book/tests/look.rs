@@ -146,7 +146,83 @@ fn a_payload_taken_after_all_is_not_known_as_refused() {
     let (_, _second) = pool.submit(&payload, Announce::Fast);
     pool.accept(&payload, 5_000);
     pool.settle(&payload, Fate::Gone);
-    assert_eq!(pool.look(&payload), None);
+    assert_eq!(pool.look(&payload), Some(Err(no_longer_kept())));
+}
+
+#[test]
+fn a_payload_that_is_no_longer_kept_was_here() {
+    let (mut pool, payload) = offering();
+    pool.settle(&payload, Fate::Gone);
+    assert_eq!(pool.look(&payload), Some(Err(no_longer_kept())));
+}
+
+/// Another chain of blocks took over, and spent its coin in another way.
+#[test]
+fn a_mined_payload_that_loses_a_coin_later_is_known_to_have() {
+    let (mut pool, payload) = offering();
+    pool.settle(&payload, Fate::Mined { height: NEXT });
+    pool.settle(&payload, Fate::LostRace);
+    let lost = Refused::LostRace("a coin it spends was spent first".to_string());
+    assert_eq!(pool.look(&payload), Some(Err(lost)));
+}
+
+/// A book of a node whose key has no work, which keeps a payload that it
+/// cannot announce.
+fn keeping_alone() -> (Pool, Payload, Submitted) {
+    let mut pool = Pool::with_work(Vec::new());
+    let payload = payload(1);
+    let (_, mut answer) = pool.submit(&payload, Announce::Fast);
+    pool.accept(&payload, 5_000);
+    let submitted = answer.try_recv().unwrap().unwrap();
+    assert!(submitted.not_announced.is_some());
+    (pool, payload, submitted)
+}
+
+#[test]
+fn a_payload_that_only_this_node_has_is_known_as_such() {
+    let (pool, payload, submitted) = keeping_alone();
+    assert_eq!(pool.look(&payload), Some(Ok(submitted)));
+}
+
+#[test]
+fn a_payload_that_only_this_node_had_is_known_with_its_block() {
+    let (mut pool, payload, _) = keeping_alone();
+    pool.settle(&payload, Fate::Mined { height: NEXT });
+    assert_eq!(pool.look(&payload), mined_in(NEXT));
+}
+
+#[test]
+fn a_payload_that_only_this_node_had_is_known_to_be_gone() {
+    let (mut pool, payload, _) = keeping_alone();
+    pool.settle(&payload, Fate::Gone);
+    assert_eq!(pool.look(&payload), Some(Err(no_longer_kept())));
+}
+
+/// A book that offers an envelope's payload, once the block after its commit's
+/// is there: nobody fetches it any more, and every node that has it keeps it.
+fn after_its_envelope() -> (Pool, Payload) {
+    let mut pool = Pool::new();
+    let payload = payload(1);
+    pool.with_envelope(commit(&payload, 5_000, 1));
+    let (_, _answer) = pool.submit(&payload, Announce::Envelope);
+    pool.accept(&payload, 5_000);
+    pool.on_block(NEXT + 1, Vec::new());
+    assert!(pool.book.entries.is_empty());
+    (pool, payload)
+}
+
+#[test]
+fn an_envelopes_payload_is_with_the_pool_after_the_next_block() {
+    let (pool, payload) = after_its_envelope();
+    let submitted = Submitted::announced(accepted(&payload, 5_000));
+    assert_eq!(pool.look(&payload), Some(Ok(submitted)));
+}
+
+#[test]
+fn an_envelopes_payload_mined_blocks_later_is_known_with_its_block() {
+    let (mut pool, payload) = after_its_envelope();
+    pool.settle(&payload, Fate::Mined { height: NEXT + 5 });
+    assert_eq!(pool.look(&payload), mined_in(NEXT + 5));
 }
 
 #[test]

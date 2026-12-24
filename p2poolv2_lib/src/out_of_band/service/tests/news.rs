@@ -222,6 +222,127 @@ async fn a_note_for_a_held_payload_is_answered_from_the_store() {
     assert!(service.claims.is_empty());
 }
 
+/// A service on block 201, which holds `payload` and whose newest block has an
+/// envelope for it that is good until 230.
+async fn holding_what_an_envelope_names(
+    payload: &Payload,
+    check_time: Duration,
+) -> (Arc<FakeNode>, OutOfBand, mpsc::Receiver<NotifyCmd>, Heard) {
+    let (node, mut service, received, heard) = on_block_200(settings()).await;
+    *node.check_time.lock().unwrap() = Some(check_time);
+    submit_note(&mut service, payload, claim(payload))
+        .await
+        .unwrap();
+    let note = note_for(&payload.transactions()[0], 230);
+    block_with_commits(&node, 201, vec![commit_tx(coin(9, 0), note, 10_000)]);
+    on_block(&mut service, 201).await;
+    (node, service, received, heard)
+}
+
+/// Its price is burned, so it is announced, and not checked twice.
+#[tokio::test]
+async fn an_envelope_for_a_held_payload_is_answered_from_the_store() {
+    let payload = spend(1);
+    let (node, mut service, _received, _heard) =
+        holding_what_an_envelope_names(&payload, Duration::from_millis(1)).await;
+    let proposals = node.proposals();
+    let accepted = submit_payload(&mut service, payload.clone(), Route::Envelope, None)
+        .await
+        .unwrap();
+    assert_eq!((accepted.id, accepted.fee), (payload.id(), FEE));
+    assert_eq!(node.proposals(), proposals);
+    assert_eq!(service.status().held, 1);
+}
+
+/// The note it came with ends before what the envelope paid for.
+#[tokio::test]
+async fn an_envelope_keeps_a_held_payload_until_its_own_expiry() {
+    let payload = spend(1);
+    let (_node, mut service, _received, _heard) =
+        holding_what_an_envelope_names(&payload, Duration::from_millis(1)).await;
+    submit_payload(&mut service, payload.clone(), Route::Envelope, None)
+        .await
+        .unwrap();
+    service.expire(230);
+    assert_eq!(service.status().held, 1);
+    service.expire(231);
+    assert_eq!(service.status().held, 0);
+}
+
+/// An envelope's payload has to pay twice what one with a note does.
+#[tokio::test]
+async fn a_held_payload_that_pays_too_little_for_an_envelope_stays_as_it_came() {
+    let payload = spend(1);
+    let (_node, mut service, _received, _heard) =
+        holding_what_an_envelope_names(&payload, Duration::from_secs(1)).await;
+    let refused = submit_payload(&mut service, payload.clone(), Route::Envelope, None).await;
+    assert!(
+        matches!(refused, Err(Refused::UnderBar { fee: FEE, .. })),
+        "{refused:?}"
+    );
+    assert_eq!(service.status().held, 1);
+    assert_eq!(service.claims[&payload.id()].expiry, 210);
+}
+
+/// One who cannot spend the coin learns nothing of the payload that does.
+#[tokio::test]
+async fn a_rival_handed_in_here_is_told_only_after_its_check() {
+    let (node, mut service, _received, _heard) = on_block_200(settings()).await;
+    submit_payload(&mut service, spend(1), Route::Local, None)
+        .await
+        .unwrap();
+    let rival = Payload::from_transactions(vec![tx(&[coin(1, 0)], &[2_000])]).unwrap();
+    node.invalid.lock().unwrap().insert(rival.id());
+    let refused = submit_as(&mut service, rival.clone(), Route::Local, None, true).await;
+    assert!(matches!(refused, Err(Refused::Invalid(_))), "{refused:?}");
+    node.invalid.lock().unwrap().clear();
+    let refused = submit_as(&mut service, rival, Route::Local, None, true).await;
+    assert!(matches!(refused, Err(Refused::Held(_))), "{refused:?}");
+}
+
+/// Nor does one the node was too busy to check at first.
+#[tokio::test]
+async fn a_rival_without_a_verdict_is_told_only_after_its_check() {
+    let (node, mut service, _received, mut heard) = on_block_200(settings()).await;
+    submit_payload(&mut service, spend(1), Route::Local, None)
+        .await
+        .unwrap();
+    let rival = Payload::from_transactions(vec![tx(&[coin(1, 0)], &[2_000])]).unwrap();
+    *node.no_verdict.lock().unwrap() = true;
+    let refused = submit_as(&mut service, rival.clone(), Route::Local, None, true).await;
+    assert!(
+        matches!(refused, Err(Refused::NoVerdict { kept: true, .. })),
+        "{refused:?}"
+    );
+    *node.no_verdict.lock().unwrap() = false;
+    node.invalid.lock().unwrap().insert(rival.id());
+    heard.fates();
+    block_with_commits(&node, 201, Vec::new());
+    on_block(&mut service, 201).await;
+    let fates = heard.fates();
+    assert!(
+        matches!(
+            &fates[..],
+            [(id, Fate::Refused(Refused::Invalid(_)))] if *id == rival.id()
+        ),
+        "{fates:?}"
+    );
+}
+
+/// What the pool sends costs no look when a rival is here.
+#[tokio::test]
+async fn a_rival_from_the_pool_is_refused_before_its_check() {
+    let (node, mut service, _received, _heard) = on_block_200(settings()).await;
+    submit_payload(&mut service, spend(1), Route::Local, None)
+        .await
+        .unwrap();
+    let proposals = node.proposals();
+    let rival = Payload::from_transactions(vec![tx(&[coin(1, 0)], &[2_000])]).unwrap();
+    let refused = submit_payload(&mut service, rival, Route::Local, None).await;
+    assert!(matches!(refused, Err(Refused::Held(_))), "{refused:?}");
+    assert_eq!(node.proposals(), proposals);
+}
+
 #[tokio::test]
 async fn a_notes_payload_leaves_after_its_expiry() {
     let (node, mut service, _received, mut heard) = on_block_200(settings()).await;
@@ -439,6 +560,58 @@ async fn a_package_partly_in_the_mempool_is_public_and_not_mined() {
     );
 }
 
+/// A block had it before the news of it came.
+#[tokio::test]
+async fn a_payload_that_is_mined_is_known_with_its_block_whenever_its_spend_was_heard_of() {
+    let (node, mut service, _received, _heard) = on_block_200(settings()).await;
+    let payload = spend(1);
+    let public = payload.transactions()[0].clone();
+    node.publish(&public, 2);
+    service.on_command(OutOfBandCmd::PublicSpend(public)).await;
+    let refused = submit_note(&mut service, &payload, claim(&payload)).await;
+    assert!(
+        matches!(
+            refused,
+            Err(Refused::AlreadyPublic {
+                mined_at: Some(199),
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+}
+
+/// A parent with change, and a child that is all data.
+fn data_package() -> Payload {
+    let parent = tx(&[coin(1, 0)], &[2_000_000, 1_000]);
+    let mut child = tx(&[OutPoint::new(parent.compute_txid(), 0)], &[0]);
+    child.output[0].script_pubkey = ScriptBuf::new_op_return([7; 4]);
+    Payload::from_transactions(vec![parent, child]).unwrap()
+}
+
+/// The child leaves no coin to find it by, but the coin it spends is gone.
+#[tokio::test]
+async fn a_package_that_ends_in_data_is_public_once_its_parents_coin_is_spent() {
+    let (node, mut service, _received, _heard) = on_block_200(settings()).await;
+    let package = data_package();
+    node.publish(&package.transactions()[0], 1);
+    node.spend(&package.transactions()[1].input[0].previous_output);
+    let refused = submit_payload(&mut service, package, Route::Local, None).await;
+    assert!(
+        matches!(refused, Err(Refused::AlreadyPublic { mined_at: None, .. })),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_package_that_ends_in_data_is_not_public_while_its_parents_coin_is_left() {
+    let (node, mut service, _received, _heard) = on_block_200(settings()).await;
+    let package = data_package();
+    node.publish(&package.transactions()[0], 1);
+    let refused = submit_payload(&mut service, package, Route::Local, None).await;
+    assert!(matches!(refused, Err(Refused::LostRace(_))), "{refused:?}");
+}
+
 #[tokio::test]
 async fn a_held_package_whose_parent_is_published_has_lost_a_race() {
     let (_node, mut service, _received, mut heard, package) = holding_a_package().await;
@@ -461,6 +634,7 @@ async fn a_block_with_only_a_parent_has_not_mined_the_package() {
 }
 
 /// The parent went into the block before, with the children in the mempool.
+/// Their fee is not this package's to count: they may have come alone too.
 #[tokio::test]
 async fn a_package_mined_in_two_blocks_is_mined_with_the_second() {
     let (node, mut service, _received, mut heard, package) = holding_a_package().await;
@@ -482,6 +656,7 @@ async fn a_package_mined_in_two_blocks_is_mined_with_the_second() {
         heard.fates(),
         vec![(package.id(), Fate::Mined { height: 202 })]
     );
+    assert!(heard.mined.try_recv().is_err());
 }
 
 /// Kept in case a reorg brings its coin back, it is still no lost race.

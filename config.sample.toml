@@ -444,7 +444,8 @@ port = 46884
 # signs, and others use at most half of what your key may lose in a week.
 # relay_swap = true
 # Announce anyone's transactions that pay this many satoshis to relay_address in
-# one of their own outputs. 0 is off.
+# their own outputs. 0 is off. A price needs share_key_path and relay_address,
+# and is at least the dust limit of that address (546 for most).
 # relay_price = 0
 # relay_address = "bitcoincash:qr..."
 

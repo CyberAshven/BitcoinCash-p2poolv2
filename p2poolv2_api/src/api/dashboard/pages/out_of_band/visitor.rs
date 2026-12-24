@@ -208,7 +208,9 @@ fn envelope(terms: &Terms, unpaid: Option<&Payload>) -> Html {
                 p {
                     "This one must then pay at least "
                     (fmt_sats(terms.bar.least_fee(payload.size(), Duration::ZERO, Route::Envelope)))
-                    ". If you sign it again, it needs a new envelope."
+                    ", and about " (fmt_sats(slower(terms, payload.size(), Route::Envelope)))
+                    " more for every " (SLOWER.as_millis()) " milliseconds its check takes. Give it "
+                    "enough before you send the envelope: if you sign it again, it needs a new one."
                 }
             } @else {
                 p {
@@ -244,7 +246,7 @@ fn least_fee(terms: &Terms, payload: &Payload) -> Html {
             (stat("Size", html! { (fmt_count(size)) " bytes" }))
         }
         p.form-note {
-            "Its check adds about " (fmt_sats(slower(terms, size))) " for every "
+            "Its check adds about " (fmt_sats(slower(terms, size, Route::Note))) " for every "
             (SLOWER.as_millis()) " milliseconds it takes, so give it a little on top."
         }
     }
@@ -269,7 +271,7 @@ fn least_fees(terms: &Terms) -> Html {
                 }
             }
             p {
-                "Its check adds about " (fmt_sats(slower(terms, SIZES[0]))) " for every "
+                "Its check adds about " (fmt_sats(slower(terms, SIZES[0], Route::Note))) " for every "
                 (SLOWER.as_millis()) " milliseconds it takes. If yours pays too little, this node says how much "
                 "it must pay."
             }
@@ -277,10 +279,10 @@ fn least_fees(terms: &Terms) -> Html {
     }
 }
 
-/// How much more a transaction of `size` bytes must pay when its check takes
-/// [`SLOWER`] longer.
-fn slower(terms: &Terms, size: u64) -> u64 {
-    let least = |check_time| terms.bar.least_fee(size, check_time, Route::Note);
+/// How much more a transaction of `size` bytes that comes by `route` must pay
+/// when its check takes [`SLOWER`] longer.
+fn slower(terms: &Terms, size: u64, route: Route) -> u64 {
+    let least = |check_time| terms.bar.least_fee(size, check_time, route);
     least(SLOWER) - least(Duration::ZERO)
 }
 

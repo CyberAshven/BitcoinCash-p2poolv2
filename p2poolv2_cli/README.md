@@ -227,18 +227,25 @@ p2poolv2_cli out-of-band commit --expiry 332600 <transaction hex>
 
 It prints the payload's `id`, `size` and `expiry`, the `script` of the commit's
 first output, and `usual_burn_sats`, what that output burns at the price nodes
-ask by default. Pay that amount to the script in an ordinary transaction from
-your wallet, with that output first. Once a block has it, or before, run:
+ask by default. It refuses what nodes take in no envelope: more than 500 inputs
+or 8,000,000 bytes. Prepare an ordinary transaction in your wallet that pays
+that amount to the script, with that output first. Before you send it, start:
 
 ```sh
 p2poolv2_cli out-of-band send --network chipnet <transaction hex>
 ```
 
 It finds pool nodes by the pool's DNS seeds, or takes those given with
-`--node`, such as `/ip4/203.0.113.5/tcp/6884`. It tells three of them the id,
-and hands each the bytes when it asks for them, which it does once it has the
-commit's block. It waits up to an hour (`--wait <seconds>`). The bytes are late after
-the block that follows the commit's.
+`--node`, such as `/ip4/203.0.113.5/tcp/6884`. It tells up to 16 of them the id,
+again every ten seconds, and hands each the bytes when it asks for them, which
+it does once it has the commit's block. It ends when three nodes have them, or
+after an hour (`--wait <seconds>`). So send the commit now, and leave this
+running: the bytes are late after the block that follows the commit's, and what
+the commit burned is gone either way.
+
+Any node it tells can ask for the bytes at once. Nobody can change a signed
+transaction. But if somebody else can spend the same coins, as with some
+contracts, start it only when your wallet shows the commit in a block.
 
 **A miner who announces it for pay.** No commit, no wait for a block:
 
@@ -250,7 +257,9 @@ p2poolv2_cli out-of-band send --network chipnet --paid 5000 --expiry 332600 \
 
 `offers` shows for each node whether it announces `for_miners` and, under
 `for_pay`, its price and the address one of your transaction's outputs must pay
-it to. `--paid` is the fee your transaction pays the pool. The command ends once
+it to. Give `--node` the address as it is printed there, with the node's id at
+its end: another node behind the same name would not announce it. `--paid` is
+the fee your transaction pays the pool. The command ends once
 the node announced the transaction, and with an error when none did.
 
 `--proxy <host>:<port>` sends all of it through a SOCKS5 proxy such as Tor, the

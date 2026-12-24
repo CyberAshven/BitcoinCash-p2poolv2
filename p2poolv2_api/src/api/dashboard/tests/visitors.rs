@@ -18,7 +18,7 @@ use p2poolv2_lib::out_of_band::envelope::{Commit, Note};
 use p2poolv2_lib::out_of_band::offer::Offer;
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::service::{
-    Accepted, Fate, News, OutOfBandCmd, Placed, Settled, Tip,
+    Accepted, Fate, News, OutOfBandCmd, Placed, Refused, Settled, Tip,
 };
 use p2poolv2_lib::out_of_band::voucher;
 use std::time::Duration;
@@ -230,6 +230,47 @@ async fn what_was_announced_is_known_later() {
     visit(&node.state, form("")).await;
     let page = look(&node.state, &payload().id().to_string()).await;
     assert!(page.contains("Only this node has it for now."));
+}
+
+/// The service refuses the payload of [`payload`]'s envelope for another one,
+/// which `rival` names.
+fn refuse_for_a_rival(mut requests: UnboundedReceiver<OutOfBandCmd>, news: News, rival: &str) {
+    let refused = Refused::Held(format!("{rival} is held already"));
+    tokio::spawn(async move {
+        requests.recv().await.unwrap();
+        let settled = Settled {
+            id: payload().id(),
+            fate: Fate::Refused(refused),
+        };
+        news.settled.send(settled).unwrap();
+    });
+}
+
+/// It may be on its way in private.
+#[tokio::test]
+async fn a_visitor_does_not_read_which_transaction_spends_the_same_coin() {
+    let node = PublicNode::with_envelope().await;
+    let rival = "77".repeat(32);
+    refuse_for_a_rival(node.requests, node.news, &rival);
+    let (_, page, _) = visit(&node.state, form("")).await;
+    assert!(page.contains("Another transaction here spends the same coin."));
+    assert!(!page.contains(&rival));
+    let page = look(&node.state, &payload().id().to_string()).await;
+    assert!(page.contains("Another transaction here spends the same coin."));
+    assert!(!page.contains(&rival));
+}
+
+#[tokio::test]
+async fn the_operator_reads_which_transaction_spends_the_same_coin() {
+    let node = PublicNode::with_envelope().await;
+    let rival = "77".repeat(32);
+    refuse_for_a_rival(node.requests, node.news, &rival);
+    visit(&node.state, form("")).await;
+    let login = credentials();
+    let headers = [("authorization", login.as_str())];
+    let address = address_of(&payload().id().to_string());
+    let (_, page, _) = get_with_headers(&node.state, &address, public(), &headers).await;
+    assert!(page.contains(&rival));
 }
 
 #[tokio::test]

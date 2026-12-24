@@ -891,7 +891,23 @@ reference node's policy unless a MUST says otherwise.
 A payload is announced in one of two ways. A **note** is a claim signed with
 a share key. An **envelope** is a commit transaction in the newest Bitcoin
 Cash block that names the payload and burns a price for it
-([the commit format](../../out-of-band/design.md#2-envelope-anyone-always-paid)).
+([why](../../out-of-band/design.md#2-envelope-anyone-always-paid)). The
+commit's output 0 is an `OP_RETURN` script of 49 bytes, whose value is the
+price:
+
+| Bytes | Field |
+|---|---|
+| `6a` | `OP_RETURN` |
+| `04 50313934` | the tag, `P194` |
+| `20`, then 32 | the payload's id, in internal byte order |
+| `04`, then 4 | the payload's size, little endian |
+| `04`, then 4 | the expiry: the last height it may be mined at, little endian |
+
+The expiry MUST be above the height of the commit's block and at most 1,000
+above it. Commits in one block that name the same id and size are one, with the
+highest price and the latest expiry among them. By default a node takes a commit
+that burns 1,000 satoshis for each 1,000 bytes it names, rounded up, and of one
+block's commits those that burn most, up to 8,000,000 bytes in all.
 
 ### 12a.1 What a node offers
 
@@ -934,7 +950,8 @@ checks, the cheapest first:
 An id in `Inventory` is taken when a commit in the newest block names it and
 burns the node's price. An id may come before the node has that block, so it
 keeps up to 256 ids from each peer until the next block, and drops those
-that block's commits do not name.
+that block's commits do not name. So who sends an id before the commit is in a
+block SHOULD send it again every few seconds until the node asks for the bytes.
 
 One payload may be announced by the notes of up to five keys and by an
 envelope. Each is judged by itself: one key's false claim does not keep out
@@ -974,7 +991,10 @@ A note counts only if its key found shares. The work of a key is counted in
 weak shares' worth over the 60,480 share heights that end 100 below the
 confirmed tip, weak shares and uncles included, by the `miner_address` in
 each header, whoever holds the payout right since (`ShareWork`,
-`lib/out_of_band/work.rs`). Nodes on the same chain count the same.
+`lib/out_of_band/work.rs`). A weak share counts 1, and so does a share or an
+uncle whose `bits` equal its `asert_bits`. A heavier one counts its own work
+divided by the weak work on its parent, rounded down, and at least 1. Nodes on
+the same chain count the same.
 
 A key may send any number of notes whose payloads are mined. It loses one of
 an allowance of two for each weak share's worth when a note of its made the
@@ -994,10 +1014,12 @@ A package is mined, or public, when its last transactions are: those that no
 other of its transactions spends. One of which only another part is public
 lost a coin.
 
-The bytes may be a package's transactions joined in another order: whole
-transactions, but not the package the id names. Then only the keys whose
-notes gave exactly that size made a false claim, the peer that sent the bytes
-is at fault, and the payload is still fetched for the others.
+The bytes may hash to the id and still be no payload: the txids of a package
+joined, 32 bytes each, or transactions whose id names a child before its parent.
+Then only the keys whose notes gave exactly that size made a false claim, and
+the payload is still fetched for the others. Bytes that do not hash to the id,
+such as a package's transactions joined in another order, say nothing of a key:
+they are the fault of the peer that sent them (12a.5).
 
 The count is each node's own, in memory, and never sent (`Ledger`,
 `lib/out_of_band/ledger.rs`).
@@ -1009,6 +1031,11 @@ not hash to the payload's id, or another part of a payload than it was asked
 for, or when it leaves three payloads in a row undelivered. The node then
 ignores its `OutOfBand` messages for a day. It SHOULD NOT disconnect it for
 this, and the reference node does not: they go on exchanging shares.
+
+A payload is undelivered when no answer comes in time, or a `Payload` that gives
+another size than the one announced. `NotFound` is nobody's fault: it costs
+neither the peer nor the key, and the payload is dropped unless another peer
+announced it too.
 
 ```text
 Node A (took payload p)        Node B                         Node C
@@ -1028,10 +1055,11 @@ Node A (took payload p)        Node B                         Node C
 A node with a share key may announce another's payload with a note of its own,
 so that the pool does not learn where the payload came from. It tells its
 peers with an `Offer` ([02](02-wire-messages.md) section 6.16) whether it does
-that for miners (a **swap**), for anyone who pays its price in an output of
-the payload, or both. A node sends its offer when a peer's handshake gives
-message version 2. It MUST NOT count an offer whose signature does not cover
-the peer id of the connection it came on; that peer is at fault (12a.5).
+that for miners (a **swap**), for anyone whose payload pays its price, or both.
+What a payload pays is the sum of all its outputs to the script in the offer. A
+node sends its offer when a peer's handshake gives message version 2. It MUST
+NOT count an offer whose signature does not cover the peer id of the connection
+it came on; that peer is at fault (12a.5).
 
 The node that wants a payload announced, the **asker**:
 

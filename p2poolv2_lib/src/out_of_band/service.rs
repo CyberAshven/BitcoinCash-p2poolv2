@@ -95,9 +95,10 @@ const COMMAND_CAPACITY: usize = 1_024;
 /// each gets one. A node keeps one proof per coin and ignores the rest.
 const MAX_PROVEN_COINS: usize = 1_000;
 
-/// Outputs of each transaction of a payload looked up to tell whether it is
-/// itself in the chain or the public mempool, when its coins are spent.
-const MAX_OWN_OUTPUTS_LOOKED_UP: usize = 8;
+/// Outputs, and then inputs, of each transaction of a payload looked up to
+/// tell whether it is itself in the chain or the public mempool, when its
+/// coins are spent.
+const MAX_OWN_COINS_LOOKED_UP: usize = 8;
 
 /// How many tips one after another the service leaves unread when the node
 /// cannot give a block, before it goes on from the newest one it can read.
@@ -280,6 +281,17 @@ impl Refused {
     /// No verdict: the service is gone.
     pub(crate) fn stopped() -> Self {
         Self::no_verdict("the out-of-band service has stopped")
+    }
+
+    /// This refusal as a visitor of this node's page reads it. It does not
+    /// name what else is here: that may be on its way in private.
+    pub fn for_visitors(self) -> Self {
+        match self {
+            Self::Held(_) => {
+                Self::Held("another transaction here spends the same coin".to_string())
+            }
+            refused => refused,
+        }
     }
 
     /// Whether it says something of the payload itself, not of how it came or
@@ -546,6 +558,17 @@ struct Mined {
     payload: HeldPayload,
 }
 
+/// Whether a transaction is public, as far as the node's coins tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// In the chain, at this height, or in the public mempool.
+    Public(Option<u32>),
+    /// In neither.
+    Nowhere,
+    /// They do not tell.
+    Unknown,
+}
+
 /// How much of a payload is public itself, in the chain or in the public
 /// mempool.
 enum Public {
@@ -688,52 +711,77 @@ impl OutOfBand {
     async fn found_public(&self, payload: &Payload) -> Option<Public> {
         let mut places = Vec::with_capacity(payload.txids().len());
         for (transaction, txid) in payload.transactions().iter().zip(payload.txids()) {
-            places.push(self.public_place(transaction, *txid).await);
+            places.push(self.place_of(transaction, *txid).await);
         }
-        let leaves: Option<Vec<Option<u32>>> = payload
+        let first = places
+            .iter()
+            .position(|place| matches!(place, Place::Public(_)))?;
+        let leaves: Vec<Place> = payload
             .leaves()
             .into_iter()
             .map(|leaf| places[leaf])
             .collect();
-        match leaves {
-            Some(heights) => {
-                let heights: Option<Vec<u32>> = heights.into_iter().collect();
-                Some(Public::Whole(
-                    heights.and_then(|heights| heights.into_iter().max()),
-                ))
-            }
-            None => places
-                .iter()
-                .position(Option::is_some)
-                .map(|index| Public::Part(payload.txids()[index])),
+        if leaves.contains(&Place::Nowhere) {
+            return Some(Public::Part(payload.txids()[first]));
         }
+        let heights: Option<Vec<u32>> = leaves
+            .into_iter()
+            .map(|leaf| match leaf {
+                Place::Public(height) => height,
+                Place::Nowhere | Place::Unknown => None,
+            })
+            .collect();
+        Some(Public::Whole(
+            heights.and_then(|heights| heights.into_iter().max()),
+        ))
     }
 
-    /// Where `transaction` is public: `Some(None)` in the mempool, and
-    /// `Some` of a block's height in the chain. The node has just taken it,
-    /// or its outputs are among the node's coins. One whose outputs are all
-    /// spent or unspendable cannot be told by them.
-    async fn public_place(&self, transaction: &Transaction, txid: Txid) -> Option<Option<u32>> {
-        if self.recent_spends.contains(&txid) {
-            return Some(None);
-        }
+    /// Where `transaction` is public. Its outputs among the node's coins tell
+    /// the block; that the node has just taken it does not, since the block
+    /// may have come before that news.
+    async fn place_of(&self, transaction: &Transaction, txid: Txid) -> Place {
         let spendable = transaction
             .output
             .iter()
             .enumerate()
             .filter(|(_, output)| !output.script_pubkey.is_op_return())
-            .take(MAX_OWN_OUTPUTS_LOOKED_UP);
+            .take(MAX_OWN_COINS_LOOKED_UP);
+        let mut are_told = false;
         for (vout, _) in spendable {
-            if let Ok(Some(coin)) = self.node.coin(OutPoint::new(txid, vout as u32)).await {
-                // The next block is one above a coin with one confirmation.
-                let next_height = self.latest.as_ref().map(|template| template.height);
-                let mined_at = next_height
-                    .filter(|_| coin.confirmations > 0)
-                    .and_then(|height| height.checked_sub(coin.confirmations));
-                return Some(mined_at);
+            match self.node.coin(OutPoint::new(txid, vout as u32)).await {
+                Ok(Some(coin)) => {
+                    // The next block is one above a coin with one confirmation.
+                    let next_height = self.latest.as_ref().map(|template| template.height);
+                    let mined_at = next_height
+                        .filter(|_| coin.confirmations > 0)
+                        .and_then(|height| height.checked_sub(coin.confirmations));
+                    return Place::Public(mined_at);
+                }
+                Ok(None) => are_told = true,
+                Err(_) => {
+                    are_told = false;
+                    break;
+                }
             }
         }
-        None
+        if self.recent_spends.contains(&txid) {
+            return Place::Public(None);
+        }
+        if are_told || self.spends_a_coin_left(transaction).await {
+            return Place::Nowhere;
+        }
+        Place::Unknown
+    }
+
+    /// Whether the node still has a coin that `transaction` spends, so that
+    /// neither a block nor the mempool can hold it.
+    async fn spends_a_coin_left(&self, transaction: &Transaction) -> bool {
+        for input in transaction.input.iter().take(MAX_OWN_COINS_LOOKED_UP) {
+            if matches!(self.node.coin(input.previous_output).await, Ok(Some(_))) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Tell that accepted payloads lost a coin: a lost race, unless the
@@ -1131,7 +1179,14 @@ impl OutOfBand {
                         height: block.height,
                     },
                 );
-                if let Some(news) = &self.news {
+                // The rest of a package whose parent came into a block before
+                // it may have been sent once more alone: its fee counts there.
+                let is_whole = payload
+                    .payload
+                    .txids()
+                    .iter()
+                    .all(|txid| txids.contains(txid));
+                if let Some(news) = self.news.as_ref().filter(|_| is_whole) {
                     let _ = news.mined.send(MinedPayload {
                         id,
                         fee: payload.fee,
@@ -1379,6 +1434,17 @@ impl OutOfBand {
                 return Ok(kept);
             }
         }
+        if let Some(commit) = commit
+            && let Some(kept) = self.kept_for_envelope(&id, is_for_pool)
+        {
+            // Its price is burned: it is kept for as long as that paid for.
+            if kept.is_ok()
+                && let Some(claim) = self.claims.get_mut(&id)
+            {
+                claim.expiry = claim.expiry.max(commit.note.expiry);
+            }
+            return kept;
+        }
         self.refuse_mined(&id)?;
         if let Some(claim) = claim {
             self.claims.insert(id, claim);
@@ -1448,12 +1514,31 @@ impl OutOfBand {
     /// note for it asks for no further check.
     fn kept_already(&self, id: &Txid) -> Option<Accepted> {
         let (held, placed) = self.passed_already(id)?;
-        Some(self.accepted(held, placed))
+        Some(self.accepted(held, placed, held.route))
     }
 
-    /// `held` as the service answers for it, priced on the newest template.
-    fn accepted(&self, held: &HeldPayload, placed: Placed) -> Accepted {
-        let (payload, check_time, route) = (&held.payload, held.check_time, held.route);
+    /// The payload `id` as accepted in an envelope, if it is held or waits
+    /// for room whichever way it came first; refused if it does not pay what
+    /// an envelope's asks, the pool's if it `is_for_pool`.
+    fn kept_for_envelope(&self, id: &Txid, is_for_pool: bool) -> Option<Result<Accepted, Refused>> {
+        let (held, placed) = self.passed_already(id)?;
+        let accepted = self.accepted(held, placed, Route::Envelope);
+        let (fee, bar) = if is_for_pool {
+            (accepted.fee, accepted.pool_bar)
+        } else {
+            (accepted.fee, accepted.bar)
+        };
+        Some(if fee < bar {
+            Err(Refused::UnderBar { fee, bar })
+        } else {
+            Ok(accepted)
+        })
+    }
+
+    /// `held` as the service answers for it when it comes by `route`, priced
+    /// on the newest template.
+    fn accepted(&self, held: &HeldPayload, placed: Placed, route: Route) -> Accepted {
+        let (payload, check_time) = (&held.payload, held.check_time);
         let (bar, pool_bar) = self.latest.as_ref().map_or((0, 0), |template| {
             let pool = self.pool_bar(template);
             (
@@ -1758,8 +1843,13 @@ impl OutOfBand {
             Some(first) => (first, commit),
             None => (route, commit),
         };
-        self.beats_held(&payload, commit)?;
-        self.beats_waiting(&payload, commit)?;
+        // Anyone can name a coin. Whoever hands a payload in here is told that
+        // another one spends it only once the look showed that they can, too:
+        // placing it finds the rival.
+        if !is_for_pool {
+            self.beats_held(&payload, commit)?;
+            self.beats_waiting(&payload, commit)?;
+        }
         if let Some(waiting) = self.waiting_payloads.get(&id) {
             let refused = match waiting.spent {
                 Some(spent) => Refused::LostRace(format!(
@@ -1989,7 +2079,7 @@ impl OutOfBand {
         }
         let held_losers = self.beats_held(&held.payload, commit)?;
         let waiting_losers = self.beats_waiting(&held.payload, commit)?;
-        let mut accepted = self.accepted(&held, Placed::Held);
+        let mut accepted = self.accepted(&held, Placed::Held, held.route);
         let dropped_losers = self.drop_held_losers(id, &held_losers);
         for loser_id in &waiting_losers {
             if self.waiting_payloads.remove(loser_id).is_some() {
@@ -2200,10 +2290,15 @@ impl OutOfBand {
             let commit = (unchecked.route == Route::Envelope)
                 .then(|| self.envelopes.get(&id).copied())
                 .flatten();
-            let conflict = self
-                .beats_held(&unchecked.payload, commit)
-                .and_then(|_| self.beats_waiting(&unchecked.payload, commit))
-                .err();
+            // As on its first look, one handed in here meets its rival after
+            // the check.
+            let conflict = if unchecked.is_for_pool {
+                None
+            } else {
+                self.beats_held(&unchecked.payload, commit)
+                    .and_then(|_| self.beats_waiting(&unchecked.payload, commit))
+                    .err()
+            };
             let kept_already = self.held.get(&id).is_some() || self.waiting_payloads.contains(&id);
             if conflict.is_some() || kept_already {
                 self.unchecked.remove(&id);

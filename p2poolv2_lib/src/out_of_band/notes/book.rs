@@ -684,9 +684,10 @@ pub struct NoteBook {
     entries: HashMap<Txid, Entry>,
     /// Payloads not to fetch, for whom, and the last height that holds for.
     refused: HashMap<(Txid, Barred), u32>,
-    /// Why payloads were given up, and the last height that is remembered
-    /// for.
-    outcomes: HashMap<Txid, (Refused, u32)>,
+    /// What to say of payloads that are no longer offered here, and the last
+    /// height that is remembered for: why one was given up, or that this node
+    /// still keeps it.
+    outcomes: HashMap<Txid, (Result<Submitted, Refused>, u32)>,
     /// The ids each peer sent that no known commit names yet.
     early: HashMap<PeerId, Vec<Txid>>,
     arrivals: u64,
@@ -808,10 +809,7 @@ impl NoteBook {
     pub fn look(&self, id: &Txid) -> Option<Result<Submitted, Refused>> {
         match self.entries.get(id) {
             Some(entry) => Some(entry.report(self.next_height())),
-            None => self
-                .outcomes
-                .get(id)
-                .map(|(refused, _)| Err(refused.clone())),
+            None => self.outcomes.get(id).map(|(answer, _)| answer.clone()),
         }
     }
 
@@ -1007,6 +1005,7 @@ impl NoteBook {
                         continue;
                     }
                     let accepted = accepted.clone();
+                    let is_with_pool = matches!(entry.wants.front(), Some(Want::Envelope(_)));
                     // The request may be good for some blocks more. A note for
                     // those alone would show that it was asked for.
                     if matches!(entry.wants.front(), Some(Want::Relay(_)))
@@ -1019,7 +1018,17 @@ impl NoteBook {
                             self.shelf.announce_with(&id, note.clone());
                             self.announce(&id, note);
                         }
-                        Err(_) => self.remove(&id, now),
+                        Err(why) => {
+                            // Its nodes keep an envelope's past the block that
+                            // its bytes had to come before.
+                            let not_announced = (!is_with_pool).then_some(why);
+                            let submitted = Submitted {
+                                accepted,
+                                not_announced,
+                            };
+                            self.remember_answer(id, Ok(submitted));
+                            self.remove(&id, now);
+                        }
                     }
                 }
                 Stage::Queued | Stage::Asked(_) | Stage::Fetching(_) | Stage::Fetched(_) => {
@@ -1073,12 +1082,17 @@ impl NoteBook {
         *last = until.max(*last);
     }
 
-    /// Remember why the payload `id` was given up, for as long as a note of
-    /// this node's holds.
+    /// Remember why the payload `id` was given up.
     fn remember(&mut self, id: Txid, refused: Refused) {
+        self.remember_answer(id, Err(refused));
+    }
+
+    /// Remember what to say of the payload `id`, for as long as a note of
+    /// this node's holds.
+    fn remember_answer(&mut self, id: Txid, answer: Result<Submitted, Refused>) {
         make_room(&mut self.outcomes, &id, |(_, until)| *until);
         let until = (self.next_height() + OWN_NOTE_BLOCKS).saturating_sub(1);
-        self.outcomes.insert(id, (refused, until));
+        self.outcomes.insert(id, (answer, until));
     }
 
     /// Whether the payload `id` is refused from all of `barred`.
@@ -1852,7 +1866,16 @@ impl NoteBook {
                     self.remember(id, refused);
                 }
             }
-            Fate::LostRace => self.stop_errand(&id, SPENT_FIRST, now),
+            Fate::LostRace => {
+                self.stop_errand(&id, SPENT_FIRST, now);
+                // Such as one that a block held until a reorg.
+                if self.outcomes.contains_key(&id) {
+                    self.remember(id, Refused::LostRace(SPENT_FIRST.to_string()));
+                }
+            }
+            Fate::Gone if matches!(self.outcomes.get(&id), Some((Ok(_), _))) => {
+                self.remember(id, no_longer_kept());
+            }
             _ => {}
         }
         let Some(entry) = self.entries.get(&id) else {
@@ -1888,7 +1911,10 @@ impl NoteBook {
                 self.refuse_until(id, Barred::All, until);
                 self.remove(&id, now);
             }
-            Fate::Gone if is_unsettled || is_live => self.remove(&id, now),
+            Fate::Gone if is_unsettled || is_live => {
+                self.remember(id, no_longer_kept());
+                self.remove(&id, now);
+            }
             Fate::Gone => {}
         }
     }
@@ -1942,10 +1968,11 @@ impl NoteBook {
         let Some(entry) = self.entries.get_mut(&id) else {
             return;
         };
-        entry.answer(&Ok(Submitted {
+        let submitted = Submitted {
             accepted: accepted.clone(),
             not_announced: announced.clone().err(),
-        }));
+        };
+        entry.answer(&Ok(submitted.clone()));
         let stage = std::mem::replace(&mut entry.stage, Stage::Live(accepted));
         match (announced, stage) {
             (Ok(note), Stage::Checking(payload) | Stage::Unsettled(payload)) => {
@@ -1953,7 +1980,11 @@ impl NoteBook {
                 self.errand_is_live(&id, note.as_ref());
                 self.announce(&id, note);
             }
-            _ => self.remove(&id, now),
+            _ => {
+                // This node keeps it all the same.
+                self.remember_answer(id, Ok(submitted));
+                self.remove(&id, now);
+            }
         }
     }
 
@@ -2402,6 +2433,12 @@ fn make_room<K: Copy + Eq + Hash, V>(map: &mut HashMap<K, V>, key: &K, until: im
     if let Some(first) = first {
         map.remove(&first);
     }
+}
+
+/// What to say of a payload that the service has dropped.
+fn no_longer_kept() -> Refused {
+    let reason = "it was here and is no longer kept: its time ran out, or another took its place";
+    Refused::Rules(reason.to_string())
 }
 
 /// Whether a note expiring at `expiry` is taken when the next block is at

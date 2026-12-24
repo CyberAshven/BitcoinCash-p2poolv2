@@ -23,8 +23,7 @@ use crate::api::auth::is_operator;
 use crate::api::endpoints::out_of_band::{MAX_OUT_OF_BAND_REQUEST_BYTES, OutOfBand};
 use crate::api::error::ApiError;
 use crate::api::server::{AppState, WebOptions};
-use axum::extract::rejection::FormRejection;
-use axum::extract::{DefaultBodyLimit, Form, Query, State};
+use axum::extract::{DefaultBodyLimit, Form, FromRequest, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -169,19 +168,21 @@ async fn page(
     let state = &dashboard.app;
     let is_operator = is_operator(state, &web, &headers);
     let outcome = match (&state.out_of_band, asked.id) {
-        (Some(out_of_band), Some(id)) => Some(look(&out_of_band.notes, &id).await),
+        (Some(out_of_band), Some(id)) => Some(look(&out_of_band.notes, &id, is_operator).await),
         _ => None,
     };
     answer(&dashboard, &web, is_operator, Filled::default(), outcome).await
 }
 
-/// What became of the transaction `id`, as far as this node tells whoever asks.
-async fn look(notes: &NotesHandle, id: &str) -> Outcome {
+/// What became of the transaction `id`, as far as this node tells its operator
+/// or a visitor.
+async fn look(notes: &NotesHandle, id: &str, is_operator: bool) -> Outcome {
     let Ok(id) = id.trim().parse::<Txid>() else {
         return Outcome::Unknown;
     };
     match timeout(FIGURES_WAIT, notes.look(id)).await {
-        Ok(Some(answer)) => told(id, answer),
+        Ok(Some(answer)) if is_operator => told(id, answer),
+        Ok(Some(answer)) => told(id, answer.map_err(Refused::for_visitors)),
         Ok(None) => Outcome::Unknown,
         Err(_) => Outcome::Waits { id, reason: None },
     }
@@ -211,25 +212,27 @@ async fn soon<T>(answer: impl Future<Output = Option<T>>) -> Option<T> {
 async fn send(
     State(dashboard): State<Arc<DashboardState>>,
     Extension(web): Extension<WebOptions>,
-    headers: HeaderMap,
-    pasted: Result<Form<Pasted>, FormRejection>,
+    request: Request,
 ) -> Response {
     let state = &dashboard.app;
-    let Form(pasted) = match pasted {
+    // With no login configured, everyone reaches this route of a public node.
+    // Theirs is not read: it may be larger than what a visitor sends.
+    if !is_operator(state, &web, request.headers()) {
+        return answer(&dashboard, &web, false, Filled::default(), None).await;
+    }
+    let Form(pasted) = match Form::<Pasted>::from_request(request, &()).await {
         Ok(pasted) => pasted,
         Err(rejection) => {
             return error_page(state, ApiError::BadRequest(rejection.body_text()));
         }
     };
-    // With no login configured, everyone reaches this route of a public node.
-    let is_operator = is_operator(state, &web, &headers);
     let outcome = match &state.out_of_band {
-        Some(out_of_band) if is_operator => Some(
+        Some(out_of_band) => Some(
             outcome(out_of_band, &pasted)
                 .await
                 .unwrap_or_else(Outcome::Refused),
         ),
-        _ => None,
+        None => None,
     };
     let transactions = match outcome {
         Some(Outcome::Sent { .. }) => String::new(),
@@ -239,7 +242,7 @@ async fn send(
         transactions,
         voucher: None,
     };
-    answer(&dashboard, &web, is_operator, filled, outcome).await
+    answer(&dashboard, &web, true, filled, outcome).await
 }
 
 /// What the service says to `pasted`.

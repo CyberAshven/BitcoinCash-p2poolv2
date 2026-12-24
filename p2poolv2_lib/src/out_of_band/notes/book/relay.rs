@@ -293,11 +293,13 @@ impl NoteBook {
                 entry.replies.push(reply);
                 return;
             }
-        } else if self.is_refused(&id, &[Barred::All])
-            && let Some((refused, _)) = self.outcomes.get(&id)
+        } else if let Some((answer, _)) = self.outcomes.get(&id)
+            && (matches!(answer, Ok(kept) if kept.not_announced.is_none())
+                || self.is_refused(&id, &[Barred::All]))
         {
-            // It needs no miner, or can have none, which costs no look.
-            let _ = reply.send(Err(refused.clone()));
+            // The pool has it, or it needs no miner, or can have none. None of
+            // that costs a look, or a second payment.
+            let _ = reply.send(answer.clone());
             return;
         }
         let ways = self.visitors_ways(&payload, voucher, now);
@@ -382,7 +384,8 @@ impl NoteBook {
                 reason = format!("it pays this node {paid} of {asked} sat, and {reason}");
             }
         }
-        if let Some((refused, _)) = self.outcomes.get(&payload.id()) {
+        if let Some((Err(refused), _)) = self.outcomes.get(&payload.id()) {
+            let refused = refused.clone().for_visitors();
             reason = format!("{reason}. The last look at it: {refused}");
         }
         Refused::Unpaid(reason)
@@ -467,7 +470,8 @@ impl NoteBook {
         let looked_until = self.refused.get(&(id, Barred::Voucher(key)));
         if looked_until.is_some_and(|until| expiry <= *until) {
             return unpaid(
-                "this node looked at it already for this signature, and one buys one look"
+                "this node looked at it already for this signature, and one buys one look: \
+                 sign the new line that this page shows after the next block"
                     .to_string(),
             );
         }

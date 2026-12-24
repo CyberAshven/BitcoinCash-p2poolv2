@@ -254,11 +254,6 @@ impl Payload {
         &self.txids
     }
 
-    /// The serialized size of each transaction, parent first.
-    pub fn sizes(&self) -> &[usize] {
-        &self.sizes
-    }
-
     /// The payload's size: every transaction's bytes.
     pub fn size(&self) -> u64 {
         self.sizes.iter().map(|&size| size as u64).sum()

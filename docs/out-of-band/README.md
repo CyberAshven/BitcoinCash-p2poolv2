@@ -343,11 +343,13 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   sent this way is mined in a block of another node's work, and only the
   relayer saw who asked.
 - Relaying for others: with `relay_price` and `relay_address` set, a node
-  announces a stranger's transaction that pays that price through an output.
+  announces a stranger's transaction whose outputs to that address come to that
+  price.
 - From the command line, without a node: `p2poolv2_cli out-of-band commit`
   prints the output script of an envelope's commit, `offers` lists the relayers
   and their prices, and `send` finds pool nodes and hands them a transaction,
-  as an envelope, with a note signed elsewhere, or to a paid relayer
+  as an envelope (start it before you send the commit), with a note signed
+  elsewhere, or to a paid relayer
   ([p2poolv2_cli](../../p2poolv2_cli/README.md#out-of-band)). `--proxy`
   sends it all through Tor, names included.
 - On the dashboard: "Get a transaction mined" (`/dashboard/transaction`) checks

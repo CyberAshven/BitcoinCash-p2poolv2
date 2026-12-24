@@ -236,6 +236,19 @@ fn a_known_transaction_reads_what_its_envelope_says() {
     assert!(page.contains(&format!("holds at least {}", fmt_sats(burn))));
 }
 
+/// How long its check takes shows only once the envelope is paid for, and what
+/// it pays cannot be raised then.
+#[test]
+fn a_known_transaction_reads_what_a_slow_check_costs_in_an_envelope() {
+    let page = page(terms(), Some(unpaid(false)));
+    let least = |millis| {
+        let check_time = Duration::from_millis(millis);
+        terms().bar.least_fee(85, check_time, Route::Envelope)
+    };
+    let more = fmt_sats(least(10) - least(0));
+    assert!(page.contains(&format!("and about {more} more for every 10 milliseconds")));
+}
+
 #[test]
 fn a_known_transaction_that_does_not_pay_is_signed_again() {
     let page = page(terms(), Some(unpaid(false)));

@@ -455,15 +455,30 @@ impl RecentSpends {
     }
 }
 
-/// How long the node took over each transaction when it first checked it.
-/// It keeps the signatures and scripts it has found good, so it is through a
-/// second look at them sooner than any other node is at its first: what a
+/// How long the node took over the payload it first checked each transaction
+/// in. It keeps the signatures and scripts it has found good, so it is through
+/// a second look at them sooner than any other node is at its first: what a
 /// payload costs the pool is what the first look took.
+///
+/// Which of a payload's transactions took the time is not known, so each
+/// stands for all of it, once. A time is not measured anew later, however
+/// busy the node was: that would let whoever waits have a slow transaction
+/// in for the price of a fast one.
 #[derive(Debug, Clone)]
 pub struct CheckTimes {
-    by_txid: HashMap<Txid, Duration>,
+    by_txid: HashMap<Txid, FirstCheck>,
     order: VecDeque<Txid>,
+    /// First checks so far.
+    checks: u64,
     max: usize,
+}
+
+/// The first check of some transactions of a payload.
+#[derive(Debug, Clone, Copy)]
+struct FirstCheck {
+    /// Which of the first checks it was.
+    number: u64,
+    time: Duration,
 }
 
 impl CheckTimes {
@@ -472,42 +487,41 @@ impl CheckTimes {
         Self {
             by_txid: HashMap::new(),
             order: VecDeque::new(),
+            checks: 0,
             max,
         }
     }
 
     /// The check time of `payload`, whose proposal just took `measured`:
-    /// what each transaction known took at first, and `measured` for those
-    /// that are new, which share it by their size.
+    /// that of every first check its known transactions were in, and
+    /// `measured` if some of them are new.
     pub fn of(&mut self, payload: &Payload, measured: Duration) -> Duration {
-        let mut time = Duration::ZERO;
+        let mut firsts: HashMap<u64, Duration> = HashMap::new();
         let mut new = Vec::new();
-        for (txid, &size) in payload.txids().iter().zip(payload.sizes()) {
+        for txid in payload.txids() {
             match self.by_txid.get(txid) {
-                Some(&first) => time += first,
-                None => new.push((*txid, size as u64)),
+                Some(first) => {
+                    firsts.insert(first.number, first.time);
+                }
+                None => new.push(*txid),
             }
         }
-        let mut size_left: u64 = new.iter().map(|(_, size)| size).sum();
-        let mut time_left = if new.is_empty() {
-            Duration::ZERO
-        } else {
-            measured
-        };
-        time += time_left;
-        for (txid, size) in new {
-            // Of what is left, so that the shares add up to the whole.
-            let share = time_left.as_nanos() * u128::from(size) / u128::from(size_left);
-            let share = Duration::from_nanos(u64::try_from(share).unwrap_or(u64::MAX));
-            size_left -= size;
-            time_left = time_left.saturating_sub(share);
-            self.remember(txid, share);
+        if !new.is_empty() {
+            self.checks += 1;
+            let first = FirstCheck {
+                number: self.checks,
+                time: measured,
+            };
+            firsts.insert(first.number, first.time);
+            for txid in new {
+                self.remember(txid, first);
+            }
         }
-        time
+        firsts.values().sum()
     }
 
-    fn remember(&mut self, txid: Txid, time: Duration) {
-        self.by_txid.insert(txid, time);
+    fn remember(&mut self, txid: Txid, first: FirstCheck) {
+        self.by_txid.insert(txid, first);
         self.order.push_back(txid);
         if self.order.len() > self.max
             && let Some(oldest) = self.order.pop_front()
