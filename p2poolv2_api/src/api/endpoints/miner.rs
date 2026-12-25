@@ -1567,12 +1567,11 @@ mod tests {
     }
 
     /// The share this node mines on can be above the confirmed tip. A
-    /// snapshot taken there stays until the next share, so its estimates end
-    /// at the confirmed tip: the hashrate covers the newest
-    /// `POOL_HASHRATE_SHARES` confirmed shares, here down to a genesis a
-    /// thousand seconds older than the rest, and the window has a span.
+    /// snapshot taken there stays until the next share, so its hashrate is
+    /// that of the newest `POOL_HASHRATE_SHARES` confirmed shares, here down
+    /// to a genesis a thousand seconds older than the rest.
     #[tokio::test]
-    async fn a_snapshot_above_the_confirmed_tip_estimates_up_to_that_tip() {
+    async fn a_snapshot_above_the_confirmed_tip_has_the_hashrate_up_to_that_tip() {
         let window = Arc::new(RwLock::new(PplnsWindow::new(Network::Signet)));
         let (state, _temp_dir) = build_test_state(Network::Signet, None, Some(window)).await;
         let genesis = TestShareBlockBuilder::new().time(1_699_999_000).build();
@@ -1626,11 +1625,54 @@ mod tests {
         assert_eq!(newest_shares.len(), POOL_HASHRATE_SHARES as usize);
         assert_eq!(snapshot.credits.anchor_height, POOL_HASHRATE_SHARES);
         assert_eq!(snapshot.pool_hashrate, recent_pool_hashrate(&newest_shares));
+    }
+
+    /// While a chain is too short for the maturity skip, its window reaches
+    /// up to the share this node mines on. Above the confirmed tip, the
+    /// confirmed chain has no time for that share, so the span ends at the
+    /// tip instead of being unknown until the next share.
+    #[tokio::test]
+    async fn a_snapshot_above_the_confirmed_tip_has_a_span_up_to_that_tip() {
+        let window = Arc::new(RwLock::new(PplnsWindow::new(Network::Signet)));
+        let (state, _temp_dir) = build_test_state(Network::Signet, None, Some(window)).await;
+        let genesis = TestShareBlockBuilder::new().time(1_700_000_000).build();
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        let tip = TestShareBlockBuilder::new()
+            .prev_share_blockhash(genesis.block_hash().to_string())
+            .time(1_700_001_000)
+            .build();
+        confirm_share(&state, &tip).await;
+        update_window(&state);
+        let unconfirmed = TestShareBlockBuilder::new()
+            .prev_share_blockhash(tip.block_hash().to_string())
+            .time(1_700_001_500)
+            .build();
+        state
+            .chain_store_handle
+            .add_share_block_and_organise_header(unconfirmed.clone())
+            .await
+            .unwrap();
+        state
+            .chain_store_handle
+            .mark_block_valid(unconfirmed.block_hash())
+            .await
+            .unwrap();
+
+        let snapshot = state
+            .pplns_window
+            .as_ref()
+            .unwrap()
+            .snapshot_at(unconfirmed.block_hash(), &state.chain_store_handle)
+            .await
+            .unwrap();
+
         assert_eq!(snapshot.credits.oldest_height, Some(0));
-        assert_eq!(
-            snapshot.span_seconds,
-            Some(tip.header.time - genesis.header.time)
-        );
+        assert_eq!(snapshot.credits.newest_height, Some(2));
+        assert_eq!(snapshot.span_seconds, Some(1_000));
     }
 
     /// A pool finding a block a day finds 30 a month.
