@@ -1,6 +1,6 @@
 use super::*;
 use crate::accounting::OutputPair;
-use crate::accounting::stats::metrics;
+use crate::accounting::stats::metrics::{self, stopped_test_metrics_handle};
 use crate::shares::auxpow::{AuxProof, Disclosure};
 use crate::shares::bch_asert::{BCH_POW_LIMIT_BITS, BchAsert};
 use crate::shares::bch_headers::MinDifficultyMark;
@@ -3565,6 +3565,20 @@ async fn closed_channels_leave_only_the_latest_job() {
 
     assert_eq!(tracker.job_count(), 1);
     assert!(tracker.get_job(tracker.get_latest_job_id()).is_some());
+}
+
+/// A node that stops drops its metrics actor while miners are connected; each
+/// connection still closes in order.
+#[tokio::test]
+async fn a_miner_still_connected_when_the_node_stops_leaves_in_order() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    open_declaring_channel(&mut channels).await;
+    channels.ctx.metrics = stopped_test_metrics_handle();
+
+    channels.close_all().await;
+
+    assert!(channels.channels.is_empty());
 }
 
 /// A connection that ends without closing its channels takes their jobs too.

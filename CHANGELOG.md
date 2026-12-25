@@ -973,6 +973,8 @@ genesis re-pin.
 
 ### Fixed
 
+- Stopping a node while a miner's connection was closing could end it with a
+  crash (exit code 139 in a container) instead of in order.
 - Memory and CPU of a node with many miners, or with one that submits fast
   (#267). No share-chain rule or wire change.
   - A Stratum V2 channel's job leaves the node's job table when the channel
