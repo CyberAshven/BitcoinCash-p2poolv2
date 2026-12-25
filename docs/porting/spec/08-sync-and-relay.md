@@ -876,6 +876,255 @@ Share transactions ([03-share-format.md](03-share-format.md),
 Share transactions inside a share travel with the share body; sync does
 not fetch them separately.
 
+## 12a. Out-of-band payloads
+
+Only between nodes on message version 2 ([02](02-wire-messages.md) section
+6.16), and none of it touches a share or a coinbase: a port that stays at
+message version 1 skips this section. It is how nodes pass on Bitcoin Cash
+transactions that consensus allows and default relay refuses, so that every
+node can put them in its own templates. The reasons are in
+[out-of-band/design.md](../../out-of-band/design.md); the code is
+`lib/out_of_band/notes.rs`, `lib/out_of_band/notes/book.rs` and, for section
+12a.6, `book/private.rs` and `book/relay.rs` beside it. Values are the
+reference node's policy unless a MUST says otherwise.
+
+A payload is announced in one of two ways. A **note** is a claim signed with
+a share key. An **envelope** is a commit transaction in the newest Bitcoin
+Cash block that names the payload and burns a price for it
+([why](../../out-of-band/design.md#2-envelope-anyone-always-paid)). The
+commit's output 0 is an `OP_RETURN` script of 49 bytes, whose value is the
+price:
+
+| Bytes | Field |
+|---|---|
+| `6a` | `OP_RETURN` |
+| `04 50313934` | the tag, `P194` |
+| `20`, then 32 | the payload's id, in internal byte order |
+| `04`, then 4 | the payload's size, little endian |
+| `04`, then 4 | the expiry: the last height it may be mined at, little endian |
+
+The expiry MUST be above the height of the commit's block and at most 1,000
+above it. Commits in one block that name the same id and size are one, with the
+highest price and the latest expiry among them. By default a node takes a commit
+that burns 1,000 satoshis for each 1,000 bytes it names, rounded up, and of one
+block's commits those that burn most, up to 8,000,000 bytes in all.
+
+### 12a.1 What a node offers
+
+A node MUST offer its peers only payloads that it holds and that passed its
+own checks: the rules of its out-of-band service, its bar, and a block
+proposal on its Bitcoin Cash node. So a payload that fails stops at the
+first node, and a peer answers for what it announces. It MUST serve the
+bytes of a payload it offers from the moment it announces it, and stops when
+the payload is mined, loses a coin or expires. An envelope's payload is
+offered until the next block only, unless a note announces it too.
+
+| When | What is sent | To |
+|---|---|---|
+| The node takes a payload | `Notes` with its note, or `Inventory` with its id for an envelope's | Every peer that takes these messages, except those that announced it the same way |
+| A peer's handshake gives message version 2 | `GetNotes`; and `Inventory` of the envelopes' payloads it holds, if any | That peer |
+| The node first knows both the template and the last week's share work | `GetNotes` | Every such peer |
+| Every 10 minutes | `GetNotes` | The peer asked longest ago |
+
+`GetNotes` waits until the node can judge a note, so a syncing node asks for
+none. The answer lists the 256 notes that claim the highest fees. A note
+passes from node to node unchanged: it carries no hop count and names no
+sender but its key.
+
+### 12a.2 What a node takes
+
+A note is dropped without an answer or a penalty unless it passes these
+checks, the cheapest first:
+
+1. Its purpose is a note.
+2. Its expiry is the next block's height or later, and at most 1,000 blocks
+   above the tip (`MAX_EXPIRY_AHEAD`).
+3. Its size is at least 65 bytes, and no more than the node can hold and its
+   next block has room for.
+4. Its claimed fee reaches the node's bar for that size.
+5. The payload was not refused before, for every way in or for this one, and
+   is not held already.
+6. Its key has allowance left (12a.4).
+7. The peer has signature checks left: 512 at once, then 10 a second.
+8. The signature is the key's. A bad one is the peer's fault (12a.5).
+
+An id in `Inventory` is taken when a commit in the newest block names it and
+burns the node's price. An id may come before the node has that block, so it
+keeps up to 256 ids from each peer until the next block, and drops those
+that block's commits do not name. So who sends an id before the commit is in a
+block SHOULD send it again every few seconds until the node asks for the bytes.
+
+One payload may be announced by the notes of up to five keys and by an
+envelope. Each is judged by itself: one key's false claim does not keep out
+the payload another key announced truly.
+
+### 12a.3 Fetching
+
+The node asks a peer that announced the payload for its bytes with
+`GetPayload`, each time from the offset it has reached, one request after
+another. It fetches on the connection it already has with that peer, over
+TCP, Tor or I2P alike: a note names no address to fetch from.
+
+A question takes none of the places below. When the first peer asked has not
+answered after 3 s the next one is asked too, up to three at a time, and the
+first that delivers a part sends the rest. Peers that left fewest requests
+unanswered come first, then those this node dialed.
+
+| Fetching | Value | Source in `lib/out_of_band/notes/book.rs` |
+|---|---|---|
+| Notes' payloads being fetched or waiting for their check | 4 | `MAX_NOTE_FETCHES` |
+| Envelopes' payloads, the same | 16 | `MAX_ENVELOPE_FETCHES` |
+| At one time from one peer | 1 for a note, 1 for an envelope | `fetch_next` |
+| Time for one `GetPayload` | 15 s | `CHUNK_DEADLINE` |
+| Time for a whole payload | 60 s, and 1 s for each 32 KiB | `FETCH_DEADLINE`, `FETCH_BYTES_PER_SECOND` |
+| Notes waiting to be fetched | 256; past that the lowest claimed fee is dropped, first of the keys with more notes waiting than allowance left | `MAX_QUEUED_NOTES` |
+| Peers asked at one time for one payload | 3, 3 s apart | `MAX_ASKED`, `ASK_NEXT` |
+| Checks at one time | 1 | `check_next` |
+
+Envelopes go first, by the amount burned, because their bytes are late after
+the next block; then notes, by claimed fee. When a peer does not deliver,
+the next one that announced the payload is asked. When none is left, the
+payload waits 120 s for another peer to announce it.
+
+### 12a.4 A key's work and its allowance
+
+A note counts only if its key found shares. The work of a key is counted in
+weak shares' worth over the 60,480 share heights that end 100 below the
+confirmed tip, weak shares and uncles included, by the `miner_address` in
+each header, whoever holds the payout right since (`ShareWork`,
+`lib/out_of_band/work.rs`). A weak share counts 1, and so does a share or an
+uncle whose `bits` equal its `asert_bits`. A heavier one counts its own work
+divided by the weak work on its parent, rounded down, and at least 1. Nodes on
+the same chain count the same.
+
+A key may send any number of notes whose payloads are mined. It loses one of
+an allowance of two for each weak share's worth when a note of its made the
+node work for nothing: the payload lost a coin to another spend, broke one
+of the node's rules, is larger than a block may be, missed its bar once
+measured, or was never delivered.
+Notes under way never outnumber what is left. A payload the
+public mempool or a block had already costs one, unless it was mined after
+its note came, which costs nothing. A false claim, one whose payload
+is no valid transaction, has another size or pays less than claimed, pauses
+the key for a week. Lost notes count for a week too.
+
+A lost coin, a broken rule, an invalid transaction or a payload that is public
+already may be this node's own lag, so the payload is checked once more after
+the next block before its key pays.
+
+A package is mined, or public, when its last transactions are: those that no
+other of its transactions spends. One of which only another part is public
+lost a coin.
+
+The bytes may hash to the id and still be no payload: the txids of a package
+joined, 32 bytes each, or transactions whose id names a child before its parent.
+Then only the keys whose notes gave exactly that size made a false claim, and
+the payload is still fetched for the others. Bytes that do not hash to the id,
+such as a package's transactions joined in another order, say nothing of a key:
+they are the fault of the peer that sent them (12a.5).
+
+The count is each node's own, in memory, and never sent (`Ledger`,
+`lib/out_of_band/ledger.rs`).
+
+### 12a.5 A peer at fault
+
+A peer is at fault when it sends a note with a bad signature, bytes that do
+not hash to the payload's id, or another part of a payload than it was asked
+for, or when it leaves three payloads in a row undelivered. The node then
+ignores its `OutOfBand` messages for a day. It SHOULD NOT disconnect it for
+this, and the reference node does not: they go on exchanging shares.
+
+A payload is undelivered when no answer comes in time, or a `Payload` that gives
+another size than the one announced. `NotFound` is nobody's fault: it costs
+neither the peer nor the key, and the payload is dropped unless another peer
+announced it too.
+
+```text
+Node A (took payload p)        Node B                         Node C
+   |-- Notes(note of p) ------>|                                |
+   |<------------------- Ack --|                                |
+   |                           | bar, key, signature            |
+   |<-- GetPayload(p, 0) ------|                                |
+   |--- Payload(p, 0) -------->|                                |
+   |<-- GetPayload(p, 262144) -|                                |
+   |--- Payload(p, 262144) --->|                                |
+   |                           | hash, rules, proposal, bar     |
+   |                           |-- Notes(note of p) ----------->|
+```
+
+### 12a.6 Announcing for others
+
+A node with a share key may announce another's payload with a note of its own,
+so that the pool does not learn where the payload came from. It tells its
+peers with an `Offer` ([02](02-wire-messages.md) section 6.16) whether it does
+that for miners (a **swap**), for anyone whose payload pays its price, or both.
+What a payload pays is the sum of all its outputs to the script in the offer. A
+node sends its offer when a peer's handshake gives message version 2. It MUST
+NOT count an offer whose signature does not cover the peer id of the connection
+it came on; that peer is at fault (12a.5).
+
+The node that wants a payload announced, the **asker**:
+
+1. Checks the payload with its own service, but does not hold it, puts it in
+   no template and offers it to nobody.
+2. Picks one peer whose offer fits, whose key has allowance left (12a.4) and
+   is not its own key.
+3. Sends it `Swap` with the claim (purpose 1) signed by its share key, or
+   `Relay` with the unsigned claim when the payload pays the peer's price. From
+   then on it MUST serve the bytes to that peer, and answer every other peer
+   `NotFound`.
+4. Counts the payload as announced once the peer's note came and the payload
+   passed its own checks again, like any payload announced to it. It then
+   offers it on like any other. One that only the asker's own bar or a payload
+   it holds keeps out counts as announced too, since the pool has it.
+
+The peer asked, the **relayer**, treats the request like a note (12a.2), with
+the purpose and the source the request gives, and against the key that signed
+the request. When the payload passes, it signs a note with its own key, with
+the expiry of the request at most, and announces it to its peers, the asker
+included. When that note expires it SHOULD NOT sign another, which would show
+that it was asked for. Otherwise it answers `Declined`. A relayer MUST NOT send the request
+or anything that names the asker to anyone.
+
+```text
+Node A (asker)                 Node B (relayer)               Node C
+   |<-- Offer(swaps) ---------|                                |
+   |-- Swap(claim of p) ----->|                                |
+   |<------------------ Ack --|                                |
+   |                          | bar, key, signature            |
+   |<-- GetPayload(p, 0) -----|                                |
+   |--- Payload(p, 0) ------->|                                |
+   |                          | hash, rules, proposal, bar     |
+   |<-- Notes(note of p) -----|-- Notes(note of p) ----------->|
+```
+
+| Announcing for others | Value | Source |
+|---|---|---|
+| What a relayer takes on in all | Half of what its key may lose in a week, less what it lost for others in that week and what is under way for them | `room_for_others`, `book/relay.rs` |
+| Of that, for payment | Half | `room_for_others` |
+| Under way for one asking key | What that key has left (12a.4) | `may_swap` |
+| Paid payloads fetched or waiting for their check | 1, and 1 for each peer | `MAX_PAID_FETCHES`, `may_be_paid` |
+| Wait after a paid payload was checked for nothing | 60 times as long as the check took | `PAID_REST` |
+| Time a relayer has | 5 min, and 1 s for each 32 KiB | `RELAYER_DEADLINE`, `book/private.rs` |
+| Relayers asked to announce one payload | 3 against a request, and 3 for payment | `MAX_TOLD` |
+| Asked again when its note came but no peer delivered the payload | Once | `repeated`, `Errand` |
+| Not asked again after it declined, or announced nothing in time | 1 h, 24 h | `DECLINED_SPAN`, `SILENT_SPAN` |
+| Payloads an asker has out at one time | 100, and as many bytes together as its largest payload may have | `MAX_ERRANDS` |
+| Expiry of a request | 995 blocks ahead, five more than a note of the relayer's own | `REQUEST_BLOCKS` |
+
+What a swap costs falls on the key that signed the request, at this relayer
+only: a false claim, a lost coin and the rest as for a note (12a.4). A lost
+coin after the relayer announced the payload costs its own key one too, with
+every node that took its note. A paid request has no key: a payload that does
+not pay the price it was sent for, or is not as claimed, puts the peer at
+fault (12a.5).
+
+Among the peers that fit, the reference node takes one it asked before with
+this payload, then one it dialed itself, then draws: the draw gives each key
+odds by its work and stays the same for a week of chain height
+(`next_relayer`, `book/private.rs`). So an asker's payloads go to one miner and
+not to all in turn, and more keys for the same work change nothing.
+
 ## 13. Stratum: waiting for sync
 
 With `[stratum] wait_for_chain_sync = true`, the default
@@ -913,6 +1162,10 @@ timers of this section:
 | Pending body age | 600 s | `block_receiver.rs:54` | Policy |
 | Held weak share age | 480 s | `weak_pool.rs:97` | Policy |
 | Stratum sync check | 1 s | `server.rs:389` | Policy |
+| Out-of-band notes asked for | 10 min, one peer at a time | `ASK_EVERY`, `lib/out_of_band/notes/book.rs` | Policy |
+| Out-of-band payload timeout | 15 s a request; 60 s and 1 s for each 32 KiB in all | `CHUNK_DEADLINE`, `FETCH_DEADLINE`, same file | Policy |
+| Out-of-band messages of a peer at fault ignored | 24 h | `SHUN_SPAN`, same file | Policy |
+| Relayer's time to announce a payload | 5 min, and 1 s for each 32 KiB | `RELAYER_DEADLINE`, `lib/out_of_band/notes/book/private.rs` | Policy |
 
 What a compatible peer MUST do to interoperate:
 
@@ -932,6 +1185,8 @@ What a compatible peer MUST do to interoperate:
 - List exactly `weak_count` distinct weak share hashes in a compact relay,
   prefilling only listed ones.
 - Not relay a weak share that fails its checks.
+- On message version 2, answer every `OutOfBand` request, and offer only
+  payloads that it holds and that passed its own checks (section 12a).
 
 ## Open questions
 

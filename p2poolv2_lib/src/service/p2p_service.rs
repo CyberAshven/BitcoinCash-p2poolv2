@@ -19,6 +19,7 @@ use crate::node::p2p_message_handlers::receivers::share_without_payouts::Coinbas
 use crate::node::request_response_handler::block_fetcher::BlockFetcherHandle;
 use crate::node::validation_worker::ValidationSender;
 use crate::node::weak_share_worker::WeakShareEventSender;
+use crate::out_of_band::notes::NotesHandle;
 #[cfg(test)]
 #[mockall_double::double]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
@@ -50,6 +51,9 @@ pub struct RequestContext<C, T> {
     /// its payouts. `None` on Bitcoin, and a node without it asks for such a
     /// share whole.
     pub coinbase_rebuilder: Option<CoinbaseRebuilder>,
+    /// Bitcoin Cash P2Pool: where peers' messages about out-of-band payloads
+    /// go, and what answers them. `None` when the service is off.
+    pub notes: Option<NotesHandle>,
 }
 
 /// The Tower service that processes inbound P2P requests.

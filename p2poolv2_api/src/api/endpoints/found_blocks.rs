@@ -237,6 +237,7 @@ mod tests {
             node_fee_bp: 0,
             donation_bp: 0,
             pplns_window: None,
+            out_of_band: None,
         });
 
         let Json(response) = found_blocks(State(state), Query(FoundBlocksQuery { num: None }))
@@ -287,6 +288,7 @@ mod tests {
             node_fee_bp: 0,
             donation_bp: 0,
             pplns_window: None,
+            out_of_band: None,
         });
 
         let Json(response) = found_blocks(State(state), Query(FoundBlocksQuery { num: None }))

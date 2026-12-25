@@ -227,6 +227,18 @@ const MAX_PAYING_SHARE_ALONE_VARIANTS: usize = 64;
 const PAYING_SHARE_ALONE_GROWTH: u64 =
     (2 * TREE_OUTPUT_BYTES).next_multiple_of(SHA256_BLOCK_SIZE) as u64;
 
+/// How the pool's coinbase fits a Bitcoin Cash block
+/// ([`PreparedNotifyParamsBuilder::bch_coinbase_fit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoinbaseFit {
+    /// Its size in bytes.
+    pub size: u64,
+    /// How many bytes the block with it is over the block size limit; `None`
+    /// when it fits, and for a template the pool never trims
+    /// ([`BlockTemplate::bch_block_excess`]).
+    pub excess: Option<u64>,
+}
+
 /// Rebuilder for a Bitcoin Cash window that paid no entry
 /// (`WindowError::PaysNoEntry`): the coinbase pays only the paying share
 /// itself, so miners with different payout scripts or `donation=` choices get
@@ -1469,13 +1481,11 @@ impl PreparedNotifyParamsBuilder {
         Ok((coinbase, merge_mining))
     }
 
-    /// How many bytes a Bitcoin Cash block on this builder's template, with
-    /// the largest coinbase a miner's job on it carries, is over the block
-    /// size limit; `None` when it fits, on Bitcoin, and for a template the
-    /// pool never trims ([`BlockTemplate::bch_block_excess`]). The largest is
+    /// How the largest coinbase a miner's job on this builder's template
+    /// carries fits a Bitcoin Cash block; `None` on Bitcoin. The largest is
     /// the node's own, and [`PAYING_SHARE_ALONE_GROWTH`] more when the window
     /// paid no entry.
-    pub fn bch_block_excess(&self) -> Result<Option<u64>, WorkError> {
+    pub fn bch_coinbase_fit(&self) -> Result<Option<CoinbaseFit>, WorkError> {
         if !self.include_merge_mining {
             return Ok(None);
         }
@@ -1485,7 +1495,10 @@ impl PreparedNotifyParamsBuilder {
             0
         };
         let (coinbase, _) = self.placeholder_coinbase()?;
-        Ok(self.template.bch_block_excess(&coinbase, growth))
+        Ok(Some(CoinbaseFit {
+            size: coinbase.total_size() as u64 + growth,
+            excess: self.template.bch_block_excess(&coinbase, growth),
+        }))
     }
 
     /// Build the PreparedNotifyParams by constructing the coinbase transaction

@@ -90,6 +90,7 @@ async fn test_handle_request_getheaders() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -147,6 +148,7 @@ async fn test_handle_get_share_blocks() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -209,6 +211,7 @@ async fn test_handle_request_inventory_for_blocks() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -265,6 +268,7 @@ async fn test_handle_request_inventory_for_txns() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -304,6 +308,7 @@ async fn test_handle_request_not_found_is_acked() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -341,6 +346,7 @@ async fn test_handle_request_not_found_ack_fails_on_a_closed_swarm_channel() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     assert!(handle_request(ctx).await.is_err());
@@ -385,6 +391,7 @@ async fn test_handle_request_get_data_for_block_confirmed() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -434,6 +441,7 @@ async fn test_handle_request_get_data_for_block_not_found() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -478,6 +486,7 @@ async fn test_handle_request_get_data_for_txn_answers_not_found() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -514,6 +523,7 @@ async fn test_handle_request_get_data_for_txn_fails_on_a_closed_swarm_channel() 
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     assert!(handle_request(ctx).await.is_err());
@@ -545,6 +555,7 @@ async fn test_handle_request_transaction() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -592,6 +603,7 @@ async fn test_handle_request_share_headers() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -637,6 +649,7 @@ async fn test_handle_request_share_block_sends_ack_and_processes() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -704,6 +717,7 @@ async fn test_handle_request_share_block_missing_parent_sends_getheaders() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -795,6 +809,7 @@ async fn test_a_peer_relaying_a_share_whose_header_checks_out_is_kept_one_failin
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     })
     .await;
 
@@ -839,6 +854,7 @@ async fn test_a_peer_relaying_a_share_whose_header_checks_out_is_kept_one_failin
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     })
     .await;
 
@@ -901,6 +917,7 @@ async fn test_a_peer_pushing_a_sound_share_121_seconds_ahead_is_kept() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     })
     .await;
 
@@ -1155,4 +1172,63 @@ async fn test_handle_response_unexpected_message() {
     .await;
 
     assert!(result.is_ok());
+}
+
+/// Every out-of-band request has an answer, with the service and without
+/// it: a request left without one would time out at the peer.
+#[tokio::test]
+async fn test_handle_request_out_of_band_always_answers() {
+    use crate::node::messages::out_of_band::OutOfBandMessage;
+
+    let peer_id = libp2p::PeerId::random();
+    let (network, _news, _commands) = crate::out_of_band::test_support::notes_network(None);
+    let mut task = network.task;
+    let id = Txid::from_byte_array([7; 32]);
+    let told = OutOfBandMessage::Inventory(vec![id]);
+    for (request, answer, is_told) in [
+        (
+            OutOfBandMessage::GetNotes,
+            Message::OutOfBand(OutOfBandMessage::Notes(Vec::new())),
+            false,
+        ),
+        (
+            OutOfBandMessage::GetPayload { id, offset: 0 },
+            Message::OutOfBand(OutOfBandMessage::NotFound(id)),
+            false,
+        ),
+        (told.clone(), Message::Ack, true),
+    ] {
+        for notes in [None, Some(network.handle.clone())] {
+            let has_service = notes.is_some();
+            let (swarm_tx, mut swarm_rx) = mpsc::channel(32);
+            let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
+            let ctx = RequestContext {
+                peer: peer_id,
+                request: Message::OutOfBand(request.clone()),
+                chain_store_handle: ChainStoreHandle::default(),
+                response_channel: 1u32,
+                swarm_tx,
+                time_provider: TestTimeProvider::new(SystemTime::now()),
+                block_fetcher_handle,
+                validation_tx,
+                block_receiver_handle,
+                share_validator: Arc::new(MockDefaultShareValidator::default()),
+                share_transaction_pool: None,
+                weak_share_tx: None,
+                coinbase_rebuilder: None,
+                notes,
+            };
+            handle_request(ctx).await.unwrap();
+            match swarm_rx.try_recv() {
+                Ok(SwarmSend::Response(1, response)) => assert_eq!(response, answer),
+                other => panic!("{other:?}"),
+            }
+            let expected = if is_told && has_service {
+                vec![(peer_id, told.clone())]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(task.messages(), expected);
+        }
+    }
 }

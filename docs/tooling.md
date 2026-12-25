@@ -16,6 +16,7 @@ are binaries of the `p2poolv2_tools` crate, run through cargo aliases in
 | `cargo tcp-monitor` | `tcp_monitor` | TCP connection monitor for a pool's Stratum V2 port |
 | `cargo nostr-relay` | `nostr_relay` | In-memory Nostr relay (NIP-01) for tests; CI's `nostr-e2e.yml` points nodes at it |
 | `cargo pool-diagnose` | `pool_diagnose` | System and process diagnostics for a pool under load |
+| `cargo out-of-band-lab <command>` | `out_of_band_lab` (feature `out-of-band-lab`) | Out-of-band experiments on three throwaway BCHN regtest nodes (`run`), and the cost bar for ten-minute and one-minute blocks (`cost-bar`); see `docs/out-of-band/lab.md` |
 | `cargo netsim <command>` | `netsim` (crate `p2poolv2_netsim`) | Discrete-event simulation of share propagation at scale; see `docs/simulation/network-sim.md` |
 | `cargo donate-qr` | `donate_qr` | Writes the landing page's donation QR codes, `website/donate-*.svg`; see `website/README.md` |
 | `cargo safa <command>` | `safa` (crate `p2poolv2_safa`) | The SAFA AuxPoW covenant: parameters, a miner's leaf, verified claims and an unsigned chipnet genesis; see `p2poolv2_safa/README.md` |

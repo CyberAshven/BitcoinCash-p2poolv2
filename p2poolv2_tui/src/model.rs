@@ -49,6 +49,36 @@ pub struct ChainInfo {
     pub top_candidate_blockhash: Option<String>,
 }
 
+/// What `/out_of_band` says the pool earned with transactions that nodes do
+/// not pass on.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct PoolIncome {
+    #[serde(default)]
+    pub payloads: u64,
+    /// In satoshis.
+    #[serde(default)]
+    pub fees: u64,
+}
+
+/// `/out_of_band`: transactions that nodes do not pass on, mined for their
+/// fee.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct OutOfBand {
+    /// Ready for the next block.
+    #[serde(default)]
+    pub held: u64,
+    /// The largest fee among them, in satoshis.
+    #[serde(default)]
+    pub largest_fee: u64,
+    /// Kept until there is room.
+    #[serde(default)]
+    pub waiting: u64,
+    #[serde(default)]
+    pub largest_waiting_fee: u64,
+    #[serde(default)]
+    pub pool: PoolIncome,
+}
+
 /// One sample of `/hashrate`'s history, in hashes per second.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct HashratePoint {

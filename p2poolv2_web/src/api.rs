@@ -306,6 +306,16 @@ pub struct FoundBlockEffort {
     pub network_difficulty: Option<f64>,
 }
 
+/// `/out_of_band/mined`: what the pool earned with transactions that nodes
+/// do not pass on.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ExtraFees {
+    /// How many of them, or packages of them, it mined.
+    pub payloads: u64,
+    /// What they paid, in satoshis.
+    pub fees: u64,
+}
+
 /// The Bitcoin Cash header a share carries.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct BitcoinHeader {

@@ -16,7 +16,7 @@ use crate::config::BitcoinCashNetwork;
 use bitcoin::Network;
 use bitcoin::consensus::encode::{deserialize, serialize};
 use bitcoin::p2p::address::Address;
-use bitcoin::p2p::message::{MAX_MSG_SIZE, NetworkMessage, RawNetworkMessage};
+use bitcoin::p2p::message::{CommandString, MAX_MSG_SIZE, NetworkMessage, RawNetworkMessage};
 use bitcoin::p2p::message_blockdata::Inventory;
 use bitcoin::p2p::message_network::VersionMessage;
 use bitcoin::p2p::{Magic, ServiceFlags};
@@ -148,6 +148,52 @@ async fn listen(address: String, magic: Magic, trigger_tx: mpsc::Sender<()>) {
         }
     }
     debug!("Template trigger channel closed, stopping the node P2P listener");
+}
+
+/// Hand the node one message, `command` with `payload`, as a peer of its
+/// own: connect, shake hands, send it, then a ping, and return once the
+/// pong is back. The node handles a peer's messages in order, so by then
+/// it has handled this one. Each call is a connection of its own, so a
+/// node that drops the peer for the message leaves the block listener
+/// connected.
+///
+/// Fails on a bad `command` (more than 12 bytes), when the node cannot be
+/// reached, and when the node closes the connection or is silent for
+/// [`HANDSHAKE_TIMEOUT`] before the pong.
+pub async fn deliver(
+    address: &str,
+    magic: Magic,
+    command: &str,
+    payload: Vec<u8>,
+) -> Result<(), NodeP2pError> {
+    let command = CommandString::try_from(command.to_string()).map_err(|error| NodeP2pError {
+        message: format!("bad message name {command:?}: {error}"),
+    })?;
+    let mut stream = connect(address, magic).await?;
+    send_message(
+        &mut stream,
+        magic,
+        NetworkMessage::Unknown { command, payload },
+    )
+    .await?;
+    let nonce = OffsetDateTime::now_utc().unix_timestamp_nanos() as u64;
+    send_message(&mut stream, magic, NetworkMessage::Ping(nonce)).await?;
+    let pong = async {
+        loop {
+            match read_message(&mut stream, magic).await? {
+                Some(NetworkMessage::Pong(answer)) if answer == nonce => return Ok(()),
+                Some(NetworkMessage::Ping(other)) => {
+                    send_message(&mut stream, magic, NetworkMessage::Pong(other)).await?
+                }
+                _ => {}
+            }
+        }
+    };
+    timeout(HANDSHAKE_TIMEOUT, pong)
+        .await
+        .map_err(|_| NodeP2pError {
+            message: format!("no pong within {} seconds", HANDSHAKE_TIMEOUT.as_secs()),
+        })?
 }
 
 /// Connect to the node and complete the version handshake.

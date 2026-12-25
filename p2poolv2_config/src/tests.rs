@@ -369,6 +369,147 @@ fn electrum_section_values_are_parsed() {
 }
 
 #[test]
+fn out_of_band_is_on_with_the_lab_defaults_when_the_section_is_absent() {
+    let config = Config::load("../config.sample.toml").unwrap();
+    assert_eq!(config.out_of_band, OutOfBandConfig::default());
+    assert_eq!(config.out_of_band.preset, OutOfBandPreset::Balanced);
+    assert_eq!(
+        config.out_of_band.limits(),
+        OutOfBandLimits {
+            margin: 3.0,
+            max_payloads: 20,
+            max_check_ms: 1_000,
+        }
+    );
+    assert!(config.out_of_band.check_on_submit_node);
+    assert_eq!(config.out_of_band.zmqpubrawtx, None);
+    assert_eq!(config.out_of_band.max_held_bytes, 8_000_000);
+    assert_eq!(config.out_of_band.max_waiting_bytes, 8_000_000);
+    assert_eq!(config.out_of_band.max_unchecked_bytes, 8_000_000);
+    assert_eq!(config.out_of_band.max_inputs, 500);
+    assert_eq!(config.out_of_band.ordinary_fee_per_kb, 1_000);
+    assert_eq!(config.out_of_band.round_trip_ms, 115);
+    assert_eq!(config.out_of_band.bandwidth_mbit, 100);
+    assert_eq!(config.out_of_band.hops, 2);
+    assert_eq!(config.out_of_band.envelope_surcharge_percent, 100);
+    assert_eq!(config.out_of_band.envelope_price_per_kb, 1_000);
+    assert_eq!(
+        config.out_of_band.envelope_max_claimed_bytes_per_block,
+        8_000_000
+    );
+    assert_eq!(
+        config.out_of_band.double_spend_proof_message,
+        "dsproof-beta"
+    );
+    assert_eq!(config.out_of_band.share_key_path, None);
+    assert!(config.out_of_band.relay_swap);
+    assert_eq!(config.out_of_band.relay_price, 0);
+    assert_eq!(config.out_of_band.relay_address, None);
+}
+
+/// The `[out_of_band]` section that holds `text`.
+fn read_out_of_band(text: &str) -> Result<OutOfBandConfig, config::ConfigError> {
+    config::Config::builder()
+        .add_source(config::File::from_str(text, config::FileFormat::Toml))
+        .build()?
+        .try_deserialize()
+}
+
+#[test]
+fn out_of_band_section_values_are_parsed() {
+    let out_of_band = read_out_of_band(
+            "preset = \"off\"\nzmqpubrawtx = \"tcp://127.0.0.1:28332\"\ncheck_on_submit_node = false\n\
+             max_held_bytes = 1000\nmax_waiting_bytes = 2000\nmax_unchecked_bytes = 3000\nmax_payloads = 2\nmax_check_ms = 50\nmax_inputs = 9\n\
+             ordinary_fee_per_kb = 2000\nround_trip_ms = 50\nbandwidth_mbit = 1000\nhops = 3\n\
+             margin = 1.5\nenvelope_surcharge_percent = 50\nenvelope_price_per_kb = 3000\n\
+             envelope_max_claimed_bytes_per_block = 4000\ndouble_spend_proof_message = \"dsproof\"\n\
+             share_key_path = \"/etc/p2poolv2/share-key.wif\"\n\
+             relay_swap = false\nrelay_price = 20000\nrelay_address = \"bchtest:qq\"\n",
+        )
+        .unwrap();
+    assert_eq!(
+        out_of_band,
+        OutOfBandConfig {
+            preset: OutOfBandPreset::Off,
+            zmqpubrawtx: Some("tcp://127.0.0.1:28332".to_string()),
+            check_on_submit_node: false,
+            max_held_bytes: 1_000,
+            max_waiting_bytes: 2_000,
+            max_unchecked_bytes: 3_000,
+            max_payloads: Some(2),
+            max_check_ms: Some(50),
+            max_inputs: 9,
+            ordinary_fee_per_kb: 2_000,
+            round_trip_ms: 50,
+            bandwidth_mbit: 1_000,
+            hops: 3,
+            margin: Some(1.5),
+            envelope_surcharge_percent: 50,
+            envelope_price_per_kb: 3_000,
+            envelope_max_claimed_bytes_per_block: 4_000,
+            double_spend_proof_message: "dsproof".to_string(),
+            share_key_path: Some("/etc/p2poolv2/share-key.wif".to_string()),
+            relay_swap: false,
+            relay_price: 20_000,
+            relay_address: Some("bchtest:qq".to_string()),
+        }
+    );
+}
+
+#[test]
+fn the_max_earnings_preset_takes_more_for_less() {
+    let out_of_band = read_out_of_band("preset = \"max_earnings\"").unwrap();
+    assert_eq!(
+        out_of_band.limits(),
+        OutOfBandLimits {
+            margin: 1.5,
+            max_payloads: 50,
+            max_check_ms: 2_000,
+        }
+    );
+}
+
+#[test]
+fn the_careful_preset_takes_less_for_more() {
+    let out_of_band = read_out_of_band("preset = \"careful\"").unwrap();
+    assert_eq!(
+        out_of_band.limits(),
+        OutOfBandLimits {
+            margin: 10.0,
+            max_payloads: 5,
+            max_check_ms: 250,
+        }
+    );
+}
+
+#[test]
+fn a_value_set_by_hand_replaces_the_presets() {
+    let out_of_band = read_out_of_band("preset = \"careful\"\nmargin = 4.0").unwrap();
+    assert_eq!(
+        out_of_band.limits(),
+        OutOfBandLimits {
+            margin: 4.0,
+            max_payloads: 5,
+            max_check_ms: 250,
+        }
+    );
+}
+
+#[test]
+fn an_unknown_preset_is_refused() {
+    let error = read_out_of_band("preset = \"greedy\"").unwrap_err();
+    assert!(error.to_string().contains("greedy"), "{error}");
+}
+
+#[test]
+fn env_override_sets_the_out_of_band_preset() {
+    with_var("P2POOL_OUT_OF_BAND__PRESET", Some("careful"), || {
+        let config = Config::load("../config.sample.toml").unwrap();
+        assert_eq!(config.out_of_band.preset, OutOfBandPreset::Careful);
+    });
+}
+
+#[test]
 fn env_override_sets_electrum_port() {
     with_var("P2POOL_ELECTRUM__PORT", Some("50999"), || {
         let config = Config::load("../config.sample.toml").unwrap();

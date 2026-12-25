@@ -17,7 +17,8 @@
 //! two roles apart.
 //!
 //! Deliberately takes an address and never a private key: no P2Poolv2 crate
-//! generates private keys, and only `bch-trade` reads one, to sign a trade.
+//! generates private keys, and only `bch-trade` and `out-of-band` read one,
+//! to sign a trade or a note.
 
 use bitcoin::ScriptBuf;
 use p2poolv2_lib::address::bch_share::BchShareAddress;

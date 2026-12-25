@@ -776,6 +776,7 @@ mod tests {
             node_fee_bp: 0,
             donation_bp: 0,
             pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
+            out_of_band: None,
         });
         (state, temp_dir)
     }

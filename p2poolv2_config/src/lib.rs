@@ -2109,6 +2109,246 @@ impl Default for ElectrumConfig {
     }
 }
 
+/// How eagerly the node earns extra fees with special transactions
+/// (`[out_of_band] preset`).
+#[derive(Debug, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OutOfBandPreset {
+    /// The lab's numbers: a transaction pays three times what it can cost.
+    #[default]
+    Balanced,
+    /// Half of that margin, and more of them in a block.
+    MaxEarnings,
+    /// Ten times the cost, and few of them in a block.
+    Careful,
+    /// The service does not run.
+    Off,
+}
+
+/// What a preset stands for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutOfBandLimits {
+    /// How many times the expected orphan loss the bar asks for.
+    pub margin: f64,
+    /// Held payloads one template takes at most.
+    pub max_payloads: usize,
+    /// Check time, in milliseconds, the payloads of one template may take
+    /// in all. With one-minute blocks a second is about a 2% orphan chance
+    /// per hop.
+    pub max_check_ms: u64,
+}
+
+impl OutOfBandPreset {
+    fn limits(self) -> OutOfBandLimits {
+        match self {
+            Self::Balanced | Self::Off => OutOfBandLimits {
+                margin: 3.0,
+                max_payloads: 20,
+                max_check_ms: 1_000,
+            },
+            Self::MaxEarnings => OutOfBandLimits {
+                margin: 1.5,
+                max_payloads: 50,
+                max_check_ms: 2_000,
+            },
+            Self::Careful => OutOfBandLimits {
+                margin: 10.0,
+                max_payloads: 5,
+                max_check_ms: 250,
+            },
+        }
+    }
+}
+
+/// The out-of-band service (`[out_of_band]`): it checks transactions that
+/// consensus allows but default relay refuses, prices them, and mines them
+/// in this node's templates for their own fee, which PPLNS splits like any
+/// other. See `docs/out-of-band/`.
+///
+/// On by default on a Bitcoin Cash P2Pool node whose templates hold their
+/// transactions (`template_source = "rpc"` or `"sv2"`); off with
+/// `"rpc_light"`, whose node keeps the transactions. The protections for
+/// 0-conf (the public mempool wins, no replacement, clean jobs) have no
+/// setting. Every other value has a default worked out in the lab.
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+pub struct OutOfBandConfig {
+    /// "Earn extra fees from special transactions", and how eagerly.
+    #[serde(default)]
+    pub preset: OutOfBandPreset,
+    /// The node's raw transaction feed (BCHN `-zmqpubrawtx`), so a public
+    /// spend of a held transaction's coin drops it at once. Without it the
+    /// service finds such a spend on the next template, up to a poll
+    /// later.
+    #[serde(default)]
+    pub zmqpubrawtx: Option<String>,
+    /// Check proposals on the first `[[submit_nodes]]` node rather than on
+    /// `[bitcoinrpc]`'s. A proposal holds BCHN's main lock while it runs.
+    #[serde(default = "default_true")]
+    pub check_on_submit_node: bool,
+    /// Bytes of held transactions at most.
+    #[serde(default = "default_out_of_band_max_held_bytes")]
+    pub max_held_bytes: u64,
+    /// Bytes of transactions that passed every check but wait for room, at
+    /// most. Those dropped for a spent coin are remembered beside them, up to
+    /// `max_held_bytes`, in case a reorg brings the coin back.
+    #[serde(default = "default_out_of_band_max_held_bytes")]
+    pub max_waiting_bytes: u64,
+    /// Bytes of transactions the checking node gave no verdict on yet, at
+    /// most.
+    #[serde(default = "default_out_of_band_max_held_bytes")]
+    pub max_unchecked_bytes: u64,
+    /// [`OutOfBandLimits::max_payloads`], instead of the preset's.
+    #[serde(default)]
+    pub max_payloads: Option<usize>,
+    /// [`OutOfBandLimits::max_check_ms`], instead of the preset's.
+    #[serde(default)]
+    pub max_check_ms: Option<u64>,
+    /// Inputs one payload may have at most.
+    #[serde(default = "default_out_of_band_max_inputs")]
+    pub max_inputs: usize,
+    /// The ordinary fee, in satoshis per 1,000 bytes.
+    #[serde(default = "default_out_of_band_ordinary_fee_per_kb")]
+    pub ordinary_fee_per_kb: u64,
+    /// One round trip between pool nodes, in milliseconds.
+    #[serde(default = "default_out_of_band_round_trip_ms")]
+    pub round_trip_ms: u64,
+    /// The bandwidth a block travels at, in megabits per second.
+    #[serde(default = "default_out_of_band_bandwidth_mbit")]
+    pub bandwidth_mbit: u64,
+    /// Hops a block crosses before most of the network has it.
+    #[serde(default = "default_out_of_band_hops")]
+    pub hops: u32,
+    /// [`OutOfBandLimits::margin`], instead of the preset's.
+    #[serde(default)]
+    pub margin: Option<f64>,
+    /// How much more, in percent of the bar, a transaction that came in an
+    /// envelope pays: 100 is twice the bar.
+    #[serde(default = "default_out_of_band_envelope_surcharge_percent")]
+    pub envelope_surcharge_percent: u32,
+    /// The least an envelope's commit burns, in satoshis per 1,000 bytes
+    /// of transaction it claims.
+    #[serde(default = "default_out_of_band_envelope_price_per_kb")]
+    pub envelope_price_per_kb: u64,
+    /// The bytes the envelope commits of one block may claim in all, taken
+    /// in order of the amount burned.
+    #[serde(default = "default_out_of_band_max_held_bytes")]
+    pub envelope_max_claimed_bytes_per_block: u64,
+    /// The P2P message a double-spend proof goes to the node in, sent on
+    /// `node_p2p_address`. BCHN, Knuth and Flowee call it `dsproof-beta`
+    /// (BCHN `NetMsgType::DSPROOF`); no node reports the name, so it is a
+    /// setting for when it drops `-beta`.
+    #[serde(default = "default_out_of_band_double_spend_proof_message")]
+    pub double_spend_proof_message: String,
+    /// The file with the share key this node signs its own notes with, in
+    /// WIF: the key of the share address (`p2pool:`) its miner's shares are
+    /// owned by. Without it the node announces nothing with a note of its
+    /// own (`"announce": "fast"`); it still takes and passes on the pool's.
+    #[serde(default)]
+    pub share_key_path: Option<String>,
+    /// Announce another miner's payload with this node's share key, for free,
+    /// when a miner with work asks (`"announce": "private"` on that miner's
+    /// node, or a line signed in a wallet on a public node's page). That uses
+    /// at most half of what this key may lose in a week.
+    /// Off without `share_key_path`.
+    #[serde(default = "default_true")]
+    pub relay_swap: bool,
+    /// Announce anyone's payload that pays this many satoshis to
+    /// `relay_address` in its own outputs. 0 is off.
+    #[serde(default)]
+    pub relay_price: u64,
+    /// The address `relay_price` is paid to.
+    #[serde(default)]
+    pub relay_address: Option<String>,
+}
+
+impl OutOfBandConfig {
+    /// What the preset stands for, with the values set by hand in place of
+    /// its own.
+    pub fn limits(&self) -> OutOfBandLimits {
+        let preset = self.preset.limits();
+        OutOfBandLimits {
+            margin: self.margin.unwrap_or(preset.margin),
+            max_payloads: self.max_payloads.unwrap_or(preset.max_payloads),
+            max_check_ms: self.max_check_ms.unwrap_or(preset.max_check_ms),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// The lab's cap on held payloads, and on waiting payloads and those
+/// without a verdict, each.
+fn default_out_of_band_max_held_bytes() -> u64 {
+    8_000_000
+}
+
+/// The lab's input cap.
+fn default_out_of_band_max_inputs() -> usize {
+    500
+}
+
+/// 1 sat per byte.
+fn default_out_of_band_ordinary_fee_per_kb() -> u64 {
+    1_000
+}
+
+/// 0xB10C's Bitcoin figure, not a BCH measurement.
+fn default_out_of_band_round_trip_ms() -> u64 {
+    115
+}
+
+fn default_out_of_band_bandwidth_mbit() -> u64 {
+    100
+}
+
+fn default_out_of_band_hops() -> u32 {
+    2
+}
+
+fn default_out_of_band_envelope_surcharge_percent() -> u32 {
+    100
+}
+
+/// The ordinary fee: a commit pays for the bytes it claims once more.
+fn default_out_of_band_envelope_price_per_kb() -> u64 {
+    1_000
+}
+
+fn default_out_of_band_double_spend_proof_message() -> String {
+    "dsproof-beta".to_string()
+}
+
+impl Default for OutOfBandConfig {
+    fn default() -> Self {
+        Self {
+            preset: OutOfBandPreset::default(),
+            zmqpubrawtx: None,
+            check_on_submit_node: true,
+            max_held_bytes: default_out_of_band_max_held_bytes(),
+            max_waiting_bytes: default_out_of_band_max_held_bytes(),
+            max_unchecked_bytes: default_out_of_band_max_held_bytes(),
+            max_payloads: None,
+            max_check_ms: None,
+            max_inputs: default_out_of_band_max_inputs(),
+            ordinary_fee_per_kb: default_out_of_band_ordinary_fee_per_kb(),
+            round_trip_ms: default_out_of_band_round_trip_ms(),
+            bandwidth_mbit: default_out_of_band_bandwidth_mbit(),
+            hops: default_out_of_band_hops(),
+            margin: None,
+            envelope_surcharge_percent: default_out_of_band_envelope_surcharge_percent(),
+            envelope_price_per_kb: default_out_of_band_envelope_price_per_kb(),
+            envelope_max_claimed_bytes_per_block: default_out_of_band_max_held_bytes(),
+            double_spend_proof_message: default_out_of_band_double_spend_proof_message(),
+            share_key_path: None,
+            relay_swap: true,
+            relay_price: 0,
+            relay_address: None,
+        }
+    }
+}
+
 /// Configuration for the no-PoW load-test simulation.
 ///
 /// Only acted upon when a binary is built with the `sim` cargo feature; the
@@ -2235,6 +2475,8 @@ pub struct Config {
     pub api: ApiConfig,
     #[serde(default)]
     pub electrum: ElectrumConfig,
+    #[serde(default)]
+    pub out_of_band: OutOfBandConfig,
     /// The config still sets [`RETIRED_SV2_BACKWARD_COMPATIBLE_KEY`], in the
     /// file or as `P2POOL_STRATUM__SV2_BACKWARD_COMPATIBLE`. It is ignored,
     /// and the node warns at start. Set by [`Config::load`].

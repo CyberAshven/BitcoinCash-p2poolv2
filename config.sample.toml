@@ -368,11 +368,88 @@ port = 46884
 # /blocked_ips and /jd_prepare keep requiring auth_user, and peers' IP
 # addresses and ports show only to a request with that login (to nobody when
 # no login is set). Default false: everything asks for the API login.
+# On a public node visitors can also send transactions from the page "Get a
+# transaction mined", once a miner's signature, a payment to relay_address or an
+# envelope answers for them ([out_of_band] below).
 # public_dashboard = false
 # Serve a self-hosted frontend: a folder with its build (index.html plus its
 # files, from TypeScript, Rust/WASM or anything that builds to static files).
 # It gets every path no API route takes and reads the same JSON API.
 # web_root = "/srv/p2pool-frontend"
+
+# Out-of-band transactions: earn extra fees from special transactions. Bitcoin
+# Cash consensus allows them but default relay refuses them; this node mines
+# them in its templates for their own fee, which PPLNS splits like any other.
+# On by default on a Bitcoin Cash node with template_source "rpc" or "sv2"; off
+# with "rpc_light". Each is checked by a block proposal, must pay at least its
+# cost to the pool (the bar), and is dropped when the public mempool spends one
+# of its coins: at the next template, or at once with zmqpubrawtx (below). The
+# dashboard takes them on its page "Get a transaction mined" and the API at
+# POST /out_of_band. See docs/out-of-band/. Every value has a default.
+# [out_of_band]
+# What this node takes: "balanced", "max_earnings" (for lower fees, and more of
+# them in a block), "careful" (for higher fees, and fewer) or "off".
+# preset = "balanced"
+# BCHN's raw transaction feed (-zmqpubrawtx), so a public spend drops a held
+# transaction at once rather than at the next template.
+# zmqpubrawtx = "tcp://127.0.0.1:28332"
+# Check proposals on the first [[submit_nodes]] node, which spares the main
+# lock of the node templates come from. That node should be near: a check has
+# 10 seconds, with the time its bytes take to get there.
+# check_on_submit_node = true
+# max_held_bytes = 8000000
+# Transactions that passed but wait for room, and those the checking node gave
+# no verdict on yet, each kept up to this many bytes. Those that lost a coin are
+# remembered beside them for a reorg, up to max_held_bytes.
+# max_waiting_bytes = 8000000
+# max_unchecked_bytes = 8000000
+# max_inputs = 500
+# The bar: ordinary fee + margin x hops x expected orphan loss per hop.
+# ordinary_fee_per_kb = 1000
+# round_trip_ms = 115
+# bandwidth_mbit = 100
+# hops = 2
+# Advanced: these three come with the preset, and a value here replaces the
+# preset's. The margin of the bar, how many of these transactions a block of
+# this node holds, and how long a node may take to check them all. One that
+# takes longer by itself goes into a block alone.
+#                 margin   max_payloads   max_check_ms
+#   balanced         3.0             20           1000
+#   max_earnings     1.5             50           2000
+#   careful         10.0              5            250
+# margin = 3.0
+# max_payloads = 20
+# max_check_ms = 1000
+# envelope_surcharge_percent = 100
+# Envelopes: a commit in a block names a transaction (txid, size, expiry
+# height) and burns its price; its bytes must come before the next block.
+# The least a commit burns per 1,000 bytes it claims, and the bytes one
+# block's commits may claim in all, highest burn first.
+# envelope_price_per_kb = 1000
+# envelope_max_claimed_bytes_per_block = 8000000
+# When a public payment spends a P2PKH coin a held transaction spends, a
+# double-spend proof goes to the node on [stratum] node_p2p_address, in this
+# P2P message, so the payment's receiver is warned. No node_p2p_address, no
+# proofs.
+# double_spend_proof_message = "dsproof-beta"
+# The pool's nodes pass these transactions on to each other when a note
+# announces them, signed with a share key that found shares in the last week.
+# This node signs its own notes ("announce": "fast" on the API) with the key in
+# this file, in WIF: the key of the share address your shares are owned by. It
+# can also spend those shares, so let only the node read the file. Without it
+# the node still takes and passes on the pool's transactions.
+# share_key_path = "/etc/p2poolv2/share-key.wif"
+# With a share key, this node also announces transactions for other miners, so
+# that the pool does not learn who sent them ("announce": "private" on their
+# node, or a line signed in their wallet on this node's page when it is public).
+# Only miners with shares can ask, this node checks a transaction before it
+# signs, and others use at most half of what your key may lose in a week.
+# relay_swap = true
+# Announce anyone's transactions that pay this many satoshis to relay_address in
+# their own outputs. 0 is off. A price needs share_key_path and relay_address,
+# and is at least the dust limit of that address (546 for most).
+# relay_price = 0
+# relay_address = "bitcoincash:qr..."
 
 # Electrum wallet server: Electrum JSON-RPC over plain TCP, serving the share
 # chain queries to your own wallet. Off unless enabled. It binds localhost and has no

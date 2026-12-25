@@ -10,7 +10,7 @@ use self::peer_block_knowledge::PeerBlockKnowledge;
 use crate::config::NetworkConfig;
 use crate::node::SwarmSend;
 use crate::node::behaviour::request_response::RequestResponseEvent;
-use crate::node::messages::{GetData, InventoryMessage, Message};
+use crate::node::messages::{GetData, InventoryMessage, Message, OUT_OF_BAND_MESSAGE_VERSION};
 use crate::node::p2p_message_handlers::receivers::block_receiver::BlockReceiverHandle;
 use crate::node::p2p_message_handlers::receivers::share_without_payouts::{
     CoinbaseRebuilder, RebuildCounts,
@@ -21,6 +21,7 @@ use crate::node::response_worker::{ResponseWorkerEvent, ResponseWorkerSender};
 use crate::node::validation_worker::ValidationSender;
 use crate::node::weak_share_fetch::WeakFetchEvent;
 use crate::node::weak_share_worker::WeakShareEventSender;
+use crate::out_of_band::notes::NotesHandle;
 use crate::service::PeerHandle;
 use crate::service::p2p_service::RequestContext;
 use crate::service::spawn_peer_service;
@@ -97,6 +98,13 @@ pub struct RequestResponseHandler<C: Send + Sync> {
     /// syncing, so nothing of the share chain is in flight when the lookup
     /// closes.
     lookup_only: HashSet<PeerId>,
+    /// Bitcoin Cash P2Pool: the task that trades out-of-band payloads with
+    /// the pool. `None` when the service is off.
+    notes: Option<NotesHandle>,
+    /// Peers whose handshake gave a message version with those messages.
+    takes_notes: HashSet<PeerId>,
+    /// Peers this node dialed, other than for a lookup.
+    dialed: HashSet<PeerId>,
 }
 
 /// Implementation of ResponseChannel<Message>, used in production.
@@ -136,6 +144,9 @@ impl RequestResponseHandler<ResponseChannel<Message>> {
             coinbase_rebuilder: None,
             handshaken: HashSet::new(),
             lookup_only: HashSet::new(),
+            notes: None,
+            takes_notes: HashSet::new(),
+            dialed: HashSet::new(),
         }
     }
 
@@ -149,6 +160,12 @@ impl RequestResponseHandler<ResponseChannel<Message>> {
     /// worker's channel. Without it they are acknowledged and dropped.
     pub fn set_weak_share_sender(&mut self, weak_share_tx: WeakShareEventSender) {
         self.weak_share_tx = Some(weak_share_tx);
+    }
+
+    /// Trade out-of-band payloads with the peers through `notes`. Without it
+    /// their messages are answered as by a node that has none.
+    pub fn set_notes(&mut self, notes: NotesHandle) {
+        self.notes = Some(notes);
     }
 
     /// Handle a request-response event from the libp2p network.
@@ -263,6 +280,11 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
         self.lookup_only.insert(peer_id);
     }
 
+    /// Mark a peer this node dialed, other than for a lookup.
+    pub fn set_dialed(&mut self, peer_id: PeerId) {
+        self.dialed.insert(peer_id);
+    }
+
     /// The peer now has a connection that is not a lookup. Returns whether it
     /// was lookup only. A peer that already sent its handshake becomes a
     /// share-chain peer, so the block fetcher is told.
@@ -270,8 +292,19 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
         let was_lookup_only = self.lookup_only.remove(peer_id);
         if was_lookup_only && self.handshaken.contains(peer_id) {
             self.update_block_fetcher_peers();
+            self.tell_notes_peer_joined(peer_id);
         }
         was_lookup_only
+    }
+
+    /// Tell the notes task of `peer_id`, a new share-chain peer, if its
+    /// handshake gave a message version with out-of-band messages.
+    fn tell_notes_peer_joined(&self, peer_id: &PeerId) {
+        if let Some(notes) = &self.notes
+            && self.takes_notes.contains(peer_id)
+        {
+            notes.peer_joined(*peer_id, self.dialed.contains(peer_id));
+        }
     }
 
     /// Send the block fetcher the share-chain peers, so blocks with no
@@ -364,6 +397,12 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
         self.peer_handles.remove(peer_id);
         self.handshaken.remove(peer_id);
         self.lookup_only.remove(peer_id);
+        self.dialed.remove(peer_id);
+        if self.takes_notes.remove(peer_id)
+            && let Some(notes) = &self.notes
+        {
+            notes.peer_left(*peer_id);
+        }
         self.peer_block_knowledge.remove_peer(peer_id);
         // try_send, not an awaited send: this runs on the node's event loop, so
         // it must not block. A full or closed fetcher channel is tolerable --
@@ -428,8 +467,14 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
     ) -> Result<(), Box<dyn Error>> {
         self.record_peer_knowledge(&peer, &request);
 
-        if matches!(request, Message::Handshake(_)) {
+        if let Message::Handshake(handshake) = &request {
             let first_handshake = self.handshaken.insert(peer);
+            if handshake
+                .message_version
+                .is_some_and(|version| version >= OUT_OF_BAND_MESSAGE_VERSION)
+            {
+                self.takes_notes.insert(peer);
+            }
             // A peer this node reached only to look up addresses: answer its
             // handshake so its request completes, but start no sync, so no
             // share-chain request is in flight when the lookup closes.
@@ -447,6 +492,7 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
             }
             if first_handshake {
                 self.update_block_fetcher_peers();
+                self.tell_notes_peer_joined(&peer);
             }
         }
 
@@ -464,6 +510,7 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
             share_transaction_pool: self.share_transaction_pool.clone(),
             weak_share_tx: self.weak_share_tx.clone(),
             coinbase_rebuilder: self.coinbase_rebuilder.clone(),
+            notes: self.notes.clone(),
         };
 
         let peer_handle = match self.peer_handles.get(&peer) {
@@ -539,6 +586,17 @@ impl<C: Send + Sync + 'static> RequestResponseHandler<C> {
                 return Ok(());
             }
             (response, _) => response,
+        };
+
+        // Out-of-band answers go to the task that asked.
+        let response = match response {
+            Message::OutOfBand(answer) => {
+                if let Some(notes) = &self.notes {
+                    notes.answered(peer, answer);
+                }
+                return Ok(());
+            }
+            other => other,
         };
 
         // A weak-share fetch is a queue send, not a header walk, so it does

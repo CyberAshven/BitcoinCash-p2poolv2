@@ -86,6 +86,54 @@ impl SighashType {
     fn committed(self) -> u32 {
         (FORK_ID << 8) | u32::from(self.0)
     }
+
+    /// What a signature of this type on input `input_index` of
+    /// `transaction` commits to besides that input: the hashes of the
+    /// outpoints, the sequences and the outputs, each all zeros where this
+    /// type leaves it out. A double-spend proof carries the same three.
+    pub fn committed_hashes(
+        self,
+        transaction: &Transaction,
+        input_index: usize,
+    ) -> CommittedHashes {
+        let base_type = self.base_type();
+        let anyone_can_pay = self.anyone_can_pay();
+        let prevouts = if anyone_can_pay {
+            [0u8; 32]
+        } else {
+            hash_prevouts(transaction)
+        };
+        let sequences =
+            if anyone_can_pay || base_type == SIGHASH_SINGLE || base_type == SIGHASH_NONE {
+                [0u8; 32]
+            } else {
+                hash_sequences(transaction)
+            };
+        let outputs = if base_type != SIGHASH_SINGLE && base_type != SIGHASH_NONE {
+            hash_outputs(transaction.output.iter())
+        } else if base_type == SIGHASH_SINGLE && input_index < transaction.output.len() {
+            hash_outputs(transaction.output[input_index..=input_index].iter())
+        } else {
+            [0u8; 32]
+        };
+        CommittedHashes {
+            prevouts,
+            sequences,
+            outputs,
+        }
+    }
+}
+
+/// The hashes a signature commits to besides its own input, in their byte
+/// order as hashed (not reversed for display).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommittedHashes {
+    /// Every input's outpoint.
+    pub prevouts: [u8; 32],
+    /// Every input's sequence.
+    pub sequences: [u8; 32],
+    /// The outputs.
+    pub outputs: [u8; 32],
 }
 
 /// Double SHA256 of the replay-protected preimage for one input.
@@ -103,39 +151,19 @@ pub fn signature_hash(
         .input
         .get(input_index)
         .ok_or(SighashError::InputOutOfRange(input_index))?;
-    let base_type = sighash_type.base_type();
-    let anyone_can_pay = sighash_type.anyone_can_pay();
-
-    let hash_prevouts = if anyone_can_pay {
-        [0u8; 32]
-    } else {
-        hash_prevouts(transaction)
-    };
-    let hash_sequence =
-        if anyone_can_pay || base_type == SIGHASH_SINGLE || base_type == SIGHASH_NONE {
-            [0u8; 32]
-        } else {
-            hash_sequences(transaction)
-        };
-    let hash_outputs = if base_type != SIGHASH_SINGLE && base_type != SIGHASH_NONE {
-        hash_outputs(transaction.output.iter())
-    } else if base_type == SIGHASH_SINGLE && input_index < transaction.output.len() {
-        hash_outputs(transaction.output[input_index..=input_index].iter())
-    } else {
-        [0u8; 32]
-    };
+    let hashes = sighash_type.committed_hashes(transaction, input_index);
 
     let mut preimage =
         Vec::with_capacity(4 + 32 + 32 + 36 + 9 + script_code.len() + 8 + 4 + 32 + 4 + 4);
     preimage.extend_from_slice(&transaction.version.0.to_le_bytes());
-    preimage.extend_from_slice(&hash_prevouts);
-    preimage.extend_from_slice(&hash_sequence);
+    preimage.extend_from_slice(&hashes.prevouts);
+    preimage.extend_from_slice(&hashes.sequences);
     encode_into(&input.previous_output, &mut preimage);
     encode_into(&VarInt::from(script_code.len()), &mut preimage);
     preimage.extend_from_slice(script_code);
     preimage.extend_from_slice(&amount.to_le_bytes());
     preimage.extend_from_slice(&input.sequence.to_consensus_u32().to_le_bytes());
-    preimage.extend_from_slice(&hash_outputs);
+    preimage.extend_from_slice(&hashes.outputs);
     preimage.extend_from_slice(&transaction.lock_time.to_consensus_u32().to_le_bytes());
     preimage.extend_from_slice(&sighash_type.committed().to_le_bytes());
     Ok(sha256d::Hash::hash(&preimage).to_byte_array())

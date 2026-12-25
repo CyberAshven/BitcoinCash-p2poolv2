@@ -5,6 +5,10 @@
 p2poolv2_nginx_rate_limit: "10r/s"
 p2poolv2_nginx_rate_burst: 20
 
+# The largest request passed on. The page "Get a transaction mined" takes 2.5 MB
+# from a visitor: a transaction of 1 MB in hex, and room for more.
+p2poolv2_nginx_max_body_size: "3m"
+
 # Grafana reverse proxy (optional, set domain to enable)
 # p2poolv2_grafana_domain: "grafana.example.com"
 p2poolv2_grafana_port: 3000

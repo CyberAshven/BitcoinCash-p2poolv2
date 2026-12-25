@@ -1,0 +1,143 @@
+{
+  "description": "Vectors for the signed claims and offers of out-of-band messages (docs/porting/spec/02-wire-messages.md section 6.16). Every entry is asserted by a test named after the entry: claim_vector_<name> for claims and claim_vector_must_fail_<name> for must_fail in p2poolv2_lib/src/out_of_band/note/tests.rs, offer_vector_<name> for offers and offer_vector_must_fail_<name> for offers_must_fail in p2poolv2_lib/src/out_of_band/offer/tests.rs.",
+  "source_commit": "bbf040e3bb88e14fe884de41696c94817a6d2dfd",
+  "fields": {
+    "claims.<name>.network": "The network whose genesis share hash (genesis.json) goes into the digest.",
+    "claims.<name>.secret_key": "The share key, 32 bytes big-endian. A test key: anyone can spend what it holds.",
+    "claims.<name>.purpose": "0 for a note, 1 for a request that another miner's node announces the payload. The second of signed_bytes.",
+    "claims.<name>.id": "The payload's id, in display order. Reversed (internal order) in signed_bytes.",
+    "claims.<name>.fee, size, expiry": "The claimed fee in satoshis, the size in bytes and the last height the payload may be mined at.",
+    "claims.<name>.signed_bytes": "The first 50 bytes of the claim: what the key signs.",
+    "claims.<name>.digest": "SHA-256 of: SHA-256 of the ASCII text p2poolv2/out-of-band/claim, twice, the genesis share hash in internal order, signed_bytes.",
+    "claims.<name>.public_key": "The share key's SEC1 public key, as it stands in the claim.",
+    "claims.<name>.key_hash": "HASH160 of public_key: the miner_address of the key's shares.",
+    "claims.<name>.signature": "The Bitcoin Cash Schnorr signature of digest, with the RFC 6979 nonce BCHN uses (additional data Schnorr+SHA256 and two spaces). A verifier takes any valid signature.",
+    "claims.<name>.encoded": "The whole claim: signed_bytes, public_key, signature.",
+    "must_fail.<name>.encoded": "Bytes a decoder MUST refuse, for the reason given.",
+    "offers.<name>.network, secret_key, public_key, key_hash, signature": "As for claims.",
+    "offers.<name>.peer_id": "The libp2p peer id of the node that makes the offer, as its multihash bytes: the Ed25519 key of RFC 8032's first test.",
+    "offers.<name>.swaps": "Whether the node announces for miners, for free.",
+    "offers.<name>.price, script": "What a payload pays the node to be announced, in satoshis, and the locking script it pays that to; 0 and empty without a price.",
+    "offers.<name>.offer_bytes": "The offer up to the public key: version, flags, price.",
+    "offers.<name>.digest": "SHA-256 of: SHA-256 of the ASCII text p2poolv2/out-of-band/offer, twice, the genesis share hash in internal order, offer_bytes, peer_id.",
+    "offers.<name>.encoded": "The whole offer: offer_bytes, public_key, signature.",
+    "offers_must_fail.<name>.encoded": "Bytes a decoder MUST refuse, for the reason given."
+  },
+  "claims": {
+    "chipnet_note_compressed_key": {
+      "network": "chipnet",
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "purpose": 0,
+      "id": "d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e",
+      "fee": 1904695,
+      "size": 974144,
+      "expiry": 332600,
+      "signed_bytes": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500",
+      "digest": "bf5b70fd790fb45a4302bbdb74f1448263bc1b2f1925220f629b57c0f5ef0cd8",
+      "public_key": "035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
+      "signature": "9e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76"
+    },
+    "mainnet_note_uncompressed_key": {
+      "network": "mainnet",
+      "secret_key": "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7",
+      "purpose": 0,
+      "id": "d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e",
+      "fee": 360000,
+      "size": 1000,
+      "expiry": 950000,
+      "signed_bytes": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2407e050000000000e8030000f07e0e00",
+      "digest": "2c1cf39a20fb10ceebc2c006c6720ae3a859f2766e0fbebd387491cde114c1e7",
+      "public_key": "045c87e84ce348701797e190282507897370f48448f3ab45f821b98f153b8f9f802aa1bd586cf902909b1a035c59237fc77addb5214b7584a1687167598a23fb9c",
+      "key_hash": "0c42a789149ac2af2de63846e762c60c95d06642",
+      "signature": "60b913026d664868fabbb47be108231f52e06d962e517884c7393d9f5722e7dc90a209230f6bbc16fc82631e822d416e28057bdb8ad4f4169e5c9e436f0ca438",
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2407e050000000000e8030000f07e0e00045c87e84ce348701797e190282507897370f48448f3ab45f821b98f153b8f9f802aa1bd586cf902909b1a035c59237fc77addb5214b7584a1687167598a23fb9c60b913026d664868fabbb47be108231f52e06d962e517884c7393d9f5722e7dc90a209230f6bbc16fc82631e822d416e28057bdb8ad4f4169e5c9e436f0ca438"
+    },
+    "chipnet_request_compressed_key": {
+      "network": "chipnet",
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "purpose": 1,
+      "id": "d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e",
+      "fee": 1904695,
+      "size": 974144,
+      "expiry": 332600,
+      "signed_bytes": "01014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500",
+      "digest": "6a274bd3d2ffd84759a33703103df3819157a4c2f75d37966b8ca1e31d386825",
+      "public_key": "035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
+      "signature": "32729f6393b60018694f013bb36889d89d0a7cc74ea0171d9736845d9dfe9ffb620f1670d59400593fd6140328c6989ea94756bfc816ba5b016fbb1590d22e8b",
+      "encoded": "01014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d51977807248332729f6393b60018694f013bb36889d89d0a7cc74ea0171d9736845d9dfe9ffb620f1670d59400593fd6140328c6989ea94756bfc816ba5b016fbb1590d22e8b"
+    }
+  },
+  "must_fail": {
+    "unknown_version": {
+      "encoded": "02004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+      "reason": "claim version 2 does not exist"
+    },
+    "unknown_purpose": {
+      "encoded": "01ff4e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+      "reason": "claim purpose 255 does not exist"
+    },
+    "public_key_prefix_05": {
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500055f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+      "reason": "a SEC1 public key starts with 02, 03 or 04"
+    },
+    "one_byte_short": {
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b",
+      "reason": "the signature ends one byte early"
+    },
+    "one_byte_long": {
+      "encoded": "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b7600",
+      "reason": "a byte is left over after the claim"
+    }
+  },
+  "offers": {
+    "chipnet_offer_for_miners": {
+      "network": "chipnet",
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "peer_id": "002408011220d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "swaps": true,
+      "price": 0,
+      "script": "",
+      "offer_bytes": "0101",
+      "digest": "5634fbf18492c17fd24bcf72016f576cc31c01e4e497cbe6a2e8cc6fe3ef77dc",
+      "public_key": "035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
+      "signature": "856c5449cb3eceb6a2136a789f084ab6f9adec815d8bde442e158834202fcb01291decb7827e1b22791a37a71f8ae97a3208fc4522bf8760386c59d9b4941430",
+      "encoded": "0101035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483856c5449cb3eceb6a2136a789f084ab6f9adec815d8bde442e158834202fcb01291decb7827e1b22791a37a71f8ae97a3208fc4522bf8760386c59d9b4941430"
+    },
+    "mainnet_offer_for_miners_and_for_pay": {
+      "network": "mainnet",
+      "secret_key": "b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7b7",
+      "peer_id": "002408011220d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+      "swaps": true,
+      "price": 20000,
+      "script": "76a914333333333333333333333333333333333333333388ac",
+      "offer_bytes": "0103204e0000000000001976a914333333333333333333333333333333333333333388ac",
+      "digest": "e783e71fd9b3b304bf39492b00ee5f8504f0b5eea4d2e1ad75200c211ab7e47f",
+      "public_key": "045c87e84ce348701797e190282507897370f48448f3ab45f821b98f153b8f9f802aa1bd586cf902909b1a035c59237fc77addb5214b7584a1687167598a23fb9c",
+      "key_hash": "0c42a789149ac2af2de63846e762c60c95d06642",
+      "signature": "7c98b72b3154af6070a2231c550cb3a7c27932d8681f222c9f10a3bac96f4e1c5a2f9c4ac31435e176b26d042840cd178c9b71ff683fc8e67115627d3c88e5ea",
+      "encoded": "0103204e0000000000001976a914333333333333333333333333333333333333333388ac045c87e84ce348701797e190282507897370f48448f3ab45f821b98f153b8f9f802aa1bd586cf902909b1a035c59237fc77addb5214b7584a1687167598a23fb9c7c98b72b3154af6070a2231c550cb3a7c27932d8681f222c9f10a3bac96f4e1c5a2f9c4ac31435e176b26d042840cd178c9b71ff683fc8e67115627d3c88e5ea"
+    }
+  },
+  "offers_must_fail": {
+    "unknown_version": {
+      "encoded": "0201035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483856c5449cb3eceb6a2136a789f084ab6f9adec815d8bde442e158834202fcb01291decb7827e1b22791a37a71f8ae97a3208fc4522bf8760386c59d9b4941430",
+      "reason": "offer version 2 does not exist"
+    },
+    "unknown_flag": {
+      "encoded": "0105035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483856c5449cb3eceb6a2136a789f084ab6f9adec815d8bde442e158834202fcb01291decb7827e1b22791a37a71f8ae97a3208fc4522bf8760386c59d9b4941430",
+      "reason": "flag 4 does not exist"
+    },
+    "price_zero": {
+      "encoded": "010300000000000000001976a914333333333333333333333333333333333333333388ac045c87e84ce348701797e190282507897370f48448f3ab45f821b98f153b8f9f802aa1bd586cf902909b1a035c59237fc77addb5214b7584a1687167598a23fb9c7c98b72b3154af6070a2231c550cb3a7c27932d8681f222c9f10a3bac96f4e1c5a2f9c4ac31435e176b26d042840cd178c9b71ff683fc8e67115627d3c88e5ea",
+      "reason": "a price is at least one satoshi"
+    },
+    "not_an_address": {
+      "encoded": "0103204e000000000000196aa914333333333333333333333333333333333333333388ac045c87e84ce348701797e190282507897370f48448f3ab45f821b98f153b8f9f802aa1bd586cf902909b1a035c59237fc77addb5214b7584a1687167598a23fb9c7c98b72b3154af6070a2231c550cb3a7c27932d8681f222c9f10a3bac96f4e1c5a2f9c4ac31435e176b26d042840cd178c9b71ff683fc8e67115627d3c88e5ea",
+      "reason": "no address stands for the script, which starts with OP_RETURN"
+    }
+  }
+}

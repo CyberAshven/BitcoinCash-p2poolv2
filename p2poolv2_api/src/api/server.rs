@@ -2,11 +2,12 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::api::auth::{auth_middleware, shows_peer_addresses};
+use crate::api::auth::{auth_middleware, is_operator};
 use crate::api::dashboard;
 use crate::api::dashboard::share_series_cache::ShareSeriesCache;
 use crate::api::endpoints;
 use crate::api::endpoints::miner::MinerWindowSource;
+use crate::api::endpoints::out_of_band::OutOfBand;
 use crate::api::error::ApiError;
 use crate::api::websocket::websocket_handler;
 use axum::{
@@ -22,6 +23,7 @@ use p2poolv2_lib::accounting::stats::prom::escape_label_value;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::monitoring_events::MonitoringEventSender;
 use p2poolv2_lib::node::actor::NodeHandle;
+use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::shares::band::BAND_CAP_UNIT;
 use p2poolv2_lib::shares::share_block::ShareHeader;
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
@@ -79,6 +81,9 @@ pub(crate) struct AppState {
     /// the node does not pay from it (Hydrapool mode), which turns `/miner`
     /// off.
     pub(crate) pplns_window: Option<Arc<MinerWindowSource>>,
+    /// The out-of-band service behind `/out_of_band`, or `None` when it is
+    /// off.
+    pub(crate) out_of_band: Option<OutOfBand>,
 }
 
 /// Stores application config values that don't change across requests
@@ -106,7 +111,7 @@ pub(crate) struct WebOptions {
     /// chain routes (including `GET /peers`) and a tokenless `/ws`
     /// connection without a login. The node's own routes keep their
     /// authentication, and peers' IP addresses and ports show only to a
-    /// request carrying the login ([`shows_peer_addresses`]).
+    /// request carrying the login ([`is_operator`]).
     pub(crate) public: bool,
     /// A folder holding a self-hosted frontend's build, served for every
     /// path no API route takes. Paths it lacks get its `index.html`, so a
@@ -142,12 +147,16 @@ fn build_router(app_state: Arc<AppState>, app_config: AppConfig) -> Router {
 /// login prompt again. A request with no `Authorization`, and the WASM
 /// app's probes marked with `X-Requested-With`, get the bare 401: a
 /// challenge there would raise the dialog over the app's own error state.
+/// The pages of [`dashboard::out_of_band`], which only a person opens, ask for
+/// the login on a first visit too.
 async fn add_basic_challenge(request: Request, next: Next) -> Response {
-    let sent_credentials = request.headers().contains_key(header::AUTHORIZATION);
+    let asks_for_login = request.headers().contains_key(header::AUTHORIZATION)
+        || [dashboard::out_of_band::PAGE, dashboard::out_of_band::FORM]
+            .contains(&request.uri().path());
     let marked_script = request.headers().contains_key("x-requested-with");
     let mut response = next.run(request).await;
     if response.status() == StatusCode::UNAUTHORIZED
-        && sent_credentials
+        && asks_for_login
         && !marked_script
         && !response.headers().contains_key(header::WWW_AUTHENTICATE)
     {
@@ -211,6 +220,7 @@ pub(crate) fn build_router_with_history(
             "/orphaned_blocks",
             get(endpoints::found_blocks::orphaned_blocks),
         )
+        .route("/out_of_band/mined", get(endpoints::out_of_band::mined))
         .route("/payout_trees", get(endpoints::payout_trees::payout_trees))
         .route("/payout_tree", get(endpoints::payout_trees::payout_tree))
         .route("/miners", get(endpoints::miners::miners))
@@ -245,9 +255,9 @@ pub(crate) fn build_router_with_history(
     // only these routes, so the WebSocket upgrade on /ws stays untouched.
     let share_chain_routes = share_chain_routes.layer(CompressionLayer::new());
 
-    // The node's own state and controls, always behind the login. The Admin
-    // button's landing page joins them: it opens with the login too, so a
-    // public dashboard does not hand it out anonymously.
+    // The node's own state and controls, always behind the login. The pages
+    // that open with the login join them, so a public dashboard does not hand
+    // them out anonymously.
     let mut authenticated_routes = Router::new()
         .route(
             "/jd_prepare",
@@ -259,11 +269,12 @@ pub(crate) fn build_router_with_history(
                 endpoints::share_transaction::MAX_SHARE_TRANSACTION_REQUEST_BYTES,
             )),
         )
+        .merge(endpoints::out_of_band::operators_router(app_state.clone()))
         .route("/metrics", get(metrics))
         .route("/blocked_ips", get(get_blocked_ips))
         .route("/blocked_ips", post(block_ip))
         .route("/blocked_ips", delete(unblock_ip))
-        .merge(dashboard::signin_route(
+        .merge(dashboard::login_routes(
             app_state.clone(),
             history.clone(),
             share_series,
@@ -339,6 +350,7 @@ pub async fn start_api_server(
     sv2_pubkey: Option<String>,
     node_fee_bp: u16,
     donation_bp: u16,
+    out_of_band: Option<OutOfBandHandles>,
 ) -> Result<(oneshot::Sender<()>, u16), std::io::Error> {
     let app_config = AppConfig {
         network,
@@ -360,6 +372,7 @@ pub async fn start_api_server(
         node_fee_bp,
         donation_bp,
         pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
+        out_of_band: out_of_band.map(OutOfBand::from),
     });
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -710,7 +723,7 @@ use p2poolv2_lib::node::connection_tracker::PeerInfoResponse;
 
 /// Returns enriched info for all connected peers including IP, direction,
 /// connection duration, the p2pool version Identify reported and the latest
-/// ping round trip. A request [`shows_peer_addresses`] refuses gets each
+/// ping round trip. Anyone but the operator ([`is_operator`]) gets each
 /// peer without its IP and multiaddr ([`hide_peer_addresses`]).
 async fn peers(
     State(state): State<Arc<AppState>>,
@@ -722,7 +735,7 @@ async fn peers(
         .get_peer_infos()
         .await
         .map_err(|error| ApiError::ServerError(format!("Failed to get peer infos: {error}")))?;
-    if !shows_peer_addresses(&state, &web, &headers) {
+    if !is_operator(&state, &web, &headers) {
         hide_peer_addresses(&mut peer_infos);
     }
     Ok(Json(peer_infos))

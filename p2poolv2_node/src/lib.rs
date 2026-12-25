@@ -10,6 +10,7 @@
 //! event loop.
 
 pub mod background_tasks;
+mod out_of_band;
 pub mod preflight;
 pub mod signal;
 
@@ -410,6 +411,28 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         },
     };
 
+    // The out-of-band service, on a Bitcoin Cash P2Pool node whose templates
+    // hold their transactions: between the template relay and the notifier.
+    let (out_of_band_templates, out_of_band_handles, out_of_band_notes) = match out_of_band::start(
+        &config,
+        &stratum_config,
+        bitcoin_cash_network,
+        &genesis.header,
+        tracker_handle.coinbase_size().clone(),
+        notify_tx.clone(),
+    ) {
+        Ok(Some(started)) => (
+            Some(started.templates),
+            Some(started.handles),
+            Some(started.notes),
+        ),
+        Ok(None) => (None, None, None),
+        Err(error) => {
+            error!("Failed to start the out-of-band service: {error}");
+            return Err(ExitCode::FAILURE);
+        }
+    };
+
     // On Bitcoin Cash each new template's previous block is learned before
     // the notifier builds jobs on it (mining on the current chain), and on a
     // test network a template is asked for when the minimum-difficulty rule
@@ -427,12 +450,15 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             }
         };
         let (learning_tx, learning_rx) = mpsc::channel(NOTIFY_CHANNEL_CAPACITY);
+        // The out-of-band service sits after the relay, so it fills
+        // templates whose parent is learned and whose times are bound.
+        let relay_output = out_of_band_templates.unwrap_or_else(|| notify_tx.clone());
         tokio::spawn(relay_templates_learning_prevs(
             client,
             chain_store_handle.clone(),
             bitcoin_cash_network,
             learning_rx,
-            notify_tx.clone(),
+            relay_output,
             template_refresh_tx.clone(),
         ));
         learning_tx
@@ -720,6 +746,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         shared_pplns_window,
         share_transactions,
         weak_shares,
+        out_of_band_notes,
     )
     .await
     {
@@ -754,6 +781,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         // `unwrap_or(0)` reads the cut the payout actually sends before the
         // fee. `/network` serves it beside the fee for the same reason.
         stratum_config.donation.unwrap_or(0),
+        out_of_band_handles,
     )
     .await
     {

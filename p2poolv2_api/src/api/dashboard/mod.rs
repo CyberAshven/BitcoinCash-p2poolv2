@@ -12,17 +12,20 @@
 //! The routes sit behind the API's authentication unless
 //! `[api] public_dashboard` opens them: a node with `auth_user` set answers
 //! a 401 that already carried credentials with a Basic challenge, which
-//! browsers turn into their own login prompt.
+//! browsers turn into their own login prompt. The operator's form of
+//! [`out_of_band`] always sits behind it, and gets the challenge on a first
+//! visit too; the visitors of a public node have one of their own there.
 
 pub(crate) mod assets;
 pub(crate) mod chart;
 pub(crate) mod history;
+pub(crate) mod out_of_band;
 pub(crate) mod pages;
 pub(crate) mod share_series_cache;
 #[cfg(test)]
 mod style_guard;
 
-use crate::api::auth::shows_peer_addresses;
+use crate::api::auth::is_operator;
 use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
 use crate::api::endpoints::miner::miner_report;
 use crate::api::endpoints::share::build_share_output;
@@ -35,7 +38,7 @@ use axum::routing::get;
 use axum::{Extension, Router};
 use bitcoin::{BlockHash, Target};
 use chart::ChartBlock;
-use history::{HashrateHistory, is_block, pool_hashrate};
+use history::{HashrateHistory, Sample, is_block, pool_hashrate};
 use maud::Html as MaudHtml;
 use p2poolv2_lib::accounting::stats::metrics::{PoolMetrics, SUBMISSION_WINDOW_SECS};
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
@@ -76,9 +79,8 @@ pub(crate) struct DashboardState {
 }
 
 /// The dashboard's routes, ready to merge into the API's share chain
-/// routes. The Admin button's `/dashboard/signin` landing page is not among
-/// them: it opens with the node's login, so [`signin_route`] carries it to
-/// the authenticated side instead.
+/// routes. The pages that open with the node's login are not among them:
+/// [`login_routes`] carries those to the authenticated side instead.
 pub(crate) fn router(
     app: Arc<AppState>,
     history: Arc<HashrateHistory>,
@@ -96,6 +98,7 @@ pub(crate) fn router(
         .route("/dashboard/help", get(help))
         .route("/dashboard/search", get(search))
         .route("/dashboard/assets/{name}", get(assets::serve))
+        .merge(out_of_band::visit::page_route())
         .with_state(Arc::new(DashboardState {
             app,
             history,
@@ -103,15 +106,17 @@ pub(crate) fn router(
         }))
 }
 
-/// The Admin button's `/dashboard/signin` landing page, a route the API
-/// joins to its authenticated routes so it opens with the node's login.
-pub(crate) fn signin_route(
+/// The pages the API joins to its authenticated routes, so that they open
+/// with the node's login: the Admin button's `/dashboard/signin` landing page
+/// and the form of [`out_of_band`].
+pub(crate) fn login_routes(
     app: Arc<AppState>,
     history: Arc<HashrateHistory>,
     share_series: Arc<ShareSeriesCache>,
 ) -> Router<Arc<AppState>> {
     Router::new()
         .route("/dashboard/signin", get(signin))
+        .merge(out_of_band::form_route())
         .with_state(Arc::new(DashboardState {
             app,
             history,
@@ -164,6 +169,7 @@ async fn read_store<T: Send + 'static>(
 fn error_page(state: &AppState, error: ApiError) -> Response {
     let (status, message) = match error {
         ApiError::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+        ApiError::Forbidden(message) => (StatusCode::FORBIDDEN, message),
         ApiError::NotFound(message) => (StatusCode::NOT_FOUND, message),
         ApiError::ServiceUnavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
         ApiError::ServerError(message) => (StatusCode::INTERNAL_SERVER_ERROR, message),
@@ -568,6 +574,23 @@ pub(crate) async fn miners_page(
     (shown, paging)
 }
 
+/// The network's hashrate for blocks `interval` seconds apart: from the
+/// newest template's `difficulty`, else the newest sample that has one.
+fn network_hashrate_or_sample(
+    difficulty: Option<f64>,
+    samples: &[Sample],
+    interval: f64,
+) -> Option<f64> {
+    difficulty
+        .map(|difficulty| history::network_hashrate(difficulty, interval))
+        .or_else(|| samples.iter().rev().find_map(|sample| sample.network))
+}
+
+/// The pool's hashrate now, else the newest sample that has one.
+fn pool_hashrate_or_sample(now: Option<f64>, samples: &[Sample]) -> Option<f64> {
+    now.or_else(|| samples.iter().rev().find_map(|sample| sample.pool))
+}
+
 async fn overview(
     State(dashboard): State<Arc<DashboardState>>,
     Extension(web): Extension<WebOptions>,
@@ -590,6 +613,8 @@ async fn overview(
     let miners_on = pages::series_opt_in_on(query.miners.as_deref());
     let workers_on = pages::series_opt_in_on(query.workers.as_deref());
     let now = unix_now();
+    let is_operator = is_operator(state, &web, &headers);
+    let extra_fees = out_of_band::extra_fees(state, is_operator).await;
     let chain = read_store(state, move |state| {
         (
             share_page(state, None, OVERVIEW_SHARES, Some(OVERVIEW_ROWS)),
@@ -611,9 +636,7 @@ async fn overview(
     // hashrate and invert it back to a difficulty, so the card never goes
     // blank while samples still carry a value.
     let interval = history::block_interval_seconds(state);
-    let network_hashrate = live_network_difficulty
-        .map(|difficulty| history::network_hashrate(difficulty, interval))
-        .or_else(|| samples.iter().rev().find_map(|sample| sample.network));
+    let network_hashrate = network_hashrate_or_sample(live_network_difficulty, &samples, interval);
     let network_difficulty = live_network_difficulty.or_else(|| {
         network_hashrate.map(|rate| history::difficulty_from_network_hashrate(rate, interval))
     });
@@ -638,8 +661,7 @@ async fn overview(
     // when the live recompute has too few shares to form a span, so both
     // cards read the same history. The node card then prints zero for a
     // rate still unknown; the pool card keeps the dash.
-    let pool_hashrate =
-        pool_hashrate.or_else(|| samples.iter().rev().find_map(|sample| sample.pool));
+    let pool_hashrate = pool_hashrate_or_sample(pool_hashrate, &samples);
     let blocks_found = blocks.len();
     // The chart's diamonds: found blocks inside the requested range, oldest
     // first. A block outside the sample history (a restart gap, or a page
@@ -687,12 +709,13 @@ async fn overview(
             Vec::new()
         }
     };
-    if !shows_peer_addresses(state, &web, &headers) {
+    if !is_operator {
         hide_peer_addresses(&mut peers);
     }
     html(pages::overview(&Overview {
         site: site(state),
         now,
+        extra_fees,
         tip_height,
         pool_hashrate,
         local_hashrate,
@@ -788,7 +811,7 @@ async fn peers(
             Vec::new()
         }
     };
-    if !shows_peer_addresses(state, &web, &headers) {
+    if !is_operator(state, &web, &headers) {
         hide_peer_addresses(&mut peers);
     }
     html(pages::peers(&PeersView {

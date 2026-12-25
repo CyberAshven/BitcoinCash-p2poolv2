@@ -8,14 +8,14 @@
 //!
 //! PDM's chain info, shares and peers tabs read `/chain_info`, `/shares`,
 //! `/peers` and `/ws`. The fork adds an overview with `/network` and
-//! `/hashrate`, the miners on this node from `/miners` with one miner's
+//! `/hashrate`, what `/out_of_band` earned, the miners on this node from `/miners` with one miner's
 //! place in the PPLNS window from `/miner`, and the blocks the pool found
 //! from `/found_blocks`.
 
 use crate::format;
 use crate::model::{
-    ChainInfo, FoundBlock, Hashrate, LocalMiner, Miner, Miners, Peer, PeerEvent, PeerStatus, Share,
-    Shares, Site,
+    ChainInfo, FoundBlock, Hashrate, LocalMiner, Miner, Miners, OutOfBand, Peer, PeerEvent,
+    PeerStatus, Share, Shares, Site,
 };
 use crate::network::{self, CashNetwork};
 use crate::remote::Remote;
@@ -59,6 +59,7 @@ pub struct PoolScreen<'a> {
     pub site: &'a Remote<Site>,
     pub chain_info: &'a Remote<ChainInfo>,
     pub hashrate: &'a Remote<Hashrate>,
+    pub out_of_band: &'a Remote<OutOfBand>,
     pub shares: &'a Remote<Shares>,
     /// Shares from `/ws`, oldest first.
     pub live_shares: &'a VecDeque<Share>,
@@ -148,6 +149,7 @@ fn render_overview(frame: &mut Frame, area: Rect, screen: &PoolScreen) {
             ),
         ]
     }));
+    lines.extend(extra_fee_lines(screen.out_of_band));
     if let Some(api_url) = screen.api_url {
         lines.push(field("Dashboard", format!("{api_url}/dashboard")));
     }
@@ -160,6 +162,34 @@ fn render_overview(frame: &mut Frame, area: Rect, screen: &PoolScreen) {
         .wrap(Wrap { trim: true });
     frame.render_widget(paragraph, parts[0]);
     render_hashrate_history(frame, parts[1], screen.hashrate);
+}
+
+/// What transactions that nodes do not pass on bring in.
+fn extra_fee_lines(out_of_band: &Remote<OutOfBand>) -> Vec<Line<'static>> {
+    match out_of_band {
+        Remote::Unconfigured => Vec::new(),
+        Remote::Loading => vec![muted("Loading extra fees...")],
+        // Turned off, or an older node: it says which.
+        Remote::Failed(error) => vec![field("Extra fees", error.clone())],
+        Remote::Ready(figures) => vec![
+            field(
+                "Extra fees earned",
+                format!(
+                    "{}, transactions mined: {}",
+                    format::sats(figures.pool.fees),
+                    format::with_commas(figures.pool.payloads)
+                ),
+            ),
+            field(
+                "Waiting for a block",
+                format!(
+                    "{}, largest fee {}",
+                    format::with_commas(figures.held + figures.waiting),
+                    format::sats(figures.largest_fee.max(figures.largest_waiting_fee))
+                ),
+            ),
+        ],
+    }
 }
 
 fn chain_info_lines(info: &ChainInfo) -> Vec<Line<'static>> {
@@ -566,7 +596,7 @@ mod tests {
     use super::*;
     use crate::test_utils::{
         NOW, sample_chain_info, sample_found_block, sample_hashrate, sample_miner, sample_miners,
-        sample_peer, sample_share, sample_site, screen_text,
+        sample_out_of_band, sample_peer, sample_share, sample_site, screen_text,
     };
 
     #[test]
@@ -593,6 +623,7 @@ mod tests {
         let site = Remote::Ready(sample_site());
         let chain_info = Remote::Ready(sample_chain_info());
         let hashrate = Remote::Ready(sample_hashrate());
+        let out_of_band = Remote::Ready(sample_out_of_band());
         let text = screen_text(90, 24, |frame| {
             let area = frame.area();
             super::render(
@@ -606,6 +637,7 @@ mod tests {
                     site: &site,
                     chain_info: &chain_info,
                     hashrate: &hashrate,
+                    out_of_band: &out_of_band,
                     shares: &Remote::Unconfigured,
                     live_shares: &VecDeque::new(),
                     miners: &Remote::Unconfigured,
@@ -639,6 +671,7 @@ mod tests {
                     site: &site,
                     chain_info: &Remote::Loading,
                     hashrate: &Remote::Loading,
+                    out_of_band: &Remote::Failed("The out-of-band service is off".into()),
                     shares: &Remote::Unconfigured,
                     live_shares: &VecDeque::new(),
                     miners: &Remote::Unconfigured,
@@ -661,6 +694,10 @@ mod tests {
             text.contains("Live feed down: connection refused"),
             "{text}"
         );
+        assert!(
+            text.contains("Extra fees               : The out-of-band service is off"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -681,6 +718,7 @@ mod tests {
                     site: &Remote::Unconfigured,
                     chain_info: &Remote::Unconfigured,
                     hashrate: &Remote::Unconfigured,
+                    out_of_band: &Remote::Unconfigured,
                     shares: &shares,
                     live_shares: &VecDeque::from([sample_share(1_205)]),
                     miners: &Remote::Unconfigured,
@@ -715,6 +753,7 @@ mod tests {
                     site: &Remote::Unconfigured,
                     chain_info: &Remote::Unconfigured,
                     hashrate: &Remote::Unconfigured,
+                    out_of_band: &Remote::Unconfigured,
                     shares: &Remote::Unconfigured,
                     live_shares: &VecDeque::new(),
                     miners: &miners,
@@ -748,6 +787,7 @@ mod tests {
                     site: &Remote::Unconfigured,
                     chain_info: &Remote::Unconfigured,
                     hashrate: &Remote::Unconfigured,
+                    out_of_band: &Remote::Unconfigured,
                     shares: &Remote::Unconfigured,
                     live_shares: &VecDeque::new(),
                     miners: &Remote::Unconfigured,
@@ -781,6 +821,7 @@ mod tests {
                     site: &Remote::Unconfigured,
                     chain_info: &Remote::Unconfigured,
                     hashrate: &Remote::Unconfigured,
+                    out_of_band: &Remote::Unconfigured,
                     shares: &Remote::Unconfigured,
                     live_shares: &VecDeque::new(),
                     miners: &Remote::Unconfigured,
@@ -821,6 +862,7 @@ mod tests {
                     site: &Remote::Unconfigured,
                     chain_info: &Remote::Unconfigured,
                     hashrate: &Remote::Unconfigured,
+                    out_of_band: &Remote::Unconfigured,
                     shares: &Remote::Unconfigured,
                     live_shares: &VecDeque::new(),
                     miners: &Remote::Unconfigured,
@@ -853,6 +895,7 @@ mod tests {
                     site: &Remote::Unconfigured,
                     chain_info: &Remote::Unconfigured,
                     hashrate: &Remote::Unconfigured,
+                    out_of_band: &Remote::Unconfigured,
                     shares: &Remote::Unconfigured,
                     live_shares: &VecDeque::new(),
                     miners: &Remote::Unconfigured,

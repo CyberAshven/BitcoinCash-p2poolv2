@@ -163,6 +163,134 @@ genesis re-pin.
 
 ### Added
 
+- The out-of-band service on Bitcoin Cash: a transaction that consensus
+  allows but default relay refuses can be handed to the node
+  (`POST /out_of_band` on the API, one transaction or a package of up to 25,
+  parent first) and is mined in the node's templates for its own fee, which
+  PPLNS splits like any other. Each is checked without script (500 inputs at
+  most, inputs confirmed or in the package, unspent counting the mempool, no
+  P2PKH input signed with `SIGHASH_UTXOS`), then by a block proposal that
+  proves it valid and its fee real, and must pay the bar: an ordinary fee
+  plus three times its expected cost in orphan risk over two hops, from its
+  size and measured check time. Held transactions go into templates in
+  canonical order within one block's room (20 transactions and one second of
+  check time by default, a slower one alone), beside the pool's own coinbase,
+  and a whole-block proposal runs whenever the tip or the held set changes.
+  When public transactions fill the block, the cheapest of them make way for a
+  held one that pays more than they do together; a Template Provider's never
+  do, since it does not say what they pay. SigChecks are counted at the most
+  a transaction's bytes allow, and one transaction of each template may go
+  over what is left, where the proposal decides, again whenever a template
+  leaves fewer, so blocks as small as chipnet's take them too. The plain
+  template goes out at once and the filled one when its check is back, or at
+  once when no new check is needed. The public mempool wins: a held
+  transaction whose coin is spent elsewhere, seen on BCHN's `rawtx` feed
+  (`zmqpubrawtx`), on a coin lookup at every template or in a template, is
+  dropped, new jobs without it go out at once and the job tracker forgets
+  the jobs that held it. First seen holds; no replacement. A held
+  transaction leaves the store when a block mines it; a reorg that undoes
+  that block before BCHN finalizes it (6,000 ticks deep, 10 ten-minute or
+  100 one-minute blocks, and known for two hours) holds it again at once.
+  The bar's block interval follows the one-minute switch by median time
+  past. A transaction that passed every check but finds the store full of
+  ones paying as much per byte or more, or is pushed out by one paying more,
+  waits (8 MB, `max_waiting_bytes`) and is held once there is room; `POST
+  /out_of_band` answers `placed: "waiting"` for it. One dropped for a spent
+  coin is remembered beside those, up to `max_held_bytes`, and held again when
+  a reorg brings the coin back. One the node gave no verdict on is kept (8 MB,
+  `max_unchecked_bytes`) and checked again with the next template, at most one
+  unanswered check per template and none for three times as long as the node
+  gave no answer; one it cannot check in 10 seconds is refused. When a
+  public payment spends a P2PKH coin a held or waiting transaction spends,
+  the double-spend proof of the two goes to the node as a peer over
+  `[stratum] node_p2p_address` (`double_spend_proof_message`, default
+  `dsproof-beta`), so the payment's receiver is warned. Envelopes: the
+  node reads the commits in each new block (output 0, `OP_RETURN` with tag
+  `P194`, the txid or package hash, the size and an expiry height, burning
+  at least `envelope_price_per_kb` for the size, up to
+  `envelope_max_claimed_bytes_per_block` a block, highest burn first) and
+  takes the bytes they name at `POST /out_of_band` with `"envelope": true`
+  until the next block, at the envelope's bar, dropping them once the
+  expiry passes. Between rival envelopes on one coin, the earlier commit block
+  holds, and inside one block the lowest double SHA-256 of the confirming
+  block hash and payload id wins, dropping a held loser with clean jobs once
+  the winner passes every check. Recent public spends are cached (4 MB) and
+  both P2PKH signatures are verified locally before any proof is sent, so
+  envelope bytes conflicting with the mempool send proofs on every conflicting
+  input even when refused as a lost race or sitting unchecked. On by
+  default with
+  `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`. One setting
+  chooses what a node takes, `[out_of_band] preset`: `balanced` (the
+  default), `max_earnings` (lower fees, more in a block), `careful` (higher
+  fees, fewer) or `off`. No share-chain rule changes. `GET /out_of_band`
+  shows what is held, and `POST /out_of_band/quote` checks a transaction and
+  answers its fee and the least the node takes it for, by a note and in an
+  envelope, without holding it. Design and remaining work:
+  `docs/out-of-band/`.
+- `cargo out-of-band-lab`: the out-of-band service's experiments on three
+  throwaway BCHN regtest nodes, with ten-minute or one-minute blocks, and the
+  cost bar for both (`docs/out-of-band/lab.md`). The nightly run includes it.
+- Pool nodes tell each other about out-of-band transactions, so one handed to
+  one node can be mined in the blocks of all of them. A note names the
+  transaction, its fee, its size and the last height it may be mined at,
+  signed with a share key that found shares in the last week (60,480 share
+  heights, 100 deep, weak shares and uncles included). An envelope needs no
+  note: its commit in the newest block speaks for the bytes until the next
+  one. A node offers its peers only what it checked itself, and they fetch it
+  in parts on the connection they already have. With `[out_of_band]
+  share_key_path` the node signs the notes of what it is handed with
+  `"announce": "fast"`; `p2poolv2_cli out-of-band sign-note` signs one where
+  the key is kept, for `"note"` in the same request. A key may lose two notes
+  for each weak share's worth of work in the week, and a false claim pauses it
+  for a week. A peer that sends a bad signature, wrong bytes or nothing three
+  times in a row is not listened to about these transactions for a day, while
+  shares go on. `GET /out_of_band` shows the peers, what is queued and offered
+  and the key's allowance. P2P message version 2 (`OutOfBand`, type 18), sent
+  only to peers that read it: nodes on version 1 keep peering, and no
+  share-chain rule changes (porting specification 02 section 6.16 and 08
+  section 12a, `sharechain-spec-5`).
+- Another miner can announce an out-of-band transaction, so that the pool does
+  not learn who sent it: `"announce": "private"` on `POST /out_of_band`, or a
+  request signed elsewhere with `out-of-band sign-note --private`. The node
+  checks the transaction, asks one connected miner at a time, drawn by work,
+  and lends that one the bytes; the miner's node checks it too and announces it
+  with its own key. Three miners learn of it at most, and what the request
+  costs falls on the key that asked. Nodes with a share key do this for each
+  other with at most half of their own allowance (`[out_of_band] relay_swap`,
+  on by default). With `relay_price` and `relay_address` a node also announces
+  anyone's transaction that pays that price in one of its outputs
+  (`"announce": "paid"`). `GET /out_of_band` shows who announces for others,
+  what was sent out and what this node relays and earned.
+- "Get a transaction mined", a page of the dashboard
+  (`/dashboard/transaction`) for transactions that nodes do not pass on: paste
+  one, see what it has to pay and how soon the pool usually mines one, and
+  send it through another miner, with the node's own key, through a miner it
+  pays, or as an envelope. A link there tells later what became of it. A form
+  sent from another web page is refused.
+- On a public node (`public_dashboard`) visitors send from that page without a
+  login. A miner without a P2Pool node signs a line in the wallet that owns
+  their shares, and the node announces the transaction with its own key, for
+  free (`relay_swap`); someone who does not mine pays the node through an output
+  (`relay_price`), or uses an envelope. The node checks nothing before one of
+  these answers for the transaction, and visitors wait in places of their own.
+  On a public node without a login, the API routes that send with the node's
+  own key answer nobody (403).
+- The nginx role passes requests of up to 3 MB
+  (`p2poolv2_nginx_max_body_size`), and no longer adds the API login to
+  requests for `/out_of_band`, `/out_of_band/quote` and
+  `/dashboard/transaction`, which send with the node's own mining key.
+- What the pool earned with out-of-band transactions, on the dashboard's
+  overview, in the web app and in the terminal app. The node keeps in its
+  store each of them that it saw mined, and counts those in the pool's blocks.
+  The store gets a column family for them at the first start, after which an
+  earlier version cannot open it;
+  `GET /out_of_band/mined` answers the sum and the newest 20 to anyone who can
+  read the dashboard. Both Umbrel apps and the terminal app's config editor
+  have the preset as a field.
+- `p2poolv2_cli out-of-band commit`, `offers` and `send`: an envelope's commit
+  output, the miners that announce for others with their prices, and handing a
+  transaction to pool nodes without a node of one's own, over a SOCKS5 proxy
+  if wanted.
 - Share version 2 on Bitcoin Cash, the first share-chain rule change that
   goes by the share-version vote instead of a flag day. Upgraded nodes vote
   for it with every share, keep peering with nodes that have not upgraded,
@@ -473,6 +601,11 @@ genesis re-pin.
 - Docker: a BCHN 29.2.0 image and a regtest stack that mines through the
   pool (#31).
 - Ansible: Bitcoin Cash config keys and a `monitoring_p2poolv2` role (#31).
+- `docs/out-of-band/`: out-of-band submission of non-standard transactions
+  (#194). The design settled with the maintainer, toorik2's envelope lab
+  results (BCHN, Knuth beside BCHN, Knuth alone on k-nuth/kth#1169,
+  packages, a sidecar double-spend proof, one-minute blocks), and a build
+  plan as checklists. Docs only; no code, no share-chain rule.
 
 ### Changed
 

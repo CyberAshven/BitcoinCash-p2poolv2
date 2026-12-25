@@ -15,6 +15,7 @@ use crate::shares::share_block::{ShareBlock, ShareHeader};
 use crate::store::Store;
 use crate::store::found_block::{EffortSnapshot, FoundBlock, FoundBlockStatus, LatestFoundBlocks};
 use crate::store::hashrate_samples::HashrateSample;
+use crate::store::mined_payload::{MinedPayload, PoolIncome};
 use crate::store::payout_tree::StoredPayoutTree;
 use crate::store::prune_blocks::PruneStats;
 use crate::store::stored_user::StoredUser;
@@ -336,6 +337,25 @@ impl StoreHandle {
             })
             .map_err(|_| StoreError::ChannelClosed)?;
         reply_rx.await.map_err(|_| StoreError::ChannelClosed)?
+    }
+
+    /// Keep that a block on the active chain mined an out-of-band payload,
+    /// through the serialized writer.
+    pub async fn record_mined_payload(&self, mined: MinedPayload) -> Result<(), StoreError> {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        self.write_tx
+            .send(WriteCommand::RecordMinedPayload {
+                mined,
+                reply: reply_tx,
+            })
+            .map_err(|_| StoreError::ChannelClosed)?;
+        reply_rx.await.map_err(|_| StoreError::ChannelClosed)?
+    }
+
+    /// Get what the pool earned with out-of-band payloads, with the `latest`
+    /// newest of them.
+    pub fn get_pool_income(&self, latest: usize) -> Result<PoolIncome, StoreError> {
+        self.store.get_pool_income(latest)
     }
 
     /// Get every kept Bitcoin Cash payout tree, ordered by coinbase txid.
@@ -711,6 +731,8 @@ mockall::mock! {
         pub async fn restore_orphaned_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn record_lost_found_block(&self, found_block: FoundBlock) -> Result<bool, StoreError>;
         pub async fn set_accepted_found_block_effort(&self, bitcoin_blockhash: BlockHash, snapshot: EffortSnapshot) -> Result<(), StoreError>;
+        pub async fn record_mined_payload(&self, mined: MinedPayload) -> Result<(), StoreError>;
+        pub fn get_pool_income(&self, latest: usize) -> Result<PoolIncome, StoreError>;
         pub async fn organise_header(&self, header: ShareHeader) -> Result<Option<u32>, StoreError>;
         pub async fn organise_block(&self) -> Result<Option<u32>, StoreError>;
         pub async fn mark_invalid(&self, blockhash: BlockHash) -> Result<(), StoreError>;

@@ -171,6 +171,7 @@ marks the share invalid without relaying anything further.
 | Weak share fills | 64 in progress, 8 per peer, 10 s timeout | `lib/node/weak_share_fill.rs` |
 | Weak share relay rate | 192 per second per peer, bursts of 1,280 | `lib/shares/weak_pool.rs` |
 | Share transactions | Pool of 1,000 transactions or 4 MiB; each at most 50 KiB; 10 per second from all peers together, bursts of 100 (one shared bucket, `PEER_TRANSACTIONS_PER_SECOND`); at most 64 KiB selected into one local share (`MAX_SHARE_TRANSACTION_BYTES`, local policy) | `lib/shares/transaction_pool.rs` |
+| Out-of-band notes (message version 2) | 256 notes or ids a message; 512 signature checks per peer at once, then 10 a second; 256 notes waiting, 4 notes', 16 envelopes' and 1 paid relayer's payloads under way, 1 of each per peer; per share key, notes lost in a week up to two for each weak share's worth of work, half of them at most for others (08, section 12a) | `lib/out_of_band/notes/book.rs`, `lib/out_of_band/ledger.rs` |
 | Block fetches | 16 in flight per peer, 10 s timeout; at most 1,000 blocks every peer failed, each asked of every peer again once a minute (08, section 5.3) | `lib/node/request_response_handler/block_fetcher/mod.rs` |
 
 A peer MUST bound every queue and buffer it keeps per peer and in total.
@@ -194,6 +195,10 @@ smaller ones, but it then drops traffic that reference nodes accept.
 - Shares that fail later checks (needing the parent or full validation)
   are dropped or marked invalid without disconnecting, since an honest
   peer can relay a share before validating it.
+- A peer at fault about out-of-band payloads (a note, request or offer with a bad signature,
+  bytes that are not the payload it announced, three payloads in a row
+  undelivered) stays connected. Its out-of-band messages are ignored for a
+  day ([08](08-sync-and-relay.md) section 12a.5).
 - Connections: 10 pending incoming and 10 pending outgoing, 128
   established incoming, 50 established outgoing, 2 per peer (sample
   configuration, `config.sample.toml`). Idle connections close after

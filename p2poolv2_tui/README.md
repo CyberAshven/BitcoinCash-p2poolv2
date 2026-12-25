@@ -24,7 +24,7 @@ API report a different network.
 | BCHN Status: Peers | address, direction, synced blocks, ping, connected time, version | `getpeerinfo` |
 | BCHN Status: Mempool | transactions, size, memory, minimum and relay fees | `getmempoolinfo`, `getnetworkinfo` |
 | P2Pool Config | the node's config.toml, editable | the file |
-| P2Pool Status: Overview | network, share chain and candidate tip, total work, pool, node and network hashrate, the last hour's pool hashrate, live feed state | `/network`, `/chain_info`, `/hashrate?window=3600` |
+| P2Pool Status: Overview | network, share chain and candidate tip, total work, pool, node and network hashrate, the last hour's pool hashrate, the pool's extra fees from out-of-band transactions and what waits for a block, live feed state | `/network`, `/chain_info`, `/hashrate?window=3600`, `/out_of_band` |
 | P2Pool Status: Shares | the newest shares, live | `/shares?num=25`, `/ws` topic `shares` |
 | P2Pool Status: Miners | miners on this node and their workers, then one miner's place in the PPLNS window | `/miners?page=1`, `/miner?address=` |
 | P2Pool Status: Blocks | blocks the pool found | `/found_blocks` |

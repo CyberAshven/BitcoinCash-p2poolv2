@@ -56,6 +56,7 @@ async fn build_state(
         node_fee_bp: 0,
         donation_bp: 0,
         pplns_window: None,
+        out_of_band: None,
     });
     (state, store_dir, metrics_dir)
 }
@@ -1337,3 +1338,5 @@ async fn the_genesis_share_page_links_to_no_parent() {
 }
 
 mod browser;
+mod out_of_band;
+mod visitors;

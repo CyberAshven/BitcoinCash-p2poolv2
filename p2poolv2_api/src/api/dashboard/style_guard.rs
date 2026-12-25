@@ -34,6 +34,7 @@
 use super::assets;
 use super::chart::ChartBlock;
 use super::history::Sample;
+use super::pages::out_of_band::tests::{extra_fees, transaction_pages};
 use super::pages::{
     self, BlockView, BlocksView, FoundBlockRow, MinerRow, MinerView, MinersView, Overview, Paging,
     ShareRow, ShareView, SharesView, Site, WorkerRow,
@@ -451,6 +452,7 @@ fn overview(samples: Vec<Sample>, shares: Vec<ShareRow>, blocks: Vec<FoundBlockR
     pages::overview(&Overview {
         site: site(),
         now: 1_000,
+        extra_fees: Some(extra_fees()),
         tip_height: (!shares.is_empty()).then_some(30),
         pool_hashrate: Some(1e12),
         local_hashrate: Some(1e9),
@@ -736,6 +738,7 @@ fn every_page() -> String {
             is_block: false,
         })
         .into_string(),
+        transaction_pages().concat(),
         pages::help(&site(), "pool.example.org").into_string(),
         pages::signin(&site()).into_string(),
         pages::error(&site(), "Not here").into_string(),
@@ -1043,6 +1046,24 @@ fn class_toggles_and_literals_are_found_in_view_source() {
         vec!["kpi-value-green"]
     );
     assert_eq!(computed_classes("<a class=name>"), vec!["class=name>"]);
+}
+
+#[test]
+fn the_wasm_app_formats_amounts_as_the_pages_do() {
+    assert_eq!(web_format::fmt_count(0), pages::fmt_count(0));
+    assert_eq!(web_format::fmt_count(999), pages::fmt_count(999));
+    assert_eq!(
+        web_format::fmt_count(1_234_567),
+        pages::fmt_count(1_234_567)
+    );
+    assert_eq!(web_format::fmt_sats(1), pages::fmt_sats(1));
+    assert_eq!(web_format::fmt_sats(999_999), pages::fmt_sats(999_999));
+    assert_eq!(web_format::fmt_sats(1_000_000), pages::fmt_sats(1_000_000));
+    assert_eq!(web_format::fmt_sats(1_250_001), pages::fmt_sats(1_250_001));
+    assert_eq!(
+        web_format::fmt_sats(200_000_000),
+        pages::fmt_sats(200_000_000)
+    );
 }
 
 #[test]

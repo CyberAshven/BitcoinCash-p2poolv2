@@ -45,6 +45,7 @@ use crate::node::response_worker::{ResponseWorker, create_response_worker_channe
 use crate::node::upgrade_watch::UpgradeWatcher;
 use crate::node::validation_worker::{ValidationWorker, create_validation_channel};
 use crate::node::weak_share_worker::{WeakShareNetwork, WeakShareWorker};
+use crate::out_of_band::notes::NotesNetwork;
 #[cfg(test)]
 #[mockall_double::double]
 use crate::pool_difficulty::PoolDifficulty;
@@ -113,7 +114,8 @@ impl NodeHandle {
     ///
     /// On Bitcoin Cash `share_transactions` is the share transaction pool and
     /// the receiver of the transactions it accepts, which the node relays to
-    /// its peers; Bitcoin passes `None`.
+    /// its peers; Bitcoin passes `None`. `notes` trades out-of-band payloads
+    /// with the peers; a node without the service passes `None`.
     #[allow(clippy::too_many_arguments)] // wiring constructor: each parameter is a distinct collaborator, a params struct would only move the list
     pub async fn new(
         config: Config,
@@ -125,6 +127,7 @@ impl NodeHandle {
         pplns_window: Arc<RwLock<PplnsWindow>>,
         share_transactions: Option<(ShareTransactionPool, RelayReceiver)>,
         weak_shares: Option<WeakShareNetwork>,
+        notes: Option<NotesNetwork>,
     ) -> Result<(Self, oneshot::Receiver<()>), Box<dyn Error + Send + Sync>> {
         let (command_tx, command_rx) = mpsc::channel::<Command>(32);
         let (share_transaction_pool, relay_rx) = match share_transactions {
@@ -160,6 +163,7 @@ impl NodeHandle {
             share_transaction_pool.clone(),
             relay_rx,
             weak_shares,
+            notes,
         )
         // Returned, not unwrapped as upstream does: a node that may not start
         // (another node on its key or peer book, a file that holds no key)
@@ -670,6 +674,7 @@ impl NodeActor {
         share_transaction_pool: Option<ShareTransactionPool>,
         share_transaction_relay: Option<RelayReceiver>,
         weak_shares: Option<WeakShareNetwork>,
+        notes: Option<NotesNetwork>,
     ) -> Result<(Self, oneshot::Receiver<()>), Box<dyn Error>> {
         // Create organise channel and candidate-changed wakeup signal
         let (organise_tx, organise_rx) = create_organise_channel();
@@ -927,6 +932,18 @@ impl NodeActor {
             worker_names.insert(weak_share_worker_id, "Weak share worker");
             network.relay_rx
         });
+
+        // Bitcoin Cash P2Pool: trade out-of-band payloads with the peers
+        // (`out_of_band::notes`). Not one of the supervised workers: the
+        // share chain goes on without it.
+        if let Some(notes) = notes {
+            node.request_response_handler.set_notes(notes.handle);
+            tokio::spawn(notes.task.run(
+                node.swarm_tx.clone(),
+                chain_store_handle.clone(),
+                *node.swarm.local_peer_id(),
+            ));
+        }
 
         let (stopping_tx, stopping_rx) = oneshot::channel();
         let local_peer_id = *node.swarm.local_peer_id();
@@ -1198,6 +1215,21 @@ impl NodeActor {
                     .request_response
                     .send_request(&peer_id, msg);
                 debug!("Sent {msg_type} to peer: {peer_id}, request_id: {request_id}");
+            }
+            SwarmSend::RequestConnected(peer_id, msg) => {
+                if self.node.swarm.is_connected(&peer_id)
+                    && self
+                        .node
+                        .request_response_handler
+                        .is_share_chain_peer(&peer_id)
+                {
+                    self.on_swarm_send(SwarmSend::Request(peer_id, msg));
+                } else {
+                    debug!(
+                        "Not sending {} to {peer_id}: it is not connected",
+                        msg.message_type()
+                    );
+                }
             }
             SwarmSend::Response(response_channel, msg) => {
                 let request_id = self

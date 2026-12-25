@@ -109,10 +109,11 @@ const fn secret(field: FieldSpec) -> FieldSpec {
 const NETWORKS: &[&str] = &["mainnet", "chipnet", "regtest"];
 const CHAINS: &[&str] = &["bitcoin-cash", "bitcoin"];
 const TEMPLATE_SOURCES: &[&str] = &["rpc", "rpc_light", "sv2"];
+const OUT_OF_BAND_PRESETS: &[&str] = &["balanced", "max_earnings", "careful", "off"];
 const LOG_LEVELS: &[&str] = &["error", "warn", "info", "debug", "trace"];
 
 /// The settings listed, in order.
-pub const FIELDS: [FieldSpec; 44] = [
+pub const FIELDS: [FieldSpec; 49] = [
     // The network switch and the chain come first: they decide the rest.
     optional(
         "stratum",
@@ -335,6 +336,42 @@ pub const FIELDS: [FieldSpec; 44] = [
         "max_established_outgoing",
         "Most outbound peers",
         ValueKind::Integer,
+    ),
+    optional(
+        "out_of_band",
+        "preset",
+        "Earn extra fees from special transactions, which nodes do not pass on: balanced, \
+         max_earnings (takes lower fees), careful (asks for higher ones) or off",
+        ValueKind::Choice(OUT_OF_BAND_PRESETS),
+        Some("balanced"),
+    ),
+    optional(
+        "out_of_band",
+        "share_key_path",
+        "File with the key your shares are owned by (WIF), to announce such transactions with",
+        ValueKind::Text,
+        None,
+    ),
+    optional(
+        "out_of_band",
+        "relay_swap",
+        "Announce them for other miners for free, as theirs do for you; needs share_key_path",
+        ValueKind::Boolean,
+        Some("true"),
+    ),
+    optional(
+        "out_of_band",
+        "relay_price",
+        "Announce anyone's for this many satoshis (0: off); needs share_key_path and relay_address",
+        ValueKind::Integer,
+        Some("0"),
+    ),
+    optional(
+        "out_of_band",
+        "relay_address",
+        "CashAddr that relay_price is paid to",
+        ValueKind::Text,
+        None,
     ),
     required("store", "path", "Share store directory", ValueKind::Text),
     optional(
@@ -641,6 +678,7 @@ fn located(text: &str, span: Option<Range<usize>>, message: &str) -> String {
 mod tests {
     use super::*;
     use crate::test_utils::{BCH_CHIPNET_CONFIG, write_config};
+    use p2poolv2_config::OutOfBandPreset;
 
     #[test]
     fn test_rows_show_the_files_values() {
@@ -810,6 +848,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let editor = ConfigEditor::open(&write_config(dir.path(), BCH_CHIPNET_CONFIG)).unwrap();
         editor.validate().unwrap();
+    }
+
+    #[test]
+    fn test_a_setting_of_a_section_the_file_lacks_adds_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_config(dir.path(), BCH_CHIPNET_CONFIG);
+        let mut editor = ConfigEditor::open(&path).unwrap();
+        let preset = field_index("out_of_band", "preset").unwrap();
+        assert!(editor.set(preset, "careful").unwrap());
+        editor.save().unwrap();
+        let saved: Config = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved.out_of_band.preset, OutOfBandPreset::Careful);
     }
 
     #[test]
