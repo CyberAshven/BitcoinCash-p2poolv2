@@ -47,6 +47,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tower_http::compression::CompressionLayer;
 use tower_http::cors::CorsLayer;
+use tower_http::csrf::CsrfLayer;
 use tower_http::services::{ServeDir, ServeFile};
 use tracing::{debug, info, trace, warn};
 
@@ -277,12 +278,19 @@ pub(crate) fn build_router_with_history(
         .route("/metrics", get(metrics))
         .route("/blocked_ips", get(get_blocked_ips))
         .route("/blocked_ips", post(block_ip))
-        .route("/blocked_ips", delete(unblock_ip))
-        .merge(dashboard::login_routes(
-            app_state.clone(),
-            history.clone(),
-            share_series,
-        ));
+        .route("/blocked_ips", delete(unblock_ip));
+    // A browser adds the login it keeps to whatever a website makes it send
+    // here, so what another site sends is refused, as by the dashboard's
+    // form. With `cors_allowed` other sites may call these routes, which
+    // take only JSON, and JSON a browser sends them without that login.
+    if !app_config.cors_allowed {
+        authenticated_routes = authenticated_routes.layer(CsrfLayer::new());
+    }
+    let mut authenticated_routes = authenticated_routes.merge(dashboard::login_routes(
+        app_state.clone(),
+        history.clone(),
+        share_series,
+    ));
 
     // Routes that handle their own auth: the WebSocket takes its credentials
     // from the query param in its handler, and on a public node accepts a

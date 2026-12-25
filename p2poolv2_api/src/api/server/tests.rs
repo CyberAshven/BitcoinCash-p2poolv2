@@ -921,6 +921,80 @@ async fn test_cors_headers_present_when_enabled() {
     );
 }
 
+/// The routes that change something on the node, each with its method.
+const CHANGING_ROUTES: [(&str, &str); 6] = [
+    ("POST", "/jd_prepare"),
+    ("POST", "/share_transaction"),
+    ("POST", "/out_of_band"),
+    ("POST", "/out_of_band/quote"),
+    ("POST", "/blocked_ips"),
+    ("DELETE", "/blocked_ips"),
+];
+
+/// What each of [`CHANGING_ROUTES`] answers to an empty request with the
+/// operator's login, which the browser says comes from `site`.
+async fn answers_to_site(
+    cors_allowed: bool,
+    site: Option<&str>,
+) -> Vec<(&'static str, http::StatusCode)> {
+    use tower::ServiceExt;
+
+    let (state, _temp_dir, login) = build_auth_test_state().await;
+    let mut app_config = state.app_config.clone();
+    app_config.cors_allowed = cors_allowed;
+    let app = build_router(state, app_config);
+    let mut answers = Vec::with_capacity(CHANGING_ROUTES.len());
+    for (method, uri) in CHANGING_ROUTES {
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", format!("Basic {login}"))
+            .header("Content-Type", "text/plain");
+        if let Some(site) = site {
+            request = request.header("Sec-Fetch-Site", site);
+        }
+        let request = request
+            .body(http_body_util::Empty::<bytes::Bytes>::new())
+            .unwrap();
+        answers.push((uri, app.clone().oneshot(request).await.unwrap().status()));
+    }
+    answers
+}
+
+/// A website cannot use the login that the operator's browser keeps.
+#[tokio::test]
+async fn another_site_cannot_change_anything_with_the_operators_login() {
+    for site in ["cross-site", "same-site"] {
+        for (uri, status) in answers_to_site(false, Some(site)).await {
+            assert_eq!(status, http::StatusCode::FORBIDDEN, "{site} {uri}");
+        }
+    }
+}
+
+/// The node's own pages, and scripts, which say no site, reach the routes:
+/// each then asks for JSON.
+#[tokio::test]
+async fn own_pages_and_scripts_reach_the_operators_routes() {
+    for site in [Some("same-origin"), None] {
+        for (uri, status) in answers_to_site(false, site).await {
+            assert_eq!(
+                status,
+                http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{site:?} {uri}"
+            );
+        }
+    }
+}
+
+/// With `cors_allowed` another site reaches the routes, but what a browser
+/// sends there with the login it keeps is never JSON, which they ask for.
+#[tokio::test]
+async fn with_cors_another_site_still_cannot_use_the_operators_login() {
+    for (uri, status) in answers_to_site(true, Some("cross-site")).await {
+        assert_eq!(status, http::StatusCode::UNSUPPORTED_MEDIA_TYPE, "{uri}");
+    }
+}
+
 async fn get_json(app: Router, uri: &str) -> (http::StatusCode, serde_json::Value) {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
