@@ -40,8 +40,10 @@ jobs:
     # build script and proc macro, RocksDB's C++ among them: 18 of its 21
     # minutes. By default it does that in a new scratch directory each run.
     # Pointed at target, which the cache below keeps, it builds them once.
+    # The C++ crates get no debug info, as in rust.yml.
     env:
       CODEQL_EXTRACTOR_RUST_OPTION_CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CXXFLAGS: -g0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
         with:
