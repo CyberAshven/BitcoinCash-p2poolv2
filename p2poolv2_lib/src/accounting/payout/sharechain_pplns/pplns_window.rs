@@ -1256,6 +1256,11 @@ pub enum WindowError {
     /// uncle, builds on is not known yet. It may become known once its header
     /// arrives.
     UnknownBchPrev { block: BlockHash },
+    /// Bitcoin Cash: the window reads these shares, and this node has not
+    /// stored them: parents of weak shares it credits, or shares of the
+    /// anchor's branch known by header only. It can be worked out once they
+    /// are stored.
+    MissingShares { shares: Vec<BlockHash> },
     /// Bitcoin Cash: the window walked shares and paid none, because it holds
     /// only genesis or every other entry found a block no paid chain holds.
     /// The caller pays the paying share alone (`paying_share_alone_weights`).
@@ -1293,6 +1298,17 @@ impl fmt::Display for WindowError {
             WindowError::UnknownBchPrev { block } => {
                 write!(formatter, "Bitcoin Cash block {block} is not known yet")
             }
+            WindowError::MissingShares { shares } => {
+                write!(
+                    formatter,
+                    "{} shares the PPLNS window reads are not stored",
+                    shares.len()
+                )?;
+                match shares.first() {
+                    Some(first) => write!(formatter, ", among them {first}"),
+                    None => Ok(()),
+                }
+            }
             WindowError::PaysNoEntry { anchor, bch_prev } => write!(
                 formatter,
                 "PPLNS window for anchor {anchor} pays no entry on the chain of \
@@ -1305,9 +1321,24 @@ impl fmt::Display for WindowError {
 
 impl Error for WindowError {}
 
+impl WindowError {
+    /// The shares the window reads that this node has not stored. Empty for
+    /// any error but `MissingShares`.
+    pub fn into_missing_shares(self) -> Vec<BlockHash> {
+        match self {
+            WindowError::MissingShares { shares } => shares,
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl From<Box<dyn Error + Send + Sync>> for WindowError {
+    /// A window error that was boxed on its way here is itself again. Any
+    /// other error is a read failure.
     fn from(error: Box<dyn Error + Send + Sync>) -> Self {
-        WindowError::ReadFailure(error)
+        error
+            .downcast::<WindowError>()
+            .map_or_else(WindowError::ReadFailure, |window_error| *window_error)
     }
 }
 
@@ -2146,8 +2177,8 @@ impl PplnsWindow {
     /// anchor's own ancestry only. Empty on Bitcoin.
     ///
     /// Errors with `RightsHistoryTooShallow` when the fork point is deeper
-    /// than the index can undo, and with `ReadFailure` when a branch share's
-    /// transactions cannot be read.
+    /// than the index can undo, with `MissingShares` when the body of a branch
+    /// share is not stored, and with `ReadFailure` when it cannot be read.
     fn transferred_payees(
         &mut self,
         start_hash: BlockHash,
@@ -3165,8 +3196,8 @@ fn confirmed_share_transactions(
 /// cached chain: none when its header commits to none.
 ///
 /// Unlike a confirmed share, a branch share's transactions can move the
-/// rights of the anchor's own window, so a missing body is a read failure
-/// the caller may retry, never an empty share.
+/// rights of the anchor's own window, so a missing body is an error that names
+/// the share, never an empty share.
 fn branch_share_transactions(
     blockhash: &BlockHash,
     header: &ShareHeader,
@@ -3177,11 +3208,14 @@ fn branch_share_transactions(
     }
     chain_store_handle
         .get_share_transactions(blockhash)
-        .map_err(|error| {
-            WindowError::ReadFailure(
+        .map_err(|error| match error {
+            StoreError::NotFound(_) => WindowError::MissingShares {
+                shares: vec![*blockhash],
+            },
+            error => WindowError::ReadFailure(
                 format!("Failed to read the transactions of branch share {blockhash}: {error}")
                     .into(),
-            )
+            ),
         })
 }
 
@@ -3409,7 +3443,7 @@ mod tests {
     use bitcoin::consensus::{deserialize, serialize};
     use bitcoin::hashes::Hash;
     use bitcoin::hex::{DisplayHex, FromHex};
-    use bitcoin::{Network, PublicKey, TxMerkleNode, Work};
+    use bitcoin::{Network, PublicKey, TxMerkleNode, WitnessMerkleNode, Work};
     use p2poolv2_config::EXAMPLE_DONATION_PUBKEY_HASH;
     use std::collections::BTreeMap;
     use std::str::FromStr;
@@ -6562,6 +6596,33 @@ mod tests {
         let window = PplnsWindow::new(TEST_NETWORK).for_chain(Chain::Bitcoin);
 
         assert_eq!(window.immature_share_count(20_000), COINBASE_MATURITY - 1);
+    }
+
+    /// A branch share that spends is paid only with its transactions. When its
+    /// body is not stored, it is named; any other failed read names nothing.
+    #[test]
+    fn test_a_branch_share_without_its_stored_body_is_named() {
+        let mut header = build_test_header(&BlockHash::all_zeros().to_string(), PUBKEY_G, 1);
+        header.coinbase_proof.share_witness_root = WitnessMerkleNode::from_byte_array([1; 32]);
+        let blockhash = header.block_hash();
+        let mut store = MockChainStoreHandle::default();
+        store
+            .expect_get_share_transactions()
+            .times(1)
+            .returning(|_| Err(StoreError::NotFound("no body".to_string())));
+        store
+            .expect_get_share_transactions()
+            .times(1)
+            .returning(|_| Err(StoreError::Database("cannot read".to_string())));
+
+        let missing = branch_share_transactions(&blockhash, &header, &store).unwrap_err();
+        let failed = branch_share_transactions(&blockhash, &header, &store).unwrap_err();
+
+        assert!(
+            matches!(&missing, WindowError::MissingShares { shares } if *shares == [blockhash]),
+            "{missing}"
+        );
+        assert!(matches!(failed, WindowError::ReadFailure(_)), "{failed}");
     }
 
     #[test]

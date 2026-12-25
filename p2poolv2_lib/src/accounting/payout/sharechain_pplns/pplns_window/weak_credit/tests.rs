@@ -8,12 +8,14 @@
 //* loaded share is paid. The minimum is `2^222`, the parent's weak ratio 4,
 //* so its weak target is `2^224`, below the ceiling the window is given.
 
-use super::super::{Chain, ConfirmedHeaderResult, DIFFICULTY_SCALE, PplnsWindow, ShareCuts};
+use super::super::{
+    Chain, ConfirmedHeaderResult, DIFFICULTY_SCALE, PplnsWindow, ShareCuts, WindowError,
+};
 use super::WeakEntry;
 use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
 use crate::shares::weak::{WEAK_RATIO_UNIT, WeakShare, WeakSummary, includer_part, target_work};
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
-use crate::test_utils::TestShareBlockBuilder;
+use crate::test_utils::{TestShareBlockBuilder, test_weak_share_on};
 use bitcoin::hashes::Hash;
 use bitcoin::{Address, BlockHash, CompactTarget, Network, PubkeyHash, ScriptBuf, Target, Work};
 use p2poolv2_wallet::payout_address::PayoutAddress;
@@ -506,4 +508,126 @@ fn an_uncle_is_newer_than_the_weak_shares_beside_it() {
         .unwrap();
 
     assert_eq!(levels.level_of(&miner), Some(4));
+}
+
+/// Crediting the weak shares of a confirmed share reads the parents they were
+/// mined on. Loading the window without them fails and names them all.
+#[test]
+fn a_load_names_every_weak_share_parent_that_is_not_stored() {
+    let first_parent = BlockHash::from_byte_array([0x91; 32]);
+    let second_parent = BlockHash::from_byte_array([0x92; 32]);
+    let weak_shares = vec![
+        test_weak_share_on(first_parent, 1),
+        test_weak_share_on(second_parent, 2),
+    ];
+    let summary = WeakSummary::of(&weak_shares);
+    let carrier = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .bits(CompactTarget::from_consensus(MINIMUM))
+        .weak_shares(weak_shares)
+        .build()
+        .header;
+    let tip = carrier.block_hash();
+    let mut store = MockChainStoreHandle::default();
+    store.expect_get_chain_tip().returning(move || Ok(tip));
+    store.expect_get_block_metadata().returning(|_| {
+        Ok(BlockMetadata {
+            expected_height: Some(0),
+            chain_work: Work::from_le_bytes([0u8; 32]),
+            status: Status::BlockValid,
+            chain: ChainMembership::Confirmed,
+        })
+    });
+    store
+        .expect_get_confirmed_headers_in_range()
+        .returning(move |_, _| {
+            Ok(vec![ConfirmedHeaderResult {
+                height: 0,
+                blockhash: tip,
+                header: carrier.clone(),
+            }])
+        });
+    store
+        .expect_get_weak_summaries()
+        .returning(move |_| Ok(HashMap::from([(tip, summary.clone())])));
+    store
+        .expect_get_share_headers()
+        .returning(|_| Ok(Vec::new()));
+    let mut window = PplnsWindow::new(Network::Testnet)
+        .for_chain(Chain::BitcoinCash)
+        .with_weak_ceiling(CompactTarget::from_consensus(CEILING))
+        .with_window_sizes(0, 10);
+
+    let error = WindowError::from(window.update(&store).unwrap_err());
+
+    assert!(
+        error
+            .to_string()
+            .starts_with("2 shares the PPLNS window reads are not stored, "),
+        "{error}"
+    );
+    let WindowError::MissingShares { mut shares } = error else {
+        panic!("the load names no missing share: {error}");
+    };
+    shares.sort_unstable();
+    assert_eq!(shares, [first_parent, second_parent]);
+}
+
+/// A share on the anchor's branch that carries weak shares is paid only with
+/// them. When they are not stored, the share is named: its body is missing.
+#[test]
+fn a_branch_share_without_its_stored_weak_shares_is_named() {
+    let confirmed = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+        .bits(CompactTarget::from_consensus(MINIMUM))
+        .build()
+        .header;
+    let tip = confirmed.block_hash();
+    let branch_share = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .prev_share_blockhash(tip.to_string())
+        .bits(CompactTarget::from_consensus(MINIMUM))
+        .weak_shares(vec![test_weak_share_on(tip, 1)])
+        .build()
+        .header;
+    let branch_hash = branch_share.block_hash();
+    let mut store = MockChainStoreHandle::default();
+    store.expect_get_chain_tip().returning(move || Ok(tip));
+    store.expect_get_block_metadata().returning(|_| {
+        Ok(BlockMetadata {
+            expected_height: Some(0),
+            chain_work: Work::from_le_bytes([0u8; 32]),
+            status: Status::BlockValid,
+            chain: ChainMembership::Confirmed,
+        })
+    });
+    store
+        .expect_get_confirmed_headers_in_range()
+        .returning(move |_, _| {
+            Ok(vec![ConfirmedHeaderResult {
+                height: 0,
+                blockhash: tip,
+                header: confirmed.clone(),
+            }])
+        });
+    store
+        .expect_get_share_header()
+        .returning(move |_| Ok(branch_share.clone()));
+    store
+        .expect_get_weak_summaries()
+        .returning(|_| Ok(HashMap::new()));
+    let mut window = PplnsWindow::new(Network::Testnet)
+        .for_chain(Chain::BitcoinCash)
+        .with_weak_ceiling(CompactTarget::from_consensus(CEILING))
+        .with_window_sizes(0, 10);
+    window.update(&store).unwrap();
+
+    let error = window
+        .get_distribution_from_start_hash(branch_hash, 0_u128.into(), &store)
+        .unwrap_err();
+
+    assert!(
+        matches!(&error, WindowError::MissingShares { shares } if *shares == [branch_hash]),
+        "{error}"
+    );
 }

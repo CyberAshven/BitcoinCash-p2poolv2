@@ -151,7 +151,8 @@ share more than 120 s in the future is not invalid: it is dropped and its
 sender kept, unless it also fails checks 3 to 6, which disconnect as above
 (`drop_share_ahead_of_clock`, `lib/node/p2p_message_handlers/receivers/share_blocks.rs`).
 A share that names an unknown parent or uncle is dropped, not buffered
-without bound (section 08).
+without bound, unless this node asked for it because a stored share needs
+it; it then waits in the same bounded buffer (section 08).
 
 A share is relayed once, when its body is first stored, its parent is not
 invalid and the local chain is current. Relay happens before full
@@ -167,6 +168,7 @@ marks the share invalid without relaying anything further.
 | Uncles per share | 3 | section 03 |
 | Carried Bitcoin Cash headers | 1 to 128 per message that carries them; a sender carries nothing for a share whose path exceeds 100 headers, adds a weak share's path only in the room the shares' own leave, and keeps a share's message within the message size (08) | `lib/shares/bch_carried_headers.rs`, `MAX_CARRIED_BCH_HEADERS`, `MAX_PATH_HEADERS`; section 02 |
 | Pending shares waiting for a parent | 1,024 shares or 32 MiB, each for at most 600 s, oldest evicted first | `lib/node/p2p_message_handlers/receivers/block_receiver.rs` |
+| Shares asked for by hash because a stored share needs them | At most 640 parents of weak shares when a share is stored; besides, each hash at most once every 60 s and 1,024 hashes in that time (08, section 8) | `lib/node/p2p_message_handlers/receivers/block_receiver/needed_shares.rs` |
 | Weak share fetches | 16 per peer, 512 in flight in total, 10 s timeout | `lib/node/weak_share_fetch.rs` |
 | Weak share fills | 64 in progress, 8 per peer, 10 s timeout | `lib/node/weak_share_fill.rs` |
 | Weak share relay rate | 192 per second per peer, bursts of 1,280 | `lib/shares/weak_pool.rs` |

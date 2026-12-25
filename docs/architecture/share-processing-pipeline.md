@@ -157,22 +157,37 @@ themselves are already organised by then.
 ### Retrying a block that failed without a verdict
 
 A `Recoverable` or `StoreAccess` validation failure leaves the block at
-`HeaderValid`, never `Invalid`. Only re-delivery revalidates it:
+`HeaderValid`, never `Invalid`. Three things validate it again. On re-delivery
 `handle_share_block` re-sends `ValidationEvent::ValidateBlockHash` for any block
 already in the store that is not yet confirmed (`share_blocks.rs`), and that
-handler serves both peer broadcasts and `GetData` responses. Nothing else does:
-a candidate reorg never re-validates, and the block fetcher will not re-request
-the body since `share_block_exists` is true. The retry is therefore
-opportunistic -- it depends on a peer sending the block again, which this node
-does not solicit. A delivery that arrives during the check is noted and
-queues the block once more if the check ends without a verdict (`CheckQueue`,
-under "Validation Worker").
+handler serves both peer broadcasts and `GetData` responses. When a block
+arrives on top of it, the organise worker re-drives it
+(`redrive_stranded_parent`), and through each block checked again the one below
+it. After a restart `seed_revalidation` does the same for the candidate chain.
+A candidate reorg never re-validates, and the block fetcher will not re-request
+the body since `share_block_exists` is true. A delivery that arrives during the
+check is noted and queues the block once more if the check ends without a
+verdict (`CheckQueue`, under "Validation Worker").
+
+A check that could not read a share because this node has not stored it names
+that share (`ValidationError::into_missing_shares`), and so does an update of
+the payout window (`WindowError::MissingShares`). The validation worker and the
+organise worker report the names to the BlockReceiver
+(`report_missing_shares`), which asks the peers for those shares, each at most
+once a minute (`request_missing_shares`). A check names the shares it came to,
+which may not be all it needs: the check of the carried weak shares stops at
+the first parent it cannot read. The next check then names the next one.
+
+A payout check that ends without a verdict also updates the payout window
+again (`update_pplns_window`). A failed update leaves the window empty. No
+payout check passes without a window, so nothing is promoted, and the update
+that follows a promotion never comes.
 
 The BlockReceiver's ancestry gate (below) makes the common causes unreachable,
 but not all of them: `collect_recent_ancestry` walks `MAX_UNCLES_DEPTH` of
-ancestry, and an uncle's `expected_height` may be absent. Until a re-delivery
-arrives, such a block stalls, and in the PPLNS zone a stalled candidate stops
-confirmation at its height.
+ancestry, and an uncle's `expected_height` may be absent. Until a check gets
+what it lacks, such a block stalls, and in the PPLNS zone a stalled candidate
+stops confirmation at its height.
 
 ### Shares relayed without their payouts
 
@@ -244,6 +259,17 @@ block older than `PENDING_BLOCK_TTL` (10 minutes) dropped on the next
 arrival. An honest block evicted while on the candidate chain is fetched
 again by the block fetcher. Upstream's `receive_block.puml` still shows an
 unbounded buffer.
+
+One kind of block waits with an unknown parent or uncle: a share this node
+asked for by hash because a stored share needs it (`needed_shares`), as a rule
+the parent of a weak share it carries. That weak share may be mined on a
+branch this node never saw, and its check rebuilds the payouts from the bodies
+of that branch down to the confirmed chain. So `process_needed_share` buffers
+the share and asks for those of its parent and uncles that are neither stored
+nor waiting (`missing_bodies`), and each of those does the same when it
+arrives, until one is found whose parent is stored. The branch is then stored
+from there up. Dropping the share instead would leave the share that carries
+the weak share without a verdict, and stop confirmation there.
 
 ### Relay after the header check
 

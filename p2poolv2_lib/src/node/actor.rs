@@ -701,6 +701,8 @@ impl NodeActor {
         let block_fetcher_tx_for_receiver = block_fetcher_tx.clone();
         let block_fetcher_tx_for_response = block_fetcher_tx.clone();
         let block_receiver_tx_for_response = block_receiver_tx.clone();
+        let block_receiver_tx_for_validation = block_receiver_tx.clone();
+        let block_receiver_tx_for_organise = block_receiver_tx.clone();
         let chain = config.stratum.chain;
         let bitcoin_cash_network = config.stratum.bitcoin_cash_network;
         let target_ceiling = crate::shares::bch_genesis::target_ceiling(
@@ -778,7 +780,8 @@ impl NodeActor {
             share_validator.clone(),
             candidate_changed_signal.clone(),
         )
-        .with_depths(ChainDepths::for_chain(chain));
+        .with_depths(ChainDepths::for_chain(chain))
+        .with_block_receiver(block_receiver_tx_for_organise);
         let mut workers: JoinSet<Result<(), String>> = JoinSet::new();
         let mut worker_names: HashMap<tokio::task::Id, &'static str> = HashMap::with_capacity(6);
 
@@ -835,7 +838,8 @@ impl NodeActor {
         )
         .for_chain(chain)
         .with_target_ceiling(target_ceiling)
-        .with_bitcoin_cash_network(bitcoin_cash_network);
+        .with_bitcoin_cash_network(bitcoin_cash_network)
+        .with_block_receiver(block_receiver_tx_for_validation);
         let validation_worker_id = workers
             .spawn(async move {
                 validation_worker

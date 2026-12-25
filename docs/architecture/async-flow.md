@@ -106,6 +106,7 @@ Every channel is bounded, and every edge has an explicit policy:
 | ResponseWorker -> BlockReceiver | 8192 | awaited send |
 | BlockReceiver -> ValidationWorker | 8192 | awaited send |
 | BlockReceiver -> BlockFetcher | 8192 | awaited send |
+| ValidationWorker, OrganiseWorker -> BlockReceiver (shares a check or the payout window lacks) | 8192 | `try_send`; drop (the next check that lacks them names them again) |
 | EmissionWorker -> ValidationWorker | 8192 | awaited send |
 | Stratum connection -> PplnsShareWorker | 1000 | awaited send (enqueue only) |
 | ValidationWorker -> OrganiseWorker | 512 | awaited send, holding the validation permit |
@@ -122,6 +123,9 @@ Where a cycle is unavoidable, at least one edge in it is non-blocking:
   hands inbound work out with `try_send`.
 - Validation <-> Organise: validation awaits `organise_tx`; organise reaches
   validation only through `try_send`.
+- BlockReceiver <-> Validation and Organise: the block receiver awaits
+  `validation_tx`, and validation awaits `organise_tx`; both workers reach the
+  block receiver only through `try_send` (`report_missing_shares`).
 
 **Validation permits.** A validation task holds its semaphore permit until it
 finishes, including the broadcast send on `swarm_tx`. The permit therefore also

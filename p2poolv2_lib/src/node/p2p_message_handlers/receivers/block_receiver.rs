@@ -2,6 +2,8 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+mod needed_shares;
+
 use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
 use crate::node::SwarmSend;
 use crate::node::messages::Message;
@@ -21,7 +23,8 @@ use crate::store::prune_blocks::prune_height_for_tip;
 use crate::store::writer::StoreError;
 use bitcoin::BlockHash;
 use libp2p::request_response::ResponseChannel;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use needed_shares::{MAX_NEEDED_SHARES, NeededShares};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -79,6 +82,7 @@ impl Default for PendingLimits {
 }
 
 /// Events sent to the BlockReceiver actor.
+#[allow(clippy::large_enum_variant)]
 pub enum BlockReceiverEvent {
     /// A new share block arrived from a peer, after passing DoS
     /// validation (validate_header_on_arrival) in handle_share_block.
@@ -86,6 +90,9 @@ pub enum BlockReceiverEvent {
         share_block: ShareBlock,
         result_tx: oneshot::Sender<Result<(), Box<dyn Error + Send + Sync>>>,
     },
+    /// A check of a stored share, or the payout window, could not read these
+    /// shares because this node has not stored them: ask peers for them.
+    SharesMissing(Vec<BlockHash>),
 }
 
 pub type BlockReceiverHandle = mpsc::Sender<BlockReceiverEvent>;
@@ -94,6 +101,25 @@ pub type BlockReceiverReceiver = mpsc::Receiver<BlockReceiverEvent>;
 /// Create a block receiver channel with bounded capacity.
 pub fn create_block_receiver_channel() -> (BlockReceiverHandle, BlockReceiverReceiver) {
     mpsc::channel(BLOCK_RECEIVER_CHANNEL_CAPACITY)
+}
+
+/// Tell the block receiver, when there is one, which `shares` a check could not
+/// read because this node has not stored them, if it names any.
+///
+/// Never waits for room in its channel. The block receiver waits for room in
+/// the validation worker's, and that worker for room in the organise worker's,
+/// so waiting here could stop all three. A report that finds no room is
+/// dropped, and the next check that lacks the shares names them again.
+pub(crate) fn report_missing_shares(
+    block_receiver: Option<&BlockReceiverHandle>,
+    shares: Vec<BlockHash>,
+) {
+    if !shares.is_empty()
+        && let Some(block_receiver) = block_receiver
+        && let Err(error) = block_receiver.try_send(BlockReceiverEvent::SharesMissing(shares))
+    {
+        debug!("Dropping a report of missing shares: {error}");
+    }
 }
 
 /// A share block waiting in the pending set for its ancestors to reach
@@ -131,13 +157,14 @@ struct PendingBlock {
 /// The buffer is bounded (`PendingLimits`): at most `max_blocks` blocks and
 /// `max_bytes` bytes, the oldest evicted first, and a block older than
 /// `max_age` is dropped on the next event. Only a block whose parent and
-/// uncles the node knows, by header or in the buffer, is buffered; any
-/// other is dropped. A block naming a known parent whose body never arrives
-/// costs a share's proof of work (the admission gate checks the coinbase
-/// proof), but the mini chain's share difficulty is low, so without the
-/// bounds a peer could grow the buffer without limit. The bound is global
-/// rather than per peer: peer identities are free, so a per-peer quota bounds
-/// one connection, not an attacker.
+/// uncles the node knows, by header or in the buffer, is buffered, and one
+/// this node asked for because a stored block needs it
+/// (`process_needed_share`); any other is dropped. A block naming a known
+/// parent whose body never arrives costs a share's proof of work (the
+/// admission gate checks the coinbase proof), but the mini chain's share
+/// difficulty is low, so without the bounds a peer could grow the buffer
+/// without limit. The bound is global rather than per peer: peer identities
+/// are free, so a per-peer quota bounds one connection, not an attacker.
 pub struct BlockReceiver {
     event_rx: BlockReceiverReceiver,
     /// Pending blocks indexed by their block hash.
@@ -155,6 +182,8 @@ pub struct BlockReceiver {
     /// as parent or uncle. Used to drive descendants when an ancestor
     /// reaches HeaderValid.
     descendants: HashMap<BlockHash, Vec<BlockHash>>,
+    /// The shares asked for by hash because a stored block needs them.
+    needed_shares: NeededShares,
     share_validator: Arc<dyn ShareValidator + Send + Sync>,
     chain_store_handle: ChainStoreHandle,
     block_fetcher_handle: BlockFetcherHandle,
@@ -216,6 +245,7 @@ impl BlockReceiver {
             pending_bytes: 0,
             limits: PendingLimits::default(),
             descendants: HashMap::with_capacity(INITIAL_PENDING_CAPACITY),
+            needed_shares: NeededShares::default(),
             share_validator,
             chain_store_handle,
             block_fetcher_handle,
@@ -456,7 +486,9 @@ impl BlockReceiver {
     /// shares crowd honest blocks out of the bounded buffer. The node asks
     /// the sender for headers when a share names an ancestor it lacks
     /// (`request_headers_for_missing_blocks`), so an honest share comes back
-    /// through header sync and the block fetcher.
+    /// through header sync and the block fetcher. A share this node asked for
+    /// because a stored block needs it is not held to this
+    /// (`process_needed_share`).
     fn ancestors_known(&self, share_block: &ShareBlock) -> bool {
         let mut ancestors = named_ancestors(share_block);
         ancestors.retain(|hash| !self.pending.contains_key(hash));
@@ -465,6 +497,35 @@ impl BlockReceiver {
                 .chain_store_handle
                 .get_missing_blockhashes(&ancestors)
                 .is_empty()
+    }
+
+    /// The shares whose bodies `wanted` wait for: each of `wanted` neither
+    /// stored nor in the buffer and, for each in the buffer, the same of its
+    /// parent and uncles, and so on down. None is below the prune height,
+    /// where bodies are never fetched.
+    ///
+    /// A body is stored only after those of the block's parent and uncles, so
+    /// no body is missing below a stored one. The parents of the weak shares a
+    /// stored block carries may be: they were asked for when it was stored.
+    fn missing_bodies(&mut self, wanted: &[BlockHash]) -> Vec<BlockHash> {
+        let prune_height = self.current_prune_height();
+        let mut missing = Vec::with_capacity(wanted.len());
+        let mut visited = HashSet::with_capacity(wanted.len());
+        let mut queue = VecDeque::from(wanted.to_vec());
+        while let Some(block_hash) = queue.pop_front() {
+            if visited.insert(block_hash) {
+                if let Some(pending_block) = self.pending.get(&block_hash) {
+                    queue.extend(named_ancestors(&pending_block.share_block));
+                } else if !matches!(
+                    self.chain_store_handle
+                        .all_block_and_uncle_data_available(&[block_hash], prune_height),
+                    Ok(true)
+                ) {
+                    missing.push(block_hash);
+                }
+            }
+        }
+        missing
     }
 
     /// ASERT difficulty check against the parent as stored.
@@ -604,22 +665,25 @@ impl BlockReceiver {
     }
 
     /// Ask the block fetcher for those of `weak_parents`, the parents of the
-    /// weak shares a stored block carries, that this node has no header of.
-    /// The block's checks read each one, and header sync never serves a
-    /// share its peers found `Invalid`, though a weak share mined on it may
-    /// have passed before its body was checked. Peers still serve its body by
-    /// hash.
+    /// weak shares a stored block carries, whose bodies this node lacks, or
+    /// for what such a parent waiting in the buffer lacks (`missing_bodies`).
+    ///
+    /// The block's checks read each parent's header, and rebuild the payouts
+    /// of each weak share from the bodies of the shares it is mined on, down
+    /// to the confirmed chain. A parent may be on any branch, so nothing else
+    /// is sure to bring it: header sync never serves a share its peers found
+    /// `Invalid`, though a weak share mined on it may have passed before its
+    /// body was checked. Peers still serve its body by hash.
     async fn request_missing_weak_parents(
-        &self,
+        &mut self,
         block_hash: &BlockHash,
         weak_parents: &[BlockHash],
+        now: Instant,
     ) {
         if weak_parents.is_empty() {
             return;
         }
-        let missing = self
-            .chain_store_handle
-            .get_missing_blockhashes(weak_parents);
+        let missing = self.missing_bodies(weak_parents);
         if missing.is_empty() {
             return;
         }
@@ -627,13 +691,85 @@ impl BlockReceiver {
             "Fetching {} weak share parents that block {block_hash} needs",
             missing.len()
         );
+        for needed_hash in &missing {
+            self.needed_shares.record(*needed_hash, now);
+        }
+        self.ask_for_needed(missing).await;
+    }
+
+    /// Ask for the `shares` that a check of a stored share, or the payout
+    /// window, could not read, or for what those of them waiting in the buffer
+    /// lack (`missing_bodies`).
+    ///
+    /// The block receiver asks for the parents of a block's weak shares once,
+    /// when it stores the block (`request_missing_weak_parents`). This covers
+    /// what comes after it: an answer that was lost or could not be used, a
+    /// waiting share that left the buffer, and a restart.
+    ///
+    /// A peer has a stored block checked again by sending it again, at no cost
+    /// to itself. So only shares that are due are looked up and asked for
+    /// (`NeededShares::is_due`), and of a longer report only as many as may be
+    /// asked for in one interval. The next check names the others again.
+    async fn request_missing_shares(&mut self, shares: &[BlockHash], now: Instant) {
+        let due: Vec<BlockHash> = shares
+            .iter()
+            .take(MAX_NEEDED_SHARES)
+            .filter(|share| self.needed_shares.is_due(share, now))
+            .copied()
+            .collect();
+        let mut missing = self.missing_bodies(&due);
+        missing.retain(|needed_hash| self.needed_shares.record_if_due(*needed_hash, now));
+        if !missing.is_empty() {
+            info!(
+                "Asking for {} shares that checks of stored shares lack",
+                missing.len()
+            );
+            self.ask_for_needed(missing).await;
+        }
+    }
+
+    /// Ask any peer by hash for blocks that stored blocks need.
+    async fn ask_for_needed(&self, needed: Vec<BlockHash>) {
+        if needed.is_empty() {
+            return;
+        }
         if let Err(error) = self
             .block_fetcher_handle
-            .send(BlockFetcherEvent::FetchFromAnyPeer(missing))
+            .send(BlockFetcherEvent::FetchFromAnyPeer(needed))
             .await
         {
-            warn!("Failed to ask for the weak share parents of block {block_hash}: {error}");
+            warn!("Failed to ask for blocks that stored blocks need: {error}");
         }
+    }
+
+    /// Buffer a block this node asked for because a stored block needs it, until
+    /// its parent and uncles are stored, and ask for those of them it lacks.
+    ///
+    /// Unlike any other block it waits even for a parent or uncle with no
+    /// known header. Each one asked for is needed in turn, so the node walks
+    /// down a side branch it never saw until it meets a share it has the body
+    /// of, and stores the branch from there up. A branch longer than the
+    /// buffer holds takes several rounds: its top is evicted, its bottom is
+    /// stored, and the next check that lacks the top has it asked for again.
+    ///
+    /// The walk needs no limit on its depth. It asks only for shares that are
+    /// due (`NeededShares::is_due`), far fewer a minute than one peer may send
+    /// this node unasked.
+    async fn process_needed_share(
+        &mut self,
+        block_hash: BlockHash,
+        share_block: ShareBlock,
+        now: Instant,
+    ) {
+        let ancestors = named_ancestors(&share_block);
+        self.add_to_pending(block_hash, share_block, now);
+        let mut missing = self.missing_bodies(&ancestors);
+        missing.retain(|needed_hash| self.needed_shares.record_if_due(*needed_hash, now));
+        debug!(
+            "Block {block_hash}, which a stored block needs, has unready ancestors, buffering; {} to fetch",
+            missing.len()
+        );
+        self.ask_for_needed(missing).await;
     }
 
     /// Persist a committed block, organise its header, relay it to peers
@@ -646,9 +782,10 @@ impl BlockReceiver {
     /// organised on the candidate chain. The relay follows the store, so a
     /// peer asking for the share or its carried weak shares finds them here.
     async fn store_and_emit_validation(
-        &self,
+        &mut self,
         block_hash: &BlockHash,
         share_block: ShareBlock,
+        now: Instant,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let weak_parents = carried_weak_parents(&share_block);
         let relay_copy = self
@@ -676,7 +813,7 @@ impl BlockReceiver {
             );
             queue_share_block_broadcast(share_block, &self.chain_store_handle, relay_tx).await;
         }
-        self.request_missing_weak_parents(block_hash, &weak_parents)
+        self.request_missing_weak_parents(block_hash, &weak_parents, now)
             .await;
 
         if let Err(error) = self
@@ -706,7 +843,9 @@ impl BlockReceiver {
     /// not yet ready, buffer in pending, unless one of them is unknown
     /// even as a header (`ancestors_known`): then drop the block. The
     /// headers-first pipeline will supply ancestors via header sync and
-    /// block fetch.
+    /// block fetch. A block asked for because a stored block needs it is
+    /// buffered either way, and what it lacks is asked for
+    /// (`process_needed_share`).
     async fn process_share_block(
         &mut self,
         share_block: ShareBlock,
@@ -767,6 +906,11 @@ impl BlockReceiver {
             return Ok(());
         }
         if !self.ancestry_ready(&share_block, prune_height) {
+            if self.needed_shares.contains(&block_hash) {
+                self.process_needed_share(block_hash, share_block, now)
+                    .await;
+                return Ok(());
+            }
             if !self.ancestors_known(&share_block) {
                 debug!(
                     "Dropping block {block_hash}: it names a parent or uncle with no known header"
@@ -785,11 +929,11 @@ impl BlockReceiver {
             warn!("Dropping block {block_hash}: {error}");
             return Ok(());
         }
-        self.store_and_emit_validation(&block_hash, share_block)
+        self.store_and_emit_validation(&block_hash, share_block, now)
             .await?;
 
         // Drive any pending descendants now unblocked by this commit.
-        self.drive_descendants(block_hash).await
+        self.drive_descendants(block_hash, now).await
     }
 
     /// Iteratively re-process pending descendants of `just_committed`,
@@ -800,6 +944,7 @@ impl BlockReceiver {
     async fn drive_descendants(
         &mut self,
         just_committed: BlockHash,
+        now: Instant,
     ) -> Result<(), Box<dyn Error + Send + Sync>> {
         let mut queue: VecDeque<BlockHash> = VecDeque::with_capacity(4);
         if let Some(descendants_list) = self.descendants.get(&just_committed) {
@@ -827,7 +972,7 @@ impl BlockReceiver {
             // remove_from_pending before storing so we don't keep a
             // duplicate copy in memory while the store write runs.
             self.remove_from_pending(&descendant_hash);
-            self.store_and_emit_validation(&descendant_hash, share_block)
+            self.store_and_emit_validation(&descendant_hash, share_block, now)
                 .await?;
 
             if let Some(next_descendants) = self.descendants.get(&descendant_hash) {
@@ -851,6 +996,9 @@ impl BlockReceiver {
                 }) => {
                     let result = self.process_share_block(share_block).await;
                     let _ = result_tx.send(result);
+                }
+                Some(BlockReceiverEvent::SharesMissing(shares)) => {
+                    self.request_missing_shares(&shares, Instant::now()).await;
                 }
                 None => {
                     info!("BlockReceiver channel closed, shutting down");

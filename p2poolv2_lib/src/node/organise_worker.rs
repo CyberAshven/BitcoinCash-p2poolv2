@@ -16,9 +16,12 @@
 use crate::accounting::payout::sharechain_pplns::PplnsWindow;
 #[cfg(not(test))]
 use crate::accounting::payout::sharechain_pplns::PplnsWindow;
-use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
+use crate::accounting::payout::sharechain_pplns::pplns_window::{ChainDepths, WindowError};
 use crate::accounting::stats::metrics::{MetricsHandle, WeakShareCarrier};
 use crate::monitoring_events::{MonitoringEvent, MonitoringEventSender};
+use crate::node::p2p_message_handlers::receivers::block_receiver::{
+    BlockReceiverHandle, report_missing_shares,
+};
 use crate::node::validation_worker::{ValidationEvent, ValidationSender};
 #[cfg(test)]
 #[mockall_double::double]
@@ -227,6 +230,9 @@ pub struct OrganiseWorker {
     pending_blocks: PendingBuffer,
     /// The chain's depths, which size the full-validation (PPLNS) zone.
     depths: ChainDepths,
+    /// The block receiver, told which shares a payout check or the payout
+    /// window lacks. `None` tells nobody.
+    block_receiver: Option<BlockReceiverHandle>,
 }
 
 /// Validation state of a block's parent, deciding how the block is handled.
@@ -301,6 +307,7 @@ impl OrganiseWorker {
             last_notified_mining_base: None,
             pending_blocks: PendingBuffer::new(BufferLimits::default()),
             depths: ChainDepths::BITCOIN,
+            block_receiver: None,
         }
     }
 
@@ -308,6 +315,14 @@ impl OrganiseWorker {
     /// Bitcoin's until set.
     pub fn with_depths(mut self, depths: ChainDepths) -> Self {
         self.depths = depths;
+        self
+    }
+
+    /// Tell `block_receiver` which shares a payout check or the payout window
+    /// could not read because this node has not stored them, so that it asks
+    /// peers for them.
+    pub fn with_block_receiver(mut self, block_receiver: BlockReceiverHandle) -> Self {
+        self.block_receiver = Some(block_receiver);
         self
     }
 
@@ -798,6 +813,11 @@ impl OrganiseWorker {
                         "Recoverable validation error for {blockhash} at organise: {validation_error}"
                     );
                     self.buffer_block(parent_height, share_block, content_validated);
+                    report_missing_shares(
+                        self.block_receiver.as_ref(),
+                        validation_error.into_missing_shares(),
+                    );
+                    self.update_pplns_window();
                     return Ok(ProcessOutcome::NotAdvanced);
                 }
                 FailureKind::Unresolvable => {
@@ -1053,6 +1073,13 @@ impl OrganiseWorker {
     /// Acquires a write lock, calls update, and releases the lock before
     /// returning. This ensures the window reflects the latest confirmed
     /// chain state before dependents are scheduled for validation.
+    ///
+    /// An update that fails because this node has not stored a share the window
+    /// reads reports that share to the block receiver. It leaves the window
+    /// empty, and without a window no payout check passes, so nothing is
+    /// promoted and the update after a promotion never comes. That is why a
+    /// payout check that ends undecided runs one too, a single read when the
+    /// window is up to date.
     fn update_pplns_window(&self) {
         let mut window = self
             .pplns_window
@@ -1060,6 +1087,10 @@ impl OrganiseWorker {
             .expect("PPLNS window lock poisoned on write");
         if let Err(error) = window.update(&self.chain_store_handle) {
             error!("Failed to update PPLNS window: {error}");
+            report_missing_shares(
+                self.block_receiver.as_ref(),
+                WindowError::from(error).into_missing_shares(),
+            );
         }
     }
 

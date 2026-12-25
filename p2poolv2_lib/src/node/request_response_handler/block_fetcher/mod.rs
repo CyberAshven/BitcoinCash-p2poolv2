@@ -49,7 +49,7 @@ pub(crate) const FETCH_BATCH_SIZE: usize = 1000;
 /// once more. A peer fails a block by answering `NotFound`, or by
 /// disconnecting while the request is in flight to it. Checked on each
 /// `TICK_INTERVAL`, so a parked block is asked again within 65 s.
-const PARKED_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+pub(crate) const PARKED_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Most blocks parked at once. A block every peer failed while this many are
 /// parked is dropped instead, and fetched again by the next missing-body
@@ -80,7 +80,9 @@ pub enum BlockFetcherEvent {
     },
     /// Blocks a stored share needs that no header names, such as the parent
     /// of a weak share it carries, which header sync never serves when it is
-    /// `Invalid`. Fetched round robin from the peers already in the selector.
+    /// `Invalid`, and the shares that parent is mined on, as far as this node
+    /// lacks their bodies. Fetched round robin from the peers already in the
+    /// selector.
     FetchFromAnyPeer(Vec<BlockHash>),
     /// A block request completed (the body arrived by any path) and can be
     /// removed from in-flight.

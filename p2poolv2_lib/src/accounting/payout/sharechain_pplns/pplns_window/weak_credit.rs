@@ -23,7 +23,7 @@
 
 use super::{
     ChainStoreHandle, ConfirmedEntry, Credit, DIFFICULTY_SCALE, PplnsWindow, ResolvedWindow,
-    ShareCuts, StoreError,
+    ShareCuts, WindowError,
 };
 use crate::shares::share_block::{ShareHeader, is_terminal_blockhash};
 #[cfg(doc)]
@@ -117,9 +117,12 @@ impl PplnsWindow {
 
     /// The weak work of each of `parents`: from `batch`, the weak works of
     /// the headers being loaded with them, then from the cached entries, then
-    /// from the store. A parent whose header is not stored is a read failure:
-    /// a share is stored only once its parent is, and a weak share is valid
-    /// only once its parent is.
+    /// from the store.
+    ///
+    /// Fails naming the parents whose headers are not stored. A share is stored
+    /// only once its parent is, and a weak share passes its checks only once
+    /// its parent is. But the weak shares of a share on a losing branch, or of
+    /// one confirmed below the full-validation zone, may not have passed them.
     pub(super) fn resolve_parent_weak_works(
         &self,
         parents: &HashSet<BlockHash>,
@@ -151,12 +154,11 @@ impl PplnsWindow {
                 weak_works.insert(blockhash, work);
             }
         }
-        match missing.iter().find(|parent| !stored.contains(*parent)) {
-            Some(parent) => Err(StoreError::NotFound(format!(
-                "Header of share {parent}, the parent of credited work, is not stored"
-            ))
-            .into()),
-            None => Ok(weak_works),
+        missing.retain(|parent| !stored.contains(parent));
+        if missing.is_empty() {
+            Ok(weak_works)
+        } else {
+            Err(WindowError::MissingShares { shares: missing }.into())
         }
     }
 
@@ -217,8 +219,8 @@ impl PplnsWindow {
     /// A confirmed share whose summary is missing was confirmed from its
     /// header alone, far below the candidate tip during sync, where no
     /// window pays (`confirmed_share_transactions`); it is credited without
-    /// its weak shares. `require_all` refuses that for a branch share above
-    /// the cached chain, whose body a window may pay.
+    /// its weak shares. `require_all` refuses that for branch shares above the
+    /// cached chain, whose bodies a window may pay, and names them.
     pub(super) fn weak_summaries<'a>(
         &self,
         headers: impl Iterator<Item = (&'a BlockHash, &'a ShareHeader)>,
@@ -228,7 +230,7 @@ impl PplnsWindow {
         if !self.credits_weak_work() {
             return Ok(HashMap::new());
         }
-        let carriers: Vec<BlockHash> = headers
+        let mut carriers: Vec<BlockHash> = headers
             .filter(|(_, header)| header.weak_count > 0)
             .map(|(blockhash, _)| *blockhash)
             .collect();
@@ -236,22 +238,16 @@ impl PplnsWindow {
             return Ok(HashMap::new());
         }
         let summaries = chain_store_handle.get_weak_summaries(&carriers)?;
-        match carriers
-            .iter()
-            .find(|carrier| !summaries.contains_key(*carrier))
-        {
-            Some(carrier) if require_all => Err(StoreError::NotFound(format!(
-                "The weak shares of branch share {carrier} are not stored"
-            ))
-            .into()),
-            Some(carrier) => {
-                debug!(
-                    "Confirmed share {carrier} has no stored weak shares; it is credited without them here"
-                );
-                Ok(summaries)
-            }
-            None => Ok(summaries),
+        carriers.retain(|carrier| !summaries.contains_key(carrier));
+        if require_all && !carriers.is_empty() {
+            return Err(WindowError::MissingShares { shares: carriers }.into());
         }
+        if let Some(carrier) = carriers.first() {
+            debug!(
+                "Confirmed share {carrier} has no stored weak shares; it is credited without them here"
+            );
+        }
+        Ok(summaries)
     }
 
     /// Credit the weak shares `entry` carries: each weak entry the window

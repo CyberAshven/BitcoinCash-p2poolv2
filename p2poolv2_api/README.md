@@ -341,7 +341,8 @@ same shape with `"address_type": "share"`, and each share's
   `limit` out of range:
   `{"error": "Invalid address 'bitcoincash:qq...': not a share address (...) nor a payout address (...)"}`
 - `404` -- the node has no share chain yet.
-- `503` -- the node's PPLNS window is not loaded yet, or the anchor is
+- `503` -- the node's PPLNS window is not loaded yet, it reads a share or a
+  Bitcoin Cash header this node has not received yet, or the anchor is
   deeper than its window cache reaches.
 
 ### GET /hashrate
