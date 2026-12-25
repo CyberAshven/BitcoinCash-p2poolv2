@@ -61,9 +61,13 @@ jobs:
         with:
           toolchain: 1.99.0
 
+      # The nightly run of sim-nightly.yml builds the same programs and keeps
+      # their dependencies in this cache. A copy for each network would push
+      # the caches of the Rust, CodeQL and fuzz jobs out of GitHub's 10 GB.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
-          shared-key: nostr-e2e
+          shared-key: sim
+          save-if: false
 
       - name: Pick the relays
         env:
@@ -140,7 +144,7 @@ jobs:
           RUN_DIR: ${{ runner.temp }}/gen/
           RPC_URL: http://127.0.0.1:19981
           ZMQ: tcp://127.0.0.1:28981
-          PROFILE: release
+          SIM_BIN: /usr/local/bin/p2poolv2_sim
           IDEAL_BLOCK_TIME: "10"
           SHARES_PER_BLOCK: "20"
           HASHRATE: "1e15"
