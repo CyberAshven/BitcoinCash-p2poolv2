@@ -90,6 +90,20 @@ Status: **alpha.** The pool runs on chipnet; mainnet has not started, and
 starts after the 2027-05-15 12:00 UTC one-minute block upgrade (median
 time past 1810382400). Try it on regtest or chipnet first.
 
+## One node on every network
+
+A node serves peers on all of these at once, under one peer ID. Time until two
+nodes were connected, on the real networks:
+
+| IPv4 | IPv6 | Tor | I2P | Yggdrasil | Freedom Names |
+|---|---|---|---|---|---|
+| 0.5 s | 0.5 s | 6.2 s | 25.6 s | 0.2 s | 0.3 s |
+
+It finds peers through DNS, Nostr, addresses built into it, other peers and
+the peers it saved, and each way works without the others. See
+[the results and what was not tested](docs/network-results.md), and
+[settings to copy](docs/private-networking.md).
+
 ## Decisions in short
 
 The full list, with reasons, is in [docs/bch-plan.md](docs/bch-plan.md),

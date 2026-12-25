@@ -191,6 +191,8 @@ genesis re-pin.
 - CI runs two nodes that find each other over the real Yggdrasil network
   (`yggdrasil-e2e.yml`) and by a `.fn` name published on the real Freedom
   Names network (`freedom-names-e2e.yml`), as it does for Tor, I2P and Nostr.
+  `docs/network-results.md` lists what was run on each network, and what was
+  not tested.
 - The out-of-band service on Bitcoin Cash: a transaction that consensus
   allows but default relay refuses can be handed to the node
   (`POST /out_of_band` on the API, one transaction or a package of up to 25,
