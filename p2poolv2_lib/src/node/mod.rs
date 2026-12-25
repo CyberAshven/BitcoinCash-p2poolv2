@@ -128,6 +128,9 @@ pub enum SwarmSend<C> {
     /// Dial an address once, without reconnect tracking. Used for
     /// addresses returned by DNS seeds.
     Dial(Multiaddr),
+    /// Dial a peer once across all of its announced addresses, without
+    /// reconnect tracking. Used for peers returned by Nostr.
+    DialPeer(PeerId, Vec<Multiaddr>),
     /// Tor's control port made this node an onion service at this address
     /// (`tor_control`): advertise it.
     OnionServiceUp(Multiaddr),
@@ -487,6 +490,13 @@ impl Node {
                 let cfg = cfg.with_idle_connection_timeout(Duration::from_secs(
                     IDLE_CONNECTION_TIMEOUT_SECS,
                 ));
+                let cfg = if config.network.proxy_clearnet {
+                    cfg.with_dial_concurrency_factor(
+                        std::num::NonZeroU8::new(1).expect("1 is non-zero"),
+                    )
+                } else {
+                    cfg
+                };
                 match substream_negotiation(config.stratum.chain) {
                     Some(version) => cfg.with_substream_upgrade_protocol_override(version),
                     None => cfg,
@@ -991,14 +1001,14 @@ impl Node {
             return;
         };
         let dial_opts = DialOpts::peer_id(dial.peer_id)
-            .addresses(vec![dial.address.clone()])
+            .addresses(dial.addresses.clone())
             .build();
         let connection_id = dial_opts.connection_id();
         match self.swarm.dial(dial_opts) {
             Ok(()) => {
                 debug!(
-                    "Dialing {} at {} toward the outgoing peer target",
-                    dial.peer_id, dial.address
+                    "Dialing {} at {:?} toward the outgoing peer target",
+                    dial.peer_id, dial.addresses
                 );
                 self.outgoing_peer_target
                     .record_dial_started(connection_id, dial);
@@ -1006,12 +1016,15 @@ impl Node {
             // Another dial to the peer is in flight, or the connection limits
             // are full: neither is the peer's fault.
             Err(error @ (DialError::DialPeerConditionFalse(_) | DialError::Denied { .. })) => {
-                debug!("Did not dial {} at {}: {error}", dial.peer_id, dial.address);
+                debug!(
+                    "Did not dial {} at {:?}: {error}",
+                    dial.peer_id, dial.addresses
+                );
             }
             Err(error) => {
                 debug!(
-                    "Failed to dial {} at {}: {error}",
-                    dial.peer_id, dial.address
+                    "Failed to dial {} at {:?}: {error}",
+                    dial.peer_id, dial.addresses
                 );
                 self.outgoing_peer_target.record_dial_failure(&dial.peer_id);
             }
@@ -1053,6 +1066,23 @@ impl Node {
                     .record_seed_dial_started(connection_id);
             }
             Err(error) => debug!("Failed to dial {address}: {error}"),
+        }
+    }
+
+    /// Dial a known peer across all of its addresses until one connects,
+    /// without reconnect tracking.
+    fn dial_seed_peer(&mut self, peer_id: PeerId, addresses: Vec<Multiaddr>) {
+        let dial_opts = DialOpts::peer_id(peer_id)
+            .addresses(addresses.clone())
+            .build();
+        let connection_id = dial_opts.connection_id();
+        match self.swarm.dial(dial_opts) {
+            Ok(()) => {
+                info!("Dialed {peer_id} at {addresses:?}");
+                self.outgoing_peer_target
+                    .record_seed_dial_started(connection_id);
+            }
+            Err(error) => debug!("Failed to dial {peer_id} at {addresses:?}: {error}"),
         }
     }
 
@@ -1948,8 +1978,8 @@ mod tests {
                         }
                     }
                     Some(send) = node_b.swarm_rx.recv() => {
-                        if let crate::node::SwarmSend::Dial(address) = send {
-                            node_b.swarm.dial(address).unwrap();
+                        if let crate::node::SwarmSend::DialPeer(peer_id, addresses) = send {
+                            node_b.dial_seed_peer(peer_id, addresses);
                         }
                     }
                     () = tokio::time::sleep(Duration::from_millis(50)) => {}
@@ -3260,5 +3290,46 @@ mod tests {
             external.contains(&"/ip6/2001:4860:4860::8888/tcp/6886".parse().unwrap()),
             "{external:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn dial_seed_peer_tries_second_address_when_first_is_unreachable() {
+        let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = unused.local_addr().unwrap().port();
+        drop(unused);
+
+        let mut listener = build_test_node(build_test_config("/ip4/127.0.0.1/tcp/0", None));
+        let peer_id = *listener.swarm.local_peer_id();
+        let live_addr = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let SwarmEvent::NewListenAddr { address, .. } =
+                    listener.swarm.select_next_some().await
+                {
+                    return address;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let dead_addr: Multiaddr = format!("/ip4/127.0.0.1/tcp/{dead_port}").parse().unwrap();
+
+        let mut dialer = build_test_node(build_test_config("/ip4/127.0.0.1/tcp/0", None));
+        dialer.dial_seed_peer(peer_id, vec![dead_addr, live_addr]);
+
+        let connected = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    _ = listener.swarm.select_next_some() => {}
+                    event = dialer.swarm.select_next_some() => {
+                        if let SwarmEvent::ConnectionEstablished { peer_id: connected_peer, .. } = event {
+                            return connected_peer;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("dialer should fall back to the reachable address");
+        assert_eq!(connected, peer_id);
     }
 }

@@ -215,14 +215,22 @@ fn a_lookup_picks_the_newest_routable_peers() {
     let dials = seeds(&own, vec![], false).pick_dials(events.clone(), &connected, NOW);
 
     assert_eq!(dials.len(), MAX_NOSTR_DIALS);
-    assert_eq!(dials[0], address_of(&moved, "/ip4/1.2.3.4/tcp/6890"));
-    assert!(dials.iter().all(|address| {
-        let peer = address_peer(address).unwrap();
-        peer != own.public().to_peer_id() && !connected.contains(&peer)
-    }));
+    assert_eq!(
+        dials[0],
+        (
+            moved.public().to_peer_id(),
+            vec!["/ip4/1.2.3.4/tcp/6890".parse().unwrap()]
+        )
+    );
+    assert!(
+        dials
+            .iter()
+            .all(|(peer, _)| { *peer != own.public().to_peer_id() && !connected.contains(peer) })
+    );
     assert!(
         !dials
             .iter()
+            .flat_map(|(_, addresses)| addresses.iter())
             .any(|address| address.to_string().contains("192.168."))
     );
 
@@ -230,6 +238,7 @@ fn a_lookup_picks_the_newest_routable_peers() {
     assert!(
         local
             .iter()
+            .flat_map(|(_, addresses)| addresses.iter())
             .any(|address| address.to_string().contains("192.168."))
     );
 }
@@ -322,7 +331,10 @@ async fn an_announcement_goes_through_a_relay() {
     let reader = seeds(&node_key(), vec![url], false);
     assert_eq!(
         reader.pick_dials(events, &HashSet::new(), now),
-        vec![address_of(&announcer, "/ip4/1.2.3.21/tcp/6890")]
+        vec![(
+            announcer.public().to_peer_id(),
+            vec!["/ip4/1.2.3.21/tcp/6890".parse().unwrap()]
+        )]
     );
 }
 
@@ -432,7 +444,7 @@ fn an_announced_i2p_address_is_dialed_only_with_i2p() {
     });
     assert_eq!(
         i2p_only.pick_dials(events, &HashSet::new(), NOW),
-        vec![address_of(&i2p_node, i2p)]
+        vec![(i2p_node.public().to_peer_id(), vec![i2p.parse().unwrap()])]
     );
     let others = vec![
         announcement(&node_key(), "/ip4/1.2.3.30/tcp/6890", NOW),
@@ -476,7 +488,10 @@ fn an_announced_onion_address_is_dialed_only_with_tor() {
     });
     assert_eq!(
         with_tor.pick_dials(events, &HashSet::new(), NOW),
-        vec![address_of(&onion_node, onion)]
+        vec![(
+            onion_node.public().to_peer_id(),
+            vec![onion.parse().unwrap()]
+        )]
     );
 
     let mut onion_only = seeds(&own, vec![], false);
@@ -511,7 +526,7 @@ fn an_onion_address_goes_first_when_clearnet_goes_through_tor() {
         TEST_POW_BITS,
     );
     let with_ip = announcement(&clearnet_only, "/ip4/1.2.3.31/tcp/6884", NOW - 1);
-    for (proxy_clearnet, first) in [(true, onion), (false, ip)] {
+    for (proxy_clearnet, ordered) in [(true, [onion, ip]), (false, [ip, onion])] {
         let mut node = seeds(&own, vec![], false);
         node.reachable = address_filter::Reachable::from_config(&NetworkConfig {
             tor_proxy: Some("127.0.0.1:9050".to_string()),
@@ -521,8 +536,14 @@ fn an_onion_address_goes_first_when_clearnet_goes_through_tor() {
         assert_eq!(
             node.pick_dials([with_both.clone(), with_ip.clone()], &HashSet::new(), NOW),
             vec![
-                address_of(&both, first),
-                address_of(&clearnet_only, "/ip4/1.2.3.31/tcp/6884")
+                (
+                    both.public().to_peer_id(),
+                    vec![ordered[0].parse().unwrap(), ordered[1].parse().unwrap()]
+                ),
+                (
+                    clearnet_only.public().to_peer_id(),
+                    vec!["/ip4/1.2.3.31/tcp/6884".parse().unwrap()]
+                ),
             ]
         );
     }
@@ -795,7 +816,13 @@ async fn a_look_up_asks_directly_when_no_relay_answers_through_tor() {
     let own = libp2p::identity::Keypair::generate_ed25519();
     let mut own = seeds(&own, vec![url], true);
     own.relay_proxy = Some(OnionProxy::new(Some("127.0.0.1:1".to_string())));
-    assert_eq!(own.look_up(&HashSet::new()).await, Ok(vec![address]));
+    assert_eq!(
+        own.look_up(&HashSet::new()).await,
+        Ok(vec![(
+            other.public().to_peer_id(),
+            vec!["/ip4/127.0.0.1/tcp/6884".parse().unwrap()]
+        )])
+    );
     own.looks_up_directly = false;
     assert_eq!(own.look_up(&HashSet::new()).await, Ok(Vec::new()));
 }
@@ -819,5 +846,32 @@ fn from_config_announces_all_external_addresses_deduplicated() {
             with_peer("/ip4/203.0.113.5/tcp/6886".parse().unwrap(), peer),
             with_peer("/ip6/2001:4860:4860::8888/tcp/6886".parse().unwrap(), peer),
         ]
+    );
+}
+
+#[test]
+fn pick_dials_keeps_all_unique_bare_addresses_for_a_peer() {
+    let own = node_key();
+    let other = node_key();
+    let first = "/ip4/1.2.3.30/tcp/6884";
+    let second = "/ip6/2001:4860:4860::8888/tcp/6884";
+    let event = sign_announcement(
+        &nostr_keys(&other).unwrap(),
+        TAG,
+        &[
+            address_of(&other, first),
+            address_of(&other, second),
+            address_of(&other, first),
+        ],
+        NOW,
+        TEST_POW_BITS,
+    );
+    let dials = seeds(&own, vec![], false).pick_dials([event], &HashSet::new(), NOW);
+    assert_eq!(
+        dials,
+        vec![(
+            other.public().to_peer_id(),
+            vec![first.parse().unwrap(), second.parse().unwrap()]
+        )]
     );
 }

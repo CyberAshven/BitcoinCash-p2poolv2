@@ -167,8 +167,18 @@ pub async fn nodes_through_tor(
     visits: usize,
 ) -> Vec<Multiaddr> {
     let protocol = network_prologue(network.legacy_network(), Chain::BitcoinCash, genesis_hash);
-    let announced = match for_visitor(network, &protocol, relays, proxy) {
-        Ok(relays) => relays.look_up(&HashSet::new()).await.unwrap_or_default(),
+    let announced: Vec<Multiaddr> = match for_visitor(network, &protocol, relays, proxy) {
+        Ok(relays) => relays
+            .look_up(&HashSet::new())
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .flat_map(|(peer, addresses)| {
+                addresses
+                    .into_iter()
+                    .map(move |address| address.with(libp2p::multiaddr::Protocol::P2p(peer)))
+            })
+            .collect(),
         Err(why) => {
             debug!("Cannot look pool nodes up on Nostr: {why}");
             Vec::new()

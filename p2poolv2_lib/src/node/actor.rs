@@ -1270,6 +1270,7 @@ impl NodeActor {
             }
             // Event sent from dns seed resolution
             SwarmSend::Dial(address) => self.node.dial_seed(address),
+            SwarmSend::DialPeer(peer_id, addresses) => self.node.dial_seed_peer(peer_id, addresses),
             SwarmSend::OnionServiceUp(address) => self.node.onion_service_up(address),
             SwarmSend::OnionServiceDown(address) => self.node.onion_service_down(&address),
             SwarmSend::I2pServiceUp(address) => self.node.i2p_service_up(address),

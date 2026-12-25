@@ -668,12 +668,13 @@ impl NostrSeeds {
     }
 
     /// Ask every relay which peers announced themselves, and pick the ones to
-    /// dial, without `connected`. An error while the node cannot reach its
-    /// relays.
+    /// dial, without `connected`, returning each peer with all of its
+    /// accepted addresses (ordered so addresses needing no Tor exit come
+    /// first). An error while the node cannot reach its relays.
     pub(crate) async fn look_up(
         &self,
         connected: &HashSet<PeerId>,
-    ) -> Result<Vec<Multiaddr>, &'static str> {
+    ) -> Result<Vec<(PeerId, Vec<Multiaddr>)>, &'static str> {
         let route = self.look_up_route()?;
         let now = unix_now();
         let mut answers = self.ask_relays(route.as_deref(), now).await;
@@ -692,14 +693,15 @@ impl NostrSeeds {
     }
 
     /// The newest valid announcement per peer from `events`, newest first,
-    /// skipping this node and `connected`, as addresses to dial: the first of
-    /// each peer, or its first that needs no Tor exit.
+    /// skipping this node and `connected`, returning each peer with all of
+    /// its accepted bare addresses (without trailing `/p2p`), ordered so
+    /// addresses needing no Tor exit come first.
     pub(crate) fn pick_dials(
         &self,
         events: impl IntoIterator<Item = Event>,
         connected: &HashSet<PeerId>,
         now: u64,
-    ) -> Vec<Multiaddr> {
+    ) -> Vec<(PeerId, Vec<Multiaddr>)> {
         let mut newest: HashMap<String, Event> = HashMap::new();
         for event in events {
             if check_announcement(&event, &self.tag, now, self.pow_bits).is_err() {
@@ -715,17 +717,36 @@ impl NostrSeeds {
         let mut events: Vec<Event> = newest.into_values().collect();
         events.sort_by_key(|event| std::cmp::Reverse(event.created_at));
         let mut seen = HashSet::new();
-        let mut dials = Vec::new();
+        let mut dials = Vec::with_capacity(MAX_NOSTR_DIALS);
         let reachable = self.reachable();
         for event in &events {
             let mut announced = dialable_addresses(event, |address| self.accepts(address));
             announced.sort_by_key(|(_, address)| reachable.needs_an_exit(address));
+            let mut peer_id = None;
+            let mut addresses = Vec::with_capacity(announced.len());
             for (peer, address) in announced {
-                if peer == self.own_peer || connected.contains(&peer) || !seen.insert(peer) {
+                if peer == self.own_peer || connected.contains(&peer) {
                     continue;
                 }
-                dials.push(address);
-                break;
+                match peer_id {
+                    None => {
+                        if !seen.insert(peer) {
+                            break;
+                        }
+                        peer_id = Some(peer);
+                    }
+                    Some(chosen) if chosen != peer => continue,
+                    Some(_) => {}
+                }
+                let bare = super::dial_filter::without_p2p_suffix(address);
+                if !addresses.contains(&bare) {
+                    addresses.push(bare);
+                }
+            }
+            if let Some(peer) = peer_id
+                && !addresses.is_empty()
+            {
+                dials.push((peer, addresses));
             }
             if dials.len() >= MAX_NOSTR_DIALS {
                 break;
@@ -882,8 +903,8 @@ pub(crate) fn spawn_lookup<C: Send + 'static>(
             }
         };
         info!("Dialing {} peers announced on Nostr", dials.len());
-        for address in dials {
-            if let Err(error) = swarm_tx.send(SwarmSend::Dial(address)).await {
+        for (peer, addresses) in dials {
+            if let Err(error) = swarm_tx.send(SwarmSend::DialPeer(peer, addresses)).await {
                 debug!("Node actor stopped before a Nostr dial: {error}");
             }
         }

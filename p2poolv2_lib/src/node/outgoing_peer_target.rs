@@ -94,7 +94,7 @@ const FORGET_AFTER_FAILURES: u32 = 5;
 const MAX_KNOWN_PEERS: usize = 1_000;
 
 /// Most addresses the book holds for one peer.
-const MAX_ADDRESSES_PER_PEER: usize = 4;
+const MAX_ADDRESSES_PER_PEER: usize = 8;
 
 /// A connection Kademlia opened for a lookup stays open at least this long,
 /// so Identify and Kademlia's protocol check run on it.
@@ -131,15 +131,15 @@ struct OutgoingConnection {
 /// A dial the target started, until it connects or fails.
 struct PendingDial {
     peer_id: PeerId,
-    group: NetworkGroup,
+    groups: Vec<NetworkGroup>,
 }
 
-/// A peer the target chose, and the address to dial it at.
+/// A peer the target chose, and all usable addresses to dial it at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TargetDial {
     pub(crate) peer_id: PeerId,
-    pub(crate) address: Multiaddr,
-    group: NetworkGroup,
+    pub(crate) addresses: Vec<Multiaddr>,
+    groups: Vec<NetworkGroup>,
 }
 
 /// The swarm's outgoing connection counts when the target is checked.
@@ -426,7 +426,7 @@ impl OutgoingPeerTarget {
             connection_id,
             PendingDial {
                 peer_id: dial.peer_id,
-                group: dial.group,
+                groups: dial.groups,
             },
         );
     }
@@ -490,7 +490,9 @@ impl OutgoingPeerTarget {
             .known_peers
             .iter()
             .filter(|entry| is_ready(entry) && (!anchors_ready || entry.1.anchor));
-        let mut candidates: HashMap<NetworkGroup, Vec<(PeerId, &Multiaddr)>> =
+        let mut candidates: HashMap<NetworkGroup, Vec<PeerId>> =
+            HashMap::with_capacity(self.known_peers.len());
+        let mut usable_by_peer: HashMap<PeerId, Vec<(NetworkGroup, &Multiaddr)>> =
             HashMap::with_capacity(self.known_peers.len());
         for (peer_id, known_peer) in ready_peers {
             let mut usable: Vec<(NetworkGroup, &Multiaddr)> = known_peer
@@ -501,26 +503,42 @@ impl OutgoingPeerTarget {
                     !held_groups.contains(group) && is_not_blocked(address, &self.blocked_ips)
                 })
                 .collect();
-            // Until a dial fails, one that needs no Tor exit goes first.
+            if usable.is_empty() {
+                continue;
+            }
+            // Addresses needing no Tor exit go first; before the first
+            // failure the peer is bucketed only under those groups so an
+            // onion peer does not occupy a clearnet group during selection.
+            usable.sort_by_key(|(_, address)| self.reachable.needs_an_exit(address));
             let needs_no_exit =
                 |(_, address): &(NetworkGroup, &Multiaddr)| !self.reachable.needs_an_exit(address);
-            if known_peer.failures == 0 && usable.iter().any(needs_no_exit) {
-                usable.retain(needs_no_exit);
+            let bucket_by_no_exit = known_peer.failures == 0 && usable.iter().any(needs_no_exit);
+            let mut seen_groups = HashSet::with_capacity(usable.len());
+            for (group, address) in &usable {
+                if (!bucket_by_no_exit || needs_no_exit(&(*group, address)))
+                    && seen_groups.insert(*group)
+                {
+                    candidates.entry(*group).or_default().push(*peer_id);
+                }
             }
-            for (group, address) in usable {
-                candidates
-                    .entry(group)
-                    .or_default()
-                    .push((*peer_id, address));
-            }
+            usable_by_peer.insert(*peer_id, usable);
         }
         let mut rng = thread_rng();
-        let (group, peers) = candidates.iter().choose(&mut rng)?;
-        let (peer_id, address) = peers.choose(&mut rng)?;
+        let (_, peers) = candidates.iter().choose(&mut rng)?;
+        let peer_id = *peers.choose(&mut rng)?;
+        let usable = usable_by_peer.remove(&peer_id)?;
+        let mut addresses = Vec::with_capacity(usable.len());
+        let mut groups = Vec::with_capacity(usable.len());
+        for (group, address) in usable {
+            addresses.push(address.clone());
+            if !groups.contains(&group) {
+                groups.push(group);
+            }
+        }
         Some(TargetDial {
-            peer_id: *peer_id,
-            address: (*address).clone(),
-            group: *group,
+            peer_id,
+            addresses,
+            groups,
         })
     }
 
@@ -533,7 +551,11 @@ impl OutgoingPeerTarget {
                 .values()
                 .filter_map(|connection| connection.group),
         );
-        held.extend(self.pending.values().map(|dial| dial.group));
+        held.extend(
+            self.pending
+                .values()
+                .flat_map(|dial| dial.groups.iter().copied()),
+        );
         held
     }
 
@@ -794,7 +816,7 @@ mod tests {
             .expect("a known peer is dialed below the target");
 
         assert_eq!(dial.peer_id, peer);
-        assert_eq!(dial.address, address);
+        assert_eq!(dial.addresses, vec![address]);
         assert_eq!(target.dials_attempted_total(), 1);
     }
 
@@ -908,7 +930,7 @@ mod tests {
             .unwrap();
         let connection_id = ConnectionId::new_unchecked(1);
         let first_peer = first.peer_id;
-        let first_address = first.address.to_string();
+        let first_address = first.addresses[0].to_string();
         target.record_dial_started(connection_id, first);
 
         assert_eq!(target.next_dial(OutgoingCounts::default(), |_| false), None);
@@ -997,6 +1019,50 @@ mod tests {
         advance(Duration::from_secs(2)).await;
         let dial = target.next_dial(OutgoingCounts::default(), |_| false);
         assert_eq!(dial.map(|dial| dial.peer_id), Some(peer));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_holds_all_groups_of_a_multi_address_pending_dial() {
+        let config = NetworkConfig::default();
+        let mut target = OutgoingPeerTarget::new(&config, BlockedIps::default());
+        let peer_one = PeerId::random();
+        let first_a: Multiaddr = "/ip4/1.2.3.4/tcp/6884".parse().unwrap();
+        let first_b: Multiaddr = "/ip4/5.6.7.8/tcp/6884".parse().unwrap();
+        target.learn_addresses(peer_one, [&first_a, &first_b]);
+
+        let peer_two = PeerId::random();
+        target.learn_addresses(peer_two, [&"/ip4/5.6.99.99/tcp/6884".parse().unwrap()]);
+
+        let dial = target
+            .next_dial(OutgoingCounts::default(), |_| false)
+            .unwrap();
+        let (chosen, other) = if dial.peer_id == peer_one {
+            assert_eq!(dial.addresses.len(), 2);
+            (peer_one, peer_two)
+        } else {
+            (peer_two, peer_one)
+        };
+        let connection_id = ConnectionId::new_unchecked(1);
+        target.record_dial_started(connection_id, dial);
+
+        if chosen == peer_one {
+            assert_eq!(target.next_dial(OutgoingCounts::default(), |_| false), None);
+            target.record_connection_established(
+                peer_one,
+                connection_id,
+                &dialer(&first_a.to_string()),
+            );
+            let next = target
+                .next_dial(OutgoingCounts::default(), |id| *id == peer_one)
+                .expect("only the connected address's group stays held");
+            assert_eq!(next.peer_id, other);
+        } else {
+            let next = target
+                .next_dial(OutgoingCounts::default(), |_| false)
+                .expect("peer one still has an unheld group");
+            assert_eq!(next.peer_id, other);
+            assert_eq!(next.addresses, vec![first_a]);
+        }
     }
 
     /// A peer that accepts the connection and closes it at once, as a full
@@ -1116,8 +1182,8 @@ mod tests {
         target.learn_addresses(peer, [&with_p2p]);
         let dial = target.next_dial(OutgoingCounts::default(), |_| false);
         assert_eq!(
-            dial.map(|dial| dial.address),
-            Some("/ip4/1.2.3.4/tcp/6884".parse().unwrap())
+            dial.map(|dial| dial.addresses),
+            Some(vec!["/ip4/1.2.3.4/tcp/6884".parse().unwrap()])
         );
     }
 
@@ -1143,7 +1209,7 @@ mod tests {
         let mut with_tor = OutgoingPeerTarget::new(&config, BlockedIps::default());
         with_tor.learn_addresses(peer, [&onion]);
         let dial = with_tor.next_dial(OutgoingCounts::default(), |_| false);
-        assert_eq!(dial.map(|dial| dial.address), Some(onion.clone()));
+        assert_eq!(dial.map(|dial| dial.addresses), Some(vec![onion.clone()]));
         assert!(matches!(
             network_group(&onion),
             Some(NetworkGroup::Onion(_))
@@ -1170,15 +1236,13 @@ mod tests {
         target.learn_addresses(peer, [&ip]);
         let chosen = |target: &OutgoingPeerTarget| {
             let dial = target.choose_candidate(&|_| false).expect("a known peer");
-            dial.address
+            dial.addresses
         };
-        assert_eq!(chosen(&target), ip);
+        assert_eq!(chosen(&target), vec![ip.clone()]);
         target.learn_addresses(peer, [&ip, &onion]);
-        for _ in 0..64 {
-            assert_eq!(chosen(&target), onion);
-        }
+        assert_eq!(chosen(&target), vec![onion.clone(), ip.clone()]);
         target.known_peers.get_mut(&peer).unwrap().failures = 1;
-        assert!((0..64).any(|_| chosen(&target) == ip));
+        assert_eq!(chosen(&target), vec![onion, ip]);
     }
 
     /// Without a `tor_proxy`, onion addresses count once the Tor control
@@ -1206,7 +1270,7 @@ mod tests {
         let after = PeerId::random();
         target.learn_addresses(after, [&ip, &onion]);
         let dial = target.next_dial(OutgoingCounts::default(), |_| false);
-        assert_eq!(dial.map(|dial| dial.address), Some(onion.clone()));
+        assert_eq!(dial.map(|dial| dial.addresses), Some(vec![onion.clone()]));
         let ip_only = PeerId::random();
         target.learn_addresses(ip_only, [&ip]);
         assert!(!target.knows(&ip_only));
