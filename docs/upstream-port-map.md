@@ -78,6 +78,11 @@ that commit:
 | `docs/architecture/store-schema.md` | [Store schema](architecture/store-schema.md) | The `ScriptHistory` column family. |
 | `docs/testnet5.md` | not ported | A Bitcoin test network; upstream's `Chain` config type for it collides with this fork's `chain` setting. |
 
+Since then single commits are taken with `git cherry-pick -x`, and the pull
+request of each port lists what was left out and why. The last one compared
+upstream up to `611dd5c6` (v0.21.0 and one fix after it) on 2026-12-25, so the
+next one starts there.
+
 The Electrum crate's `README.adoc` came with the code. Shell scripts upstream
 changed under `load-tests/sim/` stay deleted here; their changes (the
 promoted block log line, the BIP 320 version mask) are in `cargo sim`
