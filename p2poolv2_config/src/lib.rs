@@ -16,6 +16,7 @@ use p2poolv2_wallet::bch_share::{self, BchShareAddress, BchShareNetwork};
 pub use p2poolv2_wallet::payout_address::PayoutAddress;
 use serde::Deserialize;
 use std::marker::PhantomData;
+use std::net::SocketAddr;
 use std::str::FromStr;
 
 /// Default version mask for BIP 323 version rolling.
@@ -1523,80 +1524,37 @@ where
     i32::from_str_radix(&hex_string, 16).map_err(serde::de::Error::custom)
 }
 
+/// Reads one string or a list of them, so a setting that held one address
+/// may hold several. Empty strings count as none.
 fn deserialize_one_or_many_strings<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
-    struct OneOrManyStrings;
-
-    impl<'de> serde::de::Visitor<'de> for OneOrManyStrings {
-        type Value = Vec<String>;
-
-        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            formatter.write_str("a string or a list of strings")
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            if value.is_empty() {
-                Ok(Vec::new())
-            } else {
-                Ok(vec![value.to_string()])
-            }
-        }
-
-        fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            if value.is_empty() {
-                Ok(Vec::new())
-            } else {
-                Ok(vec![value])
-            }
-        }
-
-        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
-        where
-            A: serde::de::SeqAccess<'de>,
-        {
-            let mut values = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-            while let Some(value) = seq.next_element::<String>()? {
-                if !value.is_empty() {
-                    values.push(value);
-                }
-            }
-            Ok(values)
-        }
-
-        fn visit_none<E>(self) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            Ok(Vec::new())
-        }
-
-        fn visit_unit<E>(self) -> Result<Self::Value, E>
-        where
-            E: serde::de::Error,
-        {
-            Ok(Vec::new())
-        }
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
     }
 
-    deserializer.deserialize_any(OneOrManyStrings)
+    let mut strings = match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(string) => vec![string],
+        OneOrMany::Many(strings) => strings,
+    };
+    strings.retain(|string| !string.is_empty());
+    Ok(strings)
 }
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct NetworkConfig {
     /// One multiaddr string or a list of multiaddrs to listen on, e.g.
-    /// `["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]`.
-    #[serde(default, deserialize_with = "deserialize_one_or_many_strings")]
+    /// `["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]`. An empty string
+    /// listens on nothing.
+    #[serde(deserialize_with = "deserialize_one_or_many_strings")]
     pub listen_address: Vec<String>,
     /// Peers to dial at startup and reconnect to with backoff. Optional;
-    /// when absent the node finds peers through DNS seeds alone.
+    /// when absent the node finds peers through DNS seeds, Nostr and the
+    /// built-in seed addresses.
     #[serde(default)]
     pub dial_peers: Vec<String>,
     pub max_pending_incoming: u32,
@@ -1625,8 +1583,9 @@ pub struct NetworkConfig {
     pub external_address: Vec<String>,
     // Fall back to the built-in DNS seeds for this network when no peer is
     // connected. Seeds are queried at startup without dial_peers, or 10s
-    // after startup when dial_peers are set but none connected. Set false
-    // to rely only on dial_peers.
+    // after startup when dial_peers are set but none connected, and again
+    // every 10 minutes while no peer is connected. Set false for a node that
+    // asks none.
     //
     // A Bitcoin Cash node takes the seeds of its `bitcoin_cash_network`,
     // never Bitcoin's.
@@ -1702,8 +1661,8 @@ pub struct NetworkConfig {
     /// skipped and Nostr relays are reached through `tor_proxy`. The peers
     /// it dials see a Tor exit, so it takes no address from what they
     /// observe, as `-proxy` sets `-discover=0`. Most exits refuse the ports
-    /// of pool nodes, so a peer's onion address is dialed first. Needs
-    /// `tor_proxy`.
+    /// of pool nodes, so a peer that also has an onion address is dialed at
+    /// both. Needs `tor_proxy`.
     #[serde(default)]
     pub proxy_clearnet: bool,
     /// The networks the node dials peers on, as Bitcoin Cash Node's
@@ -1723,22 +1682,26 @@ pub struct NetworkConfig {
     /// DNS seed hostnames that replace the built-in ones, so a new seed can
     /// be used before a release names it. Their A/AAAA records list
     /// long-running nodes on the network's seed port (6884 on Bitcoin Cash
-    /// mainnet, 6886 on chipnet),
-    /// or on the port an entry names as `host:port`.
+    /// mainnet, 6886 on chipnet), or on the port an entry names as
+    /// `host:port`.
     #[serde(default)]
     pub dns_seed_hosts: Vec<String>,
-    /// Freedom Names DNS resolver (`ip:port`, for example `"127.0.0.1:8053"`).
-    /// Set, `.fn` names are resolved solely through that server without
-    /// changing `/etc/resolv.conf`; all other hostnames keep using the system
-    /// resolver.
+    /// The DNS port of a Freedom Names node, `ip:port`: `127.0.0.1:8053` for
+    /// one on this computer. Set, `.fn` names in `dial_peers` and
+    /// `dns_seed_hosts` are looked up there and nowhere else, with
+    /// `/etc/resolv.conf` left as it is; every other name goes to the
+    /// resolver of the system. Unset, `.fn` names go there too.
     #[serde(default)]
     pub freedom_names_dns: Option<String>,
-    /// Fall back to built-in (or configured `fixed_seed_addresses`) peers if
-    /// no peer is connected after other discovery methods have had time to
-    /// run, as Bitcoin Core's fixed seeds do. Default true.
-    #[serde(default = "default_fixed_seeds")]
-    pub fixed_seeds: bool,
-    /// Multiaddrs that replace the built-in fixed seed list when non-empty.
+    /// Dial the seed nodes whose addresses are built in (or those in
+    /// `fixed_seed_addresses`) when the node has no peer a minute after its
+    /// start, as Bitcoin Core does with its fixed seeds, and again every 10
+    /// minutes while it has none. Unset, they follow `dns_seed`, so that
+    /// `dns_seed = false` still keeps a pool of its own apart
+    /// ([`NetworkConfig::uses_fixed_seeds`]).
+    #[serde(default)]
+    pub fixed_seeds: Option<bool>,
+    /// Addresses to dial instead of the built-in ones.
     #[serde(default)]
     pub fixed_seed_addresses: Vec<String>,
     /// File holding this node's libp2p identity, whose public key is its
@@ -1797,10 +1760,6 @@ pub enum PeerNetwork {
 }
 
 fn default_dns_seed() -> bool {
-    true
-}
-
-fn default_fixed_seeds() -> bool {
     true
 }
 
@@ -1973,18 +1932,28 @@ impl NetworkConfig {
         !self.proxy_clearnet && (self.dials(PeerNetwork::Ipv4) || self.dials(PeerNetwork::Ipv6))
     }
 
-    /// Whether the node may open direct TCP sockets of its own: either for
-    /// clearnet IPv4/IPv6 or for Yggdrasil `200::/7` (when not proxying
-    /// everything through Tor).
-    pub fn dials_tcp_directly(&self) -> bool {
-        self.dials_clearnet_directly()
-            || (!self.proxy_clearnet && self.onlynet_allows(PeerNetwork::Yggdrasil))
+    /// Where `.fn` names are looked up, or None when they go to the resolver
+    /// of the system or the node resolves no name itself. Loading refuses an
+    /// address that does not parse.
+    pub fn freedom_names_server(&self) -> Option<SocketAddr> {
+        if self.proxy_clearnet {
+            return None;
+        }
+        self.freedom_names_dns.as_deref()?.parse().ok()
     }
 
-    /// Whether the node announces only onion and I2P addresses, never an
-    /// IP: `onion_only`, or an `onlynet` that allows neither IPv4 nor IPv6,
-    /// as Bitcoin Cash Node advertises no address on a network it does not
-    /// reach.
+    /// Whether the node falls back on seed nodes by address: as
+    /// `fixed_seeds` says, or when unset, with `dns_seed` on or
+    /// `fixed_seed_addresses` listing some.
+    pub fn uses_fixed_seeds(&self) -> bool {
+        self.fixed_seeds
+            .unwrap_or(self.dns_seed || !self.fixed_seed_addresses.is_empty())
+    }
+
+    /// Whether the node announces no clearnet address: `onion_only`, with
+    /// which it announces only onion and I2P addresses, or an `onlynet` that
+    /// allows neither IPv4 nor IPv6, as Bitcoin Cash Node advertises no
+    /// address on a network it does not reach.
     pub fn announces_no_clearnet(&self) -> bool {
         let clearnet =
             self.onlynet_allows(PeerNetwork::Ipv4) || self.onlynet_allows(PeerNetwork::Ipv6);
@@ -2035,7 +2004,7 @@ impl Default for NetworkConfig {
             onlynet: None,
             dns_seed_hosts: vec![],
             freedom_names_dns: None,
-            fixed_seeds: true,
+            fixed_seeds: None,
             fixed_seed_addresses: vec![],
             node_key_path: None,
             ephemeral_node_key: false,
@@ -2150,7 +2119,6 @@ pub struct ApiConfig {
     pub web_root: Option<String>,
 }
 
-/// Custom Debug to redact password
 impl ApiConfig {
     /// Validate that API server authentication is either completely absent or
     /// carries both a non-empty `auth_user` and a well-formed `auth_token`
@@ -2201,6 +2169,7 @@ impl ApiConfig {
     }
 }
 
+/// Custom Debug to redact password
 impl std::fmt::Debug for ApiConfig {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -2713,25 +2682,18 @@ impl Config {
         Ok(loaded.with_bitcoin_cash_network_derived())
     }
 
-    /// Refuse an invalid `[network] freedom_names_dns` socket address or
-    /// port 0.
-    pub fn validate_freedom_names_dns(&self) -> Result<(), config::ConfigError> {
-        if let Some(raw) = &self.network.freedom_names_dns {
-            match raw.parse::<std::net::SocketAddr>() {
-                Ok(addr) if addr.port() != 0 => {}
-                Ok(_) => {
-                    return Err(config::ConfigError::Message(format!(
-                        "[network] freedom_names_dns '{raw}' must have a non-zero port"
-                    )));
-                }
-                Err(error) => {
-                    return Err(config::ConfigError::Message(format!(
-                        "[network] freedom_names_dns '{raw}' must be an ip:port socket address: {error}"
-                    )));
-                }
-            }
+    /// Refuse a `[network] freedom_names_dns` that is not `ip:port`, port 0
+    /// included.
+    fn validate_freedom_names_dns(&self) -> Result<(), config::ConfigError> {
+        let Some(server) = &self.network.freedom_names_dns else {
+            return Ok(());
+        };
+        match server.parse::<SocketAddr>() {
+            Ok(address) if address.port() != 0 => Ok(()),
+            _ => Err(config::ConfigError::Message(format!(
+                "[network] freedom_names_dns \"{server}\" is not the ip:port of a DNS server, such as \"127.0.0.1:8053\""
+            ))),
         }
-        Ok(())
     }
 
     /// Reject `api.port = 0`. Port 0 asks the OS for a random port on
@@ -2832,8 +2794,10 @@ impl Config {
     /// Refuse `[network] proxy_clearnet` without a `tor_proxy` to dial
     /// through, `"onion"` in `onlynet` with neither a `tor_proxy` nor
     /// `listen_onion`, whose onion service brings the default Tor SOCKS port
-    /// (as `-listenonion` does for `-onlynet=onion`), and an `onlynet` that
-    /// lists no network: the node could not dial what each of them names.
+    /// (as `-listenonion` does for `-onlynet=onion`), `"i2p"` there without
+    /// `i2p_sam`, `"yggdrasil"` there beside `proxy_clearnet`, and an
+    /// `onlynet` that lists no network: the node could not dial what each of
+    /// them names.
     pub fn validate_tor_proxy(&self) -> Result<(), config::ConfigError> {
         let network = &self.network;
         if network.proxy_clearnet && network.tor_proxy.is_none() {
@@ -2871,6 +2835,19 @@ impl Config {
                     .to_string(),
             ));
         }
+        if network.proxy_clearnet
+            && network
+                .onlynet
+                .as_ref()
+                .is_some_and(|networks| networks.contains(&PeerNetwork::Yggdrasil))
+        {
+            return Err(config::ConfigError::Message(
+                "[network] onlynet lists \"yggdrasil\", which proxy_clearnet rules out: such a \
+                 node opens no connection but to Tor and the I2P router, and neither reaches \
+                 Yggdrasil"
+                    .to_string(),
+            ));
+        }
         if network.onlynet.as_ref().is_some_and(Vec::is_empty) {
             return Err(config::ConfigError::Message(
                 "[network] onlynet lists no network: list \"ipv4\", \"ipv6\", \"onion\", \"i2p\" or \
@@ -2894,16 +2871,6 @@ impl Config {
         } else {
             vec![listen_address]
         };
-        self
-    }
-
-    pub fn with_listen_addresses(mut self, listen_addresses: Vec<String>) -> Self {
-        self.network.listen_address = listen_addresses;
-        self
-    }
-
-    pub fn with_external_addresses(mut self, external_addresses: Vec<String>) -> Self {
-        self.network.external_address = external_addresses;
         self
     }
 

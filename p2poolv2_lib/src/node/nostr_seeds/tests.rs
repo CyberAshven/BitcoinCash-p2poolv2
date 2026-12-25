@@ -46,6 +46,7 @@ fn seeds(own: &libp2p::identity::Keypair, relays: Vec<String>, accept_local: boo
         accept_local,
         pow_bits: TEST_POW_BITS,
         reachable: address_filter::Reachable::from_config(&NetworkConfig::default()),
+        yggdrasil: Yggdrasil::new(false),
         onion_proxy: None,
         relay_proxy: None,
         looks_up_directly: true,
@@ -508,47 +509,57 @@ fn an_announced_onion_address_is_dialed_only_with_tor() {
     );
 }
 
-/// A node's own announcements carry the full proof of work a reader needs.
-/// A node that dials clearnet through Tor takes a peer's onion address, which
-/// needs no exit, and its IP address only if it announced no other. Any other
-/// node takes the first.
+/// A peer is dialed on every network it announced, and at a single address in
+/// a network group, whatever it announces there.
 #[test]
-fn an_onion_address_goes_first_when_clearnet_goes_through_tor() {
-    let own = node_key();
-    let (both, clearnet_only) = (node_key(), node_key());
+fn a_peer_is_dialed_at_one_address_in_each_network_group() {
+    let other = node_key();
     let ip = "/ip4/1.2.3.30/tcp/6884";
+    let same_host = "/ip4/1.2.3.30/tcp/22";
+    let ipv6 = "/ip6/2001:4860:4860::8888/tcp/6884";
     let onion = "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884";
-    let with_both = sign_announcement(
-        &nostr_keys(&both).unwrap(),
+    let event = sign_announcement(
+        &nostr_keys(&other).unwrap(),
         TAG,
-        &[address_of(&both, ip), address_of(&both, onion)],
+        &[ip, same_host, ipv6, onion].map(|address| address_of(&other, address)),
         NOW,
         TEST_POW_BITS,
     );
-    let with_ip = announcement(&clearnet_only, "/ip4/1.2.3.31/tcp/6884", NOW - 1);
-    for (proxy_clearnet, ordered) in [(true, [onion, ip]), (false, [ip, onion])] {
-        let mut node = seeds(&own, vec![], false);
-        node.reachable = address_filter::Reachable::from_config(&NetworkConfig {
-            tor_proxy: Some("127.0.0.1:9050".to_string()),
-            proxy_clearnet,
-            ..NetworkConfig::default()
-        });
-        assert_eq!(
-            node.pick_dials([with_both.clone(), with_ip.clone()], &HashSet::new(), NOW),
-            vec![
-                (
-                    both.public().to_peer_id(),
-                    vec![ordered[0].parse().unwrap(), ordered[1].parse().unwrap()]
-                ),
-                (
-                    clearnet_only.public().to_peer_id(),
-                    vec!["/ip4/1.2.3.31/tcp/6884".parse().unwrap()]
-                ),
-            ]
-        );
-    }
+    let mut node = seeds(&node_key(), vec![], false);
+    node.reachable = address_filter::Reachable::from_config(&NetworkConfig {
+        tor_proxy: Some("127.0.0.1:9050".to_string()),
+        ..NetworkConfig::default()
+    });
+
+    let dials = node.pick_dials([event], &HashSet::new(), NOW);
+    assert_eq!(dials.len(), 1);
+    assert_eq!(dials[0].0, other.public().to_peer_id());
+    let addresses: HashSet<String> = dials[0].1.iter().map(ToString::to_string).collect();
+    assert_eq!(addresses.len(), 3, "{addresses:?}");
+    assert!(addresses.contains(ipv6) && addresses.contains(onion));
+    assert!(addresses.contains(ip) || addresses.contains(same_host));
 }
 
+/// Announced Yggdrasil addresses are dialed while this host is on Yggdrasil.
+#[test]
+fn an_announced_yggdrasil_address_is_dialed_only_on_yggdrasil() {
+    let other = node_key();
+    let address = "/ip6/201:2345:6789::1/tcp/6884";
+    let events = [announcement(&other, address, NOW)];
+    let yggdrasil = Yggdrasil::new(false);
+    let node = seeds(&node_key(), vec![], false).with_yggdrasil(yggdrasil.clone());
+    assert!(
+        node.pick_dials(events.clone(), &HashSet::new(), NOW)
+            .is_empty()
+    );
+    yggdrasil.set_up(true);
+    assert_eq!(
+        node.pick_dials(events, &HashSet::new(), NOW),
+        vec![(other.public().to_peer_id(), vec![address.parse().unwrap()])]
+    );
+}
+
+/// A node's own announcements carry the full proof of work a reader needs.
 #[test]
 fn a_node_announces_with_the_minimum_proof_of_work() {
     let key = node_key();
@@ -827,8 +838,9 @@ async fn a_look_up_asks_directly_when_no_relay_answers_through_tor() {
     assert_eq!(own.look_up(&HashSet::new()).await, Ok(Vec::new()));
 }
 
+/// Every `external_address` is announced, one listed twice once.
 #[test]
-fn from_config_announces_all_external_addresses_deduplicated() {
+fn a_node_announces_each_of_its_external_addresses_once() {
     let key = node_key();
     let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
     config.network.external_address = vec![
@@ -846,32 +858,5 @@ fn from_config_announces_all_external_addresses_deduplicated() {
             with_peer("/ip4/203.0.113.5/tcp/6886".parse().unwrap(), peer),
             with_peer("/ip6/2001:4860:4860::8888/tcp/6886".parse().unwrap(), peer),
         ]
-    );
-}
-
-#[test]
-fn pick_dials_keeps_all_unique_bare_addresses_for_a_peer() {
-    let own = node_key();
-    let other = node_key();
-    let first = "/ip4/1.2.3.30/tcp/6884";
-    let second = "/ip6/2001:4860:4860::8888/tcp/6884";
-    let event = sign_announcement(
-        &nostr_keys(&other).unwrap(),
-        TAG,
-        &[
-            address_of(&other, first),
-            address_of(&other, second),
-            address_of(&other, first),
-        ],
-        NOW,
-        TEST_POW_BITS,
-    );
-    let dials = seeds(&own, vec![], false).pick_dials([event], &HashSet::new(), NOW);
-    assert_eq!(
-        dials,
-        vec![(
-            other.public().to_peer_id(),
-            vec![first.parse().unwrap(), second.parse().unwrap()]
-        )]
     );
 }

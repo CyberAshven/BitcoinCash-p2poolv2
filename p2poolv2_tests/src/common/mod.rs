@@ -42,7 +42,7 @@ pub fn default_test_config() -> Config {
             onlynet: None,
             dns_seed_hosts: vec![],
             freedom_names_dns: None,
-            fixed_seeds: false,
+            fixed_seeds: Some(false),
             fixed_seed_addresses: vec![],
             node_key_path: None,
             ephemeral_node_key: true,

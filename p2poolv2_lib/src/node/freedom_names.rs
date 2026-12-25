@@ -2,11 +2,13 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Freedom Names (`.fn`) DNS resolution without modifying `/etc/resolv.conf`.
+//! Freedom Names: `.fn` host names, which no registrar gives out. A Freedom
+//! Names node answers for them on a DNS port of its own.
 //!
-//! When `[network] freedom_names_dns` is configured (for example
-//! `"127.0.0.1:8053"`), the node routes `.fn` lookups strictly to that
-//! resolver and keeps all other hostnames on the system resolver.
+//! With `[network] freedom_names_dns` (`127.0.0.1:8053` for such a node on
+//! this computer), `.fn` names in `dial_peers` and `dns_seed_hosts` are looked
+//! up there and nowhere else, and every other name with the resolver of the
+//! system, whose settings stay as they are.
 
 use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{ConnectionConfig, NameServerConfig, ResolverConfig, ResolverOpts};
@@ -18,23 +20,6 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
-use tracing::warn;
-
-/// Parses an optional `freedom_names_dns` setting as a non-zero `SocketAddr`.
-pub(crate) fn parse_dns_addr(configured: Option<&str>) -> Option<SocketAddr> {
-    let raw = configured?;
-    match raw.parse::<SocketAddr>() {
-        Ok(addr) if addr.port() != 0 => Some(addr),
-        Ok(_) => {
-            warn!("Ignoring freedom_names_dns '{raw}': port must be non-zero");
-            None
-        }
-        Err(error) => {
-            warn!("Ignoring invalid freedom_names_dns '{raw}': {error}");
-            None
-        }
-    }
-}
 
 /// Returns true when `host` is a `.fn` name with at least one non-empty label
 /// before the `.fn` suffix. Accepts a single trailing dot.
@@ -57,8 +42,8 @@ pub(crate) fn has_freedom_name(address: &Multiaddr) -> bool {
     })
 }
 
-/// Builds a hickory resolver config pointing only at the Freedom Names DNS
-/// server over UDP and TCP.
+/// A resolver configuration with `server` as its only name server, over UDP
+/// and TCP.
 pub(crate) fn resolver_config(server: SocketAddr) -> (ResolverConfig, ResolverOpts) {
     let mut udp = ConnectionConfig::udp();
     udp.port = server.port();
@@ -71,7 +56,7 @@ pub(crate) fn resolver_config(server: SocketAddr) -> (ResolverConfig, ResolverOp
     )
 }
 
-/// Builds an async hickory resolver for `server`.
+/// A resolver that asks only `server`.
 pub(crate) fn build_resolver(server: SocketAddr) -> io::Result<TokioResolver> {
     let (config, opts) = resolver_config(server);
     TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
@@ -80,8 +65,8 @@ pub(crate) fn build_resolver(server: SocketAddr) -> io::Result<TokioResolver> {
         .map_err(io::Error::other)
 }
 
-/// Wraps a transport so `listen_on` always returns `MultiaddrNotSupported`,
-/// letting `or_transport` route listeners to the primary transport.
+/// A transport that only dials: a listener goes on to the transport it is
+/// combined with (`or_transport`).
 pub(crate) struct DialOnly<T>(T);
 
 impl<T> DialOnly<T> {

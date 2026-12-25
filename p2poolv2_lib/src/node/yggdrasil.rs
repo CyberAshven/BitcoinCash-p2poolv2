@@ -2,22 +2,52 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Yggdrasil mesh network detection and address checks.
+//! Peers over Yggdrasil, an encrypted mesh whose nodes reach each other at
+//! IPv6 addresses, behind NAT too.
 //!
-//! Yggdrasil assigns addresses from `200::/7`: node addresses from `200::/8`
-//! and routed subnets from `300::/8`. Addresses are derived from each node's
-//! cryptographic key, so the node probes for a local Yggdrasil route without
-//! sending packets and groups Yggdrasil peers differently from ISP IPv6 `/32`
-//! prefixes.
+//! Yggdrasil takes its addresses from `200::/7`, which the internet does not
+//! route: `200::/8` for its nodes and `300::/8` for the networks behind them.
+//! The operating system carries the traffic, so the node dials and listens as
+//! for any IPv6 address and only has to know whether this host is on
+//! Yggdrasil ([`Yggdrasil`]). An address comes from the key of its node, so
+//! the first bits of the key are its network group, not an IPv6 /32.
 
 use libp2p::Multiaddr;
 use libp2p::multiaddr::Protocol;
 use std::net::{IpAddr, Ipv6Addr, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Probe destination inside `200::/8` used for the local routing table
-/// lookup. Connecting a UDP socket sends no packets on the wire.
-const YGGDRASIL_PROBE_ADDR: Ipv6Addr = Ipv6Addr::new(0x0200, 0, 0, 0, 0, 0, 0, 1);
-const YGGDRASIL_PROBE_PORT: u16 = 6884;
+/// An address on Yggdrasil, to ask the system which of this host's own it
+/// would reach it from.
+const SOME_YGGDRASIL_NODE: Ipv6Addr = Ipv6Addr::new(0x0200, 0, 0, 0, 0, 0, 0, 1);
+const SOME_PORT: u16 = 6884;
+
+/// Whether this host is on Yggdrasil now, shared by the node, its transport
+/// and its Nostr look-ups. It is looked up at start; a node that listens on
+/// every IPv6 address of the host hears when Yggdrasil comes up or goes down
+/// later, since its listener gains or loses that address.
+#[derive(Debug, Clone)]
+pub(crate) struct Yggdrasil(Arc<AtomicBool>);
+
+impl Yggdrasil {
+    /// As it is on this host now.
+    pub(crate) fn of_this_host() -> Self {
+        Self::new(local_yggdrasil_ip().is_some())
+    }
+
+    pub(crate) fn new(is_up: bool) -> Self {
+        Self(Arc::new(AtomicBool::new(is_up)))
+    }
+
+    pub(crate) fn is_up(&self) -> bool {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn set_up(&self, is_up: bool) {
+        self.0.store(is_up, Ordering::Relaxed);
+    }
+}
 
 /// Whether `ip` lies inside Yggdrasil's `200::/7` prefix (`200::/8` nodes and
 /// `300::/8` subnets).
@@ -30,13 +60,11 @@ pub(crate) fn is_yggdrasil_multiaddr(address: &Multiaddr) -> bool {
     matches!(address.iter().next(), Some(Protocol::Ip6(ip)) if is_yggdrasil_ip(&ip))
 }
 
-/// Returns this host's source Yggdrasil address if the kernel has a route to
-/// `200::/7` originating from a Yggdrasil IP. Sends no packets.
-pub(crate) fn local_yggdrasil_ip() -> Option<Ipv6Addr> {
+/// The address this host reaches Yggdrasil from, or None when it is not on
+/// it. Connecting a UDP socket only picks the route and sends nothing.
+fn local_yggdrasil_ip() -> Option<Ipv6Addr> {
     let socket = UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()?;
-    socket
-        .connect((YGGDRASIL_PROBE_ADDR, YGGDRASIL_PROBE_PORT))
-        .ok()?;
+    socket.connect((SOME_YGGDRASIL_NODE, SOME_PORT)).ok()?;
     match socket.local_addr().ok()?.ip() {
         IpAddr::V6(ip) if is_yggdrasil_ip(&ip) => Some(ip),
         _ => None,

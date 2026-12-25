@@ -999,15 +999,19 @@ impl NodeActor {
         kademlia_bootstrap_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         kademlia_bootstrap_interval.tick().await;
 
-        let dns_seed_timer = tokio::time::sleep(dns_seeds::dns_seed_delay(
-            self.node.peer_reconnector.has_peers(),
-        ));
-        tokio::pin!(dns_seed_timer);
-        let mut dns_seed_pending = self.node.dns_seeds.is_some();
-
-        let fixed_seed_timer = tokio::time::sleep(fixed_seeds::FixedSeeds::delay());
-        tokio::pin!(fixed_seed_timer);
-        let mut fixed_seed_pending = self.node.fixed_seeds.is_some();
+        // DNS seeds, and seed nodes by address after them: asked while the
+        // node has no peer, at the start and whenever it loses them all.
+        let mut dns_seed_interval = tokio::time::interval_at(
+            tokio::time::Instant::now()
+                + dns_seeds::dns_seed_delay(self.node.peer_reconnector.has_peers()),
+            dns_seeds::ASK_SEEDS_EVERY,
+        );
+        dns_seed_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut fixed_seed_interval = tokio::time::interval_at(
+            tokio::time::Instant::now() + fixed_seeds::FIXED_SEED_DELAY,
+            dns_seeds::ASK_SEEDS_EVERY,
+        );
+        fixed_seed_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         // Tor: ask the control port to make this node an onion service.
         self.node.start_onion_service();
@@ -1085,12 +1089,10 @@ impl NodeActor {
                 _ = kademlia_bootstrap_interval.tick() => {
                     self.node.attempt_kademlia_bootstrap();
                 }
-                () = &mut dns_seed_timer, if dns_seed_pending => {
-                    dns_seed_pending = false;
+                _ = dns_seed_interval.tick(), if self.node.dns_seeds.is_some() => {
                     self.node.query_dns_seeds_if_isolated();
                 }
-                () = &mut fixed_seed_timer, if fixed_seed_pending => {
-                    fixed_seed_pending = false;
+                _ = fixed_seed_interval.tick(), if self.node.fixed_seeds.is_some() => {
                     self.node.dial_fixed_seeds_if_isolated();
                 }
                 _ = nostr_lookup_interval.tick(), if nostr_lookups => {

@@ -1114,84 +1114,134 @@ fn test_default_network_config() {
     assert!(config.external_address.is_empty());
 }
 
+/// The `[network]` section with `addresses` and the settings it cannot do
+/// without.
+fn parse_network(addresses: &str) -> Result<NetworkConfig, config::ConfigError> {
+    let section = format!(
+        r#"
+        {addresses}
+        max_pending_incoming = 1
+        max_pending_outgoing = 1
+        max_established_incoming = 1
+        max_established_outgoing = 1
+        max_established_per_peer = 1
+        max_workbase_per_second = 1
+        max_userworkbase_per_second = 1
+        max_miningshare_per_second = 1
+        max_inventory_per_second = 1
+        max_transaction_per_second = 1
+        max_requests_per_second = 1
+        dial_timeout_secs = 1
+        "#
+    );
+    config::Config::builder()
+        .add_source(config::File::from_str(&section, config::FileFormat::Toml))
+        .build()?
+        .try_deserialize()
+}
+
 #[test]
-fn listen_and_external_addresses_accept_one_string_list_or_empty() {
-    let parse = |body: &str| -> NetworkConfig {
-        config::Config::builder()
-            .add_source(config::File::from_str(body, config::FileFormat::Toml))
-            .build()
-            .unwrap()
-            .try_deserialize()
-            .unwrap()
-    };
-    let single = parse(
+fn listen_and_external_address_accept_one_string() {
+    let network = parse_network(
         r#"
         listen_address = "/ip4/0.0.0.0/tcp/6886"
         external_address = "/ip4/203.0.113.1/tcp/6886"
-        max_pending_incoming = 1
-        max_pending_outgoing = 1
-        max_established_incoming = 1
-        max_established_outgoing = 1
-        max_established_per_peer = 1
-        max_workbase_per_second = 1
-        max_userworkbase_per_second = 1
-        max_miningshare_per_second = 1
-        max_inventory_per_second = 1
-        max_transaction_per_second = 1
-        max_requests_per_second = 1
-        dial_timeout_secs = 1
         "#,
-    );
-    assert_eq!(single.listen_address, vec!["/ip4/0.0.0.0/tcp/6886"]);
-    assert_eq!(single.external_address, vec!["/ip4/203.0.113.1/tcp/6886"]);
+    )
+    .unwrap();
+    assert_eq!(network.listen_address, vec!["/ip4/0.0.0.0/tcp/6886"]);
+    assert_eq!(network.external_address, vec!["/ip4/203.0.113.1/tcp/6886"]);
+}
 
-    let list = parse(
+#[test]
+fn listen_and_external_address_accept_a_list() {
+    let network = parse_network(
         r#"
         listen_address = ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
         external_address = ["/ip4/203.0.113.1/tcp/6886", "/ip6/2001:db8::1/tcp/6886"]
-        max_pending_incoming = 1
-        max_pending_outgoing = 1
-        max_established_incoming = 1
-        max_established_outgoing = 1
-        max_established_per_peer = 1
-        max_workbase_per_second = 1
-        max_userworkbase_per_second = 1
-        max_miningshare_per_second = 1
-        max_inventory_per_second = 1
-        max_transaction_per_second = 1
-        max_requests_per_second = 1
-        dial_timeout_secs = 1
         "#,
-    );
+    )
+    .unwrap();
     assert_eq!(
-        list.listen_address,
+        network.listen_address,
         vec!["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
     );
     assert_eq!(
-        list.external_address,
+        network.external_address,
         vec!["/ip4/203.0.113.1/tcp/6886", "/ip6/2001:db8::1/tcp/6886"]
     );
+}
 
-    let empty = parse(
-        r#"
-        listen_address = ""
-        external_address = ""
-        max_pending_incoming = 1
-        max_pending_outgoing = 1
-        max_established_incoming = 1
-        max_established_outgoing = 1
-        max_established_per_peer = 1
-        max_workbase_per_second = 1
-        max_userworkbase_per_second = 1
-        max_miningshare_per_second = 1
-        max_inventory_per_second = 1
-        max_transaction_per_second = 1
-        max_requests_per_second = 1
-        dial_timeout_secs = 1
-        "#,
-    );
-    assert!(empty.listen_address.is_empty());
-    assert!(empty.external_address.is_empty());
+#[test]
+fn an_empty_listen_address_listens_on_nothing() {
+    let network = parse_network("listen_address = \"\"").unwrap();
+    assert!(network.listen_address.is_empty());
+    assert!(network.external_address.is_empty());
+}
+
+/// As before lists were allowed, so a forgotten `listen_address` is noticed.
+#[test]
+fn a_missing_listen_address_is_refused() {
+    let error = parse_network("").unwrap_err().to_string();
+    assert!(error.contains("listen_address"), "{error}");
+}
+
+/// The built-in seed addresses follow `dns_seed`, so a pool kept apart with
+/// `dns_seed = false` stays apart; the operator's own addresses are used, and
+/// `fixed_seeds` decides when set.
+#[test]
+fn seed_addresses_are_used_as_dns_seed_says_unless_set() {
+    for (dns_seed, addresses, fixed_seeds, expected) in [
+        (true, vec![], None, true),
+        (false, vec![], None, false),
+        (false, vec!["/ip4/203.0.113.1/tcp/6886"], None, true),
+        (true, vec![], Some(false), false),
+        (false, vec![], Some(true), true),
+    ] {
+        let network = NetworkConfig {
+            dns_seed,
+            fixed_seed_addresses: addresses.iter().map(ToString::to_string).collect(),
+            fixed_seeds,
+            ..NetworkConfig::default()
+        };
+        assert_eq!(
+            network.uses_fixed_seeds(),
+            expected,
+            "dns_seed {dns_seed}, addresses {addresses:?}, fixed_seeds {fixed_seeds:?}"
+        );
+    }
+}
+
+/// Yggdrasil is dialed unless `onlynet` leaves it out or everything goes
+/// through Tor.
+#[test]
+fn yggdrasil_is_dialed_unless_the_settings_rule_it_out() {
+    let mut network = NetworkConfig::default();
+    assert!(network.dials(PeerNetwork::Yggdrasil));
+
+    network.onlynet = Some(vec![PeerNetwork::Yggdrasil]);
+    assert!(network.dials(PeerNetwork::Yggdrasil));
+    assert!(!network.dials_clearnet_directly());
+    assert!(network.announces_no_clearnet());
+
+    network.onlynet = Some(vec![PeerNetwork::Ipv6]);
+    assert!(!network.dials(PeerNetwork::Yggdrasil));
+
+    network.onlynet = None;
+    network.tor_proxy = Some("127.0.0.1:9050".to_string());
+    network.proxy_clearnet = true;
+    assert!(!network.dials(PeerNetwork::Yggdrasil));
+}
+
+#[test]
+fn yggdrasil_in_onlynet_is_refused_beside_proxy_clearnet() {
+    let mut config = Config::load("../config.sample.toml").unwrap();
+    config.network.tor_proxy = Some("127.0.0.1:9050".to_string());
+    config.network.onlynet = Some(vec![PeerNetwork::Onion, PeerNetwork::Yggdrasil]);
+    config.validate_tor_proxy().unwrap();
+    config.network.proxy_clearnet = true;
+    let error = config.validate_tor_proxy().unwrap_err().to_string();
+    assert!(error.contains("yggdrasil"), "{error}");
 }
 
 #[test]
@@ -2270,47 +2320,33 @@ fn config_load_refuses_half_configured_api_auth() {
     });
 }
 
-#[test]
-fn freedom_names_dns_validates_socket_addr_and_nonzero_port() {
-    let default_cfg = NetworkConfig::default();
-    assert_eq!(default_cfg.freedom_names_dns, None);
+/// The sample config with `freedom_names_dns` set to `server`.
+fn load_with_freedom_names_dns(server: &str) -> Result<Config, config::ConfigError> {
+    with_var("P2POOL_NETWORK__FREEDOM_NAMES_DNS", Some(server), || {
+        Config::load("../config.sample.toml")
+    })
+}
 
-    with_var(
-        "P2POOL_NETWORK__FREEDOM_NAMES_DNS",
-        Some("127.0.0.1:8053"),
-        || {
-            let cfg = Config::load("../config.sample.toml").unwrap();
-            assert_eq!(
-                cfg.network.freedom_names_dns.as_deref(),
-                Some("127.0.0.1:8053")
-            );
-        },
-    );
-    with_var(
-        "P2POOL_NETWORK__FREEDOM_NAMES_DNS",
-        Some("[::1]:8053"),
-        || {
-            let cfg = Config::load("../config.sample.toml").unwrap();
-            assert_eq!(cfg.network.freedom_names_dns.as_deref(), Some("[::1]:8053"));
-        },
-    );
-    with_var(
-        "P2POOL_NETWORK__FREEDOM_NAMES_DNS",
-        Some("127.0.0.1:0"),
-        || {
-            let error = Config::load("../config.sample.toml").unwrap_err();
-            assert!(error.to_string().contains("non-zero port"), "{error}");
-        },
-    );
-    with_var(
-        "P2POOL_NETWORK__FREEDOM_NAMES_DNS",
-        Some("not-an-addr"),
-        || {
-            let error = Config::load("../config.sample.toml").unwrap_err();
-            assert!(
-                error.to_string().contains("ip:port socket address"),
-                "{error}"
-            );
-        },
-    );
+#[test]
+fn freedom_names_dns_is_an_ip_and_port() {
+    for server in ["127.0.0.1:8053", "[::1]:8053"] {
+        let network = load_with_freedom_names_dns(server).unwrap().network;
+        assert_eq!(network.freedom_names_server(), server.parse().ok());
+    }
+    for server in ["127.0.0.1:0", "127.0.0.1", "localhost:8053", ""] {
+        let error = load_with_freedom_names_dns(server).unwrap_err().to_string();
+        assert!(error.contains("freedom_names_dns"), "{server}: {error}");
+    }
+}
+
+/// A node whose connections all go through Tor asks no DNS server itself.
+#[test]
+fn freedom_names_dns_is_not_asked_with_proxy_clearnet() {
+    let mut network = NetworkConfig {
+        freedom_names_dns: Some("127.0.0.1:8053".to_string()),
+        ..NetworkConfig::default()
+    };
+    assert!(network.freedom_names_server().is_some());
+    network.proxy_clearnet = true;
+    assert_eq!(network.freedom_names_server(), None);
 }

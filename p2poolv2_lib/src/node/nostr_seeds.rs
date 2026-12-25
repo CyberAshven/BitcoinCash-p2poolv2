@@ -27,24 +27,27 @@
 //! The event is signed with a key derived from the node's libp2p key
 //! (`nostr_keys`), so the node needs no second key file. A reader checks each
 //! event's id, signature, proof of work and age, ignores its own, and dials at
-//! most [`MAX_NOSTR_DIALS`] of the newest peers. Announced addresses are only
+//! most [`MAX_NOSTR_DIALS`] of the newest peers, each at all its announced
+//! addresses at once, one in a network group. Announced addresses are only
 //! dial candidates: the noise handshake with the network protocol prologue
 //! decides whether a peer is on our network, as for DNS seeds.
 //!
 //! A node that announces no IP address reaches its relays through Tor, the
 //! name of the relay unresolved, so neither a relay nor a resolver sees its IP
-//! beside its onion or I2P address: through `tor_proxy`, or the default Tor
-//! SOCKS port once the Tor control port has made its onion service. A node
-//! that dials IP addresses itself still looks others up directly while there
-//! is no proxy, or when no relay answers through it: a look-up names no
-//! address. A node that opens no clearnet connection of its own
-//! (`proxy_clearnet`, or an onion-only `onlynet`) reaches no relay directly,
-//! and an onion-only one (`onion_only`, or such an `onlynet`) never announces
-//! directly.
+//! beside its onion, I2P or Yggdrasil address: through `tor_proxy`, or the
+//! default Tor SOCKS port once the Tor control port has made its onion
+//! service. A node that dials IP addresses itself still looks others up
+//! directly while there is no proxy, or when no relay answers through it: a
+//! look-up names no address. A node that opens no clearnet connection of its
+//! own (`proxy_clearnet`, or an `onlynet` without IPv4 and IPv6) reaches no
+//! relay directly, and one that hides its IP address (`onion_only`, or such
+//! an `onlynet`) never announces directly.
 
 use super::SwarmSend;
 use super::address_filter;
+use super::dial_filter::without_p2p_suffix;
 use super::onion::OnionProxy;
+use super::yggdrasil::Yggdrasil;
 use crate::config::{BitcoinCashNetwork, Chain, NetworkConfig, PeerNetwork};
 use crate::stratum::sv2::socks5;
 use bitcoin::hashes::{Hash, sha256};
@@ -576,6 +579,9 @@ pub(crate) struct NostrSeeds {
     /// The networks this node dials from the start (`onlynet`, and onion
     /// only with a `tor_proxy`); announced addresses on others are skipped.
     reachable: address_filter::Reachable,
+    /// Whether this host is on Yggdrasil now, shared with the node:
+    /// announced Yggdrasil addresses count while it is.
+    yggdrasil: Yggdrasil,
     /// The Tor proxy this node dials onion peers through, shared with its
     /// transport: `tor_proxy`, or the default Tor SOCKS port once the Tor
     /// control port has made its onion service. Announced onion addresses
@@ -594,6 +600,13 @@ pub(crate) struct NostrSeeds {
 }
 
 impl NostrSeeds {
+    /// Dials announced Yggdrasil addresses too while `yggdrasil` is up,
+    /// unless `onlynet` leaves them out or `proxy_clearnet` is on.
+    pub(crate) fn with_yggdrasil(mut self, yggdrasil: Yggdrasil) -> Self {
+        self.yggdrasil = yggdrasil;
+        self
+    }
+
     /// Whether to dial an announced `address`: on a network this node
     /// dials, at a routable IP or an onion address, or at any IP on regtest.
     fn accepts(&self, address: &Multiaddr) -> bool {
@@ -605,18 +618,14 @@ impl NostrSeeds {
         }
     }
 
-    /// Enable Yggdrasil reachability once the host reports a local `200::/7`
-    /// address, unless `onlynet` leaves it out or `proxy_clearnet` is on.
-    pub(crate) fn set_yggdrasil_reachable(&mut self) {
-        self.reachable = self.reachable.with_yggdrasil();
-    }
-
-    /// The networks this node dials now: onion too once its Tor proxy is
-    /// set, unless `onlynet` leaves onion out.
+    /// The networks this node dials now: Yggdrasil too while this host is on
+    /// it, and onion once its Tor proxy is set, unless `onlynet` leaves them
+    /// out.
     fn reachable(&self) -> address_filter::Reachable {
+        let reachable = self.reachable.with_yggdrasil(self.yggdrasil.is_up());
         match &self.onion_proxy {
-            Some(proxy) if proxy.get().is_some() => self.reachable.with_onion_proxy(),
-            _ => self.reachable,
+            Some(proxy) if proxy.get().is_some() => reachable.with_onion_proxy(),
+            _ => reachable,
         }
     }
 
@@ -674,9 +683,8 @@ impl NostrSeeds {
     }
 
     /// Ask every relay which peers announced themselves, and pick the ones to
-    /// dial, without `connected`, returning each peer with all of its
-    /// accepted addresses (ordered so addresses needing no Tor exit come
-    /// first). An error while the node cannot reach its relays.
+    /// dial, without `connected`, each with the addresses to dial it at
+    /// (`pick_dials`). An error while the node cannot reach its relays.
     pub(crate) async fn look_up(
         &self,
         connected: &HashSet<PeerId>,
@@ -698,10 +706,11 @@ impl NostrSeeds {
         Ok(self.pick_dials(events, connected, now))
     }
 
-    /// The newest valid announcement per peer from `events`, newest first,
-    /// skipping this node and `connected`, returning each peer with all of
-    /// its accepted bare addresses (without trailing `/p2p`), ordered so
-    /// addresses needing no Tor exit come first.
+    /// The peers to dial among those `events` announce, the newest first and
+    /// at most [`MAX_NOSTR_DIALS`], skipping this node and `connected`: each
+    /// with the addresses of its newest valid announcement this node may
+    /// dial, without `/p2p` and one in a network group, so that nobody can
+    /// send the pool to many ports of a host.
     pub(crate) fn pick_dials(
         &self,
         events: impl IntoIterator<Item = Event>,
@@ -723,42 +732,26 @@ impl NostrSeeds {
         let mut events: Vec<Event> = newest.into_values().collect();
         events.sort_by_key(|event| std::cmp::Reverse(event.created_at));
         let mut seen = HashSet::new();
-        let mut dials = Vec::with_capacity(MAX_NOSTR_DIALS);
-        let reachable = self.reachable();
-        for event in &events {
-            let mut announced = dialable_addresses(event, |address| self.accepts(address));
-            announced.sort_by_key(|(_, address)| reachable.needs_an_exit(address));
-            let mut peer_id = None;
-            let mut addresses = Vec::with_capacity(announced.len());
-            for (peer, address) in announced {
-                if peer == self.own_peer || connected.contains(&peer) {
-                    continue;
+        events
+            .iter()
+            .filter_map(|event| {
+                let announced = dialable_addresses(event, |address| self.accepts(address));
+                let peer = announced
+                    .iter()
+                    .map(|(peer, _)| *peer)
+                    .find(|peer| *peer != self.own_peer && !connected.contains(peer))?;
+                if !seen.insert(peer) {
+                    return None;
                 }
-                match peer_id {
-                    None => {
-                        if !seen.insert(peer) {
-                            break;
-                        }
-                        peer_id = Some(peer);
-                    }
-                    Some(chosen) if chosen != peer => continue,
-                    Some(_) => {}
-                }
-                let bare = super::dial_filter::without_p2p_suffix(address);
-                if !addresses.contains(&bare) {
-                    addresses.push(bare);
-                }
-            }
-            if let Some(peer) = peer_id
-                && !addresses.is_empty()
-            {
-                dials.push((peer, addresses));
-            }
-            if dials.len() >= MAX_NOSTR_DIALS {
-                break;
-            }
-        }
-        dials
+                let addresses = announced
+                    .into_iter()
+                    .filter(|(of_peer, _)| *of_peer == peer)
+                    .map(|(_, address)| without_p2p_suffix(address))
+                    .collect();
+                Some((peer, address_filter::one_per_group(addresses)))
+            })
+            .take(MAX_NOSTR_DIALS)
+            .collect()
     }
 }
 
@@ -801,6 +794,7 @@ pub(crate) fn for_visitor(
         accept_local: false,
         pow_bits: MIN_POW_BITS,
         reachable: address_filter::Reachable::from_config(&tor_only),
+        yggdrasil: Yggdrasil::new(false),
         onion_proxy: Some(onion_proxy.clone()),
         relay_proxy: Some(onion_proxy),
         looks_up_directly: false,
@@ -841,10 +835,10 @@ pub(crate) fn from_config(
         }
     }
     // An announced IP address is there for the relays to read anyway; onion,
-    // I2P and Yggdrasil addresses do not reveal a clearnet IP.
+    // I2P and Yggdrasil addresses do not show it.
     let announces_an_ip = external_addresses
         .iter()
-        .any(|address| !address_filter::is_non_clearnet_overlay(address));
+        .any(|address| !address_filter::is_overlay(address));
     let relay_proxy = if dials_directly && announces_an_ip {
         None
     } else {
@@ -887,6 +881,7 @@ pub(crate) fn from_config(
         accept_local: regtest,
         pow_bits: MIN_POW_BITS,
         reachable: address_filter::Reachable::from_config(&config.network),
+        yggdrasil: Yggdrasil::new(false),
         onion_proxy: onion_proxy.cloned(),
         relay_proxy,
         looks_up_directly: dials_directly,

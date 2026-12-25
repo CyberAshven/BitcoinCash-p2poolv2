@@ -42,6 +42,7 @@
 //! as Bitcoin Core uses port 0 for I2P.
 
 use super::SwarmSend;
+use super::address_filter::{forward_target_ip, main_listen_address};
 use super::onion::base32_lower;
 use crate::config::{Config, PeerNetwork};
 use base64::Engine;
@@ -351,19 +352,17 @@ impl I2pService {
             info!("i2p_sam: onlynet leaves i2p out, so the node opens no I2P session");
             return None;
         }
-        let target = if network.listen_i2p && !network.listen_address.is_empty() {
-            match super::address_filter::forward_target_ip(&network.listen_address) {
+        let target = match main_listen_address(&network.listen_address) {
+            Some(listen_address) if network.listen_i2p => match forward_target_ip(listen_address) {
                 Some(ip) => Some(SocketAddr::new(ip, 0)),
                 None => {
                     warn!(
-                        "listen_i2p: listen_address {:?} has no IP address for the I2P router to forward to; dialing I2P peers only",
-                        network.listen_address
+                        "listen_i2p: listen_address {listen_address} has no IP address for the I2P router to forward to; dialing I2P peers only"
                     );
                     None
                 }
-            }
-        } else {
-            None
+            },
+            _ => None,
         };
         Some(Self {
             sam,

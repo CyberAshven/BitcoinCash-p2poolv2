@@ -29,7 +29,7 @@
 //! debug only.
 
 use super::SwarmSend;
-use super::address_filter::forward_target_ip;
+use super::address_filter::{forward_target_ip, main_listen_address};
 use super::dns_seeds::default_p2p_port;
 use super::onion::onion3_target;
 use crate::config::{Config, PeerNetwork};
@@ -105,7 +105,8 @@ impl OnionService {
     /// out: the node announces no address on a network it does not dial.
     pub(crate) fn from_config(config: &Config) -> Option<Self> {
         let network = &config.network;
-        if !network.listen_onion || network.listen_address.is_empty() {
+        let listen_address = main_listen_address(&network.listen_address)?;
+        if !network.listen_onion {
             return None;
         }
         if !network.onlynet_allows(PeerNetwork::Onion) {
@@ -125,10 +126,9 @@ impl OnionService {
             );
             return None;
         }
-        let Some(ip) = forward_target_ip(&network.listen_address) else {
+        let Some(ip) = forward_target_ip(listen_address) else {
             warn!(
-                "listen_onion: listen_address {:?} has no IP address for Tor to forward to",
-                network.listen_address
+                "listen_onion: listen_address {listen_address} has no IP address for Tor to forward to"
             );
             return None;
         };

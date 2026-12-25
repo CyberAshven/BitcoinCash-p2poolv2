@@ -590,6 +590,7 @@ fn the_service_follows_the_config() {
 async fn an_i2p_only_node_dials_i2p_through_the_session_alone() {
     use super::super::base_transport;
     use super::super::connection_tracker::BlockedIps;
+    use super::super::yggdrasil::Yggdrasil;
     use libp2p::tcp::Config as TcpConfig;
 
     let peer_destination = i2p_base64().encode(&private_key_binary(4)[..394]);
@@ -616,7 +617,7 @@ async fn an_i2p_only_node_dials_i2p_through_the_session_alone() {
         BlockedIps::default(),
         None,
         Some(session),
-        false,
+        Yggdrasil::new(false),
     );
     let opts = DialOpts {
         role: libp2p::core::Endpoint::Dialer,

@@ -2,12 +2,16 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use super::freedom_names::is_freedom_name;
 use super::i2p::ADDRESS_BYTES as I2P_ADDRESS_BYTES;
 use super::onion::is_valid_onion3;
 use super::yggdrasil;
 use crate::config::{NetworkConfig, PeerNetwork};
+use bitcoin::secp256k1::rand::seq::SliceRandom;
+use bitcoin::secp256k1::rand::thread_rng;
 use libp2p::Multiaddr;
 use libp2p::multiaddr::Protocol;
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Returns true if an IPv4 address is globally routable.
@@ -108,10 +112,34 @@ pub(crate) fn is_onion_or_i2p(address: &Multiaddr) -> bool {
     )
 }
 
-/// Whether `address` is on an overlay network (Tor onion, I2P or Yggdrasil)
-/// rather than clearnet IPv4/IPv6.
-pub(crate) fn is_non_clearnet_overlay(address: &Multiaddr) -> bool {
+/// Whether `address` is on a network of its own on top of the internet: an
+/// onion, I2P or Yggdrasil address, none of which tells the IP of its host.
+pub(crate) fn is_overlay(address: &Multiaddr) -> bool {
     is_onion_or_i2p(address) || yggdrasil::is_yggdrasil_multiaddr(address)
+}
+
+/// Whether both addresses begin with an IP address of the same version, so
+/// that who listens on one may be reached at the other. A Yggdrasil address
+/// is on a network of its own.
+pub(crate) fn is_same_ip_version(one: &Multiaddr, other: &Multiaddr) -> bool {
+    !is_overlay(one)
+        && !is_overlay(other)
+        && matches!(
+            (one.iter().next(), other.iter().next()),
+            (Some(Protocol::Ip4(_)), Some(Protocol::Ip4(_)))
+                | (Some(Protocol::Ip6(_)), Some(Protocol::Ip6(_)))
+        )
+}
+
+/// `addresses` with at most one left in each network group, chosen at random,
+/// so that whoever names a peer's addresses cannot turn one dial into many
+/// connections to the same host. Those without a group stay: loopback and
+/// private ones, which only regtest dials.
+pub(crate) fn one_per_group(mut addresses: Vec<Multiaddr>) -> Vec<Multiaddr> {
+    addresses.shuffle(&mut thread_rng());
+    let mut groups = HashSet::with_capacity(addresses.len());
+    addresses.retain(|address| network_group(address).is_none_or(|group| groups.insert(group)));
+    addresses
 }
 
 /// Returns true if the multiaddr contains a globally routable IP address.
@@ -143,17 +171,15 @@ pub(crate) struct Reachable {
     /// Yggdrasil becomes reachable when the host has a `200::/7` address.
     yggdrasil_allowed: bool,
     yggdrasil: bool,
-    /// Whether IP addresses and host names are dialed through Tor too
-    /// (`proxy_clearnet`).
-    clearnet_through_tor: bool,
-    /// Whether `freedom_names_dns` is configured and clearnet is not proxied.
-    freedom_names_dns: bool,
+    /// Whether the node looks `.fn` names up itself (`freedom_names_dns`),
+    /// which may lead to Yggdrasil addresses.
+    freedom_names: bool,
 }
 
 impl Reachable {
     /// The networks the node dials from the start: onion only with a
-    /// `tor_proxy`, and Yggdrasil only once the host reports a local
-    /// `200::/7` address (`with_yggdrasil`).
+    /// `tor_proxy`, and Yggdrasil only while the host is on it
+    /// (`with_yggdrasil`).
     pub(crate) fn from_config(config: &NetworkConfig) -> Self {
         Self {
             ipv4: config.dials(PeerNetwork::Ipv4),
@@ -161,11 +187,9 @@ impl Reachable {
             onion_allowed: config.onlynet_allows(PeerNetwork::Onion),
             onion: config.dials(PeerNetwork::Onion),
             i2p: config.dials(PeerNetwork::I2p),
-            yggdrasil_allowed: config.onlynet_allows(PeerNetwork::Yggdrasil)
-                && !config.proxy_clearnet,
+            yggdrasil_allowed: config.dials(PeerNetwork::Yggdrasil),
             yggdrasil: false,
-            clearnet_through_tor: config.proxy_clearnet,
-            freedom_names_dns: config.freedom_names_dns.is_some() && !config.proxy_clearnet,
+            freedom_names: config.freedom_names_server().is_some(),
         }
     }
 
@@ -180,42 +204,28 @@ impl Reachable {
         }
     }
 
-    /// The same networks when this host has a Yggdrasil `200::/7` address:
-    /// Yggdrasil too, unless `onlynet` leaves it out or `proxy_clearnet` is
-    /// on.
-    pub(crate) fn with_yggdrasil(self) -> Self {
+    /// The same networks with Yggdrasil while this host `is_up` on it, unless
+    /// `onlynet` leaves it out or `proxy_clearnet` is on.
+    pub(crate) fn with_yggdrasil(self, is_up: bool) -> Self {
         Self {
-            yggdrasil: self.yggdrasil_allowed,
+            yggdrasil: is_up && self.yggdrasil_allowed,
             ..self
         }
     }
 
-    /// Whether Yggdrasil dialing is currently active.
-    pub(crate) fn allows_yggdrasil(self) -> bool {
-        self.yggdrasil
-    }
-
     /// Whether `address` is on a network the node dials, by its first
-    /// component. A host name is clearnet: `/dns4` is IPv4, `/dns6` IPv6,
-    /// and `/dns` or `/dnsaddr` either. Yggdrasil (`200::/7`) is checked
-    /// separately from clearnet IPv6. No other address is dialable.
+    /// component. An address in `200::/7` is Yggdrasil's, any other IPv6
+    /// address clearnet. A host name is clearnet: `/dns4` is IPv4, `/dns6`
+    /// IPv6, and `/dns` or `/dnsaddr` either; a `.fn` name the node looks up
+    /// itself may be on Yggdrasil as well. No other address is dialable.
     pub(crate) fn allows(self, address: &Multiaddr) -> bool {
         match address.iter().next() {
             Some(Protocol::Ip4(_) | Protocol::Dns4(_)) => self.ipv4,
             Some(Protocol::Ip6(ip)) if yggdrasil::is_yggdrasil_ip(&ip) => self.yggdrasil,
             Some(Protocol::Ip6(_)) => self.ipv6,
-            Some(Protocol::Dns6(host)) => {
-                self.ipv6
-                    || (self.yggdrasil
-                        && self.freedom_names_dns
-                        && super::freedom_names::is_freedom_name(host.as_ref()))
-            }
+            Some(Protocol::Dns6(host)) => self.ipv6 || self.may_be_on_yggdrasil(&host),
             Some(Protocol::Dns(host) | Protocol::Dnsaddr(host)) => {
-                self.ipv4
-                    || self.ipv6
-                    || (self.yggdrasil
-                        && self.freedom_names_dns
-                        && super::freedom_names::is_freedom_name(host.as_ref()))
+                self.ipv4 || self.ipv6 || self.may_be_on_yggdrasil(&host)
             }
             Some(Protocol::Onion3(_)) => self.onion,
             Some(Protocol::Garlic32(_)) => self.i2p,
@@ -223,11 +233,10 @@ impl Reachable {
         }
     }
 
-    /// Whether the node dials `address` through a Tor exit
-    /// (`proxy_clearnet`). Most exits refuse the ports pool nodes listen on,
-    /// so an onion or I2P address, which needs none, goes before such a one.
-    pub(crate) fn needs_an_exit(self, address: &Multiaddr) -> bool {
-        self.clearnet_through_tor && !is_onion_or_i2p(address)
+    /// Whether `host` is a `.fn` name this node looks up itself, while it is
+    /// on Yggdrasil.
+    fn may_be_on_yggdrasil(self, host: &str) -> bool {
+        self.yggdrasil && self.freedom_names && is_freedom_name(host)
     }
 }
 
@@ -291,39 +300,28 @@ pub(crate) fn network_group(address: &Multiaddr) -> Option<NetworkGroup> {
     None
 }
 
-/// Extracts the TCP port from the first listen address that carries a
-/// non-zero TCP port.
-pub fn extract_listen_port_from_list(listen_addresses: &[String]) -> Option<u16> {
+/// The one of `listen_addresses` that Tor and the I2P router forward to: the
+/// first IPv4 one, on which a running node always listens, or without any the
+/// first.
+pub(crate) fn main_listen_address(listen_addresses: &[String]) -> Option<&str> {
     listen_addresses
         .iter()
-        .find_map(|listen_address| extract_listen_port(listen_address))
+        .find(|address| address.starts_with("/ip4/"))
+        .or(listen_addresses.first())
+        .map(String::as_str)
 }
 
-/// The local IP a Tor onion service or I2P router should forward inbound
-/// streams to from `listen_addresses`. Prefers IPv4 over IPv6 when both are
-/// configured, mapping unspecified addresses to loopback.
-pub(crate) fn forward_target_ip(listen_addresses: &[String]) -> Option<IpAddr> {
-    let mut ipv6_fallback = None;
-    for listen_address in listen_addresses {
-        let Ok(address) = listen_address.parse::<Multiaddr>() else {
-            continue;
-        };
-        match address.iter().next() {
-            Some(Protocol::Ip4(ip)) if ip.is_unspecified() => {
-                return Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
-            }
-            Some(Protocol::Ip4(ip)) => return Some(IpAddr::V4(ip)),
-            Some(Protocol::Ip6(ip)) if ipv6_fallback.is_none() => {
-                ipv6_fallback = Some(if ip.is_unspecified() {
-                    IpAddr::V6(Ipv6Addr::LOCALHOST)
-                } else {
-                    IpAddr::V6(ip)
-                });
-            }
-            _ => {}
-        }
+/// The IP of a listen address for Tor or an I2P router to forward to: the
+/// loopback address for an unspecified one.
+pub(crate) fn forward_target_ip(listen_address: &str) -> Option<IpAddr> {
+    let address = listen_address.parse::<Multiaddr>().ok()?;
+    match address.iter().next()? {
+        Protocol::Ip4(ip) if ip.is_unspecified() => Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
+        Protocol::Ip4(ip) => Some(IpAddr::V4(ip)),
+        Protocol::Ip6(ip) if ip.is_unspecified() => Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
+        Protocol::Ip6(ip) => Some(IpAddr::V6(ip)),
+        _ => None,
     }
-    ipv6_fallback
 }
 
 /// Extracts the TCP port from a multiaddr string (e.g. "/ip4/0.0.0.0/tcp/6884").
@@ -386,26 +384,6 @@ mod tests {
     fn test_rejects_loopback() {
         let addr: Multiaddr = "/ip4/127.0.0.1/tcp/6884".parse().unwrap();
         assert!(!is_routable_multiaddr(&addr));
-    }
-
-    /// Only a node that dials clearnet through Tor needs an exit, and not
-    /// for an onion address.
-    #[test]
-    fn test_tells_which_addresses_need_a_tor_exit() {
-        let through_tor = |proxy_clearnet| {
-            Reachable::from_config(&NetworkConfig {
-                tor_proxy: Some("127.0.0.1:9050".to_string()),
-                proxy_clearnet,
-                ..NetworkConfig::default()
-            })
-        };
-        let at = |address: &str| address.parse::<Multiaddr>().unwrap();
-        for clearnet in ["/ip4/8.8.8.8/tcp/6884", "/dns4/pool.example.com/tcp/6884"] {
-            assert!(through_tor(true).needs_an_exit(&at(clearnet)));
-            assert!(!through_tor(false).needs_an_exit(&at(clearnet)));
-        }
-        let onion = "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884";
-        assert!(!through_tor(true).needs_an_exit(&at(onion)));
     }
 
     #[test]
@@ -623,15 +601,16 @@ mod tests {
         assert!(!default_no_ygg.allows(&ygg));
         assert!(default_no_ygg.allows(&clear_v6));
 
-        let default_with_ygg = default_no_ygg.with_yggdrasil();
+        let default_with_ygg = default_no_ygg.with_yggdrasil(true);
         assert!(default_with_ygg.allows(&ygg));
         assert!(default_with_ygg.allows(&clear_v6));
+        assert!(!default_with_ygg.with_yggdrasil(false).allows(&ygg));
 
         let ygg_only = Reachable::from_config(&NetworkConfig {
             onlynet: Some(vec![PeerNetwork::Yggdrasil]),
             ..NetworkConfig::default()
         })
-        .with_yggdrasil();
+        .with_yggdrasil(true);
         assert!(ygg_only.allows(&ygg));
         assert!(!ygg_only.allows(&clear_v6));
 
@@ -639,7 +618,7 @@ mod tests {
             onlynet: Some(vec![PeerNetwork::Ipv6]),
             ..NetworkConfig::default()
         })
-        .with_yggdrasil();
+        .with_yggdrasil(true);
         assert!(!no_ygg.allows(&ygg));
         assert!(no_ygg.allows(&clear_v6));
     }
@@ -666,7 +645,7 @@ mod tests {
             freedom_names_dns: Some("127.0.0.1:8053".to_string()),
             ..NetworkConfig::default()
         })
-        .with_yggdrasil();
+        .with_yggdrasil(true);
         assert!(ygg_with_fn.allows(&dns_fn));
         assert!(ygg_with_fn.allows(&dns6_fn));
         assert!(!ygg_with_fn.allows(&dns4_fn));
@@ -676,8 +655,98 @@ mod tests {
             onlynet: Some(vec![PeerNetwork::Yggdrasil]),
             ..NetworkConfig::default()
         })
-        .with_yggdrasil();
+        .with_yggdrasil(true);
         assert!(!ygg_no_fn.allows(&dns_fn));
         assert!(!ygg_no_fn.allows(&dns6_fn));
+    }
+
+    fn addresses(texts: &[&str]) -> Vec<Multiaddr> {
+        texts.iter().map(|text| text.parse().unwrap()).collect()
+    }
+
+    #[test]
+    fn one_per_group_keeps_a_single_address_of_a_host_with_many_ports() {
+        let same_host = addresses(&[
+            "/ip4/8.8.4.4/tcp/1",
+            "/ip4/8.8.4.4/tcp/2",
+            "/ip4/8.8.200.1/tcp/3",
+        ]);
+        let kept = one_per_group(same_host.clone());
+        assert_eq!(kept.len(), 1);
+        assert!(same_host.contains(&kept[0]));
+    }
+
+    #[test]
+    fn one_per_group_keeps_one_address_on_each_network() {
+        let on_each = addresses(&[
+            "/ip4/8.8.4.4/tcp/6884",
+            "/ip6/2001:4860:4860::8888/tcp/6884",
+            "/ip6/201:2345:6789::1/tcp/6884",
+            "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884",
+            "/garlic32/ukeu3k5oycgaauneqgtnvselmt4yemvoilkln7jpvamvfx7dnkdq",
+        ]);
+        let mut kept = one_per_group(on_each.clone());
+        kept.sort_by_key(|address| on_each.iter().position(|known| known == address));
+        assert_eq!(kept, on_each);
+    }
+
+    #[test]
+    fn one_per_group_keeps_addresses_without_a_group() {
+        let loopback = addresses(&["/ip4/127.0.0.1/tcp/1", "/ip4/127.0.0.1/tcp/2"]);
+        assert_eq!(one_per_group(loopback).len(), 2);
+    }
+
+    #[test]
+    fn only_addresses_of_one_ip_version_match() {
+        let of = |text: &str| text.parse::<Multiaddr>().unwrap();
+        let ipv4 = of("/ip4/8.8.8.8/tcp/6884");
+        let ipv6 = of("/ip6/2001:4860:4860::8888/tcp/6884");
+        assert!(is_same_ip_version(&of("/ip4/0.0.0.0/tcp/6884"), &ipv4));
+        assert!(is_same_ip_version(&of("/ip6/::/tcp/6884"), &ipv6));
+        assert!(!is_same_ip_version(&ipv4, &ipv6));
+        let onion = of("/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884");
+        assert!(!is_same_ip_version(&onion, &onion));
+    }
+
+    /// A Yggdrasil address is an IPv6 one, but on a network of its own.
+    #[test]
+    fn a_yggdrasil_address_matches_no_ip_version() {
+        let yggdrasil: Multiaddr = "/ip6/201:2345:6789::1/tcp/6884".parse().unwrap();
+        let ipv6: Multiaddr = "/ip6/2001:4860:4860::8888/tcp/6884".parse().unwrap();
+        assert!(!is_same_ip_version(&yggdrasil, &ipv6));
+        assert!(!is_same_ip_version(&ipv6, &yggdrasil));
+        assert!(!is_same_ip_version(&yggdrasil, &yggdrasil));
+    }
+
+    #[test]
+    fn tor_and_i2p_forward_to_the_ipv4_listen_address_wherever_it_stands() {
+        let both = [
+            "/ip6/::/tcp/6886".to_string(),
+            "/ip4/0.0.0.0/tcp/6884".to_string(),
+        ];
+        assert_eq!(main_listen_address(&both), Some("/ip4/0.0.0.0/tcp/6884"));
+    }
+
+    #[test]
+    fn tor_and_i2p_forward_to_the_first_ipv6_listen_address_without_an_ipv4_one() {
+        let ipv6_only = [
+            "/ip6/::1/tcp/6886".to_string(),
+            "/ip6/::/tcp/6887".to_string(),
+        ];
+        assert_eq!(main_listen_address(&ipv6_only), Some("/ip6/::1/tcp/6886"));
+        assert_eq!(main_listen_address(&[]), None);
+    }
+
+    #[test]
+    fn an_unspecified_listen_address_is_forwarded_to_at_loopback() {
+        let loopback_v4 = Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let loopback_v6 = Some(IpAddr::V6(Ipv6Addr::LOCALHOST));
+        assert_eq!(forward_target_ip("/ip4/0.0.0.0/tcp/6884"), loopback_v4);
+        assert_eq!(forward_target_ip("/ip6/::/tcp/6884"), loopback_v6);
+        assert_eq!(
+            forward_target_ip("/ip4/192.168.1.5/tcp/6884"),
+            Some("192.168.1.5".parse().unwrap())
+        );
+        assert_eq!(forward_target_ip("/dns4/localhost/tcp/6884"), None);
     }
 }
