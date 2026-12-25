@@ -10,6 +10,7 @@ mod dial_filter;
 mod dns_seeds;
 pub mod emission_worker;
 mod found_block_verifier;
+mod freedom_names;
 mod i2p;
 #[cfg(feature = "test-utils")]
 pub use found_block_verifier::TestFoundBlockVerifier;
@@ -215,12 +216,36 @@ fn base_transport(
     let direct = if network.dials_clearnet_directly() {
         let tcp_for_dns_transport =
             blocked_ip_filtered_tcp(tcp_config.clone(), blocked_ips.clone(), reachable);
-        let fallback_tcp = blocked_ip_filtered_tcp(tcp_config, blocked_ips.clone(), reachable);
+        let fallback_tcp =
+            blocked_ip_filtered_tcp(tcp_config.clone(), blocked_ips.clone(), reachable);
         dns_or_tcp_transport(DnsTransport::system(tcp_for_dns_transport), fallback_tcp)
     } else if reachable.allows_yggdrasil() {
-        blocked_ip_filtered_tcp(tcp_config, blocked_ips.clone(), reachable).boxed()
+        blocked_ip_filtered_tcp(tcp_config.clone(), blocked_ips.clone(), reachable).boxed()
     } else {
-        DialFilter::new(TcpTransport::new(tcp_config), |_: &Multiaddr| false).boxed()
+        DialFilter::new(TcpTransport::new(tcp_config.clone()), |_: &Multiaddr| false).boxed()
+    };
+    let direct = match freedom_names::parse_dns_addr(network.freedom_names_dns.as_deref()) {
+        Some(fn_dns_server)
+            if !network.proxy_clearnet
+                && (network.dials_clearnet_directly() || reachable.allows_yggdrasil()) =>
+        {
+            let tcp_for_fn = blocked_ip_filtered_tcp(tcp_config, blocked_ips.clone(), reachable);
+            let (cfg, opts) = freedom_names::resolver_config(fn_dns_server);
+            let fn_transport = DialFilter::new(
+                freedom_names::DialOnly::new(DnsTransport::custom(tcp_for_fn, cfg, opts)),
+                freedom_names::has_freedom_name,
+            )
+            .map_err(io::Error::other);
+            let non_fn_direct = DialFilter::new(direct, |address: &Multiaddr| {
+                !freedom_names::has_freedom_name(address)
+            });
+            fn_transport
+                .or_transport(non_fn_direct)
+                .map(|stream, _| stream.into_inner())
+                .map_err(|error| error.into_inner())
+                .boxed()
+        }
+        _ => direct,
     };
     let tor_or_direct = match onion_proxy {
         Some(proxy) => onion::OnionTransport::new(proxy)
@@ -672,20 +697,42 @@ impl Node {
 
         let (swarm_tx, swarm_rx) = mpsc::channel(100);
 
+        let freedom_names_dns =
+            freedom_names::parse_dns_addr(config.network.freedom_names_dns.as_deref());
         let dns_seeds = if !config.network.dns_seed {
             None
-        } else if !config.network.dials_clearnet_directly() {
-            info!(
-                "DNS seeds are off: this node resolves no host name itself (proxy_clearnet or onlynet)"
-            );
-            None
-        } else {
+        } else if config.network.dials_clearnet_directly() {
             dns_seeds::dns_seeds_for_chain(
                 config.stratum.chain,
                 config.stratum.network,
                 config.stratum.bitcoin_cash_network,
                 &config.network.dns_seed_hosts,
             )
+            .map(|seeds| seeds.with_freedom_names_dns(freedom_names_dns))
+        } else if !config.network.proxy_clearnet && yggdrasil_active && freedom_names_dns.is_some()
+        {
+            let default_port = dns_seeds::default_p2p_port(
+                config.stratum.chain,
+                config.stratum.bitcoin_cash_network,
+            );
+            let fn_hosts: Vec<String> = config
+                .network
+                .dns_seed_hosts
+                .iter()
+                .filter(|entry| {
+                    freedom_names::is_freedom_name(
+                        dns_seeds::seed_host_and_port(entry, default_port).0,
+                    )
+                })
+                .cloned()
+                .collect();
+            dns_seeds::DnsSeeds::new(&fn_hosts, default_port)
+                .map(|seeds| seeds.with_freedom_names_dns(freedom_names_dns))
+        } else {
+            info!(
+                "DNS seeds are off: this node resolves no host name itself (proxy_clearnet or onlynet)"
+            );
+            None
         };
         if dns_seeds.is_none() {
             info!(
@@ -764,7 +811,10 @@ impl Node {
     pub(crate) fn start_nostr_announcer(&mut self) {
         if let Some(seeds) = &self.nostr_seeds
             && seeds.announces
-            && (!seeds.announce.is_empty() || self.onion_service.is_some() || self.accepts_i2p())
+            && (!seeds.announce.is_empty()
+                || self.onion_service.is_some()
+                || self.accepts_i2p()
+                || self.announce_yggdrasil)
             && self.nostr_announcer.is_none()
         {
             let mut announced: Vec<String> =
@@ -774,6 +824,9 @@ impl Node {
             }
             if self.accepts_i2p() {
                 announced.push("its I2P address once the router opens it".to_string());
+            }
+            if self.announce_yggdrasil {
+                announced.push("its Yggdrasil address once the listener binds".to_string());
             }
             info!(
                 "Announcing {} on {} Nostr relays",
@@ -1771,6 +1824,7 @@ mod tests {
             proxy_clearnet: false,
             onlynet: None,
             dns_seed_hosts: vec![],
+            freedom_names_dns: None,
             node_key_path: None,
             ephemeral_node_key: true,
             nostr_relays: vec![],
@@ -1961,6 +2015,7 @@ mod tests {
                 proxy_clearnet: false,
                 onlynet: None,
                 dns_seed_hosts: vec![],
+                freedom_names_dns: None,
                 node_key_path: None,
                 ephemeral_node_key: true,
                 nostr_relays: vec![],

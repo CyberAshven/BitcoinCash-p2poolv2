@@ -2269,3 +2269,48 @@ fn config_load_refuses_half_configured_api_auth() {
         );
     });
 }
+
+#[test]
+fn freedom_names_dns_validates_socket_addr_and_nonzero_port() {
+    let default_cfg = NetworkConfig::default();
+    assert_eq!(default_cfg.freedom_names_dns, None);
+
+    with_var(
+        "P2POOL_NETWORK__FREEDOM_NAMES_DNS",
+        Some("127.0.0.1:8053"),
+        || {
+            let cfg = Config::load("../config.sample.toml").unwrap();
+            assert_eq!(
+                cfg.network.freedom_names_dns.as_deref(),
+                Some("127.0.0.1:8053")
+            );
+        },
+    );
+    with_var(
+        "P2POOL_NETWORK__FREEDOM_NAMES_DNS",
+        Some("[::1]:8053"),
+        || {
+            let cfg = Config::load("../config.sample.toml").unwrap();
+            assert_eq!(cfg.network.freedom_names_dns.as_deref(), Some("[::1]:8053"));
+        },
+    );
+    with_var(
+        "P2POOL_NETWORK__FREEDOM_NAMES_DNS",
+        Some("127.0.0.1:0"),
+        || {
+            let error = Config::load("../config.sample.toml").unwrap_err();
+            assert!(error.to_string().contains("non-zero port"), "{error}");
+        },
+    );
+    with_var(
+        "P2POOL_NETWORK__FREEDOM_NAMES_DNS",
+        Some("not-an-addr"),
+        || {
+            let error = Config::load("../config.sample.toml").unwrap_err();
+            assert!(
+                error.to_string().contains("ip:port socket address"),
+                "{error}"
+            );
+        },
+    );
+}

@@ -1727,6 +1727,12 @@ pub struct NetworkConfig {
     /// or on the port an entry names as `host:port`.
     #[serde(default)]
     pub dns_seed_hosts: Vec<String>,
+    /// Freedom Names DNS resolver (`ip:port`, for example `"127.0.0.1:8053"`).
+    /// Set, `.fn` names are resolved solely through that server without
+    /// changing `/etc/resolv.conf`; all other hostnames keep using the system
+    /// resolver.
+    #[serde(default)]
+    pub freedom_names_dns: Option<String>,
     /// File holding this node's libp2p identity, whose public key is its
     /// peer ID. Created on the first start and read on every start after,
     /// so peers, saved peer lists and announcements keep finding the node
@@ -2016,6 +2022,7 @@ impl Default for NetworkConfig {
             proxy_clearnet: false,
             onlynet: None,
             dns_seed_hosts: vec![],
+            freedom_names_dns: None,
             node_key_path: None,
             ephemeral_node_key: false,
             nostr_relays: default_nostr_relays(),
@@ -2684,11 +2691,33 @@ impl Config {
         }
         loaded.validate_submit_nodes()?;
         loaded.validate_tor_proxy()?;
+        loaded.validate_freedom_names_dns()?;
         loaded.validate_api_port()?;
         loaded.validate_api_auth()?;
         loaded.validate_max_requests_per_second()?;
         loaded.validate_stratum_difficulties()?;
         Ok(loaded.with_bitcoin_cash_network_derived())
+    }
+
+    /// Refuse an invalid `[network] freedom_names_dns` socket address or
+    /// port 0.
+    pub fn validate_freedom_names_dns(&self) -> Result<(), config::ConfigError> {
+        if let Some(raw) = &self.network.freedom_names_dns {
+            match raw.parse::<std::net::SocketAddr>() {
+                Ok(addr) if addr.port() != 0 => {}
+                Ok(_) => {
+                    return Err(config::ConfigError::Message(format!(
+                        "[network] freedom_names_dns '{raw}' must have a non-zero port"
+                    )));
+                }
+                Err(error) => {
+                    return Err(config::ConfigError::Message(format!(
+                        "[network] freedom_names_dns '{raw}' must be an ip:port socket address: {error}"
+                    )));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Reject `api.port = 0`. Port 0 asks the OS for a random port on

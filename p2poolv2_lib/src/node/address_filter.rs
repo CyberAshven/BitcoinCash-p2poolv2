@@ -146,6 +146,8 @@ pub(crate) struct Reachable {
     /// Whether IP addresses and host names are dialed through Tor too
     /// (`proxy_clearnet`).
     clearnet_through_tor: bool,
+    /// Whether `freedom_names_dns` is configured and clearnet is not proxied.
+    freedom_names_dns: bool,
 }
 
 impl Reachable {
@@ -163,6 +165,7 @@ impl Reachable {
                 && !config.proxy_clearnet,
             yggdrasil: false,
             clearnet_through_tor: config.proxy_clearnet,
+            freedom_names_dns: config.freedom_names_dns.is_some() && !config.proxy_clearnet,
         }
     }
 
@@ -200,8 +203,20 @@ impl Reachable {
         match address.iter().next() {
             Some(Protocol::Ip4(_) | Protocol::Dns4(_)) => self.ipv4,
             Some(Protocol::Ip6(ip)) if yggdrasil::is_yggdrasil_ip(&ip) => self.yggdrasil,
-            Some(Protocol::Ip6(_) | Protocol::Dns6(_)) => self.ipv6,
-            Some(Protocol::Dns(_) | Protocol::Dnsaddr(_)) => self.ipv4 || self.ipv6,
+            Some(Protocol::Ip6(_)) => self.ipv6,
+            Some(Protocol::Dns6(host)) => {
+                self.ipv6
+                    || (self.yggdrasil
+                        && self.freedom_names_dns
+                        && super::freedom_names::is_freedom_name(host.as_ref()))
+            }
+            Some(Protocol::Dns(host) | Protocol::Dnsaddr(host)) => {
+                self.ipv4
+                    || self.ipv6
+                    || (self.yggdrasil
+                        && self.freedom_names_dns
+                        && super::freedom_names::is_freedom_name(host.as_ref()))
+            }
             Some(Protocol::Onion3(_)) => self.onion,
             Some(Protocol::Garlic32(_)) => self.i2p,
             _ => false,
@@ -637,5 +652,32 @@ mod tests {
         assert_eq!(network_group(&first), Some(NetworkGroup::Yggdrasil(0x1)));
         assert_eq!(network_group(&second), Some(NetworkGroup::Yggdrasil(0x2)));
         assert_eq!(network_group(&first), network_group(&same));
+    }
+
+    #[test]
+    fn freedom_names_allowed_on_yggdrasil_only_with_resolver_configured() {
+        let dns_fn: Multiaddr = "/dns/pool.fn/tcp/6886".parse().unwrap();
+        let dns6_fn: Multiaddr = "/dns6/pool.fn/tcp/6886".parse().unwrap();
+        let dns4_fn: Multiaddr = "/dns4/pool.fn/tcp/6886".parse().unwrap();
+        let dns_clear: Multiaddr = "/dns/example.com/tcp/6886".parse().unwrap();
+
+        let ygg_with_fn = Reachable::from_config(&NetworkConfig {
+            onlynet: Some(vec![PeerNetwork::Yggdrasil]),
+            freedom_names_dns: Some("127.0.0.1:8053".to_string()),
+            ..NetworkConfig::default()
+        })
+        .with_yggdrasil();
+        assert!(ygg_with_fn.allows(&dns_fn));
+        assert!(ygg_with_fn.allows(&dns6_fn));
+        assert!(!ygg_with_fn.allows(&dns4_fn));
+        assert!(!ygg_with_fn.allows(&dns_clear));
+
+        let ygg_no_fn = Reachable::from_config(&NetworkConfig {
+            onlynet: Some(vec![PeerNetwork::Yggdrasil]),
+            ..NetworkConfig::default()
+        })
+        .with_yggdrasil();
+        assert!(!ygg_no_fn.allows(&dns_fn));
+        assert!(!ygg_no_fn.allows(&dns6_fn));
     }
 }

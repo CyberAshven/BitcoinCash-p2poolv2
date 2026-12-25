@@ -17,7 +17,7 @@
 //! (`dns_seeds_for_chain`). `network.dns_seed_hosts` replaces the built-in
 //! list, so a new seed can be used before a release names it.
 
-use super::{SwarmSend, address_filter};
+use super::{SwarmSend, address_filter, freedom_names};
 use crate::config::{BitcoinCashNetwork, Chain};
 use futures::stream::{FuturesUnordered, StreamExt};
 use hickory_resolver::TokioResolver;
@@ -82,18 +82,27 @@ pub(crate) fn default_p2p_port(
 pub(crate) struct DnsSeeds {
     pub(crate) hostnames: Vec<String>,
     pub(crate) port: u16,
+    /// Optional Freedom Names resolver used exclusively for `.fn` hostnames.
+    pub(crate) freedom_names_dns: Option<SocketAddr>,
 }
 
 impl DnsSeeds {
     /// The seeds `hostnames` on `port`, or None when there are none.
-    fn new<S: AsRef<str>>(hostnames: &[S], port: u16) -> Option<Self> {
+    pub(crate) fn new<S: AsRef<str>>(hostnames: &[S], port: u16) -> Option<Self> {
         (!hostnames.is_empty()).then(|| Self {
             hostnames: hostnames
                 .iter()
                 .map(|host| host.as_ref().to_string())
                 .collect(),
             port,
+            freedom_names_dns: None,
         })
+    }
+
+    /// Sets the dedicated Freedom Names resolver used for `.fn` seed hosts.
+    pub(crate) fn with_freedom_names_dns(mut self, server: Option<SocketAddr>) -> Self {
+        self.freedom_names_dns = server;
+        self
     }
 
     /// The seeds by name, for a proxy to look up.
@@ -191,18 +200,71 @@ pub(crate) fn spawn_dns_seed_dials<C: Send + 'static>(
     swarm_tx: mpsc::Sender<SwarmSend<C>>,
 ) {
     tokio::spawn(async move {
-        match TokioResolver::builder_tokio().and_then(|builder| builder.build()) {
-            Ok(resolver) => {
-                dial_dns_seeds_with(&seeds, swarm_tx, |hostname, port| {
-                    lookup_seed_addresses(&resolver, hostname, port)
+        let has_fn = seeds
+            .hostnames
+            .iter()
+            .any(|entry| freedom_names::is_freedom_name(seed_host_and_port(entry, seeds.port).0));
+        let has_non_fn = seeds
+            .hostnames
+            .iter()
+            .any(|entry| !freedom_names::is_freedom_name(seed_host_and_port(entry, seeds.port).0));
+        let fn_resolver = if has_fn {
+            seeds.freedom_names_dns.and_then(|server| {
+                freedom_names::build_resolver(server)
+                    .map_err(|error| {
+                        warn!(
+                            "Skipping .fn DNS seeds, cannot build Freedom Names resolver for {server}: {error}"
+                        );
+                    })
+                    .ok()
+            })
+        } else {
+            None
+        };
+        let system_resolver = if has_non_fn || (has_fn && seeds.freedom_names_dns.is_none()) {
+            TokioResolver::builder_tokio()
+                .and_then(|builder| builder.build())
+                .map_err(|error| {
+                    warn!("Skipping DNS seeds, cannot load system DNS configuration: {error}");
                 })
-                .await;
-            }
-            Err(error) => {
-                warn!("Skipping DNS seeds, cannot load system DNS configuration: {error}");
-            }
+                .ok()
+        } else {
+            None
+        };
+        if fn_resolver.is_none() && system_resolver.is_none() {
+            return;
         }
+        dial_dns_seeds_with(&seeds, swarm_tx, |hostname, port| {
+            lookup_seed_with_resolvers(
+                fn_resolver.as_ref(),
+                system_resolver.as_ref(),
+                seeds.freedom_names_dns.is_some(),
+                hostname,
+                port,
+            )
+        })
+        .await;
     });
+}
+
+/// Resolves a seed hostname through the dedicated Freedom Names resolver for
+/// `.fn` names when configured, or through the system resolver otherwise.
+async fn lookup_seed_with_resolvers(
+    fn_resolver: Option<&TokioResolver>,
+    system_resolver: Option<&TokioResolver>,
+    has_freedom_names_dns: bool,
+    hostname: &str,
+    port: u16,
+) -> io::Result<std::vec::IntoIter<SocketAddr>> {
+    let resolver = if has_freedom_names_dns && freedom_names::is_freedom_name(hostname) {
+        fn_resolver.ok_or_else(|| io::Error::other("Freedom Names resolver unavailable"))?
+    } else {
+        system_resolver.ok_or_else(|| io::Error::other("system DNS resolver unavailable"))?
+    };
+    let addresses: Vec<SocketAddr> = lookup_seed_addresses(resolver, hostname, port)
+        .await?
+        .collect();
+    Ok(addresses.into_iter())
 }
 
 /// Looks up the A and AAAA records of a seed hostname and pairs each IP
@@ -271,7 +333,7 @@ async fn dial_dns_seeds_with<'seeds, C, Lookup, LookupFuture, Resolved>(
 /// Splits a seed entry into its hostname and port. `host:port` names its
 /// own port; a bare `host`, or one whose part after the last colon is not a
 /// port, listens on `default_port`.
-fn seed_host_and_port(entry: &str, default_port: u16) -> (&str, u16) {
+pub(super) fn seed_host_and_port(entry: &str, default_port: u16) -> (&str, u16) {
     match entry.rsplit_once(':') {
         Some((host, port)) if !host.is_empty() && !host.contains(':') => match port.parse() {
             Ok(port) => (host, port),
@@ -550,6 +612,7 @@ mod tests {
             Some(DnsSeeds {
                 hostnames: configured.clone(),
                 port: 6886,
+                freedom_names_dns: None,
             })
         );
         // Regtest has no built-in seeds; configured ones take its port.
@@ -563,6 +626,7 @@ mod tests {
             Some(DnsSeeds {
                 hostnames: configured.clone(),
                 port: 6884,
+                freedom_names_dns: None,
             })
         );
         assert_eq!(
@@ -575,6 +639,7 @@ mod tests {
             Some(DnsSeeds {
                 hostnames: configured,
                 port: TESTNET4_P2P_PORT,
+                freedom_names_dns: None,
             })
         );
     }
@@ -708,12 +773,63 @@ mod tests {
         let seeds = DnsSeeds {
             hostnames: Vec::new(),
             port: TESTNET4_P2P_PORT,
+            freedom_names_dns: None,
         };
         let (sender, mut receiver) = mpsc::channel::<SwarmSend<()>>(16);
 
         spawn_dns_seed_dials(seeds, sender);
 
         assert!(receiver.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn lookup_seed_routes_fn_names_strictly_to_freedom_names_resolver() {
+        let (fn_addr, fn_task) =
+            freedom_names::test_support::spawn_mock_dns_server("seed.fn", [203, 0, 113, 7].into())
+                .await;
+        let (sys_addr, sys_task) = freedom_names::test_support::spawn_mock_dns_server(
+            "seed.example.org",
+            [198, 51, 100, 9].into(),
+        )
+        .await;
+        let fn_resolver = freedom_names::build_resolver(fn_addr).unwrap();
+        let sys_resolver = freedom_names::build_resolver(sys_addr).unwrap();
+
+        let fn_result: Vec<SocketAddr> = lookup_seed_with_resolvers(
+            Some(&fn_resolver),
+            Some(&sys_resolver),
+            true,
+            "seed.fn",
+            6886,
+        )
+        .await
+        .unwrap()
+        .collect();
+        assert_eq!(fn_result, vec!["203.0.113.7:6886".parse().unwrap()]);
+
+        let missing_fn =
+            lookup_seed_with_resolvers(None, Some(&sys_resolver), true, "seed.fn", 6886).await;
+        assert!(missing_fn.is_err());
+
+        let clear_result: Vec<SocketAddr> = lookup_seed_with_resolvers(
+            Some(&fn_resolver),
+            Some(&sys_resolver),
+            true,
+            "seed.example.org",
+            6886,
+        )
+        .await
+        .unwrap()
+        .collect();
+        assert_eq!(clear_result, vec!["198.51.100.9:6886".parse().unwrap()]);
+
+        let seeds = DnsSeeds::new(&["seed.fn"], 6886)
+            .unwrap()
+            .with_freedom_names_dns(Some(fn_addr));
+        assert_eq!(seeds.freedom_names_dns, Some(fn_addr));
+
+        fn_task.abort();
+        sys_task.abort();
     }
 
     #[tokio::test(start_paused = true)]

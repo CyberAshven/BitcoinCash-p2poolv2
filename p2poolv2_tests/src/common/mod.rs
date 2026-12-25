@@ -41,6 +41,7 @@ pub fn default_test_config() -> Config {
             proxy_clearnet: false,
             onlynet: None,
             dns_seed_hosts: vec![],
+            freedom_names_dns: None,
             node_key_path: None,
             ephemeral_node_key: true,
             nostr_relays: vec![],
