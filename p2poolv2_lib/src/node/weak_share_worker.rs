@@ -216,6 +216,9 @@ pub struct WeakShareWorker<C> {
     /// Which announced hashes this node has asked for. This task alone reads it.
     fetch: WeakShareFetch,
     pool: WeakPool,
+    /// Last `pool.held_drops()` seen by `dispatch_fetches`, so unchanged holds
+    /// do not trigger a scan.
+    seen_held_drops: u64,
     chain_store_handle: ChainStoreHandle,
     share_validator: Arc<dyn ShareValidator + Send + Sync>,
     pplns_window: Arc<RwLock<PplnsWindow>>,
@@ -240,12 +243,14 @@ impl<C> WeakShareWorker<C> {
         pplns_window: Arc<RwLock<PplnsWindow>>,
         swarm_tx: mpsc::Sender<SwarmSend<C>>,
     ) -> Self {
+        let seen_held_drops = pool.held_drops();
         Self {
             events_rx,
             fetch_rx,
             fetch_closed: false,
             fetch: WeakShareFetch::new(),
             pool,
+            seen_held_drops,
             chain_store_handle,
             share_validator,
             pplns_window,
@@ -572,12 +577,14 @@ impl<C> WeakShareWorker<C> {
 
     /// Forget holds the pool has dropped, then send `sends` and any further
     /// fetch the freed slots allow.
-    ///
-    /// The pool is cloned because the book is borrowed mutably while it asks
-    /// which hashes are still held. The clone shares the same pool.
     async fn dispatch_fetches(&mut self, mut sends: Vec<WeakShareFetchSend>) {
-        let pool = self.pool.clone();
-        self.fetch.retain_holds(|hash| pool.holds(hash));
+        if self.fetch.has_holds() {
+            let fetch = &mut self.fetch;
+            self.pool
+                .retain_if_held_dropped(&mut self.seen_held_drops, |held| {
+                    fetch.retain_holds(|hash| held.contains_key(hash));
+                });
+        }
         sends.extend(self.fetch.take_next(Instant::now()));
         self.send_fetches(sends).await;
     }

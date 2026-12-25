@@ -813,8 +813,8 @@ with `GetData::WeakShare(hash)` from one announcer at a time
 The next remembered announcer is asked when the first answers `NotFound`,
 times out, sends a body that fails its consensus check, or is over its
 rate (`:208`, `not_found`; `:219`, `invalid`; `:233`, `rate_limited`;
-`:293`, `poll`). A hash whose first announcer has no free slot is asked of
-a later announcer that has one (`:325`, `ask_a_free_announcer`).
+`:298`, `poll`). A hash whose first announcer has no free slot is asked of
+a later announcer that has one (`:330`, `ask_a_free_announcer`).
 
 A server answers `GetData::WeakShare(hash)` with `WeakShare` if the hash is
 in its weak pool, else `NotFound(WeakShare(hash))` (`lib/node/p2p_message_handlers/receivers/getdata.rs:91`,
@@ -825,28 +825,28 @@ is `NotFound`. It MUST always answer.
 
 A weak share that arrives pushed or fetched is handled once
 (`lib/node/p2p_message_handlers/mod.rs:376`, `handle_weak_share`;
-`lib/node/weak_share_worker.rs:296`, `handle`):
+`lib/node/weak_share_worker.rs:301`, `handle`):
 
-1. **Admit** (`lib/shares/weak_pool.rs:844`, `admit`). Drop it if its
+1. **Admit** (`lib/shares/weak_pool.rs:867`, `admit`). Drop it if its
    proof-of-work hash already passed its checks here. Drop it if its peer
    is over the per-peer rate: a token bucket of 192 weak shares a second
    with bursts of 1,280 (`weak_pool.rs:72`, `PEER_WEAK_SHARES_PER_SECOND`;
-   `:74`, `PEER_WEAK_SHARE_BURST`; `:688`, `take_peer_token`; up to 1,024
+   `:74`, `PEER_WEAK_SHARE_BURST`; `:711`, `take_peer_token`; up to 1,024
    peers remembered, `:77`, `MAX_PEER_ALLOWANCES`). This node's own weak
    shares are not rate limited.
 2. **Invalid parent.** A parent this node holds as `Invalid`: refuse it
    unchecked. The hash is not remembered, no other announcer is asked and
    the peer stays connected: it may have taken the weak share before it
-   found the parent invalid (`weak_share_worker.rs:382`,
-   `parent_height`; `:397`, `refuse_on_invalid_parent`). Node
+   found the parent invalid (`weak_share_worker.rs:387`,
+   `parent_height`; `:402`, `refuse_on_invalid_parent`). Node
    policy, as for a share on an `Invalid` parent (section 7.1): a share
    carrying such a weak share is valid
    ([05-validation.md](05-validation.md) section 7.2.2).
 3. **Too deep.** Parent height `p` and confirmed tip height `t` with
-   `p + 48 <= t`: drop, before any other check (`weak_share_worker.rs:373`,
+   `p + 48 <= t`: drop, before any other check (`weak_share_worker.rs:378`,
    `too_deep`; `weak_pool.rs:104`, `can_be_carried`; `WEAK_DEPTH`,
    `lib/shares/weak.rs:118`).
-4. **Unknown parent.** Hold it unchecked (`weak_share_worker.rs:410`,
+4. **Unknown parent.** Hold it unchecked (`weak_share_worker.rs:415`,
    `hold`). For the first weak share waiting on that parent, ask the sender
    for headers as in section 7.4, step 4, at most once per peer per
    second. Held weak shares are bounded to 30,720 and 45 MiB, the source
@@ -855,24 +855,24 @@ A weak share that arrives pushed or fetched is handled once
    `MAX_HELD_WEAK_SHARES`; `:91`, `MAX_HELD_WEAK_SHARE_BYTES`; `:97`,
    `max_held_millis`). Every second, held weak shares whose parent arrived
    are checked as new, or refused as in step 2 when the parent is `Invalid`
-   (`weak_share_worker.rs:453`, `release_held`).
+   (`weak_share_worker.rs:458`, `release_held`).
 5. **Check** every weak share rule ([05-validation.md](05-validation.md))
-   (`weak_share_worker.rs:511`, `check_and_pool`):
+   (`weak_share_worker.rs:516`, `check_and_pool`):
    - consensus failure: refuse, do not remember the hash (so an altered
      copy relayed first cannot keep the real one out), ask the next
-     announcer, and disconnect the peer that sent it (`:565`,
+     announcer, and disconnect the peer that sent it (`:570`,
      `drop_peer_of_invalid_weak_share`). This is protocol: an honest peer
      never relays a weak share that fails these checks;
    - cannot finish yet: hold it and check again later;
    - pass: pool it, remember the hash as seen, and queue it for relay:
-     push if this node found it, announce otherwise (`weak_pool.rs:882`,
+     push if this node found it, announce otherwise (`weak_pool.rs:905`,
      `insert`).
 
 A parent is relayed before its body is checked (section 7.1), so a weak
 share on it may pass step 2 and be pooled before the parent is found
 `Invalid`. When the node next picks weak shares for a share of its own, it
 drops from the pool those whose parent it now holds as `Invalid`
-(`weak_pool.rs:963`, `select_for_share`).
+(`weak_pool.rs:986`, `select_for_share`).
 
 | Weak pool | Value | Source |
 |---|---|---|
