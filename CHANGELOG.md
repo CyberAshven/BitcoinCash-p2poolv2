@@ -1039,6 +1039,14 @@ genesis re-pin.
 
 ### Fixed
 
+- The weak share worker no longer hashes and scans every held weak share once
+  per tracked fetch on each event. Held weak shares now cache their
+  proof-of-work hash in a counted index, `retain_holds` runs under one lock
+  only after a hold has been removed, and forgetting expired holds runs in a
+  single linear pass instead of scanning the hold queue once per expired
+  hash. In a release build with 20,000 held weak shares, `dispatch_fetches`
+  drops from 37.38 s per call to 1.43 microseconds when no hold left and
+  1.83 ms to 2.25 ms after holds drop. No share-chain rule or wire change.
 - Off regtest, a node no longer dials unconfigured non-routable IP addresses
   reported by peers. Non-routable addresses configured in `dial_peers` or
   `fixed_seed_addresses` (when fixed seeds are enabled), and regtest nodes,

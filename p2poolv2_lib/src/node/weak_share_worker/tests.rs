@@ -857,3 +857,94 @@ async fn a_held_weak_share_whose_parent_is_found_invalid_is_refused_unchecked() 
     assert_eq!(stats.pooled, 0);
     assert_eq!(stats.counts.refused.invalid_parent, 1);
 }
+
+#[tokio::test]
+async fn dispatch_fetches_forgets_expired_and_evicted_holds_and_keeps_live_ones() {
+    let (pool_store, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let (pool, _relay_rx) = WeakPool::new(pool_store);
+    let validator = MockDefaultShareValidator::new();
+    let chain_store_handle = MockChainStoreHandle::new();
+    let (_events_tx, events_rx) = mpsc::channel(1);
+    let (swarm_tx, mut swarm_rx) = mpsc::channel::<SwarmSend<()>>(16);
+    let (_fetch_tx, fetch_rx) = mpsc::channel(1);
+    let mut worker = WeakShareWorker::new(
+        events_rx,
+        fetch_rx,
+        pool.clone(),
+        chain_store_handle,
+        Arc::new(validator),
+        Arc::new(RwLock::new(PplnsWindow::default())),
+        swarm_tx,
+    );
+
+    let kept = test_weak_share_on(BlockHash::from_byte_array([1; 32]), 1);
+    let kept_hash = kept.pow_hash();
+    let expired = test_weak_share_on(BlockHash::from_byte_array([2; 32]), 2);
+    let expired_hash = expired.pow_hash();
+    pool.hold(kept, WeakShareSource::Local);
+    pool.hold_for_retry(expired, WeakShareSource::Local, 1_000, None);
+    worker.fetch.held(kept_hash);
+    worker.fetch.held(expired_hash);
+
+    // Expire the old hold (held_parents runs expire_held).
+    let _ = pool.held_parents();
+    assert!(pool.holds(&kept_hash));
+    assert!(!pool.holds(&expired_hash));
+    worker.dispatch_fetches(Vec::new()).await;
+
+    let peer = PeerId::random();
+    worker
+        .on_fetch(WeakFetchEvent::Announced {
+            peer,
+            hashes: vec![kept_hash, expired_hash],
+        })
+        .await;
+    match swarm_rx.try_recv() {
+        Ok(SwarmSend::Request(target, Message::GetData(GetData::WeakShare(hash)))) => {
+            assert_eq!(target, peer);
+            assert_eq!(hash, expired_hash, "expired hold must be fetched again");
+        }
+        other => panic!("expected GetData for expired weak share, got {other:?}"),
+    }
+    assert!(
+        swarm_rx.try_recv().is_err(),
+        "live hold must not be fetched again"
+    );
+
+    // Evict a flooder's hold while keeping `kept` (owned by Local).
+    let flooder = WeakShareSource::Peer(PeerId::random());
+    let evicted = test_weak_share_on(BlockHash::from_byte_array([3; 32]), 0);
+    let evicted_hash = evicted.pow_hash();
+    let template = evicted.clone();
+    pool.hold(evicted, flooder);
+    worker.fetch.held(evicted_hash);
+    for nonce in 1..=crate::shares::weak_pool::MAX_HELD_WEAK_SHARES as u32 {
+        let mut parent = [0u8; 32];
+        parent[..4].copy_from_slice(&nonce.to_le_bytes());
+        let mut weak_share = template.clone();
+        weak_share.header.prev_share_blockhash = BlockHash::from_byte_array(parent);
+        weak_share.header.bitcoin_header.nonce = nonce;
+        pool.hold(weak_share, flooder);
+    }
+    assert!(pool.holds(&kept_hash));
+    assert!(!pool.holds(&evicted_hash));
+    worker.dispatch_fetches(Vec::new()).await;
+
+    worker
+        .on_fetch(WeakFetchEvent::Announced {
+            peer,
+            hashes: vec![kept_hash, evicted_hash],
+        })
+        .await;
+    match swarm_rx.try_recv() {
+        Ok(SwarmSend::Request(target, Message::GetData(GetData::WeakShare(hash)))) => {
+            assert_eq!(target, peer);
+            assert_eq!(hash, evicted_hash, "evicted hold must be fetched again");
+        }
+        other => panic!("expected GetData for evicted weak share, got {other:?}"),
+    }
+    assert!(
+        swarm_rx.try_recv().is_err(),
+        "live hold must still not be fetched again"
+    );
+}
