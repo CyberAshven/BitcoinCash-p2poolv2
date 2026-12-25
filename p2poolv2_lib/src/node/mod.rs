@@ -2479,7 +2479,7 @@ mod tests {
         let ip: Multiaddr = "/ip4/93.184.216.34/tcp/6884".parse().unwrap();
         assert_eq!(proxy.get(), None);
         assert!(!node.outgoing_peer_target.reachable().allows(&address));
-        assert!(seeds.relay_route().is_err());
+        assert!(seeds.announce_route().is_err());
         assert!(node.onion_only, "an onlynet without IPv4 and IPv6");
 
         node.onion_service_up(address.clone());
@@ -2487,7 +2487,7 @@ mod tests {
         assert_eq!(proxy.get().as_deref(), Some(socks_port));
         assert!(node.outgoing_peer_target.reachable().allows(&address));
         assert!(!node.outgoing_peer_target.reachable().allows(&ip));
-        assert_eq!(seeds.relay_route(), Ok(Some(socks_port.to_string())));
+        assert_eq!(seeds.announce_route(), Ok(Some(socks_port.to_string())));
         assert_eq!(seeds.addresses(std::slice::from_ref(&address)).len(), 1);
 
         node.listen_port = Some(6884);

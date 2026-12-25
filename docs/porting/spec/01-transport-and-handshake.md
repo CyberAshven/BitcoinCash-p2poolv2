@@ -295,8 +295,8 @@ is not needed to connect.
 
 | Item | Value | Source |
 |---|---|---|
-| Event kind | 30078 (NIP-78 app data) | `APP_DATA_KIND`, `lib/node/nostr_seeds.rs:66` |
-| `d` tag | `p2poolv2/bch-<network>/<hex>`, `<hex>` the first 8 bytes (16 hex characters) of SHA-256 of the network prologue | `announcement_tag`, `lib/node/nostr_seeds.rs:213`; network name `bitcoin_cash_name`, `:715` |
+| Event kind | 30078 (NIP-78 app data) | `APP_DATA_KIND`, `lib/node/nostr_seeds.rs:68` |
+| `d` tag | `p2poolv2/bch-<network>/<hex>`, `<hex>` the first 8 bytes (16 hex characters) of SHA-256 of the network prologue | `announcement_tag`, `lib/node/nostr_seeds.rs:215`; network name `bitcoin_cash_name`, `:715` |
 | Proof of work | 16 bits (NIP-13) | `MIN_POW_BITS`, `:71` |
 | Lifetime | 3 hours (NIP-40 `expiration`), republished every hour | `ANNOUNCEMENT_LIFETIME`, `:75`; `ANNOUNCE_EVERY`, `:78` |
 | Signing key | Derived from the node's ed25519 key | `NOSTR_KEY_TAG`, `:113`; `nostr_keys` |

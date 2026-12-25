@@ -206,10 +206,9 @@ set up by hand or the one the control port made:
   routable listen address its external one, as Bitcoin Cash Node with
   `-discover=0`.
 - Identify sends no listen addresses, only the onion one.
-- It announces on Nostr only when it reaches the relays through Tor, as a
-  node that opens no clearnet connection of its own does (`onlynet` without
-  IPv4 and IPv6, or `proxy_clearnet`, below). A relay it reached directly
-  would see its IP beside its onion address, so then it does not announce.
+- It announces on Nostr only through Tor: a relay it reached directly would
+  see its IP beside its onion address. Without a Tor proxy it does not
+  announce.
 
 Listen on `127.0.0.1`, so only Tor reaches the node. `onion_only` governs what
 the node announces, not what it dials: without `onlynet` or
@@ -272,11 +271,10 @@ fails. In `dial_peers`, name a peer by its onion address if it has one.
 - `onlynet` without `"ipv4"` and `"ipv6"` turns `onion_only` on: Bitcoin
   Cash Node advertises no address on a network it does not reach (`AddLocal`
   in `src/net.cpp`). `onion_only` alone limits no dial.
-- A node that opens no clearnet connection of its own reaches its Nostr
-  relays through Tor, so an onion-only one announces its onion address
-  there: the relay sees a Tor exit. An `onion_only` node that dials
-  clearnet directly also reaches the relays directly, and announces nothing
-  on Nostr.
+- A node that opens no clearnet connection of its own, or announces no IP
+  address, reaches its Nostr relays through Tor: the relay sees a Tor exit
+  beside the onion address. An `onion_only` node without a Tor proxy
+  announces nothing on Nostr.
 - Onion peers become reachable once the control port has made the service,
   through `127.0.0.1:9050`, only if `onlynet` allows onion, and a node whose
   `onlynet` leaves onion out makes no onion service. Here the node differs
@@ -385,11 +383,17 @@ announcement but not forge one.
 - **Who announces:** a node with an `external_address`, an onion service
   made through the Tor control port or an I2P session that accepts peers,
   and `nostr_announce` on (the default).
-  An onion-only node announces only when it reaches the relays through Tor,
-  as a node that opens no clearnet connection of its own does. It publishes
-  those addresses, each ending in its peer ID, every hour, and again, at
-  most once a minute, when its onion service or I2P address comes up, or
-  goes away while it has another address to announce.
+  It publishes those addresses, each ending in its peer ID, every hour, and
+  again, at most once a minute, when its onion service or I2P address comes
+  up, or goes away while it has another address to announce.
+- **Through Tor:** a node with a Tor proxy that announces no IP address
+  reaches the relays through it, so no relay sees its IP beside its onion or
+  I2P address. Some relays refuse Tor: on 25 December 2026 three of the six
+  default relays took a connection from it. A look-up names no address, so a
+  node that dials IP addresses itself asks the relays directly when none
+  answers through Tor. An announcement never goes that way. A node whose
+  `external_address` is an IP address reaches the relays directly: the
+  announcement shows that address anyway.
 - **What:** one NIP-78 app-data event (kind 30078) per node and network,
   signed with a key derived from the node key. Its `d` tag is
   `p2poolv2/<chain>-<network>/<hash>`, the hash of the node's protocol

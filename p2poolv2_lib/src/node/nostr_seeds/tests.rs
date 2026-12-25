@@ -48,6 +48,8 @@ fn seeds(own: &libp2p::identity::Keypair, relays: Vec<String>, accept_local: boo
         reachable: address_filter::Reachable::from_config(&NetworkConfig::default()),
         onion_proxy: None,
         relay_proxy: None,
+        looks_up_directly: true,
+        announces_directly: true,
     }
 }
 
@@ -654,14 +656,19 @@ async fn an_onion_only_node_announces_on_nostr_only_through_tor() {
     config.network.onion_only = true;
     let onion_proxy = OnionProxy::new(None);
 
-    let direct = from_config(&config, &key, protocol, Some(&onion_proxy))
-        .unwrap()
-        .unwrap();
-    assert_eq!(direct.relay_route(), Ok(None));
+    let without_tor = from_config(&config, &key, protocol, None).unwrap().unwrap();
+    assert_eq!(without_tor.look_up_route(), Ok(None));
     assert!(
-        direct.addresses(std::slice::from_ref(&onion)).is_empty(),
+        without_tor
+            .addresses(std::slice::from_ref(&onion))
+            .is_empty(),
         "relays reached directly"
     );
+    let waits_for_tor = from_config(&config, &key, protocol, Some(&onion_proxy))
+        .unwrap()
+        .unwrap();
+    assert_eq!(waits_for_tor.look_up_route(), Ok(None));
+    assert!(waits_for_tor.announce_route().is_err());
 
     config.network.onion_only = false;
     config.network.onlynet = Some(vec![PeerNetwork::Onion]);
@@ -673,7 +680,7 @@ async fn an_onion_only_node_announces_on_nostr_only_through_tor() {
         vec![with_peer(onion.clone(), key.public().to_peer_id())]
     );
     assert!(
-        through_tor.relay_route().is_err(),
+        through_tor.look_up_route().is_err() && through_tor.announce_route().is_err(),
         "no Tor proxy before the onion service is up"
     );
     through_tor.pow_bits = TEST_POW_BITS;
@@ -711,4 +718,84 @@ async fn an_onion_only_node_announces_on_nostr_only_through_tor() {
         announced,
         vec![with_peer(onion, key.public().to_peer_id()).to_string()]
     );
+}
+
+/// A node that dials every network and announces only its onion address
+/// reaches the relays through Tor, so none sees its IP beside the address.
+#[tokio::test]
+async fn a_node_with_only_an_onion_address_announces_through_tor() {
+    let (url, _relay) = spawn_relay().await;
+    let relay_address: SocketAddr = url.trim_start_matches("ws://").parse().unwrap();
+    let mut tor = TestSocksProxy::start(Some(relay_address), true).await;
+    let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
+    config.network.nostr_relays = vec!["ws://relay.invalid:7447".to_string()];
+    config.network.tor_proxy = Some(tor.address.clone());
+    config.network.external_address =
+        Some("/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884".to_string());
+    assert!(config.network.dials_clearnet_directly());
+    let proxy = OnionProxy::new(config.network.tor_proxy.clone());
+
+    let mut own = from_config(
+        &config,
+        &node_key(),
+        "/p2pool/test/sample/1.0.0",
+        Some(&proxy),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(own.look_up_route(), Ok(Some(tor.address.clone())));
+    own.pow_bits = TEST_POW_BITS;
+    let (_run_time, receiver) = watch::channel(Vec::new());
+    let announcer = spawn_announcer(Arc::new(own), receiver);
+    let request = tor.next_request().await;
+    announcer.abort();
+    assert_eq!(request.host, "relay.invalid".as_bytes());
+}
+
+/// An announced IP address is in the open, so such a node reaches every relay
+/// directly, those that refuse Tor too.
+#[test]
+fn a_node_that_announces_an_ip_reaches_the_relays_directly() {
+    let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
+    config.network.nostr_relays = vec!["ws://relay.invalid:7447".to_string()];
+    config.network.tor_proxy = Some("127.0.0.1:9050".to_string());
+    config.network.external_address = Some("/ip4/93.184.216.34/tcp/6884".to_string());
+    let proxy = OnionProxy::new(config.network.tor_proxy.clone());
+    let own = from_config(
+        &config,
+        &node_key(),
+        "/p2pool/test/sample/1.0.0",
+        Some(&proxy),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(own.look_up_route(), Ok(None));
+    assert_eq!(own.announce_route(), Ok(None));
+}
+
+/// When no relay answers through Tor, a node that dials IP addresses itself
+/// asks them directly, and one that does not finds nobody.
+#[tokio::test]
+async fn a_look_up_asks_directly_when_no_relay_answers_through_tor() {
+    let (url, _relay) = spawn_relay().await;
+    let other = libp2p::identity::Keypair::generate_ed25519();
+    let address = with_peer(
+        "/ip4/127.0.0.1/tcp/6884".parse().unwrap(),
+        other.public().to_peer_id(),
+    );
+    let event = sign_announcement(
+        &nostr_keys(&other).unwrap(),
+        TAG,
+        std::slice::from_ref(&address),
+        unix_now(),
+        TEST_POW_BITS,
+    );
+    publish(&url, None, &event).await.unwrap();
+
+    let own = libp2p::identity::Keypair::generate_ed25519();
+    let mut own = seeds(&own, vec![url], true);
+    own.relay_proxy = Some(OnionProxy::new(Some("127.0.0.1:1".to_string())));
+    assert_eq!(own.look_up(&HashSet::new()).await, Ok(vec![address]));
+    own.looks_up_directly = false;
+    assert_eq!(own.look_up(&HashSet::new()).await, Ok(Vec::new()));
 }

@@ -67,10 +67,10 @@ listen_address = "/ip4/0.0.0.0/tcp/6886"
 # listen_onion and listen_i2p make. The node then takes no
 # address from what peers observe, never makes a listen address its
 # external one and sends no listen addresses through Identify; an IP
-# external_address stops it at start. It announces on Nostr only when it
-# reaches the relays through Tor (onlynet = ["onion"] or proxy_clearnet):
-# a relay reached directly would see its IP beside the onion address. It
-# only announces: without onlynet or proxy_clearnet, its dials to IP
+# external_address stops it at start. It announces on Nostr only through
+# Tor (tor_proxy, or the onion service listen_onion makes): a relay reached
+# directly would see its IP beside the onion address. onion_only governs
+# what is announced: without onlynet or proxy_clearnet, its dials to IP
 # addresses, from dial_peers, the outgoing target or Kademlia, still go out
 # directly and show those peers its IP. An onlynet without "ipv4" and
 # "ipv6" turns it on.

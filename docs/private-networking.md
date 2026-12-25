@@ -171,7 +171,7 @@ address there is a peer over Tor or I2P.
 | No I2P address in the log | No SAM bridge at `i2p_sam`, or the router is still joining the network (wait a few minutes). |
 | I2P or onion peers never connect | `dial_timeout_secs` too low: set 60 or more. |
 | `Nostr is off: this node opens no clearnet connection ...` | An onion- or I2P-only node without `tor_proxy`: add it, or use `dial_peers`. |
-| `Not announcing on Nostr: an onion-only node that reaches the relays directly ...` | `onion_only = true` with clearnet dials: the relay would see your IP beside your onion address. Use `onlynet` instead. |
+| `Not announcing on Nostr: without a Tor proxy ...` | `onion_only = true` and no Tor: the relays would see your IP beside your onion or I2P address. Set `tor_proxy`, or let the node make its onion service. |
 
 ## Questions
 
@@ -180,9 +180,9 @@ address there is a peer over Tor or I2P.
 anyone who dials it anyway. Encrypted Nostr messages (NIP-44, NIP-17
 private messages, NIP-59 gift wraps) are for content meant for one reader;
 an announcement is meant for every reader, so they would hide nothing. What
-needs hiding is your IP from the relay, and a node with no clearnet
-connections reaches relays only through Tor. A node that only reads tells
-its relays that it is a P2Pool node, nothing more.
+needs hiding is your IP from the relay, so a node with a Tor proxy that
+announces no IP address reaches its relays through Tor. A node that only
+reads tells its relays that it is a P2Pool node, nothing more.
 
 **Can a relay lie?** It can drop an announcement but not forge one: each is
 signed with a key derived from the node's identity. A node also checks the

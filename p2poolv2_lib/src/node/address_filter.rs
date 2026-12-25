@@ -98,6 +98,14 @@ fn is_ipv6_global(ip: &std::net::Ipv6Addr) -> bool {
     true
 }
 
+/// Whether `address` is an onion or I2P address, which shows no IP.
+pub(crate) fn is_onion_or_i2p(address: &Multiaddr) -> bool {
+    matches!(
+        address.iter().next(),
+        Some(Protocol::Onion3(_) | Protocol::Garlic32(_))
+    )
+}
+
 /// Returns true if the multiaddr contains a globally routable IP address.
 /// Rejects loopback, private, link-local, and unspecified addresses.
 pub fn is_routable_multiaddr(address: &Multiaddr) -> bool {
@@ -171,11 +179,7 @@ impl Reachable {
     /// (`proxy_clearnet`). Most exits refuse the ports pool nodes listen on,
     /// so an onion or I2P address, which needs none, goes before such a one.
     pub(crate) fn needs_an_exit(self, address: &Multiaddr) -> bool {
-        self.clearnet_through_tor
-            && !matches!(
-                address.iter().next(),
-                Some(Protocol::Onion3(_) | Protocol::Garlic32(_))
-            )
+        self.clearnet_through_tor && !is_onion_or_i2p(address)
     }
 }
 

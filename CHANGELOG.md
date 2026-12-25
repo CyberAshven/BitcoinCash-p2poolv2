@@ -609,6 +609,12 @@ genesis re-pin.
 
 ### Changed
 
+- A node with a Tor proxy that announces no IP address reaches its Nostr
+  relays through Tor, so no relay sees its IP beside its onion or I2P
+  address. Before, only a node without clearnet connections did. An
+  `onion_only` node that dials IP peers directly now announces itself too.
+  Look-ups go to the relays directly when none answers through Tor, except
+  on a node that opens no clearnet connection of its own.
 - The fork's licence is recorded where tools read it: a root `LICENSE`
   holds the AGPL-3.0 text, every crate's `Cargo.toml` and the Docker images
   say `AGPL-3.0-or-later`, and the fork's own source files carry the
