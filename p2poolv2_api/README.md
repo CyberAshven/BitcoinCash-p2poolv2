@@ -17,6 +17,15 @@ section, every request must include a valid `Authorization: Basic
 <base64(user:password)>` header. If no credentials are configured,
 all endpoints are accessible without authentication.
 
+On a public node (`public_dashboard`) anyone reads the dashboard and the
+share chain routes. The node's own routes answer only the login:
+`/metrics`, `/blocked_ips`, `/jd_prepare`, `/share_transaction`,
+`/out_of_band`, `/out_of_band/quote`, `/dashboard/signin` and
+`/dashboard/transaction/send`. While no login is configured they answer
+nobody (`403`), since nobody can show that the node is theirs. Where only
+its operator reaches a node, `public_dashboard` stays off and no login is
+needed for anything.
+
 The WebSocket endpoint (`/ws`) uses a query parameter for
 authentication instead of the `Authorization` header. Pass
 `?token=<base64(user:password)>` when connecting. Make sure the token
@@ -27,13 +36,11 @@ configured on the server, the token parameter is not required.
 Use the `p2poolv2_cli gen-auth` command to generate a salted HMAC
 token suitable for the config file.
 
-A `401` carries `WWW-Authenticate: Basic` only when the request already
-sent an `Authorization` header, or asks for `/dashboard/transaction/send`,
-and is not marked with `X-Requested-With`. A browser navigating to any other
-protected page with no
-saved login lands on the bare `401` body without the native login
-dialog, and the WASM dashboard's marked probes stay silent and drive
-their own `unauthorized` indicator.
+A `401` carries `WWW-Authenticate: Basic`, so that a browser shows its login
+prompt, when a person opened the address in a browser (the request accepts
+`text/html`) and when the request carried a wrong login. Any other request
+gets the bare `401`, and so does one marked with `X-Requested-With`: the WASM
+dashboard's probes stay silent and drive their own `unauthorized` indicator.
 
 ## Endpoints
 
@@ -445,9 +452,6 @@ consensus allows but default relay refuses. The node's out-of-band service
 checks it, prices it and mines it in the node's templates for its own fee
 (`docs/out-of-band/`). Always behind the login, also on a node whose share
 chain pages are public: whoever has it sends with the node's own mining key.
-A public node without a login of its own answers this route, the quote and
-`GET /out_of_band` with 403 for everyone, since nobody can show that it is
-theirs.
 
 **Request:**
 
@@ -638,6 +642,8 @@ HTTP status codes used:
 - `401` -- Unauthorized (missing or invalid credentials); the Basic
   challenge follows only the conditions in
   [Authentication](#authentication)
+- `403` -- One of the node's own routes, on a public node with no login
+  configured ([Authentication](#authentication))
 - `500` -- Internal server error
 - `503` -- Not ready yet (for example the PPLNS window is still loading)
 

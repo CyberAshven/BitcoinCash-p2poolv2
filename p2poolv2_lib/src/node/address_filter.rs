@@ -123,6 +123,9 @@ pub(crate) struct Reachable {
     onion_allowed: bool,
     onion: bool,
     i2p: bool,
+    /// Whether IP addresses and host names are dialed through Tor too
+    /// (`proxy_clearnet`).
+    clearnet_through_tor: bool,
 }
 
 impl Reachable {
@@ -135,6 +138,7 @@ impl Reachable {
             onion_allowed: config.onlynet_allows(PeerNetwork::Onion),
             onion: config.dials(PeerNetwork::Onion),
             i2p: config.dials(PeerNetwork::I2p),
+            clearnet_through_tor: config.proxy_clearnet,
         }
     }
 
@@ -161,6 +165,17 @@ impl Reachable {
             Some(Protocol::Garlic32(_)) => self.i2p,
             _ => false,
         }
+    }
+
+    /// Whether the node dials `address` through a Tor exit
+    /// (`proxy_clearnet`). Most exits refuse the ports pool nodes listen on,
+    /// so an onion or I2P address, which needs none, goes before such a one.
+    pub(crate) fn needs_an_exit(self, address: &Multiaddr) -> bool {
+        self.clearnet_through_tor
+            && !matches!(
+                address.iter().next(),
+                Some(Protocol::Onion3(_) | Protocol::Garlic32(_))
+            )
     }
 }
 
@@ -280,6 +295,26 @@ mod tests {
     fn test_rejects_loopback() {
         let addr: Multiaddr = "/ip4/127.0.0.1/tcp/6884".parse().unwrap();
         assert!(!is_routable_multiaddr(&addr));
+    }
+
+    /// Only a node that dials clearnet through Tor needs an exit, and not
+    /// for an onion address.
+    #[test]
+    fn test_tells_which_addresses_need_a_tor_exit() {
+        let through_tor = |proxy_clearnet| {
+            Reachable::from_config(&NetworkConfig {
+                tor_proxy: Some("127.0.0.1:9050".to_string()),
+                proxy_clearnet,
+                ..NetworkConfig::default()
+            })
+        };
+        let at = |address: &str| address.parse::<Multiaddr>().unwrap();
+        for clearnet in ["/ip4/8.8.8.8/tcp/6884", "/dns4/pool.example.com/tcp/6884"] {
+            assert!(through_tor(true).needs_an_exit(&at(clearnet)));
+            assert!(!through_tor(false).needs_an_exit(&at(clearnet)));
+        }
+        let onion = "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884";
+        assert!(!through_tor(true).needs_an_exit(&at(onion)));
     }
 
     #[test]

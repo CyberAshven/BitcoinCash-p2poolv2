@@ -295,12 +295,12 @@ is not needed to connect.
 
 | Item | Value | Source |
 |---|---|---|
-| Event kind | 30078 (NIP-78 app data) | `APP_DATA_KIND`, `lib/node/nostr_seeds.rs:65` |
-| `d` tag | `p2poolv2/bch-<network>/<hex>`, `<hex>` the first 8 bytes (16 hex characters) of SHA-256 of the network prologue | `announcement_tag`, `lib/node/nostr_seeds.rs:212`; network name `:716`-`718` |
-| Proof of work | 16 bits (NIP-13) | `MIN_POW_BITS`, `:70` |
-| Lifetime | 3 hours (NIP-40 `expiration`), republished every hour | `ANNOUNCEMENT_LIFETIME`, `:74`; `ANNOUNCE_EVERY`, `:77` |
-| Signing key | Derived from the node's ed25519 key | `NOSTR_KEY_TAG`, `:112`; `nostr_keys` |
-| Default relays | `wss://nos.lol`, `wss://relay.primal.net`, `wss://nostr.mom`, `wss://offchain.pub`, `wss://nostr.oxtr.dev`, `wss://relay.nostr.net` | `DEFAULT_NOSTR_RELAYS`, `p2poolv2_config/src/lib.rs:1732` |
+| Event kind | 30078 (NIP-78 app data) | `APP_DATA_KIND`, `lib/node/nostr_seeds.rs:66` |
+| `d` tag | `p2poolv2/bch-<network>/<hex>`, `<hex>` the first 8 bytes (16 hex characters) of SHA-256 of the network prologue | `announcement_tag`, `lib/node/nostr_seeds.rs:213`; network name `bitcoin_cash_name`, `:715` |
+| Proof of work | 16 bits (NIP-13) | `MIN_POW_BITS`, `:71` |
+| Lifetime | 3 hours (NIP-40 `expiration`), republished every hour | `ANNOUNCEMENT_LIFETIME`, `:75`; `ANNOUNCE_EVERY`, `:78` |
+| Signing key | Derived from the node's ed25519 key | `NOSTR_KEY_TAG`, `:113`; `nostr_keys` |
+| Default relays | `wss://nos.lol`, `wss://relay.primal.net`, `wss://nostr.mom`, `wss://offchain.pub`, `wss://nostr.oxtr.dev`, `wss://relay.nostr.net` | `DEFAULT_NOSTR_RELAYS`, `p2poolv2_config/src/lib.rs:1734` |
 
 For the chipnet prologue of section 2.5 the `d` tag works out to
 `p2poolv2/bch-chipnet/6d8b20f42915854a`. Each announced address ends in
@@ -472,7 +472,7 @@ The reference node applies libp2p's connection limits before any other
 behaviour sees a connection (`P2PoolBehaviour`, `limits` field first,
 `lib/node/behaviour/mod.rs:71`-`87`, `:136`-`142`). These are configuration
 values; the table gives the sample configuration, which equals
-`NetworkConfig::default` (`p2poolv2_config/src/lib.rs:1897`-`1942`).
+`NetworkConfig::default` (`p2poolv2_config/src/lib.rs:1899`-`1944`).
 
 | Limit | Sample value | Effect on a joining peer | Source |
 |---|---|---|---|
@@ -480,10 +480,10 @@ values; the table gives the sample configuration, which equals
 | `max_pending_outgoing` | 10 | The node's own dials in progress | `config.sample.toml:70` |
 | `max_established_incoming` | 128 | Inbound connections; a full node refuses new inbound peers | `config.sample.toml:74` |
 | `max_established_outgoing` | 50 | Outbound connections | `config.sample.toml:75` |
-| `max_established_per_peer` | 2 | Connections to one peer ID; two lets simultaneous dials both survive | `config.sample.toml:87`; `p2poolv2_config/src/lib.rs:1909`-`1914` |
-| `dial_timeout_secs` | 10 | Connection setup timeout, outbound and inbound | `config.sample.toml:94`; `p2poolv2_config/src/lib.rs:1921` |
+| `max_established_per_peer` | 2 | Connections to one peer ID; two lets simultaneous dials both survive | `config.sample.toml:87`; `p2poolv2_config/src/lib.rs:1911`-`1916` |
+| `dial_timeout_secs` | 10 | Connection setup timeout, outbound and inbound | `config.sample.toml:94`; `p2poolv2_config/src/lib.rs:1923` |
 | `max_requests_per_second` | 100 | Per-peer inbound request rate ([09](09-limits-and-anti-spam.md)) | `config.sample.toml:93` |
-| `target_outgoing_peers` | 16 | Outbound peers the node keeps; each is some node's inbound peer | `p2poolv2_config/src/lib.rs:1893`-`1895` |
+| `target_outgoing_peers` | 16 | Outbound peers the node keeps; each is some node's inbound peer | `p2poolv2_config/src/lib.rs:1895`-`1897` |
 
 A peer SHOULD keep one connection to each reference node and SHOULD NOT
 open more than two, the sample per-peer limit. Connections in excess of a

@@ -2,16 +2,6 @@
 
 limit_req_zone $binary_remote_addr zone=p2poolv2_api:10m rate={{ p2poolv2_nginx_rate_limit }};
 
-{% if p2poolv2_api_auth_user is defined and p2poolv2_api_auth_pass is defined %}
-# The node's login, which visitors read the dashboard with. The node also signs
-# transactions with its operator's mining key for whoever has it, so on those
-# routes everyone brings their own.
-map $uri $p2poolv2_api_login {
-    default "Basic {{ (p2poolv2_api_auth_user ~ ':' ~ p2poolv2_api_auth_pass) | b64encode }}";
-    "~^/(out_of_band(/quote)?$|dashboard/transaction)" $http_authorization;
-}
-{% endif %}
-
 server {
     listen 80;
     listen [::]:80;
@@ -26,10 +16,8 @@ server {
         limit_req_status 429;
         client_max_body_size {{ p2poolv2_nginx_max_body_size }};
 
-{% if p2poolv2_api_auth_user is defined and p2poolv2_api_auth_pass is defined %}
-        proxy_set_header Authorization $p2poolv2_api_login;
-{% endif %}
-
+        # The node takes whoever has its login for its operator, so a visitor's
+        # own login goes through and none is added.
         proxy_pass http://127.0.0.1:{{ p2poolv2_api_port }}/;
         proxy_http_version 1.1;
         proxy_set_header Host $host;

@@ -27,9 +27,9 @@ use bitcoin::BlockHash;
 use clap::Subcommand;
 use libp2p::{Multiaddr, PeerId};
 use p2poolv2_lib::address::bch_share::BchShareAddress;
-use p2poolv2_lib::config::{BitcoinCashNetwork, Chain};
+use p2poolv2_lib::config::{BitcoinCashNetwork, Chain, NetworkConfig};
 use p2poolv2_lib::node::one_shot_sender::{
-    NotTaken, Parcel, Patience, PoolRoute, ask_offer, seed_nodes, send,
+    NotTaken, Parcel, Patience, PoolRoute, ask_offer, nodes_through_tor, seed_nodes, send,
 };
 use p2poolv2_lib::out_of_band::envelope::{EnvelopeSettings, Note};
 use p2poolv2_lib::out_of_band::note::{Claim, Purpose, SignedClaim};
@@ -70,7 +70,7 @@ pub enum OutOfBandCommand {
         /// blocks ahead
         #[arg(long)]
         expiry: u32,
-        /// Sign a request for another miner to announce them with his own
+        /// Sign a request for another miner to announce them with their own
         /// key, so that the pool does not learn whose they are
         #[arg(long)]
         private: bool,
@@ -145,8 +145,9 @@ pub struct Way {
     #[arg(short, long, value_parser = super::bch_share_address::parse_network)]
     network: BitcoinCashNetwork,
     /// Pool node to go to, such as /ip4/203.0.113.5/tcp/6884 or
-    /// /onion3/<name>:6884. May be given more than once. The pool's DNS seeds
-    /// when omitted
+    /// /onion3/<name>:6884. May be given more than once. When omitted, the
+    /// pool's DNS seeds, and with --proxy also the nodes that announce an
+    /// onion address on Nostr
     #[arg(long, value_name = "ADDRESS")]
     node: Vec<String>,
     /// SOCKS5 proxy to go through, for Tor 127.0.0.1:9050. Each node is then
@@ -294,13 +295,18 @@ impl Way {
     /// The nodes to go to, enough of them for `visits`.
     async fn nodes(&self, visits: usize) -> Result<Vec<Multiaddr>, Box<dyn Error>> {
         if self.node.is_empty() {
-            let is_by_name = self.proxy.is_some();
-            let seeds = seed_nodes(self.network, is_by_name).await;
-            if seeds.is_empty() {
-                return Err("no pool node found by the DNS seeds: give one with --node".into());
+            let found = match &self.proxy {
+                Some(proxy) => {
+                    let relays = NetworkConfig::default().nostr_relays;
+                    let genesis = genesis(self.network)?;
+                    nodes_through_tor(self.network, genesis, relays, proxy, visits).await
+                }
+                None => seed_nodes(self.network).await,
+            };
+            if found.is_empty() {
+                return Err("no pool node found: give one with --node".into());
             }
-            let count = if is_by_name { visits } else { seeds.len() };
-            return Ok(seeds.into_iter().cycle().take(count).collect());
+            return Ok(found);
         }
         self.node
             .iter()
@@ -641,8 +647,9 @@ mod tests {
         let given = way(&["/ip4/203.0.113.5/tcp/6884"], None);
         assert_eq!(given.nodes(6).await.unwrap().len(), 1);
         assert!(way(&["203.0.113.5:6884"], None).nodes(6).await.is_err());
-        // A seed's name leads to another node each time.
-        let through_tor = way(&[], Some("127.0.0.1:9050"));
+        // No proxy listens there, so no relay names a node. A seed's name
+        // leads to another node each time.
+        let through_tor = way(&[], Some("127.0.0.1:1"));
         assert_eq!(through_tor.nodes(6).await.unwrap().len(), 6);
         let no_seeds = Way {
             network: BitcoinCashNetwork::Regtest,

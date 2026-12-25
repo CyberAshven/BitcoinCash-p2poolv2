@@ -16,10 +16,9 @@ p2poolv2_prometheus_listen_address: "127.0.0.1:9090"
 p2poolv2_prometheus_scrape_interval: "5s"
 p2poolv2_prometheus_retention: "30d"
 
-# Login for /metrics when the instance sets auth_user. Keep the password in
-# the vault.
-# p2poolv2_metrics_auth_user: "{{ vault_api_auth_user }}"
-# p2poolv2_metrics_auth_pass: "{{ vault_api_auth_pass }}"
+# The API login Prometheus reads /metrics with: the instance's own.
+p2poolv2_metrics_auth_user: "{{ p2poolv2_monitoring_target.api_auth_user | default('') }}"
+p2poolv2_metrics_auth_pass: "{{ p2poolv2_monitoring_target.api_auth_pass | default('') }}"
 
 # Grafana listens on loopback; the nginx role proxies it when
 # p2poolv2_grafana_domain is set.

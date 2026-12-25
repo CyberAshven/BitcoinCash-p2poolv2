@@ -157,7 +157,8 @@ Each entry of `p2poolv2_instances` takes these keys; the role's
 | `stratum_port` | Not supported: miners connect over Stratum V2 only, and the playbook stops on an instance that sets it. A Stratum V1 device mines through a Stratum V2 translator such as Pickaxe.
 | `sv2_authority_public_key`, `sv2_authority_secret_key`, `sv2_cert_validity_secs` | Optional Stratum V2 Noise encryption. Without the keys frames are unencrypted (localhost or LAN only). Keep the secret key in the vault.
 | `template_source`, `template_provider_address`, `template_provider_authority_public_key` | Optional: templates from a Stratum V2 Template Provider.
-| `public_dashboard`, `web_root` | Optional `[api]` settings: open the dashboard to anyone, serve a self-hosted frontend.
+| `api_auth_user`, `api_auth_pass`, `api_auth_token` | The API login, made with `p2poolv2_cli gen-auth`: yours on the dashboard, and the one Prometheus reads `/metrics` with. A public instance has to have it for either.
+| `public_dashboard`, `web_root` | Optional `[api]` settings: open the dashboard to anyone (on by default for the instance behind nginx), serve a self-hosted frontend.
 | `bitcoin_rpc_url`, `bitcoin_rpc_user`, `bitcoin_rpc_pass`, `zmq_endpoint` | The instance's BCHN.
 |===
 
@@ -191,7 +192,8 @@ Nginx is configured once per host (not per instance), Debian/Ubuntu only. The co
 - Optional redirect domains (e.g. a bare domain to a node subdomain)
 - Optional Grafana reverse proxy (set `p2poolv2_grafana_domain`)
 - TLS with Let's Encrypt certificates from `/etc/letsencrypt/live/<domain>/`
-- Basic auth header injection toward the API backend (derived from vault credentials), except on the routes that send transactions with the node's own mining key: `/out_of_band`, `/out_of_band/quote` and `/dashboard/transaction`. Set `public_dashboard` on the instance, so that visitors can send from the page "Get a transaction mined"
+- Visitors without a login: nginx adds none to their requests. `public_dashboard` is on for the instance it opens (the one whose `api_port` is the host's `p2poolv2_api_port`), so anyone reads its dashboard and can send from the page "Get a transaction mined"
+- Your own login, passed on: the Admin button on the dashboard asks for it. Only with it do the node's own routes answer, such as `/metrics` and `/blocked_ips`
 - Requests of up to 3 MB (`p2poolv2_nginx_max_body_size`), for the transactions sent from that page
 
 The role owns a single site, `p2poolv2.conf`, and leaves other sites on the host alone. To replace a hand-written site, list it in `p2poolv2_nginx_remove_sites`; it is removed only after `p2poolv2.conf` is in place. Every reload runs `nginx -t` first, so a broken config fails the play while nginx keeps serving the previous one.
@@ -205,8 +207,8 @@ Prometheus listens on `127.0.0.1:9090` and Grafana on `127.0.0.1:3000`; set
 link found blocks to a Bitcoin Cash explorer chosen by the node's network
 (mainnet: Blockchair, chipnet: chipnet.imaginary.cash). They have no instance
 selector, so Prometheus scrapes one instance: the first enabled one, or the
-one `p2poolv2_monitoring_instance` names. If that instance sets `auth_user`,
-set `p2poolv2_metrics_auth_user` and `p2poolv2_metrics_auth_pass` too.
+one `p2poolv2_monitoring_instance` names. It logs in with that instance's
+`api_auth_user` and `api_auth_pass`, which a public instance has to have.
 
 == Secrets
 
@@ -219,7 +221,7 @@ placeholders only.
 | Variable | Used for
 
 | `vault_bchn_rpc_user`, `vault_bchn_rpc_pass` | BCHN's RPC login
-| `vault_api_auth_user`, `vault_api_auth_pass`, `vault_api_auth_token` | API login, the nginx basic auth header, Prometheus' scrape login
+| `vault_api_auth_user`, `vault_api_auth_pass`, `vault_api_auth_token` | API login, Prometheus' scrape login
 | `vault_sv2_authority_secret_key` | Stratum V2 Noise authority key
 | `vault_grafana_admin_password` | Grafana's admin password
 |===
@@ -231,7 +233,7 @@ To generate an API auth token:
 p2poolv2_cli gen-auth <username> <password>
 ----
 
-Store the username, password, and resulting token in the vault. The nginx basic auth header and the Prometheus scrape credentials are derived from the username and password, so the token must be generated from the same pair.
+Store the username, password, and resulting token in the vault. Prometheus logs in with the username and password, so the token must be generated from the same pair.
 
 With several hosts, give each host its own BCHN RPC credentials in a per-host vault, `inventory/host_vars/<host>/vault.yml`, using the same key names (`vault_bchn_rpc_user`, `vault_bchn_rpc_pass`). Ansible loads a host's `host_vars` only for that host. Keep these keys out of `group_vars/all/vault.yml` so a missing host vault fails the run instead of silently using another host's credentials. Shared secrets (API auth, Grafana admin password) stay in `group_vars/all/vault.yml`. The `host_vars/` directory is gitignored.
 

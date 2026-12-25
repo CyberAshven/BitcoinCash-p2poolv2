@@ -30,13 +30,13 @@ vault_bchn_rpc_pass: "your_rpc_password"
 # Grafana admin password, set on every host running Grafana
 vault_grafana_admin_password: "your_grafana_admin_password"
 
-# API authentication (optional)
+# API login: the operator's, and the one Prometheus reads /metrics with
+# (user + pass). An instance needs it when nginx opens it to visitors and
+# Prometheus or its operator use its own routes.
 # Generate the auth_token with: p2poolv2_cli gen-auth <username> <password>
-# The nginx basic auth header and Prometheus' scrape login are derived from
-# user + pass.
-# vault_api_auth_user: "admin"
-# vault_api_auth_pass: "your_api_password"
-# vault_api_auth_token: "salt$password-hmac"
+vault_api_auth_user: "admin"
+vault_api_auth_pass: "your_api_password"
+vault_api_auth_token: "salt$password-hmac"
 
 # Stratum V2 authority secret key, in the Stratum V2 reference
 # implementation's text form. Make the key pair with an external tool;

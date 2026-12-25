@@ -3,6 +3,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
+use crate::node::nostr_seeds::tests::spawn_relay;
+use crate::node::nostr_seeds::{
+    MIN_POW_BITS, announcement_tag, nostr_keys, publish, sign_announcement, unix_now,
+};
 use crate::out_of_band::note::Purpose;
 use crate::out_of_band::offer::Offer;
 use crate::out_of_band::shelf::CHUNK_BYTES;
@@ -566,20 +570,62 @@ async fn a_node_is_asked_for_its_offer() {
     }
 }
 
-/// Through a proxy the seeds go by name, so that no name is looked up here.
+/// The nodes a visitor behind `proxy` goes to, for three visits.
+async fn through_tor(network: BitcoinCashNetwork, relays: Vec<String>, proxy: &str) -> Vec<String> {
+    let nodes = nodes_through_tor(network, BlockHash::all_zeros(), relays, proxy, 3).await;
+    nodes.iter().map(Multiaddr::to_string).collect()
+}
+
+/// Through a proxy the seeds go by name, so that no name is looked up here,
+/// and once for each visit.
 #[tokio::test]
 async fn seeds_go_by_name_through_a_proxy() {
     let network = BitcoinCashNetwork::Chipnet;
-    let names = seed_nodes(network, true).await;
-    assert!(!names.is_empty());
+    let names = through_tor(network, Vec::new(), "127.0.0.1:9050").await;
+    assert!(names.len() >= 3);
     let port = format!("/tcp/{}", network.default_p2p_port());
     for name in names {
-        let name = name.to_string();
         assert!(name.starts_with("/dns/") && name.ends_with(&port), "{name}");
     }
-    assert!(
-        seed_nodes(BitcoinCashNetwork::Regtest, true)
-            .await
-            .is_empty()
+    let regtest = through_tor(BitcoinCashNetwork::Regtest, Vec::new(), "127.0.0.1:9050").await;
+    assert!(regtest.is_empty());
+}
+
+/// Through Tor a visitor also finds the nodes that announce an onion address,
+/// goes to the seeds before them, and to none by its IP address.
+#[tokio::test]
+async fn through_tor_announced_onion_addresses_follow_the_seeds() {
+    let network = BitcoinCashNetwork::Chipnet;
+    let (url, _relay) = spawn_relay().await;
+    let relay_address = url.trim_start_matches("ws://").parse().unwrap();
+    let mut proxy = TestSocksProxy::start(Some(relay_address), true).await;
+    let prologue = network_prologue(
+        network.legacy_network(),
+        Chain::BitcoinCash,
+        BlockHash::all_zeros(),
     );
+    let node = Keypair::generate_ed25519();
+    let clearnet = "/ip4/1.2.3.4/tcp/6886".parse::<Multiaddr>().unwrap();
+    let onion = "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6886";
+    let onion = onion.parse::<Multiaddr>().unwrap();
+    let peer = node.public().to_peer_id();
+    let onion = onion.with_p2p(peer).unwrap();
+    let event = sign_announcement(
+        &nostr_keys(&node).unwrap(),
+        &announcement_tag("bch-chipnet", &prologue),
+        &[clearnet.with_p2p(peer).unwrap(), onion.clone()],
+        unix_now(),
+        MIN_POW_BITS,
+    );
+    publish(&url, None, &event).await.unwrap();
+
+    let relays = vec!["ws://relay.invalid:7447".to_string()];
+    let nodes = through_tor(network, relays, &proxy.address).await;
+    let is_name = |node: &&String| node.starts_with("/dns/");
+    assert!(is_name(&&nodes[0]));
+    assert_eq!(nodes.iter().filter(is_name).count(), 3);
+    let others: Vec<_> = nodes.iter().filter(|node| !is_name(node)).collect();
+    assert_eq!(others, [&onion.to_string()]);
+    let request = proxy.next_request().await;
+    assert_eq!(request.host, "relay.invalid".as_bytes());
 }

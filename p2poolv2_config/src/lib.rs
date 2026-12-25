@@ -1631,7 +1631,9 @@ pub struct NetworkConfig {
     /// then only listens, and it resolves no host name itself: DNS seeds are
     /// skipped and Nostr relays are reached through `tor_proxy`. The peers
     /// it dials see a Tor exit, so it takes no address from what they
-    /// observe, as `-proxy` sets `-discover=0`. Needs `tor_proxy`.
+    /// observe, as `-proxy` sets `-discover=0`. Most exits refuse the ports
+    /// of pool nodes, so a peer's onion address is dialed first. Needs
+    /// `tor_proxy`.
     #[serde(default)]
     pub proxy_clearnet: bool,
     /// The networks the node dials peers on, as Bitcoin Cash Node's
@@ -2034,9 +2036,9 @@ pub struct ApiConfig {
     /// chain routes (including `GET /peers` and a tokenless `/ws`
     /// connection) they read without the API's authentication, for a
     /// public node. The node's own routes (`/metrics`, `/blocked_ips`,
-    /// `/jd_prepare`) keep requiring `auth_user`, and peers' IP addresses
-    /// and ports are left out of `/peers` and the dashboard for a request
-    /// without that login; with no login configured, every request.
+    /// `/jd_prepare`) answer only a request with the login, and peers' IP
+    /// addresses and ports are left out of `/peers` and the dashboard for one
+    /// without it; with no login configured, for every request.
     #[serde(default)]
     pub public_dashboard: bool,
     /// A folder holding a self-hosted frontend's build, served for every

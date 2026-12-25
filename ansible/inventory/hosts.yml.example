@@ -33,9 +33,8 @@ all:
           # Nginx -- host-level config
           p2poolv2_domain: your-domain.example.com
           p2poolv2_redirect_domains: []
+          # The instance nginx opens to visitors, by its api_port
           p2poolv2_api_port: 46885
-          # p2poolv2_api_auth_user: "{{ vault_api_auth_user }}"
-          # p2poolv2_api_auth_pass: "{{ vault_api_auth_pass }}"
           # p2poolv2_grafana_domain: grafana.example.com
           # Site configs in sites-enabled to remove (e.g. ones being replaced)
           p2poolv2_nginx_remove_sites: []
@@ -51,8 +50,6 @@ all:
           # scrapes every enabled instance's /metrics on 127.0.0.1.
           p2poolv2_monitoring_enabled: true
           p2poolv2_grafana_admin_password: "{{ vault_grafana_admin_password }}"
-          # p2poolv2_metrics_auth_user: "{{ vault_api_auth_user }}"
-          # p2poolv2_metrics_auth_pass: "{{ vault_api_auth_pass }}"
 
           p2poolv2_instances:
             # --- Bitcoin Cash mainnet instance ---
@@ -85,6 +82,8 @@ all:
               # api_auth_user: "{{ vault_api_auth_user }}"
               # api_auth_pass: "{{ vault_api_auth_pass }}"
               # api_auth_token: "{{ vault_api_auth_token }}"
+              # Whether anyone may read the dashboard. Unset, only on the
+              # instance nginx opens to visitors
               # public_dashboard: true
               pool_signature: "P2Poolv2"
               # Stratum V2 Noise encryption (keys from an external tool):
@@ -111,8 +110,8 @@ all:
               zmq_endpoint: "tcp://127.0.0.1:28333"
               # api_hostname: "127.0.0.1"
               api_port: 46885
-              # api_auth_user: "{{ vault_api_auth_user }}"
-              # api_auth_pass: "{{ vault_api_auth_pass }}"
-              # api_auth_token: "{{ vault_api_auth_token }}"
+              api_auth_user: "{{ vault_api_auth_user }}"
+              api_auth_pass: "{{ vault_api_auth_pass }}"
+              api_auth_token: "{{ vault_api_auth_token }}"
               pool_signature: "P2Poolv2"
               # stats_dir: "/var/lib/p2poolv2/chipnet/stats"

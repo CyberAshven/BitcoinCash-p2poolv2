@@ -658,8 +658,8 @@ async fn test_miner_route_with_auth_reaches_the_handler() {
     assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
 }
 
-/// The Admin landing page sits with the node's own routes: a bare visit is
-/// a 401 with no challenge, the styled page comes with the login.
+/// The Admin landing page sits with the node's own routes: a script's visit is
+/// a bare 401, the styled page comes with the login.
 #[tokio::test]
 async fn test_signin_route_is_behind_the_api_login() {
     use tower::ServiceExt;

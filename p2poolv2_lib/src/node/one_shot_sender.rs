@@ -26,6 +26,7 @@ use super::messages::{
     BCH_MESSAGE_VERSION, BCH_MIN_MESSAGE_VERSION, HandshakeData, Message,
     OUT_OF_BAND_MESSAGE_VERSION,
 };
+use super::nostr_seeds::for_visitor;
 use super::onion::{OnionProxy, OnionTransport};
 use super::{SwarmSend, dns_or_tcp_transport, secured};
 use crate::config::{BitcoinCashNetwork, Chain};
@@ -43,6 +44,7 @@ use libp2p::swarm::SwarmEvent;
 use libp2p::tcp::Config as TcpConfig;
 use libp2p::tcp::tokio::Transport as TcpTransport;
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder};
+use std::collections::HashSet;
 use std::error::Error;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -152,16 +154,37 @@ impl Parcel {
     }
 }
 
-/// Nodes of the pool on `network`, from its DNS seeds: the addresses each
-/// lists, or `by_name` the seeds alone, for a proxy to look up. A name leads
-/// to another of its nodes on each visit.
-pub async fn seed_nodes(network: BitcoinCashNetwork, by_name: bool) -> Vec<Multiaddr> {
+/// Nodes of the pool on `network` for a visitor behind the Tor SOCKS port at
+/// `proxy`: the DNS seeds by name, for Tor to look up; then the nodes that
+/// announce an onion address on `relays` (Nostr's), which need no exit; then
+/// the seeds again, `visits` names in all, since a name leads to another of
+/// its nodes on each visit. The seeds go first because anyone can announce.
+pub async fn nodes_through_tor(
+    network: BitcoinCashNetwork,
+    genesis_hash: BlockHash,
+    relays: Vec<String>,
+    proxy: &str,
+    visits: usize,
+) -> Vec<Multiaddr> {
+    let protocol = network_prologue(network.legacy_network(), Chain::BitcoinCash, genesis_hash);
+    let announced = match for_visitor(network, &protocol, relays, proxy) {
+        Ok(relays) => relays.look_up(&HashSet::new()).await.unwrap_or_default(),
+        Err(why) => {
+            debug!("Cannot look pool nodes up on Nostr: {why}");
+            Vec::new()
+        }
+    };
+    let names = dns_seeds_for_bitcoin_cash(network).map_or_else(Vec::new, |seeds| seeds.names());
+    let more = visits.saturating_sub(names.len());
+    let again: Vec<Multiaddr> = names.iter().cloned().cycle().take(more).collect();
+    [names, announced, again].concat()
+}
+
+/// Nodes of the pool on `network`: the addresses its DNS seeds list.
+pub async fn seed_nodes(network: BitcoinCashNetwork) -> Vec<Multiaddr> {
     let Some(seeds) = dns_seeds_for_bitcoin_cash(network) else {
         return Vec::new();
     };
-    if by_name {
-        return seeds.names();
-    }
     let (found, mut dials) = mpsc::channel::<SwarmSend<()>>(1);
     spawn_dns_seed_dials(seeds, found);
     let mut nodes = Vec::new();

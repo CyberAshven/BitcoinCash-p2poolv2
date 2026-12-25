@@ -1128,7 +1128,7 @@ not to all in turn, and more keys for the same work change nothing.
 ## 13. Stratum: waiting for sync
 
 With `[stratum] wait_for_chain_sync = true`, the default
-(`p2poolv2_config/src/lib.rs:1975`, `default_wait_for_chain_sync`), the
+(`p2poolv2_config/src/lib.rs:1977`, `default_wait_for_chain_sync`), the
 stratum server does not open its ports until the node is current, checking
 once a second (`lib/stratum/server.rs:384`, `wait_for_chain_sync`; `:389`,
 `CHAIN_CURRENT_TIMEOUT`). It checks only at start: if the node later stops

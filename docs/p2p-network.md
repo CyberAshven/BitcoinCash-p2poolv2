@@ -249,6 +249,14 @@ dials see a Tor exit, so it takes no external address from what they
 observe, as `-proxy` sets `-discover=0` in Bitcoin Cash Node. Listen on
 `127.0.0.1` here too, unless peers should reach the node at its own address.
 
+Most of Tor's exits refuse ports 6881 to 6999, because BitTorrent uses them,
+and pool nodes listen on 6884, on chipnet on 6886: on 25 December 2026, 894 of
+3,009 exits allowed these two, about half by capacity. Tor picks one that
+does, so peers are reached at their IP addresses, but through fewer exits.
+Onion addresses need no exit. So with `proxy_clearnet` the node dials a peer's
+onion or I2P address first when it knows one, and its IP address when that
+fails. In `dial_peers`, name a peer by its onion address if it has one.
+
 **How the settings combine.** Each follows a setting of Bitcoin Cash Node:
 
 | Setting | Bitcoin Cash Node | What it decides |

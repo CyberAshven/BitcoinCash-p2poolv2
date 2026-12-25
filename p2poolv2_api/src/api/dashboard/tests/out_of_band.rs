@@ -215,18 +215,17 @@ async fn the_page_of_a_node_with_the_service_off_says_so() {
 #[tokio::test]
 async fn a_first_visit_to_the_form_asks_for_the_login() {
     let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
-    let (status, _, headers) = get_with(&state, FORM, public()).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(headers.contains_key(header::WWW_AUTHENTICATE));
+    let (status, _, headers) = get_with_headers(&state, FORM, public(), &[BROWSER]).await;
+    assert!(asks_for_the_login(status, &headers));
 }
 
 /// The guide and the overview link to it.
 #[tokio::test]
 async fn a_first_visit_to_the_page_of_a_private_node_asks_for_the_login() {
     let (state, _requests, _folders) = build_state_with_service(Some(LOGIN)).await;
-    let (status, _, headers) = get(&state, PAGE).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(headers.contains_key(header::WWW_AUTHENTICATE));
+    let web = WebOptions::default();
+    let (status, _, headers) = get_with_headers(&state, PAGE, web, &[BROWSER]).await;
+    assert!(asks_for_the_login(status, &headers));
 }
 
 #[tokio::test]
@@ -326,9 +325,9 @@ async fn an_unknown_way_is_refused() {
 async fn a_public_node_without_a_login_has_no_operator() {
     let (state, mut requests, _folders) = build_state_with_service(None).await;
     let body = format!("transactions={TRANSACTION}&way=local");
-    let (status, page, _) = post_form(&state, public(), &[], body).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(page.contains(r#"action="/dashboard/transaction""#));
+    let (status, answer, _) = post_form(&state, public(), &[], body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(answer.contains("This public node has no login"));
     assert!(requests.try_recv().is_err());
 }
 
@@ -337,9 +336,8 @@ async fn a_public_node_without_a_login_has_no_operator() {
 async fn a_public_node_without_a_login_does_not_read_the_operators_form() {
     let (state, _requests, _folders) = build_state_with_service(None).await;
     let app = routes(&state, public());
-    let (status, page, _) = post_to(app, FORM, &[], silence()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert!(page.contains(r#"action="/dashboard/transaction""#));
+    let (status, _, _) = post_to(app, FORM, &[], silence()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 /// It is told so before what it sends is read.

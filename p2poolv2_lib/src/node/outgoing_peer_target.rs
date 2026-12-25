@@ -493,16 +493,25 @@ impl OutgoingPeerTarget {
         let mut candidates: HashMap<NetworkGroup, Vec<(PeerId, &Multiaddr)>> =
             HashMap::with_capacity(self.known_peers.len());
         for (peer_id, known_peer) in ready_peers {
-            for address in &known_peer.addresses {
-                if let Some(group) = network_group(address)
-                    && !held_groups.contains(&group)
-                    && is_not_blocked(address, &self.blocked_ips)
-                {
-                    candidates
-                        .entry(group)
-                        .or_default()
-                        .push((*peer_id, address));
-                }
+            let mut usable: Vec<(NetworkGroup, &Multiaddr)> = known_peer
+                .addresses
+                .iter()
+                .filter_map(|address| Some((network_group(address)?, address)))
+                .filter(|(group, address)| {
+                    !held_groups.contains(group) && is_not_blocked(address, &self.blocked_ips)
+                })
+                .collect();
+            // Until a dial fails, one that needs no Tor exit goes first.
+            let needs_no_exit =
+                |(_, address): &(NetworkGroup, &Multiaddr)| !self.reachable.needs_an_exit(address);
+            if known_peer.failures == 0 && usable.iter().any(needs_no_exit) {
+                usable.retain(needs_no_exit);
+            }
+            for (group, address) in usable {
+                candidates
+                    .entry(group)
+                    .or_default()
+                    .push((*peer_id, address));
             }
         }
         let mut rng = thread_rng();
@@ -1139,6 +1148,37 @@ mod tests {
             network_group(&onion),
             Some(NetworkGroup::Onion(_))
         ));
+    }
+
+    /// A node that dials clearnet through Tor dials a peer's onion address
+    /// first, which needs no exit, and its IP address if it knows no other or
+    /// a dial failed.
+    #[tokio::test(start_paused = true)]
+    async fn test_dials_an_onion_address_when_clearnet_goes_through_tor() {
+        let config = NetworkConfig {
+            tor_proxy: Some("127.0.0.1:9050".to_string()),
+            proxy_clearnet: true,
+            ..NetworkConfig::default()
+        };
+        let mut target = OutgoingPeerTarget::new(&config, BlockedIps::default());
+        let ip: Multiaddr = "/ip4/1.2.3.4/tcp/6884".parse().unwrap();
+        let onion: Multiaddr =
+            "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884"
+                .parse()
+                .unwrap();
+        let peer = PeerId::random();
+        target.learn_addresses(peer, [&ip]);
+        let chosen = |target: &OutgoingPeerTarget| {
+            let dial = target.choose_candidate(&|_| false).expect("a known peer");
+            dial.address
+        };
+        assert_eq!(chosen(&target), ip);
+        target.learn_addresses(peer, [&ip, &onion]);
+        for _ in 0..64 {
+            assert_eq!(chosen(&target), onion);
+        }
+        target.known_peers.get_mut(&peer).unwrap().failures = 1;
+        assert!((0..64).any(|_| chosen(&target) == ip));
     }
 
     /// Without a `tor_proxy`, onion addresses count once the Tor control
