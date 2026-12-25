@@ -17,7 +17,7 @@ share and share transaction inside these messages are in
 [03](03-share-format.md); when each message is sent is in
 [08](08-sync-and-relay.md).
 
-Source of truth: commit `bbf040e3` (branch `alpha`). All paths are relative
+Source of truth: commit `a2580e1c` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding
@@ -266,7 +266,7 @@ The reference node answers with `Inventory` of kind 0 holding at most 500
 share hashes (`MAX_BLOCKS`, `handle_getblocks`,
 `lib/node/p2p_message_handlers/receivers/getblocks.rs:18`, `:24`). It never
 sends this request, and it ignores an `Inventory` that arrives as a
-response (`handle_response`, `lib/node/p2p_message_handlers/mod.rs:485`).
+response (`handle_response`, `lib/node/p2p_message_handlers/mod.rs:494`).
 
 ### 6.5 `ShareHeaders` (4) and `ShareHeadersWithBch` (10)
 
@@ -332,7 +332,7 @@ Decoder rules (`lib/node/messages.rs:558`-`578`):
 
 As a request this relays a new share; the reference node answers `Ack`
 before it handles the share (`handle_request`,
-`lib/node/p2p_message_handlers/mod.rs:159`-`196`). As the answer to
+`lib/node/p2p_message_handlers/mod.rs:159`-`197`). As the answer to
 `GetData` kind 0 it carries the share asked for, with every coinbase output
 and its weak shares whole, except that a body below the payout depth whose
 weak shares the server has pruned carries their summary instead
@@ -486,7 +486,7 @@ Encoder `lib/node/messages.rs:1008`-`1021`; decoder `:1100`-`1103`. The
 reference node returns the carried weak shares whose proof-of-work hashes
 were asked for, in the order the share carries them, and none when it does
 not hold the share's body
-(`lib/node/p2p_message_handlers/receivers/share_with_weak_hashes.rs:233`-`235`).
+(`lib/node/p2p_message_handlers/receivers/share_with_weak_hashes.rs:233`-`243`).
 
 ### 6.15 `ShareWithoutPayouts` (16)
 
@@ -631,7 +631,7 @@ answers as in section 4. It answers `GetData` kind 1 (transaction id) with
 `NotFound` sent as a request with `Ack` (`:97`-`99`), so neither leaves the
 requester waiting for its request timeout. It sends no response, and closes
 the stream, for any message that is not a request: `ShareHeaders`,
-`ShareHeadersWithBch`, `Ack`, `CarriedWeakShares` (`:311`-`313`). An
+`ShareHeadersWithBch`, `Ack`, `CarriedWeakShares` (`:311`-`314`). An
 `OutOfBand` message always gets one (section 6.16).
 
 The requester then sees its request fail. A compatible peer MUST NOT send
@@ -642,7 +642,7 @@ reference node hands a `WeakShare` or `NotFound` of kind 2 to its weak share
 fetcher, a `CarriedWeakShares` to the share waiting for it, an `OutOfBand` to
 its out-of-band notes, and the rest to `handle_response` (`dispatch_response`,
 `lib/node/request_response_handler/mod.rs:571`-`645`;
-`lib/node/p2p_message_handlers/mod.rs:418`-`488`), which ignores message
+`lib/node/p2p_message_handlers/mod.rs:423`-`499`), which ignores message
 types it does not expect.
 
 ## 8. Choosing the share message
@@ -702,7 +702,7 @@ refuses them (section 2, step 6).
 The frame limit is sized for the two largest legitimate messages: a Bitcoin
 Cash `ShareBlock` with a 1,000,000-byte coinbase, 200 KiB of share
 transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
-`lib/shares/validation/mod.rs:226`) and up to `WEAK_BYTES` (983,040 bytes,
+`lib/shares/validation/mod.rs:248`) and up to `WEAK_BYTES` (983,040 bytes,
 960 KiB, `lib/shares/weak.rs:112`) of weak shares; and a full
 `ShareHeaders` answer of 620 worst-case headers
 (`lib/node/messages.rs:25`-`38`). The tests

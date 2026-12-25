@@ -17,7 +17,7 @@ window in [07-pplns-accounting.md](07-pplns-accounting.md), message flows in
 [08-sync-and-relay.md](08-sync-and-relay.md), and buffer and rate limits in
 [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
 
-Source of truth: commit `12d51152` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
+Source of truth: commit `a2580e1c` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Outcomes and states
 
@@ -132,7 +132,7 @@ disconnect (section 1.1). A compatible peer MUST refuse to decode:
 Entry points: the request dispatcher for pushed shares
 (`lib/node/p2p_message_handlers/mod.rs:159`, `Message::ShareBlock`; `:198`
 and `:240` for the two compact forms) and `handle_response` for fetched ones
-(`lib/node/p2p_message_handlers/mod.rs:445`). Both reach
+(`lib/node/p2p_message_handlers/mod.rs:450`). Both reach
 `handle_share_block` (`lib/node/p2p_message_handlers/receivers/share_blocks.rs:48`).
 A pushed share is acknowledged with `Ack` before any check.
 

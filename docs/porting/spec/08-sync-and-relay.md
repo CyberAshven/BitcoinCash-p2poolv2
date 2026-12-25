@@ -15,7 +15,7 @@ outputs it does not have yet. Message layouts are in
 are in [05-validation.md](05-validation.md); the limits are summarised in
 [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
 
-Source of truth: commit `12d51152` (branch `alpha`). All paths are relative
+Source of truth: commit `a2580e1c` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Terms and what is protocol
@@ -347,9 +347,10 @@ Reference policy (`lib/node/request_response_handler/block_fetcher/mod.rs`):
   `requeue_for_retry`).
 - A peer **fails** a hash when the request is in flight to it and it
   answers `NotFound(Block)`, sends a copy that is not taken, or disconnects
-  (`lib/node/p2p_message_handlers/mod.rs:468`; `share_blocks.rs:222`,
-  `report_block_not_delivered`; `block_fetcher/mod.rs:365`,
-  `handle_block_not_delivered`; `:440`, `remove_peer_and_retry_its_blocks`).
+  (`lib/node/p2p_message_handlers/mod.rs:458` and `:481`,
+  `handle_response`; `share_blocks.rs:222`, `report_block_not_delivered`;
+  `block_fetcher/mod.rs:365`, `handle_block_not_delivered`; `:440`,
+  `remove_peer_and_retry_its_blocks`).
   From any other peer, a `NotFound` or a copy that is not taken changes
   nothing: a late answer to a request that already timed out, or a copy
   pushed by a peer that was never asked. The hash goes to the front of the
