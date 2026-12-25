@@ -605,6 +605,12 @@ impl NostrSeeds {
         }
     }
 
+    /// Enable Yggdrasil reachability once the host reports a local `200::/7`
+    /// address, unless `onlynet` leaves it out or `proxy_clearnet` is on.
+    pub(crate) fn set_yggdrasil_reachable(&mut self) {
+        self.reachable = self.reachable.with_yggdrasil();
+    }
+
     /// The networks this node dials now: onion too once its Tor proxy is
     /// set, unless `onlynet` leaves onion out.
     fn reachable(&self) -> address_filter::Reachable {
@@ -834,10 +840,11 @@ pub(crate) fn from_config(
             external_addresses.push(parsed);
         }
     }
-    // An announced IP address is there for the relays to read anyway.
+    // An announced IP address is there for the relays to read anyway; onion,
+    // I2P and Yggdrasil addresses do not reveal a clearnet IP.
     let announces_an_ip = external_addresses
         .iter()
-        .any(|address| !address_filter::is_onion_or_i2p(address));
+        .any(|address| !address_filter::is_non_clearnet_overlay(address));
     let relay_proxy = if dials_directly && announces_an_ip {
         None
     } else {

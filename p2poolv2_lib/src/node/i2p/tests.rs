@@ -616,6 +616,7 @@ async fn an_i2p_only_node_dials_i2p_through_the_session_alone() {
         BlockedIps::default(),
         None,
         Some(session),
+        false,
     );
     let opts = DialOpts {
         role: libp2p::core::Endpoint::Dialer,

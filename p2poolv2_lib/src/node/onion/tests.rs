@@ -124,6 +124,7 @@ async fn onion_only_refuses_clearnet_addresses_before_connecting() {
         BlockedIps::default(),
         Some(OnionProxy::new(network.tor_proxy.clone())),
         None,
+        false,
     );
     let dial_opts = DialOpts {
         role: Endpoint::Dialer,
@@ -177,6 +178,7 @@ async fn proxy_clearnet_sends_ip_and_name_dials_to_the_proxy() {
         BlockedIps::default(),
         Some(OnionProxy::new(network.tor_proxy.clone())),
         None,
+        false,
     );
     let dial_opts = DialOpts {
         role: Endpoint::Dialer,
@@ -251,6 +253,7 @@ async fn onion_only_dials_onions_once_the_control_port_proxy_is_set() {
         BlockedIps::default(),
         Some(onion_proxy.clone()),
         None,
+        false,
     );
     let dial_opts = DialOpts {
         role: Endpoint::Dialer,

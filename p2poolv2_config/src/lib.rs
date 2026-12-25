@@ -1707,18 +1707,17 @@ pub struct NetworkConfig {
     #[serde(default)]
     pub proxy_clearnet: bool,
     /// The networks the node dials peers on, as Bitcoin Cash Node's
-    /// `-onlynet`: any of `"ipv4"`, `"ipv6"`, `"onion"` and `"i2p"`. Unset,
-    /// it dials IPv4, IPv6, through a Tor proxy onion peers and through an
-    /// I2P SAM bridge (`i2p_sam`) I2P peers. A host name is
-    /// clearnet: `/dns4` is IPv4, `/dns6` IPv6, `/dns` either. With
-    /// `["onion"]`, `["i2p"]` or `["onion", "i2p"]` the node opens no
-    /// clearnet connection: its own TCP only listens, DNS seeds are skipped
-    /// and Nostr relays are reached through Tor, or not at all without it.
-    /// It then announces only onion and I2P addresses, as with
-    /// `onion_only`, since Bitcoin Cash Node advertises no address on a
-    /// network it does not reach. `"onion"` needs `tor_proxy`, or
-    /// `listen_onion`, whose service brings the default Tor SOCKS port, as
-    /// `-listenonion` does; `"i2p"` needs `i2p_sam`.
+    /// `-onlynet`: any of `"ipv4"`, `"ipv6"`, `"onion"`, `"i2p"` and
+    /// `"yggdrasil"`. Unset, it dials IPv4, IPv6, Yggdrasil (when this host
+    /// has a `200::/7` address), through a Tor proxy onion peers, and through
+    /// an I2P SAM bridge (`i2p_sam`) I2P peers. A host name is clearnet:
+    /// `/dns4` is IPv4, `/dns6` IPv6, `/dns` either. With `"onion"`, `"i2p"`
+    /// or `"yggdrasil"` alone (no `"ipv4"` or `"ipv6"`), the node opens no
+    /// clearnet connection, skips DNS seeds, and announces only addresses on
+    /// those non-clearnet networks (with `onion_only`, only onion and I2P).
+    /// `"onion"` needs `tor_proxy`, or `listen_onion`, whose service brings
+    /// the default Tor SOCKS port, as `-listenonion` does; `"i2p"` needs
+    /// `i2p_sam`.
     #[serde(default)]
     pub onlynet: Option<Vec<PeerNetwork>>,
     /// DNS seed hostnames that replace the built-in ones, so a new seed can
@@ -1777,6 +1776,10 @@ pub enum PeerNetwork {
     Onion,
     /// `/garlic32` addresses, dialed through the I2P SAM bridge `i2p_sam`.
     I2p,
+    /// `/ip6` addresses in Yggdrasil's `200::/7` range (nodes `200::/8`,
+    /// subnets `300::/8`), dialed directly when this host has a Yggdrasil
+    /// address.
+    Yggdrasil,
 }
 
 fn default_dns_seed() -> bool {
@@ -1940,6 +1943,7 @@ impl NetworkConfig {
                 PeerNetwork::Ipv4 | PeerNetwork::Ipv6 => true,
                 PeerNetwork::Onion => self.tor_proxy.is_some(),
                 PeerNetwork::I2p => self.i2p_sam.is_some(),
+                PeerNetwork::Yggdrasil => !self.proxy_clearnet,
             }
     }
 
@@ -1949,6 +1953,14 @@ impl NetworkConfig {
     /// reaches Nostr relays through Tor.
     pub fn dials_clearnet_directly(&self) -> bool {
         !self.proxy_clearnet && (self.dials(PeerNetwork::Ipv4) || self.dials(PeerNetwork::Ipv6))
+    }
+
+    /// Whether the node may open direct TCP sockets of its own: either for
+    /// clearnet IPv4/IPv6 or for Yggdrasil `200::/7` (when not proxying
+    /// everything through Tor).
+    pub fn dials_tcp_directly(&self) -> bool {
+        self.dials_clearnet_directly()
+            || (!self.proxy_clearnet && self.onlynet_allows(PeerNetwork::Yggdrasil))
     }
 
     /// Whether the node announces only onion and I2P addresses, never an
@@ -2818,8 +2830,8 @@ impl Config {
         }
         if network.onlynet.as_ref().is_some_and(Vec::is_empty) {
             return Err(config::ConfigError::Message(
-                "[network] onlynet lists no network: list \"ipv4\", \"ipv6\", \"onion\" or \"i2p\", or \
-                 leave it out to dial every network the node can reach"
+                "[network] onlynet lists no network: list \"ipv4\", \"ipv6\", \"onion\", \"i2p\" or \
+                 \"yggdrasil\", or leave it out to dial every network the node can reach"
                     .to_string(),
             ));
         }

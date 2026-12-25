@@ -35,6 +35,7 @@ pub mod validation_worker;
 mod weak_share_fetch;
 mod weak_share_fill;
 pub mod weak_share_worker;
+mod yggdrasil;
 pub use crate::config::Config;
 pub mod actor;
 pub mod messages;
@@ -202,16 +203,22 @@ fn base_transport(
     blocked_ips: BlockedIps,
     onion_proxy: Option<onion::OnionProxy>,
     i2p_session: Option<i2p::I2pSession>,
+    yggdrasil_active: bool,
 ) -> Boxed<TcpStream> {
     let mut reachable = address_filter::Reachable::from_config(network);
     if onion_proxy.is_some() {
         reachable = reachable.with_onion_proxy();
+    }
+    if yggdrasil_active {
+        reachable = reachable.with_yggdrasil();
     }
     let direct = if network.dials_clearnet_directly() {
         let tcp_for_dns_transport =
             blocked_ip_filtered_tcp(tcp_config.clone(), blocked_ips.clone(), reachable);
         let fallback_tcp = blocked_ip_filtered_tcp(tcp_config, blocked_ips.clone(), reachable);
         dns_or_tcp_transport(DnsTransport::system(tcp_for_dns_transport), fallback_tcp)
+    } else if reachable.allows_yggdrasil() {
+        blocked_ip_filtered_tcp(tcp_config, blocked_ips.clone(), reachable).boxed()
     } else {
         DialFilter::new(TcpTransport::new(tcp_config), |_: &Multiaddr| false).boxed()
     };
@@ -334,6 +341,14 @@ struct Node {
     /// address a peer observes is that of a Tor exit, so it takes none, as
     /// `-proxy` sets `-discover=0` in Bitcoin Cash Node.
     proxy_clearnet: bool,
+    /// This host's Yggdrasil address (`200::/7`), if detected at start.
+    local_yggdrasil: Option<std::net::Ipv6Addr>,
+    /// Whether the node advertises `local_yggdrasil` once an IPv6 listener
+    /// covers it (`!onion_only`, `onlynet` allows Yggdrasil, not proxied).
+    announce_yggdrasil: bool,
+    /// Whether `local_yggdrasil` has already been added as an external
+    /// address and pushed to `run_time_addresses`.
+    yggdrasil_advertised: bool,
     /// Cached TCP listen port extracted from config
     listen_port: Option<u16>,
     /// Whether kademlia bootstrap has been triggered at least once
@@ -408,10 +423,30 @@ impl Node {
         // Node, through Tor's default SOCKS port once Tor's control port has
         // made this node an onion service. A node that opens no clearnet
         // connection of its own reaches its Nostr relays through it too.
+        let local_yggdrasil = yggdrasil::local_yggdrasil_ip();
+        let yggdrasil_active = local_yggdrasil.is_some()
+            && !config.network.proxy_clearnet
+            && config
+                .network
+                .onlynet_allows(crate::config::PeerNetwork::Yggdrasil);
+        if config
+            .network
+            .onlynet
+            .as_ref()
+            .is_some_and(|networks| networks.contains(&crate::config::PeerNetwork::Yggdrasil))
+            && local_yggdrasil.is_none()
+        {
+            warn!(
+                "onlynet lists \"yggdrasil\", but this host has no Yggdrasil address (200::/7); Yggdrasil peers cannot be dialed until Yggdrasil is running"
+            );
+        }
         let mut onion_service = tor_control::OnionService::from_config(&config);
         let onion_proxy = (config.network.tor_proxy.is_some() || onion_service.is_some())
             .then(|| onion::OnionProxy::new(config.network.tor_proxy.clone()));
-        if !config.network.dials_clearnet_directly() && config.network.tor_proxy.is_none() {
+        if !config.network.dials_clearnet_directly()
+            && !yggdrasil_active
+            && config.network.tor_proxy.is_none()
+        {
             if onion_service.is_some() {
                 info!(
                     "This node opens no clearnet connection and has no tor_proxy: it dials peers and reaches its Nostr relays through the Tor SOCKS port at {} once the Tor control port has made it an onion service",
@@ -435,9 +470,12 @@ impl Node {
             );
         }
 
-        let nostr_seeds =
-            nostr_seeds::from_config(&config, &id_keys, &network_protocol, onion_proxy.as_ref())?
-                .map(Arc::new);
+        let mut nostr_seeds =
+            nostr_seeds::from_config(&config, &id_keys, &network_protocol, onion_proxy.as_ref())?;
+        if yggdrasil_active && let Some(seeds) = &mut nostr_seeds {
+            seeds.set_yggdrasil_reachable();
+        }
+        let nostr_seeds = nostr_seeds.map(Arc::new);
 
         let behavior = match P2PoolBehaviour::new(&id_keys, &config, genesis_hash) {
             Ok(behavior) => behavior,
@@ -477,6 +515,7 @@ impl Node {
                 blocked_ips.clone(),
                 onion_proxy.clone(),
                 i2p_session.clone(),
+                yggdrasil_active,
             ),
             &id_keys,
             &network_protocol,
@@ -517,9 +556,9 @@ impl Node {
             address_filter::extract_listen_port_from_list(&config.network.listen_address);
 
         // `onion_only`, or an `onlynet` without IPv4 and IPv6: Bitcoin Cash
-        // Node advertises no address on a network it does not reach.
+        // Node advertises no clearnet address on a network it does not reach.
         let onion_only = config.network.announces_no_clearnet();
-        if onion_only {
+        if config.network.onion_only {
             // Announcing an IP address would give away what an onion-only
             // node hides.
             for external_address in &config.network.external_address {
@@ -536,7 +575,25 @@ impl Node {
             info!(
                 "Onion-only: this node announces only onion and I2P addresses, takes none from peers' observations and hides its listen addresses"
             );
+        } else if onion_only {
+            let allowed = address_filter::Reachable::from_config(&config.network).with_yggdrasil();
+            for external_address in &config.network.external_address {
+                if let Ok(external_address) = external_address.parse::<Multiaddr>()
+                    && !allowed.allows(&external_address)
+                    && onion::onion3_target(&external_address).is_none()
+                    && i2p::garlic32_target(&external_address).is_none()
+                {
+                    return Err(format!(
+                        "external_address {external_address} is not on a network allowed by onlynet"
+                    )
+                    .into());
+                }
+            }
+            info!(
+                "Onion-only: this node announces only allowed non-clearnet addresses, takes none from peers' observations and hides its clearnet listen addresses"
+            );
         }
+        let announce_yggdrasil = yggdrasil_active && !config.network.onion_only;
         if config.network.proxy_clearnet {
             info!(
                 "proxy_clearnet: the peers this node dials see a Tor exit, so it takes no address from what they observe"
@@ -651,6 +708,9 @@ impl Node {
         let peer_reconnector = peer_reconnector::PeerReconnector::new(&config.network.dial_peers);
         let mut outgoing_peer_target =
             OutgoingPeerTarget::new(&config.network, blocked_ips.clone());
+        if yggdrasil_active {
+            outgoing_peer_target.set_yggdrasil_reachable();
+        }
         let peer_book_path = config.network.peer_book_file(&config.store.path);
         if let Some(path) = &peer_book_path {
             outgoing_peer_target.load_book(peer_book::load(path));
@@ -675,6 +735,9 @@ impl Node {
             observed_ipv6_confirmed: false,
             onion_only,
             proxy_clearnet: config.network.proxy_clearnet,
+            local_yggdrasil,
+            announce_yggdrasil,
+            yggdrasil_advertised: false,
             listen_port,
             has_bootstrapped_kad: false,
             dns_seeds,
@@ -1128,11 +1191,13 @@ impl Node {
                     self.start_onion_service();
                     self.start_i2p_session();
                 }
+                self.maybe_advertise_yggdrasil(&address);
                 // An onion-only node never announces an address it listens
                 // on, as Bitcoin Cash Node with -discover=0.
                 if !self.has_configured_external_address
                     && !self.onion_only
                     && address_filter::is_routable_multiaddr(&address)
+                    && self.outgoing_peer_target.reachable().allows(&address)
                 {
                     self.swarm.add_external_address(address.clone());
                     self.external_address_confirmed = true;
@@ -1414,6 +1479,37 @@ impl Node {
                 warn!("Failed to bootstrap Kademlia: {error}");
             }
         }
+    }
+
+    /// Advertise this host's Yggdrasil address once an IPv6 listener covers
+    /// it (`::` or the Yggdrasil IP itself).
+    fn maybe_advertise_yggdrasil(&mut self, listen_address: &Multiaddr) {
+        if !self.announce_yggdrasil || self.yggdrasil_advertised {
+            return;
+        }
+        let Some(ygg_ip) = self.local_yggdrasil else {
+            return;
+        };
+        let covers_ygg = matches!(
+            listen_address.iter().next(),
+            Some(libp2p::multiaddr::Protocol::Ip6(ip)) if ip.is_unspecified() || ip == ygg_ip
+        );
+        if !covers_ygg {
+            return;
+        }
+        let Some(port) = address_filter::extract_tcp_port(listen_address) else {
+            return;
+        };
+        let ygg_address = Multiaddr::from(ygg_ip).with(libp2p::multiaddr::Protocol::Tcp(port));
+        info!("This node is reachable over Yggdrasil at {ygg_address}");
+        self.swarm.add_external_address(ygg_address.clone());
+        self.push_identify();
+        self.run_time_addresses.send_modify(|addresses| {
+            if !addresses.contains(&ygg_address) {
+                addresses.push(ygg_address);
+            }
+        });
+        self.yggdrasil_advertised = true;
     }
 
     /// Attempts to derive and confirm an external address from an identify
@@ -3331,5 +3427,39 @@ mod tests {
         .await
         .expect("dialer should fall back to the reachable address");
         assert_eq!(connected, peer_id);
+    }
+
+    #[tokio::test]
+    async fn yggdrasil_only_node_accepts_yggdrasil_external_address_and_rejects_clearnet() {
+        let mut config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config.network.onlynet = Some(vec![crate::config::PeerNetwork::Yggdrasil]);
+        config.network.external_address = vec!["/ip4/203.0.113.5/tcp/6886".to_string()];
+        let err = match try_build_test_node(config.clone()) {
+            Ok(_) => panic!("yggdrasil-only node should reject clearnet IPv4 external address"),
+            Err(error) => error.to_string(),
+        };
+        assert!(err.contains("onlynet"), "{err}");
+
+        config.network.external_address = vec!["/ip6/201:2345:6789::1/tcp/6886".to_string()];
+        let node = build_test_node(config);
+        assert!(node.external_address_confirmed);
+    }
+
+    #[tokio::test]
+    async fn maybe_advertise_yggdrasil_announces_when_ipv6_listener_covers_it() {
+        let mut node = build_test_node(build_test_config("/ip4/127.0.0.1/tcp/0", None));
+        let ygg_ip: std::net::Ipv6Addr = "201:2345:6789::42".parse().unwrap();
+        node.local_yggdrasil = Some(ygg_ip);
+        node.announce_yggdrasil = true;
+        let mut announced = node.run_time_addresses.subscribe();
+
+        node.maybe_advertise_yggdrasil(&"/ip6/::/tcp/6886".parse().unwrap());
+        let expected: Multiaddr = "/ip6/201:2345:6789::42/tcp/6886".parse().unwrap();
+        assert!(
+            node.swarm
+                .external_addresses()
+                .any(|addr| *addr == expected)
+        );
+        assert_eq!(*announced.borrow_and_update(), vec![expected]);
     }
 }

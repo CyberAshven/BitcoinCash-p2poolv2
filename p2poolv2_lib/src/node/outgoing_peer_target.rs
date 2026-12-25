@@ -251,6 +251,12 @@ impl OutgoingPeerTarget {
         self.reachable = self.reachable.with_onion_proxy();
     }
 
+    /// The host has a local Yggdrasil `200::/7` address: enable Yggdrasil
+    /// peers unless `onlynet` leaves them out or `proxy_clearnet` is on.
+    pub(crate) fn set_yggdrasil_reachable(&mut self) {
+        self.reachable = self.reachable.with_yggdrasil();
+    }
+
     /// Peers with at least one established outgoing connection, lookups
     /// included.
     pub(crate) fn outgoing_peer_count(&self) -> u64 {
