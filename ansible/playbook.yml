@@ -57,12 +57,13 @@
       ansible.builtin.assert:
         that: >-
           instance.public_dashboard | default(true) | bool
-          or instance.api_auth_token | default('') | length > 0
+          or (instance.api_auth_user | default('') | length > 0
+              and instance.api_auth_token | default('') | length > 0)
         fail_msg: >-
           nginx opens instance {{ instance.instance }} to visitors, and with
           public_dashboard: false and no login each of them could use every
           route, /blocked_ips included. Leave public_dashboard out, or set
-          api_auth_user and api_auth_token (p2poolv2_cli gen-auth).
+          both api_auth_user and api_auth_token (p2poolv2_cli gen-auth).
         quiet: true
       loop: "{{ p2poolv2_instances }}"
       loop_control:

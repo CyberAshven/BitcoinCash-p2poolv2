@@ -30,10 +30,12 @@
     that:
       - p2poolv2_metrics_auth_user | length > 0
       - p2poolv2_metrics_auth_pass | length > 0
+      - p2poolv2_monitoring_target.api_auth_user | default('') | length > 0
+      - p2poolv2_monitoring_target.api_auth_token | default('') | length > 0
     fail_msg: >-
       Instance {{ p2poolv2_monitoring_target.instance }} is public, so its
-      /metrics answers only its login, and Prometheus has none. Set
-      api_auth_user, api_auth_pass and api_auth_token on the instance
+      /metrics answers only its login, and the instance or Prometheus has
+      none. Set api_auth_user, api_auth_pass and api_auth_token on the instance
       (p2poolv2_cli gen-auth), or p2poolv2_monitoring_enabled: false.
   when: >-
     p2poolv2_monitoring_target.public_dashboard
