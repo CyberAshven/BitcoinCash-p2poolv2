@@ -79,7 +79,8 @@ months.
       design has (Fast, Private, a line signed in a wallet, paying a relayer,
       an envelope), mined by the pool on chipnet and in the chains of BCHN and
       Knuth.
-      (PR #297, 24 December 2026:
+      (PR #297, 24 December 2026, and once more with the final build on
+      25 December:
       [Lab results](lab.md#on-chipnet-24-december-2026). It ran with the
       service itself, on a BCHN with its default policy, so the trial planned
       here with `-acceptnonstdtxn=1` was not needed.)
@@ -338,7 +339,7 @@ below are in that directory unless a file is given.
 - [x] Relay swap: a swap request (id, claimed fee, size, expiry) signed with a
       share key that has work in the last week, sent to a relayer picked at
       random weighted by work; the relayer fetches the bytes from the asker,
-      checks them and announces them with an ordinary note of his own; a
+      checks them and announces them with an ordinary note of their own; a
       deadline, then another relayer, at most three; relayers that never
       announce are left alone. On by default. (PR #297:
       `notes/book/private.rs` and `notes/book/relay.rs`; tests
@@ -383,17 +384,17 @@ below are in that directory unless a file is given.
       `a_payload_counts_once_its_block_is_the_pools` and
       `a_payload_no_longer_counts_once_its_block_is_orphaned`.)
 - [x] "Get a transaction mined" page: paste, quote, the way in picked for the
-      sender; a miner sees whether he has Fast and his allowance left. (PR
+      sender; a miner sees whether they have Fast and the allowance left. (PR
       #297: `p2poolv2_api/src/api/dashboard/out_of_band.rs`; tests
       `what_pays_the_least_it_must_can_be_sent`,
       `what_pays_a_satoshi_too_little_cannot_be_sent` and
       `a_form_sent_from_another_site_is_refused`.)
 - [x] On that page a miner gets two buttons: Private (relay swap, the
-      default) and Fast (own key, if he picks it); the envelope is there too,
+      default) and Fast (own key, if they pick it); the envelope is there too,
       its price paid from coins that are not mining payouts. (PR #297: tests
       `a_node_without_a_mining_key_offers_the_other_ways` and
       `an_envelope_opens_at_its_own_least_fee`.)
-- [x] A new miner sees when his first notes should come (his first weak
+- [x] A new miner sees when the first notes should come (the first weak
       share), and meanwhile the envelope or a paid relayer. (PR #297: test
       `a_key_without_shares_may_not_announce`.)
 - [x] The inclusion estimate from the pool's own blocks: how many of them it

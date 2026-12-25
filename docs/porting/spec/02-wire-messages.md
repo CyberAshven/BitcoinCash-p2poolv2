@@ -563,7 +563,7 @@ the payload's end (`Shelf::chunk`, `lib/out_of_band/shelf.rs`).
 | Offset | Size | Type | Field |
 |---|---|---|---|
 | 0 | 1 | u8 | `version`, 1 |
-| 1 | 1 | u8 | `purpose`: 0, a note; 1, a request to another miner to announce the payload with a note of his own |
+| 1 | 1 | u8 | `purpose`: 0, a note; 1, a request to another miner to announce the payload with a note of their own |
 | 2 | 32 | Hash | Payload id |
 | 34 | 8 | u64 LE | Claimed fee, in satoshis |
 | 42 | 4 | u32 LE | Claimed size, in bytes |

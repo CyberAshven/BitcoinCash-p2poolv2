@@ -77,8 +77,8 @@ nodes with keys of their own.
 | Transaction | Bytes | What BCHN says | Way in | Fee (sats) | Block |
 |---|---|---|---|---|---|
 | Output of one satoshi | 219 | `dust` | Fast: the key of the node announces it | 4,674,988 | 388,927 |
-| Document and the child that pays for it | 60,185 | `oversize-op-return` | Private: another miner checks it and announces it with his own key | 4,677,754 | 388,927 |
-| Proof checked in script | 108,887 | `tx-size` | The page of a public node, by a miner without a node: a line signed in the wallet that owns his shares | 4,910,683 | 388,940 |
+| Document and the child that pays for it | 60,185 | `oversize-op-return` | Private: another miner checks it and announces it with their own key | 4,677,754 | 388,927 |
+| Proof checked in script | 108,887 | `tx-size` | The page of a public node, by a miner without a node: a line signed in the wallet that owns their shares | 4,910,683 | 388,940 |
 | Data output of 5 kB | 5,000 | `oversize-op-return` | The same page, by someone without shares: an output pays the relayer 5,000 sats | 4,372,594 | 388,927 |
 | Data output of 120 kB | 120,000 | `tx-size` | The same page, by someone without shares: an envelope | 10,768,230 | 388,927 |
 
@@ -107,6 +107,20 @@ had not shown, since the blocks there were never small or full:
   satoshi a byte had taken the room.
 - The third is the one above. The node's cheapest transactions now make way
   for one that pays more.
+
+On 25 December 2026 the build that went into `alpha` (`05c44045`) mined five
+more in blocks 389,638 and 389,642, with the same two nodes and the same ASIC.
+It was a check of what had changed since the third run: the room for the pool's
+coinbase, the fee of each transaction of a package, and the time a check may
+take. A Knuth node that took no part has these too.
+
+| Way in | Bytes | Fee (sats) | Block | Transaction ids |
+|---|---|---|---|---|
+| Fast | 219 | 5,010,511 | 389,638 | `a14582a222a285f4cd0f3e752e62b1ed15beb9f3841c7209d690f996e32e32b4` |
+| Private, a package of three | 60,370 | 4,713,793 | 389,638 | `6c17d95524c1fb0359e21416ccd4c4874471b1d789fd3d2e01b4665a186cc29b`, `6b665359cd02d0434aba4abf03505305d1f3b210a034f20fd742c2c8e607bc52`, `ba38995f666bfd5a0846f45030e6a4c2c3b55c637920b9b8458f8bcd4ddd1f6c` |
+| A line signed in a wallet | 108,887 | 4,977,112 | 389,642 | `75e6ce60d97b2dd4a341ea861cc1bf2f2005d7d1771cf1dbd0b6cd0e31901748` |
+| Paying a relayer | 5,000 | 4,361,932 | 389,638 | `ed6251be63e26f835cee99ad30d763d29c942ec8d376c1654b07e08e97926f56` |
+| An envelope | 120,000 | 10,073,056 | 389,638 | `e0af11d4cd0d1a49db089af64ecad961ce1b654995adb1590a04ec028ba298a2` |
 
 ## In blocks as large as mainnet's
 
@@ -420,7 +434,7 @@ computed for chunks, and "an envelope without a tag" applies to chunks only.
   standard transaction cancels it. A held payload's fee is a promise until it
   is mined.
 - **Unconfirmed payments from coins that are not P2PKH.** An attacker confirms
-  an envelope spending a coin back to himself, then pays a shop with that coin.
+  an envelope spending a coin back to their own address, then pays a shop with that coin.
   Watchers drop the payload when their node sees the payment, but a job handed
   out before still holds it. Chance per attempt about v x g / T (share of
   hashrate watching, times the gap until jobs are replaced, over the block

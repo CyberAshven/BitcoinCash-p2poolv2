@@ -58,7 +58,7 @@ customer of one.
 1. Build your own transaction.
 2. Connect your Bitaxe to your own P2Pool node.
 3. Your node sends a note to the pool, or with Private asks another miner to
-   send his.
+   send theirs.
 4. Whoever finds the next block mines it: usually another pool miner, but it
    may be your own Bitaxe too. Either way the pool shares the fee.
 
@@ -141,13 +141,13 @@ node again. Without it both buttons stay off.
   transaction and announces it with its own key, so the pool sees that
   miner's note and not yours. Your node does the same for others in return.
   The miner it asked knows that it came from you, and sees the transaction
-  before the rest of the pool. When he declines or does not answer, your node
+  before the rest of the pool. When they decline or do not answer, your node
   asks another, three at most. Then it says that no miner took it; try again
   later, or use the envelope. Your node checks the transaction before it asks
   anyone. If you lie about the fee, or the network would reject your
   transaction, nothing is announced, and that miner takes nothing more from
   your key for a week. A lost race uses your allowance, and so does a
-  transaction that breaks a rule of his node or pays less than its minimum.
+  transaction that breaks a rule of their node or pays less than its minimum.
 - **Fast**: your node signs the note with your own mining key, if you choose
   it, and announces it at once.
 
@@ -209,7 +209,7 @@ assumptions, is in [Design](design.md#the-numbers).
 **Two fees.** The transaction's own fee buys inclusion: more miners take it,
 and it is held ahead when space runs short. It goes to the pool. The
 envelope's price only buys entry, as a guard against spam, and is burned:
-nobody gets it, so no miner can send envelopes for free in his own blocks.
+nobody gets it, so no miner can send envelopes for free in their own blocks.
 Burning adds no bytes; the price sits in the commit's data output, which is
 there anyway. To get mined sooner, raise the transaction's own fee. No fee
 ever buys replacing a payment that is already public.
@@ -274,12 +274,12 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 | Someone sends a transaction the network would reject | The check catches it and it never reaches a block; a miner who claimed a false fee loses its notes for a while, and one that lost an honest race (an input spent first) loses only that note |
 | Someone asks other miners to pass on junk | The other miner's node checks before it signs, so nothing reaches the pool, and that miner takes nothing more from the asker for a week |
 | A miner takes relay swaps and never sends them | The asker sees nothing in the pool, asks another miner and leaves that one alone for a day |
-| Someone asks another miner to sign for a fee he will not pay | The other miner's check finds the real fee; nothing is announced, and that miner takes nothing more from the asker for a week |
+| Someone asks another miner to sign for a fee that is not paid | The other miner's check finds the real fee; nothing is announced, and that miner takes nothing more from the asker for a week |
 | Someone with no miner asks for a relay swap | Refused: only a mining key with recent work can ask |
 | Strangers flood the page of a public node | The node checks nothing until something answers for it: a miner's signature, a payment to the node or a confirmed envelope. Each of these has a limit of its own, so visitors cannot crowd out the other pool nodes |
-| Someone copies a miner's signature | It holds for one transaction, and buys one look at it. So a copy does what the miner asked for, or costs him one of the misses of that week at the node it is handed to |
-| A big miner splits his work across many keys | Notes and relay picks follow work, not keys, so he gains nothing |
-| A miner names an envelope transaction in a note to dodge the higher minimum | It is his note like any other then: a node that refused the transaction at the higher minimum looks at it again and takes it at the usual one, and a failure uses his allowance. One that a node holds already keeps the route by which it came |
+| Someone copies a miner's signature | It holds for one transaction, and buys one look at it. So a copy does what the miner asked for, or costs that miner one of the misses of that week at the node it is handed to |
+| A big miner splits the work across many keys | Notes and relay picks follow work, not keys, so it gains nothing |
+| A miner names an envelope transaction in a note to dodge the higher minimum | It is that miner's note like any other then: a node that refused the transaction at the higher minimum looks at it again and takes it at the usual one, and a failure uses the miner's allowance. One that a node holds already keeps the route by which it came |
 | Someone tries to swap a payment for a different one | The first one seen wins, and for payments to ordinary addresses a warning goes out to shops |
 
 ## Pages
@@ -366,7 +366,7 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   ([02](../porting/spec/02-wire-messages.md) section 6.16,
   [08](../porting/spec/08-sync-and-relay.md) section 12a).
 - Private: `"announce": "private"` hands the transaction to another miner, who
-  checks it and announces it with his own key. Nodes with a share key do this
+  checks it and announces it with their own key. Nodes with a share key do this
   for each other unless `relay_swap` is off. On BCHN regtest, a transaction
   sent this way is mined in a block of another node's work, and only the
   relayer saw who asked.
@@ -392,7 +392,8 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 - On chipnet, 24 December 2026: five transactions that BCHN refuses to relay,
   one sent each way (Fast, Private, a line signed in a wallet, paying a
   relayer, an envelope), were mined by the pool in blocks 388,927 and 388,940,
-  and Knuth has the same blocks
+  and Knuth has the same blocks. The build that went into `alpha` mined five
+  more on 25 December, in blocks 389,638 and 389,642
   ([Lab results](lab.md#on-chipnet-24-december-2026)).
 - What is left is in [Build plan](build-plan.md).
 
