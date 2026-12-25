@@ -805,15 +805,18 @@ pub(crate) fn from_config(
         );
         return Ok(None);
     }
-    let external_address = config
-        .network
-        .external_address
-        .as_deref()
-        .and_then(|address| address.parse::<Multiaddr>().ok());
+    let mut external_addresses = Vec::with_capacity(config.network.external_address.len());
+    for address in &config.network.external_address {
+        if let Ok(parsed) = address.parse::<Multiaddr>()
+            && !external_addresses.contains(&parsed)
+        {
+            external_addresses.push(parsed);
+        }
+    }
     // An announced IP address is there for the relays to read anyway.
-    let announces_an_ip = external_address
-        .as_ref()
-        .is_some_and(|address| !address_filter::is_onion_or_i2p(address));
+    let announces_an_ip = external_addresses
+        .iter()
+        .any(|address| !address_filter::is_onion_or_i2p(address));
     let relay_proxy = if dials_directly && announces_an_ip {
         None
     } else {
@@ -839,9 +842,9 @@ pub(crate) fn from_config(
     }
     let announces = config.network.nostr_announce && (!onion_only || relay_proxy.is_some());
     let announce = if announces {
-        external_address
-            .map(|address| with_peer(address, own_peer))
+        external_addresses
             .into_iter()
+            .map(|address| with_peer(address, own_peer))
             .collect()
     } else {
         Vec::new()

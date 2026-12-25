@@ -557,7 +557,7 @@ async fn a_dial_looks_up_the_peer_and_carries_the_stream() {
 fn the_service_follows_the_config() {
     let mut config = Config::load("../config.sample.toml").unwrap();
     config.store.path = "/srv/p2pool/store.db".to_string();
-    config.network.listen_address = "/ip4/0.0.0.0/tcp/6884".to_string();
+    config.network.listen_address = vec!["/ip4/0.0.0.0/tcp/6884".to_string()];
     assert!(I2pService::from_config(&config).is_none(), "no i2p_sam");
 
     config.network.i2p_sam = Some("127.0.0.1:7656".to_string());

@@ -596,7 +596,7 @@ fn the_config_decides_what_a_node_announces() {
     assert!(!seeds.accept_local);
     assert_eq!(seeds.pow_bits, MIN_POW_BITS);
 
-    config.network.external_address = Some("/ip4/1.2.3.4/tcp/6890".into());
+    config.network.external_address = vec!["/ip4/1.2.3.4/tcp/6890".into()];
     let seeds = from_config(&config, &key, protocol, None).unwrap().unwrap();
     assert_eq!(
         seeds.announce,
@@ -608,7 +608,7 @@ fn the_config_decides_what_a_node_announces() {
     let mut onion_only = config.clone();
     onion_only.network.onion_only = true;
     onion_only.network.external_address =
-        Some("/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884".into());
+        vec!["/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884".into()];
     assert!(
         from_config(&onion_only, &key, protocol, None)
             .unwrap()
@@ -731,7 +731,7 @@ async fn a_node_with_only_an_onion_address_announces_through_tor() {
     config.network.nostr_relays = vec!["ws://relay.invalid:7447".to_string()];
     config.network.tor_proxy = Some(tor.address.clone());
     config.network.external_address =
-        Some("/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884".to_string());
+        vec!["/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884".to_string()];
     assert!(config.network.dials_clearnet_directly());
     let proxy = OnionProxy::new(config.network.tor_proxy.clone());
 
@@ -759,7 +759,7 @@ fn a_node_that_announces_an_ip_reaches_the_relays_directly() {
     let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
     config.network.nostr_relays = vec!["ws://relay.invalid:7447".to_string()];
     config.network.tor_proxy = Some("127.0.0.1:9050".to_string());
-    config.network.external_address = Some("/ip4/93.184.216.34/tcp/6884".to_string());
+    config.network.external_address = vec!["/ip4/93.184.216.34/tcp/6884".to_string()];
     let proxy = OnionProxy::new(config.network.tor_proxy.clone());
     let own = from_config(
         &config,
@@ -798,4 +798,26 @@ async fn a_look_up_asks_directly_when_no_relay_answers_through_tor() {
     assert_eq!(own.look_up(&HashSet::new()).await, Ok(vec![address]));
     own.looks_up_directly = false;
     assert_eq!(own.look_up(&HashSet::new()).await, Ok(Vec::new()));
+}
+
+#[test]
+fn from_config_announces_all_external_addresses_deduplicated() {
+    let key = node_key();
+    let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
+    config.network.external_address = vec![
+        "/ip4/203.0.113.5/tcp/6886".to_string(),
+        "/ip6/2001:4860:4860::8888/tcp/6886".to_string(),
+        "/ip4/203.0.113.5/tcp/6886".to_string(),
+    ];
+    let seeds = from_config(&config, &key, "/p2pool/test/sample/1.0.0", None)
+        .unwrap()
+        .unwrap();
+    let peer = key.public().to_peer_id();
+    assert_eq!(
+        seeds.announce,
+        vec![
+            with_peer("/ip4/203.0.113.5/tcp/6886".parse().unwrap(), peer),
+            with_peer("/ip6/2001:4860:4860::8888/tcp/6886".parse().unwrap(), peer),
+        ]
+    );
 }

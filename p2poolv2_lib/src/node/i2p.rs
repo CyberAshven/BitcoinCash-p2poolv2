@@ -57,7 +57,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::hash::BuildHasher;
 use std::io::{self, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -352,11 +352,11 @@ impl I2pService {
             return None;
         }
         let target = if network.listen_i2p && !network.listen_address.is_empty() {
-            match listen_ip(&network.listen_address) {
+            match super::address_filter::forward_target_ip(&network.listen_address) {
                 Some(ip) => Some(SocketAddr::new(ip, 0)),
                 None => {
                     warn!(
-                        "listen_i2p: listen_address {} has no IP address for the I2P router to forward to; dialing I2P peers only",
+                        "listen_i2p: listen_address {:?} has no IP address for the I2P router to forward to; dialing I2P peers only",
                         network.listen_address
                     );
                     None
@@ -374,19 +374,6 @@ impl I2pService {
             target,
             saved_key_wait: SAVED_KEY_WAIT,
         })
-    }
-}
-
-/// The IP of a listen address for a router or Tor to forward to: the
-/// loopback address for an unspecified one.
-pub(crate) fn listen_ip(listen_address: &str) -> Option<IpAddr> {
-    let address = listen_address.parse::<Multiaddr>().ok()?;
-    match address.iter().next()? {
-        Protocol::Ip4(ip) if ip.is_unspecified() => Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        Protocol::Ip4(ip) => Some(IpAddr::V4(ip)),
-        Protocol::Ip6(ip) if ip.is_unspecified() => Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
-        Protocol::Ip6(ip) => Some(IpAddr::V6(ip)),
-        _ => None,
     }
 }
 

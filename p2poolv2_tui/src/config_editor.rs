@@ -308,8 +308,8 @@ pub const FIELDS: [FieldSpec; 49] = [
     required(
         "network",
         "listen_address",
-        "Share chain P2P listen address (multiaddr)",
-        ValueKind::Text,
+        "Share chain P2P listen address(es), comma-separated multiaddrs",
+        ValueKind::List,
     ),
     optional(
         "network",
@@ -321,8 +321,8 @@ pub const FIELDS: [FieldSpec; 49] = [
     optional(
         "network",
         "external_address",
-        "Address advertised to peers when behind NAT (multiaddr)",
-        ValueKind::Text,
+        "Address(es) advertised to peers when behind NAT, comma-separated multiaddrs",
+        ValueKind::List,
         None,
     ),
     required(

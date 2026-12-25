@@ -174,7 +174,7 @@ fn test_config_builder() {
         .with_api_auth_user(Some("admin".to_string()))
         .with_api_auth_token(Some("secret_token".to_string()));
 
-    assert_eq!(config.network.listen_address, "127.0.0.1:8080");
+    assert_eq!(config.network.listen_address, vec!["127.0.0.1:8080"]);
     assert_eq!(
         config.network.dial_peers,
         vec!["peer1.example.com", "peer2.example.com"]
@@ -312,7 +312,10 @@ fn env_override_reaches_the_network_listen_address() {
         Some("/ip4/10.0.0.1/tcp/6884"),
         || {
             let config = Config::load("../config.sample.toml").unwrap();
-            assert_eq!(config.network.listen_address, "/ip4/10.0.0.1/tcp/6884");
+            assert_eq!(
+                config.network.listen_address,
+                vec!["/ip4/10.0.0.1/tcp/6884"]
+            );
         },
     );
 }
@@ -624,7 +627,7 @@ fn env_overrides_used_by_docker_compose_all_apply() {
             assert_eq!(config.store.path, "/p2poolv2/data/regtest");
             assert_eq!(config.stratum.sv2_port, Some(3336));
             assert_eq!(config.api.port, 46884);
-            assert_eq!(config.network.listen_address, "/ip4/0.0.0.0/tcp/6884");
+            assert_eq!(config.network.listen_address, vec!["/ip4/0.0.0.0/tcp/6884"]);
         },
     );
 }
@@ -1108,6 +1111,102 @@ fn test_config_from_env_vars() {
 fn test_default_network_config() {
     let config = NetworkConfig::default();
     assert!(config.listen_address.is_empty());
+    assert!(config.external_address.is_empty());
+}
+
+#[test]
+fn listen_and_external_addresses_accept_one_string_list_or_empty() {
+    let parse = |body: &str| -> NetworkConfig {
+        config::Config::builder()
+            .add_source(config::File::from_str(body, config::FileFormat::Toml))
+            .build()
+            .unwrap()
+            .try_deserialize()
+            .unwrap()
+    };
+    let single = parse(
+        r#"
+        listen_address = "/ip4/0.0.0.0/tcp/6886"
+        external_address = "/ip4/203.0.113.1/tcp/6886"
+        max_pending_incoming = 1
+        max_pending_outgoing = 1
+        max_established_incoming = 1
+        max_established_outgoing = 1
+        max_established_per_peer = 1
+        max_workbase_per_second = 1
+        max_userworkbase_per_second = 1
+        max_miningshare_per_second = 1
+        max_inventory_per_second = 1
+        max_transaction_per_second = 1
+        max_requests_per_second = 1
+        dial_timeout_secs = 1
+        "#,
+    );
+    assert_eq!(single.listen_address, vec!["/ip4/0.0.0.0/tcp/6886"]);
+    assert_eq!(single.external_address, vec!["/ip4/203.0.113.1/tcp/6886"]);
+
+    let list = parse(
+        r#"
+        listen_address = ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
+        external_address = ["/ip4/203.0.113.1/tcp/6886", "/ip6/2001:db8::1/tcp/6886"]
+        max_pending_incoming = 1
+        max_pending_outgoing = 1
+        max_established_incoming = 1
+        max_established_outgoing = 1
+        max_established_per_peer = 1
+        max_workbase_per_second = 1
+        max_userworkbase_per_second = 1
+        max_miningshare_per_second = 1
+        max_inventory_per_second = 1
+        max_transaction_per_second = 1
+        max_requests_per_second = 1
+        dial_timeout_secs = 1
+        "#,
+    );
+    assert_eq!(
+        list.listen_address,
+        vec!["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
+    );
+    assert_eq!(
+        list.external_address,
+        vec!["/ip4/203.0.113.1/tcp/6886", "/ip6/2001:db8::1/tcp/6886"]
+    );
+
+    let empty = parse(
+        r#"
+        listen_address = ""
+        external_address = ""
+        max_pending_incoming = 1
+        max_pending_outgoing = 1
+        max_established_incoming = 1
+        max_established_outgoing = 1
+        max_established_per_peer = 1
+        max_workbase_per_second = 1
+        max_userworkbase_per_second = 1
+        max_miningshare_per_second = 1
+        max_inventory_per_second = 1
+        max_transaction_per_second = 1
+        max_requests_per_second = 1
+        dial_timeout_secs = 1
+        "#,
+    );
+    assert!(empty.listen_address.is_empty());
+    assert!(empty.external_address.is_empty());
+}
+
+#[test]
+fn env_override_replaces_list_external_address_with_single_string() {
+    with_var(
+        "P2POOL_NETWORK__EXTERNAL_ADDRESS",
+        Some("/ip4/203.0.113.9/tcp/6886"),
+        || {
+            let config = Config::load("../config.sample.toml").unwrap();
+            assert_eq!(
+                config.network.external_address,
+                vec!["/ip4/203.0.113.9/tcp/6886"]
+            );
+        },
+    );
 }
 
 /// A share address belongs to a network exactly when its prefix is the one

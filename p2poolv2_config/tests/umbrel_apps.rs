@@ -354,7 +354,9 @@ fn umbrel_app_settings_reach_the_node_config() {
             let config = load(app, exports(app), &[(name, value.as_str())]);
             let applied = match name {
                 "P2POOL_STRATUM__MINER_ADDRESS" => config.stratum.miner_address.clone(),
-                "P2POOL_NETWORK__EXTERNAL_ADDRESS" => config.network.external_address.clone(),
+                "P2POOL_NETWORK__EXTERNAL_ADDRESS" => {
+                    config.network.external_address.first().cloned()
+                }
                 "P2POOL_BITCOINRPC__URL" => Some(config.bitcoinrpc.url.clone()),
                 "P2POOL_BITCOINRPC__USERNAME" => Some(config.bitcoinrpc.username.clone()),
                 "P2POOL_BITCOINRPC__PASSWORD" => Some(config.bitcoinrpc.password.clone()),
@@ -383,6 +385,8 @@ fn umbrel_apps_publish_the_ports_their_nodes_listen_on() {
         let listen_port: u16 = config
             .network
             .listen_address
+            .first()
+            .unwrap()
             .rsplit('/')
             .next()
             .unwrap()

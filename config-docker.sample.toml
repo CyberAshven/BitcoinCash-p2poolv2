@@ -8,7 +8,7 @@
 # chipnet run the same rules; only the network switch differs.
 
 [network]
-listen_address = "/ip4/0.0.0.0/tcp/6884"
+listen_address = ["/ip4/0.0.0.0/tcp/6884", "/ip6/::/tcp/6884"]
 # Share chain peers to dial at startup and keep reconnecting to, as
 # "/ip4/<address>/tcp/<port>". Mainnet and chipnet have a DNS seed
 # (dns_seed, on by default), so the list may stay empty; nodes listed here

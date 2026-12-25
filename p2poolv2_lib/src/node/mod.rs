@@ -312,8 +312,16 @@ struct Node {
     /// `ephemeral_node_key` (`peer_book`).
     peer_book_path: Option<std::path::PathBuf>,
     connection_tracker: ConnectionTracker,
-    /// Whether an external address has been confirmed and advertised
+    /// Whether at least one external address has been configured or confirmed
     external_address_confirmed: bool,
+    /// Whether the operator explicitly configured one or more external
+    /// addresses (so observations and routable listen addresses do not add
+    /// more).
+    has_configured_external_address: bool,
+    /// Whether an observed IPv4 or IPv6 external address has already been
+    /// confirmed from Identify.
+    observed_ipv4_confirmed: bool,
+    observed_ipv6_confirmed: bool,
     /// Whether the node announces itself only as an onion service or I2P
     /// destination (`onion_only`, or an `onlynet` without IPv4 and IPv6): it
     /// then takes no external address from observations or listen
@@ -397,7 +405,7 @@ impl Node {
         // Node, through Tor's default SOCKS port once Tor's control port has
         // made this node an onion service. A node that opens no clearnet
         // connection of its own reaches its Nostr relays through it too.
-        let onion_service = tor_control::OnionService::from_config(&config);
+        let mut onion_service = tor_control::OnionService::from_config(&config);
         let onion_proxy = (config.network.tor_proxy.is_some() || onion_service.is_some())
             .then(|| onion::OnionProxy::new(config.network.tor_proxy.clone()));
         if !config.network.dials_clearnet_directly() && config.network.tor_proxy.is_none() {
@@ -413,7 +421,7 @@ impl Node {
             }
         }
 
-        let i2p_service = i2p::I2pService::from_config(&config);
+        let mut i2p_service = i2p::I2pService::from_config(&config);
         let i2p_session = i2p_service
             .as_ref()
             .map(|service| i2p::I2pSession::new(service.sam.clone()));
@@ -495,7 +503,8 @@ impl Node {
             ShareChainId::new(config.stratum.network, config.stratum.chain, genesis_hash)
         );
 
-        let listen_port = address_filter::extract_listen_port(&config.network.listen_address);
+        let mut listen_port =
+            address_filter::extract_listen_port_from_list(&config.network.listen_address);
 
         // `onion_only`, or an `onlynet` without IPv4 and IPv6: Bitcoin Cash
         // Node advertises no address on a network it does not reach.
@@ -503,15 +512,16 @@ impl Node {
         if onion_only {
             // Announcing an IP address would give away what an onion-only
             // node hides.
-            if let Some(external_address) = &config.network.external_address
-                && let Ok(external_address) = external_address.parse::<Multiaddr>()
-                && onion::onion3_target(&external_address).is_none()
-                && i2p::garlic32_target(&external_address).is_none()
-            {
-                return Err(format!(
-                    "external_address {external_address} is not an /onion3 or /garlic32 address, and an onion-only node (onion_only, or an onlynet without ipv4 and ipv6) announces only onion and I2P addresses"
-                )
-                .into());
+            for external_address in &config.network.external_address {
+                if let Ok(external_address) = external_address.parse::<Multiaddr>()
+                    && onion::onion3_target(&external_address).is_none()
+                    && i2p::garlic32_target(&external_address).is_none()
+                {
+                    return Err(format!(
+                        "external_address {external_address} is not an /onion3 or /garlic32 address, and an onion-only node (onion_only, or an onlynet without ipv4 and ipv6) announces only onion and I2P addresses"
+                    )
+                    .into());
+                }
             }
             info!(
                 "Onion-only: this node announces only onion and I2P addresses, takes none from peers' observations and hides its listen addresses"
@@ -523,54 +533,72 @@ impl Node {
             );
         }
 
-        let external_address_confirmed =
-            if let Some(ref external_addr_str) = config.network.external_address {
-                match external_addr_str.parse::<Multiaddr>() {
-                    Ok(external_addr) => {
-                        info!("Using configured external address: {}", external_addr);
-                        swarm.add_external_address(external_addr);
-                        true
-                    }
-                    Err(error) => {
-                        warn!(
-                            "Invalid external_address '{}' in config: {}",
-                            external_addr_str, error
-                        );
-                        false
-                    }
+        let mut external_address_confirmed = false;
+        for external_addr_str in &config.network.external_address {
+            match external_addr_str.parse::<Multiaddr>() {
+                Ok(external_addr) => {
+                    info!("Using configured external address: {}", external_addr);
+                    swarm.add_external_address(external_addr);
+                    external_address_confirmed = true;
                 }
-            } else {
-                false
-            };
+                Err(error) => {
+                    warn!(
+                        "Invalid external_address '{}' in config: {}",
+                        external_addr_str, error
+                    );
+                }
+            }
+        }
+        let has_configured_external_address = external_address_confirmed;
 
         if !config.network.listen_address.is_empty() {
-            match config.network.listen_address.parse() {
-                Ok(addr) => match swarm.listen_on(addr) {
-                    Ok(_) => {
-                        info!("Node listening on {}", config.network.listen_address);
-                    }
-                    Err(e) => {
-                        error!(
-                            "Failed to listen on {}: {}",
-                            config.network.listen_address, e
+            let mut parsed_listeners = Vec::with_capacity(config.network.listen_address.len());
+            for listen_str in &config.network.listen_address {
+                match listen_str.parse::<Multiaddr>() {
+                    Ok(addr) => parsed_listeners.push((listen_str.as_str(), addr)),
+                    Err(error) => {
+                        error!("Invalid listen address {}: {}", listen_str, error);
+                        return Err(
+                            format!("Invalid listen address {}: {}", listen_str, error).into()
                         );
-                        return Err(format!(
-                            "Failed to listen on {}: {}",
-                            config.network.listen_address, e
-                        )
-                        .into());
                     }
-                },
-                Err(e) => {
-                    error!(
-                        "Invalid listen address {}: {}",
-                        config.network.listen_address, e
-                    );
-                    return Err(format!(
-                        "Invalid listen address {}: {}",
-                        config.network.listen_address, e
-                    )
-                    .into());
+                }
+            }
+            let mut bound_addresses = Vec::with_capacity(parsed_listeners.len());
+            let mut last_error = None;
+            for (listen_str, addr) in parsed_listeners {
+                match swarm.listen_on(addr) {
+                    Ok(_) => {
+                        info!("Node listening on {}", listen_str);
+                        bound_addresses.push(listen_str.to_string());
+                    }
+                    Err(error) => {
+                        warn!("Failed to listen on {}: {}", listen_str, error);
+                        last_error = Some(error.to_string());
+                    }
+                }
+            }
+            if bound_addresses.is_empty() {
+                let error = last_error.unwrap_or_else(|| "no listener bound".to_string());
+                error!(
+                    "Failed to listen on any configured address ({:?}): {}",
+                    config.network.listen_address, error
+                );
+                return Err(format!(
+                    "Failed to listen on any configured address ({:?}): {}",
+                    config.network.listen_address, error
+                )
+                .into());
+            }
+            listen_port = address_filter::extract_listen_port_from_list(&bound_addresses);
+            if let Some(forward_ip) = address_filter::forward_target_ip(&bound_addresses) {
+                if let Some(service) = &mut onion_service {
+                    service.target.set_ip(forward_ip);
+                }
+                if let Some(service) = &mut i2p_service
+                    && let Some(target) = &mut service.target
+                {
+                    target.set_ip(forward_ip);
                 }
             }
         }
@@ -632,6 +660,9 @@ impl Node {
             peer_book_path,
             connection_tracker: ConnectionTracker::new(blocked_ips),
             external_address_confirmed,
+            has_configured_external_address,
+            observed_ipv4_confirmed: false,
+            observed_ipv6_confirmed: false,
             onion_only,
             proxy_clearnet: config.network.proxy_clearnet,
             listen_port,
@@ -1069,7 +1100,7 @@ impl Node {
                 }
                 // An onion-only node never announces an address it listens
                 // on, as Bitcoin Cash Node with -discover=0.
-                if !self.external_address_confirmed
+                if !self.has_configured_external_address
                     && !self.onion_only
                     && address_filter::is_routable_multiaddr(&address)
                 {
@@ -1360,7 +1391,7 @@ impl Node {
     /// onion-only node takes none: the IP a peer saw is the one it hides.
     /// Nor does one with `proxy_clearnet`: the peers it dials see a Tor exit.
     fn try_confirm_external_address(&mut self, observed_addr: &Multiaddr) {
-        if self.external_address_confirmed || self.onion_only || self.proxy_clearnet {
+        if self.has_configured_external_address || self.onion_only || self.proxy_clearnet {
             return;
         }
         let listen_port = match self.listen_port {
@@ -1373,6 +1404,24 @@ impl Node {
         if let Some(external_addr) =
             address_filter::build_external_address(observed_addr, listen_port)
         {
+            let is_ipv4 = matches!(
+                external_addr.iter().next(),
+                Some(libp2p::multiaddr::Protocol::Ip4(_))
+            );
+            let is_ipv6 = matches!(
+                external_addr.iter().next(),
+                Some(libp2p::multiaddr::Protocol::Ip6(_))
+            );
+            let already_confirmed = (is_ipv4 && self.observed_ipv4_confirmed)
+                || (is_ipv6 && self.observed_ipv6_confirmed);
+            if already_confirmed || !self.outgoing_peer_target.reachable().allows(&external_addr) {
+                return;
+            }
+            if is_ipv4 {
+                self.observed_ipv4_confirmed = true;
+            } else if is_ipv6 {
+                self.observed_ipv6_confirmed = true;
+            }
             info!("Detected external address from peer observation: {external_addr}");
             self.swarm.add_external_address(external_addr);
             self.external_address_confirmed = true;
@@ -1569,7 +1618,7 @@ mod tests {
         let unreachable_peer = "/ip4/127.0.0.1/tcp/65535".to_string(); // Fast fail
 
         let mut network_config = NetworkConfig {
-            listen_address: "/ip4/127.0.0.1/tcp/0".to_string(),
+            listen_address: vec!["/ip4/127.0.0.1/tcp/0".to_string()],
             dial_peers: vec![],
             max_pending_incoming: 10,
             max_pending_outgoing: 10,
@@ -1584,7 +1633,7 @@ mod tests {
             max_requests_per_second: 1,
             dial_timeout_secs: 2,
             blocked_ips: vec![],
-            external_address: None,
+            external_address: Vec::new(),
             dns_seed: false,
             tor_proxy: None,
             onion_only: false,
@@ -1755,7 +1804,11 @@ mod tests {
     fn build_test_config(listen_address: &str, external_address: Option<String>) -> Config {
         Config {
             network: NetworkConfig {
-                listen_address: listen_address.to_string(),
+                listen_address: if listen_address.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![listen_address.to_string()]
+                },
                 dial_peers: vec![],
                 max_pending_incoming: 10,
                 max_pending_outgoing: 10,
@@ -1770,7 +1823,7 @@ mod tests {
                 max_requests_per_second: 1,
                 dial_timeout_secs: 2,
                 blocked_ips: vec![],
-                external_address,
+                external_address: external_address.into_iter().collect(),
                 dns_seed: false,
                 tor_proxy: None,
                 onion_only: false,
@@ -2277,11 +2330,11 @@ mod tests {
             "{error}"
         );
 
-        config.network.external_address = Some(format!("/onion3/{TOR_PROJECT_ONION}:6884"));
+        config.network.external_address = vec![format!("/onion3/{TOR_PROJECT_ONION}:6884")];
         let node = build_test_node(config.clone());
         assert!(node.external_address_confirmed);
 
-        config.network.external_address = Some(format!("/garlic32/{I2P_ADDRESS}"));
+        config.network.external_address = vec![format!("/garlic32/{I2P_ADDRESS}")];
         let node = build_test_node(config);
         assert!(node.external_address_confirmed);
     }
@@ -3129,5 +3182,83 @@ mod tests {
 
         assert_eq!(cause, "I/O error: ConnectionReset");
         assert!(!cause.contains("onion"));
+    }
+
+    #[tokio::test]
+    async fn node_listens_on_ipv4_and_ipv6_at_the_same_port() {
+        let ipv4_probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = ipv4_probe.local_addr().unwrap().port();
+        drop(ipv4_probe);
+        if std::net::TcpListener::bind(("::1", port)).is_err() {
+            eprintln!("IPv6 loopback unavailable on this host, skipping dual-stack test");
+            return;
+        }
+        let mut config = build_test_config("", None);
+        config.network.listen_address = vec![
+            format!("/ip4/127.0.0.1/tcp/{port}"),
+            format!("/ip6/::1/tcp/{port}"),
+        ];
+        let mut node = build_test_node(config);
+        let mut heard = Vec::new();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while heard.len() < 2 {
+                if let SwarmEvent::NewListenAddr { address, .. } =
+                    node.swarm.select_next_some().await
+                {
+                    heard.push(address);
+                }
+            }
+        })
+        .await
+        .expect("both IPv4 and IPv6 listeners should report ready");
+        let ipv4_addr: Multiaddr = format!("/ip4/127.0.0.1/tcp/{port}").parse().unwrap();
+        let ipv6_addr: Multiaddr = format!("/ip6/::1/tcp/{port}").parse().unwrap();
+        assert!(heard.contains(&ipv4_addr), "{heard:?}");
+        assert!(heard.contains(&ipv6_addr), "{heard:?}");
+    }
+
+    #[tokio::test]
+    async fn node_starts_when_at_least_one_listen_address_binds() {
+        let mut config = build_test_config("", None);
+        config.network.listen_address = vec![
+            "/ip4/127.0.0.1/tcp/0".to_string(),
+            "/ip4/192.0.2.1/tcp/1".to_string(),
+        ];
+        let node = try_build_test_node(config);
+        assert!(
+            node.is_ok(),
+            "node should start when at least one listener binds"
+        );
+    }
+
+    #[tokio::test]
+    async fn node_advertises_all_configured_external_addresses() {
+        let mut config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        let first = "/ip4/203.0.113.5/tcp/6886";
+        let second = "/ip6/2001:4860:4860::8888/tcp/6886";
+        config.network.external_address = vec![first.to_string(), second.to_string()];
+        let node = build_test_node(config);
+        let external: Vec<Multiaddr> = node.swarm.external_addresses().cloned().collect();
+        assert!(external.contains(&first.parse().unwrap()), "{external:?}");
+        assert!(external.contains(&second.parse().unwrap()), "{external:?}");
+    }
+
+    #[tokio::test]
+    async fn try_confirm_records_one_observed_ipv4_and_one_observed_ipv6() {
+        let mut node = build_test_node(build_test_config("/ip4/127.0.0.1/tcp/0", None));
+        node.listen_port = Some(6886);
+        node.try_confirm_external_address(&"/ip4/93.184.216.34/tcp/50000".parse().unwrap());
+        node.try_confirm_external_address(&"/ip4/93.184.216.35/tcp/50001".parse().unwrap());
+        node.try_confirm_external_address(&"/ip6/2001:4860:4860::8888/tcp/50002".parse().unwrap());
+        let external: Vec<Multiaddr> = node.swarm.external_addresses().cloned().collect();
+        assert_eq!(external.len(), 2, "{external:?}");
+        assert!(
+            external.contains(&"/ip4/93.184.216.34/tcp/6886".parse().unwrap()),
+            "{external:?}"
+        );
+        assert!(
+            external.contains(&"/ip6/2001:4860:4860::8888/tcp/6886".parse().unwrap()),
+            "{external:?}"
+        );
     }
 }

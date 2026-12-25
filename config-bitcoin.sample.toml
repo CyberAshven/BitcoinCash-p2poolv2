@@ -1,4 +1,5 @@
 [network]
+# One multiaddr string or a list, e.g. ["/ip4/0.0.0.0/tcp/6884", "/ip6/::/tcp/6884"].
 listen_address = "/ip4/127.0.0.1/tcp/6884"
 # Peers to dial at startup and keep reconnecting to. Optional: leave it
 # out to find peers through the DNS seeds alone. Hostnames work too, as

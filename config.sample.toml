@@ -6,8 +6,8 @@
 # config-bitcoin.sample.toml is the Bitcoin sample kept from upstream.
 
 [network]
-# Where peers reach this node's share chain.
-listen_address = "/ip4/0.0.0.0/tcp/6886"
+# Where peers reach this node's share chain (one multiaddr or a list).
+listen_address = ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
 # Share chain peers to dial at startup and keep reconnecting to. A peer is
 # an IP address or a host name, as /dns4/, /dns6/ or /dns/; only host names
 # listed here are ever dialed, never ones learned from peers.
@@ -107,9 +107,9 @@ max_inventory_per_second = 100
 max_transaction_per_second = 100
 max_requests_per_second = 100
 dial_timeout_secs = 10
-# Optional external address for nodes behind NAT. If set, this address
-# is advertised to peers instead of auto-detecting from identify observations.
-# external_address = "/ip4/203.0.113.1/tcp/6886"
+# Optional external address(es) for nodes behind NAT: one multiaddr string
+# or a list. All listed addresses are advertised to peers and on Nostr.
+# external_address = ["/ip4/203.0.113.1/tcp/6886"]
 # This node's peer ID comes from a key kept in p2p_node_key beside the store,
 # made on the first start, so peers keep finding the node under one peer ID
 # after a restart. node_key_path puts the key elsewhere; ephemeral_node_key =

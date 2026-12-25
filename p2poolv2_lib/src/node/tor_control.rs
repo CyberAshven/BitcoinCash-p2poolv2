@@ -29,16 +29,16 @@
 //! debug only.
 
 use super::SwarmSend;
+use super::address_filter::forward_target_ip;
 use super::dns_seeds::default_p2p_port;
 use super::onion::onion3_target;
 use crate::config::{Config, PeerNetwork};
 use libp2p::Multiaddr;
-use libp2p::multiaddr::Protocol;
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::iter::Peekable;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::str::Chars;
 use std::time::Duration;
@@ -116,27 +116,21 @@ impl OnionService {
         }
         if network
             .external_address
-            .as_deref()
-            .and_then(|address| address.parse::<Multiaddr>().ok())
-            .is_some_and(|address| onion3_target(&address).is_some())
+            .iter()
+            .filter_map(|address| address.parse::<Multiaddr>().ok())
+            .any(|address| onion3_target(&address).is_some())
         {
             info!(
                 "listen_onion: external_address is an onion address already, so the node asks Tor's control port for none"
             );
             return None;
         }
-        let listen_address = network.listen_address.parse::<Multiaddr>().ok()?;
-        let ip = match listen_address.iter().next() {
-            Some(Protocol::Ip4(ip)) if ip.is_unspecified() => IpAddr::V4(Ipv4Addr::LOCALHOST),
-            Some(Protocol::Ip4(ip)) => IpAddr::V4(ip),
-            Some(Protocol::Ip6(ip)) if ip.is_unspecified() => IpAddr::V6(Ipv6Addr::LOCALHOST),
-            Some(Protocol::Ip6(ip)) => IpAddr::V6(ip),
-            _ => {
-                warn!(
-                    "listen_onion: listen_address {listen_address} has no IP address for Tor to forward to"
-                );
-                return None;
-            }
+        let Some(ip) = forward_target_ip(&network.listen_address) else {
+            warn!(
+                "listen_onion: listen_address {:?} has no IP address for Tor to forward to",
+                network.listen_address
+            );
+            return None;
         };
         Some(Self {
             control: network.tor_control.clone(),

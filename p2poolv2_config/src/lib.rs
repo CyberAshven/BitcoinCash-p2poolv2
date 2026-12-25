@@ -1523,9 +1523,78 @@ where
     i32::from_str_radix(&hex_string, 16).map_err(serde::de::Error::custom)
 }
 
+fn deserialize_one_or_many_strings<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct OneOrManyStrings;
+
+    impl<'de> serde::de::Visitor<'de> for OneOrManyStrings {
+        type Value = Vec<String>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a string or a list of strings")
+        }
+
+        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            if value.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![value.to_string()])
+            }
+        }
+
+        fn visit_string<E>(self, value: String) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            if value.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![value])
+            }
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::SeqAccess<'de>,
+        {
+            let mut values = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+            while let Some(value) = seq.next_element::<String>()? {
+                if !value.is_empty() {
+                    values.push(value);
+                }
+            }
+            Ok(values)
+        }
+
+        fn visit_none<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Vec::new())
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E>
+        where
+            E: serde::de::Error,
+        {
+            Ok(Vec::new())
+        }
+    }
+
+    deserializer.deserialize_any(OneOrManyStrings)
+}
+
 #[derive(Debug, Deserialize, Clone)]
 pub struct NetworkConfig {
-    pub listen_address: String,
+    /// One multiaddr string or a list of multiaddrs to listen on, e.g.
+    /// `["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]`.
+    #[serde(default, deserialize_with = "deserialize_one_or_many_strings")]
+    pub listen_address: Vec<String>,
     /// Peers to dial at startup and reconnect to with backoff. Optional;
     /// when absent the node finds peers through DNS seeds alone.
     #[serde(default)]
@@ -1546,13 +1615,14 @@ pub struct NetworkConfig {
     /// are immediately disconnected.
     #[serde(default)]
     pub blocked_ips: Vec<String>,
-    /// Optional external address override for nodes behind NAT.
-    /// If set, this address is advertised to peers via the identify protocol.
+    /// Optional external address override for nodes behind NAT: one multiaddr
+    /// string or a list of multiaddrs. All listed addresses are advertised to
+    /// peers via Identify and announced on Nostr.
     /// Format: Multiaddr string, e.g. "/ip4/203.0.113.1/tcp/6884", a Tor
     /// onion service's "/onion3/<address>:6884", or an I2P destination's
     /// "/garlic32/<address>".
-    #[serde(default)]
-    pub external_address: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_one_or_many_strings")]
+    pub external_address: Vec<String>,
     // Fall back to the built-in DNS seeds for this network when no peer is
     // connected. Seeds are queried at startup without dial_peers, or 10s
     // after startup when dial_peers are set but none connected. Set false
@@ -1899,7 +1969,7 @@ fn default_target_outgoing_peers() -> u32 {
 impl Default for NetworkConfig {
     fn default() -> Self {
         Self {
-            listen_address: "".to_string(),
+            listen_address: Vec::new(),
             dial_peers: vec![],
             max_pending_incoming: 10,
             max_pending_outgoing: 10,
@@ -1922,7 +1992,7 @@ impl Default for NetworkConfig {
             max_requests_per_second: 100,
             dial_timeout_secs: 10,
             blocked_ips: vec![],
-            external_address: None,
+            external_address: Vec::new(),
             dns_seed: true,
             tor_proxy: None,
             onion_only: false,
@@ -2764,7 +2834,21 @@ impl Config {
     }
 
     pub fn with_listen_address(mut self, listen_address: String) -> Self {
-        self.network.listen_address = listen_address;
+        self.network.listen_address = if listen_address.is_empty() {
+            Vec::new()
+        } else {
+            vec![listen_address]
+        };
+        self
+    }
+
+    pub fn with_listen_addresses(mut self, listen_addresses: Vec<String>) -> Self {
+        self.network.listen_address = listen_addresses;
+        self
+    }
+
+    pub fn with_external_addresses(mut self, external_addresses: Vec<String>) -> Self {
+        self.network.external_address = external_addresses;
         self
     }
 

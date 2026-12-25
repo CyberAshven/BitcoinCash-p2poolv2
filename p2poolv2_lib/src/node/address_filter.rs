@@ -7,6 +7,7 @@ use super::onion::is_valid_onion3;
 use crate::config::{NetworkConfig, PeerNetwork};
 use libp2p::Multiaddr;
 use libp2p::multiaddr::Protocol;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// Returns true if an IPv4 address is globally routable.
 /// Rejects loopback, private (RFC 1918), link-local, unspecified,
@@ -237,6 +238,41 @@ pub(crate) fn network_group(address: &Multiaddr) -> Option<NetworkGroup> {
         }
     }
     None
+}
+
+/// Extracts the TCP port from the first listen address that carries a
+/// non-zero TCP port.
+pub fn extract_listen_port_from_list(listen_addresses: &[String]) -> Option<u16> {
+    listen_addresses
+        .iter()
+        .find_map(|listen_address| extract_listen_port(listen_address))
+}
+
+/// The local IP a Tor onion service or I2P router should forward inbound
+/// streams to from `listen_addresses`. Prefers IPv4 over IPv6 when both are
+/// configured, mapping unspecified addresses to loopback.
+pub(crate) fn forward_target_ip(listen_addresses: &[String]) -> Option<IpAddr> {
+    let mut ipv6_fallback = None;
+    for listen_address in listen_addresses {
+        let Ok(address) = listen_address.parse::<Multiaddr>() else {
+            continue;
+        };
+        match address.iter().next() {
+            Some(Protocol::Ip4(ip)) if ip.is_unspecified() => {
+                return Some(IpAddr::V4(Ipv4Addr::LOCALHOST));
+            }
+            Some(Protocol::Ip4(ip)) => return Some(IpAddr::V4(ip)),
+            Some(Protocol::Ip6(ip)) if ipv6_fallback.is_none() => {
+                ipv6_fallback = Some(if ip.is_unspecified() {
+                    IpAddr::V6(Ipv6Addr::LOCALHOST)
+                } else {
+                    IpAddr::V6(ip)
+                });
+            }
+            _ => {}
+        }
+    }
+    ipv6_fallback
 }
 
 /// Extracts the TCP port from a multiaddr string (e.g. "/ip4/0.0.0.0/tcp/6884").
