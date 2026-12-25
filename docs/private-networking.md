@@ -177,15 +177,16 @@ Yggdrasil has no firewall of its own. Without one, every computer on it
 reaches each program of yours that listens on IPv6, so let only the P2P port
 in (6886 on chipnet). These rules concern Yggdrasil alone and leave every
 other network of the computer as it is. They load before Yggdrasil starts,
-and it does not start without them:
+and it does not start without them. They judge a packet before Docker forwards
+it to a container, so the ports Docker publishes stay closed too:
 
 ```sh
 sudo tee /etc/yggdrasil/firewall.nft > /dev/null <<'END'
 table inet yggdrasil
 delete table inet yggdrasil
 table inet yggdrasil {
-  chain input {
-    type filter hook input priority filter; policy accept;
+  chain incoming {
+    type filter hook prerouting priority dstnat - 10; policy accept;
     iifname != "ygg0" accept
     ct state established,related accept
     meta l4proto ipv6-icmp accept
