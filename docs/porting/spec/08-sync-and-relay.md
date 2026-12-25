@@ -27,7 +27,7 @@ to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 | Candidate chain | The most-work chain of headers the node knows, bodies or not. Header sync extends it. |
 | Confirmed chain | The candidate chain as far as every body is stored and fully validated ([05-validation.md](05-validation.md)). The handshake and "current" read its tip. |
 | Servable | A share the node knows whose status is not `Pending` and not `Invalid` (`lib/store/block_tx_metadata.rs:65`, `Status`). |
-| Share-chain peer | A connected peer that sent this node a `Handshake` and is not connected only through a Kademlia lookup (`lib/request_response_handler`: `lib/node/request_response_handler/mod.rs:334`, `is_share_chain_peer`). Shares, weak shares, share transactions and announcements go only to these (`lib/node/mod.rs:1056`, `share_chain_peers`). |
+| Share-chain peer | A connected peer that sent this node a `Handshake` and is not connected only through a Kademlia lookup (`lib/request_response_handler`: `lib/node/request_response_handler/mod.rs:334`, `is_share_chain_peer`). Shares, weak shares, share transactions and announcements go only to these (`lib/node/mod.rs:1077`, `share_chain_peers`). |
 | Push | Sending a share, weak share or transaction whole, as a request the receiver answers with `Ack`. |
 | Announce | Sending only hashes in an `Inventory`; the receiver fetches what it lacks. |
 
@@ -78,7 +78,7 @@ without waiting (section 13).
 
 On every new connection that is not a Kademlia lookup, each side sends
 `Handshake` with its confirmed tip height and hash
-(`lib/node/mod.rs:1350`; `lib/node/p2p_message_handlers/senders/handshake.rs:20`,
+(`lib/node/mod.rs:1371`; `lib/node/p2p_message_handlers/senders/handshake.rs:20`,
 `build_handshake_message`; layout in [01-transport-and-handshake.md](01-transport-and-handshake.md)).
 A node whose store has no confirmed tip sends no `Handshake` at all
 (`get_chain_tip` fails and the error is only logged); every reference node

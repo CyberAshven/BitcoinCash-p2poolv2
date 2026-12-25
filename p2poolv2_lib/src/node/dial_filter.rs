@@ -6,17 +6,20 @@
 //! and the dial policies the node stacks with it.
 //!
 //! Kademlia dials whatever addresses peers hand it: FIND_NODE responses may
-//! carry any multiaddr, `/dns` included, and a node inserts each address it
-//! dialed into its routing table, so it relays the hostnames of its own
-//! dial_peers as well. Without a policy, any peer could make the node resolve
-//! and dial a hostname pointing at a private or loopback host. The node
-//! therefore only dials `/dns` addresses its operator configured.
+//! carry any multiaddr, `/dns` and non-routable IP addresses included, and a
+//! node inserts each address it dialed into its routing table, so it relays
+//! the hostnames and addresses of its own dial_peers as well. Without a
+//! policy, any peer could make the node resolve a hostname or dial a private
+//! or loopback host. Off regtest, the node therefore only dials `/dns`
+//! addresses its operator configured and only dials non-routable IP addresses
+//! its operator configured.
 //!
 //! A second filter checks each address after DNS has resolved it and before
 //! TCP connects, and refuses dials to IPs on the blocklist. Before resolution
 //! the IP behind a hostname is not known, so the check cannot go earlier.
 //! See base_transport in node/mod.rs for the order of the layers.
 
+use super::address_filter;
 use super::connection_tracker::{BlockedIps, extract_ip_from_multiaddr};
 use libp2p::Multiaddr;
 use libp2p::core::transport::{DialOpts, ListenerId, Transport, TransportError, TransportEvent};
@@ -105,6 +108,45 @@ pub(crate) fn is_configured_or_not_dns(
     configured_dns: &HashSet<Multiaddr>,
 ) -> bool {
     !has_dns_component(address) || configured_dns.contains(&without_p2p_suffix(address.clone()))
+}
+
+/// The non-routable IP addresses among the configured `dial_peers` and
+/// `fixed_seed_addresses`, without any trailing `/p2p` component. Unparsable
+/// entries and DNS or overlay entries are skipped.
+pub(crate) fn configured_non_routable_ips(
+    dial_peers: &[String],
+    fixed_seed_addresses: &[String],
+) -> HashSet<Multiaddr> {
+    let mut configured = HashSet::new();
+    for entry in dial_peers.iter().chain(fixed_seed_addresses.iter()) {
+        if let Ok(address) = entry.parse::<Multiaddr>()
+            && matches!(
+                address.iter().next(),
+                Some(Protocol::Ip4(_) | Protocol::Ip6(_))
+            )
+            && !address_filter::is_routable_multiaddr(&address)
+        {
+            configured.insert(without_p2p_suffix(address));
+        }
+    }
+    configured
+}
+
+/// Dial policy: non-IP addresses (`/dns*`, `/onion3`, `/garlic32`) are left
+/// to their own policies and transports. An IP address must be globally
+/// routable or match an operator-configured entry in `configured_local`
+/// ignoring a trailing `/p2p` component.
+pub(crate) fn is_routable_or_configured_ip(
+    address: &Multiaddr,
+    configured_local: &HashSet<Multiaddr>,
+) -> bool {
+    match address.iter().next() {
+        Some(Protocol::Ip4(_) | Protocol::Ip6(_)) => {
+            address_filter::is_routable_multiaddr(address)
+                || configured_local.contains(&without_p2p_suffix(address.clone()))
+        }
+        _ => true,
+    }
 }
 
 /// Dial policy: refuse an address whose IP is on the blocklist. Placed below
@@ -243,5 +285,59 @@ mod tests {
             transport.dial(refused, dial_opts()),
             Err(TransportError::MultiaddrNotSupported(_))
         ));
+    }
+
+    #[test]
+    fn unconfigured_non_routable_ips_are_refused_and_configured_ones_allowed() {
+        let peer = PeerId::random();
+        let lan_peer = format!("/ip4/192.168.1.50/tcp/6886/p2p/{peer}");
+        let tailscale_v6 = "/ip6/fd7a:115c:a1e0::1/tcp/6886".to_string();
+        let tailscale_seed = format!("/ip4/100.100.51.120/tcp/6886/p2p/{}", PeerId::random());
+        let configured = configured_non_routable_ips(&[lan_peer, tailscale_v6], &[tailscale_seed]);
+
+        assert!(is_routable_or_configured_ip(
+            &"/ip4/192.168.1.50/tcp/6886".parse().unwrap(),
+            &configured
+        ));
+        assert!(is_routable_or_configured_ip(
+            &format!("/ip4/192.168.1.50/tcp/6886/p2p/{}", PeerId::random())
+                .parse()
+                .unwrap(),
+            &configured
+        ));
+        assert!(is_routable_or_configured_ip(
+            &"/ip4/100.100.51.120/tcp/6886".parse().unwrap(),
+            &configured
+        ));
+        assert!(is_routable_or_configured_ip(
+            &"/ip6/fd7a:115c:a1e0::1/tcp/6886".parse().unwrap(),
+            &configured
+        ));
+        for refused in [
+            "/ip4/127.0.0.1/tcp/6886",
+            "/ip4/192.168.1.50/tcp/6887",
+            "/ip4/192.168.1.51/tcp/6886",
+            "/ip4/100.100.51.121/tcp/6886",
+            "/ip6/fd7a:115c:a1e0::2/tcp/6886",
+            "/ip6/::1/tcp/6886",
+            "/ip6/::ffff:127.0.0.1/tcp/6886",
+            "/ip6/64:ff9b::127.0.0.1/tcp/6886",
+            "/ip6/64:ff9b:1::1/tcp/6886",
+        ] {
+            let addr: Multiaddr = refused.parse().unwrap();
+            assert!(!is_routable_or_configured_ip(&addr, &configured), "{addr}");
+        }
+        for allowed in [
+            "/ip4/104.164.55.69/tcp/6886",
+            "/ip6/2001:4860:4860::8888/tcp/6886",
+            "/ip6/201:2345:6789::1/tcp/6886",
+            "/ip6/64:ff9b::104.164.55.69/tcp/6886",
+            "/dns4/peer.example.com/tcp/6886",
+            "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6886",
+            "/garlic32/ukeu3k5oycgaauneqgtnvselmt4yemvoilkln7jpvamvfx7dnkdq",
+        ] {
+            let addr: Multiaddr = allowed.parse().unwrap();
+            assert!(is_routable_or_configured_ip(&addr, &configured), "{addr}");
+        }
     }
 }

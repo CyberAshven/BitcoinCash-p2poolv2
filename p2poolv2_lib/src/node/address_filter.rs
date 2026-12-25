@@ -43,7 +43,8 @@ fn is_ipv4_global(ip: &std::net::Ipv4Addr) -> bool {
         return false;
     }
     // Documentation: 192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24
-    if (first == 192 && second == 0 && octets[2] == 2)
+    // IETF Protocol Assignments: 192.0.0.0/24
+    if (first == 192 && second == 0 && (octets[2] == 0 || octets[2] == 2))
         || (first == 198 && second == 51 && octets[2] == 100)
         || (first == 203 && second == 0 && octets[2] == 113)
     {
@@ -69,37 +70,86 @@ fn is_ipv4_global(ip: &std::net::Ipv4Addr) -> bool {
 }
 
 /// Returns true if an IPv6 address is globally routable.
-/// Rejects loopback, unspecified, link-local, unique local,
-/// documentation, discard-only, and IPv4-mapped/compatible ranges.
+/// Rejects loopback, unspecified, link-local, site-local, unique local,
+/// documentation, discard-only, benchmarking, Teredo, ORCHID, SRv6 SIDs,
+/// IPv4-compatible, IPv4-mapped, IPv4-translated, local-use NAT64, and
+/// well-known NAT64 or 6to4 addresses whose embedded IPv4 is not global.
 fn is_ipv6_global(ip: &std::net::Ipv6Addr) -> bool {
     if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
         return false;
     }
     let segments = ip.segments();
-    // Link-local (fe80::/10)
-    if (segments[0] & 0xFFC0) == 0xFE80 {
+    // Link-local (fe80::/10) and deprecated site-local (fec0::/10)
+    if (segments[0] & 0xFFC0) == 0xFE80 || (segments[0] & 0xFFC0) == 0xFEC0 {
         return false;
     }
     // Unique local (fc00::/7)
     if (segments[0] & 0xFE00) == 0xFC00 {
         return false;
     }
-    // Documentation (2001:db8::/32)
-    if segments[0] == 0x2001 && segments[1] == 0x0DB8 {
+    // Documentation (2001:db8::/32 and 3fff::/20)
+    if (segments[0] == 0x2001 && segments[1] == 0x0DB8)
+        || (segments[0] == 0x3FFF && (segments[1] & 0xF000) == 0)
+    {
+        return false;
+    }
+    // Teredo (2001:0::/32), benchmarking (2001:2::/48), ORCHID/ORCHIDv2
+    // (2001:10::/28, 2001:20::/28)
+    if segments[0] == 0x2001
+        && (segments[1] == 0
+            || (segments[1] == 0x0002 && segments[2] == 0)
+            || (segments[1] & 0xFFF0) == 0x0010
+            || (segments[1] & 0xFFF0) == 0x0020)
+    {
+        return false;
+    }
+    // 6to4 (2002::/16, RFC 3056): check the embedded IPv4.
+    if segments[0] == 0x2002 {
+        let ipv4 = Ipv4Addr::from((u32::from(segments[1]) << 16) | u32::from(segments[2]));
+        return is_ipv4_global(&ipv4);
+    }
+    // SRv6 SIDs (5f00::/16, RFC 9602)
+    if segments[0] == 0x5F00 {
         return false;
     }
     // Discard-only (100::/64, RFC 6666)
     if segments[0] == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0 {
         return false;
     }
-    // IPv4-mapped (::ffff:0:0/96) and IPv4-compatible (deprecated, ::/96)
+    // IPv4-compatible (deprecated, ::/96) and IPv4-mapped (::ffff:0:0/96)
     if segments[0] == 0
         && segments[1] == 0
         && segments[2] == 0
         && segments[3] == 0
         && segments[4] == 0
+        && (segments[5] == 0 || segments[5] == 0xFFFF)
     {
         return false;
+    }
+    // IPv4-translated (::ffff:0:0:0/96, RFC 2765)
+    if segments[0] == 0
+        && segments[1] == 0
+        && segments[2] == 0
+        && segments[3] == 0
+        && segments[4] == 0xFFFF
+        && segments[5] == 0
+    {
+        return false;
+    }
+    // Local-use NAT64 (64:ff9b:1::/48, RFC 8215)
+    if segments[0] == 0x0064 && segments[1] == 0xFF9B && segments[2] == 0x0001 {
+        return false;
+    }
+    // Well-known NAT64 (64:ff9b::/96, RFC 6052): check the embedded IPv4.
+    if segments[0] == 0x0064
+        && segments[1] == 0xFF9B
+        && segments[2] == 0
+        && segments[3] == 0
+        && segments[4] == 0
+        && segments[5] == 0
+    {
+        let ipv4 = Ipv4Addr::from((u32::from(segments[6]) << 16) | u32::from(segments[7]));
+        return is_ipv4_global(&ipv4);
     }
     true
 }
@@ -517,6 +567,221 @@ mod tests {
     fn test_rejects_benchmarking() {
         let addr: Multiaddr = "/ip4/198.18.0.1/tcp/6884".parse().unwrap();
         assert!(!is_routable_multiaddr(&addr));
+    }
+
+    #[test]
+    fn ipv4_global_boundaries_reject_every_reserved_range_and_accept_neighbors() {
+        let check = |ip: &str, expected: bool| {
+            let addr: Multiaddr = format!("/ip4/{ip}/tcp/6884").parse().unwrap();
+            assert_eq!(is_routable_multiaddr(&addr), expected, "ipv4 {ip}");
+        };
+        for (non_global, neighbors) in [
+            (&["0.0.0.0", "0.255.255.255"][..], &["1.0.0.0"][..]),
+            (
+                &["10.0.0.0", "10.255.255.255"],
+                &["9.255.255.255", "11.0.0.0"],
+            ),
+            (
+                &["100.64.0.0", "100.127.255.255"],
+                &["100.63.255.255", "100.128.0.0"],
+            ),
+            (
+                &["127.0.0.0", "127.255.255.255"],
+                &["126.255.255.255", "128.0.0.0"],
+            ),
+            (
+                &["169.254.0.0", "169.254.255.255"],
+                &["169.253.255.255", "169.255.0.0"],
+            ),
+            (
+                &["172.16.0.0", "172.31.255.255"],
+                &["172.15.255.255", "172.32.0.0"],
+            ),
+            (
+                &["192.0.0.0", "192.0.0.255"],
+                &["191.255.255.255", "192.0.1.0"],
+            ),
+            (&["192.0.2.0", "192.0.2.255"], &["192.0.1.255", "192.0.3.0"]),
+            (
+                &["192.168.0.0", "192.168.255.255"],
+                &["192.167.255.255", "192.169.0.0"],
+            ),
+            (
+                &["198.18.0.0", "198.19.255.255"],
+                &["198.17.255.255", "198.20.0.0"],
+            ),
+            (
+                &["198.51.100.0", "198.51.100.255"],
+                &["198.51.99.255", "198.51.101.0"],
+            ),
+            (
+                &["203.0.113.0", "203.0.113.255"],
+                &["203.0.112.255", "203.0.114.0"],
+            ),
+            (
+                &[
+                    "224.0.0.0",
+                    "239.255.255.255",
+                    "240.0.0.0",
+                    "255.255.255.254",
+                    "255.255.255.255",
+                ],
+                &["223.255.255.255"],
+            ),
+        ] {
+            for ip in non_global {
+                check(ip, false);
+            }
+            for ip in neighbors {
+                check(ip, true);
+            }
+        }
+    }
+
+    #[test]
+    fn ipv6_global_boundaries_cover_mapped_translated_nat64_and_reserved_ranges() {
+        let check = |ip: &str, expected: bool| {
+            let addr: Multiaddr = format!("/ip6/{ip}/tcp/6884").parse().unwrap();
+            assert_eq!(is_routable_multiaddr(&addr), expected, "ipv6 {ip}");
+        };
+        for (non_global, neighbors) in [
+            // ::/96 (IPv4-compatible, unspecified, loopback)
+            (
+                &["::", "::1", "::255.255.255.255"][..],
+                &["0:0:0:0:0:1::"][..],
+            ),
+            // IPv4-mapped ::ffff:0:0/96
+            (
+                &[
+                    "::ffff:0.0.0.0",
+                    "::ffff:127.0.0.1",
+                    "::ffff:8.8.8.8",
+                    "::ffff:255.255.255.255",
+                ],
+                &["0:0:0:0:0:fffe:ffff:ffff", "0:0:0:0:1::"],
+            ),
+            // IPv4-translated ::ffff:0:0:0/96
+            (
+                &["0:0:0:0:ffff::", "0:0:0:0:ffff:0:ffff:ffff"],
+                &["0:0:0:0:fffe:ffff:ffff:ffff", "0:0:0:0:ffff:1::"],
+            ),
+            // Local-use NAT64 64:ff9b:1::/48
+            (
+                &[
+                    "64:ff9b:1::",
+                    "64:ff9b:1::8.8.8.8",
+                    "64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+                ],
+                &["64:ff9b:0:ffff:ffff:ffff:ffff:ffff", "64:ff9b:2::"],
+            ),
+            // Well-known NAT64 64:ff9b::/96 (embedded IPv4 decides)
+            (
+                &[
+                    "64:ff9b::0.0.0.0",
+                    "64:ff9b::0.255.255.255",
+                    "64:ff9b::10.0.0.0",
+                    "64:ff9b::10.255.255.255",
+                    "64:ff9b::100.64.0.0",
+                    "64:ff9b::100.127.255.255",
+                    "64:ff9b::127.0.0.0",
+                    "64:ff9b::127.255.255.255",
+                    "64:ff9b::169.254.0.0",
+                    "64:ff9b::169.254.255.255",
+                    "64:ff9b::172.16.0.0",
+                    "64:ff9b::172.31.255.255",
+                    "64:ff9b::192.168.0.0",
+                    "64:ff9b::192.168.255.255",
+                    "64:ff9b::224.0.0.0",
+                    "64:ff9b::255.255.255.255",
+                ],
+                &[
+                    "64:ff9a:ffff:ffff:ffff:ffff:ffff:ffff",
+                    "64:ff9b:0:0:0:1::",
+                    "64:ff9b::1.0.0.0",
+                    "64:ff9b::9.255.255.255",
+                    "64:ff9b::104.164.55.69",
+                    "64:ff9b::223.255.255.255",
+                ],
+            ),
+            // Discard-only 100::/64
+            (
+                &["100::", "100::ffff:ffff:ffff:ffff"],
+                &["ff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "100:0:0:1::"],
+            ),
+            // Documentation 2001:db8::/32 and 3fff::/20
+            (
+                &["2001:db8::", "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"],
+                &["2001:db7:ffff:ffff:ffff:ffff:ffff:ffff", "2001:db9::"],
+            ),
+            (
+                &["3fff::", "3fff:0fff:ffff:ffff:ffff:ffff:ffff:ffff"],
+                &["3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "3fff:1000::"],
+            ),
+            // Teredo 2001:0::/32, benchmarking 2001:2::/48, ORCHID 2001:10::/28 and 2001:20::/28
+            (
+                &["2001::", "2001:0:ffff:ffff:ffff:ffff:ffff:ffff"],
+                &["2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "2001:1::"],
+            ),
+            (
+                &["2001:2::", "2001:2:0:ffff:ffff:ffff:ffff:ffff"],
+                &["2001:1:ffff:ffff:ffff:ffff:ffff:ffff", "2001:2:1::"],
+            ),
+            (
+                &[
+                    "2001:10::",
+                    "2001:1f:ffff:ffff:ffff:ffff:ffff:ffff",
+                    "2001:20::",
+                    "2001:2f:ffff:ffff:ffff:ffff:ffff:ffff",
+                ],
+                &["2001:f:ffff:ffff:ffff:ffff:ffff:ffff", "2001:30::"],
+            ),
+            // 6to4 2002::/16 (embedded IPv4 decides)
+            (
+                &[
+                    "2002:7f00:1::",
+                    "2002:c0a8:101::",
+                    "2002:6440:1::",
+                    "2002:c000:1::",
+                ],
+                &[
+                    "2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                    "2002:0808:0808::",
+                    "2003::",
+                ],
+            ),
+            // SRv6 SIDs 5f00::/16
+            (
+                &["5f00::", "5f00:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+                &["5eff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "5f01::"],
+            ),
+            // Unique local fc00::/7
+            (
+                &["fc00::", "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+                &["fbff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "fe00::"],
+            ),
+            // Link-local fe80::/10, deprecated site-local fec0::/10, and multicast ff00::/8
+            (
+                &[
+                    "fe80::",
+                    "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                    "fec0::",
+                    "feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                    "ff00::",
+                    "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+                ],
+                &["fe7f:ffff:ffff:ffff:ffff:ffff:ffff:ffff"],
+            ),
+        ] {
+            for ip in non_global {
+                check(ip, false);
+            }
+            for ip in neighbors {
+                check(ip, true);
+            }
+        }
+        // Yggdrasil 200::/7 stays global.
+        check("200::", true);
+        check("3ff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", true);
     }
 
     #[test]

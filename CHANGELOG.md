@@ -1039,6 +1039,17 @@ genesis re-pin.
 
 ### Fixed
 
+- Off regtest, a node no longer dials unconfigured non-routable IP addresses
+  reported by peers. Non-routable addresses configured in `dial_peers` or
+  `fixed_seed_addresses` (when fixed seeds are enabled), and regtest nodes,
+  keep working. IPv4 and IPv6 globality checks now reject `192.0.0.0/24`,
+  `fec0::/10`, `2001:0::/32`, `2001:2::/48`, `2001:10::/28`, `2001:20::/28`,
+  `3fff::/20`, `5f00::/16`, `::ffff:0:0:0/96`, and `64:ff9b:1::/48`, check
+  the embedded IPv4 in `64:ff9b::/96` and `2002::/16`, and enforce exact
+  `::/96` and `::ffff:0:0/96` bounds.
+- With `proxy_clearnet = true` and no `external_address`, a node no longer
+  advertises its host's routable listen addresses through Identify, Kademlia
+  or Nostr.
 - A node could stop confirming shares for good when a share carried a weak
   share mined on a branch the node had never seen, as when two halves of the
   pool meet again through a third node. It asked its peers for the weak
