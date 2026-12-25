@@ -5,7 +5,7 @@
 use super::*;
 use crate::config::Chain;
 use crate::node::p2p_message_handlers::receivers::block_receiver::{
-    BlockReceiverEvent, BlockReceiverReceiver, create_block_receiver_channel,
+    BlockReceiverEvent, BlockReceiverReceiver, ReceiveOutcome, create_block_receiver_channel,
 };
 use crate::node::p2p_message_handlers::receivers::getdata::handle_getdata_block;
 use crate::node::request_response_handler::block_fetcher::{
@@ -155,7 +155,7 @@ impl Receiver {
                     share_block,
                     result_tx,
                 }) => {
-                    let _ = result_tx.send(Ok(()));
+                    let _ = result_tx.send(Ok(ReceiveOutcome::Settled));
                     share_block
                 }
                 _ => panic!("Expected a share at the BlockReceiver"),
@@ -393,6 +393,62 @@ async fn a_sender_that_does_not_answer_in_time_gets_the_share_asked_from_another
     ));
     assert_eq!(receiver.weak_share_tx.fill().len(), 0);
     assert!(receiver.validation_rx.try_recv().is_err());
+}
+
+/// A sender that completes the weak shares of a share whose transactions it
+/// altered sent a bad copy: it is disconnected, and the share is asked for
+/// whole from the other peer, whose relay was dropped while the bad copy
+/// waited for its weak shares.
+#[tokio::test]
+async fn a_bad_copy_its_sender_completed_gets_the_share_asked_from_another() {
+    let honest = honest_share();
+    let block_hash = honest.block_hash();
+    let missing = honest.weak_shares[1].clone();
+    let mut altered = honest.clone();
+    altered.transactions.push(honest.transactions[0].clone());
+    let mut receiver = Receiver::with_pooled(&honest.weak_shares[..1]).await;
+    let bad = PeerId::random();
+    let other = PeerId::random();
+
+    receiver
+        .relay(ShareWithWeakHashes::new(altered), bad)
+        .await
+        .unwrap();
+    receiver
+        .relay(ShareWithWeakHashes::new(honest), other)
+        .await
+        .unwrap();
+    assert!(
+        receiver
+            .weak_share_tx
+            .fill()
+            .answer(bad, block_hash, vec![missing])
+    );
+
+    let reported = receiver.block_fetcher_rx.recv().await.unwrap();
+    assert!(matches!(
+        reported,
+        BlockFetcherEvent::BlockNotDelivered { blockhash, peer_id }
+            if blockhash == block_hash && peer_id == bad
+    ));
+    let fetched = receiver.block_fetcher_rx.recv().await.unwrap();
+    assert!(matches!(
+        fetched,
+        BlockFetcherEvent::FetchBlocks { ref blockhashes, peer_id, use_peer: true }
+            if *blockhashes == vec![block_hash] && peer_id == other
+    ));
+    assert!(matches!(
+        receiver.swarm_rx.recv().await,
+        Some(SwarmSend::Request(peer, Message::GetCarriedWeakShares(..))) if peer == bad
+    ));
+    assert!(matches!(
+        receiver.swarm_rx.recv().await,
+        Some(SwarmSend::Disconnect(peer)) if peer == bad
+    ));
+    assert!(
+        receiver.block_receiver_rx.try_recv().is_err(),
+        "a bad copy must never be buffered or stored"
+    );
 }
 
 /// A list that does not hold exactly the weak shares the header counts is

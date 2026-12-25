@@ -8,9 +8,10 @@
 
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
+use crate::api::store_read::run_store_read_json;
 use axum::{
-    Json,
     extract::{Query, State},
+    response::Response,
 };
 use bitcoin::consensus::encode::serialize_hex;
 use bitcoin::{Network, Txid};
@@ -147,38 +148,46 @@ fn detail(
 }
 
 /// Every payout tree this node keeps, newest block first.
-pub(crate) async fn payout_trees(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Vec<PayoutTreeSummary>>, ApiError> {
-    let trees = state
-        .chain_store_handle
-        .get_payout_trees()
-        .map_err(|error| ApiError::ServerError(format!("Failed to read payout trees: {error}")))?;
-    let mut response: Vec<PayoutTreeSummary> = trees.iter().map(summary).collect();
-    response.sort_by_key(|tree| std::cmp::Reverse(tree.bitcoin_height));
-    Ok(Json(response))
+///
+/// Reads the store on a blocking thread and answers 503 when the API
+/// is at its store read limit.
+pub(crate) async fn payout_trees(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
+    let chain_store_handle = state.chain_store_handle.clone();
+    run_store_read_json(&state.store_reads, move || {
+        let trees = chain_store_handle.get_payout_trees().map_err(|error| {
+            ApiError::ServerError(format!("Failed to read payout trees: {error}"))
+        })?;
+        let mut response: Vec<PayoutTreeSummary> = trees.iter().map(summary).collect();
+        response.sort_by_key(|tree| std::cmp::Reverse(tree.bitcoin_height));
+        Ok(response)
+    })
+    .await
 }
 
 /// One payout tree in full: its payees and its node transactions at every
 /// accepted fee rate.
+///
+/// Reads the store and rebuilds the tree on a blocking thread, and answers
+/// 503 when the API is at its store read limit.
 pub(crate) async fn payout_tree(
     State(state): State<Arc<AppState>>,
     Query(query): Query<PayoutTreeQuery>,
-) -> Result<Json<PayoutTreeDetail>, ApiError> {
+) -> Result<Response, ApiError> {
     let coinbase_txid = Txid::from_str(&query.coinbase_txid)
         .map_err(|error| ApiError::BadRequest(format!("Invalid coinbase txid: {error}")))?;
-    let stored = state
-        .chain_store_handle
-        .get_payout_tree(&coinbase_txid)
-        .map_err(|error| ApiError::ServerError(format!("Failed to read payout tree: {error}")))?
-        .ok_or_else(|| {
-            ApiError::NotFound(format!("No payout tree for coinbase {coinbase_txid}"))
-        })?;
-    Ok(Json(detail(
-        &stored,
-        state.app_config.network,
-        state.app_config.cash_network,
-    )?))
+    let chain_store_handle = state.chain_store_handle.clone();
+    let network = state.app_config.network;
+    let cash_network = state.app_config.cash_network;
+    run_store_read_json(&state.store_reads, move || {
+        let stored = chain_store_handle
+            .get_payout_tree(&coinbase_txid)
+            .map_err(|error| ApiError::ServerError(format!("Failed to read payout tree: {error}")))?
+            .ok_or_else(|| {
+                ApiError::NotFound(format!("No payout tree for coinbase {coinbase_txid}"))
+            })?;
+        detail(&stored, network, cash_network)
+    })
+    .await
 }
 
 #[cfg(test)]

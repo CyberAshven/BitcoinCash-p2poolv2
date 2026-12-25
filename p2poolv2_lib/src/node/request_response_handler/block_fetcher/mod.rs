@@ -46,9 +46,10 @@ const BLOCK_FETCHER_CHANNEL_CAPACITY: usize = 8192;
 pub(crate) const FETCH_BATCH_SIZE: usize = 1000;
 
 /// How long a block every peer failed waits before each peer is asked for it
-/// once more. A peer fails a block by answering `NotFound`, or by
-/// disconnecting while the request is in flight to it. Checked on each
-/// `TICK_INTERVAL`, so a parked block is asked again within 65 s.
+/// once more. A peer fails a block by answering `NotFound` or with a copy
+/// this node cannot use, or by disconnecting while the request is in flight
+/// to it. Checked on each `TICK_INTERVAL`, so a parked block is asked again
+/// within 65 s.
 pub(crate) const PARKED_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Most blocks parked at once. A block every peer failed while this many are
@@ -87,10 +88,12 @@ pub enum BlockFetcherEvent {
     /// A block request completed (the body arrived by any path) and can be
     /// removed from in-flight.
     BlockRequestCompleted(BlockHash),
-    /// A peer answered `NotFound` to a block request. If the request is in
-    /// flight to that peer, the block is asked of a peer that has not failed
-    /// it, or parked when every peer has.
-    BlockNotFound {
+    /// A peer sent no usable block: a `NotFound`, or a copy that failed the
+    /// arrival gates or came with its weak shares pruned where this node
+    /// needs them whole. If the request is in flight to that peer, the block
+    /// is asked of a peer that has not failed it, or parked when every peer
+    /// has. From any other peer it changes nothing.
+    BlockNotDelivered {
         blockhash: BlockHash,
         peer_id: PeerId,
     },
@@ -121,8 +124,8 @@ impl fmt::Display for BlockFetcherEvent {
             BlockFetcherEvent::BlockRequestCompleted(hash) => {
                 write!(formatter, "BlockRequestCompleted({hash})")
             }
-            BlockFetcherEvent::BlockNotFound { blockhash, peer_id } => {
-                write!(formatter, "BlockNotFound({blockhash}, peer={peer_id})")
+            BlockFetcherEvent::BlockNotDelivered { blockhash, peer_id } => {
+                write!(formatter, "BlockNotDelivered({blockhash}, peer={peer_id})")
             }
             BlockFetcherEvent::PeersUpdated(peers) => {
                 write!(formatter, "PeersUpdated({} peers)", peers.len())
@@ -170,10 +173,11 @@ impl std::error::Error for BlockFetcherError {}
 /// Receives `BlockFetcherEvent` values and sends `GetData::Block`
 /// requests to peers via `swarm_tx`. Tracks in-flight requests and
 /// retries timed-out requests from different peers. A request answered
-/// `NotFound`, or lost when its peer disconnects, is asked of each other
-/// peer once. When every known peer has failed it the block is parked, and
-/// asked of every peer again after `PARKED_RETRY_INTERVAL`, so a node that
-/// hears no new headers, and so runs no missing-body scan, still fetches it.
+/// `NotFound` or with a copy this node cannot use, or lost when its peer
+/// disconnects, is asked of each other peer once. When every known peer has
+/// failed it the block is parked, and asked of every peer again after
+/// `PARKED_RETRY_INTERVAL`, so a node that hears no new headers, and so runs
+/// no missing-body scan, still fetches it.
 pub struct BlockFetcher {
     event_rx: BlockFetcherReceiver,
     swarm_tx: mpsc::Sender<SwarmSend<ResponseChannel<Message>>>,
@@ -195,9 +199,9 @@ pub struct BlockFetcher {
     /// skipped when it reaches the front of `pending` (lazy deletion), so
     /// removal is O(1) too.
     queued: HashSet<BlockHash>,
-    /// Peers that answered `NotFound` for a queued blockhash, or disconnected
-    /// with it in flight. A retry never goes to them. An entry lives only
-    /// while its blockhash is in `queued`.
+    /// Peers that answered `NotFound` for a queued blockhash, or with a copy
+    /// this node cannot use, or disconnected with it in flight. A retry never
+    /// goes to them. An entry lives only while its blockhash is in `queued`.
     failed_peers: HashMap<BlockHash, Vec<PeerId>>,
     /// Blocks every peer failed, each with when it was parked. A parked
     /// block is not in `queued`, so a `FetchBlocks` or `FetchFromAnyPeer`
@@ -248,8 +252,8 @@ impl BlockFetcher {
                             self.dispatch_pending_requests().await;
                             self.refill_pending_from_backlog().await;
                         }
-                        Some(BlockFetcherEvent::BlockNotFound { blockhash, peer_id }) => {
-                            self.handle_block_not_found(blockhash, peer_id);
+                        Some(BlockFetcherEvent::BlockNotDelivered { blockhash, peer_id }) => {
+                            self.handle_block_not_delivered(blockhash, peer_id);
                             self.dispatch_pending_requests().await;
                             self.refill_pending_from_backlog().await;
                         }
@@ -351,28 +355,30 @@ impl BlockFetcher {
         self.parked.remove(&blockhash);
     }
 
-    /// Handle a `NotFound` answer to a block request. Only an answer from the
-    /// peer the request is in flight to counts: it frees that peer's slot and
-    /// the block is asked of another peer (`retry_from_other_peers`). A late
-    /// answer from a peer whose request already timed out, or an unsolicited
-    /// one, changes nothing.
-    fn handle_block_not_found(&mut self, blockhash: BlockHash, peer_id: PeerId) {
+    /// Handle an answer from `peer_id` that brought no usable block for
+    /// `blockhash`: a `NotFound`, or a copy this node cannot use. Only the
+    /// peer the request is in flight to counts: its slot is freed and the
+    /// block is asked of another peer (`retry_from_other_peers`). A late
+    /// answer from a peer whose request already timed out, or a copy pushed
+    /// by a peer that was never asked, changes nothing, so no peer can cancel
+    /// a fetch from another.
+    fn handle_block_not_delivered(&mut self, blockhash: BlockHash, peer_id: PeerId) {
         let asked_this_peer = self
             .in_flight
             .get(&blockhash)
             .is_some_and(|request| request.peer_id == peer_id);
         if !asked_this_peer {
-            debug!("Ignoring NotFound for {blockhash} from {peer_id}: not in flight to it");
+            debug!("Nothing usable for {blockhash} from {peer_id}, and not in flight to it");
             return;
         }
         self.in_flight.remove(&blockhash);
         self.peer_selector.record_completion(peer_id);
-        debug!("Peer {peer_id} has no body for {blockhash}");
+        debug!("Peer {peer_id} did not deliver {blockhash}");
         self.retry_from_other_peers(blockhash, peer_id);
     }
 
-    /// Ask the other peers for a block `failed_peer` answered `NotFound` for,
-    /// or had in flight when it disconnected.
+    /// Ask the other peers for a block `failed_peer` did not deliver
+    /// (`handle_block_not_delivered`), or had in flight when it disconnected.
     ///
     /// The block goes to the front of `pending` with no preferred peer, and
     /// `dispatch_pending_requests` never sends it to a peer that failed it,
@@ -380,6 +386,7 @@ impl BlockFetcher {
     /// the block is parked (`park`): a peer that sent headers it has no
     /// bodies for costs each other peer one `GetData` and one `NotFound` per
     /// hash a round, and a round a minute, not a stream of retries.
+    /// Where the copies themselves fail, a round costs one body from each.
     fn retry_from_other_peers(&mut self, blockhash: BlockHash, failed_peer: PeerId) {
         let failed = self.failed_peers.entry(blockhash).or_default();
         failed.push(failed_peer);
@@ -1150,7 +1157,7 @@ mod tests {
         ));
 
         block_fetcher_tx
-            .send(BlockFetcherEvent::BlockNotFound {
+            .send(BlockFetcherEvent::BlockNotDelivered {
                 blockhash,
                 peer_id: peer_a,
             })
@@ -1188,7 +1195,7 @@ mod tests {
             Ok(SwarmSend::Request(peer, _)) if peer == peer_a
         ));
 
-        fetcher.handle_block_not_found(blockhash, peer_a);
+        fetcher.handle_block_not_delivered(blockhash, peer_a);
         fetcher.dispatch_pending_requests().await;
         assert!(matches!(
             swarm_rx.try_recv(),
@@ -1196,7 +1203,7 @@ mod tests {
         ));
         assert!(fetcher.parked.is_empty(), "one peer was left to ask");
 
-        fetcher.handle_block_not_found(blockhash, peer_b);
+        fetcher.handle_block_not_delivered(blockhash, peer_b);
         fetcher.dispatch_pending_requests().await;
 
         assert!(swarm_rx.try_recv().is_err(), "no peer is asked twice");
@@ -1222,7 +1229,7 @@ mod tests {
             .await;
         assert!(swarm_rx.try_recv().is_ok());
 
-        fetcher.handle_block_not_found(blockhash, peer_b);
+        fetcher.handle_block_not_delivered(blockhash, peer_b);
         fetcher.dispatch_pending_requests().await;
 
         assert!(swarm_rx.try_recv().is_err(), "nothing is re-sent");
@@ -1246,7 +1253,7 @@ mod tests {
         let blockhash = random_blockhash();
         fetcher.peer_selector.add_peer(peer_id);
 
-        fetcher.handle_block_not_found(blockhash, peer_id);
+        fetcher.handle_block_not_delivered(blockhash, peer_id);
         fetcher.dispatch_pending_requests().await;
 
         assert!(swarm_rx.try_recv().is_err());
@@ -1269,7 +1276,7 @@ mod tests {
             .handle_fetch_blocks(vec![blockhash], peer_id, true)
             .await;
         assert!(swarm_rx.try_recv().is_ok());
-        fetcher.handle_block_not_found(blockhash, peer_id);
+        fetcher.handle_block_not_delivered(blockhash, peer_id);
         let parked_at = fetcher.parked[&blockhash];
 
         fetcher.requeue_parked_blocks(parked_at + PARKED_RETRY_INTERVAL - Duration::from_millis(1));
@@ -1294,7 +1301,7 @@ mod tests {
             .handle_fetch_blocks(vec![blockhash], peer_id, true)
             .await;
         assert!(swarm_rx.try_recv().is_ok());
-        fetcher.handle_block_not_found(blockhash, peer_id);
+        fetcher.handle_block_not_delivered(blockhash, peer_id);
         let parked_at = fetcher.parked[&blockhash];
 
         fetcher.requeue_parked_blocks(parked_at + PARKED_RETRY_INTERVAL);
@@ -1329,7 +1336,7 @@ mod tests {
             .await;
         assert!(swarm_rx.try_recv().is_ok());
 
-        fetcher.handle_block_not_found(blockhash, peer_id);
+        fetcher.handle_block_not_delivered(blockhash, peer_id);
 
         assert_eq!(fetcher.parked.len(), MAX_PARKED_BLOCKS);
         assert!(fetcher.parked.contains_key(&blockhash));
@@ -1353,7 +1360,7 @@ mod tests {
             .await;
         assert!(swarm_rx.try_recv().is_ok());
 
-        fetcher.handle_block_not_found(blockhash, peer_id);
+        fetcher.handle_block_not_delivered(blockhash, peer_id);
 
         assert_eq!(fetcher.parked.len(), MAX_PARKED_BLOCKS);
         assert!(!fetcher.parked.contains_key(&blockhash));
@@ -1375,7 +1382,7 @@ mod tests {
             .handle_fetch_blocks(vec![blockhash], peer_a, true)
             .await;
         assert!(swarm_rx.try_recv().is_ok());
-        fetcher.handle_block_not_found(blockhash, peer_a);
+        fetcher.handle_block_not_delivered(blockhash, peer_a);
         assert!(fetcher.parked.contains_key(&blockhash));
 
         fetcher
@@ -1405,7 +1412,7 @@ mod tests {
             .handle_fetch_blocks(vec![blockhash], peer_id, true)
             .await;
         assert!(swarm_rx.try_recv().is_ok());
-        fetcher.handle_block_not_found(blockhash, peer_id);
+        fetcher.handle_block_not_delivered(blockhash, peer_id);
         assert!(fetcher.parked.contains_key(&blockhash));
 
         fetcher.handle_block_request_completed(blockhash);
@@ -1430,7 +1437,7 @@ mod tests {
             .handle_fetch_blocks(vec![blockhash], peer_a, true)
             .await;
         assert!(swarm_rx.try_recv().is_ok());
-        fetcher.handle_block_not_found(blockhash, peer_a);
+        fetcher.handle_block_not_delivered(blockhash, peer_a);
         assert!(fetcher.is_known(&blockhash), "queued for peer_b");
 
         fetcher.remove_peer_and_retry_its_blocks(peer_b);

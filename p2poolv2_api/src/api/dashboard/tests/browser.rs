@@ -180,6 +180,7 @@ async fn serve_dashboard() -> (String, tempfile::TempDir, tempfile::TempDir) {
         donation_bp: 0,
         pplns_window: Some(Arc::new(MinerWindowSource::new(Arc::clone(&window)))),
         out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
     let genesis_block = genesis_for_tests();
     state

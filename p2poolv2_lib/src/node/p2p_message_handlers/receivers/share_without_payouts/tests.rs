@@ -8,7 +8,7 @@ use crate::accounting::payout::sharechain_pplns::pplns_window::WindowError;
 use crate::config::Chain;
 use crate::node::messages::ShareWithWeakHashes;
 use crate::node::p2p_message_handlers::receivers::block_receiver::{
-    BlockReceiverEvent, BlockReceiverReceiver, create_block_receiver_channel,
+    BlockReceiverEvent, BlockReceiverReceiver, ReceiveOutcome, create_block_receiver_channel,
 };
 use crate::node::request_response_handler::block_fetcher::{
     BlockFetcherEvent, BlockFetcherReceiver, create_block_fetcher_channel,
@@ -161,7 +161,7 @@ impl Receiver {
                     share_block,
                     result_tx,
                 }) => {
-                    let _ = result_tx.send(Ok(()));
+                    let _ = result_tx.send(Ok(ReceiveOutcome::Settled));
                     share_block
                 }
                 _ => panic!("Expected a share at the BlockReceiver"),
@@ -310,15 +310,14 @@ async fn a_share_with_a_tampered_header_is_refused() {
     let mut tampered = honest_share(&weights);
     tampered.header.time += 1;
     let mut receiver = Receiver::with_window(window_giving(weights, 0));
+    let sender = PeerId::random();
 
-    let result = receiver
-        .relay(without_payouts(&tampered), PeerId::random())
-        .await;
+    let result = receiver.relay(without_payouts(&tampered), sender).await;
 
     assert!(result.is_err());
     assert!(matches!(
         receiver.block_fetcher_rx.try_recv(),
-        Ok(BlockFetcherEvent::BlockRequestCompleted(_))
+        Ok(BlockFetcherEvent::BlockNotDelivered { peer_id, .. }) if peer_id == sender
     ));
     assert!(
         receiver.block_fetcher_rx.try_recv().is_err(),
@@ -351,15 +350,14 @@ async fn a_share_without_payouts_121_seconds_ahead_is_dropped_and_its_sender_kep
         .for_chain(Chain::BitcoinCash)
         .with_target_ceiling(CompactTarget::from_consensus(0x2100_ffff)),
     );
+    let sender = PeerId::random();
 
-    let result = receiver
-        .relay(without_payouts(&honest), PeerId::random())
-        .await;
+    let result = receiver.relay(without_payouts(&honest), sender).await;
 
     assert!(result.is_ok(), "{}", result.unwrap_err());
     assert!(matches!(
         receiver.block_fetcher_rx.try_recv(),
-        Ok(BlockFetcherEvent::BlockRequestCompleted(_))
+        Ok(BlockFetcherEvent::BlockNotDelivered { peer_id, .. }) if peer_id == sender
     ));
     assert!(
         receiver.block_fetcher_rx.try_recv().is_err(),

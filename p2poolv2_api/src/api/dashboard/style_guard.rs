@@ -741,7 +741,7 @@ fn every_page() -> String {
         transaction_pages().concat(),
         pages::help(&site(), "pool.example.org").into_string(),
         pages::signin(&site()).into_string(),
-        pages::error(&site(), "Not here").into_string(),
+        pages::error(&site(), "Not here", None).into_string(),
     ]
     .concat()
 }

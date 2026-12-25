@@ -665,6 +665,16 @@ genesis re-pin.
 - Docker Compose: the node listens on IPv6 beside IPv4. Take
   `P2POOL_P2P_HOST=0.0.0.0` out of an older `.env` for that; with it the node
   listens on that one address, as before.
+- `/metrics` lists the newest 100 found blocks and the newest 100 orphaned
+  ones instead of every one, so a scrape does not grow with the age of the
+  pool. `found_blocks_total` and `orphaned_blocks_total` still count all of
+  them, and `/found_blocks` still lists them. From upstream p2poolv2; the
+  orphaned blocks are this fork's.
+- A dial that fails is logged at debug level, no longer as an error. A node
+  tries many addresses it learned from other nodes, so a healthy one filled
+  its log with them. The node still warns of a peer from `dial_peers` that it
+  cannot reach, now with the cause, and of a peer that seems to run other
+  share-chain rules. From upstream p2poolv2.
 - The fork's licence is recorded where tools read it: a root `LICENSE`
   holds the AGPL-3.0 text, every crate's `Cargo.toml` and the Docker images
   say `AGPL-3.0-or-later`, and the fork's own source files carry the
@@ -1039,6 +1049,28 @@ genesis re-pin.
   check or a payout window that still lacks shares names them, and the node
   asks for those again, each at most once a minute. The API answers 503, not
   500, while the payout window lacks one. No share-chain rule or wire change.
+- A damaged copy of a share no longer ends the search for the good one. When
+  the peer a node asked for a share sends a copy it cannot use (a body that
+  does not match the header, one pruned inside the payout depth, one that
+  comes with a bad Bitcoin Cash header, or a share timed ahead of the node's
+  clock), the node asks another peer at once. A bad copy from a peer it did
+  not ask changes nothing. Either one used to mark the request as done, and
+  the share stayed without its body until the next missing-body scan. Node
+  policy only: no share-chain rule or wire change. From upstream p2poolv2,
+  where a bad copy from the asked peer ends the request; asking another peer
+  is this fork's.
+- The share chain Electrum server closes the connection when it cannot read
+  the history of an address a wallet watches. Electrum has no message for
+  such an error, and the wallet went on with an old balance. From upstream
+  p2poolv2.
+- When a worker opens a second connection, its best share of the session
+  stays. It went back to zero, though the worker had never stopped mining.
+  From upstream p2poolv2.
+- `p2poolv2_cli info` with `--db-path` prints the genesis share's hash; it
+  printed `null`. From upstream p2poolv2.
+- `p2poolv2_cli shares`, `candidates` and `dag` with `--dot` and no
+  `--db-path` stop with an error that names the missing option. They printed
+  JSON, which no DOT program reads. From upstream p2poolv2.
 - The Admin button asks for the login again instead of showing a bare 401
   error. So does every other page that needs the login when a person opens it
   in a browser. Scripts and the web app get the bare 401 as before.
@@ -1333,6 +1365,16 @@ genesis re-pin.
 
 ### Security
 
+- Reading the API can no longer hold up share processing. The REST API and
+  the dashboard's pages read the store on threads of their own, at most four
+  reads at a time. They used to read on the threads that check shares, so
+  many large requests to a public node could make shares wait. A request that
+  waits more than two seconds for its turn gets `503` with `Retry-After`,
+  `/metrics` leaves out its store series instead, `/health` always answers,
+  and an overview page left open keeps refreshing. `/miner`, `/miners` and
+  the sharechain chart are read one at a time, and such a read goes on when
+  its client hangs up, so asking again starts no second one. From upstream
+  p2poolv2, extended to the pages and endpoints only this fork has.
 - On a public node (`public_dashboard`) with no login configured, the node's
   own routes answered everyone: `/metrics`, `/blocked_ips`, with which a
   stranger could cut off its peers, `/jd_prepare` and `/share_transaction`.

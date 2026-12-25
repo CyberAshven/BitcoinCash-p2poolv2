@@ -7,6 +7,8 @@ use crate::api::dashboard::history::Sample;
 use crate::api::dashboard::pages::sharechain_series;
 use bitcoin::hashes::Hash;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+use tokio::sync::oneshot;
 
 /// A confirmed chain held in memory, one share per height from genesis, that
 /// counts its page reads and can be extended or reorganised between reads.
@@ -493,6 +495,48 @@ fn after_the_widest_range_every_narrower_range_is_a_hit() {
     assert_eq!(week, keys(&uncached_window(&chain, 604_800)));
     assert_eq!(day, keys(&uncached_window(&chain, 86_400)));
     assert_eq!(hour, keys(&uncached_window(&chain, 3_600)));
+}
+
+/// A request that waits for a read to end holds no blocking thread, so
+/// however many ask for a chart at once, the API's other store reads go on.
+/// The client that started the read has gone here, which ends neither the
+/// read nor its turn. It has one of the two threads.
+#[test]
+fn a_request_waiting_for_its_turn_holds_no_blocking_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .max_blocking_threads(2)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let chain = Arc::new(FakeChain::new(10, 10, NOW));
+        let cache = Arc::new(ShareSeriesCache::default());
+        let (started, running) = oneshot::channel();
+        let (end, ended) = std::sync::mpsc::channel::<()>();
+        let first = tokio::spawn(Arc::clone(&cache).read_in_turn(
+            Arc::clone(&chain),
+            3600,
+            None,
+            move |shares| {
+                started.send(()).unwrap();
+                ended.recv().unwrap();
+                shares.len()
+            },
+        ));
+        running.await.unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+
+        let second =
+            tokio::spawn(cache.read_in_turn(chain, 3600, None, <[ShareSeriesItem]>::to_vec));
+        tokio::task::yield_now().await;
+        let other_read =
+            tokio::time::timeout(Duration::from_secs(2), tokio::task::spawn_blocking(|| ())).await;
+
+        end.send(()).unwrap();
+        assert!(other_read.is_ok(), "a waiting chart request holds a thread");
+        assert_eq!(second.await.unwrap().unwrap().len(), 11);
+    });
 }
 
 #[test]

@@ -9,6 +9,10 @@ use crate::api::endpoints;
 use crate::api::endpoints::miner::MinerWindowSource;
 use crate::api::endpoints::out_of_band::OutOfBand;
 use crate::api::error::ApiError;
+use crate::api::store_read::{
+    MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit, run_store_read,
+    run_store_read_json,
+};
 use crate::api::websocket::websocket_handler;
 use axum::{
     Extension, Json, Router,
@@ -30,10 +34,8 @@ use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
 use p2poolv2_lib::stratum::work::tracker::{JobTracker, parse_coinbase};
 use p2poolv2_lib::utils::tcp_listener::bind_tcp_listeners;
 use p2poolv2_lib::{
-    accounting::{payout::simple_pplns::SimplePplnsShare, stats::metrics::MetricsHandle},
-    config::ApiConfig,
-    shares::chain::chain_store_handle::ChainStoreHandle,
-    store::found_block::FoundBlock,
+    accounting::stats::metrics::MetricsHandle, config::ApiConfig,
+    shares::chain::chain_store_handle::ChainStoreHandle, store::found_block::FoundBlock,
 };
 use serde::Deserialize;
 use std::io;
@@ -85,6 +87,8 @@ pub(crate) struct AppState {
     /// The out-of-band service behind `/out_of_band`, or `None` when it is
     /// off.
     pub(crate) out_of_band: Option<OutOfBand>,
+    /// Read slots that keep store reads off the node's tokio workers.
+    pub(crate) store_reads: StoreReadLimit,
 }
 
 /// Stores application config values that don't change across requests
@@ -393,6 +397,7 @@ pub async fn start_api_server(
         donation_bp,
         pplns_window: pplns_window.map(|window| Arc::new(MinerWindowSource::new(window))),
         out_of_band: out_of_band.map(OutOfBand::from),
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
 
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
@@ -532,6 +537,10 @@ async fn health_check() -> String {
 /// node has stopped; the scrape then omits the P2P series rather than hang.
 const P2P_HEALTH_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Maximum number of individual blocks in a Prometheus scrape: the newest
+/// found ones, and as many orphaned ones.
+const MAX_FOUND_BLOCK_METRICS: usize = 100;
+
 async fn metrics(State(state): State<Arc<AppState>>) -> String {
     //  Get base metrics
     let mut pool_metrics = state.metrics_handle.get_metrics().await;
@@ -560,46 +569,75 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
         exposition.push_str(&format!("network_difficulty {network_difficulty}\n"));
     }
 
-    // Cumulative confirmed sharechain work at the tip. Read live from the store
-    // so it is reorg- and restart-safe (it always reflects the canonical
-    // confirmed chain). Pool hashrate on Grafana is rate(sharechain_work_total),
-    // since chain work is measured in expected hashes.
-    //
-    // Only emitted while the chain is current. During sync the confirmed tip
-    // advances by the whole backlog in a short wall-clock window, which would
-    // make rate() report replay speed as an inflated hashrate. Suppressing the
-    // sample during sync leaves a gap instead; Prometheus staleness then keeps
-    // rate() from bridging the sync jump when work resumes.
-    if state.chain_store_handle.is_current()
-        && let Ok(total_work) = state.chain_store_handle.get_total_work()
-    {
-        exposition.push_str(
-                "# HELP sharechain_work_total Cumulative confirmed sharechain work in expected hashes; pool hashrate is rate() of this\n",
-            );
-        exposition.push_str("# TYPE sharechain_work_total counter\n");
-        exposition.push_str(&format!(
-            "sharechain_work_total {}\n",
-            work_to_f64(total_work)
-        ));
-    }
+    //* Every store-backed series comes from one gated read on a blocking
+    //* thread. When the API is at its read limit the scrape still answers,
+    //* without these series, like the P2P health timeout below.
+    //* Count every key for the lifetime counter, but decode only the
+    //* most recent blocks for the individual gauges.
+    let chain_store_handle = state.chain_store_handle.clone();
+    let network = state.app_config.network;
+    let store_series = run_store_read(&state.store_reads, move || {
+        let total_work = chain_store_handle
+            .is_current()
+            .then(|| chain_store_handle.get_total_work());
+        let found_blocks = chain_store_handle
+            .get_latest_found_blocks(MAX_FOUND_BLOCK_METRICS, usize::MAX)
+            .map(|blocks| found_blocks_exposition(&blocks.found_blocks, blocks.counted, network));
+        let orphaned_blocks = chain_store_handle
+            .get_orphaned_found_blocks()
+            .map(|orphaned_blocks| orphaned_blocks_exposition(&orphaned_blocks, network));
+        let tip = chain_store_handle.get_chain_tip_header();
+        Ok((total_work, found_blocks, orphaned_blocks, tip))
+    })
+    .await;
 
-    // Found bitcoin blocks are read live from the store, where they are
-    // recorded on confirmation. Not gated on is_current: the list is derived
-    // from the share chain and timestamped with bitcoin header times, so it is
-    // correct during sync and the same on every node.
-    match state.chain_store_handle.get_found_blocks() {
-        Ok(found_blocks) => exposition.push_str(&found_blocks_exposition(
-            &found_blocks,
-            state.app_config.network,
-        )),
-        Err(error) => warn!("Failed to read found blocks for /metrics: {error}"),
-    }
-    match state.chain_store_handle.get_orphaned_found_blocks() {
-        Ok(orphaned_blocks) => exposition.push_str(&orphaned_blocks_exposition(
-            &orphaned_blocks,
-            state.app_config.network,
-        )),
-        Err(error) => warn!("Failed to read orphaned blocks for /metrics: {error}"),
+    match store_series {
+        Ok((total_work, found_blocks, orphaned_blocks, tip)) => {
+            // Cumulative confirmed sharechain work at the tip. Read live from the store
+            // so it is reorg- and restart-safe (it always reflects the canonical
+            // confirmed chain). Pool hashrate on Grafana is rate(sharechain_work_total),
+            // since chain work is measured in expected hashes.
+            //
+            // Only emitted while the chain is current. During sync the confirmed tip
+            // advances by the whole backlog in a short wall-clock window, which would
+            // make rate() report replay speed as an inflated hashrate. Suppressing the
+            // sample during sync leaves a gap instead; Prometheus staleness then keeps
+            // rate() from bridging the sync jump when work resumes.
+            match total_work {
+                Some(Ok(total_work)) => {
+                    exposition.push_str(
+                        "# HELP sharechain_work_total Cumulative confirmed sharechain work in expected hashes; pool hashrate is rate() of this\n",
+                    );
+                    exposition.push_str("# TYPE sharechain_work_total counter\n");
+                    exposition.push_str(&format!(
+                        "sharechain_work_total {}\n",
+                        work_to_f64(total_work)
+                    ));
+                }
+                Some(Err(error)) => warn!("Failed to read total work for /metrics: {error}"),
+                None => {}
+            }
+
+            // Found bitcoin blocks are read live from the store, where they are
+            // recorded on confirmation. Not gated on is_current: the list is derived
+            // from the share chain and timestamped with bitcoin header times, so it is
+            // correct during sync and the same on every node.
+            match found_blocks {
+                Ok(found_blocks_series) => exposition.push_str(&found_blocks_series),
+                Err(error) => warn!("Failed to read found blocks for /metrics: {error}"),
+            }
+            match orphaned_blocks {
+                Ok(orphaned_blocks_series) => exposition.push_str(&orphaned_blocks_series),
+                Err(error) => warn!("Failed to read orphaned blocks for /metrics: {error}"),
+            }
+            match tip {
+                Ok(tip) => exposition.push_str(&tip_weak_ratio_and_band_cap_exposition(&tip)),
+                Err(error) => {
+                    debug!("No share chain tip for the weak ratio and band cap: {error}")
+                }
+            }
+        }
+        Err(error) => warn!("Skipped store-backed series for /metrics: {error}"),
     }
 
     match tokio::time::timeout(P2P_HEALTH_TIMEOUT, state.node_handle.get_p2p_health()).await {
@@ -610,10 +648,6 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
 
     if let Some(weak_pool_stats) = state.node_handle.weak_pool_stats() {
         exposition.push_str(&weak_pool_stats.exposition());
-    }
-    match state.chain_store_handle.get_chain_tip_header() {
-        Ok(tip) => exposition.push_str(&tip_weak_ratio_and_band_cap_exposition(&tip)),
-        Err(error) => debug!("No share chain tip for the weak ratio and band cap: {error}"),
     }
 
     exposition
@@ -647,26 +681,31 @@ fn tip_weak_ratio_and_band_cap_exposition(tip: &ShareHeader) -> String {
     output
 }
 
-/// Exposition for the bitcoin blocks found by the pool.
+/// Exposition for the bitcoin blocks found by the pool. The store
+/// returns the newest blocks first. Emit them in ascending height order.
 ///
-/// Emits a counter of all found blocks and one gauge line per block, set to
+/// Emits a counter of all found blocks and one gauge per supplied block, set to
 /// its bitcoin header time and labeled with blockhash, height, miner and the
 /// bitcoin network so Grafana can list the blocks and link each to the block
 /// explorer for that network. The network label uses bitcoin core's names
 /// (main, testnet4, signet, regtest). The counter only falls when a block
 /// leaves BCHN's best chain: it then moves to [`orphaned_blocks_exposition`].
 ///
-/// A block whose acceptance kept an effort snapshot also gets a
+/// A supplied block whose acceptance kept an effort snapshot also gets a
 /// `found_block_effort` line: the work since the previous find over the
 /// difficulty of the header that claimed it, a ratio of about 1.0 at the
 /// expected effort so Grafana multiplies by 100 for a percent. Blocks
 /// accepted before snapshots were kept emit no line at all rather than a
 /// zero that would read as no effort spent.
-fn found_blocks_exposition(found_blocks: &[FoundBlock], network: bitcoin::Network) -> String {
+fn found_blocks_exposition(
+    found_blocks: &[FoundBlock],
+    total: usize,
+    network: bitcoin::Network,
+) -> String {
     let mut output = String::with_capacity(256 + found_blocks.len() * 256);
     output.push_str("# HELP found_blocks_total Total number of blocks found by the pool\n");
     output.push_str("# TYPE found_blocks_total counter\n");
-    output.push_str(&format!("found_blocks_total {}\n", found_blocks.len()));
+    output.push_str(&format!("found_blocks_total {total}\n"));
     output.push_str(
         "# HELP found_block_time_seconds Header time of a block found by the pool, labeled with blockhash, height, miner (payout address) and network\n",
     );
@@ -676,7 +715,7 @@ fn found_blocks_exposition(found_blocks: &[FoundBlock], network: bitcoin::Networ
     );
     output.push_str("# TYPE found_block_effort gauge\n");
     let network_name = network.to_core_arg();
-    for found_block in found_blocks {
+    for found_block in found_blocks.iter().rev() {
         output.push_str(&format!(
             "found_block_time_seconds{{blockhash=\"{}\",height=\"{}\",miner=\"{}\",network=\"{}\"}} {}\n",
             found_block.bitcoin_blockhash,
@@ -703,13 +742,18 @@ fn found_blocks_exposition(found_blocks: &[FoundBlock], network: bitcoin::Networ
 }
 
 /// Exposition for the pool blocks BCHN accepted that a Bitcoin Cash
-/// reorganisation later took out of its best chain: a count, and one gauge
-/// line per block set to its header time, labeled like
+/// reorganisation later took out of its best chain, lowest height first: a
+/// count of them all, and for the [`MAX_FOUND_BLOCK_METRICS`] highest one
+/// gauge line each, set to its header time and labeled like
 /// `found_block_time_seconds`. The count over the count plus
 /// `found_blocks_total` is the pool's orphan rate. A block BCHN reorganises
 /// back to leaves this list and is found again.
 fn orphaned_blocks_exposition(orphaned_blocks: &[FoundBlock], network: bitcoin::Network) -> String {
-    let mut output = String::with_capacity(256 + orphaned_blocks.len() * 192);
+    let oldest_listed = orphaned_blocks
+        .len()
+        .saturating_sub(MAX_FOUND_BLOCK_METRICS);
+    let listed_blocks = &orphaned_blocks[oldest_listed..];
+    let mut output = String::with_capacity(256 + listed_blocks.len() * 192);
     output.push_str(
         "# HELP orphaned_blocks_total Blocks found by the pool that BCHN accepted and a reorganisation took out of its best chain\n",
     );
@@ -723,7 +767,7 @@ fn orphaned_blocks_exposition(orphaned_blocks: &[FoundBlock], network: bitcoin::
     );
     output.push_str("# TYPE orphaned_block_time_seconds gauge\n");
     let network_name = network.to_core_arg();
-    for orphaned_block in orphaned_blocks {
+    for orphaned_block in listed_blocks {
         output.push_str(&format!(
             "orphaned_block_time_seconds{{blockhash=\"{}\",height=\"{}\",miner=\"{}\",network=\"{}\"}} {}\n",
             orphaned_block.bitcoin_blockhash,
@@ -834,10 +878,13 @@ async fn unblock_ip(
 }
 
 /// Returns PPLNS shares with optional time filtering and limit.
+///
+/// Reads the store on a blocking thread and answers 503 when the API
+/// is at its store read limit.
 async fn pplns_shares(
     State(state): State<Arc<AppState>>,
     Query(query): Query<PplnsQuery>,
-) -> Result<Json<Vec<SimplePplnsShare>>, ApiError> {
+) -> Result<Response, ApiError> {
     let limit = query.limit.unwrap_or(100);
 
     if !(1..=endpoints::MAX_NUM_SHARES_IN_RESPONSE).contains(&limit) {
@@ -882,13 +929,15 @@ async fn pplns_shares(
         ));
     }
 
-    let shares = state.chain_store_handle.get_pplns_shares_filtered(
-        Some(limit as usize),
-        Some(start_time),
-        Some(end_time),
-    );
-
-    Ok(Json(shares))
+    let chain_store_handle = state.chain_store_handle.clone();
+    run_store_read_json(&state.store_reads, move || {
+        Ok(chain_store_handle.get_pplns_shares_filtered(
+            Some(limit as usize),
+            Some(start_time),
+            Some(end_time),
+        ))
+    })
+    .await
 }
 
 #[cfg(test)]

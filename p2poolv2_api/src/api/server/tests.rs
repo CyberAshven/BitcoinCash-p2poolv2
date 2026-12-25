@@ -79,6 +79,7 @@ async fn build_test_state_on(
         donation_bp: 0,
         pplns_window: None,
         out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     })
 }
 
@@ -122,6 +123,35 @@ async fn test_metrics_endpoint_without_a_weak_pool_omits_its_series() {
     assert!(!exposition.contains("weak_shares_refused_total"));
 }
 
+#[tokio::test]
+async fn test_metrics_omits_store_series_when_store_reads_saturated() {
+    let node_handle = NodeHandle::new_for_test();
+    let (state, _temp_dir) = build_test_state(node_handle).await;
+    state
+        .chain_store_handle
+        .init_or_setup_genesis(TestShareBlockBuilder::new().nonce(0xe9695791).build())
+        .await
+        .unwrap();
+
+    //* One read slot with a short wait, held by the test, as when the
+    //* API is already serving its limit of reads.
+    let mut saturated_state = (*state).clone();
+    saturated_state.store_reads = StoreReadLimit::new(1, Duration::from_millis(10));
+    let _held = saturated_state
+        .store_reads
+        .permits()
+        .acquire_owned()
+        .await
+        .unwrap();
+
+    let exposition = metrics(State(Arc::new(saturated_state))).await;
+
+    //* The scrape still answers with the series that need no store
+    //* read, and leaves out the found blocks series it could not read.
+    assert!(exposition.contains("p2p_connected_peers 0\n"));
+    assert!(!exposition.contains("found_blocks_total"));
+}
+
 /// R is carried in units of 1/1024 and C likewise: 2048 is a ratio of 2,
 /// 3072 a cap of 3.
 #[test]
@@ -147,7 +177,7 @@ fn test_tip_weak_ratio_and_band_cap_exposition_is_empty_for_a_bitcoin_tip() {
 }
 
 #[test]
-fn test_found_blocks_exposition_lists_each_block() {
+fn test_found_blocks_exposition_keeps_total_independent_of_rows() {
     let found_blocks = vec![FoundBlock {
         bitcoin_height: 840000,
         bitcoin_blockhash: bitcoin::BlockHash::from_str(
@@ -163,9 +193,9 @@ fn test_found_blocks_exposition_lists_each_block() {
         effort: None,
     }];
 
-    let exposition = found_blocks_exposition(&found_blocks, Network::Bitcoin);
+    let exposition = found_blocks_exposition(&found_blocks, 101, Network::Bitcoin);
 
-    assert!(exposition.contains("# TYPE found_blocks_total counter\nfound_blocks_total 1\n"));
+    assert!(exposition.contains("# TYPE found_blocks_total counter\nfound_blocks_total 101\n"));
     assert!(exposition.contains("# TYPE found_block_time_seconds gauge\n"));
     assert!(exposition.contains(
             "found_block_time_seconds{blockhash=\"0000000000000000000320283a032748cef8227873ff4872689bf23f1cda83a5\",height=\"840000\",miner=\"bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh\",network=\"main\"} 1713571767\n"
@@ -196,7 +226,7 @@ fn test_found_blocks_exposition_labels_effort_of_annotated_blocks() {
         }),
     }];
 
-    let exposition = found_blocks_exposition(&found_blocks, Network::Bitcoin);
+    let exposition = found_blocks_exposition(&found_blocks, 1, Network::Bitcoin);
 
     assert!(exposition.contains(
             "found_block_effort{blockhash=\"0000000000000000000320283a032748cef8227873ff4872689bf23f1cda83a5\",height=\"840000\",miner=\"bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh\",network=\"main\"} 1.5\n"
@@ -205,11 +235,75 @@ fn test_found_blocks_exposition_labels_effort_of_annotated_blocks() {
 
 #[test]
 fn test_found_blocks_exposition_with_no_blocks() {
-    let exposition = found_blocks_exposition(&[], Network::Testnet4);
+    let exposition = found_blocks_exposition(&[], 0, Network::Testnet4);
 
     assert!(exposition.contains("found_blocks_total 0\n"));
     assert!(!exposition.contains("found_block_time_seconds{"));
     assert!(!exposition.contains("found_block_effort{"));
+}
+
+/// A pool block at `height`, with a hash and a time of its own.
+fn found_block_at(height: u8) -> FoundBlock {
+    FoundBlock {
+        bitcoin_height: u64::from(height),
+        bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([height; 32]),
+        share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+        bitcoin_time: 1_713_571_767 + u32::from(height),
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    }
+}
+
+#[tokio::test]
+async fn test_metrics_limits_found_blocks_to_latest_100() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    for height in 1..=101 {
+        state
+            .chain_store_handle
+            .record_accepted_found_block(found_block_at(height))
+            .await
+            .unwrap();
+    }
+
+    let exposition = metrics(State(state)).await;
+
+    assert!(exposition.contains("found_blocks_total 101\n"));
+    assert_eq!(exposition.matches("found_block_time_seconds{").count(), 100);
+    assert!(!exposition.contains("height=\"1\""));
+    let lowest = exposition.find("height=\"2\"").unwrap();
+    let highest = exposition.find("height=\"101\"").unwrap();
+    assert!(lowest < highest);
+}
+
+#[test]
+fn test_orphaned_blocks_exposition_lists_the_latest_100_and_counts_all() {
+    let orphaned_blocks: Vec<FoundBlock> = (1..=101).map(found_block_at).collect();
+
+    let exposition = orphaned_blocks_exposition(&orphaned_blocks, Network::Bitcoin);
+
+    assert!(exposition.contains("orphaned_blocks_total 101\n"));
+    assert_eq!(
+        exposition.matches("orphaned_block_time_seconds{").count(),
+        100
+    );
+    assert!(!exposition.contains("height=\"1\""));
+    let lowest = exposition.find("height=\"2\"").unwrap();
+    let highest = exposition.find("height=\"101\"").unwrap();
+    assert!(lowest < highest);
+}
+
+#[test]
+fn test_orphaned_blocks_exposition_lists_all_of_100() {
+    let orphaned_blocks: Vec<FoundBlock> = (1..=100).map(found_block_at).collect();
+
+    let exposition = orphaned_blocks_exposition(&orphaned_blocks, Network::Bitcoin);
+
+    assert!(exposition.contains("orphaned_blocks_total 100\n"));
+    assert_eq!(
+        exposition.matches("orphaned_block_time_seconds{").count(),
+        100
+    );
+    assert!(exposition.contains("height=\"1\""));
 }
 
 #[tokio::test]
@@ -456,6 +550,7 @@ async fn test_metrics_endpoint_exposes_coinbase_split() {
         donation_bp: 0,
         pplns_window: None,
         out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
 
     let response_body = metrics(State(state)).await;
@@ -569,6 +664,7 @@ async fn build_auth_test_state() -> (Arc<AppState>, tempfile::TempDir, String) {
         donation_bp: 0,
         pplns_window: None,
         out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
     (state, temp_dir, base64_credentials)
 }
@@ -901,6 +997,7 @@ async fn test_cors_headers_present_when_enabled() {
         donation_bp: 0,
         pplns_window: None,
         out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
 
     let app = build_router(state.clone(), state.app_config.clone());

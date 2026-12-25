@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::node::p2p_message_handlers::receivers::block_receiver::{
-    BlockReceiverEvent, BlockReceiverHandle,
+    BlockReceiverEvent, BlockReceiverHandle, ReceiveOutcome,
 };
 use crate::node::request_response_handler::block_fetcher::{BlockFetcherEvent, BlockFetcherHandle};
 use crate::node::validation_worker::{ValidationEvent, ValidationSender};
@@ -16,6 +16,8 @@ use crate::shares::share_block::ShareBlock;
 use crate::shares::validation::{
     FailureKind, ShareValidator, ValidationError, validate_coinbase_only_at_index_zero,
 };
+use bitcoin::BlockHash;
+use libp2p::PeerId;
 use std::error::Error;
 use tokio::sync::oneshot;
 use tracing::{debug, error, warn};
@@ -35,8 +37,17 @@ use tracing::{debug, error, warn};
 /// An error makes a pushing peer's service disconnect it. A share refused
 /// only because its time is ahead of the local clock is dropped with `Ok`
 /// instead, keeping its sender (`drop_share_ahead_of_clock`).
+///
+/// `peer_id` is the peer that sent the block. The block fetcher's request
+/// for this hash is cleared for a stored block or one that passed the
+/// arrival gates, whoever sent it. A copy that is not taken -- rejected at
+/// a gate, dated ahead of the local clock, or with its weak shares pruned
+/// where whole ones are needed -- moves the request on to another peer, and
+/// only when `peer_id` is the peer it was requested from, so a peer sending
+/// a bad copy cannot cancel the fetch of a block it was not asked for.
 pub async fn handle_share_block(
     share_block: ShareBlock,
+    peer_id: PeerId,
     chain_store_handle: &ChainStoreHandle,
     validation_tx: ValidationSender,
     block_receiver_handle: &BlockReceiverHandle,
@@ -47,19 +58,17 @@ pub async fn handle_share_block(
 
     let block_hash = share_block.block_hash();
 
-    // Notify the block fetcher unconditionally so it clears any
-    // in-flight request for this hash. This must happen regardless of
-    // whether the block is new, duplicate, or invalid -- otherwise
-    // the fetcher times out and retries forever.
-    let _ = block_fetcher_handle
-        .send(BlockFetcherEvent::BlockRequestCompleted(block_hash))
-        .await;
+    // Clear the fetcher's request only for a stored block or one that
+    // passes the arrival gates. A bad copy must not cancel the fetch of
+    // the real block; an open request is retried after its timeout, and
+    // one whose own peer sent the bad copy is asked of another peer.
 
     // Block already stored: skip the add but re-trigger validation if
     // the block has not been confirmed yet. This handles the case where
     // the process restarted after storing a block but before validation
     // completed.
     if chain_store_handle.share_block_exists(&block_hash) {
+        clear_block_fetch(block_fetcher_handle, block_hash).await;
         if !chain_store_handle.is_block_confirmed(&block_hash) {
             debug!("Share block {block_hash} in store but not confirmed, re-sending to validation");
             if let Err(send_error) = validation_tx
@@ -74,55 +83,18 @@ pub async fn handle_share_block(
         return Ok(());
     }
 
-    // If new block not in store, run minimal PoW check for dos prevention
-    if let Err(validation_error) = share_validator.validate_header_on_arrival(&share_block.header) {
-        if validation_error.kind() == FailureKind::Recoverable {
-            return drop_share_ahead_of_clock(&share_block, share_validator, validation_error);
-        }
-        warn!("Rejecting share block {block_hash} with invalid header: {validation_error}");
-        return Err(format!("Invalid share header: {validation_error}").into());
+    let gates = validate_arrival_gates(&share_block, &block_hash, share_validator);
+    if !matches!(gates, Ok(ArrivalOutcome::Passed)) {
+        //* Only the peer the request is in flight to can clear it
+        report_block_not_delivered(block_fetcher_handle, block_hash, peer_id).await;
+        return gates.map(|_| ());
     }
 
-    // Bind the header to its proof of work before buffering: a bitcoin
-    // header replayed under other share fields fails here, so it can never
-    // fill the pending buffer. The block carries its own coinbase branch.
-    if let Err(validation_error) = share_validator
-        .validate_coinbase_proof(&share_block.header, &share_block.template_merkle_branches)
-    {
-        warn!("Rejecting share block {block_hash} with invalid coinbase proof: {validation_error}");
-        return Err(format!("Invalid coinbase proof: {validation_error}").into());
-    }
-
-    // Bound the block's size before the BlockReceiver buffers it.
-    if let Err(validation_error) = share_validator.validate_block_size(&share_block) {
-        warn!("Rejecting oversized share block {block_hash}: {validation_error}");
-        return Err(format!("Oversized share block: {validation_error}").into());
-    }
-
-    // Tie the transactions to the hash the block is buffered and stored under.
-    // The block's identity is its header hash, so without this a peer can
-    // attach unrelated transactions -- including to a block we asked for by
-    // hash -- and have them buffered and stored. Runs after the size check so
-    // the work is bounded, and reads nothing but the block itself. A failure
-    // is a bad copy of the block, never stored, so the hash stays fetchable.
-    if let Err(validation_error) = share_validator.validate_body_matches_header(&share_block) {
-        warn!(
-            "Rejecting share block {block_hash} whose body does not match its header: {validation_error}"
-        );
-        return Err(
-            format!("Share block body does not match its header: {validation_error}").into(),
-        );
-    }
-
-    // A coinbase-shaped transaction after index 0 makes the block itself
-    // invalid, since the header commits to it. Reject it here: the store
-    // refuses such transactions, so rejecting here avoids a BlockReceiver
-    // write failure and drops a bad batch cleanly.
-    if let Err(validation_error) = validate_coinbase_only_at_index_zero(&share_block) {
-        warn!(
-            "Rejecting share block {block_hash} with a coinbase after index 0: {validation_error}"
-        );
-        return Err(format!("Share block has a coinbase after index 0: {validation_error}").into());
+    //* A copy with its weak shares pruned is taken only below the payout
+    //* depth, which the BlockReceiver decides: its fetch is settled after
+    let weak_shares_pruned = share_block.pruned_weak_shares.is_some();
+    if !weak_shares_pruned {
+        clear_block_fetch(block_fetcher_handle, block_hash).await;
     }
 
     // Send to BlockReceiver actor for dependency buffering, ASERT
@@ -139,13 +111,125 @@ pub async fn handle_share_block(
         return Err(format!("BlockReceiver channel closed: {send_error}").into());
     }
 
-    match result_rx.await {
-        Ok(result) => result,
+    let outcome = match result_rx.await {
+        Ok(result) => result?,
         Err(recv_error) => {
             error!("BlockReceiver dropped result channel: {recv_error}");
-            Err(format!("BlockReceiver dropped result: {recv_error}").into())
+            return Err(format!("BlockReceiver dropped result: {recv_error}").into());
         }
+    };
+    match outcome {
+        ReceiveOutcome::WeakSharesPruned => {
+            report_block_not_delivered(block_fetcher_handle, block_hash, peer_id).await;
+        }
+        ReceiveOutcome::Settled if weak_shares_pruned => {
+            clear_block_fetch(block_fetcher_handle, block_hash).await;
+        }
+        ReceiveOutcome::Settled => {}
     }
+    Ok(())
+}
+
+/// What the arrival gates decided about a share block they did not reject.
+enum ArrivalOutcome {
+    /// Every gate passed: the block goes on to the BlockReceiver.
+    Passed,
+    /// Dropped only for its time (`drop_share_ahead_of_clock`).
+    AheadOfClock,
+}
+
+/// Run the arrival gates on a share block not yet in the store.
+///
+/// The gates read only the block itself, so they run before the block is
+/// buffered or stored: the minimal PoW check, the coinbase proof, the size
+/// bound, the body-to-header binding, and the coinbase position. Returns
+/// the first failure as the error to send back to the caller.
+fn validate_arrival_gates(
+    share_block: &ShareBlock,
+    block_hash: &BlockHash,
+    share_validator: &(dyn ShareValidator + Send + Sync),
+) -> Result<ArrivalOutcome, Box<dyn Error + Send + Sync>> {
+    // If new block not in store, run minimal PoW check for dos prevention
+    if let Err(validation_error) = share_validator.validate_header_on_arrival(&share_block.header) {
+        if validation_error.kind() == FailureKind::Recoverable {
+            return drop_share_ahead_of_clock(share_block, share_validator, validation_error)
+                .map(|()| ArrivalOutcome::AheadOfClock);
+        }
+        warn!("Rejecting share block {block_hash} with invalid header: {validation_error}");
+        return Err(format!("Invalid share header: {validation_error}").into());
+    }
+
+    // Bind the header to its proof of work before buffering: a bitcoin
+    // header replayed under other share fields fails here, so it can never
+    // fill the pending buffer. The block carries its own coinbase branch.
+    if let Err(validation_error) = share_validator
+        .validate_coinbase_proof(&share_block.header, &share_block.template_merkle_branches)
+    {
+        warn!("Rejecting share block {block_hash} with invalid coinbase proof: {validation_error}");
+        return Err(format!("Invalid coinbase proof: {validation_error}").into());
+    }
+
+    // Bound the block's size before the BlockReceiver buffers it.
+    if let Err(validation_error) = share_validator.validate_block_size(share_block) {
+        warn!("Rejecting oversized share block {block_hash}: {validation_error}");
+        return Err(format!("Oversized share block: {validation_error}").into());
+    }
+
+    // Tie the transactions to the hash the block is buffered and stored under.
+    // The block's identity is its header hash, so without this a peer can
+    // attach unrelated transactions -- including to a block we asked for by
+    // hash -- and have them buffered and stored. Runs after the size check so
+    // the work is bounded, and reads nothing but the block itself. A failure
+    // is a bad copy of the block, never stored, so the hash stays fetchable.
+    if let Err(validation_error) = share_validator.validate_body_matches_header(share_block) {
+        warn!(
+            "Rejecting share block {block_hash} whose body does not match its header: {validation_error}"
+        );
+        return Err(
+            format!("Share block body does not match its header: {validation_error}").into(),
+        );
+    }
+
+    // A coinbase-shaped transaction after index 0 makes the block itself
+    // invalid, since the header commits to it. Reject it here: the store
+    // refuses such transactions, so rejecting here avoids a BlockReceiver
+    // write failure and drops a bad batch cleanly.
+    if let Err(validation_error) = validate_coinbase_only_at_index_zero(share_block) {
+        warn!(
+            "Rejecting share block {block_hash} with a coinbase after index 0: {validation_error}"
+        );
+        return Err(format!("Share block has a coinbase after index 0: {validation_error}").into());
+    }
+
+    Ok(ArrivalOutcome::Passed)
+}
+
+/// Tell the block fetcher it no longer needs to fetch `block_hash`.
+///
+/// Call only once the block is stored or has passed the arrival gates:
+/// then the block is the real one, whoever sent it. A copy that fails a gate
+/// is reported as `BlockNotDelivered` instead, which only the asked peer can
+/// use to clear the request.
+async fn clear_block_fetch(block_fetcher_handle: &BlockFetcherHandle, block_hash: BlockHash) {
+    let _ = block_fetcher_handle
+        .send(BlockFetcherEvent::BlockRequestCompleted(block_hash))
+        .await;
+}
+
+/// Tell the block fetcher that `peer_id` has no body for `block_hash`, or
+/// sent a copy that was not taken. The fetcher asks another peer if the
+/// request was in flight to `peer_id`, and ignores this otherwise.
+pub(crate) async fn report_block_not_delivered(
+    block_fetcher_handle: &BlockFetcherHandle,
+    block_hash: BlockHash,
+    peer_id: PeerId,
+) {
+    let _ = block_fetcher_handle
+        .send(BlockFetcherEvent::BlockNotDelivered {
+            blockhash: block_hash,
+            peer_id,
+        })
+        .await;
 }
 
 /// Drop a share refused on arrival only because its time is ahead of the
@@ -200,10 +284,10 @@ mod tests {
     use crate::shares::validation::{
         DefaultShareValidator, MAX_FUTURE_TIME_SECS, MockDefaultShareValidator, ValidationError,
     };
-    use crate::shares::weak::WeakShare;
+    use crate::shares::weak::{PrunedWeakShares, WeakShare};
     use crate::test_utils::{
         TestShareBlockBuilder, empty_share_block_from_header, load_share_headers_test_data,
-        test_coinbase_transaction,
+        test_coinbase_transaction, test_weak_share_on,
     };
     use crate::utils::time_provider::{TestTimeProvider, TimeProvider};
     use bitcoin::hashes::Hash;
@@ -272,12 +356,14 @@ mod tests {
             if let Some(BlockReceiverEvent::ShareBlockReceived { result_tx, .. }) =
                 block_receiver_rx.recv().await
             {
-                let _ = result_tx.send(Ok(()));
+                let _ = result_tx.send(Ok(ReceiveOutcome::Settled));
             }
         });
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -332,8 +418,10 @@ mod tests {
         let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
         let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -357,10 +445,16 @@ mod tests {
         );
         match block_fetcher_rx
             .try_recv()
-            .expect("Expected BlockRequestCompleted event even for rejected block")
+            .expect("Expected BlockNotDelivered for a rejected block")
         {
-            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
-            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(sender, peer_id);
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
         }
     }
 
@@ -391,8 +485,10 @@ mod tests {
             block_fetcher_handle,
             _block_fetcher_rx,
         ) = test_handles();
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -433,10 +529,12 @@ mod tests {
             mut validation_rx,
             block_receiver_handle,
             block_fetcher_handle,
-            _block_fetcher_rx,
+            mut block_fetcher_rx,
         ) = test_handles();
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -454,6 +552,15 @@ mod tests {
             ValidationEvent::ValidateShareBlock(_) => {
                 panic!("Expected ValidateBlockHash, got ValidateShareBlock")
             }
+        }
+
+        //* A stored block needs no fetch, so its request is cleared
+        let fetcher_event = block_fetcher_rx
+            .try_recv()
+            .expect("Expected BlockRequestCompleted event for unconfirmed duplicate");
+        match fetcher_event {
+            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
+            other => panic!("Expected BlockRequestCompleted, got: {other}"),
         }
     }
 
@@ -488,8 +595,10 @@ mod tests {
             block_fetcher_handle,
             mut block_fetcher_rx,
         ) = test_handles();
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -512,12 +621,23 @@ mod tests {
             "No validation event expected for invalid header"
         );
 
+        //* The sender is reported, so only the peer the block was requested
+        //* from can clear its fetch
         let fetcher_event = block_fetcher_rx
             .try_recv()
-            .expect("Expected BlockRequestCompleted event even for invalid block");
+            .expect("Expected BlockNotDelivered for a block failing the arrival header check");
         match fetcher_event {
-            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
-            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(
+                    sender, peer_id,
+                    "the event must name the peer that sent the block"
+                );
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
         }
     }
 
@@ -565,10 +685,12 @@ mod tests {
 
         let (validation_tx, _validation_rx) = validation_worker::create_validation_channel();
         let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
-        let (block_fetcher_handle, _block_fetcher_rx) = create_block_fetcher_channel();
+        let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -589,6 +711,22 @@ mod tests {
             block_receiver_rx.try_recv().is_err(),
             "a block whose transactions are not the ones its hash commits to must not be buffered"
         );
+        let fetcher_event = block_fetcher_rx
+            .try_recv()
+            .expect("Expected BlockNotDelivered for a block whose body does not match its header");
+        match fetcher_event {
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(
+                    sender, peer_id,
+                    "the event must name the peer that sent the block"
+                );
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
+        }
     }
 
     /// A block whose coinbase proof fails is rejected before it is buffered.
@@ -623,10 +761,12 @@ mod tests {
 
         let (validation_tx, _validation_rx) = validation_worker::create_validation_channel();
         let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
-        let (block_fetcher_handle, _block_fetcher_rx) = create_block_fetcher_channel();
+        let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -644,6 +784,22 @@ mod tests {
             block_receiver_rx.try_recv().is_err(),
             "a block not bound to its proof of work must not be buffered"
         );
+        let fetcher_event = block_fetcher_rx
+            .try_recv()
+            .expect("Expected BlockNotDelivered for a block failing its coinbase proof");
+        match fetcher_event {
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(
+                    sender, peer_id,
+                    "the event must name the peer that sent the block"
+                );
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
+        }
     }
 
     /// An oversized block is rejected before it is buffered. Without that check
@@ -681,8 +837,10 @@ mod tests {
         let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
         let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -706,13 +864,23 @@ mod tests {
             "No validation event expected for an oversized block"
         );
 
-        // The fetcher is still cleared so it does not retry the request forever.
+        // The fetch stays open, so a bad copy cannot cancel the real
+        // block's download.
         let fetcher_event = block_fetcher_rx
             .try_recv()
-            .expect("Expected BlockRequestCompleted even for an oversized block");
+            .expect("Expected BlockNotDelivered for an oversized block");
         match fetcher_event {
-            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
-            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(
+                    sender, peer_id,
+                    "the event must name the peer that sent the block"
+                );
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
         }
     }
 
@@ -743,8 +911,10 @@ mod tests {
             block_fetcher_handle,
             mut block_fetcher_rx,
         ) = test_handles();
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -767,8 +937,8 @@ mod tests {
     //* altered in a field its proof-of-work hash leaves out. The real
     //* validator refuses each at the gate, before the block receiver can
     //* buffer or store it: the share is never validated, so never marked
-    //* Invalid, and the block fetcher is told the request is done, so the
-    //* hash can be fetched again from another peer.
+    //* Invalid, and the block fetcher is told who sent the bad copy, so it
+    //* asks another peer if the block was asked of that one.
 
     /// One carried weak share's coinbase value one satoshi higher.
     #[tokio::test]
@@ -818,8 +988,10 @@ mod tests {
         let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
         let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -841,10 +1013,16 @@ mod tests {
         );
         match block_fetcher_rx
             .try_recv()
-            .expect("Expected BlockRequestCompleted for a bad copy")
+            .expect("Expected BlockNotDelivered for a bad copy")
         {
-            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
-            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(sender, peer_id);
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
         }
     }
 
@@ -896,8 +1074,10 @@ mod tests {
         let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
         let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -919,10 +1099,16 @@ mod tests {
         );
         match block_fetcher_rx
             .try_recv()
-            .expect("Expected BlockRequestCompleted for a bad copy")
+            .expect("Expected BlockNotDelivered for a bad copy")
         {
-            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
-            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(sender, peer_id);
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
         }
     }
 
@@ -974,8 +1160,10 @@ mod tests {
         let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
         let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -997,10 +1185,16 @@ mod tests {
         );
         match block_fetcher_rx
             .try_recv()
-            .expect("Expected BlockRequestCompleted for a bad copy")
+            .expect("Expected BlockNotDelivered for a bad copy")
         {
-            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
-            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(sender, peer_id);
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
         }
     }
 
@@ -1053,8 +1247,10 @@ mod tests {
         let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
         let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -1076,10 +1272,16 @@ mod tests {
         );
         match block_fetcher_rx
             .try_recv()
-            .expect("Expected BlockRequestCompleted for a bad copy")
+            .expect("Expected BlockNotDelivered for a bad copy")
         {
-            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
-            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(sender, peer_id);
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
         }
     }
 
@@ -1141,7 +1343,7 @@ mod tests {
                     share_block,
                     result_tx,
                 }) => {
-                    let _ = result_tx.send(Ok(()));
+                    let _ = result_tx.send(Ok(ReceiveOutcome::Settled));
                     assert_eq!(share_block, expected);
                 }
                 _ => panic!("Expected the honest copy at the BlockReceiver"),
@@ -1150,6 +1352,7 @@ mod tests {
 
         let refused = handle_share_block(
             altered,
+            PeerId::random(),
             &chain_store_handle,
             validation_tx.clone(),
             &block_receiver_handle,
@@ -1159,6 +1362,7 @@ mod tests {
         .await;
         let accepted = handle_share_block(
             honest,
+            PeerId::random(),
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -1214,15 +1418,17 @@ mod tests {
                     share_block,
                     result_tx,
                 }) => {
-                    let _ = result_tx.send(Ok(()));
+                    let _ = result_tx.send(Ok(ReceiveOutcome::Settled));
                     share_block.block_hash()
                 }
                 _ => panic!("Expected the share at the BlockReceiver"),
             }
         });
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -1236,7 +1442,8 @@ mod tests {
     }
 
     /// A sound share 121 s ahead is dropped, never buffered or validated,
-    /// and the handler returns Ok, so the sender is not disconnected.
+    /// and the handler returns Ok, so the sender is not disconnected. It is
+    /// not delivered either: a fetch of it goes on.
     #[tokio::test]
     async fn a_share_121_seconds_ahead_is_dropped_and_its_sender_kept() {
         let share_block = TestShareBlockBuilder::new()
@@ -1266,8 +1473,10 @@ mod tests {
         let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
         let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
 
+        let peer_id = PeerId::random();
         let result = handle_share_block(
             share_block,
+            peer_id,
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -1287,10 +1496,16 @@ mod tests {
         );
         match block_fetcher_rx
             .try_recv()
-            .expect("Expected BlockRequestCompleted for a share ahead of the clock")
+            .expect("Expected BlockNotDelivered for a share ahead of the clock")
         {
-            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
-            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(sender, peer_id);
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
         }
     }
 
@@ -1330,6 +1545,7 @@ mod tests {
 
         let dropped = handle_share_block(
             share_block.clone(),
+            PeerId::random(),
             &chain_store_handle,
             validation_tx.clone(),
             &block_receiver_handle,
@@ -1349,7 +1565,7 @@ mod tests {
                     share_block,
                     result_tx,
                 }) => {
-                    let _ = result_tx.send(Ok(()));
+                    let _ = result_tx.send(Ok(ReceiveOutcome::Settled));
                     share_block.block_hash()
                 }
                 _ => panic!("Expected the share at the BlockReceiver"),
@@ -1358,6 +1574,7 @@ mod tests {
 
         let accepted = handle_share_block(
             share_block,
+            PeerId::random(),
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -1406,6 +1623,7 @@ mod tests {
 
         let result = handle_share_block(
             share_block,
+            PeerId::random(),
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -1458,6 +1676,7 @@ mod tests {
 
         let result = handle_share_block(
             share_block,
+            PeerId::random(),
             &chain_store_handle,
             validation_tx,
             &block_receiver_handle,
@@ -1470,5 +1689,140 @@ mod tests {
         assert!(error.contains("Invalid coinbase proof"), "{error}");
         assert!(block_receiver_rx.try_recv().is_err());
         assert!(validation_rx.try_recv().is_err());
+    }
+
+    //* A copy with its weak shares pruned: whether it is taken depends on
+    //* the share's depth, which the BlockReceiver knows, so the fetcher
+    //* hears of it only after the BlockReceiver's answer.
+
+    /// A pruned copy the BlockReceiver takes ends the fetch, once.
+    #[tokio::test]
+    async fn a_pruned_copy_that_is_taken_ends_the_fetch() {
+        let mut share_block = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .weak_shares(vec![test_weak_share_on(BlockHash::all_zeros(), 1)])
+            .build();
+        share_block.pruned_weak_shares = Some(PrunedWeakShares::of(&share_block.weak_shares));
+        share_block.weak_shares.clear();
+        let block_hash = share_block.block_hash();
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_share_block_exists()
+            .with(eq(block_hash))
+            .returning(|_| false);
+        let mut mock_validator = MockDefaultShareValidator::default();
+        mock_validator
+            .expect_validate_header_on_arrival()
+            .returning(|_| Ok(()));
+        mock_validator
+            .expect_validate_coinbase_proof()
+            .returning(|_, _| Ok(()));
+        mock_validator
+            .expect_validate_block_size()
+            .returning(|_| Ok(()));
+        mock_validator
+            .expect_validate_body_matches_header()
+            .returning(|_| Ok(()));
+        let (validation_tx, _validation_rx) = validation_worker::create_validation_channel();
+        let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
+        let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
+        tokio::spawn(async move {
+            if let Some(BlockReceiverEvent::ShareBlockReceived { result_tx, .. }) =
+                block_receiver_rx.recv().await
+            {
+                let _ = result_tx.send(Ok(ReceiveOutcome::Settled));
+            }
+        });
+
+        let result = handle_share_block(
+            share_block,
+            PeerId::random(),
+            &chain_store_handle,
+            validation_tx,
+            &block_receiver_handle,
+            &block_fetcher_handle,
+            &mock_validator,
+        )
+        .await;
+
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+        match block_fetcher_rx
+            .try_recv()
+            .expect("Expected BlockRequestCompleted for a pruned copy that was taken")
+        {
+            BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
+            other => panic!("Expected BlockRequestCompleted, got: {other}"),
+        }
+        assert!(block_fetcher_rx.try_recv().is_err());
+    }
+
+    /// A pruned copy the BlockReceiver drops, because the share is inside the
+    /// payout depth, does not end the fetch: its sender has not delivered
+    /// the block, and is kept.
+    #[tokio::test]
+    async fn a_pruned_copy_inside_the_payout_depth_is_not_a_delivery() {
+        let mut share_block = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+            .weak_shares(vec![test_weak_share_on(BlockHash::all_zeros(), 1)])
+            .build();
+        share_block.pruned_weak_shares = Some(PrunedWeakShares::of(&share_block.weak_shares));
+        share_block.weak_shares.clear();
+        let block_hash = share_block.block_hash();
+        let mut chain_store_handle = ChainStoreHandle::default();
+        chain_store_handle
+            .expect_share_block_exists()
+            .with(eq(block_hash))
+            .returning(|_| false);
+        let mut mock_validator = MockDefaultShareValidator::default();
+        mock_validator
+            .expect_validate_header_on_arrival()
+            .returning(|_| Ok(()));
+        mock_validator
+            .expect_validate_coinbase_proof()
+            .returning(|_, _| Ok(()));
+        mock_validator
+            .expect_validate_block_size()
+            .returning(|_| Ok(()));
+        mock_validator
+            .expect_validate_body_matches_header()
+            .returning(|_| Ok(()));
+        let (validation_tx, _validation_rx) = validation_worker::create_validation_channel();
+        let (block_receiver_handle, mut block_receiver_rx) = create_block_receiver_channel();
+        let (block_fetcher_handle, mut block_fetcher_rx) = create_block_fetcher_channel();
+        tokio::spawn(async move {
+            if let Some(BlockReceiverEvent::ShareBlockReceived { result_tx, .. }) =
+                block_receiver_rx.recv().await
+            {
+                let _ = result_tx.send(Ok(ReceiveOutcome::WeakSharesPruned));
+            }
+        });
+
+        let peer_id = PeerId::random();
+        let result = handle_share_block(
+            share_block,
+            peer_id,
+            &chain_store_handle,
+            validation_tx,
+            &block_receiver_handle,
+            &block_fetcher_handle,
+            &mock_validator,
+        )
+        .await;
+
+        assert!(result.is_ok(), "{}", result.unwrap_err());
+        match block_fetcher_rx
+            .try_recv()
+            .expect("Expected BlockNotDelivered for a pruned copy that was dropped")
+        {
+            BlockFetcherEvent::BlockNotDelivered {
+                blockhash,
+                peer_id: sender,
+            } => {
+                assert_eq!(blockhash, block_hash);
+                assert_eq!(sender, peer_id);
+            }
+            other => panic!("Expected BlockNotDelivered, got: {other}"),
+        }
+        assert!(block_fetcher_rx.try_recv().is_err());
     }
 }

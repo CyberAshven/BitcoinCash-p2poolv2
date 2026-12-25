@@ -11,7 +11,7 @@ reference implementation adds as local policy. This is the section a public
 pool operator asks about first: "what stops many miners sending many
 low-difficulty shares?"
 
-Source of truth: commit `12d51152` (branch `alpha`). All paths are relative
+Source of truth: commit `a2580e1c` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Two kinds of share
@@ -146,7 +146,9 @@ including the carried Bitcoin Cash header check that runs first. A share
 pushed to us as a request that fails any of these is an error from the
 sending peer, which is disconnected (`run_peer_service`,
 `lib/service/mod.rs`). A share that fails them after we fetched it with
-`GetData` is only logged and dropped (`lib/node/response_worker.rs`). A
+`GetData` is only logged and dropped (`lib/node/response_worker.rs`), and
+asked of another peer. A copy that fails them never ends a fetch
+([08](08-sync-and-relay.md), section 5.3). A
 share more than 120 s in the future is not invalid: it is dropped and its
 sender kept, unless it also fails checks 3 to 6, which disconnect as above
 (`drop_share_ahead_of_clock`, `lib/node/p2p_message_handlers/receivers/share_blocks.rs`).

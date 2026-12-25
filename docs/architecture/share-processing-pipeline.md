@@ -222,8 +222,10 @@ share worker. The share waits up to `WEAK_FILL_TIMEOUT` (10 s) in the fill
 book (`node/weak_share_fill.rs`: 64 waits, 8 a peer), then must match its
 header's weak root (`check_weak_shares_match_header`) and goes to
 `handle_share_block`. One not filled in time, or not matching, is never
-stored: the block fetcher fetches it whole. Header sync and `GetData::Block`
-send weak shares whole.
+stored: the block fetcher fetches it whole. If `handle_share_block` refuses
+the completed share, another peer that relayed it meanwhile is asked for it
+whole, as its relay was dropped for the one that waited. Header sync and
+`GetData::Block` send weak shares whole.
 
 ### BlockReceiver ancestry gate
 
@@ -897,10 +899,13 @@ and again in both validation paths, reading only the block itself:
    cover.
 
 A failure at the gate is a bad copy of the block, not a bad block: it is never
-stored, so the hash stays fetchable. After the gate the body is the one the
-proof of work fixes, and a later failure is the miner's. `validate_bitcoin_payout`
-reads the aux flags, extranonce, nanosecond timestamp, pool signature and
-witness commitment back out of the bitcoin coinbase
+stored, so the hash stays fetchable, and it never ends a fetch: the block
+fetcher asks another peer when the asked one sent it, and ignores it from any
+other (`BlockFetcherEvent::BlockNotDelivered`). After the gate the body is the
+one the proof of work fixes, and a later failure is the miner's.
+`validate_bitcoin_payout` reads the aux flags, extranonce, nanosecond
+timestamp, pool signature and witness commitment back out of the bitcoin
+coinbase
 (`parse_bitcoin_coinbase_fields`), rebuilds the coinbase from the PPLNS window,
 and requires the two to be equal. The pool signature is read rather than taken
 from this node's config because it is only a tag: nodes configured with

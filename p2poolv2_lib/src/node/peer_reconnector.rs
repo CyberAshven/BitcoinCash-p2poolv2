@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use libp2p::Multiaddr;
-use libp2p::swarm::ConnectionId;
+use libp2p::swarm::{ConnectionId, DialError};
 use tokio::time::Instant;
 use tracing::{debug, warn};
 
@@ -57,14 +57,16 @@ impl PeerBackoff {
         self.next_attempt_at = Instant::now() + self.current_delay;
     }
 
-    /// Double the backoff delay and schedule the next attempt.
-    fn record_failure(&mut self) {
+    /// Double the backoff delay, schedule the next attempt and warn with the
+    /// cause: a failed dial is otherwise logged at debug level only.
+    fn record_failure(&mut self, error: &DialError) {
         let max_delay = Duration::from_secs(RECONNECT_MAX_DELAY_SECS);
         self.current_delay = (self.current_delay * 2).min(max_delay);
         self.next_attempt_at = Instant::now() + self.current_delay;
         warn!(
             address = %self.address,
             next_retry_secs = self.current_delay.as_secs(),
+            %error,
             "Reconnect failed, backing off"
         );
     }
@@ -140,18 +142,18 @@ impl PeerReconnector {
 
     /// Record a dial to `address` that the swarm refused synchronously, so no
     /// connection was ever pending.
-    pub fn record_dial_failure(&mut self, address: &Multiaddr) {
+    pub fn record_dial_failure(&mut self, address: &Multiaddr, error: &DialError) {
         if let Some(peer_backoff) = self.find_by_address(address) {
-            peer_backoff.record_failure();
+            peer_backoff.record_failure(error);
         }
     }
 
     /// Record a failed outgoing connection. Backs off only when it is the
     /// reconnector's pending dial; other dials are ignored.
-    pub fn record_connection_failure(&mut self, connection_id: ConnectionId) {
+    pub fn record_connection_failure(&mut self, connection_id: ConnectionId, error: &DialError) {
         if let Some(peer_backoff) = self.find_by_pending_dial(connection_id) {
             peer_backoff.pending_dial = None;
-            peer_backoff.record_failure();
+            peer_backoff.record_failure(error);
         }
     }
 
@@ -189,6 +191,9 @@ impl PeerReconnector {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_utils::TestLog;
+    use libp2p::TransportError;
+    use std::io;
     use tokio::time::advance;
 
     #[tokio::test(start_paused = true)]
@@ -229,7 +234,7 @@ mod tests {
         let connection = ConnectionId::new_unchecked(1);
         reconnector.addresses_to_reconnect(&[]);
         reconnector.record_dial_started(&address, connection);
-        reconnector.record_connection_failure(connection);
+        reconnector.record_connection_failure(connection, &DialError::Aborted);
 
         advance(PeerReconnector::check_interval()).await;
         assert!(reconnector.addresses_to_reconnect(&[]).is_empty());
@@ -253,7 +258,7 @@ mod tests {
         let address: Multiaddr = "/ip4/127.0.0.1/tcp/6884".parse().unwrap();
 
         // First failure: backoff doubles from 5s to 10s
-        reconnector.record_dial_failure(&address);
+        reconnector.record_dial_failure(&address, &DialError::Aborted);
         let addresses = reconnector.addresses_to_reconnect(&[]);
         assert!(addresses.is_empty(), "Should not be ready during backoff");
 
@@ -263,7 +268,7 @@ mod tests {
         assert_eq!(addresses.len(), 1, "Should be ready after backoff expires");
 
         // Second failure: backoff doubles to 20s
-        reconnector.record_dial_failure(&address);
+        reconnector.record_dial_failure(&address, &DialError::Aborted);
         advance(Duration::from_secs(15)).await;
         let addresses = reconnector.addresses_to_reconnect(&[]);
         assert!(addresses.is_empty(), "Should still be in 20s backoff");
@@ -281,7 +286,7 @@ mod tests {
 
         // Fail many times: 5->10->20->40->80->160->300(cap)->300
         for _ in 0..10 {
-            reconnector.record_dial_failure(&address);
+            reconnector.record_dial_failure(&address, &DialError::Aborted);
         }
 
         // Advance just under the cap
@@ -303,7 +308,7 @@ mod tests {
 
         // Fail several times to build up backoff
         for _ in 0..5 {
-            reconnector.record_dial_failure(&address);
+            reconnector.record_dial_failure(&address, &DialError::Aborted);
         }
 
         // Reset on success of the reconnector's own dial
@@ -312,7 +317,7 @@ mod tests {
         reconnector.record_connection_established(connection_id);
 
         // Fail once more -- should be back to initial 5->10s backoff
-        reconnector.record_dial_failure(&address);
+        reconnector.record_dial_failure(&address, &DialError::Aborted);
         advance(Duration::from_secs(11)).await;
         let addresses = reconnector.addresses_to_reconnect(&[]);
         assert_eq!(
@@ -320,6 +325,25 @@ mod tests {
             1,
             "Backoff should have reset to initial delay"
         );
+    }
+
+    /// A failed dial is logged at debug level only, so this warning is where
+    /// an operator reads why a configured peer cannot be reached.
+    #[tokio::test(start_paused = true)]
+    async fn the_warning_about_a_configured_peer_names_the_cause() {
+        let (log, _guard) = TestLog::capture();
+        let address: Multiaddr = "/ip4/127.0.0.1/tcp/6884".parse().unwrap();
+        let mut reconnector = PeerReconnector::new(&[address.to_string()]);
+        let connection = ConnectionId::new_unchecked(1);
+        reconnector.record_dial_started(&address, connection);
+        let refused = TransportError::Other(io::Error::other("no route to that host"));
+
+        reconnector
+            .record_connection_failure(connection, &DialError::Transport(vec![(address, refused)]));
+
+        let logged = log.text();
+        assert!(logged.contains("Reconnect failed, backing off"), "{logged}");
+        assert!(logged.contains("no route to that host"), "{logged}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -365,7 +389,7 @@ mod tests {
 
         reconnector.addresses_to_reconnect(&[]);
         reconnector.record_dial_started(&address, ConnectionId::new_unchecked(1));
-        reconnector.record_connection_failure(ConnectionId::new_unchecked(2));
+        reconnector.record_connection_failure(ConnectionId::new_unchecked(2), &DialError::Aborted);
 
         assert_eq!(
             reconnector.pending_dial(&address),
@@ -380,7 +404,7 @@ mod tests {
 
         reconnector.addresses_to_reconnect(&[]);
         reconnector.record_dial_started(&address, ConnectionId::new_unchecked(1));
-        reconnector.record_connection_failure(ConnectionId::new_unchecked(1));
+        reconnector.record_connection_failure(ConnectionId::new_unchecked(1), &DialError::Aborted);
         assert_eq!(reconnector.pending_dial(&address), None);
 
         // Backoff doubled from 5s to 10s
@@ -399,8 +423,8 @@ mod tests {
         let address: Multiaddr = "/ip4/127.0.0.1/tcp/6884".parse().unwrap();
 
         // Build up a 20s backoff
-        reconnector.record_dial_failure(&address);
-        reconnector.record_dial_failure(&address);
+        reconnector.record_dial_failure(&address, &DialError::Aborted);
+        reconnector.record_dial_failure(&address, &DialError::Aborted);
         advance(Duration::from_secs(21)).await;
 
         reconnector.addresses_to_reconnect(&[]);
@@ -409,7 +433,7 @@ mod tests {
         assert_eq!(reconnector.pending_dial(&address), None);
 
         // The next failure doubles from the initial 5s, not from 20s
-        reconnector.record_dial_failure(&address);
+        reconnector.record_dial_failure(&address, &DialError::Aborted);
         advance(Duration::from_secs(9)).await;
         let addresses = reconnector.addresses_to_reconnect(&[]);
         assert!(addresses.is_empty(), "Should still be in 10s backoff");
