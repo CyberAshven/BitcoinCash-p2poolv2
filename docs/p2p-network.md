@@ -495,11 +495,12 @@ announcement but not forge one.
 - **Through Tor:** a node whose `external_address` lists no IP address
   announces only through its Tor proxy, so no relay sees its IP beside its
   onion, I2P or Yggdrasil address. While it has none, it does not announce.
-  Some relays refuse Tor: on 25 December 2026 three of the six default relays
-  took a connection from it. A look-up names no address, so a node that dials
-  IP addresses itself asks the relays directly when none answers through Tor.
-  A node with an IP address in `external_address` reaches the relays directly:
-  the announcement shows that address anyway.
+  Some relays refuse Tor: on 25 December 2026 five of the six default relays
+  took an announcement through it and gave it back. A look-up names no
+  address, so a node that dials IP addresses itself asks the relays directly
+  when none answers through Tor. A node with an IP address in
+  `external_address` reaches the relays directly: the announcement shows that
+  address anyway.
 - **What:** one NIP-78 app-data event (kind 30078) per node and network,
   signed with a key derived from the node key. Its `d` tag is
   `p2poolv2/<chain>-<network>/<hash>`, the hash of the node's protocol

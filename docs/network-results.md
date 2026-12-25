@@ -46,6 +46,9 @@ Each way alone on chipnet, with all the others off:
 | Address built into the node | 60.7 s, as it waits a minute for the other ways | 3 of 3 |
 | All off | no peer, as it should be | 3 of 3 |
 
+The six Nostr relays built into the node have different operators. Each took an
+announcement and gave it back, and five of them did so through Tor too.
+
 ## All at once
 
 One chipnet node listened on IPv4 and IPv6, had a Tor and an I2P address, and
@@ -53,8 +56,13 @@ announced itself on Nostr through Tor after 15 s. A peer that connected to it
 was told its Tor address and none of the IP addresses it listens on. Three
 runs, each the same.
 
-A chipnet pool in daily use was visited at its Tor address after 14.8 s and at
-its I2P address after 52 s.
+A chipnet pool in daily use was visited at its Tor address after 14.8 s, at its
+I2P address after 52 s and at its Yggdrasil address after 1.7 s, once the
+visitor's Yggdrasil had found the way there (5.2 s). A node that had only Nostr,
+and asked the relays through Tor, found that pool after 15.3 s. Another program
+on the pool's computer listens on IPv6 too: with the firewall of
+[recipe 6](private-networking.md#6-add-yggdrasil) its port did not answer from
+Yggdrasil.
 
 ## Not tested
 
@@ -99,6 +107,13 @@ Give a chipnet node an empty folder, no `dial_peers`, and these lines under
 The time runs from `Node started` in the log until
 `curl -s http://127.0.0.1:46884/peers` shows a peer. The public seed node has
 an IPv4 address only, so IPv6 needs a network with DNS64 and NAT64. These runs
-used build `4e68ba6a`.
+used build `4e68ba6a`, and the visits over Yggdrasil and Nostr `39c3b798`.
+
+To check that the built-in relays still take an announcement and give it back,
+with Tor on its default port 9050:
+
+```sh
+cargo nextest run -p p2poolv2_lib --run-ignored only live_relays
+```
 
 </details>

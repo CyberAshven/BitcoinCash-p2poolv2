@@ -653,6 +653,11 @@ genesis re-pin.
   directly now announces itself too. Look-ups go to the relays directly when
   none answers through Tor, except on a node that opens no clearnet
   connection of its own.
+- Five of the six public Nostr relays built into the node take announcements
+  through Tor, where two did. `relay.snort.social`, `nostr.bitcoiner.social`
+  and `relay.nostrcheck.me` replace `nostr.oxtr.dev`, which refuses the
+  announcements, and `nostr.mom` and `offchain.pub`, whose operators run
+  another relay of the list.
 - A node tells its peers only the addresses it announces, no longer the ones
   it listens on. It used to send every peer the private and IPv6 addresses of
   its host through Identify, also beside an onion `external_address`, unless

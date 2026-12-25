@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
-use crate::config::{NetworkConfig, PeerNetwork};
+use crate::config::{DEFAULT_NOSTR_RELAYS, NetworkConfig, PeerNetwork};
+use crate::node::tor_control::DEFAULT_SOCKS_PROXY;
 use crate::test_utils::TestSocksProxy;
 use std::net::SocketAddr;
 use std::sync::Mutex;
@@ -572,38 +573,40 @@ fn a_node_announces_with_the_minimum_proof_of_work() {
     check_announcement(&event, TAG, NOW, MIN_POW_BITS).unwrap();
 }
 
-/// Candidate default relays answer a lookup with EOSE. Reads only; run by
-/// hand: `cargo nextest run -p p2poolv2_lib --run-ignored only live_relays`.
+/// Every relay built into the node takes an announcement and gives it back,
+/// and at least five do through Tor. nos.lol did not when they were picked, so
+/// one bad circuit fails this: run it again before blaming a relay. The tag is
+/// one no pool reads, the address one nobody can dial. Run by hand, with Tor on
+/// its default port:
+/// `cargo nextest run -p p2poolv2_lib --run-ignored only live_relays`.
 #[tokio::test]
 #[ignore = "talks to public Nostr relays"]
-async fn live_relays_answer_a_lookup() {
+async fn live_relays_take_an_announcement_and_give_it_back() {
+    let tag = "p2poolv2/relay-check";
     let now = unix_now();
-    let answers = join_all(
-        CANDIDATE_RELAYS
-            .iter()
-            .map(|relay| fetch_announcements(relay, None, TAG, now)),
-    )
-    .await;
-    for (relay, answer) in CANDIDATE_RELAYS.iter().zip(answers) {
-        match answer {
-            Ok(events) => println!("ok   {relay}: {} events", events.len()),
-            Err(error) => println!("FAIL {relay}: {error}"),
-        }
-    }
+    let there_and_back = async |relay: &'static str, proxy: Option<&'static str>| {
+        let key = node_key();
+        let event = sign_announcement(
+            &nostr_keys(&key).unwrap(),
+            tag,
+            &[address_of(&key, "/ip4/192.0.2.1/tcp/6884")],
+            now,
+            MIN_POW_BITS,
+        );
+        publish(relay, proxy, &event).await?;
+        let held = fetch_announcements(relay, proxy, tag, now).await?;
+        held.contains(&event)
+            .then_some(relay)
+            .ok_or(format!("{relay}: took it and did not give it back"))
+    };
+    let relays = DEFAULT_NOSTR_RELAYS;
+    let directly = join_all(relays.map(|relay| there_and_back(relay, None))).await;
+    let through_tor =
+        join_all(relays.map(|relay| there_and_back(relay, Some(DEFAULT_SOCKS_PROXY)))).await;
+    println!("directly: {directly:#?}\nthrough Tor: {through_tor:#?}");
+    assert!(directly.iter().all(Result::is_ok));
+    assert!(through_tor.iter().filter(|answer| answer.is_ok()).count() >= 5);
 }
-
-const CANDIDATE_RELAYS: &[&str] = &[
-    "wss://relay.damus.io",
-    "wss://nos.lol",
-    "wss://relay.primal.net",
-    "wss://nostr.mom",
-    "wss://offchain.pub",
-    "wss://relay.nostr.band",
-    "wss://nostr.oxtr.dev",
-    "wss://relay.snort.social",
-    "wss://nostr.bitcoiner.social",
-    "wss://relay.nostr.net",
-];
 
 /// A node announces only an `external_address` its operator set, ending in
 /// its peer ID, reads its own network's tag, and stays off Nostr without
@@ -615,10 +618,7 @@ fn the_config_decides_what_a_node_announces() {
     let protocol = "/p2pool/test/sample/1.0.0";
 
     let seeds = from_config(&config, &key, protocol, None).unwrap().unwrap();
-    assert_eq!(
-        seeds.relays.len(),
-        crate::config::DEFAULT_NOSTR_RELAYS.len()
-    );
+    assert_eq!(seeds.relays, DEFAULT_NOSTR_RELAYS);
     assert!(
         seeds.announce.is_empty(),
         "no external_address, no announcement"

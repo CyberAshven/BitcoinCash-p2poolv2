@@ -189,7 +189,7 @@ table inet yggdrasil {
     type filter hook prerouting priority dstnat - 10; policy accept;
     iifname != "ygg0" accept
     ct state established,related accept
-    meta l4proto ipv6-icmp accept
+    icmpv6 type echo-request accept
     tcp dport 6884 accept
     drop
   }
