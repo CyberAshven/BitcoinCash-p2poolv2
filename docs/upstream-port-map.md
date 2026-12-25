@@ -21,7 +21,7 @@ different source, already in this book.
 | `getting_started.adoc` | [Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md) | No public node (upstream points to its testnet4 node). |
 | `why_p2poolv2.adoc` | [Why P2Poolv2](why-p2poolv2.md) | Block space, fees, SegWit, Lightning, covenants, coinbase size. |
 | `requirements.adoc` | [Requirements](requirements.md), "Design requirements" | This fork's status on each. |
-| `p2p_network_of_miners.adoc` | [P2P network of miners](p2p-network.md) | One share chain per network, rule tags, no DNS seeds. |
+| `p2p_network_of_miners.adoc` | [P2P network of miners](p2p-network.md) | One share chain per network, rule tags, and Tor, I2P, Yggdrasil, Nostr and Freedom Names beside IP and DNS. |
 | `node_components.adoc` | [Node components](node-components.md) | BCHN or a Template Provider for bitcoind. |
 | `stratum.adoc` | [Stratum server and vardiff](stratum.md) | Miner options on [Miner options](miner-options.md). |
 | `pool_difficulty_adjustment.adoc` | [Stratum server and vardiff](stratum.md), "The pool difficulty" | ASERT ([Share difficulty: ASERT](difficulty_adjustment/asert.md)). |

@@ -110,17 +110,30 @@ the chain from 9.69% to 12.37%.
 
 ## Finding peers
 
-A new node finds its first peers in `[network] dial_peers`, through Nostr,
-from DNS seeds once its network has some, and after a restart from the peers
-it saved. It reaches them over IPv4 and IPv6, Tor ([Onion peers](#onion-peers))
-and I2P ([I2P peers](#i2p-peers)). [Private networking](private-networking.md)
-has ready-made settings for each case. A `dial_peers` entry is an IP
-address (`/ip4/`, `/ip6/`) or host name (`/dns4/`, `/dns6/`, `/dns/`), port
-6884 by default, 6886 on chipnet ([Requirements](requirements.md#ports)). A
-host name is
-resolved through the system's DNS on every dial, reconnects included. Only
-host names in `dial_peers` are dialed, never a `/dns` address learned from a
-peer, and `blocked_ips` is checked after a name resolves.
+A node finds its first peers in several ways, and each works without the
+others:
+
+| Way | When | Settings |
+|---|---|---|
+| Peers you name | at start, and again with backoff | `dial_peers` |
+| Peers it saved ([Outgoing peers](#outgoing-peers)) | at start | on, unless `ephemeral_node_key` |
+| [DNS seeds](#dns-seeds) | while it has no peer | `dns_seed`, `dns_seed_hosts` |
+| [Nostr](#finding-peers-through-nostr) | while it has fewer than 8 peers | `nostr_relays` |
+| [Built-in addresses](#built-in-addresses) | while it has no peer a minute after its start | `fixed_seeds`, `fixed_seed_addresses` |
+| What its peers tell it (Kademlia, Identify) | from its first peer on | `target_outgoing_peers` |
+
+It reaches peers over IPv4 and IPv6, Tor ([Onion peers](#onion-peers)), I2P
+([I2P peers](#i2p-peers)) and Yggdrasil
+([Yggdrasil peers](#yggdrasil-peers)), on all of them at once
+([One node on every network](#one-node-on-every-network)).
+[Private networking](private-networking.md) has ready-made settings for each
+case. A `dial_peers` entry is an IP address (`/ip4/`, `/ip6/`) or host name
+(`/dns4/`, `/dns6/`, `/dns/`), port 6884 by default, 6886 on chipnet
+([Requirements](requirements.md#ports)). A host name is resolved through the
+system's DNS on every dial, reconnects included, or a `.fn` name through
+[Freedom Names](#freedom-names). Only host names in `dial_peers` are dialed,
+never a `/dns` address learned from a peer, and `blocked_ips` is checked
+after a name resolves.
 
 A node keeps its peer ID across restarts: its libp2p key is made on the first
 start and kept in `p2p_node_key` beside the store
@@ -130,6 +143,32 @@ holds `p2p_node_key.lock` and `p2p_peers.json.lock`, so a second node whose
 store sits in the same directory stops at start instead of taking the same
 peer ID, which would keep the two from ever connecting. Give each node its
 own directory.
+
+### One node on every network
+
+A node serves peers on every network it is on, under one peer ID:
+
+- **Listening.** `[network] listen_address` is one address or a list, such as
+  `["/ip4/0.0.0.0/tcp/6884", "/ip6/::/tcp/6884"]` for IPv4 and IPv6. An IPv6
+  address the host cannot use is skipped with a warning when the list has an
+  IPv4 one, so one list serves hosts with and without IPv6. Any other address
+  that fails stops the node at start. Tor and the I2P router forward to the
+  first IPv4 address of the list.
+- **Being found.** `external_address` is one address or a list, and all of
+  them are announced. Without any, the node announces the public addresses of
+  its host for as long as the host has them, and the first IPv4 and the first
+  IPv6 address that peers see it come from, each with the port it listens on
+  there: an IPv6 address counts only on a node that listens on IPv6. Its
+  onion, I2P and Yggdrasil addresses join these by themselves, whether
+  `external_address` is set or not.
+- **Dialing.** The node dials all the addresses of a peer it can reach at the
+  same time, one in each network group ([Outgoing peers](#outgoing-peers)),
+  and keeps the first connection. A peer on several networks is found while
+  any of them works.
+
+Whoever sees a node's addresses knows that they belong together. A node that
+must not be linked to its IP address announces only onion and I2P addresses
+(`onion_only`, below).
 
 ### Onion peers
 
@@ -229,8 +268,9 @@ relays are reached through Tor, the name of a relay unresolved. Such a node
 also announces only onion addresses, as with `onion_only` above. Listen on
 `127.0.0.1` (`listen_address = "/ip4/127.0.0.1/tcp/6884"`), so the node
 listens on no IP address peers could reach. `onlynet` takes `"ipv4"`,
-`"ipv6"` and `"onion"` in any mix; a host name is clearnet (`/dns4` IPv4,
-`/dns6` IPv6, `/dns` either). `"onion"` needs `tor_proxy`, or `listen_onion`:
+`"ipv6"`, `"onion"`, `"i2p"` and `"yggdrasil"` in any mix; a host name is
+clearnet (`/dns4` IPv4, `/dns6` IPv6, `/dns` either). `"onion"` needs
+`tor_proxy`, or `listen_onion`:
 without `tor_proxy` the node dials no peer and reaches no relay until the
 control port has made its onion service, and from then on uses
 `127.0.0.1:9050`. Onion peers saved in `p2p_peers.json` are loaded at start
@@ -252,9 +292,9 @@ Most of Tor's exits refuse ports 6881 to 6999, because BitTorrent uses them,
 and pool nodes listen on 6884, on chipnet on 6886: on 25 December 2026, 894 of
 3,009 exits allowed these two, about half by capacity. Tor picks one that
 does, so peers are reached at their IP addresses, but through fewer exits.
-Onion addresses need no exit. So with `proxy_clearnet` the node dials a peer's
-onion or I2P address first when it knows one, and its IP address when that
-fails. In `dial_peers`, name a peer by its onion address if it has one.
+Onion addresses need no exit. The node dials all the addresses it knows of a
+peer at once, so one with an onion or I2P address is found without an exit. In
+`dial_peers`, name a peer by its onion address if it has one.
 
 **How the settings combine.** Each follows a setting of Bitcoin Cash Node:
 
@@ -271,9 +311,12 @@ fails. In `dial_peers`, name a peer by its onion address if it has one.
 - `onlynet` without `"ipv4"` and `"ipv6"` turns `onion_only` on: Bitcoin
   Cash Node advertises no address on a network it does not reach (`AddLocal`
   in `src/net.cpp`). `onion_only` alone limits no dial.
-- A node that opens no clearnet connection of its own, or announces no IP
-  address, reaches its Nostr relays through Tor: the relay sees a Tor exit
-  beside the onion address. An `onion_only` node without a Tor proxy
+- Yggdrasil addresses follow `onlynet`: with `"yggdrasil"` in it the node
+  dials and announces them, also beside `"onion"` and `"i2p"`. `onion_only =
+  true` announces none, and `proxy_clearnet` neither announces nor dials any.
+- A node that opens no clearnet connection of its own, or announces no
+  clearnet address, reaches its Nostr relays through Tor: the relay sees a Tor
+  exit beside the onion address. An `onion_only` node without a Tor proxy
   announces nothing on Nostr.
 - Onion peers become reachable once the control port has made the service,
   through `127.0.0.1:9050`, only if `onlynet` allows onion, and a node whose
@@ -341,12 +384,44 @@ as `onion_only` does. Such a node reaches Nostr relays only through Tor
 peers it saved. `onlynet = ["onion", "i2p"]` dials both. `onion_only`
 announces onion and I2P addresses alike, never an IP.
 
+### Yggdrasil peers
+
+[Yggdrasil](https://yggdrasil-network.github.io/) is an encrypted network on
+top of the internet. Each computer on it has an IPv6 address in `200::/7`,
+made from its key, that works behind NAT, and programs use it like any other
+IPv6 address. So the node needs no proxy and no setting for it
+(`node/yggdrasil.rs`):
+
+- **Dialing.** While the host has a Yggdrasil address, the node keeps and
+  dials the Yggdrasil addresses of peers. It looks at start, and hears of
+  later changes while it listens on `/ip6/::`. On a host without one it dials
+  none. The saved peers keep theirs, so Yggdrasil may start after the node.
+- **Being reached.** Listen on IPv6: `listen_address =
+  ["/ip4/0.0.0.0/tcp/6884", "/ip6/::/tcp/6884"]`. The node then sends its
+  Yggdrasil address through Identify and announces it on Nostr, for as long
+  as the host has it.
+- **A network of its own.** `onlynet` lists it as `"yggdrasil"`, and `"ipv6"`
+  does not include it. `onlynet = ["yggdrasil"]` makes a Yggdrasil-only node.
+  It opens no other connection, announces only its Yggdrasil address, asks no
+  DNS seed but `.fn` names ([Freedom Names](#freedom-names)), and reaches
+  Nostr relays only with a `tor_proxy`.
+- **Not with `onion_only` or `proxy_clearnet`.** The Yggdrasil address is the
+  same for everything on the computer, and its connections do not go through
+  Tor, so such a node leaves it alone.
+- **Firewall.** Yggdrasil has none: every computer on it reaches each port
+  that listens on `::`. Let only the P2P port in on its interface
+  ([recipe](private-networking.md#6-add-yggdrasil)).
+
+The network group of a Yggdrasil address is the 4 bits behind its first two
+bytes, which come from its key.
+
 ### DNS seeds
 
 A seed is a host name whose A and AAAA records list long-running nodes. The
-node asks the seeds once: at start without `dial_peers`, or 10 seconds in
-when no `dial_peers` entry connected. It dials at most 16 addresses from any
-one seed, so no seed operator can fill a node's connections.
+node asks the seeds while it has no peer: at start without `dial_peers`, or
+10 seconds in when no `dial_peers` entry connected, and again every 10
+minutes. It dials at most 16 addresses from any one seed, so no seed operator
+can fill a node's connections.
 
 - **Which seeds:** a Bitcoin Cash node takes the seeds of its
   `bitcoin_cash_network` (`node/dns_seeds.rs`), never Bitcoin's. Mainnet's
@@ -362,16 +437,45 @@ one seed, so no seed operator can fill a node's connections.
   so one person's mistake or outage leaves the others. A seed whose nodes
   listen on another port is written `host:port`, in the built-in lists and
   in `dns_seed_hosts`.
-- **Names outside DNS:** the node looks seeds up with the same resolver as
-  `/dns` `dial_peers`, configured from `/etc/resolv.conf`, all seeds at once,
-  dialing each seed's addresses as it answers. A `.fn` name from
-  [Freedom Names](https://github.com/FreedomNames/FreedomNames) works when
-  the nameserver in `/etc/resolv.conf` asks a Freedom Names node, as its
-  README describes; the node itself needs no change for that. Names that
-  only `nsswitch` knows, such as mDNS names, are not resolved.
-- **Yggdrasil:** a node's Yggdrasil address (`200::/7`) counts as routable,
-  so it can be the node's `external_address`, a seed's AAAA record or a
-  `dial_peers` entry. Only nodes on Yggdrasil can reach it.
+- **Names:** the node looks seeds up with the same resolver as `/dns`
+  `dial_peers`, configured from `/etc/resolv.conf`, all seeds at once,
+  dialing each seed's addresses as it answers. A `.fn` name can be a seed too
+  ([Freedom Names](#freedom-names)). Names that only `nsswitch` knows, such
+  as mDNS names, are not resolved.
+- **Yggdrasil:** a seed's AAAA record may be a Yggdrasil address. Only nodes
+  on Yggdrasil dial it.
+
+### Freedom Names
+
+[Freedom Names](https://github.com/FreedomNames/FreedomNames) gives names in
+`.fn` that no registrar can take away: `pool.<key>.fn` belongs to whoever has
+the key, and a short `pool.fn` is claimed on Bitcoin Cash. A Freedom Names
+node answers for them as a DNS server on port 8053. Tell the pool node where
+it is:
+
+```toml
+freedom_names_dns = "127.0.0.1:8053"
+dns_seed_hosts = ["pool.example.fn"]
+```
+
+`.fn` names in `dial_peers` and `dns_seed_hosts` are then looked up there and
+nowhere else, and no other name is asked there (`node/freedom_names.rs`).
+`/etc/resolv.conf` stays as it is. Without `freedom_names_dns` a `.fn` name
+goes to the system's resolver, which knows it only if its nameserver asks a
+Freedom Names node. A name may lead to IPv4, IPv6 and Yggdrasil addresses.
+`proxy_clearnet` turns the setting off: Tor looks up every name of such a
+node, and no exit knows `.fn`.
+
+### Built-in addresses
+
+A node that still has no peer a minute after its start dials seed nodes at the
+addresses built into it, and again every 10 minutes while it has none
+(`node/fixed_seeds.rs`), as Bitcoin Core falls back on its fixed seeds. They
+need no DNS and no relay. The list is short on purpose, and the node uses it
+last: mainnet and chipnet have one address each, that of the node behind the
+DNS seed. `[network] fixed_seed_addresses` replaces it, with onion, I2P and
+Yggdrasil addresses too. `fixed_seeds` turns it on or off; unset, it follows
+`dns_seed`, so `dns_seed = false` keeps a pool of its own apart as before.
 
 ### Finding peers through Nostr
 
@@ -380,12 +484,12 @@ of peers asks those relays. No single party holds the list: the relays have
 different operators, a node asks all of its relays, and a relay can drop an
 announcement but not forge one.
 
-- **Who announces:** a node with an `external_address`, an onion service
-  made through the Tor control port or an I2P session that accepts peers,
-  and `nostr_announce` on (the default).
-  It publishes those addresses, each ending in its peer ID, every hour, and
-  again, at most once a minute, when its onion service or I2P address comes
-  up, or goes away while it has another address to announce.
+- **Who announces:** a node with `nostr_announce` on (the default) and an
+  address to announce: each `external_address`, its onion service, its I2P
+  address and its Yggdrasil address. It publishes them, each ending in its
+  peer ID, every hour, and again, at most once a minute, when its onion, I2P
+  or Yggdrasil address comes up, or goes away while it has another address to
+  announce.
 - **Through Tor:** a node with a Tor proxy that announces no IP address
   reaches the relays through it, so no relay sees its IP beside its onion or
   I2P address. Some relays refuse Tor: on 25 December 2026 three of the six
@@ -405,10 +509,12 @@ announcement but not forge one.
   every 10 minutes while still short.
 - **What a reader checks:** each event's id, signature, proof of work, tag
   and age. It keeps the newest per author, skips itself and peers it has,
-  and dials at most 8 routable addresses (on regtest, loopback and private
-  ones too): IP addresses, onion addresses on a node with Tor, I2P
-  addresses on a node with `i2p_sam`. The noise handshake with the protocol prologue still decides
-  whether a peer is on our network.
+  and dials at most 8 peers, each at all its addresses at once, one in each
+  network group: public IP addresses, onion addresses on a node with Tor, I2P
+  addresses on a node with `i2p_sam`, Yggdrasil addresses on a host that is
+  on Yggdrasil, and on regtest loopback and private ones too. The noise
+  handshake with the protocol prologue still decides whether a peer is on our
+  network.
 - **Relays:** `[network] nostr_relays`, by default six public relays with
   different operators. An empty list keeps the node off Nostr. A node that
   opens no clearnet connection of its own reaches them through Tor
@@ -422,21 +528,26 @@ looks tells its relays it is a P2Pool node on that network.
 
 A node keeps at least `[network] target_outgoing_peers` outgoing peers (16
 by default): connected peers it dialed and keeps, from `dial_peers`, the
-target, or a DNS or Nostr seed. While short, it dials one more peer a second
+target, a seed or Nostr. While short, it dials one more peer a second
 (`p2poolv2_lib/src/node/outgoing_peer_target.rs`):
 
 - **Peers it has heard of.** A book of up to 1,000 peers and their
   addresses, from Kademlia's routing updates and the listen addresses peers
   report through Identify (a DNS seed peer, Bitcoin only, enters the same
-  way). Only globally routable IPv4 and IPv6 addresses with a TCP port are
-  kept, so nodes on a LAN or one machine find each other through
-  `dial_peers`. A peer reached over an outgoing connection is verified; a
-  full book drops a random unverified peer for a new one.
+  way), at most 8 addresses each. Only addresses the node can reach are
+  kept: globally routable IPv4 and IPv6 ones with a TCP port, and onion, I2P
+  and Yggdrasil ones on a node that dials those networks. So nodes on a LAN
+  or one machine find each other through `dial_peers`. A peer reached over an
+  outgoing connection is verified; a full book drops a random unverified peer
+  for a new one.
 - **Spread over network groups.** The target picks a random network group
   with a candidate, then a peer in it, and never dials into an IPv4 /16 or
   IPv6 /32 that already holds an outgoing peer, as Bitcoin Cash Node
   does (`CConnman::ThreadOpenConnections`, `CNetAddr::GetGroup`).
   `dial_peers` connections hold no group and are left to the reconnector.
+- **All addresses at once.** The peer is dialed at every address it has in a
+  free group, one per group, and the first to answer is kept. One per group,
+  so that a peer cannot turn a dial into many connections to a host it names.
 - **Lookups close.** Kademlia dials each unconnected peer a lookup asks, and
   share relay kept those connections open, so lookups, not the target,
   picked a node's peers. An outgoing connection none of the node's own dials
@@ -462,13 +573,16 @@ target, or a DNS or Nostr seed. While short, it dials one more peer a second
 - **With backoff.** A peer is not dialed again for 60 seconds, doubled after
   each failure (a failed dial, or a connection closed within 60 seconds). A
   lasting connection resets it; five failures in a row drop the peer.
+- **Offline.** While the node has no outgoing connection at all, a failed
+  dial does not count against a verified peer: the node itself is more likely
+  offline, and without DNS and relays it needs the peers it knows to come
+  back.
 
-The share chain's P2P network runs on TCP over IPv4 and IPv6, through
-Tor to onion addresses ([Onion peers](#onion-peers)) and through I2P to
-`/garlic32` addresses ([I2P peers](#i2p-peers)). The target sets how many connections a node keeps, not how
-shares are relayed. `/metrics` reports `p2p_outgoing_peers`,
-`p2p_incoming_peers` and `p2p_outgoing_target_dials_total`
-([Metrics](architecture/metrics.md)).
+The share chain's P2P network runs on TCP over IPv4, IPv6 and Yggdrasil,
+through Tor to onion addresses and through I2P to `/garlic32` addresses. The
+target sets how many connections a node keeps, not how shares are relayed.
+`/metrics` reports `p2p_outgoing_peers`, `p2p_incoming_peers` and
+`p2p_outgoing_target_dials_total` ([Metrics](architecture/metrics.md)).
 
 Why 16: P2Pool v1 kept 6 (`--outgoing-conns`) and Bitcoin Cash Node keeps 8.
 In the network simulation, 1,000 nodes sending shares without payouts and

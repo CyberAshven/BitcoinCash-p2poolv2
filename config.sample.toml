@@ -6,7 +6,10 @@
 # config-bitcoin.sample.toml is the Bitcoin sample kept from upstream.
 
 [network]
-# Where peers reach this node's share chain (one multiaddr or a list).
+# Where peers reach this node's share chain, one address or a list: here IPv4
+# and IPv6. On a computer without IPv6 the second is skipped. With /ip6/:: the
+# node also takes peers over Yggdrasil when the computer is on it, which needs
+# a firewall rule (docs/private-networking.md).
 listen_address = ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
 # Share chain peers to dial at startup and keep reconnecting to. A peer is
 # an IP address or a host name, as /dns4/, /dns6/ or /dns/; only host names
@@ -26,15 +29,17 @@ listen_address = ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
 # its onion address if it has one. Needs tor_proxy.
 # proxy_clearnet = false
 # The networks to dial peers on, as Bitcoin Cash Node's -onlynet: "ipv4",
-# "ipv6", "onion", "i2p". Unset, every network the node can reach. ["onion"]
-# makes an onion-only node, which opens no clearnet connection: DNS seeds are
-# skipped and Nostr relays are reached through Tor. It announces only onion
+# "ipv6", "onion", "i2p", "yggdrasil". Unset, every network the node can
+# reach. "ipv6" does not include Yggdrasil's addresses. ["onion"] makes an
+# onion-only node, which opens no clearnet connection: DNS seeds are skipped
+# and Nostr relays are reached through Tor. It announces only onion
 # addresses, as with onion_only below, and on Nostr through Tor. It needs
 # tor_proxy, or listen_onion: then it dials through 127.0.0.1:9050 once the
 # Tor control port has made this node an onion service, and dials nothing
 # before. Saved onion peers are kept across restarts only with tor_proxy.
 # ["i2p"] makes an I2P-only node, which needs i2p_sam; ["onion", "i2p"]
-# dials both and still no clearnet. docs/private-networking.md has recipes.
+# dials both and still no clearnet; ["yggdrasil"] dials only Yggdrasil peers.
+# docs/private-networking.md has recipes.
 # onlynet = ["onion"]
 # Make this node an onion service through the Tor control port, as
 # -listenonion in Bitcoin Cash Node: on by default, and quiet (debug logs
@@ -81,6 +86,17 @@ listen_address = ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
 # new seed works before a release names it. Seeds are a fallback:
 # dns_seed = false skips them.
 # dns_seed_hosts = ["seed.example.org", "seed.example.net:6890"]
+# While the node has no peer it also asks the DNS seeds, every 10 minutes, and
+# a minute after its start dials the seed addresses built into it, which need
+# no DNS. dns_seed = false turns both off, fixed_seeds = false only the
+# built-in addresses; fixed_seed_addresses replaces them, onion, I2P and
+# Yggdrasil addresses included.
+# fixed_seeds = true
+# fixed_seed_addresses = ["/ip4/203.0.113.1/tcp/6886"]
+# A Freedom Names node's DNS server, for .fn names in dial_peers and
+# dns_seed_hosts: they are looked up there and nowhere else, and no other name
+# is. Unset, .fn names go to the system's resolver, like any other.
+# freedom_names_dns = "127.0.0.1:8053"
 max_pending_incoming = 10
 max_pending_outgoing = 10
 # Inbound peers. Each outgoing peer is another node's inbound one, so with
@@ -91,8 +107,8 @@ max_established_outgoing = 50
 # Outgoing peers to keep, 16 unless set. While the node has fewer, it dials
 # a peer that its peers told it of (Kademlia and Identify) once a second,
 # never past max_established_outgoing and never in an IPv4 /16 or IPv6 /32
-# where it already has an outgoing peer (dial_peers do not count). It only
-# dials public IP addresses, so list peers on a LAN or on this machine in
+# where it already has an outgoing peer (dial_peers do not count). It never
+# dials private IP addresses, so list peers on a LAN or on this machine in
 # dial_peers. Connections Kademlia opens for a lookup close once no lookup
 # needs them. 0 turns both off.
 # target_outgoing_peers = 16
@@ -108,8 +124,9 @@ max_transaction_per_second = 100
 max_requests_per_second = 100
 dial_timeout_secs = 10
 # Optional external address(es) for nodes behind NAT: one multiaddr string
-# or a list. All listed addresses are advertised to peers and on Nostr.
-# external_address = ["/ip4/203.0.113.1/tcp/6886"]
+# or a list. All listed addresses are advertised to peers and on Nostr, and
+# the node's onion, I2P and Yggdrasil addresses beside them.
+# external_address = ["/ip4/203.0.113.1/tcp/6886", "/ip6/2001:db8::1/tcp/6886"]
 # This node's peer ID comes from a key kept in p2p_node_key beside the store,
 # made on the first start, so peers keep finding the node under one peer ID
 # after a restart. node_key_path puts the key elsewhere; ephemeral_node_key =
@@ -119,12 +136,13 @@ dial_timeout_secs = 10
 # directory.
 # node_key_path = "./p2p_node_key"
 # ephemeral_node_key = false
-# Nostr: a node announces its external_address on these relays (NIP-78
-# events, signed, expiring after 3 hours, with a small proof of work), and a
-# node with fewer than 8 peers asks them for other nodes' announcements on its
-# own network and share-chain rules, and dials a few. Only a node with an
-# external_address announces; set nostr_announce = false to only look. An
-# empty list keeps the node off Nostr. See docs/p2p-network.md.
+# Nostr: a node announces its external_address, onion, I2P and Yggdrasil
+# addresses on these relays (NIP-78 events, signed, expiring after 3 hours,
+# with a small proof of work), and a node with fewer than 8 peers asks them
+# for other nodes' announcements on its own network and share-chain rules, and
+# dials a few. A node with none of these addresses announces nothing; set
+# nostr_announce = false to only look. An empty list keeps the node off Nostr.
+# See docs/p2p-network.md.
 # nostr_relays = ["wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom", "wss://offchain.pub", "wss://nostr.oxtr.dev", "wss://relay.nostr.net"]
 # nostr_announce = true
 

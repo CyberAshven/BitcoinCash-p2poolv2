@@ -262,8 +262,11 @@ libp2p multiaddresses, for example `/ip4/203.0.113.1/tcp/6886`,
 `/dns4/pool.example.com/tcp/6886`, `/onion3/<address>:6886` or
 `/garlic32/<address>`. An I2P address has no port: the reference node
 speaks SAM 3.1, as Bitcoin Core does, and the 52 base32 characters are the
-SHA-256 of the destination (`lib/node/i2p.rs`). Over an onion or I2P
-connection the libp2p stack of section 1 runs unchanged.
+SHA-256 of the destination (`lib/node/i2p.rs`). A `/ip6/` address in
+`200::/7` is a Yggdrasil address, which only a node on Yggdrasil can dial
+(`lib/node/yggdrasil.rs`). Over an onion, I2P or Yggdrasil connection the
+libp2p stack of section 1 runs unchanged. A node can have an address on each
+of these networks under one peer ID.
 
 ### 3.2 DNS seeds
 
@@ -283,7 +286,10 @@ The reference node takes at most 16 addresses from one seed
 when it has no `dial_peers`, or 10 s in when none of them connected
 (`DNS_SEED_FALLBACK_DELAY_SECS`, `:39`). It looks all seeds up at once, with
 the hickory resolver configured from `/etc/resolv.conf`, and dials each
-seed's addresses as that seed answers (`dial_dns_seeds_with`, `:235`).
+seed's addresses as that seed answers (`dial_dns_seeds_with`, `:235`). While
+it has no peer it asks again every 10 minutes (`ASK_SEEDS_EVERY`), and from a
+minute after its start dials the seed nodes at addresses built into it
+(`lib/node/fixed_seeds.rs`).
 `[network] dns_seed_hosts` replaces the built-in list. A compatible peer MAY
 use the same seeds.
 
@@ -305,7 +311,8 @@ is not needed to connect.
 For the chipnet prologue of section 2.5 the `d` tag works out to
 `p2poolv2/bch-chipnet/6d8b20f42915854a`. Each announced address ends in
 `/p2p/<peer ID>`; the Noise handshake then decides whether the peer is on
-the same network and rules.
+the same network and rules. An announcement can list several addresses of one
+peer, on several networks: a reader uses the ones it can reach.
 
 ### 3.4 Kademlia and Identify
 

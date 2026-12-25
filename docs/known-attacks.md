@@ -76,8 +76,9 @@ connections (`max_established_*`, `max_connections`), block addresses at run
 time (`/blocked_ips`), and ask peers for headers on a stale tip. Outgoing
 peers are spread over IPv4 /16 and IPv6 /32 groups, and saved anchors are
 redialed first after a restart ([Outgoing peers](p2p-network.md#outgoing-peers)).
-With no DNS seeds, peers come from `dial_peers` and Nostr relays of
-different operators: list several `dial_peers` on different networks. There
+A new node finds peers through DNS seeds, Nostr relays of different operators
+and built-in addresses, but mainnet and chipnet have one seed node each, so
+list several `dial_peers` on different networks. There
 is no alert when the tip stops; the Grafana node dashboard shows the peer
 count in red at zero.
 

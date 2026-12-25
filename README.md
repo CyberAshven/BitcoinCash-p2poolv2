@@ -172,7 +172,9 @@ hardware, disk and ports are in
 
     Point `[bitcoinrpc]` at BCHN (`http://127.0.0.1:48332` on chipnet,
     `8332` on mainnet). The node finds share chain peers through its
-    network's DNS seed; `[network] dial_peers` adds peers of your own.
+    network's DNS seed and Nostr; `[network] dial_peers` adds peers of
+    your own. It serves peers over IPv4, IPv6, Tor, I2P and Yggdrasil at
+    once ([Private networking](docs/private-networking.md)).
     `config-bitcoin.sample.toml` is upstream's Bitcoin sample.
 
 4.  Run `p2poolv2 --config config.toml` and point miners at its
