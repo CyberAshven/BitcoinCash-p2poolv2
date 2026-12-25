@@ -1733,6 +1733,14 @@ pub struct NetworkConfig {
     /// resolver.
     #[serde(default)]
     pub freedom_names_dns: Option<String>,
+    /// Fall back to built-in (or configured `fixed_seed_addresses`) peers if
+    /// no peer is connected after other discovery methods have had time to
+    /// run, as Bitcoin Core's fixed seeds do. Default true.
+    #[serde(default = "default_fixed_seeds")]
+    pub fixed_seeds: bool,
+    /// Multiaddrs that replace the built-in fixed seed list when non-empty.
+    #[serde(default)]
+    pub fixed_seed_addresses: Vec<String>,
     /// File holding this node's libp2p identity, whose public key is its
     /// peer ID. Created on the first start and read on every start after,
     /// so peers, saved peer lists and announcements keep finding the node
@@ -1789,6 +1797,10 @@ pub enum PeerNetwork {
 }
 
 fn default_dns_seed() -> bool {
+    true
+}
+
+fn default_fixed_seeds() -> bool {
     true
 }
 
@@ -2023,6 +2035,8 @@ impl Default for NetworkConfig {
             onlynet: None,
             dns_seed_hosts: vec![],
             freedom_names_dns: None,
+            fixed_seeds: true,
+            fixed_seed_addresses: vec![],
             node_key_path: None,
             ephemeral_node_key: false,
             nostr_relays: default_nostr_relays(),

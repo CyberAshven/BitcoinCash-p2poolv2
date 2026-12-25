@@ -18,6 +18,7 @@ use crate::node::SwarmSend;
 use crate::node::bch_header_feeder::{BchHeaderFeeder, FIRST_SYNC_LIMIT};
 use crate::node::dns_seeds;
 use crate::node::emission_worker::EmissionWorker;
+use crate::node::fixed_seeds;
 use crate::node::found_block_verifier::FoundBlockVerifier;
 use crate::node::messages::{InventoryMessage, Message};
 use crate::node::nostr_seeds;
@@ -1004,6 +1005,10 @@ impl NodeActor {
         tokio::pin!(dns_seed_timer);
         let mut dns_seed_pending = self.node.dns_seeds.is_some();
 
+        let fixed_seed_timer = tokio::time::sleep(fixed_seeds::FixedSeeds::delay());
+        tokio::pin!(fixed_seed_timer);
+        let mut fixed_seed_pending = self.node.fixed_seeds.is_some();
+
         // Tor: ask the control port to make this node an onion service.
         self.node.start_onion_service();
         self.node.start_i2p_session();
@@ -1083,6 +1088,10 @@ impl NodeActor {
                 () = &mut dns_seed_timer, if dns_seed_pending => {
                     dns_seed_pending = false;
                     self.node.query_dns_seeds_if_isolated();
+                }
+                () = &mut fixed_seed_timer, if fixed_seed_pending => {
+                    fixed_seed_pending = false;
+                    self.node.dial_fixed_seeds_if_isolated();
                 }
                 _ = nostr_lookup_interval.tick(), if nostr_lookups => {
                     self.node.look_up_nostr_peers_if_short();

@@ -9,6 +9,7 @@ pub mod connection_tracker;
 mod dial_filter;
 mod dns_seeds;
 pub mod emission_worker;
+mod fixed_seeds;
 mod found_block_verifier;
 mod freedom_names;
 mod i2p;
@@ -381,6 +382,10 @@ struct Node {
     /// DNS seeds to fall back on, or None when disabled in config, the
     /// network has none, or the chain is Bitcoin Cash.
     dns_seeds: Option<dns_seeds::DnsSeeds>,
+    /// Fixed seed addresses dialed once after a delay when still isolated.
+    fixed_seeds: Option<fixed_seeds::FixedSeeds>,
+    /// Shared blocklist checked when dialing fixed seeds.
+    blocked_ips: BlockedIps,
     /// Nostr relays to announce on and look peers up on, or None without
     /// relays (`nostr_seeds`).
     nostr_seeds: Option<Arc<nostr_seeds::NostrSeeds>>,
@@ -763,6 +768,17 @@ impl Node {
             outgoing_peer_target.load_book(peer_book::load(path));
         }
 
+        let fixed_seeds = if config.network.fixed_seeds {
+            fixed_seeds::FixedSeeds::for_chain(
+                config.stratum.chain,
+                config.stratum.network,
+                config.stratum.bitcoin_cash_network,
+                &config.network.fixed_seed_addresses,
+            )
+        } else {
+            None
+        };
+
         let mut node = Self {
             swarm,
             swarm_tx,
@@ -775,7 +791,8 @@ impl Node {
             peer_reconnector,
             outgoing_peer_target,
             peer_book_path,
-            connection_tracker: ConnectionTracker::new(blocked_ips),
+            connection_tracker: ConnectionTracker::new(blocked_ips.clone()),
+            blocked_ips,
             external_address_confirmed,
             has_configured_external_address,
             observed_ipv4_confirmed: false,
@@ -788,6 +805,7 @@ impl Node {
             listen_port,
             has_bootstrapped_kad: false,
             dns_seeds,
+            fixed_seeds,
             nostr_seeds,
             nostr_announcer: None,
             onion_service,
@@ -1004,6 +1022,32 @@ impl Node {
                 info!("Skipping DNS seeds, {connected_peer_count} peers already connected");
             }
             None => {}
+        }
+    }
+
+    /// Dials configured or built-in fixed seeds once when no peer is
+    /// connected yet.
+    pub(crate) fn dial_fixed_seeds_if_isolated(&mut self) {
+        let connected_peer_count = self.connection_tracker.connected_peer_count();
+        let Some(seeds) = &self.fixed_seeds else {
+            return;
+        };
+        if connected_peer_count != 0 {
+            info!("Skipping fixed seeds, {connected_peer_count} peers already connected");
+            return;
+        }
+        let addresses =
+            seeds.dial_addresses(self.outgoing_peer_target.reachable(), &self.blocked_ips);
+        if addresses.is_empty() {
+            info!("No fixed seed addresses allowed by current network settings");
+            return;
+        }
+        info!(
+            "No peers connected, dialing {} fixed seed addresses",
+            addresses.len()
+        );
+        for address in addresses {
+            self.dial_seed(address);
         }
     }
 
@@ -1761,6 +1805,7 @@ mod tests {
     use super::dns_or_tcp_transport;
     use super::is_decrypt_error;
     use super::outgoing_peer_target::OutgoingPeerTarget;
+    use super::peer_book;
     use crate::config::{
         ApiConfig, BitcoinCashNetwork, Chain, Config, ElectrumConfig, LoggingConfig, NetworkConfig,
         StoreConfig, StratumConfig,
@@ -1825,6 +1870,8 @@ mod tests {
             onlynet: None,
             dns_seed_hosts: vec![],
             freedom_names_dns: None,
+            fixed_seeds: false,
+            fixed_seed_addresses: vec![],
             node_key_path: None,
             ephemeral_node_key: true,
             nostr_relays: vec![],
@@ -2016,6 +2063,8 @@ mod tests {
                 onlynet: None,
                 dns_seed_hosts: vec![],
                 freedom_names_dns: None,
+                fixed_seeds: false,
+                fixed_seed_addresses: vec![],
                 node_key_path: None,
                 ephemeral_node_key: true,
                 nostr_relays: vec![],
@@ -3516,5 +3565,292 @@ mod tests {
                 .any(|addr| *addr == expected)
         );
         assert_eq!(*announced.borrow_and_update(), vec![expected]);
+    }
+
+    #[tokio::test]
+    async fn no_dns_discovery_through_nostr_alone() {
+        use crate::node::nostr_seeds::tests::spawn_relay;
+        let (relay_url, relay) = spawn_relay().await;
+        let dead_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let dead_port = dead_listener.local_addr().unwrap().port();
+        let live_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let live_port = live_listener.local_addr().unwrap().port();
+        drop((dead_listener, live_listener));
+
+        let mut config_a = build_test_config(&format!("/ip4/127.0.0.1/tcp/{live_port}"), None);
+        config_a.stratum.network = bitcoin::Network::Regtest;
+        config_a.network.dns_seed = false;
+        config_a.network.fixed_seeds = false;
+        config_a.network.nostr_relays = vec![relay_url.clone()];
+        config_a.network.nostr_announce = true;
+        config_a.network.external_address = vec![
+            format!("/ip4/127.0.0.1/tcp/{dead_port}"),
+            format!("/ip4/127.0.0.1/tcp/{live_port}"),
+        ];
+
+        let mut config_b = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config_b.stratum.network = bitcoin::Network::Regtest;
+        config_b.network.dns_seed = false;
+        config_b.network.fixed_seeds = false;
+        config_b.network.dial_peers = vec![];
+        config_b.network.nostr_relays = vec![relay_url];
+        config_b.network.nostr_announce = false;
+
+        let mut node_a = build_test_node(config_a);
+        let mut node_b = build_test_node(config_b);
+        let peer_a = *node_a.swarm.local_peer_id();
+        assert!(node_b.dns_seeds.is_none());
+        assert!(node_b.fixed_seeds.is_none());
+        node_a.start_nostr_announcer();
+
+        let mut dial_addr_count = 0usize;
+        let found = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut asked = false;
+            loop {
+                if !asked && !relay.events.lock().unwrap().is_empty() {
+                    node_b.look_up_nostr_peers_if_short();
+                    asked = true;
+                }
+                tokio::select! {
+                    _ = node_a.swarm.select_next_some() => {}
+                    event = node_b.swarm.select_next_some() => {
+                        if let SwarmEvent::ConnectionEstablished { peer_id, .. } = event
+                            && peer_id == peer_a
+                        {
+                            return;
+                        }
+                    }
+                    Some(send) = node_b.swarm_rx.recv() => {
+                        if let crate::node::SwarmSend::DialPeer(peer_id, addresses) = send {
+                            dial_addr_count = addresses.len();
+                            node_b.dial_seed_peer(peer_id, addresses);
+                        }
+                    }
+                    () = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+            }
+        })
+        .await;
+
+        assert!(found.is_ok(), "node B never connected to node A via Nostr");
+        assert_eq!(dial_addr_count, 2);
+        node_a.shutdown().unwrap();
+    }
+
+    #[tokio::test]
+    async fn no_dns_discovery_through_saved_peer_book_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let store_path = dir.path().join("store.db");
+        let saved_peer = PeerId::random();
+        let saved_addr = "/ip4/1.2.3.4/tcp/6884".to_string();
+
+        let mut config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config.store.path = store_path.to_string_lossy().to_string();
+        config.network.ephemeral_node_key = false;
+        config.network.dns_seed = false;
+        config.network.fixed_seeds = false;
+        config.network.nostr_relays = vec![];
+        config.network.dial_peers = vec![];
+
+        let book_path = config.network.peer_book_file(&config.store.path).unwrap();
+        peer_book::save(
+            &book_path,
+            &peer_book::SavedBook {
+                version: peer_book::SAVED_BOOK_VERSION,
+                peers: vec![peer_book::SavedPeer {
+                    peer_id: saved_peer.to_string(),
+                    addresses: vec![saved_addr.clone()],
+                    verified: true,
+                }],
+                anchors: vec![saved_peer.to_string()],
+            },
+        )
+        .unwrap();
+
+        let mut node = build_test_node(config);
+        assert!(node.dns_seeds.is_none());
+        assert!(node.fixed_seeds.is_none());
+        assert!(node.nostr_seeds.is_none());
+        let dial = node
+            .outgoing_peer_target
+            .next_dial(
+                crate::node::outgoing_peer_target::OutgoingCounts::default(),
+                |_| false,
+            )
+            .expect("saved peer book should yield a dial candidate without DNS");
+        assert_eq!(dial.peer_id, saved_peer);
+        assert_eq!(
+            dial.addresses,
+            vec![saved_addr.parse::<Multiaddr>().unwrap()]
+        );
+    }
+
+    #[tokio::test]
+    async fn no_dns_discovery_through_kademlia_alone() {
+        let listener_b = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener_c = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address_b = format!(
+            "/ip4/127.0.0.1/tcp/{}",
+            listener_b.local_addr().unwrap().port()
+        );
+        let address_c = format!(
+            "/ip4/127.0.0.1/tcp/{}",
+            listener_c.local_addr().unwrap().port()
+        );
+        drop((listener_b, listener_c));
+
+        let mut node_c = build_test_node(build_test_config(&address_c, None));
+        let mut config_b = build_test_config(&address_b, None);
+        config_b.network.dial_peers = vec![address_c];
+        let mut node_b = build_test_node(config_b);
+        let mut config_a = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config_a.network.dial_peers = vec![address_b];
+        let mut node_a = build_test_node(config_a);
+        node_a
+            .chain_store_handle
+            .expect_get_tip_height()
+            .returning(|| Ok(None));
+        node_a
+            .chain_store_handle
+            .expect_get_chain_tip()
+            .returning(|| Ok(BlockHash::all_zeros()));
+        let peer_c = *node_c.swarm.local_peer_id();
+        assert!(node_a.dns_seeds.is_none());
+        assert!(node_a.fixed_seeds.is_none());
+        assert!(node_a.nostr_seeds.is_none());
+
+        let discovered = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                tokio::select! {
+                    event = node_a.swarm.select_next_some() => {
+                        let connected_c = matches!(
+                            &event,
+                            SwarmEvent::ConnectionEstablished { peer_id, .. } if *peer_id == peer_c
+                        );
+                        node_a.handle_swarm_event(event).unwrap();
+                        if connected_c {
+                            return;
+                        }
+                    }
+                    _ = node_b.swarm.select_next_some() => {}
+                    _ = node_c.swarm.select_next_some() => {}
+                }
+            }
+        })
+        .await;
+        assert!(
+            discovered.is_ok(),
+            "node A never discovered node C via Kademlia"
+        );
+    }
+
+    #[tokio::test]
+    async fn no_dns_discovery_through_fixed_seeds_alone_and_skipped_when_connected() {
+        let listener_a = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address_a = format!(
+            "/ip4/127.0.0.1/tcp/{}",
+            listener_a.local_addr().unwrap().port()
+        );
+        let listener_c = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address_c = format!(
+            "/ip4/127.0.0.1/tcp/{}",
+            listener_c.local_addr().unwrap().port()
+        );
+        drop((listener_a, listener_c));
+
+        let mut node_a = build_test_node(build_test_config(&address_a, None));
+        let peer_a = *node_a.swarm.local_peer_id();
+
+        let mut config_b = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config_b.network.dns_seed = false;
+        config_b.network.nostr_relays = vec![];
+        config_b.network.dial_peers = vec![];
+        config_b.network.fixed_seeds = true;
+        config_b.network.fixed_seed_addresses = vec![address_a.clone()];
+        let mut node_b = build_test_node(config_b);
+        assert!(node_b.dns_seeds.is_none());
+        assert!(node_b.nostr_seeds.is_none());
+        node_b.dial_fixed_seeds_if_isolated();
+
+        let connected_b = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    _ = node_a.swarm.select_next_some() => {}
+                    event = node_b.swarm.select_next_some() => {
+                        if let SwarmEvent::ConnectionEstablished { peer_id, .. } = event
+                            && peer_id == peer_a
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(
+            connected_b.is_ok(),
+            "node B never connected to fixed seed A"
+        );
+
+        let mut node_c = build_test_node(build_test_config(&address_c, None));
+        let peer_c = *node_c.swarm.local_peer_id();
+        let mut config_d = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config_d.network.dns_seed = false;
+        config_d.network.nostr_relays = vec![];
+        config_d.network.dial_peers = vec![address_c];
+        config_d.network.fixed_seeds = true;
+        config_d.network.fixed_seed_addresses = vec![address_a];
+        let mut node_d = build_test_node(config_d);
+        node_d
+            .chain_store_handle
+            .expect_get_tip_height()
+            .returning(|| Ok(None));
+        node_d
+            .chain_store_handle
+            .expect_get_chain_tip()
+            .returning(|| Ok(BlockHash::all_zeros()));
+
+        let connected_c = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    _ = node_c.swarm.select_next_some() => {}
+                    event = node_d.swarm.select_next_some() => {
+                        let got_c = matches!(
+                            &event,
+                            SwarmEvent::ConnectionEstablished { peer_id, .. } if *peer_id == peer_c
+                        );
+                        node_d.handle_swarm_event(event).unwrap();
+                        if got_c {
+                            return;
+                        }
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(connected_c.is_ok(), "node D never connected to peer C");
+        assert_eq!(node_d.connection_tracker.connected_peer_count(), 1);
+
+        node_d.dial_fixed_seeds_if_isolated();
+        let dial_to_a = tokio::time::timeout(Duration::from_millis(300), async {
+            loop {
+                tokio::select! {
+                    _ = node_a.swarm.select_next_some() => {}
+                    _ = node_c.swarm.select_next_some() => {}
+                    event = node_d.swarm.select_next_some() => {
+                        if let SwarmEvent::ConnectionEstablished { peer_id, .. } = event
+                            && peer_id == peer_a
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(
+            dial_to_a.is_err(),
+            "node D should skip fixed seeds when already connected"
+        );
     }
 }
