@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::i2p::ADDRESS_BYTES as I2P_ADDRESS_BYTES;
-use super::onion::is_valid_onion3;
+use super::onion::{exits_refuse, is_valid_onion3};
 use crate::config::{NetworkConfig, PeerNetwork};
 use libp2p::Multiaddr;
 use libp2p::multiaddr::Protocol;
@@ -167,15 +167,10 @@ impl Reachable {
         }
     }
 
-    /// Whether the node dials `address` through a Tor exit. Exits refuse the
-    /// ports that P2Pool nodes listen on, as a rule (`onion::exits_refuse`), so
-    /// a peer's onion or I2P address goes before such a one.
-    pub(crate) fn needs_an_exit(self, address: &Multiaddr) -> bool {
-        self.clearnet_through_tor
-            && !matches!(
-                address.iter().next(),
-                Some(Protocol::Onion3(_) | Protocol::Garlic32(_))
-            )
+    /// Whether the node dials `address` through a Tor exit, at a port that
+    /// exits refuse as a rule. A peer's other addresses go before such a one.
+    pub(crate) fn exits_refuse(self, address: &Multiaddr) -> bool {
+        self.clearnet_through_tor && exits_refuse(address)
     }
 }
 
@@ -295,6 +290,26 @@ mod tests {
     fn test_rejects_loopback() {
         let addr: Multiaddr = "/ip4/127.0.0.1/tcp/6884".parse().unwrap();
         assert!(!is_routable_multiaddr(&addr));
+    }
+
+    /// Only a node that dials clearnet through Tor meets an exit, and exits
+    /// refuse only the ports pool nodes listen on.
+    #[test]
+    fn test_tells_which_addresses_tors_exits_refuse() {
+        let through_tor = |proxy_clearnet| {
+            Reachable::from_config(&NetworkConfig {
+                tor_proxy: Some("127.0.0.1:9050".to_string()),
+                proxy_clearnet,
+                ..NetworkConfig::default()
+            })
+        };
+        let at = |address: &str| address.parse::<Multiaddr>().unwrap();
+        let pool_port = at("/ip4/8.8.8.8/tcp/6884");
+        assert!(through_tor(true).exits_refuse(&pool_port));
+        assert!(!through_tor(false).exits_refuse(&pool_port));
+        assert!(!through_tor(true).exits_refuse(&at("/ip4/8.8.8.8/tcp/443")));
+        let onion = "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884";
+        assert!(!through_tor(true).exits_refuse(&at(onion)));
     }
 
     #[test]

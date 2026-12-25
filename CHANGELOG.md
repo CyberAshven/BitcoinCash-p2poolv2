@@ -982,8 +982,8 @@ genesis re-pin.
   Tor's exits refuse as a rule, so `p2poolv2_cli out-of-band send --proxy` and
   a node with `proxy_clearnet` seldom reached one. The command now goes first
   to nodes that announce an onion address on Nostr, and says what helps when
-  an exit refuses. The node dials a peer's onion or I2P address before its IP
-  address, and warns at start of `dial_peers` whose port the exits refuse.
+  an exit refuses. The node dials a peer's onion or I2P address before an IP
+  address at such a port, and warns at start of `dial_peers` that have one.
 - Memory and CPU of a node with many miners, or with one that submits fast
   (#267). No share-chain rule or wire change.
   - A Stratum V2 channel's job leaves the node's job table when the channel

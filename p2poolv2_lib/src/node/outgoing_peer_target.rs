@@ -494,11 +494,11 @@ impl OutgoingPeerTarget {
             HashMap::with_capacity(self.known_peers.len());
         for (peer_id, known_peer) in ready_peers {
             let addresses = &known_peer.addresses;
-            let needs_an_exit = |address: &Multiaddr| self.reachable.needs_an_exit(address);
-            let does_without = !addresses.iter().all(needs_an_exit);
+            let is_refused = |address: &Multiaddr| self.reachable.exits_refuse(address);
+            let has_others = !addresses.iter().all(is_refused);
             for address in addresses {
                 if let Some(group) = network_group(address)
-                    && !(does_without && needs_an_exit(address))
+                    && !(has_others && is_refused(address))
                     && !held_groups.contains(&group)
                     && is_not_blocked(address, &self.blocked_ips)
                 {
