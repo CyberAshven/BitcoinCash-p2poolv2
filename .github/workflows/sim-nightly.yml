@@ -101,7 +101,10 @@ jobs:
         with:
           toolchain: 1.99.0
 
+      # The network tests (*-e2e.yml) read this cache too.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: sim
 
       # BCHN, the Bitcoin Cash node the swarm mines against, from its official
       # release tarball. The version and the per-architecture SHA-256 come
