@@ -25,11 +25,11 @@ specific to P2Poolv2 except the protocol strings of section 2.
 
 | Layer | Identifier | Settings | Source |
 |---|---|---|---|
-| Transport | TCP over IPv4 or IPv6 | `TCP_NODELAY` on | `lib/node/mod.rs:525`, `TcpConfig::default().nodelay(true)` |
-| Upgrade negotiation | multistream-select `/multistream/1.0.0` | Version 1 (the dialer waits for each confirmation) for the security and multiplexer upgrades | `lib/node/mod.rs:306`, `upgrade(Version::V1)` |
-| Security | `/noise` | `Noise_XX_25519_ChaChaPoly_SHA256` with the libp2p handshake payload; the prologue is the network prologue of section 2.5 | `lib/node/mod.rs:304`, `noise::Config::new(..).with_prologue(..)` |
-| Multiplexer | `/yamux/1.0.0` | At most 512 streams per connection; a 1 GiB receive window per connection, reading after close, and data frames split at 16 KiB | `lib/node/mod.rs:308`; `yamux_config` and `YAMUX_MAX_STREAMS` in `lib/node/behaviour/mod.rs` |
-| Connection timeout | | Dial, security and multiplexer upgrade together within `dial_timeout_secs` (default and sample value 10 s), for outbound and inbound connections | `lib/node/mod.rs:573`, `SwarmBuilder::with_connection_timeout(..)`; `config.sample.toml:125` |
+| Transport | TCP over IPv4 or IPv6 | `TCP_NODELAY` on | `lib/node/mod.rs:536`, `TcpConfig::default().nodelay(true)` |
+| Upgrade negotiation | multistream-select `/multistream/1.0.0` | Version 1 (the dialer waits for each confirmation) for the security and multiplexer upgrades | `lib/node/mod.rs:317`, `upgrade(Version::V1)` |
+| Security | `/noise` | `Noise_XX_25519_ChaChaPoly_SHA256` with the libp2p handshake payload; the prologue is the network prologue of section 2.5 | `lib/node/mod.rs:315`, `noise::Config::new(..).with_prologue(..)` |
+| Multiplexer | `/yamux/1.0.0` | At most 512 streams per connection; a 1 GiB receive window per connection, reading after close, and data frames split at 16 KiB | `lib/node/mod.rs:319`; `yamux_config` and `YAMUX_MAX_STREAMS` in `lib/node/behaviour/mod.rs` |
+| Connection timeout | | Dial, security and multiplexer upgrade together within `dial_timeout_secs` (default and sample value 10 s), for outbound and inbound connections | `lib/node/mod.rs:592`, `SwarmBuilder::with_connection_timeout(..)`; `config.sample.toml:125` |
 | Identity | libp2p peer ID | ed25519 key pair, kept across restarts unless `ephemeral_node_key` | `lib/node/node_key.rs:7`, `:38`, `Keypair::generate_ed25519` |
 | Connection limits | (no wire protocol) | Section 8 | `lib/node/behaviour/mod.rs:131`-`137`, `connection_limits` |
 | Kademlia | `<prefix>/kad/1.0.0` (section 2.5) | Server mode, in-memory store, 60 s query timeout; used only to find peers | `lib/node/behaviour/mod.rs:115`-`124`, `KADEMLIA_QUERY_TIMEOUT_SECS` |
@@ -102,7 +102,7 @@ kademlia    = <prefix> "/kad/1.0.0"
 ```
 
 All parts are ASCII. There is no trailing newline or terminator; the Noise
-prologue is exactly these bytes (`lib/node/mod.rs:304`,
+prologue is exactly these bytes (`lib/node/mod.rs:315`,
 `network_protocol.as_bytes()`).
 
 Built by `network_prologue` (`lib/node/behaviour/request_response.rs:201`),
@@ -203,7 +203,7 @@ constant is only safe when the constant and the format are copied exactly.
 
 | Use | String | Source |
 |---|---|---|
-| Noise prologue | `<prefix>/1.0.0` | `network_prologue`, `lib/node/behaviour/request_response.rs:201`; `lib/node/mod.rs:466`, `:304` |
+| Noise prologue | `<prefix>/1.0.0` | `network_prologue`, `lib/node/behaviour/request_response.rs:201`; `lib/node/mod.rs:477`, `:315` |
 | Identify protocol version | `<prefix>/1.0.0` (the prologue) | `lib/node/behaviour/mod.rs:127` |
 | Request-response | `<prefix>/1.1.0` | `request_response_protocol_string`, `lib/node/behaviour/request_response.rs:225`; `protocol_versions`, `:159` |
 | Kademlia | `<prefix>/kad/1.0.0` | `kad_protocol_string`, `lib/node/behaviour/request_response.rs:244` |
@@ -240,7 +240,7 @@ Kademlia string the same with `/kad/1.0.0`
   not exactly its own request-response string.
 - The Identify protocol version is informational. The reference node logs
   the remote's value and does not compare it
-  (`lib/node/mod.rs:1511`-`1514`, `handle_identify_event`); the Noise
+  (`lib/node/mod.rs:1532`-`1535`, `handle_identify_event`); the Noise
   prologue is the check.
 - Each rule change so far has been a flag day: a new segment, a new string,
   and a fresh store ([rule-history.md](../../sharechain/rule-history.md)).
@@ -317,11 +317,12 @@ peer, on several networks: a reader uses the ones it can reach.
 ### 3.4 Kademlia and Identify
 
 After the first Identify exchange, the reference node starts a Kademlia
-bootstrap (`attempt_kademlia_bootstrap`, `lib/node/mod.rs:1549`). It adds
+bootstrap (`attempt_kademlia_bootstrap`, `lib/node/mod.rs:1570`). It adds
 each peer's reachable Identify `listenAddrs` to Kademlia and to its book
-of candidate peers (`lib/node/mod.rs:1517`-`1535`). In its own Identify
+of candidate peers (`lib/node/mod.rs:1538`-`1556`). In its own Identify
 messages it lists there only the addresses it announces: `external_address`,
-the onion, I2P and Yggdrasil addresses it has, and unless `onion_only` a
+the onion, I2P and Yggdrasil addresses it has, and unless `onion_only` or
+`proxy_clearnet` a
 public address of its host or the one its peers see. It never lists what it
 listens on (`with_hide_listen_addrs`, `identify_config`), such as a private
 address or `0.0.0.0`. Kademlia is used for routing only; the node stores no
@@ -362,7 +363,7 @@ Kademlia.
   multistream-select "V1 lazy": it sends its protocol proposal and the
   request together, without waiting for the remote's confirmation
   (`substream_negotiation`, `lib/node/behaviour/request_response.rs:176`-`181`;
-  `lib/node/mod.rs:567`-`570`). A compatible peer MUST accept a request that
+  `lib/node/mod.rs:586`-`589`). A compatible peer MUST accept a request that
   arrives in the same flight as the protocol proposal. It MAY negotiate its
   own outbound streams either way.
 - A request and its response MUST complete within 10 s
@@ -388,18 +389,18 @@ discriminant 17, then height u32 little-endian, the 32-byte hash, and the
 version u32 little-endian. A Bitcoin node sends discriminant 8 without the
 version) (`build_handshake_message`,
 `lib/node/p2p_message_handlers/senders/handshake.rs:21`; sent at
-`lib/node/mod.rs:1355`). Both sides do this; neither waits for the other.
+`lib/node/mod.rs:1376`). Both sides do this; neither waits for the other.
 The receiver answers `Ack` (`handle_handshake`,
 `lib/node/p2p_message_handlers/receivers/handshake.rs:52`-`73`).
 
 The reference node sends no further `Handshake` on a second connection to a
-peer it is already connected to (`lib/node/mod.rs:1312`-`1338`), except when
+peer it is already connected to (`lib/node/mod.rs:1333`-`1359`), except when
 that peer was so far reached only through a Kademlia lookup and the new
 connection is not a lookup: it then clears the lookup-only mark and sends
-its `Handshake` (`:1323`-`1336`). It also sends
+its `Handshake` (`:1344`-`1357`). It also sends
 none on an outbound connection opened by its own Kademlia lookup while its
 outgoing peer target is on, and answers a `Handshake` on such a connection
-with `Ack` without starting a sync (`lib/node/mod.rs:1339`-`1345`;
+with `Ack` without starting a sync (`lib/node/mod.rs:1360`-`1366`;
 `dispatch_request`, `lib/node/request_response_handler/mod.rs:470`-`492`).
 An inbound connection is never a lookup, so a peer that dials a reference
 node always receives its `Handshake`.
@@ -411,7 +412,7 @@ A compatible peer:
   relays shares, weak shares and share transactions only to peers that have
   sent it a `Handshake` and are not lookup-only (`is_share_chain_peer`,
   `lib/node/request_response_handler/mod.rs:334`; `share_chain_peers`,
-  `lib/node/mod.rs:1056`).
+  `lib/node/mod.rs:1077`).
 - MUST answer a received `Handshake` with `Ack` within the request timeout.
 - On Bitcoin Cash, MUST send the handshake with its message version (17),
   and MUST follow the message version rules of [02](02-wire-messages.md)
@@ -453,7 +454,7 @@ outbound relay depends on it.
 |---|---|---|
 | Prologue differs in any byte (other network, genesis, rule or message tag) | Noise handshake | No connection |
 | Connection setup (TCP, Noise plus Yamux) slower than `dial_timeout_secs` | Connection timeout | No connection |
-| IP in `blocked_ips` | Connection established | Disconnected at once (`lib/node/mod.rs:1304`-`1311`) |
+| IP in `blocked_ips` | Connection established | Disconnected at once (`lib/node/mod.rs:1325`-`1332`) |
 | Over a connection limit (section 8) | Connection established | Connection refused |
 | Request-response string differs, for example a peer offering only `/1.0.0` | Stream negotiation | The request fails as unsupported; no share-chain traffic on that connection |
 | `Handshake` payload fails to decode | Inbound stream | Stream dropped without a response; failure counted and logged; peer stays connected (`lib/node/request_response_handler/mod.rs:223`-`234`) |
@@ -468,8 +469,8 @@ outbound relay depends on it.
 |---|---|---|
 | Ping interval | 30 s | `PING_INTERVAL_SECS`, `lib/node/behaviour/mod.rs:28` |
 | Ping timeout | 20 s | `PING_TIMEOUT_SECS`, `lib/node/behaviour/mod.rs` |
-| Connection closed after | 3 reported ping failures | `PING_FAILURE_THRESHOLD`, `lib/node/connection_tracker.rs:22`; `handle_ping_event`, `lib/node/mod.rs:1602`-`1642` |
-| Ping not supported | Logged; not counted, connection kept | `lib/node/mod.rs:1610`-`1618` |
+| Connection closed after | 3 reported ping failures | `PING_FAILURE_THRESHOLD`, `lib/node/connection_tracker.rs:22`; `handle_ping_event`, `lib/node/mod.rs:1623`-`1663` |
+| Ping not supported | Logged; not counted, connection kept | `lib/node/mod.rs:1631`-`1639` |
 | Idle connection closed after | 600 s with no stream in use | `IDLE_CONNECTION_TIMEOUT_SECS`, `lib/node/mod.rs:165` |
 | Identify interval | 5 min | `IDENTIFY_INTERVAL_SECS`, `lib/node/behaviour/mod.rs` |
 
