@@ -81,9 +81,10 @@ pub struct HashrateResponse {
     /// `network_difficulty` for the effort ratio; the formula lives in
     /// the renderer, as it does in Grafana.
     pub work_since_last_block: Option<f64>,
-    /// Current network difficulty (the compact target of the newest
-    /// prepared template). Live tracker read, independent of the samples:
-    /// None until the first notify is built.
+    /// Current network difficulty: the chain difficulty in force for the
+    /// newest prepared template's parent when known, else the compact target
+    /// of the template. Live tracker read, independent of the samples: None
+    /// until the first notify is built.
     pub network_difficulty: Option<f64>,
     /// Seconds between Bitcoin Cash blocks now, which the network hashrate
     /// spreads the difficulty over: 600, or 60 after a network's switch to

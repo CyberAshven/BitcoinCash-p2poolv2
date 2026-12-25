@@ -1539,6 +1539,120 @@ async fn test_mining_base_counts_unvalidated_blocks_above_confirmed_tip() {
     assert_eq!(mining_base.unvalidated_above, 1);
 }
 
+/// The chain difficulty for a template parent is the ASERT requirement
+/// from that parent's header, not the minimum-difficulty allowance a
+/// template's own nBits can carry.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_reads_the_asert_requirement() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let prev = KnownBchHeader {
+        height: 20_000,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_605_451_779 + 1_893_600,
+            bits: CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 0,
+        },
+        ticks: 12_000_000,
+        next_interval: 600,
+    };
+    let prev_hash = prev.block_hash();
+    chain_store_handle
+        .add_bch_headers(vec![prev])
+        .await
+        .unwrap();
+
+    let required = BchAsert::CHIPNET
+        .next_bits(prev.tick_info(), prev.header.time)
+        .expect("ASERT governs chipnet above its anchor");
+    let expected = Target::from_compact(required).difficulty_float();
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&prev_hash),
+        Some(expected)
+    );
+    assert!(
+        expected > 1.0,
+        "the fixture must sit above difficulty 1, got {expected}"
+    );
+}
+
+/// An unknown parent header leaves the chain difficulty unresolved.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_with_unknown_prev_returns_none() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&BlockHash::all_zeros()),
+        None
+    );
+}
+
+/// A Bitcoin node has no Bitcoin Cash rules, so no parent header gives a
+/// chain difficulty.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_on_a_bitcoin_node_returns_none() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let prev = KnownBchHeader {
+        height: 100,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_605_451_779 + 1_893_600,
+            bits: CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 0,
+        },
+        ticks: 12_000_000,
+        next_interval: 600,
+    };
+    let prev_hash = prev.block_hash();
+    chain_store_handle
+        .add_bch_headers(vec![prev])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&prev_hash),
+        None
+    );
+}
+
+/// Scalenet does not check nBits, so a known parent header still leaves
+/// the chain difficulty unresolved.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_on_scalenet_returns_none() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Scalenet).await;
+    let prev = KnownBchHeader {
+        height: 100,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_605_451_779 + 1_893_600,
+            bits: CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 0,
+        },
+        ticks: 12_000_000,
+        next_interval: 600,
+    };
+    let prev_hash = prev.block_hash();
+    chain_store_handle
+        .add_bch_headers(vec![prev])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&prev_hash),
+        None
+    );
+}
+
 /// The chain difficulty in force at a found block's height comes from its
 /// bitcoin prev's required nBits, not from the found block's own. Here the
 /// find is a minimum-difficulty block (own nBits at the proof-of-work

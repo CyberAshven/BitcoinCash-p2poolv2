@@ -242,7 +242,7 @@ periods.
 | Metric | Type | Source |
 |---|---|---|
 | `work_since_last_block` | gauge | actor (organise/confirm path) |
-| `network_difficulty` | gauge | live read of latest job template |
+| `network_difficulty` | gauge | live read of latest prepared template |
 
 `work_since_last_block` accumulates the pool difficulty of each confirmed
 sharechain share (via `MetricsMessage::RecordConfirmedShare` from the
@@ -258,8 +258,13 @@ of the confirmed shares above the last accepted find (or genesis), so work
 already done survives a restart. Uncles are excluded so it tracks the
 same confirmed-chain work basis as `sharechain_work_total`.
 `network_difficulty` is the
-mainnet-relative difficulty (`difficulty_float`) from the latest job
-template `bits`, sharing units with the accumulated share difficulty. The
+mainnet-relative difficulty (`difficulty_float`) of the chain difficulty in
+force for the latest prepared template's parent when its BCH header is known
+(`ChainStoreHandle::chain_difficulty_for_prev`, the parent's required nBits
+under `BchHeaderRules::sizing_bits`), so a minimum-difficulty template on
+chipnet does not read as difficulty 1; elsewhere it falls back to the
+template's `bits`. Both use the same units as the accumulated share
+difficulty. The
 numerator and denominator are emitted separately so the effort formula
 lives in Grafana.
 
@@ -309,7 +314,10 @@ the chain still cannot be determined
 own nBits, the value as stored.
 
 The correction is a read-time annotation; the stored snapshot and the
-`found_block_effort` gauge are unchanged.
+`found_block_effort` gauge are unchanged. The live `network_difficulty`
+and effort denominator use the same chain-difficulty lookup through
+`ChainStoreHandle::chain_difficulty_for_prev`, so live effort and
+`/found_blocks` agree during a minimum-difficulty template.
 
 ### Found block submissions
 
