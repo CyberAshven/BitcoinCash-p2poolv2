@@ -319,8 +319,10 @@ below are in that directory unless a file is given.
       `p2poolv2_cli out-of-band commit` and `send`, on
       `p2poolv2_lib/src/node/one_shot_sender.rs`. It offers the id to three
       nodes, and each asks for the bytes once it has seen the commit confirm;
-      through a proxy the seeds are asked for by name, so nothing is looked up
+      through a proxy it goes first to nodes that announce an onion address on
+      Nostr, and the seeds are asked for by name, so nothing is looked up
       outside it. Tests `seeds_go_by_name_through_a_proxy`,
+      `through_tor_announced_onion_addresses_go_before_the_seeds`,
       `a_sender_waits_for_the_node_to_announce` and
       `what_is_sent_goes_to_as_many_nodes_as_it_needs`.)
 - [x] Relay for others: announce other people's transactions with the

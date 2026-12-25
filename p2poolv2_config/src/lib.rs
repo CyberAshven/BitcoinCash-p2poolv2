@@ -1631,7 +1631,9 @@ pub struct NetworkConfig {
     /// then only listens, and it resolves no host name itself: DNS seeds are
     /// skipped and Nostr relays are reached through `tor_proxy`. The peers
     /// it dials see a Tor exit, so it takes no address from what they
-    /// observe, as `-proxy` sets `-discover=0`. Needs `tor_proxy`.
+    /// observe, as `-proxy` sets `-discover=0`. Exits refuse the ports of
+    /// pool nodes as a rule, so a peer's onion address is dialed first.
+    /// Needs `tor_proxy`.
     #[serde(default)]
     pub proxy_clearnet: bool,
     /// The networks the node dials peers on, as Bitcoin Cash Node's

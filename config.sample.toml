@@ -21,8 +21,9 @@ listen_address = "/ip4/0.0.0.0/tcp/6886"
 # unresolved, as Bitcoin Cash Node's -proxy. This node's TCP then only
 # listens, DNS seeds are skipped and Nostr relays are reached through Tor.
 # The peers it dials see a Tor exit, so the node takes no address from what
-# they observe, as -proxy sets -discover=0 in Bitcoin Cash Node. Needs
-# tor_proxy.
+# they observe, as -proxy sets -discover=0 in Bitcoin Cash Node. Tor's exits
+# refuse the ports of pool nodes (6884, 6886) as a rule, so name the peers in
+# dial_peers by their onion addresses. Needs tor_proxy.
 # proxy_clearnet = false
 # The networks to dial peers on, as Bitcoin Cash Node's -onlynet: "ipv4",
 # "ipv6", "onion", "i2p". Unset, every network the node can reach. ["onion"]

@@ -978,6 +978,12 @@ genesis re-pin.
   in a browser. Scripts and the web app get the bare 401 as before.
 - Stopping a node while a miner's connection was closing could end it with a
   crash (exit code 139 in a container) instead of in order.
+- Pool nodes are found through Tor. They listen on ports 6884 and 6886, which
+  Tor's exits refuse as a rule, so `p2poolv2_cli out-of-band send --proxy` and
+  a node with `proxy_clearnet` seldom reached one. The command now goes first
+  to nodes that announce an onion address on Nostr, and says what helps when
+  an exit refuses. The node dials a peer's onion or I2P address before its IP
+  address, and warns at start of `dial_peers` whose port the exits refuse.
 - Memory and CPU of a node with many miners, or with one that submits fast
   (#267). No share-chain rule or wire change.
   - A Stratum V2 channel's job leaves the node's job table when the channel

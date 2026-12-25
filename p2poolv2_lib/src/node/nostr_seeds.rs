@@ -43,6 +43,7 @@
 use super::SwarmSend;
 use super::address_filter;
 use super::onion::OnionProxy;
+use crate::config::{BitcoinCashNetwork, Chain, NetworkConfig, PeerNetwork};
 use crate::stratum::sv2::socks5;
 use bitcoin::hashes::{Hash, sha256};
 use bitcoin::secp256k1::{self, Keypair, Message, Secp256k1, SecretKey, XOnlyPublicKey};
@@ -633,8 +634,34 @@ impl NostrSeeds {
         addresses
     }
 
+    /// Ask every relay which peers announced themselves, and pick the ones to
+    /// dial, without `connected`. An error while the node cannot reach its
+    /// relays.
+    pub(crate) async fn look_up(
+        &self,
+        connected: &HashSet<PeerId>,
+    ) -> Result<Vec<Multiaddr>, &'static str> {
+        let proxy = self.relay_route()?;
+        let now = unix_now();
+        let answers = join_all(
+            self.relays
+                .iter()
+                .map(|relay| fetch_announcements(relay, proxy.as_deref(), &self.tag, now)),
+        )
+        .await;
+        let mut events = Vec::new();
+        for answer in answers {
+            match answer {
+                Ok(found) => events.extend(found),
+                Err(error) => debug!("Nostr relay lookup failed: {error}"),
+            }
+        }
+        Ok(self.pick_dials(events, connected, now))
+    }
+
     /// The newest valid announcement per peer from `events`, newest first,
-    /// skipping this node and `connected`, as addresses to dial.
+    /// skipping this node and `connected`, as addresses to dial: the first of
+    /// each peer, or its first that needs no Tor exit.
     pub(crate) fn pick_dials(
         &self,
         events: impl IntoIterator<Item = Event>,
@@ -657,8 +684,11 @@ impl NostrSeeds {
         events.sort_by_key(|event| std::cmp::Reverse(event.created_at));
         let mut seen = HashSet::new();
         let mut dials = Vec::new();
+        let reachable = self.reachable();
         for event in &events {
-            for (peer, address) in dialable_addresses(event, |address| self.accepts(address)) {
+            let mut announced = dialable_addresses(event, |address| self.accepts(address));
+            announced.sort_by_key(|(_, address)| reachable.needs_an_exit(address));
+            for (peer, address) in announced {
                 if peer == self.own_peer || connected.contains(&peer) || !seen.insert(peer) {
                     continue;
                 }
@@ -681,6 +711,42 @@ fn with_peer(mut address: Multiaddr, peer: PeerId) -> Multiaddr {
     address
 }
 
+/// A Bitcoin Cash network's name in the tag of its announcements.
+fn bitcoin_cash_name(network: BitcoinCashNetwork) -> String {
+    format!("bch-{}", format!("{network:?}").to_lowercase())
+}
+
+/// What a visitor without a node needs to find pool nodes on `network` by the
+/// onion addresses they announce on `relays`, reached through the Tor SOCKS
+/// port at `proxy`.
+pub(crate) fn for_visitor(
+    network: BitcoinCashNetwork,
+    network_protocol: &str,
+    relays: Vec<String>,
+    proxy: &str,
+) -> Result<NostrSeeds, String> {
+    let visitor = libp2p::identity::Keypair::generate_ed25519();
+    let tor_only = NetworkConfig {
+        tor_proxy: Some(proxy.to_string()),
+        onlynet: Some(vec![PeerNetwork::Onion]),
+        ..NetworkConfig::default()
+    };
+    let onion_proxy = OnionProxy::new(tor_only.tor_proxy.clone());
+    Ok(NostrSeeds {
+        relays,
+        tag: announcement_tag(&bitcoin_cash_name(network), network_protocol),
+        keys: nostr_keys(&visitor)?,
+        own_peer: visitor.public().to_peer_id(),
+        announces: false,
+        announce: Vec::new(),
+        accept_local: false,
+        pow_bits: MIN_POW_BITS,
+        reachable: address_filter::Reachable::from_config(&tor_only),
+        onion_proxy: Some(onion_proxy.clone()),
+        relay_proxy: Some(onion_proxy),
+    })
+}
+
 /// The Nostr setup `config` asks for, or `None` without relays. The node
 /// announces its `external_address` when `nostr_announce` is on; on regtest
 /// it dials loopback and private addresses too. `onion_proxy` is the Tor
@@ -695,7 +761,6 @@ pub(crate) fn from_config(
     network_protocol: &str,
     onion_proxy: Option<&OnionProxy>,
 ) -> Result<Option<NostrSeeds>, String> {
-    use crate::config::{BitcoinCashNetwork, Chain};
     if config.network.nostr_relays.is_empty() {
         return Ok(None);
     }
@@ -714,7 +779,7 @@ pub(crate) fn from_config(
     let (network_name, regtest) = match (config.stratum.chain, config.stratum.bitcoin_cash_network)
     {
         (Chain::BitcoinCash, Some(network)) => (
-            format!("bch-{}", format!("{network:?}").to_lowercase()),
+            bitcoin_cash_name(network),
             network == BitcoinCashNetwork::Regtest,
         ),
         _ => (
@@ -764,29 +829,13 @@ pub(crate) fn spawn_lookup<C: Send + 'static>(
     swarm_tx: mpsc::Sender<SwarmSend<C>>,
 ) {
     tokio::spawn(async move {
-        let proxy = match seeds.relay_route() {
-            Ok(proxy) => proxy,
+        let dials = match seeds.look_up(&connected).await {
+            Ok(dials) => dials,
             Err(why) => {
                 debug!("Nostr lookup skipped: {why}");
                 return;
             }
         };
-        let now = unix_now();
-        let answers = join_all(
-            seeds
-                .relays
-                .iter()
-                .map(|relay| fetch_announcements(relay, proxy.as_deref(), &seeds.tag, now)),
-        )
-        .await;
-        let mut events = Vec::new();
-        for answer in answers {
-            match answer {
-                Ok(found) => events.extend(found),
-                Err(error) => debug!("Nostr relay lookup failed: {error}"),
-            }
-        }
-        let dials = seeds.pick_dials(events, &connected, now);
         info!("Dialing {} peers announced on Nostr", dials.len());
         for address in dials {
             if let Err(error) = swarm_tx.send(SwarmSend::Dial(address)).await {

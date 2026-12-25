@@ -28,10 +28,11 @@ use libp2p::Multiaddr;
 use libp2p::core::transport::{DialOpts, ListenerId, Transport, TransportError, TransportEvent};
 use libp2p::multiaddr::Protocol;
 use std::io;
+use std::ops::RangeInclusive;
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::task::{Context, Poll};
-use tracing::debug;
+use tracing::{debug, info, warn};
 
 /// The last byte of a v3 onion address.
 const ONION3_VERSION: u8 = 3;
@@ -83,6 +84,30 @@ pub(crate) fn clearnet_target(address: &Multiaddr) -> Option<(String, u16)> {
         return None;
     }
     Some((host, port))
+}
+
+/// The ports Tor's default exit policy refuses for being BitTorrent's. P2Pool
+/// nodes listen among them: on 6884, on chipnet on 6886.
+const PORTS_EXITS_REFUSE: RangeInclusive<u16> = 6881..=6999;
+
+/// Whether `address` is an IP address or a host name at a port that Tor's exits
+/// refuse as a rule. An onion address needs no exit.
+pub(crate) fn exits_refuse(address: &Multiaddr) -> bool {
+    clearnet_target(address).is_some_and(|(_, port)| PORTS_EXITS_REFUSE.contains(&port))
+}
+
+/// Log what it means for a node to dial `dial_peers` through Tor's exits.
+pub(crate) fn log_dials_through_exits(dial_peers: &[String]) {
+    info!(
+        "proxy_clearnet: the peers this node dials see a Tor exit, so it takes no address from what they observe"
+    );
+    for peer in dial_peers {
+        if peer.parse().is_ok_and(|address| exits_refuse(&address)) {
+            warn!(
+                "Tor's exits refuse the port of {peer} as a rule: name this peer in dial_peers by its onion address"
+            );
+        }
+    }
 }
 
 /// RFC 4648 base32 in lowercase without padding: 35 bytes give the 56

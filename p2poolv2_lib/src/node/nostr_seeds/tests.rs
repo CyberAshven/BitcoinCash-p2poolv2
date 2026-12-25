@@ -492,6 +492,41 @@ fn an_announced_onion_address_is_dialed_only_with_tor() {
 }
 
 /// A node's own announcements carry the full proof of work a reader needs.
+/// Tor's exits refuse the port pool nodes listen on, so a node that dials
+/// clearnet through Tor takes a peer's onion address, and its IP address only
+/// if it announced no other. Any other node takes the first.
+#[test]
+fn an_onion_address_goes_first_when_clearnet_goes_through_tor() {
+    let own = node_key();
+    let (both, clearnet_only) = (node_key(), node_key());
+    let ip = "/ip4/1.2.3.30/tcp/6884";
+    let onion = "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884";
+    let with_both = sign_announcement(
+        &nostr_keys(&both).unwrap(),
+        TAG,
+        &[address_of(&both, ip), address_of(&both, onion)],
+        NOW,
+        TEST_POW_BITS,
+    );
+    let with_ip = announcement(&clearnet_only, "/ip4/1.2.3.31/tcp/6884", NOW - 1);
+    for (proxy_clearnet, first) in [(true, onion), (false, ip)] {
+        let mut node = seeds(&own, vec![], false);
+        node.reachable = address_filter::Reachable::from_config(&NetworkConfig {
+            tor_proxy: Some("127.0.0.1:9050".to_string()),
+            proxy_clearnet,
+            ..NetworkConfig::default()
+        });
+        let events = vec![with_both.clone(), with_ip.clone()];
+        assert_eq!(
+            node.pick_dials(events, &HashSet::new(), NOW),
+            vec![
+                address_of(&both, first),
+                address_of(&clearnet_only, "/ip4/1.2.3.31/tcp/6884")
+            ]
+        );
+    }
+}
+
 #[test]
 fn a_node_announces_with_the_minimum_proof_of_work() {
     let key = node_key();

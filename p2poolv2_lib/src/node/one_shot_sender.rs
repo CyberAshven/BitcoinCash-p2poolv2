@@ -26,7 +26,8 @@ use super::messages::{
     BCH_MESSAGE_VERSION, BCH_MIN_MESSAGE_VERSION, HandshakeData, Message,
     OUT_OF_BAND_MESSAGE_VERSION,
 };
-use super::onion::{OnionProxy, OnionTransport};
+use super::nostr_seeds::for_visitor;
+use super::onion::{OnionProxy, OnionTransport, exits_refuse};
 use super::{SwarmSend, dns_or_tcp_transport, secured};
 use crate::config::{BitcoinCashNetwork, Chain};
 use crate::out_of_band::note::{Claim, Purpose, SignedClaim};
@@ -43,7 +44,9 @@ use libp2p::swarm::SwarmEvent;
 use libp2p::tcp::Config as TcpConfig;
 use libp2p::tcp::tokio::Transport as TcpTransport;
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder};
+use std::collections::HashSet;
 use std::error::Error;
+use std::fmt::Display;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -152,16 +155,37 @@ impl Parcel {
     }
 }
 
-/// Nodes of the pool on `network`, from its DNS seeds: the addresses each
-/// lists, or `by_name` the seeds alone, for a proxy to look up. A name leads
-/// to another of its nodes on each visit.
-pub async fn seed_nodes(network: BitcoinCashNetwork, by_name: bool) -> Vec<Multiaddr> {
+/// Nodes of the pool on `network` for a visitor behind the Tor SOCKS port at
+/// `proxy`: first those that announce an onion address on `relays` (Nostr's),
+/// then the DNS seeds by name, for Tor to look up. A name leads to another of
+/// its nodes on each visit, so each is there `visits` times, but Tor's exits
+/// refuse the port of the seeds' nodes as a rule.
+pub async fn nodes_through_tor(
+    network: BitcoinCashNetwork,
+    genesis_hash: BlockHash,
+    relays: Vec<String>,
+    proxy: &str,
+    visits: usize,
+) -> Vec<Multiaddr> {
+    let protocol = network_prologue(network.legacy_network(), Chain::BitcoinCash, genesis_hash);
+    let mut nodes = match for_visitor(network, &protocol, relays, proxy) {
+        Ok(announced) => announced.look_up(&HashSet::new()).await.unwrap_or_default(),
+        Err(why) => {
+            debug!("Cannot look pool nodes up on Nostr: {why}");
+            Vec::new()
+        }
+    };
+    let names = dns_seeds_for_bitcoin_cash(network).map_or_else(Vec::new, |seeds| seeds.names());
+    let visited = names.len().max(visits);
+    nodes.extend(names.into_iter().cycle().take(visited));
+    nodes
+}
+
+/// Nodes of the pool on `network`: the addresses its DNS seeds list.
+pub async fn seed_nodes(network: BitcoinCashNetwork) -> Vec<Multiaddr> {
     let Some(seeds) = dns_seeds_for_bitcoin_cash(network) else {
         return Vec::new();
     };
-    if by_name {
-        return seeds.names();
-    }
     let (found, mut dials) = mpsc::channel::<SwarmSend<()>>(1);
     spawn_dns_seed_dials(seeds, found);
     let mut nodes = Vec::new();
@@ -378,7 +402,12 @@ async fn visit(
 ) -> Result<Option<(PeerId, SignedOffer)>, NotTaken> {
     use request_response::{Event, Message as Exchange};
 
-    let unreachable = |error: &dyn std::fmt::Display| NotTaken::Unreachable(error.to_string());
+    let hint = if route.proxy.is_some() && exits_refuse(address) {
+        ". Tor's exits refuse this port as a rule: go to a node's onion address"
+    } else {
+        ""
+    };
+    let unreachable = |error: &dyn Display| NotTaken::Unreachable(format!("{error}{hint}"));
     let mut swarm = route.swarm(patience).map_err(|error| unreachable(&error))?;
     swarm
         .dial(address.clone())
@@ -405,7 +434,7 @@ async fn visit(
         let event = match event {
             Ok(event) => event,
             Err(_) if !visit.opened => {
-                return Err(NotTaken::Unreachable("no answer in time".to_string()));
+                return Err(unreachable(&"no answer in time"));
             }
             Err(_) if visit.brought => return Err(NotTaken::NotAnnounced),
             Err(_) => {

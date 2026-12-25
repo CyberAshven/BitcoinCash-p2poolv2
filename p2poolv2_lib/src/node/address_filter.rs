@@ -123,6 +123,9 @@ pub(crate) struct Reachable {
     onion_allowed: bool,
     onion: bool,
     i2p: bool,
+    /// Whether IP addresses and host names are dialed through Tor too
+    /// (`proxy_clearnet`).
+    clearnet_through_tor: bool,
 }
 
 impl Reachable {
@@ -135,6 +138,7 @@ impl Reachable {
             onion_allowed: config.onlynet_allows(PeerNetwork::Onion),
             onion: config.dials(PeerNetwork::Onion),
             i2p: config.dials(PeerNetwork::I2p),
+            clearnet_through_tor: config.proxy_clearnet,
         }
     }
 
@@ -161,6 +165,17 @@ impl Reachable {
             Some(Protocol::Garlic32(_)) => self.i2p,
             _ => false,
         }
+    }
+
+    /// Whether the node dials `address` through a Tor exit. Exits refuse the
+    /// ports that P2Pool nodes listen on, as a rule (`onion::exits_refuse`), so
+    /// a peer's onion or I2P address goes before such a one.
+    pub(crate) fn needs_an_exit(self, address: &Multiaddr) -> bool {
+        self.clearnet_through_tor
+            && !matches!(
+                address.iter().next(),
+                Some(Protocol::Onion3(_) | Protocol::Garlic32(_))
+            )
     }
 }
 
