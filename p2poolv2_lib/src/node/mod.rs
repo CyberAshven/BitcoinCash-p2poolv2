@@ -213,6 +213,7 @@ fn base_transport(
     onion_proxy: Option<onion::OnionProxy>,
     i2p_session: Option<i2p::I2pSession>,
     yggdrasil: Yggdrasil,
+    allow_local_dials: bool,
 ) -> Boxed<TcpStream> {
     let mut reachable = address_filter::Reachable::from_config(network);
     if onion_proxy.is_some() {
@@ -269,8 +270,18 @@ fn base_transport(
         None => tor_or_direct,
     };
     let configured_dns = dial_filter::configured_dns_addresses(&network.dial_peers);
+    let fixed_seed_addresses = if network.uses_fixed_seeds() {
+        network.fixed_seed_addresses.as_slice()
+    } else {
+        &[]
+    };
+    let configured_local =
+        dial_filter::configured_non_routable_ips(&network.dial_peers, fixed_seed_addresses);
     DialFilter::new(overlay_or_direct, move |address: &Multiaddr| {
-        policy.allows(address) && dial_filter::is_configured_or_not_dns(address, &configured_dns)
+        policy.allows(address)
+            && dial_filter::is_configured_or_not_dns(address, &configured_dns)
+            && (allow_local_dials
+                || dial_filter::is_routable_or_configured_ip(address, &configured_local))
     })
     .boxed()
 }
@@ -543,6 +554,13 @@ impl Node {
         }
         let blocked_ips = BlockedIps::new(blocked_ips);
 
+        let allow_local_dials = match config.stratum.chain {
+            crate::config::Chain::BitcoinCash => {
+                config.stratum.bitcoin_cash_network
+                    == Some(crate::config::BitcoinCashNetwork::Regtest)
+            }
+            crate::config::Chain::Bitcoin => config.stratum.network == bitcoin::Network::Regtest,
+        };
         let transport = secured(
             base_transport(
                 tcp_config,
@@ -551,6 +569,7 @@ impl Node {
                 onion_proxy.clone(),
                 i2p_session.clone(),
                 yggdrasil.clone(),
+                allow_local_dials,
             ),
             &id_keys,
             &network_protocol,
@@ -615,7 +634,7 @@ impl Node {
         }
         if config.network.proxy_clearnet {
             info!(
-                "proxy_clearnet: the peers this node dials see a Tor exit, so it takes no address from what they observe"
+                "proxy_clearnet: the peers this node dials see a Tor exit, so it takes no address from what they observe and does not advertise its own listen addresses"
             );
         }
 
@@ -923,8 +942,9 @@ impl Node {
     /// Yggdrasil: the node dials peers there and advertises the address. Any
     /// other globally routable one becomes an external address, unless the
     /// operator configured some, the node announces no clearnet address
-    /// (`onion_only`), as Bitcoin Cash Node with -discover=0, or `onlynet`
-    /// leaves its network out.
+    /// (`onion_only`), as Bitcoin Cash Node with -discover=0, the node dials
+    /// clearnet through Tor (`proxy_clearnet`), or `onlynet` leaves its
+    /// network out.
     fn listen_address_up(&mut self, address: Multiaddr) {
         let is_ipv4 = matches!(address.iter().next(), Some(Protocol::Ip4(_)));
         if self.listen_port.is_none()
@@ -944,6 +964,7 @@ impl Node {
             }
         } else if !self.has_configured_external_address
             && !self.onion_only
+            && !self.proxy_clearnet
             && address_filter::is_routable_multiaddr(&address)
             && self.outgoing_peer_target.reachable().allows(&address)
         {
@@ -2212,11 +2233,15 @@ mod tests {
             listener_c.local_addr().unwrap().port()
         );
         drop((listener_b, listener_c));
-        let mut node_c = build_test_node(build_test_config(&address_c, None));
+        let mut config_c = build_test_config(&address_c, None);
+        config_c.stratum.network = bitcoin::Network::Regtest;
+        let mut node_c = build_test_node(config_c);
         let mut config_b = build_test_config(&address_b, None);
+        config_b.stratum.network = bitcoin::Network::Regtest;
         config_b.network.dial_peers = vec![address_c];
         let mut node_b = build_test_node(config_b);
         let mut config_a = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config_a.stratum.network = bitcoin::Network::Regtest;
         config_a.network.dial_peers = vec![address_b];
         let mut node_a = build_test_node(config_a.clone());
         node_a.outgoing_peer_target =
@@ -2327,9 +2352,11 @@ mod tests {
         );
         drop(listener_a);
         let mut config_a = build_test_config(&address_a, None);
+        config_a.stratum.network = bitcoin::Network::Regtest;
         config_a.network.max_established_per_peer = 1;
         let mut node_a = build_test_node(config_a);
         let mut config_b = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config_b.stratum.network = bitcoin::Network::Regtest;
         config_b.network.max_established_per_peer = 1;
         let mut node_b = build_test_node(config_b);
         let peer_a = *node_a.swarm.local_peer_id();
@@ -2922,6 +2949,7 @@ mod tests {
             None,
             None,
             Yggdrasil::new(true),
+            false,
         );
         let dial_opts = TransportDialOpts {
             role: Endpoint::Dialer,
@@ -3655,7 +3683,9 @@ mod tests {
         let dead_port = unused.local_addr().unwrap().port();
         drop(unused);
 
-        let mut listener = build_test_node(build_test_config("/ip4/127.0.0.1/tcp/0", None));
+        let mut listener_config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        listener_config.stratum.network = bitcoin::Network::Regtest;
+        let mut listener = build_test_node(listener_config);
         let peer_id = *listener.swarm.local_peer_id();
         let live_addr = tokio::time::timeout(Duration::from_secs(5), async {
             loop {
@@ -3670,7 +3700,9 @@ mod tests {
         .unwrap();
         let dead_addr: Multiaddr = format!("/ip4/127.0.0.1/tcp/{dead_port}").parse().unwrap();
 
-        let mut dialer = build_test_node(build_test_config("/ip4/127.0.0.1/tcp/0", None));
+        let mut dialer_config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        dialer_config.stratum.network = bitcoin::Network::Regtest;
+        let mut dialer = build_test_node(dialer_config);
         dialer.dial_seed_peer(peer_id, vec![dead_addr, live_addr]);
 
         let connected = tokio::time::timeout(Duration::from_secs(5), async {
@@ -3907,11 +3939,15 @@ mod tests {
         );
         drop((listener_b, listener_c));
 
-        let mut node_c = build_test_node(build_test_config(&address_c, None));
+        let mut config_c = build_test_config(&address_c, None);
+        config_c.stratum.network = bitcoin::Network::Regtest;
+        let mut node_c = build_test_node(config_c);
         let mut config_b = build_test_config(&address_b, None);
+        config_b.stratum.network = bitcoin::Network::Regtest;
         config_b.network.dial_peers = vec![address_c];
         let mut node_b = build_test_node(config_b);
         let mut config_a = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config_a.stratum.network = bitcoin::Network::Regtest;
         config_a.network.dial_peers = vec![address_b];
         let mut node_a = build_test_node(config_a);
         node_a
@@ -4059,6 +4095,201 @@ mod tests {
         assert!(
             dial_to_a.is_err(),
             "node D should skip fixed seeds when already connected"
+        );
+    }
+
+    #[tokio::test]
+    async fn unconfigured_private_ips_are_refused_and_configured_private_peer_is_dialed() {
+        use crate::config::{BitcoinCashNetwork, Chain};
+        let configured_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let configured_addr: Multiaddr = format!(
+            "/ip4/127.0.0.1/tcp/{}",
+            configured_listener.local_addr().unwrap().port()
+        )
+        .parse()
+        .unwrap();
+        let unconfigured_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let unconfigured_addr: Multiaddr = format!(
+            "/ip4/127.0.0.1/tcp/{}",
+            unconfigured_listener.local_addr().unwrap().port()
+        )
+        .parse()
+        .unwrap();
+
+        let mut config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config.stratum.chain = Chain::BitcoinCash;
+        config.stratum.bitcoin_cash_network = Some(BitcoinCashNetwork::Chipnet);
+        config.network.dial_peers = vec![configured_addr.to_string()];
+        config.network.fixed_seeds = Some(false);
+        config.network.fixed_seed_addresses = vec![unconfigured_addr.to_string()];
+        let mut node = build_test_node(config);
+
+        for refused in [
+            unconfigured_addr.clone(),
+            "/ip4/192.168.1.50/tcp/6886".parse().unwrap(),
+            "/ip4/100.100.51.120/tcp/6886".parse().unwrap(),
+            "/ip6/::1/tcp/6886".parse().unwrap(),
+            "/ip6/::ffff:127.0.0.1/tcp/6886".parse().unwrap(),
+            "/ip6/64:ff9b::127.0.0.1/tcp/6886".parse().unwrap(),
+            "/ip6/64:ff9b:1::1/tcp/6886".parse().unwrap(),
+        ] {
+            let dial_opts = super::DialOpts::unknown_peer_id()
+                .address(refused.clone())
+                .build();
+            let target_connection = dial_opts.connection_id();
+            let err = tokio::time::timeout(Duration::from_secs(3), async {
+                node.swarm
+                    .dial(dial_opts)
+                    .expect("swarm accepts dial request");
+                loop {
+                    if let SwarmEvent::OutgoingConnectionError {
+                        connection_id,
+                        error,
+                        ..
+                    } = node.swarm.select_next_some().await
+                        && connection_id == target_connection
+                    {
+                        return format!("{error}");
+                    }
+                }
+            })
+            .await
+            .expect("refused dial completes quickly");
+            assert!(
+                err.contains("not supported") || err.contains("MultiaddrNotSupported"),
+                "expected refusal for {refused}, got: {err}"
+            );
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), unconfigured_listener.accept())
+                .await
+                .is_err(),
+            "no TCP connection may reach the unconfigured private listener"
+        );
+
+        let configured_with_p2p = configured_addr
+            .clone()
+            .with(Protocol::P2p(PeerId::random()));
+        node.swarm
+            .dial(
+                super::DialOpts::unknown_peer_id()
+                    .address(configured_with_p2p)
+                    .build(),
+            )
+            .expect("configured private dial_peer is dialed");
+        let accepted = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                tokio::select! {
+                    stream = configured_listener.accept() => return stream.is_ok(),
+                    _ = node.swarm.select_next_some() => {}
+                }
+            }
+        })
+        .await
+        .expect("configured private peer received a TCP connection");
+        assert!(accepted);
+
+        // Regtest still allows dialing an unconfigured loopback listener.
+        let mut regtest_config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        regtest_config.stratum.chain = Chain::BitcoinCash;
+        regtest_config.stratum.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+        let mut regtest_node = build_test_node(regtest_config);
+        regtest_node
+            .swarm
+            .dial(
+                super::DialOpts::unknown_peer_id()
+                    .address(unconfigured_addr)
+                    .build(),
+            )
+            .expect("regtest allows unconfigured loopback dial");
+        let regtest_accepted = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                tokio::select! {
+                    stream = unconfigured_listener.accept() => return stream.is_ok(),
+                    _ = regtest_node.swarm.select_next_some() => {}
+                }
+            }
+        })
+        .await
+        .expect("regtest node reached unconfigured loopback listener");
+        assert!(regtest_accepted);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_clearnet_node_does_not_leak_its_listen_address_to_peers_or_nostr() {
+        let mut node_b = listening_node(build_test_config("/ip4/127.0.0.1/tcp/0", None)).await;
+        let address_b = node_b.swarm.listeners().next().unwrap().clone();
+        let socket_b: std::net::SocketAddr =
+            match (address_b.iter().next(), address_b.iter().nth(1)) {
+                (Some(Protocol::Ip4(ip)), Some(Protocol::Tcp(port))) => (ip, port).into(),
+                other => panic!("unexpected listener: {other:?}"),
+            };
+        let proxy = crate::test_utils::TestSocksProxy::start(Some(socket_b), true).await;
+
+        let mut config_a = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        config_a.network.tor_proxy = Some(proxy.address);
+        config_a.network.proxy_clearnet = true;
+        config_a.network.onion_only = false;
+        config_a.network.nostr_relays = vec!["wss://relay.example.invalid".to_string()];
+        config_a.network.nostr_announce = true;
+        config_a.network.dial_peers = vec![address_b.to_string()];
+        let mut node_a = build_test_node(config_a);
+        let peer_a = *node_a.swarm.local_peer_id();
+        node_a
+            .handle_swarm_event(listening_on("/ip6/2001:4860:4860::8888/tcp/6886"))
+            .unwrap();
+        node_a
+            .handle_swarm_event(listening_on("/ip4/93.184.216.34/tcp/6886"))
+            .unwrap();
+
+        let received = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                tokio::select! {
+                    _ = node_a.swarm.select_next_some() => {}
+                    event = node_b.swarm.select_next_some() => {
+                        if let SwarmEvent::Behaviour(P2PoolBehaviourEvent::Identify(
+                            identify_event @ identify::Event::Received { peer_id, .. },
+                        )) = event
+                            && peer_id == peer_a
+                        {
+                            let listen_addrs = match &identify_event {
+                                identify::Event::Received { info, .. } => info.listen_addrs.clone(),
+                                _ => unreachable!(),
+                            };
+                            node_b.handle_identify_event(identify_event);
+                            return listen_addrs;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("B never identified A");
+
+        assert!(
+            received.is_empty(),
+            "peer B received listen addresses: {received:?}"
+        );
+        assert_eq!(node_a.swarm.external_addresses().count(), 0);
+        let kad_has_a = node_b
+            .swarm
+            .behaviour_mut()
+            .kademlia
+            .kbuckets()
+            .any(|bucket| {
+                bucket
+                    .iter()
+                    .any(|entry| entry.node.key.preimage() == &peer_a)
+            });
+        assert!(!kad_has_a, "peer B added A's listen address to Kademlia");
+        let nostr_addrs = node_a
+            .nostr_seeds
+            .as_ref()
+            .unwrap()
+            .addresses(&node_a.run_time_addresses.borrow());
+        assert!(
+            nostr_addrs.is_empty(),
+            "Nostr would announce: {nostr_addrs:?}"
         );
     }
 }

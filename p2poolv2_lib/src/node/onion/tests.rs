@@ -126,6 +126,7 @@ async fn onion_only_refuses_clearnet_addresses_before_connecting() {
         Some(OnionProxy::new(network.tor_proxy.clone())),
         None,
         Yggdrasil::new(false),
+        false,
     );
     let dial_opts = DialOpts {
         role: Endpoint::Dialer,
@@ -180,6 +181,7 @@ async fn proxy_clearnet_sends_ip_and_name_dials_to_the_proxy() {
         Some(OnionProxy::new(network.tor_proxy.clone())),
         None,
         Yggdrasil::new(false),
+        true,
     );
     let dial_opts = DialOpts {
         role: Endpoint::Dialer,
@@ -207,6 +209,43 @@ async fn proxy_clearnet_sends_ip_and_name_dials_to_the_proxy() {
     assert_eq!(request.address_type, 3, "a name, not an address");
     assert_eq!(request.host, "peer.invalid".as_bytes());
     assert_eq!(request.port, 6884);
+}
+
+#[tokio::test]
+async fn proxy_clearnet_refuses_unconfigured_private_ips_off_regtest() {
+    let mut proxy = TestSocksProxy::start(None, true).await;
+    let network = NetworkConfig {
+        dial_peers: vec!["/ip4/10.0.0.5/tcp/6884".to_string()],
+        tor_proxy: Some(proxy.address.clone()),
+        proxy_clearnet: true,
+        ..NetworkConfig::default()
+    };
+    let mut transport = base_transport(
+        TcpConfig::default(),
+        &network,
+        BlockedIps::default(),
+        Some(OnionProxy::new(network.tor_proxy.clone())),
+        None,
+        Yggdrasil::new(false),
+        false,
+    );
+    let dial_opts = DialOpts {
+        role: Endpoint::Dialer,
+        port_use: PortUse::New,
+    };
+    let private_ip: Multiaddr = "/ip4/192.168.1.50/tcp/6884".parse().unwrap();
+    assert!(matches!(
+        transport.dial(private_ip, dial_opts),
+        Err(TransportError::MultiaddrNotSupported(_))
+    ));
+    let configured: Multiaddr = "/ip4/10.0.0.5/tcp/6884".parse().unwrap();
+    let _ = transport.dial(configured, dial_opts).unwrap().await;
+    let request = proxy.next_request().await;
+    assert_eq!(request.host, [10, 0, 0, 5]);
+    let global_ip: Multiaddr = "/ip4/104.164.55.69/tcp/6884".parse().unwrap();
+    let _ = transport.dial(global_ip, dial_opts).unwrap().await;
+    let request = proxy.next_request().await;
+    assert_eq!(request.host, [104, 164, 55, 69]);
 }
 
 /// Without a proxy an onion address falls through like any other. Once the
@@ -255,6 +294,7 @@ async fn onion_only_dials_onions_once_the_control_port_proxy_is_set() {
         Some(onion_proxy.clone()),
         None,
         Yggdrasil::new(false),
+        true,
     );
     let dial_opts = DialOpts {
         role: Endpoint::Dialer,

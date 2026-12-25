@@ -285,8 +285,14 @@ the Nostr relays are reached through Tor. `blocked_ips` still refuses an IP
 dial; the address behind a host name is Tor's to find, so it is not checked.
 Loading refuses `proxy_clearnet` without `tor_proxy`. The peers the node
 dials see a Tor exit, so it takes no external address from what they
-observe, as `-proxy` sets `-discover=0` in Bitcoin Cash Node. Listen on
+observe and does not advertise its own listen addresses, as `-proxy` sets
+`-discover=0` in Bitcoin Cash Node. Listen on
 `127.0.0.1` here too, unless peers should reach the node at its own address.
+
+Off regtest, addresses learned from peers are dialed only when they are
+globally routable (or valid onion, I2P or Yggdrasil addresses on enabled
+networks); non-routable IP addresses that the operator configured in
+`dial_peers` or `fixed_seed_addresses` remain dialable.
 
 Most of Tor's exits refuse ports 6881 to 6999, because BitTorrent uses them,
 and pool nodes listen on 6884, on chipnet on 6886: on 25 December 2026, 894 of
@@ -304,7 +310,7 @@ peer at once, so one with an onion or I2P address is found without an exit. In
 | `listen_onion` | `-listenonion` | the onion service, and `127.0.0.1:9050` for onion peers without `tor_proxy` |
 | `onion_only` | `-discover=0` with an onion `-externalip` | announcing only the onion address |
 | `onlynet` | `-onlynet` | the networks the node dials, and so the ones it announces |
-| `proxy_clearnet` | `-proxy` | IPv4, IPv6 and host names dialed through Tor, and no address from what peers observe |
+| `proxy_clearnet` | `-proxy` | IPv4, IPv6 and host names dialed through Tor, no address from what peers observe, and no own listen address advertised |
 | `i2p_sam` | `-i2psam` (Bitcoin Core) | the I2P router's SAM bridge I2P peers are dialed through ([I2P peers](#i2p-peers)) |
 | `listen_i2p` | `-i2pacceptincoming` (Bitcoin Core) | accepting I2P peers at the node's own I2P address |
 
