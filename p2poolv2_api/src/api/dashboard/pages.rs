@@ -215,7 +215,7 @@ pub(crate) struct Site {
     /// The short name in the header badge, for example "chipnet".
     pub(crate) badge: String,
     /// Whether the node has an API login, so the header offers the Admin
-    /// button that leads to `/dashboard/signin`.
+    /// button that leads to `/signin`.
     pub(crate) auth: bool,
     /// The port the stratum V2 endpoint listens on, or `None` when the node
     /// runs without SV2; the help page then prints a placeholder.
@@ -1187,7 +1187,7 @@ pub(crate) fn layout(
                             }
                             @if site.auth {
                                 li {
-                                    a.outline.header-btn role="button" href="/dashboard/signin"
+                                    a.outline.header-btn role="button" href="/signin"
                                         title="Sign in to the node's own routes" { "Admin" }
                                 }
                             }
@@ -2299,7 +2299,7 @@ pub(crate) fn help(site: &Site, host: &str) -> Html {
             div.help-section {
                 h3 { "Admin sign in and out" }
                 p {
-                    "The Admin button in the header opens " code { "/dashboard/signin" }
+                    "The Admin button in the header opens " code { "/signin" }
                     ". Your browser asks for the API login; the page then lists what that login unlocks."
                 }
                 p {
@@ -2889,7 +2889,7 @@ mod tests {
         ));
         assert!(page.contains("aria-label=\"breadcrumb\""));
         assert!(page.contains("action=\"/dashboard/search\""));
-        assert!(page.contains("href=\"/dashboard/signin\""));
+        assert!(page.contains("href=\"/signin\""));
         assert!(page.contains(">Admin</a>"));
         assert!(page.contains(&assets::href("dashboard.css")));
     }
@@ -2914,7 +2914,7 @@ mod tests {
             html! { p { "hi" } },
         )
         .into_string();
-        assert!(!page.contains("/dashboard/signin"));
+        assert!(!page.contains("/signin"));
         assert!(!page.contains(">Admin</a>"));
     }
 
@@ -2933,7 +2933,7 @@ mod tests {
     fn the_help_page_explains_signing_in_and_out() {
         let page = help(&site(), "pool.example.org").into_string();
         assert!(!page.contains("<script"));
-        assert!(page.contains("/dashboard/signin"));
+        assert!(page.contains("/signin"));
         assert!(page.contains("wrong password"));
     }
 

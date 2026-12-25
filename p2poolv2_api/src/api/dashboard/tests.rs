@@ -380,12 +380,20 @@ fn asks_for_the_login(status: StatusCode, headers: &HeaderMap) -> bool {
 
 #[tokio::test]
 async fn the_admin_button_asks_for_the_login() {
-    let (status, body, headers) = open_in_a_browser("/dashboard/signin", public()).await;
+    let (status, body, headers) = open_in_a_browser("/signin", public()).await;
     assert!(asks_for_the_login(status, &headers));
     assert!(
         body.contains("Reload the page"),
         "for who closes the prompt"
     );
+}
+
+#[tokio::test]
+async fn the_old_dashboard_signin_path_redirects_to_signin() {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    let (status, _, headers) = get_with(&state, "/dashboard/signin", public()).await;
+    assert!(status.is_redirection());
+    assert_eq!(headers.get(header::LOCATION).unwrap(), "/signin");
 }
 
 #[tokio::test]
@@ -485,7 +493,7 @@ async fn nobody_sends_shares_on_from_a_public_node_without_a_login() {
 
 #[tokio::test]
 async fn nobody_signs_in_to_a_public_node_without_a_login() {
-    let (status, _) = public_node_without_a_login("GET", "/dashboard/signin").await;
+    let (status, _) = public_node_without_a_login("GET", "/signin").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
@@ -554,12 +562,7 @@ async fn a_public_node_opens_its_share_chain_but_not_its_own_routes() {
     // The peer list opens beside the share chain, not with the node's own routes.
     let (status, _, _) = get_with(&state, "/peers", public()).await;
     assert_eq!(status, StatusCode::OK);
-    for own_route in [
-        "/metrics",
-        "/blocked_ips",
-        "/jd_prepare",
-        "/dashboard/signin",
-    ] {
+    for own_route in ["/metrics", "/blocked_ips", "/jd_prepare", "/signin"] {
         let (status, _, headers) = get_with(&state, own_route, public()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{own_route}");
         assert!(
@@ -573,13 +576,13 @@ async fn a_public_node_opens_its_share_chain_but_not_its_own_routes() {
 async fn the_admin_signin_page_answers_the_api_login() {
     use base64::Engine;
     let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
-    let (status, _, headers) = get_with(&state, "/dashboard/signin", public()).await;
+    let (status, _, headers) = get_with(&state, "/signin", public()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
     let credentials = base64::engine::general_purpose::STANDARD.encode("operator:secret-token");
     let (status, body, _) = get_with_headers(
         &state,
-        "/dashboard/signin",
+        "/signin",
         public(),
         &[("authorization", &format!("Basic {credentials}"))],
     )
@@ -588,6 +591,14 @@ async fn the_admin_signin_page_answers_the_api_login() {
     assert!(body.contains("Signed in"));
     assert!(body.contains("/metrics"));
     assert!(!body.contains("<script"));
+}
+
+#[tokio::test]
+async fn the_admin_button_is_hidden_when_only_auth_user_is_set() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let mut half = (*state).clone();
+    half.auth_user = Some("operator".to_string());
+    assert!(!site(&half).auth);
 }
 
 #[tokio::test]

@@ -20,7 +20,7 @@ all endpoints are accessible without authentication.
 On a public node (`public_dashboard`) anyone reads the dashboard and the
 share chain routes. The node's own routes answer only the login:
 `/metrics`, `/blocked_ips`, `/jd_prepare`, `/share_transaction`,
-`/out_of_band`, `/out_of_band/quote`, `/dashboard/signin` and
+`/out_of_band`, `/out_of_band/quote`, `/signin` and
 `/dashboard/transaction/send`. While no login is configured they answer
 nobody (`403`), since nobody can show that the node is theirs. Where only
 its operator reaches a node, `public_dashboard` stays off and no login is

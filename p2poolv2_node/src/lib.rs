@@ -232,6 +232,10 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
             return Err(ExitCode::FAILURE);
         }
     };
+    if let Err(error) = config.api.validate_server_auth() {
+        error!("Refusing to start: {error}");
+        return Err(ExitCode::FAILURE);
+    }
     if config.ignored_sv2_backward_compatible {
         warn!(
             "[stratum] {RETIRED_SV2_BACKWARD_COMPATIBLE_KEY} is ignored: it is no longer a setting. A Bitcoin Cash node always requires the large templates extension (0x4C54) of its Job Declaration and work-selection Mining clients and of its Template Provider, and logs a warning naming each one it refuses. Remove {RETIRED_SV2_BACKWARD_COMPATIBLE_KEY} from the config."

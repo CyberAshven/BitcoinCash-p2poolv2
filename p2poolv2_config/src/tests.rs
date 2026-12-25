@@ -2023,3 +2023,150 @@ fn an_unset_maximum_difficulty_bounds_at_the_default_maximum() {
          stratum.maximum_difficulty, 4294967296"
     );
 }
+
+fn sample_api_config(
+    auth_user: Option<&str>,
+    auth_token: Option<&str>,
+    auth_password: Option<&str>,
+) -> ApiConfig {
+    ApiConfig {
+        hostname: "127.0.0.1".to_string(),
+        port: 46884,
+        auth_user: auth_user.map(str::to_string),
+        auth_token: auth_token.map(str::to_string),
+        auth_password: auth_password.map(str::to_string),
+        cors_allowed: false,
+        public_dashboard: false,
+        web_root: None,
+    }
+}
+
+#[test]
+fn api_auth_allows_both_absent() {
+    let api = sample_api_config(None, None, None);
+    assert!(api.validate_server_auth().is_ok());
+    assert!(api.validate_auth(false).is_ok());
+}
+
+#[test]
+fn api_auth_allows_valid_user_and_token() {
+    let api = sample_api_config(Some("admin"), Some("salt$hmac"), None);
+    assert!(api.validate_server_auth().is_ok());
+    assert!(api.validate_auth(false).is_ok());
+}
+
+#[test]
+fn api_auth_refuses_user_without_token() {
+    let api = sample_api_config(Some("admin"), None, None);
+    assert!(
+        api.validate_server_auth()
+            .unwrap_err()
+            .contains("auth_user is set without auth_token")
+    );
+    assert!(
+        api.validate_auth(false)
+            .unwrap_err()
+            .contains("auth_user is set without auth_token")
+    );
+}
+
+#[test]
+fn api_auth_allows_client_password_at_load_but_refuses_at_server_start() {
+    let api = sample_api_config(Some("admin"), None, Some("pw"));
+    assert!(api.validate_auth(false).is_ok());
+    let err = api.validate_server_auth().unwrap_err();
+    assert!(err.contains("auth_password"), "{err}");
+    assert!(err.contains("auth_token"), "{err}");
+}
+
+#[test]
+fn api_auth_refuses_token_without_user() {
+    let api = sample_api_config(None, Some("salt$hmac"), None);
+    assert!(
+        api.validate_server_auth()
+            .unwrap_err()
+            .contains("auth_token is set without auth_user")
+    );
+    assert!(
+        api.validate_auth(false)
+            .unwrap_err()
+            .contains("auth_token is set without auth_user")
+    );
+}
+
+#[test]
+fn api_auth_refuses_empty_user() {
+    let api = sample_api_config(Some(""), Some("salt$hmac"), None);
+    assert!(
+        api.validate_server_auth()
+            .unwrap_err()
+            .contains("auth_user must not be empty")
+    );
+}
+
+#[test]
+fn api_auth_refuses_empty_token() {
+    let api = sample_api_config(Some("admin"), Some(""), None);
+    assert!(
+        api.validate_server_auth()
+            .unwrap_err()
+            .contains("auth_token must not be empty")
+    );
+}
+
+#[test]
+fn api_auth_refuses_malformed_token_without_separator() {
+    let api = sample_api_config(Some("admin"), Some("not-a-token"), None);
+    assert!(
+        api.validate_server_auth()
+            .unwrap_err()
+            .contains("salt$hmac")
+    );
+}
+
+#[test]
+fn api_auth_refuses_malformed_token_with_empty_side() {
+    let left_empty = sample_api_config(Some("admin"), Some("$hmac"), None);
+    assert!(
+        left_empty
+            .validate_server_auth()
+            .unwrap_err()
+            .contains("salt$hmac")
+    );
+    let right_empty = sample_api_config(Some("admin"), Some("salt$"), None);
+    assert!(
+        right_empty
+            .validate_server_auth()
+            .unwrap_err()
+            .contains("salt$hmac")
+    );
+    let extra_sep = sample_api_config(Some("admin"), Some("a$b$c"), None);
+    assert!(
+        extra_sep
+            .validate_server_auth()
+            .unwrap_err()
+            .contains("salt$hmac")
+    );
+}
+
+#[test]
+fn config_load_refuses_half_configured_api_auth() {
+    with_var("P2POOL_API__AUTH_USER", Some("admin"), || {
+        let error = Config::load("../config.sample.toml").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("auth_user is set without auth_token"),
+            "{error}"
+        );
+    });
+    with_var("P2POOL_API__AUTH_TOKEN", Some("salt$hmac"), || {
+        let error = Config::load("../config.sample.toml").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("auth_token is set without auth_user"),
+            "{error}"
+        );
+    });
+}

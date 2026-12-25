@@ -668,7 +668,7 @@ async fn test_signin_route_is_behind_the_api_login() {
     let app = build_router(state.clone(), state.app_config.clone());
 
     let request = http::Request::builder()
-        .uri("/dashboard/signin")
+        .uri("/signin")
         .body(http_body_util::Empty::<bytes::Bytes>::new())
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
@@ -676,7 +676,7 @@ async fn test_signin_route_is_behind_the_api_login() {
     assert!(!response.headers().contains_key("www-authenticate"));
 
     let request = http::Request::builder()
-        .uri("/dashboard/signin")
+        .uri("/signin")
         .header("Authorization", format!("Basic {base64_credentials}"))
         .body(http_body_util::Empty::<bytes::Bytes>::new())
         .unwrap();
@@ -1569,4 +1569,74 @@ fn test_api_on_every_interface_on_regtest_without_login_is_not_flagged() {
         false,
         Network::Regtest
     ));
+}
+
+#[tokio::test]
+async fn test_start_api_server_refuses_user_with_password_but_no_token() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let config = ApiConfig {
+        hostname: "127.0.0.1".to_string(),
+        port: 0,
+        auth_user: Some("operator".to_string()),
+        auth_token: None,
+        auth_password: Some("pw".to_string()),
+        cors_allowed: false,
+        public_dashboard: false,
+        web_root: None,
+    };
+    let error = start_api_server(
+        config,
+        state.chain_store_handle.clone(),
+        state.metrics_handle.clone(),
+        state.tracker_handle.clone(),
+        state.node_handle.clone(),
+        state.monitoring_event_sender.clone(),
+        Network::Regtest,
+        None,
+        None,
+        None,
+        None,
+        0,
+        0,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("auth_token"), "{error}");
+}
+
+#[tokio::test]
+async fn test_start_api_server_refuses_token_without_user() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let config = ApiConfig {
+        hostname: "127.0.0.1".to_string(),
+        port: 0,
+        auth_user: None,
+        auth_token: Some("salt$hmac".to_string()),
+        auth_password: None,
+        cors_allowed: false,
+        public_dashboard: false,
+        web_root: None,
+    };
+    let error = start_api_server(
+        config,
+        state.chain_store_handle.clone(),
+        state.metrics_handle.clone(),
+        state.tracker_handle.clone(),
+        state.node_handle.clone(),
+        state.monitoring_event_sender.clone(),
+        Network::Regtest,
+        None,
+        None,
+        None,
+        None,
+        0,
+        0,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("auth_user"), "{error}");
 }

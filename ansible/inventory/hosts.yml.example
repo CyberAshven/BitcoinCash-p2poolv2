@@ -78,7 +78,7 @@ all:
               bitcoin_rpc_user: "{{ vault_bchn_rpc_user }}"
               bitcoin_rpc_pass: "{{ vault_bchn_rpc_pass }}"
               zmq_endpoint: "tcp://127.0.0.1:28332"
-              api_port: 46886
+              api_port: 46884
               # api_auth_user: "{{ vault_api_auth_user }}"
               # api_auth_pass: "{{ vault_api_auth_pass }}"
               # api_auth_token: "{{ vault_api_auth_token }}"

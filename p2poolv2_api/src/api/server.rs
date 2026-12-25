@@ -360,6 +360,10 @@ pub async fn start_api_server(
     donation_bp: u16,
     out_of_band: Option<OutOfBandHandles>,
 ) -> Result<(oneshot::Sender<()>, u16), std::io::Error> {
+    config
+        .validate_server_auth()
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+
     let app_config = AppConfig {
         network,
         cash_network,

@@ -2048,6 +2048,56 @@ pub struct ApiConfig {
 }
 
 /// Custom Debug to redact password
+impl ApiConfig {
+    /// Validate that API server authentication is either completely absent or
+    /// carries both a non-empty `auth_user` and a well-formed `auth_token`
+    /// (`salt$hmac`). A half-configured login leaves the server open because
+    /// `auth_middleware` requires both fields.
+    pub fn validate_server_auth(&self) -> Result<(), String> {
+        self.validate_auth(true)
+    }
+
+    /// Shared check for `Config::load` (allowing `auth_user` + `auth_password`
+    /// without `auth_token` for CLI/TUI client configs) and server startup
+    /// (requiring `auth_token` whenever `auth_user` is set).
+    fn validate_auth(&self, require_token_with_user: bool) -> Result<(), String> {
+        if self.auth_user.as_deref() == Some("") {
+            return Err("[api] auth_user must not be empty".to_string());
+        }
+        if self.auth_token.as_deref() == Some("") {
+            return Err("[api] auth_token must not be empty".to_string());
+        }
+        if let Some(token) = &self.auth_token {
+            let mut parts = token.split('$');
+            let valid = matches!(
+                (parts.next(), parts.next(), parts.next()),
+                (Some(salt), Some(hmac), None) if !salt.is_empty() && !hmac.is_empty()
+            );
+            if !valid {
+                return Err(
+                    "[api] auth_token must be in salt$hmac format (generate it with p2poolv2_cli gen-auth)"
+                        .to_string(),
+                );
+            }
+        }
+        match (&self.auth_user, &self.auth_token) {
+            (Some(_), None) if require_token_with_user && self.auth_password.is_some() => Err(
+                "[api] auth_user is set without auth_token; auth_password is only for CLI and TUI clients, and the node checks auth_token (generate both with p2poolv2_cli gen-auth)"
+                    .to_string(),
+            ),
+            (Some(_), None) if require_token_with_user || self.auth_password.is_none() => Err(
+                "[api] auth_user is set without auth_token; set both (generate them with p2poolv2_cli gen-auth) or remove auth_user"
+                    .to_string(),
+            ),
+            (None, Some(_)) => Err(
+                "[api] auth_token is set without auth_user; set both (generate them with p2poolv2_cli gen-auth) or remove auth_token"
+                    .to_string(),
+            ),
+            _ => Ok(()),
+        }
+    }
+}
+
 impl std::fmt::Debug for ApiConfig {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -2553,6 +2603,7 @@ impl Config {
         loaded.validate_submit_nodes()?;
         loaded.validate_tor_proxy()?;
         loaded.validate_api_port()?;
+        loaded.validate_api_auth()?;
         loaded.validate_max_requests_per_second()?;
         loaded.validate_stratum_difficulties()?;
         Ok(loaded.with_bitcoin_cash_network_derived())
@@ -2568,6 +2619,15 @@ impl Config {
             ));
         }
         Ok(())
+    }
+
+    /// Reject empty or half-configured `[api]` credentials at config load,
+    /// while still permitting `auth_user` + `auth_password` without
+    /// `auth_token` so CLI and TUI client configs continue to load.
+    fn validate_api_auth(&self) -> Result<(), config::ConfigError> {
+        self.api
+            .validate_auth(false)
+            .map_err(config::ConfigError::Message)
     }
 
     /// Validate the stratum difficulty settings: all are non-zero,
