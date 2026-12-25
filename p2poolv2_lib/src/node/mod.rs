@@ -518,9 +518,9 @@ impl Node {
             );
         }
         if config.network.proxy_clearnet {
-            // It takes no address from what peers observe
-            // (`external_address_confirmed`): they see the exit.
-            onion::log_dials_through_exits(&config.network.dial_peers);
+            info!(
+                "proxy_clearnet: the peers this node dials see a Tor exit, so it takes no address from what they observe"
+            );
         }
 
         let external_address_confirmed =

@@ -86,22 +86,6 @@ fn an_onion3_address_of_another_version_is_refused() {
 
 /// A non-onion address goes to the transport beside it, through
 /// `MultiaddrNotSupported`.
-/// Tor's default exit policy refuses BitTorrent's ports, 6881 to 6999, where
-/// pool nodes listen. An onion address needs no exit.
-#[test]
-fn exits_refuse_the_ports_of_pool_nodes() {
-    let refused = |address: &str| exits_refuse(&address.parse().unwrap());
-    for port in [6881, 6884, 6886, 6999] {
-        assert!(refused(&format!("/ip4/1.2.3.4/tcp/{port}")), "{port}");
-    }
-    assert!(refused("/ip6/2001:db8::1/tcp/6884"));
-    assert!(refused("/dns4/pool.example.com/tcp/6884"));
-    for port in [443, 6880, 7000] {
-        assert!(!refused(&format!("/ip4/1.2.3.4/tcp/{port}")), "{port}");
-    }
-    assert!(!refused(&format!("/onion3/{TOR_PROJECT_ONION}:6884")));
-}
-
 #[test]
 fn the_onion_transport_refuses_other_addresses() {
     let mut transport = OnionTransport::new(OnionProxy::new(Some("127.0.0.1:9050".to_string())));

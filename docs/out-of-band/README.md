@@ -380,7 +380,7 @@ transactions will grow (post-quantum signatures are often kilobytes each).
   as an envelope (start it before you send the commit), with a note signed
   elsewhere, or to a paid relayer
   ([p2poolv2_cli](../../p2poolv2_cli/README.md#out-of-band)). `--proxy`
-  sends it all through Tor, names included, and goes first to nodes that
+  sends it all through Tor, names included, and also finds the nodes that
   announce an onion address on Nostr.
 - On the dashboard: "Get a transaction mined" (`/dashboard/transaction`) checks
   a pasted transaction, says what it has to pay, and sends it by the button

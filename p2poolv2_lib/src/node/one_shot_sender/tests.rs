@@ -591,10 +591,10 @@ async fn seeds_go_by_name_through_a_proxy() {
     assert!(regtest.is_empty());
 }
 
-/// Tor's exits refuse the seeds' port, so a visitor goes to the nodes that
-/// announce an onion address first, and to none by its IP address.
+/// Through Tor a visitor also finds the nodes that announce an onion address,
+/// goes to the seeds before them, and to none by its IP address.
 #[tokio::test]
-async fn through_tor_announced_onion_addresses_go_before_the_seeds() {
+async fn through_tor_announced_onion_addresses_follow_the_seeds() {
     let network = BitcoinCashNetwork::Chipnet;
     let (url, _relay) = spawn_relay().await;
     let relay_address = url.trim_start_matches("ws://").parse().unwrap();
@@ -621,31 +621,11 @@ async fn through_tor_announced_onion_addresses_go_before_the_seeds() {
 
     let relays = vec!["ws://relay.invalid:7447".to_string()];
     let nodes = through_tor(network, relays, &proxy.address).await;
-    assert_eq!(nodes[0], onion.to_string());
-    assert!(nodes.len() >= 4);
-    assert!(nodes[1..].iter().all(|node| node.starts_with("/dns/")));
+    let is_name = |node: &&String| node.starts_with("/dns/");
+    assert!(is_name(&&nodes[0]));
+    assert_eq!(nodes.iter().filter(is_name).count(), 3);
+    let others: Vec<_> = nodes.iter().filter(|node| !is_name(node)).collect();
+    assert_eq!(others, [&onion.to_string()]);
     let request = proxy.next_request().await;
     assert_eq!(request.host, "relay.invalid".as_bytes());
-}
-
-/// A visit that fails where Tor's exits refuse to go says what helps.
-#[tokio::test]
-async fn a_port_that_exits_refuse_is_explained() {
-    let proxy = TestSocksProxy::start(None, true).await;
-    let through_tor = route(Some(proxy.address.clone()));
-    let reason = async |route: &PoolRoute, address: &str| {
-        let asked = ask_offer(route, &address.parse().unwrap(), PATIENT).await;
-        let Err(NotTaken::Unreachable(why)) = asked else {
-            panic!("{address} was reached: {asked:?}");
-        };
-        why
-    };
-    let hint = "onion address";
-    let refused = reason(&through_tor, "/dns4/pool.invalid/tcp/6884").await;
-    assert!(refused.contains(hint), "{refused}");
-    let other_port = reason(&through_tor, "/dns4/pool.invalid/tcp/443").await;
-    assert!(!other_port.contains(hint), "{other_port}");
-    let nowhere = nowhere().await.to_string();
-    let direct = reason(&route(None), &nowhere).await;
-    assert!(!direct.contains(hint), "{direct}");
 }

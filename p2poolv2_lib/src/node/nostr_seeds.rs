@@ -661,7 +661,7 @@ impl NostrSeeds {
 
     /// The newest valid announcement per peer from `events`, newest first,
     /// skipping this node and `connected`, as addresses to dial: the first of
-    /// each peer, or its first that Tor's exits do not refuse.
+    /// each peer, or its first that needs no Tor exit.
     pub(crate) fn pick_dials(
         &self,
         events: impl IntoIterator<Item = Event>,
@@ -687,7 +687,7 @@ impl NostrSeeds {
         let reachable = self.reachable();
         for event in &events {
             let mut announced = dialable_addresses(event, |address| self.accepts(address));
-            announced.sort_by_key(|(_, address)| reachable.exits_refuse(address));
+            announced.sort_by_key(|(_, address)| reachable.needs_an_exit(address));
             for (peer, address) in announced {
                 if peer == self.own_peer || connected.contains(&peer) || !seen.insert(peer) {
                     continue;

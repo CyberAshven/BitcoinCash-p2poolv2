@@ -27,7 +27,7 @@ use super::messages::{
     OUT_OF_BAND_MESSAGE_VERSION,
 };
 use super::nostr_seeds::for_visitor;
-use super::onion::{OnionProxy, OnionTransport, exits_refuse};
+use super::onion::{OnionProxy, OnionTransport};
 use super::{SwarmSend, dns_or_tcp_transport, secured};
 use crate::config::{BitcoinCashNetwork, Chain};
 use crate::out_of_band::note::{Claim, Purpose, SignedClaim};
@@ -46,7 +46,6 @@ use libp2p::tcp::tokio::Transport as TcpTransport;
 use libp2p::{Multiaddr, PeerId, Swarm, SwarmBuilder};
 use std::collections::HashSet;
 use std::error::Error;
-use std::fmt::Display;
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio::time::{Instant, timeout, timeout_at};
@@ -156,10 +155,10 @@ impl Parcel {
 }
 
 /// Nodes of the pool on `network` for a visitor behind the Tor SOCKS port at
-/// `proxy`: first those that announce an onion address on `relays` (Nostr's),
-/// then the DNS seeds by name, for Tor to look up. A name leads to another of
-/// its nodes on each visit, so each is there `visits` times, but Tor's exits
-/// refuse the port of the seeds' nodes as a rule.
+/// `proxy`: the DNS seeds by name, for Tor to look up; then the nodes that
+/// announce an onion address on `relays` (Nostr's), which need no exit; then
+/// the seeds again, `visits` names in all, since a name leads to another of
+/// its nodes on each visit. The seeds go first because anyone can announce.
 pub async fn nodes_through_tor(
     network: BitcoinCashNetwork,
     genesis_hash: BlockHash,
@@ -168,17 +167,17 @@ pub async fn nodes_through_tor(
     visits: usize,
 ) -> Vec<Multiaddr> {
     let protocol = network_prologue(network.legacy_network(), Chain::BitcoinCash, genesis_hash);
-    let mut nodes = match for_visitor(network, &protocol, relays, proxy) {
-        Ok(announced) => announced.look_up(&HashSet::new()).await.unwrap_or_default(),
+    let announced = match for_visitor(network, &protocol, relays, proxy) {
+        Ok(relays) => relays.look_up(&HashSet::new()).await.unwrap_or_default(),
         Err(why) => {
             debug!("Cannot look pool nodes up on Nostr: {why}");
             Vec::new()
         }
     };
     let names = dns_seeds_for_bitcoin_cash(network).map_or_else(Vec::new, |seeds| seeds.names());
-    let visited = names.len().max(visits);
-    nodes.extend(names.into_iter().cycle().take(visited));
-    nodes
+    let more = visits.saturating_sub(names.len());
+    let again: Vec<Multiaddr> = names.iter().cloned().cycle().take(more).collect();
+    [names, announced, again].concat()
 }
 
 /// Nodes of the pool on `network`: the addresses its DNS seeds list.
@@ -402,12 +401,7 @@ async fn visit(
 ) -> Result<Option<(PeerId, SignedOffer)>, NotTaken> {
     use request_response::{Event, Message as Exchange};
 
-    let hint = if route.proxy.is_some() && exits_refuse(address) {
-        ". Tor's exits refuse this port as a rule: go to a node's onion address"
-    } else {
-        ""
-    };
-    let unreachable = |error: &dyn Display| NotTaken::Unreachable(format!("{error}{hint}"));
+    let unreachable = |error: &dyn std::fmt::Display| NotTaken::Unreachable(error.to_string());
     let mut swarm = route.swarm(patience).map_err(|error| unreachable(&error))?;
     swarm
         .dial(address.clone())
@@ -434,7 +428,7 @@ async fn visit(
         let event = match event {
             Ok(event) => event,
             Err(_) if !visit.opened => {
-                return Err(unreachable(&"no answer in time"));
+                return Err(NotTaken::Unreachable("no answer in time".to_string()));
             }
             Err(_) if visit.brought => return Err(NotTaken::NotAnnounced),
             Err(_) => {

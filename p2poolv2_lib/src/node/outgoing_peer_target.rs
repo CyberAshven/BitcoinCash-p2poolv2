@@ -493,20 +493,25 @@ impl OutgoingPeerTarget {
         let mut candidates: HashMap<NetworkGroup, Vec<(PeerId, &Multiaddr)>> =
             HashMap::with_capacity(self.known_peers.len());
         for (peer_id, known_peer) in ready_peers {
-            let addresses = &known_peer.addresses;
-            let is_refused = |address: &Multiaddr| self.reachable.exits_refuse(address);
-            let has_others = !addresses.iter().all(is_refused);
-            for address in addresses {
-                if let Some(group) = network_group(address)
-                    && !(has_others && is_refused(address))
-                    && !held_groups.contains(&group)
-                    && is_not_blocked(address, &self.blocked_ips)
-                {
-                    candidates
-                        .entry(group)
-                        .or_default()
-                        .push((*peer_id, address));
-                }
+            let mut usable: Vec<(NetworkGroup, &Multiaddr)> = known_peer
+                .addresses
+                .iter()
+                .filter_map(|address| Some((network_group(address)?, address)))
+                .filter(|(group, address)| {
+                    !held_groups.contains(group) && is_not_blocked(address, &self.blocked_ips)
+                })
+                .collect();
+            // Until a dial fails, one that needs no Tor exit goes first.
+            let needs_no_exit =
+                |(_, address): &(NetworkGroup, &Multiaddr)| !self.reachable.needs_an_exit(address);
+            if known_peer.failures == 0 && usable.iter().any(needs_no_exit) {
+                usable.retain(needs_no_exit);
+            }
+            for (group, address) in usable {
+                candidates
+                    .entry(group)
+                    .or_default()
+                    .push((*peer_id, address));
             }
         }
         let mut rng = thread_rng();
@@ -1145,9 +1150,9 @@ mod tests {
         ));
     }
 
-    /// Tor's exits refuse the port pool nodes listen on, so a node that dials
-    /// clearnet through Tor dials a peer's onion address, and its IP address
-    /// only if it knows no other.
+    /// A node that dials clearnet through Tor dials a peer's onion address
+    /// first, which needs no exit, and its IP address if it knows no other or
+    /// a dial failed.
     #[tokio::test(start_paused = true)]
     async fn test_dials_an_onion_address_when_clearnet_goes_through_tor() {
         let config = NetworkConfig {
@@ -1169,9 +1174,11 @@ mod tests {
         };
         assert_eq!(chosen(&target), ip);
         target.learn_addresses(peer, [&ip, &onion]);
-        for _ in 0..32 {
+        for _ in 0..64 {
             assert_eq!(chosen(&target), onion);
         }
+        target.known_peers.get_mut(&peer).unwrap().failures = 1;
+        assert!((0..64).any(|_| chosen(&target) == ip));
     }
 
     /// Without a `tor_proxy`, onion addresses count once the Tor control

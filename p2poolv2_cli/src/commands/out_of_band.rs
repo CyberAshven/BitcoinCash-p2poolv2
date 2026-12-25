@@ -146,7 +146,7 @@ pub struct Way {
     network: BitcoinCashNetwork,
     /// Pool node to go to, such as /ip4/203.0.113.5/tcp/6884 or
     /// /onion3/<name>:6884. May be given more than once. When omitted, the
-    /// pool's DNS seeds, and with --proxy first the nodes that announce an
+    /// pool's DNS seeds, and with --proxy also the nodes that announce an
     /// onion address on Nostr
     #[arg(long, value_name = "ADDRESS")]
     node: Vec<String>,

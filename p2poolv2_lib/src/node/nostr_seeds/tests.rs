@@ -492,27 +492,23 @@ fn an_announced_onion_address_is_dialed_only_with_tor() {
 }
 
 /// A node's own announcements carry the full proof of work a reader needs.
-/// Tor's exits refuse the port pool nodes listen on, so a node that dials
-/// clearnet through Tor takes a peer's onion address, and its IP address only
-/// if it announced no other or one at another port. Any other node takes the
-/// first.
+/// A node that dials clearnet through Tor takes a peer's onion address, which
+/// needs no exit, and its IP address only if it announced no other. Any other
+/// node takes the first.
 #[test]
 fn an_onion_address_goes_first_when_clearnet_goes_through_tor() {
     let own = node_key();
-    let (both, clearnet_only, at_443) = (node_key(), node_key(), node_key());
+    let (both, clearnet_only) = (node_key(), node_key());
     let ip = "/ip4/1.2.3.30/tcp/6884";
-    let allowed = "/ip4/1.2.3.32/tcp/443";
     let onion = "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884";
-    let with_onion = |key: &libp2p::identity::Keypair, ip: &str, now: u64| {
-        let addresses = [address_of(key, ip), address_of(key, onion)];
-        let keys = nostr_keys(key).unwrap();
-        sign_announcement(&keys, TAG, &addresses, now, TEST_POW_BITS)
-    };
-    let announced = vec![
-        with_onion(&both, ip, NOW),
-        announcement(&clearnet_only, "/ip4/1.2.3.31/tcp/6884", NOW - 1),
-        with_onion(&at_443, allowed, NOW - 2),
-    ];
+    let with_both = sign_announcement(
+        &nostr_keys(&both).unwrap(),
+        TAG,
+        &[address_of(&both, ip), address_of(&both, onion)],
+        NOW,
+        TEST_POW_BITS,
+    );
+    let with_ip = announcement(&clearnet_only, "/ip4/1.2.3.31/tcp/6884", NOW - 1);
     for (proxy_clearnet, first) in [(true, onion), (false, ip)] {
         let mut node = seeds(&own, vec![], false);
         node.reachable = address_filter::Reachable::from_config(&NetworkConfig {
@@ -521,11 +517,10 @@ fn an_onion_address_goes_first_when_clearnet_goes_through_tor() {
             ..NetworkConfig::default()
         });
         assert_eq!(
-            node.pick_dials(announced.clone(), &HashSet::new(), NOW),
+            node.pick_dials([with_both.clone(), with_ip.clone()], &HashSet::new(), NOW),
             vec![
                 address_of(&both, first),
-                address_of(&clearnet_only, "/ip4/1.2.3.31/tcp/6884"),
-                address_of(&at_443, allowed)
+                address_of(&clearnet_only, "/ip4/1.2.3.31/tcp/6884")
             ]
         );
     }

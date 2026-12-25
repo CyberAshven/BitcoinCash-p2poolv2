@@ -270,10 +270,11 @@ the fee your transaction pays the pool. The command ends once
 the node announced the transaction, and with an error when none did.
 
 `--proxy <host>:<port>` sends all of it through a SOCKS5 proxy such as Tor, the
-names of the seeds included. Tor's exits refuse the ports pool nodes listen on
-(6884, on chipnet 6886) as a rule, so without `--node` the command goes first
-to nodes that announce an onion address on Nostr. Anyone can announce one
-there. If you know a node, name it: `--node /onion3/<56 characters>:6884`.
+names of the seeds included. After the seeds the command goes to nodes that
+announce an onion address on Nostr: these need no Tor exit, and most exits
+refuse the ports pool nodes listen on (6884, on chipnet 6886). Anyone can
+announce a node there. To go to one you know, name it:
+`--node /onion3/<56 characters>:6884`.
 
 **A note, where the key is kept.** A node with `[out_of_band] share_key_path`
 signs its own notes; this is for an owner who keeps the key elsewhere.
