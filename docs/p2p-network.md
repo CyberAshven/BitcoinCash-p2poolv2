@@ -158,9 +158,10 @@ A node serves peers on every network it is on, under one peer ID:
   them are announced. Without any, the node announces the public addresses of
   its host for as long as the host has them, and the first IPv4 and the first
   IPv6 address that peers see it come from, each with the port it listens on
-  there: an IPv6 address counts only on a node that listens on IPv6. Its
-  onion, I2P and Yggdrasil addresses join these by themselves, whether
-  `external_address` is set or not.
+  there. One it does not listen on, or only on loopback (`127.0.0.1`, `::1`),
+  does not count: no peer would get in. Its onion, I2P and Yggdrasil addresses
+  join these by themselves, whether `external_address` is set or not. Identify
+  sends peers these addresses alone, not the others the node listens on.
 - **Dialing.** The node dials all the addresses of a peer it can reach at the
   same time, one in each network group ([Outgoing peers](#outgoing-peers)),
   and keeps the first connection. A peer on several networks is found while
@@ -244,7 +245,6 @@ set up by hand or the one the control port made:
 - It takes no external address from what peers observe, and never makes a
   routable listen address its external one, as Bitcoin Cash Node with
   `-discover=0`.
-- Identify sends no listen addresses, only the onion one.
 - It announces on Nostr only through Tor: a relay it reached directly would
   see its IP beside its onion address. Without a Tor proxy it does not
   announce.
@@ -314,10 +314,10 @@ peer at once, so one with an onion or I2P address is found without an exit. In
 - Yggdrasil addresses follow `onlynet`: with `"yggdrasil"` in it the node
   dials and announces them, also beside `"onion"` and `"i2p"`. `onion_only =
   true` announces none, and `proxy_clearnet` neither announces nor dials any.
-- A node that opens no clearnet connection of its own, or announces no
-  clearnet address, reaches its Nostr relays through Tor: the relay sees a Tor
-  exit beside the onion address. An `onion_only` node without a Tor proxy
-  announces nothing on Nostr.
+- A node that opens no clearnet connection of its own, or whose
+  `external_address` lists no IP address, reaches its Nostr relays through
+  Tor: the relay sees a Tor exit beside the onion address. Without a Tor proxy
+  it announces nothing on Nostr.
 - Onion peers become reachable once the control port has made the service,
   through `127.0.0.1:9050`, only if `onlynet` allows onion, and a node whose
   `onlynet` leaves onion out makes no onion service. Here the node differs
@@ -405,9 +405,10 @@ IPv6 address. So the node needs no proxy and no setting for it
   It opens no other connection, announces only its Yggdrasil address, asks no
   DNS seed but `.fn` names ([Freedom Names](#freedom-names)), and reaches
   Nostr relays only with a `tor_proxy`.
-- **Not with `onion_only` or `proxy_clearnet`.** The Yggdrasil address is the
-  same for everything on the computer, and its connections do not go through
-  Tor, so such a node leaves it alone.
+- **`onion_only` and `proxy_clearnet`.** The Yggdrasil address is the same for
+  everything on the computer, and its connections do not go through Tor. So
+  with `onion_only` the node does not announce it, and with `proxy_clearnet` it
+  does not dial Yggdrasil peers either.
 - **Firewall.** Yggdrasil has none: every computer on it reaches each port
   that listens on `::`. Let only the P2P port in on its interface
   ([recipe](private-networking.md#6-add-yggdrasil)).
@@ -474,8 +475,9 @@ addresses built into it, and again every 10 minutes while it has none
 need no DNS and no relay. The list is short on purpose, and the node uses it
 last: mainnet and chipnet have one address each, that of the node behind the
 DNS seed. `[network] fixed_seed_addresses` replaces it, with onion, I2P and
-Yggdrasil addresses too. `fixed_seeds` turns it on or off; unset, it follows
-`dns_seed`, so `dns_seed = false` keeps a pool of its own apart as before.
+Yggdrasil addresses too, but no host names. `fixed_seeds` turns it on or off;
+unset, it is on together with the built-in DNS seeds, so `dns_seed = false` or
+`dns_seed_hosts` of your own keeps a pool apart as before.
 
 ### Finding peers through Nostr
 
@@ -490,14 +492,14 @@ announcement but not forge one.
   peer ID, every hour, and again, at most once a minute, when its onion, I2P
   or Yggdrasil address comes up, or goes away while it has another address to
   announce.
-- **Through Tor:** a node with a Tor proxy that announces no IP address
-  reaches the relays through it, so no relay sees its IP beside its onion or
-  I2P address. Some relays refuse Tor: on 25 December 2026 three of the six
-  default relays took a connection from it. A look-up names no address, so a
-  node that dials IP addresses itself asks the relays directly when none
-  answers through Tor. An announcement never goes that way. A node whose
-  `external_address` is an IP address reaches the relays directly: the
-  announcement shows that address anyway.
+- **Through Tor:** a node whose `external_address` lists no IP address
+  announces only through its Tor proxy, so no relay sees its IP beside its
+  onion, I2P or Yggdrasil address. While it has none, it does not announce.
+  Some relays refuse Tor: on 25 December 2026 three of the six default relays
+  took a connection from it. A look-up names no address, so a node that dials
+  IP addresses itself asks the relays directly when none answers through Tor.
+  A node with an IP address in `external_address` reaches the relays directly:
+  the announcement shows that address anyway.
 - **What:** one NIP-78 app-data event (kind 30078) per node and network,
   signed with a key derived from the node key. Its `d` tag is
   `p2poolv2/<chain>-<network>/<hash>`, the hash of the node's protocol

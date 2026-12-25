@@ -1525,7 +1525,8 @@ where
 }
 
 /// Reads one string or a list of them, so a setting that held one address
-/// may hold several. Empty strings count as none.
+/// may hold several. One string may list several with commas between them, as
+/// an environment variable does. Empty strings count as none.
 fn deserialize_one_or_many_strings<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -1537,8 +1538,11 @@ where
         Many(Vec<String>),
     }
 
-    let mut strings = match OneOrMany::deserialize(deserializer)? {
-        OneOrMany::One(string) => vec![string],
+    let mut strings: Vec<String> = match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(string) => string
+            .split(',')
+            .map(|part| part.trim().to_string())
+            .collect(),
         OneOrMany::Many(strings) => strings,
     };
     strings.retain(|string| !string.is_empty());
@@ -1604,15 +1608,13 @@ pub struct NetworkConfig {
     /// as Bitcoin Cash Node's `-discover=0` with an onion `-externalip`:
     /// peers learn only an `/onion3` or `/garlic32` `external_address`, or
     /// the services `listen_onion` and `listen_i2p` make. The node takes no
-    /// address from what peers observe, never makes a listen address its
-    /// external one, and sends no listen addresses through Identify. An IP
-    /// `external_address` stops it at start. It announces on Nostr only
-    /// when it reaches the relays through Tor, as a node that opens no
-    /// clearnet connection of its own does (`proxy_clearnet`, or an
-    /// `onlynet` without `"ipv4"` and `"ipv6"`): a relay it reached directly
-    /// would see its IP beside its onion or I2P address. Such an `onlynet`
-    /// turns this on too ([`NetworkConfig::announces_no_clearnet`]). It
-    /// governs what the node announces, not what it dials. Default false.
+    /// address from what peers observe and never makes a listen address its
+    /// external one. An IP `external_address` stops it at start. It
+    /// announces on Nostr only through Tor: a relay it reached directly would
+    /// see its IP beside its onion or I2P address. An `onlynet` without
+    /// `"ipv4"` and `"ipv6"` turns this on too
+    /// ([`NetworkConfig::announces_no_clearnet`]). It governs what the node
+    /// announces, not what it dials. Default false.
     #[serde(default)]
     pub onion_only: bool,
     /// Make this node a Tor onion service through Tor's control port
@@ -1696,9 +1698,9 @@ pub struct NetworkConfig {
     /// Dial the seed nodes whose addresses are built in (or those in
     /// `fixed_seed_addresses`) when the node has no peer a minute after its
     /// start, as Bitcoin Core does with its fixed seeds, and again every 10
-    /// minutes while it has none. Unset, they follow `dns_seed`, so that
-    /// `dns_seed = false` still keeps a pool of its own apart
-    /// ([`NetworkConfig::uses_fixed_seeds`]).
+    /// minutes while it has none. Unset, the built-in ones follow the built-in
+    /// DNS seeds, so that `dns_seed = false` or `dns_seed_hosts` of its own
+    /// still keeps a pool apart ([`NetworkConfig::uses_fixed_seeds`]).
     #[serde(default)]
     pub fixed_seeds: Option<bool>,
     /// Addresses to dial instead of the built-in ones.
@@ -1721,11 +1723,11 @@ pub struct NetworkConfig {
     /// [`DEFAULT_NOSTR_RELAYS`]; an empty list keeps the node off Nostr.
     #[serde(default = "default_nostr_relays")]
     pub nostr_relays: Vec<String>,
-    /// Publish `external_address` on the relays so nodes short of peers can
-    /// dial this one. Only a node with an `external_address`, which its
-    /// operator says is reachable, or an onion service made through the Tor
-    /// control port announces, and an `onion_only` one only through Tor.
-    /// Default true.
+    /// Publish `external_address`, which the operator says is reachable, and
+    /// the onion, I2P and Yggdrasil addresses the node has, on the relays, so
+    /// nodes short of peers can dial this one. Without an IP address in
+    /// `external_address` the node announces only through a Tor proxy, as the
+    /// relays would otherwise see its IP beside those addresses. Default true.
     #[serde(default = "default_nostr_announce")]
     pub nostr_announce: bool,
     /// Outgoing peers the node keeps. While it has fewer, it dials a peer it
@@ -1943,11 +1945,13 @@ impl NetworkConfig {
     }
 
     /// Whether the node falls back on seed nodes by address: as
-    /// `fixed_seeds` says, or when unset, with `dns_seed` on or
-    /// `fixed_seed_addresses` listing some.
+    /// `fixed_seeds` says, or when unset, with `fixed_seed_addresses` listing
+    /// some, or while the node asks the built-in DNS seeds, which name the
+    /// same nodes as the built-in addresses.
     pub fn uses_fixed_seeds(&self) -> bool {
+        let built_in_dns_seeds = self.dns_seed && self.dns_seed_hosts.is_empty();
         self.fixed_seeds
-            .unwrap_or(self.dns_seed || !self.fixed_seed_addresses.is_empty())
+            .unwrap_or(built_in_dns_seeds || !self.fixed_seed_addresses.is_empty())
     }
 
     /// Whether the node announces no clearnet address: `onion_only`, with

@@ -383,8 +383,8 @@ jobs:
           # Both mined on alone in between. They are together again once they
           # share a tip above anything either had when the network came back.
           height_of() { jq -r '.chain_tip_height // 0' 2> /dev/null || echo 0; }
-          a_height=$(curl -s -m 2 "$A_API/chain_info" | height_of)
-          b_height=$(sudo ip netns exec b curl -s -m 2 "$B_API/chain_info" | height_of)
+          a_height=$({ curl -s -m 2 "$A_API/chain_info" || true; } | height_of)
+          b_height=$({ sudo ip netns exec b curl -s -m 2 "$B_API/chain_info" || true; } | height_of)
           goal=$(( (a_height > b_height ? a_height : b_height) + 3 ))
           for attempt in $(seq 1 600); do
             a=$(curl -s -m 2 "$A_API/chain_info" || true)

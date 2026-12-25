@@ -118,7 +118,7 @@ pub(crate) fn is_not_blocked(address: &Multiaddr, blocked_ips: &BlockedIps) -> b
     }
 }
 
-fn has_dns_component(address: &Multiaddr) -> bool {
+pub(crate) fn has_dns_component(address: &Multiaddr) -> bool {
     address.iter().any(|protocol| {
         matches!(
             protocol,

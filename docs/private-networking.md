@@ -175,13 +175,33 @@ IfName: ygg0
 
 Yggdrasil has no firewall of its own. Without one, every computer on it
 reaches each program of yours that listens on IPv6, so let only the P2P port
-in (6886 on chipnet) before you start it:
+in (6886 on chipnet). These rules concern Yggdrasil alone and leave every
+other network of the computer as it is. They load before Yggdrasil starts,
+and it does not start without them:
 
 ```sh
-sudo ufw allow in on ygg0 to any port 6884 proto tcp
-sudo ufw deny in on ygg0
+sudo tee /etc/yggdrasil/firewall.nft > /dev/null <<'END'
+table inet yggdrasil
+delete table inet yggdrasil
+table inet yggdrasil {
+  chain input {
+    type filter hook input priority filter; policy accept;
+    iifname != "ygg0" accept
+    ct state established,related accept
+    meta l4proto ipv6-icmp accept
+    tcp dport 6884 accept
+    drop
+  }
+}
+END
+printf '[Service]\nExecStartPre=+/usr/sbin/nft -f /etc/yggdrasil/firewall.nft\n' |
+  sudo systemctl edit --stdin yggdrasil
 sudo systemctl enable --now yggdrasil
 ```
+
+If the computer already has a firewall that drops what it has no rule for,
+such as `ufw` when it is enabled, open the P2P port in that one too:
+`sudo ufw allow in on ygg0 to any port 6884 proto tcp`.
 
 Then have the node listen on IPv6 too, in `config.toml`:
 
@@ -190,9 +210,10 @@ listen_address = ["/ip4/0.0.0.0/tcp/6884", "/ip6/::/tcp/6884"]
 ```
 
 There is no other setting: the node sees that the computer is on Yggdrasil,
-dials the Yggdrasil addresses of peers, and announces its own to peers and on
-Nostr. Every program on the computer has the same Yggdrasil address, so it
-links your pool node to whatever else you run there.
+dials the Yggdrasil addresses of peers, and announces its own to peers, and on
+Nostr through Tor (recipe 2) or beside an IP address in `external_address`.
+Every program on the computer has the same Yggdrasil address, so it links your
+pool node to whatever else you run there.
 
 For a node that opens no other connection, listen on the Yggdrasil address
 alone, which `sudo yggdrasil -useconffile /etc/yggdrasil/yggdrasil.conf
@@ -238,7 +259,8 @@ dial_peers = ["/dns/pool.<key>.fn/tcp/6884"]
 ```
 
 Only `.fn` names are looked up there, and `/etc/resolv.conf` stays as it is.
-`dns_seed_hosts` takes `.fn` names too.
+`dns_seed_hosts` takes `.fn` names too. It replaces the seeds built into the
+node, by name and by address; `fixed_seeds = true` keeps the addresses.
 
 To give your own node a name, which others then list in their `dial_peers`:
 
@@ -289,7 +311,7 @@ block has three digits, such as `/ip6/201:...`, one over Yggdrasil.
 | A `.fn` peer never connects | Ask its name server: `dig @127.0.0.1 -p 8053 <name>.fn`. No answer: Freedom Names is not running, has no peers yet, or the record lapsed. |
 | I2P or onion peers never connect | `dial_timeout_secs` too low: set 60 or more. |
 | `Nostr is off: this node opens no clearnet connection ...` | An onion- or I2P-only node without `tor_proxy`: add it, or use `dial_peers`. |
-| `Not announcing on Nostr: without a Tor proxy ...` | `onion_only = true` and no Tor: the relays would see your IP beside your onion or I2P address. Set `tor_proxy`, or let the node make its onion service. |
+| `Not announcing on Nostr ...` | No IP address in `external_address` and no Tor: the relays would see your IP beside your onion, I2P or Yggdrasil address. Set `tor_proxy`, let the node make its onion service (recipe 2), or list your public IP address if it is no secret. |
 
 ## Questions
 
@@ -298,9 +320,9 @@ block has three digits, such as `/ip6/201:...`, one over Yggdrasil.
 anyone who dials it anyway. Encrypted Nostr messages (NIP-44, NIP-17
 private messages, NIP-59 gift wraps) are for content meant for one reader;
 an announcement is meant for every reader, so they would hide nothing. What
-needs hiding is your IP from the relay, so a node with a Tor proxy that
-announces no IP address reaches its relays through Tor. A node that only
-reads tells its relays that it is a P2Pool node, nothing more.
+needs hiding is your IP from the relay, so a node that lists no IP address in
+`external_address` announces itself only through Tor. A node that only reads
+tells its relays that it is a P2Pool node, nothing more.
 
 **Can a relay lie?** It can drop an announcement but not forge one: each is
 signed with a key derived from the node's identity. A node also checks the

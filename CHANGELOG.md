@@ -166,8 +166,9 @@ genesis re-pin.
 - One node serves peers on every network at once, under one peer ID: IPv4,
   IPv6, Tor, I2P and Yggdrasil. No share-chain rule or wire change.
   - `[network] listen_address` and `external_address` take one address or a
-    list. An IPv6 address the host cannot use is skipped with a warning when
-    the list has an IPv4 one. All external addresses are announced to peers
+    list, in an environment variable separated by commas. An IPv6 address the
+    host cannot use is skipped with a warning when the list has an IPv4 one.
+    All external addresses are announced to peers
     and on Nostr, and the onion, I2P and Yggdrasil addresses beside them.
     Without `external_address` the node announces the public addresses of its
     host while the host has them, and the first IPv4 and first IPv6 address
@@ -184,7 +185,9 @@ genesis re-pin.
   peer a minute after its start dials the seed nodes at addresses built into
   it (`fixed_seeds`, `fixed_seed_addresses`), DNS seeds are asked again every
   10 minutes while it has none, and an offline node no longer forgets the
-  peers it has reached. `docs/p2p-network.md` lists every way and its setting.
+  peers it has reached. A pool with `dns_seed_hosts` of its own never dials
+  the built-in addresses unless `fixed_seeds = true`. `docs/p2p-network.md`
+  lists every way and its setting.
 - CI runs two nodes that find each other over the real Yggdrasil network
   (`yggdrasil-e2e.yml`) and by a `.fn` name published on the real Freedom
   Names network (`freedom-names-e2e.yml`), as it does for Tor, I2P and Nostr.
@@ -641,12 +644,20 @@ genesis re-pin.
   without `auth_token`, `auth_token` without `auth_user`, an empty one, or a
   token not in the form `p2poolv2_cli gen-auth` prints. Such a node had no
   login at all, which left its own routes open to whoever reached it.
-- A node with a Tor proxy that announces no IP address reaches its Nostr
-  relays through Tor, so no relay sees its IP beside its onion or I2P
-  address. Before, only a node without clearnet connections did. An
-  `onion_only` node that dials IP peers directly now announces itself too.
-  Look-ups go to the relays directly when none answers through Tor, except
-  on a node that opens no clearnet connection of its own.
+- A node that lists no IP address in `external_address` announces itself on
+  Nostr only through a Tor proxy, and without one not at all, so no relay sees
+  its IP beside its onion, I2P or Yggdrasil address. Before, only a node
+  without clearnet connections did. An `onion_only` node that dials IP peers
+  directly now announces itself too. Look-ups go to the relays directly when
+  none answers through Tor, except on a node that opens no clearnet
+  connection of its own.
+- A node tells its peers only the addresses it announces, no longer the ones
+  it listens on. It used to send every peer the private and IPv6 addresses of
+  its host through Identify, also beside an onion `external_address`, unless
+  `onion_only` was set.
+- Docker Compose: the node listens on IPv6 beside IPv4. Take
+  `P2POOL_P2P_HOST=0.0.0.0` out of an older `.env` for that; with it the node
+  listens on that one address, as before.
 - The fork's licence is recorded where tools read it: a root `LICENSE`
   holds the AGPL-3.0 text, every crate's `Cargo.toml` and the Docker images
   say `AGPL-3.0-or-later`, and the fork's own source files carry the
@@ -1012,11 +1023,12 @@ genesis re-pin.
 ### Fixed
 
 - The Admin button asks for the login again instead of showing a bare 401
-  error, and leads to the overview once you are signed in. Every other page
-  that needs the login asks for it too when a person opens it in a browser.
-  Scripts and the web app get the bare 401 as before.
+  error. So does every other page that needs the login when a person opens it
+  in a browser. Scripts and the web app get the bare 401 as before.
 - The Ansible example gave mainnet the API port of chipnet, 46886; it is
   46884.
+- A node that listens on `127.0.0.1` only no longer announces the public
+  address its peers see it come from, where nobody gets in.
 - Stopping a node while a miner's connection was closing could end it with a
   crash (exit code 139 in a container) instead of in order.
 - Through Tor, pool nodes are found by their onion addresses too. Most of
@@ -1310,6 +1322,10 @@ genesis re-pin.
   They answer nobody there now (`403`), as `/out_of_band` did already. To use
   them, set a login (`p2poolv2_cli gen-auth`). A node that only you reach
   needs none: leave `public_dashboard` off, and everything is open to you.
+- An address that names a second host behind the first is never dialed. The
+  node judged the first and connected to the last, so an address from a peer
+  or a Nostr announcement got past `blocked_ips` and the refusal of private
+  addresses.
 - The operator's routes that change something refuse what another website
   makes the operator's browser send (`403`), as the dashboard's form did
   already, unless `cors_allowed` is on. Programs and scripts are not affected.

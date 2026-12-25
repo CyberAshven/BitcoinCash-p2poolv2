@@ -73,6 +73,7 @@ use libp2p::core::transport::{Boxed, Transport};
 use libp2p::dns::tokio::Transport as DnsTransport;
 use libp2p::identify;
 use libp2p::identity::Keypair;
+use libp2p::multiaddr::Protocol;
 use libp2p::ping::Failure;
 use libp2p::request_response::ResponseChannel;
 use libp2p::tcp::Config as TcpConfig;
@@ -173,7 +174,8 @@ const I2P_DIAL_TIMEOUT_SECS: u64 = 60;
 ///
 /// 1. Refused before anything is dialed or resolved: an address on a network
 ///    the node does not dial (`address_filter::Reachable`: `onlynet`, onion
-///    only with a Tor proxy, and Yggdrasil only while this host is on it); a
+///    only with a Tor proxy, and Yggdrasil only while this host is on it), or
+///    that names a second host behind the first, which TCP would dial; a
 ///    `/dns`, `/dns4`, `/dns6` or `/dnsaddr` address that is not a
 ///    configured dial_peer, so hostnames learned from peers (Kademlia) are
 ///    never resolved or dialed; and an IP on the blocklist, for the dials
@@ -381,8 +383,16 @@ struct Node {
     /// Whether the node advertises a Yggdrasil address it listens on: it
     /// dials Yggdrasil peers and is not `onion_only`.
     announces_yggdrasil: bool,
-    /// Cached TCP listen port extracted from config
+    /// The TCP port of the main listen address, to which Tor and the I2P
+    /// router forward (`address_filter::main_listen_address`), or None until
+    /// the system has chosen one for port 0.
     listen_port: Option<u16>,
+    /// Whether one of the `listen_address` entries is IPv4: the main one then
+    /// is.
+    listens_on_ipv4: bool,
+    /// The `listen_address` entries where peers from other computers get in:
+    /// those not on loopback.
+    open_listen_addresses: Vec<Multiaddr>,
     /// Whether kademlia bootstrap has been triggered at least once
     has_bootstrapped_kad: bool,
     /// DNS seeds to ask while the node has no peer, or None when disabled in
@@ -600,7 +610,7 @@ impl Node {
                 }
             }
             info!(
-                "Onion-only: this node announces only {announced} addresses, takes none from peers' observations and hides its listen addresses"
+                "Onion-only: this node announces only {announced} addresses and takes none from peers' observations"
             );
         }
         if config.network.proxy_clearnet {
@@ -628,6 +638,7 @@ impl Node {
             .listen_address
             .iter()
             .any(|address| address.starts_with("/ip4/"));
+        let mut open_listen_addresses = Vec::with_capacity(config.network.listen_address.len());
         for listen_address in &config.network.listen_address {
             let address: Multiaddr = match listen_address.parse() {
                 Ok(address) => address,
@@ -636,8 +647,13 @@ impl Node {
                     return Err(format!("Invalid listen address {listen_address}: {error}").into());
                 }
             };
-            match swarm.listen_on(address) {
-                Ok(_) => info!("Node listening on {listen_address}"),
+            match swarm.listen_on(address.clone()) {
+                Ok(_) => {
+                    info!("Node listening on {listen_address}");
+                    if !address_filter::is_loopback(&address) {
+                        open_listen_addresses.push(address);
+                    }
+                }
                 // So that one list serves hosts with and without IPv6.
                 Err(error) if listens_on_ipv4 && listen_address.starts_with("/ip6/") => {
                     warn!("Not listening on {listen_address}, only on IPv4: {error}");
@@ -674,7 +690,7 @@ impl Node {
         };
         if dns_seeds.is_none() {
             info!(
-                "No DNS seeds for this network; finding peers through dial_peers, Nostr and saved peers"
+                "No DNS seeds to ask; finding peers through dial_peers, saved peers, Nostr and built-in addresses, those that are on"
             );
         }
 
@@ -729,6 +745,8 @@ impl Node {
             yggdrasil,
             announces_yggdrasil,
             listen_port,
+            listens_on_ipv4,
+            open_listen_addresses,
             has_bootstrapped_kad: false,
             dns_seeds,
             fixed_seeds,
@@ -908,7 +926,9 @@ impl Node {
     /// (`onion_only`), as Bitcoin Cash Node with -discover=0, or `onlynet`
     /// leaves its network out.
     fn listen_address_up(&mut self, address: Multiaddr) {
+        let is_ipv4 = matches!(address.iter().next(), Some(Protocol::Ip4(_)));
         if self.listen_port.is_none()
+            && is_ipv4 == self.listens_on_ipv4
             && let Some(port) = address_filter::extract_tcp_port(&address)
         {
             info!("Resolved actual listen port: {port}");
@@ -1540,20 +1560,25 @@ impl Node {
 
     /// Attempts to derive and confirm an external address from an identify
     /// observation: the observed IP with the port this node listens on at
-    /// that IP version, the first of each version. An onion-only node takes
-    /// none: the IP a peer saw is the one it hides. Nor does one with
-    /// `proxy_clearnet`: the peers it dials see a Tor exit.
+    /// that IP version, the first of each version. It takes none of a version
+    /// it does not listen on or only on loopback, where no peer gets in. An
+    /// onion-only node takes none: the IP a peer saw is the one it hides. Nor
+    /// does one with `proxy_clearnet`: the peers it dials see a Tor exit.
     fn try_confirm_external_address(&mut self, observed_addr: &Multiaddr) {
         if self.has_configured_external_address || self.onion_only || self.proxy_clearnet {
             return;
         }
-        let Some(listen_port) = self
-            .swarm
-            .listeners()
-            .find(|listener| address_filter::is_same_ip_version(listener, observed_addr))
-            .and_then(address_filter::extract_tcp_port)
-        else {
-            debug!("Peer observed us as {observed_addr}, where this node does not listen");
+        let is_same_version =
+            |address: &&Multiaddr| address_filter::is_same_ip_version(address, observed_addr);
+        let open_address = self.open_listen_addresses.iter().find(is_same_version);
+        let Some(listen_port) = open_address.and_then(|address| {
+            address_filter::extract_tcp_port(address).or_else(|| {
+                // Port 0: the system chose one, which the listener names.
+                let mut listeners = self.swarm.listeners();
+                address_filter::extract_tcp_port(listeners.find(is_same_version)?)
+            })
+        }) else {
+            debug!("Peer observed us as {observed_addr}, where no peer gets in");
             return;
         };
         let Some(external_addr) =
@@ -1720,12 +1745,14 @@ mod tests {
     use super::ChainStoreHandle;
     use super::P2PoolBehaviourEvent;
     use super::address_filter::{extract_tcp_port, is_same_ip_version};
+    use super::base_transport;
     use super::connection_close_cause;
     use super::connection_tracker::BlockedIps;
     use super::dns_or_tcp_transport;
     use super::is_decrypt_error;
     use super::outgoing_peer_target::OutgoingPeerTarget;
     use super::peer_book;
+    use super::yggdrasil::Yggdrasil;
     use crate::config::{
         ApiConfig, BitcoinCashNetwork, Chain, Config, ElectrumConfig, LoggingConfig, NetworkConfig,
         PeerNetwork, StoreConfig, StratumConfig,
@@ -2065,6 +2092,14 @@ mod tests {
         })
         .await
         .expect("the node listens on all its addresses");
+        node
+    }
+
+    /// A `listening_node` whose loopback addresses count as open to peers from
+    /// other computers, so that no test has to open a port.
+    async fn visited_node(config: Config) -> Node {
+        let mut node = listening_node(config).await;
+        node.open_listen_addresses = node.swarm.listeners().cloned().collect();
         node
     }
 
@@ -2603,7 +2638,7 @@ mod tests {
             let mut config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
             config.network.onion_only = onion_only;
 
-            let mut observed_node = listening_node(config.clone()).await;
+            let mut observed_node = visited_node(config.clone()).await;
             observed_node.try_confirm_external_address(&observed);
 
             let mut routable_node = build_test_node(config);
@@ -2622,10 +2657,11 @@ mod tests {
     }
 
     /// End to end on loopback: B dials A and reads A's addresses from
-    /// Identify. An onion-only A sends its onion address alone; any other
-    /// node sends its listen address too.
+    /// Identify. A sends the address it announces alone, not the ones it
+    /// listens on, `onion_only` or not: with an onion `external_address` they
+    /// would name the host behind it.
     #[tokio::test]
-    async fn an_onion_only_node_sends_only_its_onion_address_through_identify() {
+    async fn a_node_sends_only_what_it_announces_through_identify() {
         let onion: Multiaddr = format!("/onion3/{TOR_PROJECT_ONION}:6884").parse().unwrap();
         for onion_only in [false, true] {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -2661,12 +2697,10 @@ mod tests {
             .await
             .expect("B never identified A");
 
-            assert!(sent.contains(&onion), "{sent:?}");
-            let listen_address: Multiaddr = address_a.parse().unwrap();
             assert_eq!(
-                sent.contains(&listen_address),
-                !onion_only,
-                "onion_only {onion_only}: {sent:?}"
+                sent,
+                std::slice::from_ref(&onion),
+                "onion_only {onion_only}"
             );
         }
     }
@@ -2750,7 +2784,7 @@ mod tests {
         let mut config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
         config.network.tor_proxy = Some("127.0.0.1:9050".to_string());
         config.network.proxy_clearnet = true;
-        let mut node = listening_node(config).await;
+        let mut node = visited_node(config).await;
         let observed: Multiaddr = "/ip4/93.184.216.34/tcp/54321".parse().unwrap();
         node.try_confirm_external_address(&observed);
         assert_eq!(node.swarm.external_addresses().count(), 0);
@@ -2868,6 +2902,39 @@ mod tests {
                 .is_err(),
             "No TCP connection should reach a blocked IP, dial error: {dial_error}"
         );
+    }
+
+    /// TCP connects to the last IP address of what it is given. Named behind
+    /// a Yggdrasil address, a clearnet host would learn the IP and the peer ID
+    /// of a node that opens no clearnet connection.
+    #[tokio::test]
+    async fn a_host_behind_a_yggdrasil_address_is_refused_before_connecting() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let network = NetworkConfig {
+            onlynet: Some(vec![PeerNetwork::Yggdrasil]),
+            ..NetworkConfig::default()
+        };
+        let mut transport = base_transport(
+            TcpConfig::default(),
+            &network,
+            BlockedIps::default(),
+            None,
+            None,
+            Yggdrasil::new(true),
+        );
+        let dial_opts = TransportDialOpts {
+            role: Endpoint::Dialer,
+            port_use: PortUse::New,
+        };
+
+        let address: Multiaddr = format!("/ip6/201:2345:6789::1/tcp/1/ip4/127.0.0.1/tcp/{port}")
+            .parse()
+            .unwrap();
+        assert!(matches!(
+            transport.dial(address, dial_opts),
+            Err(TransportError::MultiaddrNotSupported(_))
+        ));
     }
 
     /// A peer that accepts TCP but never answers the protocol handshake
@@ -3035,7 +3102,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_try_confirm_from_routable_observation() {
-        let mut node = listening_node(build_test_config("/ip4/127.0.0.1/tcp/0", None)).await;
+        let mut node = visited_node(build_test_config("/ip4/127.0.0.1/tcp/0", None)).await;
 
         let observed: libp2p::Multiaddr = "/ip4/93.184.216.34/tcp/54321".parse().unwrap();
         node.try_confirm_external_address(&observed);
@@ -3048,7 +3115,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_try_confirm_ignores_private_observation() {
-        let mut node = listening_node(build_test_config("/ip4/127.0.0.1/tcp/0", None)).await;
+        let mut node = visited_node(build_test_config("/ip4/127.0.0.1/tcp/0", None)).await;
 
         let observed: libp2p::Multiaddr = "/ip4/192.168.1.1/tcp/54321".parse().unwrap();
         node.try_confirm_external_address(&observed);
@@ -3060,7 +3127,7 @@ mod tests {
     async fn test_try_confirm_noop_with_a_configured_address() {
         let configured = "/ip4/203.0.113.5/tcp/7003";
         let config = build_test_config("/ip4/127.0.0.1/tcp/0", Some(configured.to_string()));
-        let mut node = listening_node(config).await;
+        let mut node = visited_node(config).await;
 
         let observed: libp2p::Multiaddr = "/ip4/93.184.216.34/tcp/54321".parse().unwrap();
         node.try_confirm_external_address(&observed);
@@ -3076,6 +3143,7 @@ mod tests {
     async fn test_try_confirm_noop_when_no_listen_port() {
         let config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
         let mut node = build_test_node(config);
+        node.open_listen_addresses = vec!["/ip4/0.0.0.0/tcp/0".parse().unwrap()];
         assert_eq!(node.swarm.listeners().count(), 0);
 
         let observed: libp2p::Multiaddr = "/ip4/93.184.216.34/tcp/54321".parse().unwrap();
@@ -3088,12 +3156,41 @@ mod tests {
     /// a peer saw it come from.
     #[tokio::test]
     async fn an_observed_address_counts_only_where_the_node_listens() {
-        let mut node = listening_node(build_test_config("/ip4/127.0.0.1/tcp/0", None)).await;
+        let mut node = visited_node(build_test_config("/ip4/127.0.0.1/tcp/0", None)).await;
 
         let observed: Multiaddr = "/ip6/2001:4860:4860::8888/tcp/50002".parse().unwrap();
         node.try_confirm_external_address(&observed);
 
         assert!(external_addresses(&node).is_empty());
+    }
+
+    /// Only this computer gets in on loopback, so a node that listens there
+    /// alone has no public address to announce.
+    #[tokio::test]
+    async fn an_observed_address_does_not_count_on_loopback() {
+        let mut node = listening_node(build_test_config("/ip4/127.0.0.1/tcp/0", None)).await;
+
+        let observed: Multiaddr = "/ip4/93.184.216.34/tcp/54321".parse().unwrap();
+        node.try_confirm_external_address(&observed);
+
+        assert!(external_addresses(&node).is_empty());
+    }
+
+    /// With one port for Tor on loopback and another for everybody, peers are
+    /// told the second.
+    #[tokio::test]
+    async fn an_observed_address_gets_the_port_open_to_peers() {
+        let mut config = build_test_config("/ip4/127.0.0.1/tcp/0", None);
+        let everybody = "/ip4/0.0.0.0/tcp/0".to_string();
+        config.network.listen_address.push(everybody.clone());
+        let mut node = listening_node(config).await;
+        assert_eq!(node.open_listen_addresses, [everybody.parse().unwrap()]);
+
+        node.open_listen_addresses = vec!["/ip4/0.0.0.0/tcp/6884".parse().unwrap()];
+        node.try_confirm_external_address(&"/ip4/93.184.216.34/tcp/54321".parse().unwrap());
+
+        let expected: Multiaddr = "/ip4/93.184.216.34/tcp/6884".parse().unwrap();
+        assert_eq!(external_addresses(&node), [expected]);
     }
 
     #[tokio::test]
@@ -3106,6 +3203,33 @@ mod tests {
             .unwrap();
 
         assert_eq!(node.listen_port, Some(45678));
+    }
+
+    /// Tor and the I2P router forward to the IPv4 listen address, so its port
+    /// is the one to know, also when the IPv6 one comes up first.
+    #[tokio::test]
+    async fn port_zero_in_a_list_resolves_to_the_port_of_the_ipv4_address() {
+        let mut config = build_test_config("/ip6/::1/tcp/0", None);
+        let listen_addresses = &mut config.network.listen_address;
+        listen_addresses.push("/ip4/127.0.0.1/tcp/0".to_string());
+        let mut node = build_test_node(config);
+
+        node.handle_swarm_event(listening_on("/ip6/::1/tcp/45677"))
+            .unwrap();
+        assert_eq!(node.listen_port, None);
+
+        node.handle_swarm_event(listening_on("/ip4/127.0.0.1/tcp/45678"))
+            .unwrap();
+        assert_eq!(node.listen_port, Some(45678));
+    }
+
+    #[tokio::test]
+    async fn port_zero_resolves_on_a_node_that_listens_on_ipv6_only() {
+        let mut node = build_test_node(build_test_config("/ip6/::1/tcp/0", None));
+
+        node.handle_swarm_event(listening_on("/ip6/::1/tcp/45677"))
+            .unwrap();
+        assert_eq!(node.listen_port, Some(45677));
     }
 
     /// A public address the host gets while the node runs is announced for
@@ -3506,7 +3630,7 @@ mod tests {
             .network
             .listen_address
             .push("/ip6/::1/tcp/0".to_string());
-        let mut node = listening_node(config).await;
+        let mut node = visited_node(config).await;
         for observed in [
             "/ip4/93.184.216.34/tcp/50000",
             "/ip4/93.184.216.35/tcp/50001",

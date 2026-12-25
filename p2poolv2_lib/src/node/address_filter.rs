@@ -131,6 +131,27 @@ pub(crate) fn is_same_ip_version(one: &Multiaddr, other: &Multiaddr) -> bool {
         )
 }
 
+/// Whether `address` names one host: its first component does, and only a TCP
+/// port and a peer ID follow. The TCP transport connects to the last IP
+/// address in what it is given, so a second host would be the one dialed while
+/// the first is the one judged.
+fn names_one_host(address: &Multiaddr) -> bool {
+    address
+        .iter()
+        .skip(1)
+        .all(|protocol| matches!(protocol, Protocol::Tcp(_) | Protocol::P2p(_)))
+}
+
+/// Whether `address` begins with a loopback IP address, where only this
+/// computer gets in.
+pub(crate) fn is_loopback(address: &Multiaddr) -> bool {
+    match address.iter().next() {
+        Some(Protocol::Ip4(ip)) => ip.is_loopback(),
+        Some(Protocol::Ip6(ip)) => ip.is_loopback(),
+        _ => false,
+    }
+}
+
 /// `addresses` with at most one left in each network group, chosen at random,
 /// so that whoever names a peer's addresses cannot turn one dial into many
 /// connections to the same host. Those without a group stay: loopback and
@@ -217,8 +238,12 @@ impl Reachable {
     /// component. An address in `200::/7` is Yggdrasil's, any other IPv6
     /// address clearnet. A host name is clearnet: `/dns4` is IPv4, `/dns6`
     /// IPv6, and `/dns` or `/dnsaddr` either; a `.fn` name the node looks up
-    /// itself may be on Yggdrasil as well. No other address is dialable.
+    /// itself may be on Yggdrasil as well. No other address is dialable, and
+    /// none that names a second host behind the first (`names_one_host`).
     pub(crate) fn allows(self, address: &Multiaddr) -> bool {
+        if !names_one_host(address) {
+            return false;
+        }
         match address.iter().next() {
             Some(Protocol::Ip4(_) | Protocol::Dns4(_)) => self.ipv4,
             Some(Protocol::Ip6(ip)) if yggdrasil::is_yggdrasil_ip(&ip) => self.yggdrasil,
@@ -658,6 +683,26 @@ mod tests {
         .with_yggdrasil(true);
         assert!(!ygg_no_fn.allows(&dns_fn));
         assert!(!ygg_no_fn.allows(&dns6_fn));
+    }
+
+    /// The TCP transport would connect to the second IP address of these.
+    #[test]
+    fn an_address_with_a_second_host_behind_the_first_is_not_dialed() {
+        let peer = libp2p::PeerId::random();
+        let on_every_network =
+            Reachable::from_config(&NetworkConfig::default()).with_yggdrasil(true);
+        for (first, second) in [
+            ("/ip6/201:2345:6789::1/tcp/1", "/ip4/8.8.8.8/tcp/6884"),
+            ("/ip4/8.8.8.8/tcp/1", "/ip4/192.168.1.1/tcp/80"),
+            ("/ip4/8.8.8.8/tcp/1", "/ip6/2001:4860:4860::8888/tcp/6884"),
+            ("/dns4/pool.example.com/tcp/1", "/ip4/127.0.0.1/tcp/6884"),
+        ] {
+            let alone: Multiaddr = format!("{first}/p2p/{peer}").parse().unwrap();
+            let both: Multiaddr = format!("{first}{second}/p2p/{peer}").parse().unwrap();
+            assert!(on_every_network.allows(&alone), "{alone}");
+            assert!(!on_every_network.allows(&both), "{both}");
+            assert!(!is_reachable(&both, on_every_network), "{both}");
+        }
     }
 
     fn addresses(texts: &[&str]) -> Vec<Multiaddr> {

@@ -565,8 +565,8 @@ pub(crate) struct NostrSeeds {
     pub(crate) tag: String,
     pub(crate) keys: Keypair,
     pub(crate) own_peer: PeerId,
-    /// Whether this node announces at all: `nostr_announce` is on, and an
-    /// onion-only node reaches the relays through Tor.
+    /// Whether this node announces at all: `nostr_announce` is on, and it
+    /// announces an IP address or can reach the relays through Tor.
     pub(crate) announces: bool,
     /// This node's addresses, each ending in its peer ID; empty when it does
     /// not announce.
@@ -592,11 +592,9 @@ pub(crate) struct NostrSeeds {
     /// None to reach them directly.
     relay_proxy: Option<OnionProxy>,
     /// Whether a look-up may reach the relays directly when it cannot through
-    /// the proxy: on a node that opens clearnet connections of its own.
+    /// the proxy: on a node that opens clearnet connections of its own. An
+    /// announcement never does.
     looks_up_directly: bool,
-    /// Whether an announcement may while there is no proxy: not on an
-    /// onion-only node either.
-    announces_directly: bool,
 }
 
 impl NostrSeeds {
@@ -638,7 +636,7 @@ impl NostrSeeds {
         };
         match proxy.get() {
             None if !directly => Err(
-                "this node reaches its relays only through Tor, and the Tor control port has not made its onion service yet",
+                "it goes to the relays only through Tor, and the Tor control port has not made this node's onion service yet",
             ),
             route => Ok(route),
         }
@@ -649,9 +647,11 @@ impl NostrSeeds {
         self.relay_route(self.looks_up_directly)
     }
 
-    /// How an announcement reaches the relays now.
+    /// How an announcement reaches the relays now: never directly while it
+    /// waits for the proxy, as the relays would see the IP of this node beside
+    /// the onion, I2P or Yggdrasil addresses it announces.
     pub(crate) fn announce_route(&self) -> Result<Option<String>, &'static str> {
-        self.relay_route(self.announces_directly)
+        self.relay_route(false)
     }
 
     /// What every relay holds under this network's tag, asked through `proxy`
@@ -798,7 +798,6 @@ pub(crate) fn for_visitor(
         onion_proxy: Some(onion_proxy.clone()),
         relay_proxy: Some(onion_proxy),
         looks_up_directly: false,
-        announces_directly: false,
     })
 }
 
@@ -808,8 +807,8 @@ pub(crate) fn for_visitor(
 /// proxy the node dials onion peers through, None when it never can. A node
 /// that opens no clearnet connection of its own, or announces no IP address,
 /// reaches the relays through it: directly, they would see its IP beside its
-/// onion address. The first stays off Nostr without a proxy, and an
-/// onion-only node announces nothing without one.
+/// onion address. Without a proxy the first stays off Nostr, and the second
+/// announces nothing.
 pub(crate) fn from_config(
     config: &crate::config::Config,
     node_key: &libp2p::identity::Keypair,
@@ -839,7 +838,8 @@ pub(crate) fn from_config(
     let announces_an_ip = external_addresses
         .iter()
         .any(|address| !address_filter::is_overlay(address));
-    let relay_proxy = if dials_directly && announces_an_ip {
+    let announces_directly = dials_directly && announces_an_ip;
+    let relay_proxy = if announces_directly {
         None
     } else {
         onion_proxy.cloned()
@@ -856,13 +856,12 @@ pub(crate) fn from_config(
             config.stratum.network == bitcoin::Network::Regtest,
         ),
     };
-    let onion_only = config.network.announces_no_clearnet();
-    if config.network.nostr_announce && onion_only && relay_proxy.is_none() {
+    let announces = config.network.nostr_announce && (announces_directly || relay_proxy.is_some());
+    if config.network.nostr_announce && !announces {
         info!(
-            "Not announcing on Nostr: without a Tor proxy the relays would see the IP of this onion-only node beside its onion or I2P address"
+            "Not announcing on Nostr: external_address lists no IP address, and without a Tor proxy the relays would see this node's IP beside its onion, I2P or Yggdrasil address"
         );
     }
-    let announces = config.network.nostr_announce && (!onion_only || relay_proxy.is_some());
     let announce = if announces {
         external_addresses
             .into_iter()
@@ -885,7 +884,6 @@ pub(crate) fn from_config(
         onion_proxy: onion_proxy.cloned(),
         relay_proxy,
         looks_up_directly: dials_directly,
-        announces_directly: dials_directly && !onion_only,
     }))
 }
 
@@ -943,7 +941,7 @@ pub(crate) fn spawn_announcer(
             let proxy = match seeds.announce_route() {
                 Ok(proxy) => proxy,
                 Err(why) => {
-                    debug!("Nostr announcement skipped: {why}");
+                    info!("Not announcing on Nostr now: {why}");
                     continue;
                 }
             };

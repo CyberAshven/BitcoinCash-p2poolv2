@@ -71,6 +71,15 @@ impl FixedSeeds {
                     })
                     .ok()
             })
+            .filter(|address| {
+                let is_name = dial_filter::has_dns_component(address);
+                if is_name {
+                    warn!(
+                        "Ignoring fixed_seed_addresses entry '{address}', a host name: list names in dns_seed_hosts or dial_peers"
+                    );
+                }
+                !is_name
+            })
             .collect();
         (!addresses.is_empty()).then_some(Self { addresses })
     }
@@ -141,6 +150,17 @@ mod tests {
         assert_eq!(
             seeds.addresses,
             vec!["/ip4/203.0.113.10/tcp/6886".parse().unwrap()]
+        );
+    }
+
+    /// The transport resolves only the names in `dial_peers`.
+    #[test]
+    fn a_host_name_is_no_seed_address() {
+        let configured = ["/dns4/seed.example.org/tcp/6886".to_string()];
+        let chipnet = Some(BitcoinCashNetwork::Chipnet);
+        assert_eq!(
+            FixedSeeds::for_chain(Chain::BitcoinCash, chipnet, &configured),
+            None
         );
     }
 

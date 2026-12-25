@@ -8,6 +8,7 @@
 # chipnet run the same rules; only the network switch differs.
 
 [network]
+# Under compose, P2POOL_P2P_HOST and P2POOL_P2P_PORT in docker/.env decide this.
 listen_address = ["/ip4/0.0.0.0/tcp/6884", "/ip6/::/tcp/6884"]
 # Share chain peers to dial at startup and keep reconnecting to, as
 # "/ip4/<address>/tcp/<port>". Mainnet and chipnet have a DNS seed
@@ -19,9 +20,10 @@ dial_peers = []
 # dns_seed = true
 # While the node has no peer it also asks the DNS seeds, every 10 minutes, and
 # a minute after its start dials the seed addresses built into it, which need
-# no DNS. dns_seed = false turns both off, fixed_seeds = false only the
-# built-in addresses; fixed_seed_addresses replaces them, onion, I2P and
-# Yggdrasil addresses included.
+# no DNS. dns_seed = false turns both off, dns_seed_hosts of your own the
+# built-in addresses too, and fixed_seeds decides when set.
+# fixed_seed_addresses replaces them, onion, I2P and Yggdrasil addresses
+# included, but takes no host names.
 # fixed_seeds = true
 # fixed_seed_addresses = ["/ip4/203.0.113.1/tcp/6884"]
 max_pending_incoming = 10

@@ -33,7 +33,7 @@ specific to P2Poolv2 except the protocol strings of section 2.
 | Identity | libp2p peer ID | ed25519 key pair, kept across restarts unless `ephemeral_node_key` | `lib/node/node_key.rs:7`, `:38`, `Keypair::generate_ed25519` |
 | Connection limits | (no wire protocol) | Section 8 | `lib/node/behaviour/mod.rs:136`-`142`, `connection_limits` |
 | Kademlia | `<prefix>/kad/1.0.0` (section 2.5) | Server mode, in-memory store, 60 s query timeout; used only to find peers | `lib/node/behaviour/mod.rs:115`-`124`, `KADEMLIA_QUERY_TIMEOUT_SECS` |
-| Identify | `/ipfs/id/1.0.0`, `/ipfs/id/push/1.0.0` | Protocol version is the network prologue; agent version `p2poolv2/<crate version>+<commit>` (`VERSION`, `lib/lib.rs`); listen address changes pushed; an exchange every 5 min; answers of 100 peers cached | `lib/node/behaviour/mod.rs:126`-`134`; `identify_config`, `IDENTIFY_INTERVAL_SECS` and `IDENTIFY_CACHE_SIZE` there |
+| Identify | `/ipfs/id/1.0.0`, `/ipfs/id/push/1.0.0` | Protocol version is the network prologue; agent version `p2poolv2/<crate version>+<commit>` (`VERSION`, `lib/lib.rs`); only the addresses the node announces, never its listen addresses, with changes pushed; an exchange every 5 min; answers of 100 peers cached | `lib/node/behaviour/mod.rs:126`-`134`; `identify_config`, `IDENTIFY_INTERVAL_SECS` and `IDENTIFY_CACHE_SIZE` there |
 | Ping | `/ipfs/ping/1.0.0` | Every 30 s, 20 s timeout | `lib/node/behaviour/mod.rs:28`, `PING_INTERVAL_SECS`; `ping_config` and `PING_TIMEOUT_SECS` there |
 | Request-response | `<prefix>/1.1.0` (section 2.5) | One request and one response per stream; 10 s timeout; 100 concurrent streams per connection | `lib/node/behaviour/mod.rs:195`-`207`; `request_response_config`, `REQUEST_TIMEOUT_SECS` and `MAX_CONCURRENT_REQUEST_STREAMS` there |
 
@@ -318,11 +318,16 @@ peer, on several networks: a reader uses the ones it can reach.
 
 After the first Identify exchange, the reference node starts a Kademlia
 bootstrap (`attempt_kademlia_bootstrap`, `lib/node/mod.rs:1529`). It adds
-each peer's reachable Identify listen addresses to Kademlia and to its book
-of candidate peers (`lib/node/mod.rs:1497`-`1515`). Kademlia is used for
-routing only; the node stores no records in it. A compatible peer SHOULD
-support Identify, which is how reference nodes learn its listen addresses,
-and MAY support Kademlia.
+each peer's reachable Identify `listenAddrs` to Kademlia and to its book
+of candidate peers (`lib/node/mod.rs:1497`-`1515`). In its own Identify
+messages it lists there only the addresses it announces: `external_address`,
+the onion, I2P and Yggdrasil addresses it has, and unless `onion_only` a
+public address of its host or the one its peers see. It never lists what it
+listens on (`with_hide_listen_addrs`, `identify_config`), such as a private
+address or `0.0.0.0`. Kademlia is used for routing only; the node stores no
+records in it. A compatible peer SHOULD support Identify, which is how
+reference nodes learn the addresses it can be dialed at, and MAY support
+Kademlia.
 
 ## 4. Connection sequence
 

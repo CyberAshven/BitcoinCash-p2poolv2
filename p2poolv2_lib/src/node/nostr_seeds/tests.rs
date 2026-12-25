@@ -50,7 +50,6 @@ fn seeds(own: &libp2p::identity::Keypair, relays: Vec<String>, accept_local: boo
         onion_proxy: None,
         relay_proxy: None,
         looks_up_directly: true,
-        announces_directly: true,
     }
 }
 
@@ -782,6 +781,40 @@ async fn a_node_with_only_an_onion_address_announces_through_tor() {
     let request = tor.next_request().await;
     announcer.abort();
     assert_eq!(request.host, "relay.invalid".as_bytes());
+}
+
+/// The Yggdrasil or I2P address of a host is there before Tor has made the
+/// onion service, or without any Tor. Announced directly, a relay would see
+/// the IP of the node beside it, and beside the onion address that follows
+/// under the same key.
+#[test]
+fn a_node_that_announces_no_ip_never_announces_directly() {
+    let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
+    config.network.external_address = vec![];
+    assert!(config.network.dials_clearnet_directly());
+    let key = node_key();
+    let protocol = "/p2pool/test/sample/1.0.0";
+    let yggdrasil: Multiaddr = "/ip6/201:2345:6789::1/tcp/6884".parse().unwrap();
+
+    let onion_proxy = OnionProxy::new(None);
+    let waits_for_tor = from_config(&config, &key, protocol, Some(&onion_proxy))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        waits_for_tor.addresses(std::slice::from_ref(&yggdrasil)),
+        [with_peer(yggdrasil.clone(), key.public().to_peer_id())]
+    );
+    assert!(waits_for_tor.announce_route().is_err());
+    assert_eq!(waits_for_tor.look_up_route(), Ok(None));
+    assert!(onion_proxy.set_if_unset("127.0.0.1:9050"));
+    let through_tor = Ok(Some("127.0.0.1:9050".to_string()));
+    assert_eq!(waits_for_tor.announce_route(), through_tor);
+
+    config.network.external_address =
+        vec!["/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884".to_string()];
+    let without_tor = from_config(&config, &key, protocol, None).unwrap().unwrap();
+    assert!(without_tor.addresses(&[yggdrasil]).is_empty());
+    assert_eq!(without_tor.look_up_route(), Ok(None));
 }
 
 /// An announced IP address is in the open, so such a node reaches every relay

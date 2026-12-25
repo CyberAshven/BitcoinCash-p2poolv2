@@ -320,6 +320,23 @@ fn env_override_reaches_the_network_listen_address() {
     );
 }
 
+/// An environment variable is one string, so its addresses are separated by
+/// commas.
+#[test]
+fn env_override_lists_several_listen_addresses() {
+    with_var(
+        "P2POOL_NETWORK__LISTEN_ADDRESS",
+        Some("/ip4/0.0.0.0/tcp/6884,/ip6/::/tcp/6884"),
+        || {
+            let config = Config::load("../config.sample.toml").unwrap();
+            assert_eq!(
+                config.network.listen_address,
+                vec!["/ip4/0.0.0.0/tcp/6884", "/ip6/::/tcp/6884"]
+            );
+        },
+    );
+}
+
 /// dial_peers is optional, so it can be commented out of the config and
 /// the node relies on DNS seeds alone.
 #[test]
@@ -613,7 +630,7 @@ fn env_overrides_used_by_docker_compose_all_apply() {
             ("P2POOL_API__PORT", Some("46884")),
             (
                 "P2POOL_NETWORK__LISTEN_ADDRESS",
-                Some("/ip4/0.0.0.0/tcp/6884"),
+                Some("/ip4/0.0.0.0/tcp/6885,/ip6/::/tcp/6885"),
             ),
         ],
         || {
@@ -627,7 +644,10 @@ fn env_overrides_used_by_docker_compose_all_apply() {
             assert_eq!(config.store.path, "/p2poolv2/data/regtest");
             assert_eq!(config.stratum.sv2_port, Some(3336));
             assert_eq!(config.api.port, 46884);
-            assert_eq!(config.network.listen_address, vec!["/ip4/0.0.0.0/tcp/6884"]);
+            assert_eq!(
+                config.network.listen_address,
+                ["/ip4/0.0.0.0/tcp/6885", "/ip6/::/tcp/6885"]
+            );
         },
     );
 }
@@ -1186,20 +1206,24 @@ fn a_missing_listen_address_is_refused() {
     assert!(error.contains("listen_address"), "{error}");
 }
 
-/// The built-in seed addresses follow `dns_seed`, so a pool kept apart with
-/// `dns_seed = false` stays apart; the operator's own addresses are used, and
-/// `fixed_seeds` decides when set.
+/// The built-in seed addresses follow the built-in DNS seeds, so a pool kept
+/// apart with `dns_seed = false` or DNS seeds of its own stays apart; the
+/// operator's own addresses are used, and `fixed_seeds` decides when set.
 #[test]
 fn seed_addresses_are_used_as_dns_seed_says_unless_set() {
-    for (dns_seed, addresses, fixed_seeds, expected) in [
-        (true, vec![], None, true),
-        (false, vec![], None, false),
-        (false, vec!["/ip4/203.0.113.1/tcp/6886"], None, true),
-        (true, vec![], Some(false), false),
-        (false, vec![], Some(true), true),
+    let own_address = "/ip4/203.0.113.1/tcp/6886";
+    for (dns_seed, own_dns_seeds, addresses, fixed_seeds, expected) in [
+        (true, vec![], vec![], None, true),
+        (false, vec![], vec![], None, false),
+        (true, vec!["seed.example.org"], vec![], None, false),
+        (true, vec!["seed.example.org"], vec![], Some(true), true),
+        (false, vec![], vec![own_address], None, true),
+        (true, vec![], vec![], Some(false), false),
+        (false, vec![], vec![], Some(true), true),
     ] {
         let network = NetworkConfig {
             dns_seed,
+            dns_seed_hosts: own_dns_seeds.iter().map(ToString::to_string).collect(),
             fixed_seed_addresses: addresses.iter().map(ToString::to_string).collect(),
             fixed_seeds,
             ..NetworkConfig::default()
@@ -1207,7 +1231,7 @@ fn seed_addresses_are_used_as_dns_seed_says_unless_set() {
         assert_eq!(
             network.uses_fixed_seeds(),
             expected,
-            "dns_seed {dns_seed}, addresses {addresses:?}, fixed_seeds {fixed_seeds:?}"
+            "dns_seed {dns_seed}, dns_seed_hosts {own_dns_seeds:?}, addresses {addresses:?}, fixed_seeds {fixed_seeds:?}"
         );
     }
 }

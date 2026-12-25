@@ -69,9 +69,8 @@ listen_address = ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
 # listen_i2p = true
 # Announce this node only as an onion service or I2P destination: peers
 # learn only an /onion3 or /garlic32 external_address, or the ones
-# listen_onion and listen_i2p make. The node then takes no
-# address from what peers observe, never makes a listen address its
-# external one and sends no listen addresses through Identify; an IP
+# listen_onion and listen_i2p make. The node then takes no address from what
+# peers observe and never makes a listen address its external one; an IP
 # external_address stops it at start. It announces on Nostr only through
 # Tor (tor_proxy, or the onion service listen_onion makes): a relay reached
 # directly would see its IP beside the onion address. onion_only governs
@@ -88,9 +87,10 @@ listen_address = ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
 # dns_seed_hosts = ["seed.example.org", "seed.example.net:6890"]
 # While the node has no peer it also asks the DNS seeds, every 10 minutes, and
 # a minute after its start dials the seed addresses built into it, which need
-# no DNS. dns_seed = false turns both off, fixed_seeds = false only the
-# built-in addresses; fixed_seed_addresses replaces them, onion, I2P and
-# Yggdrasil addresses included.
+# no DNS. dns_seed = false turns both off, dns_seed_hosts of your own the
+# built-in addresses too, and fixed_seeds decides when set.
+# fixed_seed_addresses replaces them, onion, I2P and Yggdrasil addresses
+# included, but takes no host names.
 # fixed_seeds = true
 # fixed_seed_addresses = ["/ip4/203.0.113.1/tcp/6886"]
 # A Freedom Names node's DNS server, for .fn names in dial_peers and
@@ -375,7 +375,7 @@ hostname = "127.0.0.1"
 port = 46884
 # Optional authentication credentials
 # auth_user = "admin"
-# auth_token is of the format salt:password-hmac. Use can p2poolv2_cli gen-auth to generate a token.
+# auth_token has the form salt$hmac. Make one with p2poolv2_cli gen-auth <user>.
 # auth_token = "your_secret_token"
 # auth_password is the raw password for p2poolv2_cli client auth only. Do not set on server config.
 # auth_password = "your_password"

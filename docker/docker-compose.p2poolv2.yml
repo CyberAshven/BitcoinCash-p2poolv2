@@ -47,7 +47,8 @@ services:
       - P2POOL_CONFIG=/etc/p2poolv2/config.toml
       - P2POOL_STRATUM__SV2_PORT=${P2POOL_STRATUM_SV2_PORT:-3336}
       - P2POOL_API__PORT=${P2POOL_API_PORT:-46884}
-      - P2POOL_NETWORK__LISTEN_ADDRESS=/ip4/${P2POOL_P2P_HOST:-0.0.0.0}/tcp/${P2POOL_P2P_PORT:-6884}
+      # Every IPv4 and IPv6 address, or P2POOL_P2P_HOST alone when it is set.
+      - P2POOL_NETWORK__LISTEN_ADDRESS=/ip4/${P2POOL_P2P_HOST:-0.0.0.0/tcp/${P2POOL_P2P_PORT:-6884},/ip6/::}/tcp/${P2POOL_P2P_PORT:-6884}
       # Passed through only when set, so platforms that inject the BCHN
       # endpoint (Umbrel and similar) can, while a deployment that does not set
       # it keeps whatever its mounted config.toml says. Do not give this a
