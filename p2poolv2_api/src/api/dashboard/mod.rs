@@ -707,16 +707,15 @@ async fn overview(
             .get(samples.len().saturating_sub(range_sample_count(range_key)))
             .map(|sample| sample.time);
         let reader = Arc::clone(state);
-        tokio::task::spawn_blocking(move || {
-            cache.read(
-                reader.as_ref(),
+        cache
+            .read_in_turn(
+                reader,
                 range_window_secs(range_key),
                 oldest_sample,
                 <[ShareSeriesItem]>::to_vec,
             )
-        })
-        .await
-        .unwrap_or_default()
+            .await
+            .unwrap_or_default()
     } else {
         Vec::new()
     };

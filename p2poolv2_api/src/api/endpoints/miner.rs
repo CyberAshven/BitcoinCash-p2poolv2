@@ -180,10 +180,12 @@ pub(crate) struct MinerWindowSource {
     window: Arc<RwLock<PplnsWindow>>,
     /// The window at the last anchor asked about. One entry is enough, since
     /// the anchor only moves with the chain, and a window's credits at one
-    /// anchor never change. Holding this async lock while a snapshot is built
-    /// makes concurrent requests at a new anchor build it once.
-    snapshot: Mutex<Option<Arc<WindowSnapshot>>>,
-    preparation: Mutex<Option<PreparationSnapshot>>,
+    /// anchor never change. The task that builds a snapshot holds this async
+    /// lock until it has stored it, so requests at a new anchor build it
+    /// once, whether the one that started it still waits or has gone.
+    snapshot: Arc<Mutex<Option<Arc<WindowSnapshot>>>>,
+    /// The payout weights last asked for, built and stored the same way.
+    preparation: Arc<Mutex<Option<PreparationSnapshot>>>,
 }
 
 /// All `/miner` reads from the store at one anchor, read together on a
@@ -210,8 +212,8 @@ impl MinerWindowSource {
     pub(crate) fn new(window: Arc<RwLock<PplnsWindow>>) -> Self {
         Self {
             window,
-            snapshot: Mutex::new(None),
-            preparation: Mutex::new(None),
+            snapshot: Arc::new(Mutex::new(None)),
+            preparation: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -230,7 +232,7 @@ impl MinerWindowSource {
         share_version: u32,
         chain_store_handle: &ChainStoreHandle,
     ) -> Result<Option<Arc<PplnsWeights>>, ApiError> {
-        let mut cache = self.preparation.lock().await;
+        let mut cache = Arc::clone(&self.preparation).lock_owned().await;
         if let Some(snapshot) = cache.as_ref()
             && (
                 snapshot.anchor,
@@ -243,42 +245,44 @@ impl MinerWindowSource {
         }
         let window = Arc::clone(&self.window);
         let store = chain_store_handle.clone();
-        let weights = tokio::task::spawn_blocking(move || {
+        tokio::task::spawn_blocking(move || {
             let mut window = window
                 .write()
                 .map_err(|_| ApiError::ServiceUnavailable("PPLNS window unavailable".into()))?;
             let difficulty =
                 bitcoin_block_difficulty(CompactTarget::from_consensus(bits), window.network());
-            match window.get_weights_from_start_hash(
+            let weights = match window.get_weights_from_start_hash(
                 anchor,
                 PayingBlock::new(difficulty, previous_hash, share_version),
                 &store,
             ) {
-                Ok(weights) => Ok(Some(Arc::new(weights))),
-                Err(WindowError::PaysNoEntry { .. }) => Ok(None),
-                Err(error) => Err(window_error(error)),
-            }
+                Ok(weights) => Some(Arc::new(weights)),
+                Err(WindowError::PaysNoEntry { .. }) => None,
+                Err(error) => return Err(window_error(error)),
+            };
+            *cache = Some(PreparationSnapshot {
+                anchor,
+                bits,
+                previous_hash,
+                share_version,
+                weights: weights.clone(),
+            });
+            Ok(weights)
         })
         .await
-        .map_err(|_| ApiError::ServiceUnavailable("PPLNS preparation task failed".into()))??;
-        *cache = Some(PreparationSnapshot {
-            anchor,
-            bits,
-            previous_hash,
-            share_version,
-            weights: weights.clone(),
-        });
-        Ok(weights)
+        .map_err(|_| ApiError::ServiceUnavailable("PPLNS preparation task failed".into()))?
     }
 
     /// The window at `anchor`: the snapshot when it is for `anchor`,
-    /// otherwise a new one built on a blocking thread, which replaces it.
+    /// otherwise a new one built on a blocking thread, which replaces it. A
+    /// build goes on when the request that started it is dropped, and the
+    /// next request waits for it.
     async fn snapshot_at(
         &self,
         anchor: BlockHash,
         chain_store_handle: &ChainStoreHandle,
     ) -> Result<Arc<WindowSnapshot>, ApiError> {
-        let mut newest = self.snapshot.lock().await;
+        let mut newest = Arc::clone(&self.snapshot).lock_owned().await;
         if let Some(snapshot) = newest.as_ref()
             && snapshot.anchor == anchor
         {
@@ -287,15 +291,13 @@ impl MinerWindowSource {
 
         let window = Arc::clone(&self.window);
         let chain_store_handle = chain_store_handle.clone();
-        let snapshot = tokio::task::spawn_blocking(move || {
-            build_window_snapshot(&window, anchor, &chain_store_handle)
+        tokio::task::spawn_blocking(move || {
+            let snapshot = Arc::new(build_window_snapshot(&window, anchor, &chain_store_handle)?);
+            *newest = Some(Arc::clone(&snapshot));
+            Ok(snapshot)
         })
         .await
-        .map_err(|error| ApiError::ServerError(format!("PPLNS window task failed: {error}")))??;
-
-        let snapshot = Arc::new(snapshot);
-        *newest = Some(Arc::clone(&snapshot));
-        Ok(snapshot)
+        .map_err(|error| ApiError::ServerError(format!("PPLNS window task failed: {error}")))?
     }
 }
 
@@ -783,6 +785,7 @@ mod tests {
     use p2poolv2_lib::stratum::sv2::preparation::prepare_coinbase;
     use p2poolv2_lib::test_utils::{test_bch_job_token_and_template, test_share_chain_id};
     use std::collections::HashMap;
+    use tokio::sync::oneshot;
 
     /// Hash of the Bitcoin Cash share owner the BCH test genesis names.
     const CASH_SHARE_HASH: [u8; 20] = [0x22; 20];
@@ -1459,6 +1462,108 @@ mod tests {
         assert_eq!(second.anchor_height, 1);
         assert_eq!(second.window.share_count, 2);
         assert_eq!(second.payout_fraction, 0.5);
+    }
+
+    /// A walk holds the window's write lock, which every job needs. One whose
+    /// client hangs up goes on, keeps the snapshot's lock until it has stored
+    /// what it found, and so serves the next request instead of leaving it to
+    /// start another walk.
+    #[tokio::test]
+    async fn a_walk_outlives_the_request_that_started_it() {
+        let window = Arc::new(RwLock::new(PplnsWindow::new(Network::Signet)));
+        let (state, _temp_dir) =
+            build_test_state(Network::Signet, None, Some(Arc::clone(&window))).await;
+        let genesis = genesis_for_tests();
+        let anchor = genesis.block_hash();
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis)
+            .await
+            .unwrap();
+        update_window(&state);
+        let source = Arc::clone(state.pplns_window.as_ref().unwrap());
+        let (window_taken, taken) = oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let job = tokio::task::spawn_blocking(move || {
+            let _window = window.write().unwrap();
+            window_taken.send(()).unwrap();
+            released.recv().unwrap();
+        });
+        taken.await.unwrap();
+
+        let asked = Arc::clone(&source);
+        let store = state.chain_store_handle.clone();
+        let request =
+            tokio::spawn(async move { asked.snapshot_at(anchor, &store).await.map(|_| ()) });
+        while source.snapshot.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+
+        assert!(
+            source.snapshot.try_lock().is_err(),
+            "the walk goes on, so the next request must wait for it"
+        );
+        release.send(()).unwrap();
+        job.await.unwrap();
+        assert_eq!(
+            source.snapshot.lock().await.as_ref().unwrap().anchor,
+            anchor
+        );
+    }
+
+    /// As with a snapshot, a preparation's walk is not lost with its client.
+    #[tokio::test]
+    async fn a_preparation_walk_outlives_the_request_that_started_it() {
+        let window = Arc::new(RwLock::new(PplnsWindow::new(Network::Signet)));
+        let (state, _temp_dir) =
+            build_test_state(Network::Signet, None, Some(Arc::clone(&window))).await;
+        let genesis = genesis_for_tests();
+        let anchor = genesis.block_hash();
+        let bits = genesis.header.bitcoin_header.bits.to_consensus();
+        let previous_hash = genesis.header.bitcoin_header.prev_blockhash;
+        let share_version = genesis.header.share_version.version;
+        state
+            .chain_store_handle
+            .init_or_setup_genesis(genesis)
+            .await
+            .unwrap();
+        update_window(&state);
+        let source = Arc::clone(state.pplns_window.as_ref().unwrap());
+        let (window_taken, taken) = oneshot::channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let job = tokio::task::spawn_blocking(move || {
+            let _window = window.write().unwrap();
+            window_taken.send(()).unwrap();
+            released.recv().unwrap();
+        });
+        taken.await.unwrap();
+
+        let asked = Arc::clone(&source);
+        let store = state.chain_store_handle.clone();
+        let request = tokio::spawn(async move {
+            asked
+                .preparation_weights(anchor, bits, previous_hash, share_version, &store)
+                .await
+                .map(|_| ())
+        });
+        while source.preparation.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+        request.abort();
+        assert!(request.await.unwrap_err().is_cancelled());
+
+        assert!(
+            source.preparation.try_lock().is_err(),
+            "the walk goes on, so the next request must wait for it"
+        );
+        release.send(()).unwrap();
+        job.await.unwrap();
+        assert_eq!(
+            source.preparation.lock().await.as_ref().unwrap().anchor,
+            anchor
+        );
     }
 
     /// The share this node mines on can be above the confirmed tip. A

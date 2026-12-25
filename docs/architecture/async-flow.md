@@ -221,15 +221,20 @@ the dashboard's pages use the same slots:
   series instead, and `/health` does not read the store at all.
 - Four readers take no slot, because each already lets one read at a
   time reach the store, and a request waiting for its turn there would
-  keep a slot from every other reader: the PPLNS window behind `/miner`
-  and `/miners` (`MinerWindowSource`), the sharechain chart's shares
-  (`ShareSeriesCache`, behind `/sharechain` and the overview's
-  sharechain tab), what out-of-band transactions brought in
+  keep a slot from every other reader: the PPLNS window behind `/miner`,
+  `/miners` and `/jd_prepare` (`MinerWindowSource`), the sharechain
+  chart's shares (`ShareSeriesCache`, behind `/sharechain` and the
+  overview's sharechain tab), what out-of-band transactions brought in
   (`/out_of_band/mined`), and the once-a-minute sampler of the hashrate
-  history. They run on blocking threads too.
+  history. They run on blocking threads too. A request waits for its turn
+  on an async lock, before it takes a thread, and the lock moves into the
+  blocking task as a slot does: a read whose client has gone still serves
+  the next request.
 - `/miner`, `/miners` and `/jd_prepare` look up the share the node mines
-  on in place, and `/share_transaction` the outputs a transaction spends:
-  single keys, as the request handlers above read them.
+  on in place, as job creation does. That walks the validated shares above
+  the confirmed tip, of which there are many only while confirmation lags.
+  `/share_transaction` looks up the outputs a transaction spends: single
+  keys, as the request handlers above read them.
 
 ## BCH Storage and Memory Budget (2026-10-30)
 
