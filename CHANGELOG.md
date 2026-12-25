@@ -973,6 +973,9 @@ genesis re-pin.
 
 ### Fixed
 
+- The Admin button asks for the login again instead of showing a bare 401
+  error. So does every other page that needs the login when a person opens it
+  in a browser. Scripts and the web app get the bare 401 as before.
 - Stopping a node while a miner's connection was closing could end it with a
   crash (exit code 139 in a container) instead of in order.
 - Memory and CPU of a node with many miners, or with one that submits fast
@@ -1255,6 +1258,18 @@ genesis re-pin.
 
 ### Security
 
+- On a public node (`public_dashboard`) with no login configured, the node's
+  own routes answered everyone: `/metrics`, `/blocked_ips`, with which a
+  stranger could cut off its peers, `/jd_prepare` and `/share_transaction`.
+  They answer nobody there now (`403`), as `/out_of_band` did already. To use
+  them, set a login (`p2poolv2_cli gen-auth`). A node that only you reach
+  needs none: leave `public_dashboard` off, and everything is open to you.
+- The Ansible nginx role added the node's login to visitors' requests, which
+  made each of them its operator. It adds none now. The instance behind nginx
+  is public by default instead, so visitors still read the dashboard, and you
+  sign in with its Admin button. Prometheus logs in with the instance's
+  `api_auth_user` and `api_auth_pass`, and the playbook stops when a public
+  instance has no login for it. Run the playbook again to deploy it.
 - Updated `snow` to 0.10.3 for RUSTSEC-2026-0626, in the workspace and the
   fuzz crate lockfiles. From upstream p2poolv2.
 - The Docker sample serves the API on `127.0.0.1` instead of every address

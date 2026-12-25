@@ -23,7 +23,8 @@ use crate::api::auth::is_operator;
 use crate::api::endpoints::out_of_band::{MAX_OUT_OF_BAND_REQUEST_BYTES, OutOfBand};
 use crate::api::error::ApiError;
 use crate::api::server::{AppState, WebOptions};
-use axum::extract::{DefaultBodyLimit, Form, FromRequest, Query, Request, State};
+use axum::extract::rejection::FormRejection;
+use axum::extract::{DefaultBodyLimit, Form, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
@@ -213,15 +214,10 @@ async fn soon<T>(answer: impl Future<Output = Option<T>>) -> Option<T> {
 async fn send(
     State(dashboard): State<Arc<DashboardState>>,
     Extension(web): Extension<WebOptions>,
-    request: Request,
+    pasted: Result<Form<Pasted>, FormRejection>,
 ) -> Response {
     let state = &dashboard.app;
-    // With no login configured, everyone reaches this route of a public node.
-    // Theirs is not read: it may be larger than what a visitor sends.
-    if !is_operator(state, &web, request.headers()) {
-        return answer(&dashboard, &web, false, Filled::default(), None).await;
-    }
-    let Form(pasted) = match Form::<Pasted>::from_request(request, &()).await {
+    let Form(pasted) = match pasted {
         Ok(pasted) => pasted,
         Err(rejection) => {
             return error_page(state, ApiError::BadRequest(rejection.body_text()));

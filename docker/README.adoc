@@ -135,7 +135,8 @@ beyond the host (`[api] hostname = "0.0.0.0"`, or a reverse proxy), set
 `auth_user` and `auth_token` in `[api]` (`p2poolv2_cli gen-auth <user>`
 writes both). With no login, anyone who reaches port 46884 can use every
 route, including `/blocked_ips`, which puts the node's peers on its
-blocklist.
+blocklist. On a public node (`public_dashboard = true`) such routes answer
+only the login, and nobody while none is set.
 
 === BCHN's RPC password
 

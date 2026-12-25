@@ -350,11 +350,164 @@ async fn a_miner_without_submissions_has_no_hashrate() {
 }
 
 #[tokio::test]
-async fn a_first_visit_gets_a_bare_401() {
+async fn a_script_without_the_login_gets_a_bare_401() {
     let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
-    let (status, _, headers) = get(&state, "/dashboard").await;
+    let (status, body, headers) = get(&state, "/dashboard").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
+    assert_eq!(body, "");
+}
+
+/// Open `uri` in a browser that holds no login, on a node with one.
+async fn open_in_a_browser(uri: &str, web: WebOptions) -> (StatusCode, String, HeaderMap) {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    get_with_headers(&state, uri, web, &[BROWSER]).await
+}
+
+/// What a browser asks for when a person opens an address.
+const BROWSER: (&str, &str) = (
+    "accept",
+    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+);
+
+/// Both the status and the challenge, without which a browser asks nothing.
+fn asks_for_the_login(status: StatusCode, headers: &HeaderMap) -> bool {
+    status == StatusCode::UNAUTHORIZED
+        && headers
+            .get(header::WWW_AUTHENTICATE)
+            .is_some_and(|challenge| challenge.to_str().unwrap().starts_with("Basic realm="))
+}
+
+#[tokio::test]
+async fn the_admin_button_asks_for_the_login() {
+    let (status, body, headers) = open_in_a_browser("/dashboard/signin", public()).await;
+    assert!(asks_for_the_login(status, &headers));
+    assert!(
+        body.contains("Reload the page"),
+        "for who closes the prompt"
+    );
+}
+
+#[tokio::test]
+async fn a_first_visit_to_a_private_node_asks_for_the_login() {
+    let (status, _, headers) = open_in_a_browser("/dashboard", WebOptions::default()).await;
+    assert!(asks_for_the_login(status, &headers));
+}
+
+/// The root leads to the dashboard, but to who may read it only.
+#[tokio::test]
+async fn the_root_of_a_private_node_asks_for_the_login() {
+    let (status, _, headers) = open_in_a_browser("/", WebOptions::default()).await;
+    assert!(asks_for_the_login(status, &headers));
+}
+
+/// The page behind the Admin button names it.
+#[tokio::test]
+async fn the_metrics_opened_in_a_browser_ask_for_the_login() {
+    let (status, _, headers) = open_in_a_browser("/metrics", public()).await;
+    assert!(asks_for_the_login(status, &headers));
+}
+
+#[tokio::test]
+async fn the_public_pages_of_a_node_ask_for_no_login() {
+    let (status, _, headers) = open_in_a_browser("/dashboard", public()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
+}
+
+#[tokio::test]
+async fn the_wasm_app_gets_no_prompt_whatever_it_accepts() {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    let headers = [BROWSER, ("x-requested-with", "XMLHttpRequest")];
+    let (status, _, headers) = get_with_headers(&state, "/metrics", public(), &headers).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
+}
+
+/// What a public node without a login answers to `method` on `uri`, whoever
+/// asks.
+async fn public_node_without_a_login(method: &str, uri: &str) -> (StatusCode, String) {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let history = Arc::new(HashrateHistory::default());
+    let app = build_router_with_history(
+        Arc::clone(&state),
+        state.app_config.clone(),
+        history,
+        public(),
+    );
+    let request = Request::builder().method(method).uri(uri);
+    let request = request.header(header::CONTENT_TYPE, "application/json");
+    let body = Body::from(r#"{"ip": "203.0.113.7"}"#);
+    let response = app.oneshot(request.body(body).unwrap()).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn a_public_node_without_a_login_keeps_its_metrics() {
+    let (status, answer) = public_node_without_a_login("GET", "/metrics").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(answer.contains("This public node has no login"));
+}
+
+#[tokio::test]
+async fn a_public_node_without_a_login_keeps_its_blocklist() {
+    let (status, _) = public_node_without_a_login("GET", "/blocked_ips").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn nobody_blocks_a_peer_of_a_public_node_without_a_login() {
+    let (status, _) = public_node_without_a_login("POST", "/blocked_ips").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn nobody_unblocks_a_peer_of_a_public_node_without_a_login() {
+    let (status, _) = public_node_without_a_login("DELETE", "/blocked_ips").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn nobody_prepares_a_job_on_a_public_node_without_a_login() {
+    let (status, _) = public_node_without_a_login("POST", "/jd_prepare").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn nobody_sends_shares_on_from_a_public_node_without_a_login() {
+    let (status, _) = public_node_without_a_login("POST", "/share_transaction").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn nobody_signs_in_to_a_public_node_without_a_login() {
+    let (status, _) = public_node_without_a_login("GET", "/dashboard/signin").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_public_node_without_a_login_opens_its_pages() {
+    let (status, _) = public_node_without_a_login("GET", "/dashboard").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// An owner whose node only they reach needs no login.
+#[tokio::test]
+async fn a_node_that_is_not_public_opens_its_metrics_without_a_login() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let (status, _, _) = get(&state, "/metrics").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_node_that_is_not_public_opens_its_blocklist_without_a_login() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let (status, body, _) = get(&state, "/blocked_ips").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]

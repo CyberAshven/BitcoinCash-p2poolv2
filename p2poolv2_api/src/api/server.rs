@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::api::auth::{auth_middleware, is_operator};
+use crate::api::auth::{auth_middleware, is_operator, operator_middleware};
 use crate::api::dashboard;
 use crate::api::dashboard::share_series_cache::ShareSeriesCache;
 use crate::api::endpoints;
@@ -13,9 +13,9 @@ use crate::api::websocket::websocket_handler;
 use axum::{
     Extension, Json, Router,
     extract::{FromRef, Query, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
-    response::{Redirect, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{delete, get, post},
 };
 use p2poolv2_lib::accounting::payout::sharechain_pplns::PplnsWindow;
@@ -142,30 +142,34 @@ fn build_router(app_state: Arc<AppState>, app_config: AppConfig) -> Router {
     )
 }
 
-/// Add a Basic challenge to a 401, so a browser that already sent
-/// credentials (a superseded login the dialog resubmits) shows its own
-/// login prompt again. A request with no `Authorization`, and the WASM
-/// app's probes marked with `X-Requested-With`, get the bare 401: a
-/// challenge there would raise the dialog over the app's own error state.
-/// The pages of [`dashboard::out_of_band`], which only a person opens, ask for
-/// the login on a first visit too.
+/// Ask for the login instead of a bare 401, so a browser shows its login
+/// prompt: to a person who opens an address, whose browser wants a page
+/// (`Accept: text/html`), and to a request with a wrong login, such as a
+/// superseded one the browser resubmits. Any other request gets the bare 401,
+/// as do the WASM app's, marked with `X-Requested-With`: a prompt there would
+/// open over the app's own error state.
 async fn add_basic_challenge(request: Request, next: Next) -> Response {
-    let asks_for_login = request.headers().contains_key(header::AUTHORIZATION)
-        || [dashboard::out_of_band::PAGE, dashboard::out_of_band::FORM]
-            .contains(&request.uri().path());
-    let marked_script = request.headers().contains_key("x-requested-with");
-    let mut response = next.run(request).await;
-    if response.status() == StatusCode::UNAUTHORIZED
-        && asks_for_login
-        && !marked_script
-        && !response.headers().contains_key(header::WWW_AUTHENTICATE)
-    {
-        response.headers_mut().insert(
-            header::WWW_AUTHENTICATE,
-            HeaderValue::from_static("Basic realm=\"P2Pool\", charset=\"UTF-8\""),
-        );
+    let headers = request.headers();
+    let opened_in_a_browser = headers
+        .get(header::ACCEPT)
+        .and_then(|accepted| accepted.to_str().ok())
+        .is_some_and(|accepted| accepted.contains("text/html"));
+    let asks_for_login = (opened_in_a_browser || headers.contains_key(header::AUTHORIZATION))
+        && !headers.contains_key("x-requested-with");
+    let response = next.run(request).await;
+    if response.status() != StatusCode::UNAUTHORIZED || !asks_for_login {
+        return response;
     }
-    response
+    (
+        StatusCode::UNAUTHORIZED,
+        [(
+            header::WWW_AUTHENTICATE,
+            "Basic realm=\"P2Pool\", charset=\"UTF-8\"",
+        )],
+        // What a browser shows once its prompt is closed without a login.
+        "Only this node's operator gets here. Reload the page to enter the API login.",
+    )
+        .into_response()
 }
 
 /// [`build_router`] with the dashboard reading `history` and the browser
@@ -255,9 +259,9 @@ pub(crate) fn build_router_with_history(
     // only these routes, so the WebSocket upgrade on /ws stays untouched.
     let share_chain_routes = share_chain_routes.layer(CompressionLayer::new());
 
-    // The node's own state and controls, always behind the login. The pages
-    // that open with the login join them, so a public dashboard does not hand
-    // them out anonymously.
+    // The node's own state and controls, for its operator only
+    // (`operator_middleware`). The pages that open with the login join them, so
+    // a public dashboard does not hand them out anonymously.
     let mut authenticated_routes = Router::new()
         .route(
             "/jd_prepare",
@@ -269,7 +273,7 @@ pub(crate) fn build_router_with_history(
                 endpoints::share_transaction::MAX_SHARE_TRANSACTION_REQUEST_BYTES,
             )),
         )
-        .merge(endpoints::out_of_band::operators_router(app_state.clone()))
+        .merge(endpoints::out_of_band::operators_router())
         .route("/metrics", get(metrics))
         .route("/blocked_ips", get(get_blocked_ips))
         .route("/blocked_ips", post(block_ip))
@@ -290,6 +294,10 @@ pub(crate) fn build_router_with_history(
         authenticated_routes = authenticated_routes.merge(share_chain_routes);
     }
     let authenticated_routes = authenticated_routes
+        .layer(middleware::from_fn_with_state(
+            app_state.clone(),
+            operator_middleware,
+        ))
         .layer(middleware::from_fn_with_state(
             app_state.clone(),
             auth_middleware,
@@ -416,7 +424,15 @@ pub async fn start_api_server(
     let (listeners, actual_port) =
         bind_tcp_listeners(&config.hostname, config.port, "API server").await?;
     let has_login = config.auth_user.is_some() && config.auth_token.is_some();
-    warn_listeners_without_login(&listeners, has_login, network)?;
+    if !config.public_dashboard {
+        warn_listeners_without_login(&listeners, has_login, network)?;
+    } else if !has_login {
+        info!(
+            "This public node has no login, so its own routes, such as /metrics and /blocked_ips, \
+             answer nobody. To use them, set auth_user and auth_token in [api] (p2poolv2_cli \
+             gen-auth)"
+        );
+    }
 
     //* Fan the single shutdown signal out to every listener.
     let (stop_sender, stop_receiver) = watch::channel(false);
@@ -433,11 +449,11 @@ pub async fn start_api_server(
     Ok((shutdown_tx, actual_port))
 }
 
-/// Whether the API on `address` answers other computers with no login,
-/// off regtest. `address` is not loopback (the unspecified `0.0.0.0` and
-/// `::` listen on every interface), `has_login` is false, and `network` is
-/// not regtest. With no login [`auth_middleware`] lets every request
-/// through, so whoever reaches the port can use every route,
+/// Whether the API of a node that is not public answers other computers on
+/// `address` with no login, off regtest. `address` is not loopback (the
+/// unspecified `0.0.0.0` and `::` listen on every interface), `has_login` is
+/// false, and `network` is not regtest. With no login [`auth_middleware`] lets
+/// every request through, so whoever reaches the port can use every route,
 /// `/blocked_ips` (the node's P2P blocklist) included.
 fn serves_other_hosts_without_login(
     address: IpAddr,

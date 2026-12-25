@@ -46,12 +46,11 @@
 //! nothing: it answers what they pay and what each way in asks of them, or
 //! why no miner can take them.
 
-use crate::api::auth::operator_middleware;
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::{get, post};
-use axum::{Json, Router, middleware};
+use axum::{Json, Router};
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::held::DEFAULT_MAX_HELD_BYTES;
@@ -228,12 +227,11 @@ pub(crate) struct Status {
 }
 
 /// The routes that are the operator's alone.
-pub(crate) fn operators_router(state: Arc<AppState>) -> Router<Arc<AppState>> {
+pub(crate) fn operators_router() -> Router<Arc<AppState>> {
     Router::new()
         .route("/out_of_band", get(status).post(submit))
         .route("/out_of_band/quote", post(quote))
         .layer(DefaultBodyLimit::max(MAX_OUT_OF_BAND_REQUEST_BYTES))
-        .layer(middleware::from_fn_with_state(state, operator_middleware))
 }
 
 fn service_of(state: &AppState) -> Result<&OutOfBand, ApiError> {
