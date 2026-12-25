@@ -1,3 +1,5 @@
+mod weak_parents;
+
 use super::*;
 use crate::accounting::payout::sharechain_pplns::pplns_window::PRUNE_DEPTH;
 use crate::node::request_response_handler::block_fetcher;
@@ -3172,7 +3174,19 @@ async fn test_a_stored_share_asks_for_the_missing_parent_of_a_weak_share_it_carr
         .returning(|| Ok(Some(0)));
     mock_store
         .expect_all_block_and_uncle_data_available()
+        .with(
+            mockall::predicate::eq(vec![parent_hash]),
+            mockall::predicate::always(),
+        )
         .returning(|_, _| Ok(true));
+    mock_store
+        .expect_all_block_and_uncle_data_available()
+        .with(
+            mockall::predicate::eq(vec![weak_parent_hash]),
+            mockall::predicate::always(),
+        )
+        .times(1)
+        .returning(|_, _| Err(StoreError::NotFound("not found".to_string())));
     mock_store
         .expect_get_block_metadata()
         .returning(move |hash| {
@@ -3203,11 +3217,6 @@ async fn test_a_stored_share_asks_for_the_missing_parent_of_a_weak_share_it_carr
     mock_store
         .expect_get_share_header()
         .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
-    mock_store
-        .expect_get_missing_blockhashes()
-        .with(mockall::predicate::eq(vec![weak_parent_hash]))
-        .times(1)
-        .returning(|hashes| hashes.to_vec());
 
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator.expect_bch_header_rules().return_const(None);

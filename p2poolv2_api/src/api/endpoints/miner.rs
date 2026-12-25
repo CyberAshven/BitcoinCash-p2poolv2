@@ -528,13 +528,15 @@ fn parse_bitcoin_miner(address: &str, network: Network) -> Result<MinerAddress, 
 }
 
 /// Map a window failure to a response. A truncated window is this node's
-/// cache falling short of the anchor, which the next anchor clears; a read
-/// failure is a server error.
+/// cache falling short of the anchor, which the next anchor clears, and shares
+/// or headers the window lacks may still arrive; a read failure is a server
+/// error.
 fn window_error(error: WindowError) -> ApiError {
     match error {
         WindowError::InsufficientEntries { .. }
         | WindowError::RightsHistoryTooShallow { .. }
         | WindowError::UnknownBchPrev { .. }
+        | WindowError::MissingShares { .. }
         | WindowError::PaysNoEntry { .. } => ApiError::ServiceUnavailable(error.to_string()),
         WindowError::ReadFailure(_) => {
             ApiError::ServerError(format!("Failed to read the PPLNS window: {error}"))
@@ -1622,5 +1624,18 @@ mod tests {
 
         assert!(response.expected_income_a_month.is_some());
         assert_eq!(response.monthly_swing, None);
+    }
+
+    /// A share the window reads may still arrive, so the client is told to come
+    /// back. A failed read is this node's own fault.
+    #[test]
+    fn test_a_window_that_lacks_a_share_is_unavailable_for_now() {
+        let missing = window_error(WindowError::MissingShares {
+            shares: vec![BlockHash::all_zeros()],
+        });
+        let failed = window_error(WindowError::ReadFailure("cannot read".into()));
+
+        assert!(matches!(missing, ApiError::ServiceUnavailable(_)));
+        assert!(matches!(failed, ApiError::ServerError(_)));
     }
 }

@@ -472,6 +472,16 @@ fn weak_read_error(what: &str, error: StoreError) -> ValidationError {
     }
 }
 
+/// [`weak_read_error`] for the parent of a weak share, naming the parent when
+/// this node has not stored it.
+fn weak_parent_read_error(parent_hash: BlockHash, error: StoreError) -> ValidationError {
+    let missing_shares = match error {
+        StoreError::NotFound(_) => vec![parent_hash],
+        _ => Vec::new(),
+    };
+    weak_read_error("the weak share's parent", error).with_missing_shares(missing_shares)
+}
+
 impl DefaultShareValidator {
     /// Rules 1, 2 and 4 of a weak share: every header rule a full share
     /// passes but the share target, its bits the minimum from its parent,
@@ -479,7 +489,7 @@ impl DefaultShareValidator {
     /// bits. Needs the parent header and its ancestry, not the PPLNS window.
     ///
     /// A parent, ancestor or Bitcoin Cash prev not stored yet is
-    /// `Recoverable`.
+    /// `Recoverable`, and such a parent is named.
     ///
     /// The future limit of its time is not checked here, because it depends on
     /// who asks: a relayed weak share is held to this node's clock
@@ -513,7 +523,7 @@ impl DefaultShareValidator {
         }
         let asert_parent = chain_store_handle
             .get_asert_parent(&parent_hash)
-            .map_err(|error| weak_read_error("the weak share's parent", error))?;
+            .map_err(|error| weak_parent_read_error(parent_hash, error))?;
         let minimum = self.pool_difficulty.calculate_target_clamped(asert_parent);
         if header.asert_bits != minimum {
             return Err(ValidationError::consensus(format!(
@@ -531,7 +541,7 @@ impl DefaultShareValidator {
         }
         let parent = chain_store_handle
             .get_share_header(&parent_hash)
-            .map_err(|error| weak_read_error("the weak share's parent", error))?;
+            .map_err(|error| weak_parent_read_error(parent_hash, error))?;
         check_share_band(header, &ParentBand::from_header(&parent)).map_err(|error| {
             ValidationError::consensus(format!(
                 "Weak share is outside the difficulty band: {error}"

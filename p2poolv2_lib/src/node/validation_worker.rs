@@ -29,6 +29,9 @@ use crate::config::{BitcoinCashNetwork, Chain};
 use crate::node::SwarmSend;
 use crate::node::messages::Message;
 use crate::node::organise_worker::{OrganiseEvent, OrganiseSender};
+use crate::node::p2p_message_handlers::receivers::block_receiver::{
+    BlockReceiverHandle, report_missing_shares,
+};
 use crate::node::p2p_message_handlers::senders::share_block::queue_share_block_broadcast;
 #[cfg(test)]
 #[mockall_double::double]
@@ -97,14 +100,15 @@ impl fmt::Display for ValidationWorkerError {
 impl std::error::Error for ValidationWorkerError {}
 
 /// What a finished check leaves to decide about its share.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 enum CheckOutcome {
     /// Valid, invalid, or never decidable on this node: checking it again
     /// gives the same.
     Settled,
     /// Undecided for now (`Recoverable`, a store failure, the block not
-    /// readable): a later check may decide it.
-    Unsettled,
+    /// readable): a later check may decide it. Names the shares the check
+    /// could not read because this node has not stored them.
+    Unsettled { missing_shares: Vec<BlockHash> },
 }
 
 /// A share the worker has received and not finished checking.
@@ -179,14 +183,14 @@ impl CheckQueue {
 
     /// A check of `block_hash` ended. A share delivered again while its check
     /// ran is queued once more when that check left it unsettled.
-    fn finish(&mut self, block_hash: BlockHash, outcome: CheckOutcome) {
+    fn finish(&mut self, block_hash: BlockHash, outcome: &CheckOutcome) {
         let delivered_again = matches!(
             self.checks.remove(&block_hash),
             Some(Check::Running {
                 delivered_again: true
             })
         );
-        if delivered_again && outcome == CheckOutcome::Unsettled {
+        if delivered_again && matches!(outcome, CheckOutcome::Unsettled { .. }) {
             debug!(
                 "Share block {block_hash} was delivered during an unsettled check, queuing it again"
             );
@@ -219,7 +223,9 @@ impl FinishedNotice {
 
 impl Drop for FinishedNotice {
     fn drop(&mut self) {
-        self.send(CheckOutcome::Unsettled);
+        self.send(CheckOutcome::Unsettled {
+            missing_shares: Vec::new(),
+        });
     }
 }
 
@@ -247,6 +253,9 @@ pub struct ValidationWorker {
     /// The validator to check with; `None` builds the default one from the
     /// settings above when the worker runs. Tests put a mock here.
     share_validator: Option<Arc<dyn ShareValidator + Send + Sync>>,
+    /// The block receiver, told which shares a check lacks. `None` tells
+    /// nobody.
+    block_receiver: Option<BlockReceiverHandle>,
 }
 
 impl ValidationWorker {
@@ -271,6 +280,7 @@ impl ValidationWorker {
             ),
             bitcoin_cash_network: None,
             share_validator: None,
+            block_receiver: None,
         }
     }
 
@@ -294,6 +304,13 @@ impl ValidationWorker {
     /// Select the chain whose share owner this worker's validator accepts.
     pub fn for_chain(mut self, chain: Chain) -> Self {
         self.chain = chain;
+        self
+    }
+
+    /// Tell `block_receiver` which shares a check could not read because this
+    /// node has not stored them, so that it asks peers for them.
+    pub fn with_block_receiver(mut self, block_receiver: BlockReceiverHandle) -> Self {
+        self.block_receiver = Some(block_receiver);
         self
     }
 
@@ -321,6 +338,7 @@ impl ValidationWorker {
             target_ceiling,
             bitcoin_cash_network,
             share_validator,
+            block_receiver,
         } = self;
         let depths = ChainDepths::for_chain(chain);
 
@@ -370,7 +388,12 @@ impl ValidationWorker {
             let can_receive = receiving && queue.queued_len() < VALIDATION_CHANNEL_CAPACITY;
             tokio::select! {
                 biased;
-                Some((block_hash, outcome)) = finished_rx.recv() => queue.finish(block_hash, outcome),
+                Some((block_hash, outcome)) = finished_rx.recv() => {
+                    queue.finish(block_hash, &outcome);
+                    if let CheckOutcome::Unsettled { missing_shares } = outcome {
+                        report_missing_shares(block_receiver.as_ref(), missing_shares);
+                    }
+                }
                 permit = Arc::clone(&semaphore).acquire_owned(), if has_queued => {
                     let permit = permit.map_err(|_| {
                         error!("Validation semaphore closed");
@@ -420,7 +443,8 @@ impl ValidationWorker {
 /// Returns whether the check settled the share: `Unsettled` when the block
 /// could not be read, the zone not decided, or the check failed
 /// `Recoverable` or on a store read, so a delivery of the share during the
-/// check queues it again ([`CheckQueue::finish`]).
+/// check queues it again ([`CheckQueue::finish`]) and the shares the check
+/// lacked are asked for.
 async fn validate_and_emit(
     block_hash: BlockHash,
     prefetched_block: Option<ShareBlock>,
@@ -443,7 +467,9 @@ async fn validate_and_emit(
             Some(share_block) => share_block,
             None => {
                 error!("Share block {block_hash} not found in store for validation");
-                return CheckOutcome::Unsettled;
+                return CheckOutcome::Unsettled {
+                    missing_shares: Vec::new(),
+                };
             }
         },
     };
@@ -452,7 +478,9 @@ async fn validate_and_emit(
         Ok(result) => result,
         Err(error_message) => {
             error!("Error checking for pplns zone: {error_message}");
-            return CheckOutcome::Unsettled;
+            return CheckOutcome::Unsettled {
+                missing_shares: Vec::new(),
+            };
         }
     };
 
@@ -498,7 +526,9 @@ async fn validate_and_emit(
             }
         }
         return match validation_error.kind() {
-            FailureKind::Recoverable | FailureKind::StoreAccess => CheckOutcome::Unsettled,
+            FailureKind::Recoverable | FailureKind::StoreAccess => CheckOutcome::Unsettled {
+                missing_shares: validation_error.into_missing_shares(),
+            },
             FailureKind::Consensus | FailureKind::Unresolvable => CheckOutcome::Settled,
         };
     }
@@ -549,10 +579,14 @@ fn has_verdict(block_hash: &BlockHash, chain_store_handle: &ChainStoreHandle) ->
 mod tests {
     use super::*;
     use crate::node::organise_worker;
+    use crate::node::p2p_message_handlers::receivers::block_receiver::{
+        BlockReceiverEvent, create_block_receiver_channel,
+    };
     use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
     use crate::shares::validation::{MockDefaultShareValidator, ValidationError};
     use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
     use crate::test_utils::TestShareBlockBuilder;
+    use bitcoin::hashes::Hash;
 
     use bitcoin::Work;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1462,6 +1496,64 @@ mod tests {
             matches!(organise_event, Ok(Some(OrganiseEvent::Block { .. }))),
             "the third check reports the share valid"
         );
+
+        worker_handle.abort();
+    }
+
+    /// The shares a check could not read, because this node has not stored them,
+    /// are reported to the block receiver, which asks peers for them.
+    #[tokio::test]
+    async fn test_the_shares_a_check_lacks_are_reported_to_the_block_receiver() {
+        let missing_hash = BlockHash::from_byte_array([0x95; 32]);
+        let share_block = TestShareBlockBuilder::new().build();
+        let block_hash = share_block.block_hash();
+        let mut mock_validator = MockDefaultShareValidator::new();
+        mock_validator
+            .expect_validate_share_block()
+            .returning(move |_, _| {
+                Err(ValidationError::recoverable("weak share parent not stored")
+                    .with_missing_shares(vec![missing_hash]))
+            });
+        let mut mock_chain_handle = MockChainStoreHandle::new();
+        mock_chain_handle.expect_clone().returning(move || {
+            let mut mock_clone = MockChainStoreHandle::new();
+            let stored_block = share_block.clone();
+            mock_clone
+                .expect_get_share()
+                .returning(move |_| Some(stored_block.clone()));
+            mock_clone
+                .expect_get_block_metadata()
+                .returning(|_| Ok(pplns_zone_metadata()));
+            mock_clone
+                .expect_get_candidate_tip_height()
+                .returning(|| Ok(Some(1)));
+            mock_clone
+        });
+        let (validation_tx, validation_rx) = create_validation_channel();
+        let (organise_tx, _organise_rx) = organise_worker::create_organise_channel();
+        let (swarm_tx, _swarm_rx) = mpsc::channel(32);
+        let (block_receiver_tx, mut block_receiver_rx) = create_block_receiver_channel();
+        let worker = ValidationWorker::new(
+            validation_rx,
+            mock_chain_handle,
+            organise_tx,
+            swarm_tx,
+            PoolDifficulty::default(),
+        )
+        .with_share_validator(Arc::new(mock_validator))
+        .with_block_receiver(block_receiver_tx);
+        let worker_handle = tokio::spawn(worker.run());
+
+        validation_tx
+            .send(ValidationEvent::ValidateBlockHash(block_hash))
+            .await
+            .unwrap();
+
+        let reported = tokio::time::timeout(Duration::from_secs(2), block_receiver_rx.recv()).await;
+        assert!(matches!(
+            reported,
+            Ok(Some(BlockReceiverEvent::SharesMissing(shares))) if shares == [missing_hash]
+        ));
 
         worker_handle.abort();
     }

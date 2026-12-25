@@ -1029,6 +1029,16 @@ genesis re-pin.
 
 ### Fixed
 
+- A node could stop confirming shares for good when a share carried a weak
+  share mined on a branch the node had never seen, as when two halves of the
+  pool meet again through a third node. It asked its peers for the weak
+  share's parent, dropped the answer when it did not know the share below that
+  one either, and never asked again, so the carrying share could not be
+  checked and confirmation ended there, also after a restart. It now keeps
+  the answer and asks for the shares below it, down to one it has stored. A
+  check or a payout window that still lacks shares names them, and the node
+  asks for those again, each at most once a minute. The API answers 503, not
+  500, while the payout window lacks one. No share-chain rule or wire change.
 - The Admin button asks for the login again instead of showing a bare 401
   error. So does every other page that needs the login when a person opens it
   in a browser. Scripts and the web app get the bare 401 as before.

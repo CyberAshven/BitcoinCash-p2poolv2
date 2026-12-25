@@ -1317,6 +1317,7 @@ fn carried_weak_headers_give_the_first_failure_in_carried_order() {
 
     assert_eq!(error.kind, FailureKind::Recoverable, "{error}");
     assert!(error.message.contains("parent"), "{error}");
+    assert_eq!(error.into_missing_shares(), [missing_parent]);
 }
 
 /// Bitcoin Cash block X lost an orphan race. Node A learned X while it was

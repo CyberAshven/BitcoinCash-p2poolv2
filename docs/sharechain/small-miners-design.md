@@ -303,7 +303,9 @@ share that carries one is judged by the rules above alone. Header sync
 never serves an invalid share, so a node that stores a share carrying a
 weak share whose parent it has never seen asks its peers for that parent by
 hash, which they serve whatever its status; without it the carrier could
-not be checked.
+not be checked. If the parent is on a branch the node never saw, it asks in
+the same way for each share below, down to one it has stored, because the
+weak share's payouts are rebuilt from them.
 
 ### How weak shares are paid
 
