@@ -156,9 +156,10 @@ impl Parcel {
 
 /// Nodes of the pool on `network` for a visitor behind the Tor SOCKS port at
 /// `proxy`: the DNS seeds by name, for Tor to look up; then the nodes that
-/// announce an onion address on `relays` (Nostr's), which need no exit; then
-/// the seeds again, `visits` names in all, since a name leads to another of
-/// its nodes on each visit. The seeds go first because anyone can announce.
+/// announce an onion address on `relays` (Nostr's), which need no exit, each
+/// at the first it announces; then the seeds again, `visits` names in all,
+/// since a name leads to another of its nodes on each visit. The seeds go
+/// first because anyone can announce.
 pub async fn nodes_through_tor(
     network: BitcoinCashNetwork,
     genesis_hash: BlockHash,
@@ -167,8 +168,17 @@ pub async fn nodes_through_tor(
     visits: usize,
 ) -> Vec<Multiaddr> {
     let protocol = network_prologue(network.legacy_network(), Chain::BitcoinCash, genesis_hash);
-    let announced = match for_visitor(network, &protocol, relays, proxy) {
-        Ok(relays) => relays.look_up(&HashSet::new()).await.unwrap_or_default(),
+    let announced: Vec<Multiaddr> = match for_visitor(network, &protocol, relays, proxy) {
+        Ok(relays) => relays
+            .look_up(&HashSet::new())
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(peer, addresses)| {
+                let address = addresses.into_iter().next()?;
+                Some(address.with(libp2p::multiaddr::Protocol::P2p(peer)))
+            })
+            .collect(),
         Err(why) => {
             debug!("Cannot look pool nodes up on Nostr: {why}");
             Vec::new()

@@ -174,7 +174,7 @@ fn test_config_builder() {
         .with_api_auth_user(Some("admin".to_string()))
         .with_api_auth_token(Some("secret_token".to_string()));
 
-    assert_eq!(config.network.listen_address, "127.0.0.1:8080");
+    assert_eq!(config.network.listen_address, vec!["127.0.0.1:8080"]);
     assert_eq!(
         config.network.dial_peers,
         vec!["peer1.example.com", "peer2.example.com"]
@@ -312,7 +312,27 @@ fn env_override_reaches_the_network_listen_address() {
         Some("/ip4/10.0.0.1/tcp/6884"),
         || {
             let config = Config::load("../config.sample.toml").unwrap();
-            assert_eq!(config.network.listen_address, "/ip4/10.0.0.1/tcp/6884");
+            assert_eq!(
+                config.network.listen_address,
+                vec!["/ip4/10.0.0.1/tcp/6884"]
+            );
+        },
+    );
+}
+
+/// An environment variable is one string, so its addresses are separated by
+/// commas.
+#[test]
+fn env_override_lists_several_listen_addresses() {
+    with_var(
+        "P2POOL_NETWORK__LISTEN_ADDRESS",
+        Some("/ip4/0.0.0.0/tcp/6884,/ip6/::/tcp/6884"),
+        || {
+            let config = Config::load("../config.sample.toml").unwrap();
+            assert_eq!(
+                config.network.listen_address,
+                vec!["/ip4/0.0.0.0/tcp/6884", "/ip6/::/tcp/6884"]
+            );
         },
     );
 }
@@ -610,7 +630,7 @@ fn env_overrides_used_by_docker_compose_all_apply() {
             ("P2POOL_API__PORT", Some("46884")),
             (
                 "P2POOL_NETWORK__LISTEN_ADDRESS",
-                Some("/ip4/0.0.0.0/tcp/6884"),
+                Some("/ip4/0.0.0.0/tcp/6885,/ip6/::/tcp/6885"),
             ),
         ],
         || {
@@ -624,7 +644,10 @@ fn env_overrides_used_by_docker_compose_all_apply() {
             assert_eq!(config.store.path, "/p2poolv2/data/regtest");
             assert_eq!(config.stratum.sv2_port, Some(3336));
             assert_eq!(config.api.port, 46884);
-            assert_eq!(config.network.listen_address, "/ip4/0.0.0.0/tcp/6884");
+            assert_eq!(
+                config.network.listen_address,
+                ["/ip4/0.0.0.0/tcp/6885", "/ip6/::/tcp/6885"]
+            );
         },
     );
 }
@@ -1108,6 +1131,156 @@ fn test_config_from_env_vars() {
 fn test_default_network_config() {
     let config = NetworkConfig::default();
     assert!(config.listen_address.is_empty());
+    assert!(config.external_address.is_empty());
+}
+
+/// The `[network]` section with `addresses` and the settings it cannot do
+/// without.
+fn parse_network(addresses: &str) -> Result<NetworkConfig, config::ConfigError> {
+    let section = format!(
+        r#"
+        {addresses}
+        max_pending_incoming = 1
+        max_pending_outgoing = 1
+        max_established_incoming = 1
+        max_established_outgoing = 1
+        max_established_per_peer = 1
+        max_workbase_per_second = 1
+        max_userworkbase_per_second = 1
+        max_miningshare_per_second = 1
+        max_inventory_per_second = 1
+        max_transaction_per_second = 1
+        max_requests_per_second = 1
+        dial_timeout_secs = 1
+        "#
+    );
+    config::Config::builder()
+        .add_source(config::File::from_str(&section, config::FileFormat::Toml))
+        .build()?
+        .try_deserialize()
+}
+
+#[test]
+fn listen_and_external_address_accept_one_string() {
+    let network = parse_network(
+        r#"
+        listen_address = "/ip4/0.0.0.0/tcp/6886"
+        external_address = "/ip4/203.0.113.1/tcp/6886"
+        "#,
+    )
+    .unwrap();
+    assert_eq!(network.listen_address, vec!["/ip4/0.0.0.0/tcp/6886"]);
+    assert_eq!(network.external_address, vec!["/ip4/203.0.113.1/tcp/6886"]);
+}
+
+#[test]
+fn listen_and_external_address_accept_a_list() {
+    let network = parse_network(
+        r#"
+        listen_address = ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
+        external_address = ["/ip4/203.0.113.1/tcp/6886", "/ip6/2001:db8::1/tcp/6886"]
+        "#,
+    )
+    .unwrap();
+    assert_eq!(
+        network.listen_address,
+        vec!["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
+    );
+    assert_eq!(
+        network.external_address,
+        vec!["/ip4/203.0.113.1/tcp/6886", "/ip6/2001:db8::1/tcp/6886"]
+    );
+}
+
+#[test]
+fn an_empty_listen_address_listens_on_nothing() {
+    let network = parse_network("listen_address = \"\"").unwrap();
+    assert!(network.listen_address.is_empty());
+    assert!(network.external_address.is_empty());
+}
+
+/// As before lists were allowed, so a forgotten `listen_address` is noticed.
+#[test]
+fn a_missing_listen_address_is_refused() {
+    let error = parse_network("").unwrap_err().to_string();
+    assert!(error.contains("listen_address"), "{error}");
+}
+
+/// The built-in seed addresses follow the built-in DNS seeds, so a pool kept
+/// apart with `dns_seed = false` or DNS seeds of its own stays apart; the
+/// operator's own addresses are used, and `fixed_seeds` decides when set.
+#[test]
+fn seed_addresses_are_used_as_dns_seed_says_unless_set() {
+    let own_address = "/ip4/203.0.113.1/tcp/6886";
+    for (dns_seed, own_dns_seeds, addresses, fixed_seeds, expected) in [
+        (true, vec![], vec![], None, true),
+        (false, vec![], vec![], None, false),
+        (true, vec!["seed.example.org"], vec![], None, false),
+        (true, vec!["seed.example.org"], vec![], Some(true), true),
+        (false, vec![], vec![own_address], None, true),
+        (true, vec![], vec![], Some(false), false),
+        (false, vec![], vec![], Some(true), true),
+    ] {
+        let network = NetworkConfig {
+            dns_seed,
+            dns_seed_hosts: own_dns_seeds.iter().map(ToString::to_string).collect(),
+            fixed_seed_addresses: addresses.iter().map(ToString::to_string).collect(),
+            fixed_seeds,
+            ..NetworkConfig::default()
+        };
+        assert_eq!(
+            network.uses_fixed_seeds(),
+            expected,
+            "dns_seed {dns_seed}, dns_seed_hosts {own_dns_seeds:?}, addresses {addresses:?}, fixed_seeds {fixed_seeds:?}"
+        );
+    }
+}
+
+/// Yggdrasil is dialed unless `onlynet` leaves it out or everything goes
+/// through Tor.
+#[test]
+fn yggdrasil_is_dialed_unless_the_settings_rule_it_out() {
+    let mut network = NetworkConfig::default();
+    assert!(network.dials(PeerNetwork::Yggdrasil));
+
+    network.onlynet = Some(vec![PeerNetwork::Yggdrasil]);
+    assert!(network.dials(PeerNetwork::Yggdrasil));
+    assert!(!network.dials_clearnet_directly());
+    assert!(network.announces_no_clearnet());
+
+    network.onlynet = Some(vec![PeerNetwork::Ipv6]);
+    assert!(!network.dials(PeerNetwork::Yggdrasil));
+
+    network.onlynet = None;
+    network.tor_proxy = Some("127.0.0.1:9050".to_string());
+    network.proxy_clearnet = true;
+    assert!(!network.dials(PeerNetwork::Yggdrasil));
+}
+
+#[test]
+fn yggdrasil_in_onlynet_is_refused_beside_proxy_clearnet() {
+    let mut config = Config::load("../config.sample.toml").unwrap();
+    config.network.tor_proxy = Some("127.0.0.1:9050".to_string());
+    config.network.onlynet = Some(vec![PeerNetwork::Onion, PeerNetwork::Yggdrasil]);
+    config.validate_tor_proxy().unwrap();
+    config.network.proxy_clearnet = true;
+    let error = config.validate_tor_proxy().unwrap_err().to_string();
+    assert!(error.contains("yggdrasil"), "{error}");
+}
+
+#[test]
+fn env_override_replaces_list_external_address_with_single_string() {
+    with_var(
+        "P2POOL_NETWORK__EXTERNAL_ADDRESS",
+        Some("/ip4/203.0.113.9/tcp/6886"),
+        || {
+            let config = Config::load("../config.sample.toml").unwrap();
+            assert_eq!(
+                config.network.external_address,
+                vec!["/ip4/203.0.113.9/tcp/6886"]
+            );
+        },
+    );
 }
 
 /// A share address belongs to a network exactly when its prefix is the one
@@ -2022,4 +2195,182 @@ fn an_unset_maximum_difficulty_bounds_at_the_default_maximum() {
         "stratum.minimum_difficulty must not be above the default \
          stratum.maximum_difficulty, 4294967296"
     );
+}
+
+fn sample_api_config(
+    auth_user: Option<&str>,
+    auth_token: Option<&str>,
+    auth_password: Option<&str>,
+) -> ApiConfig {
+    ApiConfig {
+        hostname: "127.0.0.1".to_string(),
+        port: 46884,
+        auth_user: auth_user.map(str::to_string),
+        auth_token: auth_token.map(str::to_string),
+        auth_password: auth_password.map(str::to_string),
+        cors_allowed: false,
+        public_dashboard: false,
+        web_root: None,
+    }
+}
+
+#[test]
+fn api_auth_allows_both_absent() {
+    let api = sample_api_config(None, None, None);
+    assert!(api.validate_server_auth().is_ok());
+    assert!(api.validate_auth(false).is_ok());
+}
+
+#[test]
+fn api_auth_allows_valid_user_and_token() {
+    let api = sample_api_config(Some("admin"), Some("salt$hmac"), None);
+    assert!(api.validate_server_auth().is_ok());
+    assert!(api.validate_auth(false).is_ok());
+}
+
+#[test]
+fn api_auth_refuses_user_without_token() {
+    let api = sample_api_config(Some("admin"), None, None);
+    assert!(
+        api.validate_server_auth()
+            .unwrap_err()
+            .contains("auth_user is set without auth_token")
+    );
+    assert!(
+        api.validate_auth(false)
+            .unwrap_err()
+            .contains("auth_user is set without auth_token")
+    );
+}
+
+#[test]
+fn api_auth_allows_client_password_at_load_but_refuses_at_server_start() {
+    let api = sample_api_config(Some("admin"), None, Some("pw"));
+    assert!(api.validate_auth(false).is_ok());
+    let err = api.validate_server_auth().unwrap_err();
+    assert!(err.contains("auth_password"), "{err}");
+    assert!(err.contains("auth_token"), "{err}");
+}
+
+#[test]
+fn api_auth_refuses_token_without_user() {
+    let api = sample_api_config(None, Some("salt$hmac"), None);
+    assert!(
+        api.validate_server_auth()
+            .unwrap_err()
+            .contains("auth_token is set without auth_user")
+    );
+    assert!(
+        api.validate_auth(false)
+            .unwrap_err()
+            .contains("auth_token is set without auth_user")
+    );
+}
+
+#[test]
+fn api_auth_refuses_empty_user() {
+    let api = sample_api_config(Some(""), Some("salt$hmac"), None);
+    assert!(
+        api.validate_server_auth()
+            .unwrap_err()
+            .contains("auth_user must not be empty")
+    );
+}
+
+#[test]
+fn api_auth_refuses_empty_token() {
+    let api = sample_api_config(Some("admin"), Some(""), None);
+    assert!(
+        api.validate_server_auth()
+            .unwrap_err()
+            .contains("auth_token must not be empty")
+    );
+}
+
+#[test]
+fn api_auth_refuses_malformed_token_without_separator() {
+    let api = sample_api_config(Some("admin"), Some("not-a-token"), None);
+    assert!(
+        api.validate_server_auth()
+            .unwrap_err()
+            .contains("salt$hmac")
+    );
+}
+
+#[test]
+fn api_auth_refuses_malformed_token_with_empty_side() {
+    let left_empty = sample_api_config(Some("admin"), Some("$hmac"), None);
+    assert!(
+        left_empty
+            .validate_server_auth()
+            .unwrap_err()
+            .contains("salt$hmac")
+    );
+    let right_empty = sample_api_config(Some("admin"), Some("salt$"), None);
+    assert!(
+        right_empty
+            .validate_server_auth()
+            .unwrap_err()
+            .contains("salt$hmac")
+    );
+    let extra_sep = sample_api_config(Some("admin"), Some("a$b$c"), None);
+    assert!(
+        extra_sep
+            .validate_server_auth()
+            .unwrap_err()
+            .contains("salt$hmac")
+    );
+}
+
+#[test]
+fn config_load_refuses_half_configured_api_auth() {
+    with_var("P2POOL_API__AUTH_USER", Some("admin"), || {
+        let error = Config::load("../config.sample.toml").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("auth_user is set without auth_token"),
+            "{error}"
+        );
+    });
+    with_var("P2POOL_API__AUTH_TOKEN", Some("salt$hmac"), || {
+        let error = Config::load("../config.sample.toml").unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("auth_token is set without auth_user"),
+            "{error}"
+        );
+    });
+}
+
+/// The sample config with `freedom_names_dns` set to `server`.
+fn load_with_freedom_names_dns(server: &str) -> Result<Config, config::ConfigError> {
+    with_var("P2POOL_NETWORK__FREEDOM_NAMES_DNS", Some(server), || {
+        Config::load("../config.sample.toml")
+    })
+}
+
+#[test]
+fn freedom_names_dns_is_an_ip_and_port() {
+    for server in ["127.0.0.1:8053", "[::1]:8053"] {
+        let network = load_with_freedom_names_dns(server).unwrap().network;
+        assert_eq!(network.freedom_names_server(), server.parse().ok());
+    }
+    for server in ["127.0.0.1:0", "127.0.0.1", "localhost:8053", ""] {
+        let error = load_with_freedom_names_dns(server).unwrap_err().to_string();
+        assert!(error.contains("freedom_names_dns"), "{server}: {error}");
+    }
+}
+
+/// A node whose connections all go through Tor asks no DNS server itself.
+#[test]
+fn freedom_names_dns_is_not_asked_with_proxy_clearnet() {
+    let mut network = NetworkConfig {
+        freedom_names_dns: Some("127.0.0.1:8053".to_string()),
+        ..NetworkConfig::default()
+    };
+    assert!(network.freedom_names_server().is_some());
+    network.proxy_clearnet = true;
+    assert_eq!(network.freedom_names_server(), None);
 }

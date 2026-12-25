@@ -46,8 +46,10 @@ fn seeds(own: &libp2p::identity::Keypair, relays: Vec<String>, accept_local: boo
         accept_local,
         pow_bits: TEST_POW_BITS,
         reachable: address_filter::Reachable::from_config(&NetworkConfig::default()),
+        yggdrasil: Yggdrasil::new(false),
         onion_proxy: None,
         relay_proxy: None,
+        looks_up_directly: true,
     }
 }
 
@@ -213,14 +215,22 @@ fn a_lookup_picks_the_newest_routable_peers() {
     let dials = seeds(&own, vec![], false).pick_dials(events.clone(), &connected, NOW);
 
     assert_eq!(dials.len(), MAX_NOSTR_DIALS);
-    assert_eq!(dials[0], address_of(&moved, "/ip4/1.2.3.4/tcp/6890"));
-    assert!(dials.iter().all(|address| {
-        let peer = address_peer(address).unwrap();
-        peer != own.public().to_peer_id() && !connected.contains(&peer)
-    }));
+    assert_eq!(
+        dials[0],
+        (
+            moved.public().to_peer_id(),
+            vec!["/ip4/1.2.3.4/tcp/6890".parse().unwrap()]
+        )
+    );
+    assert!(
+        dials
+            .iter()
+            .all(|(peer, _)| { *peer != own.public().to_peer_id() && !connected.contains(peer) })
+    );
     assert!(
         !dials
             .iter()
+            .flat_map(|(_, addresses)| addresses.iter())
             .any(|address| address.to_string().contains("192.168."))
     );
 
@@ -228,6 +238,7 @@ fn a_lookup_picks_the_newest_routable_peers() {
     assert!(
         local
             .iter()
+            .flat_map(|(_, addresses)| addresses.iter())
             .any(|address| address.to_string().contains("192.168."))
     );
 }
@@ -320,7 +331,10 @@ async fn an_announcement_goes_through_a_relay() {
     let reader = seeds(&node_key(), vec![url], false);
     assert_eq!(
         reader.pick_dials(events, &HashSet::new(), now),
-        vec![address_of(&announcer, "/ip4/1.2.3.21/tcp/6890")]
+        vec![(
+            announcer.public().to_peer_id(),
+            vec!["/ip4/1.2.3.21/tcp/6890".parse().unwrap()]
+        )]
     );
 }
 
@@ -430,7 +444,7 @@ fn an_announced_i2p_address_is_dialed_only_with_i2p() {
     });
     assert_eq!(
         i2p_only.pick_dials(events, &HashSet::new(), NOW),
-        vec![address_of(&i2p_node, i2p)]
+        vec![(i2p_node.public().to_peer_id(), vec![i2p.parse().unwrap()])]
     );
     let others = vec![
         announcement(&node_key(), "/ip4/1.2.3.30/tcp/6890", NOW),
@@ -474,7 +488,10 @@ fn an_announced_onion_address_is_dialed_only_with_tor() {
     });
     assert_eq!(
         with_tor.pick_dials(events, &HashSet::new(), NOW),
-        vec![address_of(&onion_node, onion)]
+        vec![(
+            onion_node.public().to_peer_id(),
+            vec![onion.parse().unwrap()]
+        )]
     );
 
     let mut onion_only = seeds(&own, vec![], false);
@@ -491,41 +508,57 @@ fn an_announced_onion_address_is_dialed_only_with_tor() {
     );
 }
 
-/// A node's own announcements carry the full proof of work a reader needs.
-/// A node that dials clearnet through Tor takes a peer's onion address, which
-/// needs no exit, and its IP address only if it announced no other. Any other
-/// node takes the first.
+/// A peer is dialed on every network it announced, and at a single address in
+/// a network group, whatever it announces there.
 #[test]
-fn an_onion_address_goes_first_when_clearnet_goes_through_tor() {
-    let own = node_key();
-    let (both, clearnet_only) = (node_key(), node_key());
+fn a_peer_is_dialed_at_one_address_in_each_network_group() {
+    let other = node_key();
     let ip = "/ip4/1.2.3.30/tcp/6884";
+    let same_host = "/ip4/1.2.3.30/tcp/22";
+    let ipv6 = "/ip6/2001:4860:4860::8888/tcp/6884";
     let onion = "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884";
-    let with_both = sign_announcement(
-        &nostr_keys(&both).unwrap(),
+    let event = sign_announcement(
+        &nostr_keys(&other).unwrap(),
         TAG,
-        &[address_of(&both, ip), address_of(&both, onion)],
+        &[ip, same_host, ipv6, onion].map(|address| address_of(&other, address)),
         NOW,
         TEST_POW_BITS,
     );
-    let with_ip = announcement(&clearnet_only, "/ip4/1.2.3.31/tcp/6884", NOW - 1);
-    for (proxy_clearnet, first) in [(true, onion), (false, ip)] {
-        let mut node = seeds(&own, vec![], false);
-        node.reachable = address_filter::Reachable::from_config(&NetworkConfig {
-            tor_proxy: Some("127.0.0.1:9050".to_string()),
-            proxy_clearnet,
-            ..NetworkConfig::default()
-        });
-        assert_eq!(
-            node.pick_dials([with_both.clone(), with_ip.clone()], &HashSet::new(), NOW),
-            vec![
-                address_of(&both, first),
-                address_of(&clearnet_only, "/ip4/1.2.3.31/tcp/6884")
-            ]
-        );
-    }
+    let mut node = seeds(&node_key(), vec![], false);
+    node.reachable = address_filter::Reachable::from_config(&NetworkConfig {
+        tor_proxy: Some("127.0.0.1:9050".to_string()),
+        ..NetworkConfig::default()
+    });
+
+    let dials = node.pick_dials([event], &HashSet::new(), NOW);
+    assert_eq!(dials.len(), 1);
+    assert_eq!(dials[0].0, other.public().to_peer_id());
+    let addresses: HashSet<String> = dials[0].1.iter().map(ToString::to_string).collect();
+    assert_eq!(addresses.len(), 3, "{addresses:?}");
+    assert!(addresses.contains(ipv6) && addresses.contains(onion));
+    assert!(addresses.contains(ip) || addresses.contains(same_host));
 }
 
+/// Announced Yggdrasil addresses are dialed while this host is on Yggdrasil.
+#[test]
+fn an_announced_yggdrasil_address_is_dialed_only_on_yggdrasil() {
+    let other = node_key();
+    let address = "/ip6/201:2345:6789::1/tcp/6884";
+    let events = [announcement(&other, address, NOW)];
+    let yggdrasil = Yggdrasil::new(false);
+    let node = seeds(&node_key(), vec![], false).with_yggdrasil(yggdrasil.clone());
+    assert!(
+        node.pick_dials(events.clone(), &HashSet::new(), NOW)
+            .is_empty()
+    );
+    yggdrasil.set_up(true);
+    assert_eq!(
+        node.pick_dials(events, &HashSet::new(), NOW),
+        vec![(other.public().to_peer_id(), vec![address.parse().unwrap()])]
+    );
+}
+
+/// A node's own announcements carry the full proof of work a reader needs.
 #[test]
 fn a_node_announces_with_the_minimum_proof_of_work() {
     let key = node_key();
@@ -594,7 +627,7 @@ fn the_config_decides_what_a_node_announces() {
     assert!(!seeds.accept_local);
     assert_eq!(seeds.pow_bits, MIN_POW_BITS);
 
-    config.network.external_address = Some("/ip4/1.2.3.4/tcp/6890".into());
+    config.network.external_address = vec!["/ip4/1.2.3.4/tcp/6890".into()];
     let seeds = from_config(&config, &key, protocol, None).unwrap().unwrap();
     assert_eq!(
         seeds.announce,
@@ -606,7 +639,7 @@ fn the_config_decides_what_a_node_announces() {
     let mut onion_only = config.clone();
     onion_only.network.onion_only = true;
     onion_only.network.external_address =
-        Some("/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884".into());
+        vec!["/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884".into()];
     assert!(
         from_config(&onion_only, &key, protocol, None)
             .unwrap()
@@ -654,14 +687,19 @@ async fn an_onion_only_node_announces_on_nostr_only_through_tor() {
     config.network.onion_only = true;
     let onion_proxy = OnionProxy::new(None);
 
-    let direct = from_config(&config, &key, protocol, Some(&onion_proxy))
-        .unwrap()
-        .unwrap();
-    assert_eq!(direct.relay_route(), Ok(None));
+    let without_tor = from_config(&config, &key, protocol, None).unwrap().unwrap();
+    assert_eq!(without_tor.look_up_route(), Ok(None));
     assert!(
-        direct.addresses(std::slice::from_ref(&onion)).is_empty(),
+        without_tor
+            .addresses(std::slice::from_ref(&onion))
+            .is_empty(),
         "relays reached directly"
     );
+    let waits_for_tor = from_config(&config, &key, protocol, Some(&onion_proxy))
+        .unwrap()
+        .unwrap();
+    assert_eq!(waits_for_tor.look_up_route(), Ok(None));
+    assert!(waits_for_tor.announce_route().is_err());
 
     config.network.onion_only = false;
     config.network.onlynet = Some(vec![PeerNetwork::Onion]);
@@ -673,7 +711,7 @@ async fn an_onion_only_node_announces_on_nostr_only_through_tor() {
         vec![with_peer(onion.clone(), key.public().to_peer_id())]
     );
     assert!(
-        through_tor.relay_route().is_err(),
+        through_tor.look_up_route().is_err() && through_tor.announce_route().is_err(),
         "no Tor proxy before the onion service is up"
     );
     through_tor.pow_bits = TEST_POW_BITS;
@@ -710,5 +748,148 @@ async fn an_onion_only_node_announces_on_nostr_only_through_tor() {
     assert_eq!(
         announced,
         vec![with_peer(onion, key.public().to_peer_id()).to_string()]
+    );
+}
+
+/// A node that dials every network and announces only its onion address
+/// reaches the relays through Tor, so none sees its IP beside the address.
+#[tokio::test]
+async fn a_node_with_only_an_onion_address_announces_through_tor() {
+    let (url, _relay) = spawn_relay().await;
+    let relay_address: SocketAddr = url.trim_start_matches("ws://").parse().unwrap();
+    let mut tor = TestSocksProxy::start(Some(relay_address), true).await;
+    let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
+    config.network.nostr_relays = vec!["ws://relay.invalid:7447".to_string()];
+    config.network.tor_proxy = Some(tor.address.clone());
+    config.network.external_address =
+        vec!["/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884".to_string()];
+    assert!(config.network.dials_clearnet_directly());
+    let proxy = OnionProxy::new(config.network.tor_proxy.clone());
+
+    let mut own = from_config(
+        &config,
+        &node_key(),
+        "/p2pool/test/sample/1.0.0",
+        Some(&proxy),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(own.look_up_route(), Ok(Some(tor.address.clone())));
+    own.pow_bits = TEST_POW_BITS;
+    let (_run_time, receiver) = watch::channel(Vec::new());
+    let announcer = spawn_announcer(Arc::new(own), receiver);
+    let request = tor.next_request().await;
+    announcer.abort();
+    assert_eq!(request.host, "relay.invalid".as_bytes());
+}
+
+/// The Yggdrasil or I2P address of a host is there before Tor has made the
+/// onion service, or without any Tor. Announced directly, a relay would see
+/// the IP of the node beside it, and beside the onion address that follows
+/// under the same key.
+#[test]
+fn a_node_that_announces_no_ip_never_announces_directly() {
+    let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
+    config.network.external_address = vec![];
+    assert!(config.network.dials_clearnet_directly());
+    let key = node_key();
+    let protocol = "/p2pool/test/sample/1.0.0";
+    let yggdrasil: Multiaddr = "/ip6/201:2345:6789::1/tcp/6884".parse().unwrap();
+
+    let onion_proxy = OnionProxy::new(None);
+    let waits_for_tor = from_config(&config, &key, protocol, Some(&onion_proxy))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        waits_for_tor.addresses(std::slice::from_ref(&yggdrasil)),
+        [with_peer(yggdrasil.clone(), key.public().to_peer_id())]
+    );
+    assert!(waits_for_tor.announce_route().is_err());
+    assert_eq!(waits_for_tor.look_up_route(), Ok(None));
+    assert!(onion_proxy.set_if_unset("127.0.0.1:9050"));
+    let through_tor = Ok(Some("127.0.0.1:9050".to_string()));
+    assert_eq!(waits_for_tor.announce_route(), through_tor);
+
+    config.network.external_address =
+        vec!["/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884".to_string()];
+    let without_tor = from_config(&config, &key, protocol, None).unwrap().unwrap();
+    assert!(without_tor.addresses(&[yggdrasil]).is_empty());
+    assert_eq!(without_tor.look_up_route(), Ok(None));
+}
+
+/// An announced IP address is in the open, so such a node reaches every relay
+/// directly, those that refuse Tor too.
+#[test]
+fn a_node_that_announces_an_ip_reaches_the_relays_directly() {
+    let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
+    config.network.nostr_relays = vec!["ws://relay.invalid:7447".to_string()];
+    config.network.tor_proxy = Some("127.0.0.1:9050".to_string());
+    config.network.external_address = vec!["/ip4/93.184.216.34/tcp/6884".to_string()];
+    let proxy = OnionProxy::new(config.network.tor_proxy.clone());
+    let own = from_config(
+        &config,
+        &node_key(),
+        "/p2pool/test/sample/1.0.0",
+        Some(&proxy),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(own.look_up_route(), Ok(None));
+    assert_eq!(own.announce_route(), Ok(None));
+}
+
+/// When no relay answers through Tor, a node that dials IP addresses itself
+/// asks them directly, and one that does not finds nobody.
+#[tokio::test]
+async fn a_look_up_asks_directly_when_no_relay_answers_through_tor() {
+    let (url, _relay) = spawn_relay().await;
+    let other = libp2p::identity::Keypair::generate_ed25519();
+    let address = with_peer(
+        "/ip4/127.0.0.1/tcp/6884".parse().unwrap(),
+        other.public().to_peer_id(),
+    );
+    let event = sign_announcement(
+        &nostr_keys(&other).unwrap(),
+        TAG,
+        std::slice::from_ref(&address),
+        unix_now(),
+        TEST_POW_BITS,
+    );
+    publish(&url, None, &event).await.unwrap();
+
+    let own = libp2p::identity::Keypair::generate_ed25519();
+    let mut own = seeds(&own, vec![url], true);
+    own.relay_proxy = Some(OnionProxy::new(Some("127.0.0.1:1".to_string())));
+    assert_eq!(
+        own.look_up(&HashSet::new()).await,
+        Ok(vec![(
+            other.public().to_peer_id(),
+            vec!["/ip4/127.0.0.1/tcp/6884".parse().unwrap()]
+        )])
+    );
+    own.looks_up_directly = false;
+    assert_eq!(own.look_up(&HashSet::new()).await, Ok(Vec::new()));
+}
+
+/// Every `external_address` is announced, one listed twice once.
+#[test]
+fn a_node_announces_each_of_its_external_addresses_once() {
+    let key = node_key();
+    let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
+    config.network.external_address = vec![
+        "/ip4/203.0.113.5/tcp/6886".to_string(),
+        "/ip6/2001:4860:4860::8888/tcp/6886".to_string(),
+        "/ip4/203.0.113.5/tcp/6886".to_string(),
+    ];
+    let seeds = from_config(&config, &key, "/p2pool/test/sample/1.0.0", None)
+        .unwrap()
+        .unwrap();
+    let peer = key.public().to_peer_id();
+    assert_eq!(
+        seeds.announce,
+        vec![
+            with_peer("/ip4/203.0.113.5/tcp/6886".parse().unwrap(), peer),
+            with_peer("/ip6/2001:4860:4860::8888/tcp/6886".parse().unwrap(), peer),
+        ]
     );
 }

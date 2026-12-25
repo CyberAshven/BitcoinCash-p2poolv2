@@ -143,9 +143,9 @@ both.
 Other things to set in the file (umbrelOS 2.0's custom variables can also
 set a single value as `P2POOL_<SECTION>__<KEY>`, but not a list):
 
-- `dial_peers`, the share chain nodes to join, as `/ip4/<address>/tcp/<port>`.
-  Bitcoin Cash has no DNS seeds yet, so without one the node only waits for
-  peers to dial it. When you list a node of a running share chain, also set
+- `dial_peers`, share chain nodes of your own to join, as
+  `/ip4/<address>/tcp/<port>`. The node also finds peers through its network's
+  DNS seed and Nostr. When it joins a running share chain, also set
   `wait_for_chain_sync = true`, so miners connect only once this node has
   caught up.
 - `donation` (default 100 basis points, 1%; 0 opts out; a miner's login may

@@ -163,6 +163,36 @@ genesis re-pin.
 
 ### Added
 
+- One node serves peers on every network at once, under one peer ID: IPv4,
+  IPv6, Tor, I2P and Yggdrasil. No share-chain rule or wire change.
+  - `[network] listen_address` and `external_address` take one address or a
+    list, in an environment variable separated by commas. An IPv6 address the
+    host cannot use is skipped with a warning when the list has an IPv4 one.
+    All external addresses are announced to peers
+    and on Nostr, and the onion, I2P and Yggdrasil addresses beside them.
+    Without `external_address` the node announces the public addresses of its
+    host while the host has them, and the first IPv4 and first IPv6 address
+    peers see it come from.
+  - A peer is dialed at all its addresses together, one in each network group,
+    and the first connection is kept. A dial used to try one of them.
+  - Yggdrasil (`200::/7`) needs no setting: a host on it dials and announces
+    Yggdrasil addresses, also when Yggdrasil starts after the node. `onlynet`
+    takes `"yggdrasil"`.
+  - `[network] freedom_names_dns` names a Freedom Names node that answers for
+    `.fn` names in `dial_peers` and `dns_seed_hosts`, without a change to
+    `/etc/resolv.conf`.
+- Peers are found while DNS or the Nostr relays fail. A node that still has no
+  peer a minute after its start dials the seed nodes at addresses built into
+  it (`fixed_seeds`, `fixed_seed_addresses`), DNS seeds are asked again every
+  10 minutes while it has none, and an offline node no longer forgets the
+  peers it has reached. A pool with `dns_seed_hosts` of its own never dials
+  the built-in addresses unless `fixed_seeds = true`. `docs/p2p-network.md`
+  lists every way and its setting.
+- CI runs two nodes that find each other over the real Yggdrasil network
+  (`yggdrasil-e2e.yml`) and by a `.fn` name published on the real Freedom
+  Names network (`freedom-names-e2e.yml`), as it does for Tor, I2P and Nostr.
+  `docs/network-results.md` lists what was run on each network, and what was
+  not tested.
 - The out-of-band service on Bitcoin Cash: a transaction that consensus
   allows but default relay refuses can be handed to the node
   (`POST /out_of_band` on the API, one transaction or a package of up to 25,
@@ -609,6 +639,27 @@ genesis re-pin.
 
 ### Changed
 
+- `onlynet = ["ipv6"]` no longer covers Yggdrasil addresses (`200::/7`), which
+  are a network of their own: add `"yggdrasil"` to dial them. A host that is
+  not on Yggdrasil no longer keeps or dials them.
+- The node refuses to start with half a login under `[api]`: `auth_user`
+  without `auth_token`, `auth_token` without `auth_user`, an empty one, or a
+  token not in the form `p2poolv2_cli gen-auth` prints. Such a node had no
+  login at all, which left its own routes open to whoever reached it.
+- A node that lists no IP address in `external_address` announces itself on
+  Nostr only through a Tor proxy, and without one not at all, so no relay sees
+  its IP beside its onion, I2P or Yggdrasil address. Before, only a node
+  without clearnet connections did. An `onion_only` node that dials IP peers
+  directly now announces itself too. Look-ups go to the relays directly when
+  none answers through Tor, except on a node that opens no clearnet
+  connection of its own.
+- A node tells its peers only the addresses it announces, no longer the ones
+  it listens on. It used to send every peer the private and IPv6 addresses of
+  its host through Identify, also beside an onion `external_address`, unless
+  `onion_only` was set.
+- Docker Compose: the node listens on IPv6 beside IPv4. Take
+  `P2POOL_P2P_HOST=0.0.0.0` out of an older `.env` for that; with it the node
+  listens on that one address, as before.
 - The fork's licence is recorded where tools read it: a root `LICENSE`
   holds the AGPL-3.0 text, every crate's `Cargo.toml` and the Docker images
   say `AGPL-3.0-or-later`, and the fork's own source files carry the
@@ -976,13 +1027,17 @@ genesis re-pin.
 - The Admin button asks for the login again instead of showing a bare 401
   error. So does every other page that needs the login when a person opens it
   in a browser. Scripts and the web app get the bare 401 as before.
+- The Ansible example gave mainnet the API port of chipnet, 46886; it is
+  46884.
+- A node that listens on `127.0.0.1` only no longer announces the public
+  address its peers see it come from, where nobody gets in.
 - Stopping a node while a miner's connection was closing could end it with a
   crash (exit code 139 in a container) instead of in order.
 - Through Tor, pool nodes are found by their onion addresses too. Most of
   Tor's exits refuse the ports pool nodes listen on, 6884 and 6886, and an
   onion address needs no exit. `p2poolv2_cli out-of-band send` and `offers`
-  with `--proxy` also go to nodes that announce one on Nostr, and a node with
-  `proxy_clearnet` dials a peer's onion or I2P address before its IP address.
+  with `--proxy` also go to nodes that announce one on Nostr, and a node dials
+  the onion address of a peer beside its IP address.
 - Memory and CPU of a node with many miners, or with one that submits fast
   (#267). No share-chain rule or wire change.
   - A Stratum V2 channel's job leaves the node's job table when the channel
@@ -1269,6 +1324,13 @@ genesis re-pin.
   They answer nobody there now (`403`), as `/out_of_band` did already. To use
   them, set a login (`p2poolv2_cli gen-auth`). A node that only you reach
   needs none: leave `public_dashboard` off, and everything is open to you.
+- An address that names a second host behind the first is never dialed. The
+  node judged the first and connected to the last, so an address from a peer
+  or a Nostr announcement got past `blocked_ips` and the refusal of private
+  addresses.
+- The operator's routes that change something refuse what another website
+  makes the operator's browser send (`403`), as the dashboard's form did
+  already, unless `cors_allowed` is on. Programs and scripts are not affected.
 - The Ansible nginx role added the node's login to visitors' requests, which
   made each of them its operator. It adds none now. The instance behind nginx
   is public by default instead, so visitors still read the dashboard, and you

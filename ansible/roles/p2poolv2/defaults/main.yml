@@ -44,11 +44,11 @@ p2poolv2_user: "p2poolv2"
 p2poolv2_group: "p2poolv2"
 
 # --- Network config ---
-# 6886 is chipnet's share chain port; mainnet listens on 6884.
+# 6886 is chipnet's share chain port; mainnet listens on 6884. One address or
+# a list: ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"] for IPv4 and IPv6.
 p2poolv2_p2p_listen_address: "/ip4/0.0.0.0/tcp/6886"
-# Share chain peers, as "/ip4/<address>/tcp/<port>". Until a Bitcoin Cash
-# network has DNS seeds, a node joining a running share chain needs at least
-# one peer here, or one found through Nostr.
+# Share chain peers of your own, as "/ip4/<address>/tcp/<port>". The node also
+# finds peers through its network's DNS seed and Nostr.
 p2poolv2_dial_peers: []
 p2poolv2_blocked_ips: []
 p2poolv2_max_pending_incoming: 10
@@ -63,7 +63,8 @@ p2poolv2_max_inventory_per_second: 100
 p2poolv2_max_transaction_per_second: 100
 p2poolv2_max_requests_per_second: 100
 p2poolv2_dial_timeout_secs: 30
-# Optional: set to advertise a specific address to peers (for NAT)
+# Optional: set to advertise a specific address to peers (for NAT), or a
+# list of them
 # p2poolv2_external_address: "/ip4/203.0.113.1/tcp/6886"
 
 # --- Store config ---

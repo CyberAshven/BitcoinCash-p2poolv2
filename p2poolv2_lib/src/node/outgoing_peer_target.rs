@@ -29,6 +29,11 @@
 //!   outgoing peer per group. Connections to peers the operator lists in
 //!   dial_peers hold no group, and the target never dials those peers: the
 //!   reconnector does.
+//! - **Addresses.** A peer is dialed at all its addresses at once, one in
+//!   each free network group, and the first to answer is kept: a peer on
+//!   several networks is found while any of them works. No more than one per
+//!   group, so that a peer cannot turn one dial into many connections to a
+//!   host it names. The dial holds the groups of all of them until it ends.
 //! - **Lookups.** Kademlia dials each peer a lookup asks that is not
 //!   connected, and share relay would keep that connection busy for good. An
 //!   outgoing connection none of this node's own dials opened (the target's,
@@ -53,18 +58,22 @@
 //!   seconds, doubled after each failure: a dial that fails, or a connection
 //!   that closes within 60 seconds, as one to a peer that is full does. A
 //!   connection that lasts resets it. After 5 failures in a row the peer is
-//!   forgotten until Kademlia or Identify report it again.
+//!   forgotten until Kademlia or Identify report it again. Failed dials to
+//!   verified peers do not count while the node has no outgoing connection
+//!   at all: more likely it is offline itself, and would forget the peers it
+//!   needs to come back.
 //!
 //! The target changes how many connections a node keeps. It does not change
 //! which peers a share is relayed to, or how.
 
-use super::address_filter::{NetworkGroup, Reachable, network_group};
+use super::address_filter::{NetworkGroup, Reachable, network_group, one_per_group};
 use super::behaviour::KADEMLIA_QUERY_TIMEOUT_SECS;
 use super::connection_tracker::BlockedIps;
 use super::dial_filter::{is_not_blocked, without_p2p_suffix};
 use super::peer_book::{MAX_ANCHORS, SAVED_BOOK_VERSION, SavedBook, SavedPeer};
+use super::yggdrasil::Yggdrasil;
 use crate::config::NetworkConfig;
-use bitcoin::secp256k1::rand::seq::{IteratorRandom, SliceRandom};
+use bitcoin::secp256k1::rand::seq::IteratorRandom;
 use bitcoin::secp256k1::rand::thread_rng;
 use libp2p::core::ConnectedPoint;
 use libp2p::multiaddr::Protocol;
@@ -93,8 +102,9 @@ const FORGET_AFTER_FAILURES: u32 = 5;
 /// Most peers the book holds.
 const MAX_KNOWN_PEERS: usize = 1_000;
 
-/// Most addresses the book holds for one peer.
-const MAX_ADDRESSES_PER_PEER: usize = 4;
+/// Most addresses the book holds for one peer: as many as libp2p dials at
+/// once (`dial_concurrency_factor`), so none waits for another to time out.
+const MAX_ADDRESSES_PER_PEER: usize = 8;
 
 /// A connection Kademlia opened for a lookup stays open at least this long,
 /// so Identify and Kademlia's protocol check run on it.
@@ -131,15 +141,14 @@ struct OutgoingConnection {
 /// A dial the target started, until it connects or fails.
 struct PendingDial {
     peer_id: PeerId,
-    group: NetworkGroup,
+    groups: Vec<NetworkGroup>,
 }
 
-/// A peer the target chose, and the address to dial it at.
+/// A peer the target chose, and the addresses to dial it at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TargetDial {
     pub(crate) peer_id: PeerId,
-    pub(crate) address: Multiaddr,
-    group: NetworkGroup,
+    pub(crate) addresses: Vec<Multiaddr>,
 }
 
 /// The swarm's outgoing connection counts when the target is checked.
@@ -181,6 +190,8 @@ pub(crate) struct OutgoingPeerTarget {
     /// made its onion service): addresses on others are not worth keeping
     /// or dialing.
     reachable: Reachable,
+    /// Whether this host is on Yggdrasil now, shared with the node.
+    yggdrasil: Yggdrasil,
 }
 
 impl OutgoingPeerTarget {
@@ -225,7 +236,15 @@ impl OutgoingPeerTarget {
             lookup_settle: Duration::from_secs(LOOKUP_SETTLE_SECS),
             dials_attempted_total: 0,
             reachable: Reachable::from_config(config),
+            yggdrasil: Yggdrasil::new(false),
         }
+    }
+
+    /// Dials Yggdrasil peers too while `yggdrasil` is up, unless `onlynet`
+    /// leaves them out or `proxy_clearnet` is on.
+    pub(crate) fn with_yggdrasil(mut self, yggdrasil: Yggdrasil) -> Self {
+        self.yggdrasil = yggdrasil;
+        self
     }
 
     /// How often the actor checks the target.
@@ -238,9 +257,9 @@ impl OutgoingPeerTarget {
         self.target > 0
     }
 
-    /// The networks the node dials, so the addresses it can reach.
+    /// The networks the node dials now, so the addresses it can reach.
     pub(crate) fn reachable(&self) -> Reachable {
-        self.reachable
+        self.reachable.with_yggdrasil(self.yggdrasil.is_up())
     }
 
     /// The node dials through Tor from now on: without a `tor_proxy`, Tor's
@@ -287,7 +306,7 @@ impl OutgoingPeerTarget {
         peer_id: PeerId,
         addresses: impl IntoIterator<Item = &'a Multiaddr>,
     ) {
-        let dialable = dialable_addresses(addresses, self.reachable);
+        let dialable = dialable_addresses(addresses, self.reachable());
         if dialable.is_empty() || self.dial_peer_ids.contains(&peer_id) {
             return;
         }
@@ -410,14 +429,23 @@ impl OutgoingPeerTarget {
     pub(crate) fn record_connection_failure(&mut self, connection_id: ConnectionId) {
         self.seed_dials.remove(&connection_id);
         if let Some(dial) = self.pending.remove(&connection_id) {
-            self.record_failure(&dial.peer_id);
+            self.record_dial_failure(&dial.peer_id);
         }
     }
 
-    /// Record a dial the swarm refused synchronously, so no connection was
-    /// ever pending.
+    /// Record a dial that reached no peer: one that failed, or that the
+    /// swarm refused synchronously, so no connection was ever pending. It
+    /// does not count for a verified peer while this node has no outgoing
+    /// connection: then the node may be the one that is offline.
     pub(crate) fn record_dial_failure(&mut self, peer_id: &PeerId) {
-        self.record_failure(peer_id);
+        let may_be_offline = self.outgoing.is_empty()
+            && self
+                .known_peers
+                .get(peer_id)
+                .is_some_and(|known_peer| known_peer.verified);
+        if !may_be_offline {
+            self.record_failure(peer_id);
+        }
     }
 
     /// Record that the target's dial is in flight on `connection_id`.
@@ -426,7 +454,7 @@ impl OutgoingPeerTarget {
             connection_id,
             PendingDial {
                 peer_id: dial.peer_id,
-                group: dial.group,
+                groups: dial.addresses.iter().filter_map(network_group).collect(),
             },
         );
     }
@@ -434,7 +462,7 @@ impl OutgoingPeerTarget {
     /// The next peer to dial toward the target, or None when the node has
     /// enough outgoing peers, no room for another dial or no candidate. A
     /// candidate is a known peer out of backoff that is not connected, not a
-    /// dial_peer and not being dialed by the target, at an address that is
+    /// dial_peer and not being dialed by the target, with an address that is
     /// not blocked and whose network group no outgoing connection or target
     /// dial holds. The chosen peer is not chosen again until its backoff
     /// passes, whatever the dial's outcome.
@@ -469,7 +497,8 @@ impl OutgoingPeerTarget {
 
     /// Pick a random network group among the candidates' groups, then a
     /// random candidate in it, so a group with many peers is no likelier to
-    /// be dialed than a group with one.
+    /// be dialed than a group with one. The candidate is dialed at one
+    /// address in each group it may use.
     fn choose_candidate(&self, is_connected: &impl Fn(&PeerId) -> bool) -> Option<TargetDial> {
         let now = Instant::now();
         let held_groups = self.held_groups();
@@ -490,37 +519,37 @@ impl OutgoingPeerTarget {
             .known_peers
             .iter()
             .filter(|entry| is_ready(entry) && (!anchors_ready || entry.1.anchor));
-        let mut candidates: HashMap<NetworkGroup, Vec<(PeerId, &Multiaddr)>> =
+        let mut candidates: HashMap<NetworkGroup, HashSet<PeerId>> =
             HashMap::with_capacity(self.known_peers.len());
         for (peer_id, known_peer) in ready_peers {
-            let mut usable: Vec<(NetworkGroup, &Multiaddr)> = known_peer
-                .addresses
-                .iter()
-                .filter_map(|address| Some((network_group(address)?, address)))
-                .filter(|(group, address)| {
-                    !held_groups.contains(group) && is_not_blocked(address, &self.blocked_ips)
-                })
-                .collect();
-            // Until a dial fails, one that needs no Tor exit goes first.
-            let needs_no_exit =
-                |(_, address): &(NetworkGroup, &Multiaddr)| !self.reachable.needs_an_exit(address);
-            if known_peer.failures == 0 && usable.iter().any(needs_no_exit) {
-                usable.retain(needs_no_exit);
-            }
-            for (group, address) in usable {
-                candidates
-                    .entry(group)
-                    .or_default()
-                    .push((*peer_id, address));
+            for address in self.usable_addresses(known_peer, &held_groups) {
+                if let Some(group) = network_group(address) {
+                    candidates.entry(group).or_default().insert(*peer_id);
+                }
             }
         }
         let mut rng = thread_rng();
-        let (group, peers) = candidates.iter().choose(&mut rng)?;
-        let (peer_id, address) = peers.choose(&mut rng)?;
+        let (_, peers) = candidates.iter().choose(&mut rng)?;
+        let peer_id = *peers.iter().choose(&mut rng)?;
+        let usable = self.usable_addresses(self.known_peers.get(&peer_id)?, &held_groups);
         Some(TargetDial {
-            peer_id: *peer_id,
-            address: (*address).clone(),
-            group: *group,
+            peer_id,
+            addresses: one_per_group(usable.cloned().collect()),
+        })
+    }
+
+    /// The addresses `known_peer` may be dialed at now: those on a network
+    /// the node dials, not blocked, in a network group outside `held_groups`.
+    fn usable_addresses<'a>(
+        &'a self,
+        known_peer: &'a KnownPeer,
+        held_groups: &'a HashSet<NetworkGroup>,
+    ) -> impl Iterator<Item = &'a Multiaddr> {
+        let reachable = self.reachable();
+        known_peer.addresses.iter().filter(move |address| {
+            reachable.allows(address)
+                && is_not_blocked(address, &self.blocked_ips)
+                && network_group(address).is_some_and(|group| !held_groups.contains(&group))
         })
     }
 
@@ -533,7 +562,11 @@ impl OutgoingPeerTarget {
                 .values()
                 .filter_map(|connection| connection.group),
         );
-        held.extend(self.pending.values().map(|dial| dial.group));
+        held.extend(
+            self.pending
+                .values()
+                .flat_map(|dial| dial.groups.iter().copied()),
+        );
         held
     }
 
@@ -650,6 +683,8 @@ impl OutgoingPeerTarget {
             .filter_map(|peer_id| peer_id.parse().ok())
             .take(MAX_ANCHORS)
             .collect();
+        // The host may be on Yggdrasil only a while after the node starts.
+        let reachable = self.reachable.with_yggdrasil(true);
         let mut loaded = 0;
         for saved in book.peers {
             if self.known_peers.len() >= self.known_peer_limit {
@@ -663,7 +698,7 @@ impl OutgoingPeerTarget {
                 .iter()
                 .filter_map(|address| address.parse().ok())
                 .collect();
-            let addresses = dialable_addresses(&parsed, self.reachable);
+            let addresses = dialable_addresses(&parsed, reachable);
             if addresses.is_empty() || self.dial_peer_ids.contains(&peer_id) {
                 continue;
             }
@@ -794,7 +829,7 @@ mod tests {
             .expect("a known peer is dialed below the target");
 
         assert_eq!(dial.peer_id, peer);
-        assert_eq!(dial.address, address);
+        assert_eq!(dial.addresses, vec![address]);
         assert_eq!(target.dials_attempted_total(), 1);
     }
 
@@ -908,7 +943,7 @@ mod tests {
             .unwrap();
         let connection_id = ConnectionId::new_unchecked(1);
         let first_peer = first.peer_id;
-        let first_address = first.address.to_string();
+        let first_address = first.addresses[0].to_string();
         target.record_dial_started(connection_id, first);
 
         assert_eq!(target.next_dial(OutgoingCounts::default(), |_| false), None);
@@ -999,6 +1034,148 @@ mod tests {
         assert_eq!(dial.map(|dial| dial.peer_id), Some(peer));
     }
 
+    /// A dial holds the groups of all its addresses, and its connection only
+    /// that of the address that answered.
+    #[tokio::test(start_paused = true)]
+    async fn test_a_dial_holds_the_groups_of_all_its_addresses() {
+        let config = NetworkConfig::default();
+        let mut target = OutgoingPeerTarget::new(&config, BlockedIps::default());
+        let first: Multiaddr = "/ip4/1.2.3.4/tcp/6884".parse().unwrap();
+        let second: Multiaddr = "/ip4/5.6.7.8/tcp/6884".parse().unwrap();
+        let peer = PeerId::random();
+        target.learn_addresses(peer, [&first, &second]);
+        let dial = target
+            .next_dial(OutgoingCounts::default(), |_| false)
+            .unwrap();
+        assert_eq!(dial.addresses.len(), 2);
+        let connection_id = ConnectionId::new_unchecked(1);
+        target.record_dial_started(connection_id, dial);
+
+        let neighbour = PeerId::random();
+        target.learn_addresses(neighbour, [&"/ip4/5.6.99.99/tcp/6884".parse().unwrap()]);
+        assert_eq!(target.next_dial(OutgoingCounts::default(), |_| false), None);
+
+        target.record_connection_established(peer, connection_id, &dialer(&first.to_string()));
+        let next = target.next_dial(OutgoingCounts::default(), |id| *id == peer);
+        assert_eq!(next.map(|dial| dial.peer_id), Some(neighbour));
+    }
+
+    /// However many ports of a host a peer names, one dial opens one
+    /// connection to it.
+    #[tokio::test(start_paused = true)]
+    async fn test_dials_one_address_in_a_network_group() {
+        let config = NetworkConfig::default();
+        let mut target = OutgoingPeerTarget::new(&config, BlockedIps::default());
+        let ports: Vec<Multiaddr> = (1..=5)
+            .map(|port| format!("/ip4/1.2.3.4/tcp/{port}").parse().unwrap())
+            .collect();
+        target.learn_addresses(PeerId::random(), &ports);
+        let dial = target
+            .next_dial(OutgoingCounts::default(), |_| false)
+            .unwrap();
+        assert_eq!(dial.addresses.len(), 1);
+        assert!(ports.contains(&dial.addresses[0]));
+    }
+
+    /// Records an outgoing connection to a new peer at `address`.
+    fn connect_to(target: &mut OutgoingPeerTarget, address: &str, connection: usize) -> PeerId {
+        let peer = PeerId::random();
+        target.learn_addresses(peer, [&address.parse().unwrap()]);
+        target.record_connection_established(
+            peer,
+            ConnectionId::new_unchecked(connection),
+            &dialer(address),
+        );
+        peer
+    }
+
+    /// A node that lost every connection keeps the peers it has reached
+    /// before, however often it dials them in vain, and tries them again
+    /// after the shortest wait.
+    #[tokio::test(start_paused = true)]
+    async fn test_an_offline_node_keeps_the_peers_it_has_reached() {
+        let config = NetworkConfig::default();
+        let mut target = OutgoingPeerTarget::new(&config, BlockedIps::default());
+        let peer = connect_to(&mut target, "/ip4/1.2.3.4/tcp/6884", 1);
+        target.record_connection_closed(ConnectionId::new_unchecked(1));
+
+        for _ in 0..FORGET_AFTER_FAILURES {
+            target.record_dial_failure(&peer);
+        }
+        assert!(target.knows(&peer));
+        let dial = target.next_dial(OutgoingCounts::default(), |_| false);
+        target.record_dial_started(ConnectionId::new_unchecked(2), dial.unwrap());
+        target.record_connection_failure(ConnectionId::new_unchecked(2));
+        advance(Duration::from_secs(TARGET_DIAL_BACKOFF_SECS + 1)).await;
+        let dial = target.next_dial(OutgoingCounts::default(), |_| false);
+        assert_eq!(dial.map(|dial| dial.peer_id), Some(peer));
+    }
+
+    /// While another outgoing connection shows that the node is online, a
+    /// peer it has reached before is forgotten like any other.
+    #[tokio::test(start_paused = true)]
+    async fn test_an_online_node_forgets_a_peer_it_has_reached() {
+        let config = NetworkConfig::default();
+        let mut target = OutgoingPeerTarget::new(&config, BlockedIps::default());
+        let peer = connect_to(&mut target, "/ip4/1.2.3.4/tcp/6884", 1);
+        target.record_connection_closed(ConnectionId::new_unchecked(1));
+        connect_to(&mut target, "/ip4/5.6.7.8/tcp/6884", 2);
+
+        for _ in 1..FORGET_AFTER_FAILURES {
+            target.record_dial_failure(&peer);
+        }
+        assert!(target.knows(&peer));
+        target.record_dial_failure(&peer);
+        assert!(!target.knows(&peer));
+    }
+
+    /// Yggdrasil addresses are learned and dialed only while this host is on
+    /// Yggdrasil.
+    #[tokio::test(start_paused = true)]
+    async fn test_dials_yggdrasil_peers_while_it_is_up() {
+        let yggdrasil = Yggdrasil::new(false);
+        let mut target = OutgoingPeerTarget::new(&NetworkConfig::default(), BlockedIps::default())
+            .with_yggdrasil(yggdrasil.clone());
+        let address: Multiaddr = "/ip6/201:2345:6789::1/tcp/6884".parse().unwrap();
+        let peer = PeerId::random();
+        target.learn_addresses(peer, [&address]);
+        assert!(!target.knows(&peer));
+
+        yggdrasil.set_up(true);
+        target.learn_addresses(peer, [&address]);
+        assert!(target.knows(&peer));
+
+        yggdrasil.set_up(false);
+        assert_eq!(target.next_dial(OutgoingCounts::default(), |_| false), None);
+        yggdrasil.set_up(true);
+        let dial = target.next_dial(OutgoingCounts::default(), |_| false);
+        assert_eq!(dial.map(|dial| dial.addresses), Some(vec![address]));
+    }
+
+    /// Saved Yggdrasil peers are kept when the node starts before Yggdrasil
+    /// does, and dialed once it is up.
+    #[tokio::test(start_paused = true)]
+    async fn test_saved_yggdrasil_peers_wait_for_yggdrasil() {
+        let yggdrasil = Yggdrasil::new(false);
+        let mut target = OutgoingPeerTarget::new(&NetworkConfig::default(), BlockedIps::default())
+            .with_yggdrasil(yggdrasil.clone());
+        let peer = PeerId::random();
+        target.load_book(SavedBook {
+            version: SAVED_BOOK_VERSION,
+            peers: vec![SavedPeer {
+                peer_id: peer.to_string(),
+                addresses: vec!["/ip6/201:2345:6789::1/tcp/6884".to_string()],
+                verified: true,
+            }],
+            anchors: vec![],
+        });
+        assert_eq!(target.next_dial(OutgoingCounts::default(), |_| false), None);
+
+        yggdrasil.set_up(true);
+        let dial = target.next_dial(OutgoingCounts::default(), |_| false);
+        assert_eq!(dial.map(|dial| dial.peer_id), Some(peer));
+    }
+
     /// A peer that accepts the connection and closes it at once, as a full
     /// peer does, backs off like one that cannot be reached.
     #[tokio::test(start_paused = true)]
@@ -1047,16 +1224,21 @@ mod tests {
         );
         advance(Duration::from_secs(300)).await;
         target.record_connection_closed(ConnectionId::new_unchecked(1));
+        // Another peer shows that the node is online, so failures count.
+        let other = connect_to(&mut target, "/ip4/5.6.7.8/tcp/6884", 3);
 
         let dial = target
-            .next_dial(OutgoingCounts::default(), |_| false)
+            .next_dial(OutgoingCounts::default(), |id| *id == other)
             .expect("a peer whose connection lasted is dialed again");
         target.record_dial_started(ConnectionId::new_unchecked(2), dial);
         target.record_connection_failure(ConnectionId::new_unchecked(2));
         advance(Duration::from_secs(119)).await;
-        assert_eq!(target.next_dial(OutgoingCounts::default(), |_| false), None);
+        assert_eq!(
+            target.next_dial(OutgoingCounts::default(), |id| *id == other),
+            None
+        );
         advance(Duration::from_secs(2)).await;
-        let dial = target.next_dial(OutgoingCounts::default(), |_| false);
+        let dial = target.next_dial(OutgoingCounts::default(), |id| *id == other);
         assert_eq!(dial.map(|dial| dial.peer_id), Some(peer));
     }
 
@@ -1116,8 +1298,8 @@ mod tests {
         target.learn_addresses(peer, [&with_p2p]);
         let dial = target.next_dial(OutgoingCounts::default(), |_| false);
         assert_eq!(
-            dial.map(|dial| dial.address),
-            Some("/ip4/1.2.3.4/tcp/6884".parse().unwrap())
+            dial.map(|dial| dial.addresses),
+            Some(vec!["/ip4/1.2.3.4/tcp/6884".parse().unwrap()])
         );
     }
 
@@ -1143,18 +1325,18 @@ mod tests {
         let mut with_tor = OutgoingPeerTarget::new(&config, BlockedIps::default());
         with_tor.learn_addresses(peer, [&onion]);
         let dial = with_tor.next_dial(OutgoingCounts::default(), |_| false);
-        assert_eq!(dial.map(|dial| dial.address), Some(onion.clone()));
+        assert_eq!(dial.map(|dial| dial.addresses), Some(vec![onion.clone()]));
         assert!(matches!(
             network_group(&onion),
             Some(NetworkGroup::Onion(_))
         ));
     }
 
-    /// A node that dials clearnet through Tor dials a peer's onion address
-    /// first, which needs no exit, and its IP address if it knows no other or
-    /// a dial failed.
+    /// A node that dials clearnet through Tor dials a peer at its onion
+    /// address and its IP address at once: most Tor exits refuse the ports of
+    /// pool nodes, and an onion service may be gone.
     #[tokio::test(start_paused = true)]
-    async fn test_dials_an_onion_address_when_clearnet_goes_through_tor() {
+    async fn test_dials_the_onion_and_ip_address_of_a_peer_at_once() {
         let config = NetworkConfig {
             tor_proxy: Some("127.0.0.1:9050".to_string()),
             proxy_clearnet: true,
@@ -1166,19 +1348,12 @@ mod tests {
             "/onion3/2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid:6884"
                 .parse()
                 .unwrap();
-        let peer = PeerId::random();
-        target.learn_addresses(peer, [&ip]);
-        let chosen = |target: &OutgoingPeerTarget| {
-            let dial = target.choose_candidate(&|_| false).expect("a known peer");
-            dial.address
-        };
-        assert_eq!(chosen(&target), ip);
-        target.learn_addresses(peer, [&ip, &onion]);
-        for _ in 0..64 {
-            assert_eq!(chosen(&target), onion);
-        }
-        target.known_peers.get_mut(&peer).unwrap().failures = 1;
-        assert!((0..64).any(|_| chosen(&target) == ip));
+        target.learn_addresses(PeerId::random(), [&ip, &onion]);
+        let dial = target
+            .next_dial(OutgoingCounts::default(), |_| false)
+            .unwrap();
+        assert_eq!(dial.addresses.len(), 2);
+        assert!(dial.addresses.contains(&ip) && dial.addresses.contains(&onion));
     }
 
     /// Without a `tor_proxy`, onion addresses count once the Tor control
@@ -1206,7 +1381,7 @@ mod tests {
         let after = PeerId::random();
         target.learn_addresses(after, [&ip, &onion]);
         let dial = target.next_dial(OutgoingCounts::default(), |_| false);
-        assert_eq!(dial.map(|dial| dial.address), Some(onion.clone()));
+        assert_eq!(dial.map(|dial| dial.addresses), Some(vec![onion.clone()]));
         let ip_only = PeerId::random();
         target.learn_addresses(ip_only, [&ip]);
         assert!(!target.knows(&ip_only));

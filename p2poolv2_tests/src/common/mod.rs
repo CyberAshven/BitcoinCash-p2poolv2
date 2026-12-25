@@ -14,7 +14,7 @@ use p2poolv2_lib::config::{
 pub fn default_test_config() -> Config {
     Config {
         network: NetworkConfig {
-            listen_address: "/ip4/127.0.0.1/tcp/6891".to_string(),
+            listen_address: vec!["/ip4/127.0.0.1/tcp/6891".to_string()],
             dial_peers: vec![],
             max_pending_incoming: 10,
             max_pending_outgoing: 10,
@@ -29,7 +29,7 @@ pub fn default_test_config() -> Config {
             max_requests_per_second: 1,
             dial_timeout_secs: 30,
             blocked_ips: vec![],
-            external_address: None,
+            external_address: Vec::new(),
             dns_seed: false,
             tor_proxy: None,
             onion_only: false,
@@ -41,6 +41,9 @@ pub fn default_test_config() -> Config {
             proxy_clearnet: false,
             onlynet: None,
             dns_seed_hosts: vec![],
+            freedom_names_dns: None,
+            fixed_seeds: Some(false),
+            fixed_seed_addresses: vec![],
             node_key_path: None,
             ephemeral_node_key: true,
             nostr_relays: vec![],

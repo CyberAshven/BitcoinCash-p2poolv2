@@ -18,6 +18,7 @@ use crate::node::SwarmSend;
 use crate::node::bch_header_feeder::{BchHeaderFeeder, FIRST_SYNC_LIMIT};
 use crate::node::dns_seeds;
 use crate::node::emission_worker::EmissionWorker;
+use crate::node::fixed_seeds;
 use crate::node::found_block_verifier::FoundBlockVerifier;
 use crate::node::messages::{InventoryMessage, Message};
 use crate::node::nostr_seeds;
@@ -998,11 +999,19 @@ impl NodeActor {
         kademlia_bootstrap_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         kademlia_bootstrap_interval.tick().await;
 
-        let dns_seed_timer = tokio::time::sleep(dns_seeds::dns_seed_delay(
-            self.node.peer_reconnector.has_peers(),
-        ));
-        tokio::pin!(dns_seed_timer);
-        let mut dns_seed_pending = self.node.dns_seeds.is_some();
+        // DNS seeds, and seed nodes by address after them: asked while the
+        // node has no peer, at the start and whenever it loses them all.
+        let mut dns_seed_interval = tokio::time::interval_at(
+            tokio::time::Instant::now()
+                + dns_seeds::dns_seed_delay(self.node.peer_reconnector.has_peers()),
+            dns_seeds::ASK_SEEDS_EVERY,
+        );
+        dns_seed_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut fixed_seed_interval = tokio::time::interval_at(
+            tokio::time::Instant::now() + fixed_seeds::FIXED_SEED_DELAY,
+            dns_seeds::ASK_SEEDS_EVERY,
+        );
+        fixed_seed_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
         // Tor: ask the control port to make this node an onion service.
         self.node.start_onion_service();
@@ -1080,9 +1089,11 @@ impl NodeActor {
                 _ = kademlia_bootstrap_interval.tick() => {
                     self.node.attempt_kademlia_bootstrap();
                 }
-                () = &mut dns_seed_timer, if dns_seed_pending => {
-                    dns_seed_pending = false;
+                _ = dns_seed_interval.tick(), if self.node.dns_seeds.is_some() => {
                     self.node.query_dns_seeds_if_isolated();
+                }
+                _ = fixed_seed_interval.tick(), if self.node.fixed_seeds.is_some() => {
+                    self.node.dial_fixed_seeds_if_isolated();
                 }
                 _ = nostr_lookup_interval.tick(), if nostr_lookups => {
                     self.node.look_up_nostr_peers_if_short();
@@ -1270,6 +1281,7 @@ impl NodeActor {
             }
             // Event sent from dns seed resolution
             SwarmSend::Dial(address) => self.node.dial_seed(address),
+            SwarmSend::DialPeer(peer_id, addresses) => self.node.dial_seed_peer(peer_id, addresses),
             SwarmSend::OnionServiceUp(address) => self.node.onion_service_up(address),
             SwarmSend::OnionServiceDown(address) => self.node.onion_service_down(&address),
             SwarmSend::I2pServiceUp(address) => self.node.i2p_service_up(address),

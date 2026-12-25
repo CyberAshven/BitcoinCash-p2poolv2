@@ -98,6 +98,10 @@ pub(crate) fn router(
         .route("/dashboard/help", get(help))
         .route("/dashboard/search", get(search))
         .route("/dashboard/assets/{name}", get(assets::serve))
+        .route(
+            "/dashboard/signin",
+            get(|| async { Redirect::to("/signin") }),
+        )
         .merge(out_of_band::visit::page_route())
         .with_state(Arc::new(DashboardState {
             app,
@@ -107,15 +111,16 @@ pub(crate) fn router(
 }
 
 /// The pages the API joins to its authenticated routes, so that they open
-/// with the node's login: the Admin button's `/dashboard/signin` landing page
-/// and the form of [`out_of_band`].
+/// with the node's login: the Admin button's `/signin` landing page (at `/`
+/// so browsers scope cached Basic credentials to the whole site, including
+/// `/dashboard` and `/metrics`) and the form of [`out_of_band`].
 pub(crate) fn login_routes(
     app: Arc<AppState>,
     history: Arc<HashrateHistory>,
     share_series: Arc<ShareSeriesCache>,
 ) -> Router<Arc<AppState>> {
     Router::new()
-        .route("/dashboard/signin", get(signin))
+        .route("/signin", get(signin))
         .merge(out_of_band::form_route())
         .with_state(Arc::new(DashboardState {
             app,
@@ -137,7 +142,7 @@ pub(crate) fn site(state: &AppState) -> Site {
     Site {
         network,
         badge: badge.to_string(),
-        auth: state.auth_user.is_some(),
+        auth: state.auth_user.is_some() && state.auth_token.is_some(),
         sv2_port: state.sv2_port,
         sv2_pubkey: state.sv2_pubkey.clone(),
     }

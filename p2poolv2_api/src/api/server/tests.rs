@@ -668,7 +668,7 @@ async fn test_signin_route_is_behind_the_api_login() {
     let app = build_router(state.clone(), state.app_config.clone());
 
     let request = http::Request::builder()
-        .uri("/dashboard/signin")
+        .uri("/signin")
         .body(http_body_util::Empty::<bytes::Bytes>::new())
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
@@ -676,7 +676,7 @@ async fn test_signin_route_is_behind_the_api_login() {
     assert!(!response.headers().contains_key("www-authenticate"));
 
     let request = http::Request::builder()
-        .uri("/dashboard/signin")
+        .uri("/signin")
         .header("Authorization", format!("Basic {base64_credentials}"))
         .body(http_body_util::Empty::<bytes::Bytes>::new())
         .unwrap();
@@ -919,6 +919,80 @@ async fn test_cors_headers_present_when_enabled() {
         Some(&"*".parse().unwrap()),
         "access-control-allow-origin header should be present"
     );
+}
+
+/// The routes that change something on the node, each with its method.
+const CHANGING_ROUTES: [(&str, &str); 6] = [
+    ("POST", "/jd_prepare"),
+    ("POST", "/share_transaction"),
+    ("POST", "/out_of_band"),
+    ("POST", "/out_of_band/quote"),
+    ("POST", "/blocked_ips"),
+    ("DELETE", "/blocked_ips"),
+];
+
+/// What each of [`CHANGING_ROUTES`] answers to an empty request with the
+/// operator's login, which the browser says comes from `site`.
+async fn answers_to_site(
+    cors_allowed: bool,
+    site: Option<&str>,
+) -> Vec<(&'static str, http::StatusCode)> {
+    use tower::ServiceExt;
+
+    let (state, _temp_dir, login) = build_auth_test_state().await;
+    let mut app_config = state.app_config.clone();
+    app_config.cors_allowed = cors_allowed;
+    let app = build_router(state, app_config);
+    let mut answers = Vec::with_capacity(CHANGING_ROUTES.len());
+    for (method, uri) in CHANGING_ROUTES {
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", format!("Basic {login}"))
+            .header("Content-Type", "text/plain");
+        if let Some(site) = site {
+            request = request.header("Sec-Fetch-Site", site);
+        }
+        let request = request
+            .body(http_body_util::Empty::<bytes::Bytes>::new())
+            .unwrap();
+        answers.push((uri, app.clone().oneshot(request).await.unwrap().status()));
+    }
+    answers
+}
+
+/// A website cannot use the login that the operator's browser keeps.
+#[tokio::test]
+async fn another_site_cannot_change_anything_with_the_operators_login() {
+    for site in ["cross-site", "same-site"] {
+        for (uri, status) in answers_to_site(false, Some(site)).await {
+            assert_eq!(status, http::StatusCode::FORBIDDEN, "{site} {uri}");
+        }
+    }
+}
+
+/// The node's own pages, and scripts, which say no site, reach the routes:
+/// each then asks for JSON.
+#[tokio::test]
+async fn own_pages_and_scripts_reach_the_operators_routes() {
+    for site in [Some("same-origin"), None] {
+        for (uri, status) in answers_to_site(false, site).await {
+            assert_eq!(
+                status,
+                http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{site:?} {uri}"
+            );
+        }
+    }
+}
+
+/// With `cors_allowed` another site reaches the routes, but what a browser
+/// sends there with the login it keeps is never JSON, which they ask for.
+#[tokio::test]
+async fn with_cors_another_site_still_cannot_use_the_operators_login() {
+    for (uri, status) in answers_to_site(true, Some("cross-site")).await {
+        assert_eq!(status, http::StatusCode::UNSUPPORTED_MEDIA_TYPE, "{uri}");
+    }
 }
 
 async fn get_json(app: Router, uri: &str) -> (http::StatusCode, serde_json::Value) {
@@ -1569,4 +1643,74 @@ fn test_api_on_every_interface_on_regtest_without_login_is_not_flagged() {
         false,
         Network::Regtest
     ));
+}
+
+#[tokio::test]
+async fn test_start_api_server_refuses_user_with_password_but_no_token() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let config = ApiConfig {
+        hostname: "127.0.0.1".to_string(),
+        port: 0,
+        auth_user: Some("operator".to_string()),
+        auth_token: None,
+        auth_password: Some("pw".to_string()),
+        cors_allowed: false,
+        public_dashboard: false,
+        web_root: None,
+    };
+    let error = start_api_server(
+        config,
+        state.chain_store_handle.clone(),
+        state.metrics_handle.clone(),
+        state.tracker_handle.clone(),
+        state.node_handle.clone(),
+        state.monitoring_event_sender.clone(),
+        Network::Regtest,
+        None,
+        None,
+        None,
+        None,
+        0,
+        0,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("auth_token"), "{error}");
+}
+
+#[tokio::test]
+async fn test_start_api_server_refuses_token_without_user() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let config = ApiConfig {
+        hostname: "127.0.0.1".to_string(),
+        port: 0,
+        auth_user: None,
+        auth_token: Some("salt$hmac".to_string()),
+        auth_password: None,
+        cors_allowed: false,
+        public_dashboard: false,
+        web_root: None,
+    };
+    let error = start_api_server(
+        config,
+        state.chain_store_handle.clone(),
+        state.metrics_handle.clone(),
+        state.tracker_handle.clone(),
+        state.node_handle.clone(),
+        state.monitoring_event_sender.clone(),
+        Network::Regtest,
+        None,
+        None,
+        None,
+        None,
+        0,
+        0,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("auth_user"), "{error}");
 }

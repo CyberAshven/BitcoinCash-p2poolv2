@@ -3,7 +3,11 @@
 # Bitcoin Cash {{ p2poolv2_bitcoin_cash_network }}
 
 [network]
+{% if p2poolv2_p2p_listen_address is not string and p2poolv2_p2p_listen_address is sequence %}
+listen_address = {{ p2poolv2_p2p_listen_address | to_json }}
+{% else %}
 listen_address = "{{ p2poolv2_p2p_listen_address }}"
+{% endif %}
 dial_peers = {{ p2poolv2_dial_peers | to_json }}
 {% if p2poolv2_blocked_ips | length > 0 %}
 blocked_ips = {{ p2poolv2_blocked_ips | to_json }}
@@ -20,7 +24,9 @@ max_inventory_per_second = {{ p2poolv2_max_inventory_per_second }}
 max_transaction_per_second = {{ p2poolv2_max_transaction_per_second }}
 max_requests_per_second = {{ p2poolv2_max_requests_per_second }}
 dial_timeout_secs = {{ p2poolv2_dial_timeout_secs }}
-{% if p2poolv2_external_address | default('') | string | length > 0 %}
+{% if p2poolv2_external_address is defined and p2poolv2_external_address is not string and p2poolv2_external_address is sequence and p2poolv2_external_address | length > 0 %}
+external_address = {{ p2poolv2_external_address | to_json }}
+{% elif p2poolv2_external_address | default('') | string | length > 0 %}
 external_address = "{{ p2poolv2_external_address }}"
 {% endif %}
 

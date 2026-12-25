@@ -143,14 +143,15 @@ dial_peers = ["/ip4/203.0.113.1/tcp/6886", "/dns4/pool.example.com/tcp/6886"]
 Port 6886 is chipnet's; mainnet nodes listen on 6884. A Bitcoin Cash node
 takes the DNS seeds of its `bitcoin_cash_network`
 ([P2P network](p2p-network.md#dns-seeds)): chipnet and mainnet have one each.
-Without seeds, `dial_peers` or
-[Nostr discovery](p2p-network.md#finding-peers-through-nostr) the node only
-waits to be dialed. Once connected it dials peers it learns of
+It also looks for peers through
+[Nostr](p2p-network.md#finding-peers-through-nostr) and dials
+[built-in addresses](p2p-network.md#built-in-addresses) when nothing else
+brought one. Once connected it dials peers it learns of
 until it has `target_outgoing_peers` outgoing peers, 16 by default
 ([P2P network](p2p-network.md#outgoing-peers)).
 
-To take peers over Tor or I2P, hide the node's IP, or find peers through
-your own Nostr relays, copy a recipe from
+To take peers over IPv6, Tor, I2P or Yggdrasil, hide the node's IP, or find
+peers through your own Nostr relays, copy a recipe from
 [Private networking](private-networking.md).
 
 `wait_for_chain_sync` in `[stratum]`: with `true`, the default, the Stratum
