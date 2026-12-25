@@ -155,7 +155,7 @@ jobs:
           done
           for exec in "" "ip netns exec b"; do
             sudo $exec ip6tables -A INPUT -i ygg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-            sudo $exec ip6tables -A INPUT -i ygg0 -p ipv6-icmp -j ACCEPT
+            sudo $exec ip6tables -A INPUT -i ygg0 -p ipv6-icmp --icmpv6-type echo-request -j ACCEPT
             sudo $exec ip6tables -A INPUT -i ygg0 -p tcp --dport 6884 -j ACCEPT
             sudo $exec ip6tables -A INPUT -i ygg0 -j DROP
           done

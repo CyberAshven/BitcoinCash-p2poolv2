@@ -306,7 +306,7 @@ is not needed to connect.
 | Proof of work | 16 bits (NIP-13) | `MIN_POW_BITS`, `:76` |
 | Lifetime | 3 hours (NIP-40 `expiration`), republished every hour | `ANNOUNCEMENT_LIFETIME`, `:80`; `ANNOUNCE_EVERY`, `:83` |
 | Signing key | Derived from the node's ed25519 key | `NOSTR_KEY_TAG`, `:118`; `nostr_keys` |
-| Default relays | `wss://nos.lol`, `wss://relay.primal.net`, `wss://nostr.mom`, `wss://offchain.pub`, `wss://nostr.oxtr.dev`, `wss://relay.nostr.net` | `DEFAULT_NOSTR_RELAYS`, `p2poolv2_config/src/lib.rs:1786` |
+| Default relays | `wss://nos.lol`, `wss://relay.primal.net`, `wss://relay.nostr.net`, `wss://relay.snort.social`, `wss://nostr.bitcoiner.social`, `wss://relay.nostrcheck.me` | `DEFAULT_NOSTR_RELAYS`, `p2poolv2_config/src/lib.rs:1786` |
 
 For the chipnet prologue of section 2.5 the `d` tag works out to
 `p2poolv2/bch-chipnet/6d8b20f42915854a`. Each announced address ends in

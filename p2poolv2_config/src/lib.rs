@@ -1781,15 +1781,15 @@ fn default_tor_control() -> String {
     DEFAULT_TOR_CONTROL.to_string()
 }
 
-/// Public Nostr relays a node uses by default, run by different operators.
-/// Each answered an announcement lookup when they were picked (2026-11-17).
+/// Public Nostr relays a node uses by default, run by different operators. On
+/// 2026-12-25 each took an announcement and gave it back, five through Tor too.
 pub const DEFAULT_NOSTR_RELAYS: [&str; 6] = [
     "wss://nos.lol",
     "wss://relay.primal.net",
-    "wss://nostr.mom",
-    "wss://offchain.pub",
-    "wss://nostr.oxtr.dev",
     "wss://relay.nostr.net",
+    "wss://relay.snort.social",
+    "wss://nostr.bitcoiner.social",
+    "wss://relay.nostrcheck.me",
 ];
 
 fn default_nostr_relays() -> Vec<String> {

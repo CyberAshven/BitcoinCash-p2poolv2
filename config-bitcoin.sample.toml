@@ -59,7 +59,7 @@ dial_timeout_secs = 10
 # dials a few. A node with none of these addresses announces nothing; set
 # nostr_announce = false to only look. An empty list keeps the node off Nostr.
 # See docs/p2p-network.md.
-# nostr_relays = ["wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom", "wss://offchain.pub", "wss://nostr.oxtr.dev", "wss://relay.nostr.net"]
+# nostr_relays = ["wss://nos.lol", "wss://relay.primal.net", "wss://relay.nostr.net", "wss://relay.snort.social", "wss://nostr.bitcoiner.social", "wss://relay.nostrcheck.me"]
 # nostr_announce = true
 
 [store]
