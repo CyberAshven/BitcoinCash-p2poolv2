@@ -4,17 +4,17 @@
 
 //! Reusable, socket-free claimer fixtures and exact RPC transcripts.
 
-use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use bitcoindrpc::BitcoindRpcError;
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 
 use super::Claimer;
-use super::chain::ChainRpc;
+use super::chain::{ChainRpc, ChainScanCache};
 use super::config::{Config, RpcConfig, VaultPoint};
 use super::files::{Journal, PendingClaim};
 use super::wins::{Win, build_win_claim, parse_win};
@@ -56,19 +56,19 @@ pub(super) struct ExpectedCall {
 }
 
 pub(super) struct FakeRpc {
-    calls: RefCell<VecDeque<ExpectedCall>>,
+    calls: Mutex<VecDeque<ExpectedCall>>,
 }
 
 impl FakeRpc {
     pub fn new(calls: Vec<ExpectedCall>) -> Self {
         Self {
-            calls: RefCell::new(calls.into()),
+            calls: Mutex::new(calls.into()),
         }
     }
 
     pub fn assert_finished(&self) {
         assert!(
-            self.calls.borrow().is_empty(),
+            self.calls.lock().unwrap().is_empty(),
             "unconsumed RPC expectations"
         );
     }
@@ -78,7 +78,8 @@ impl ChainRpc for FakeRpc {
     async fn call(&self, method: &str, parameters: Vec<Value>) -> Result<Value, BitcoindRpcError> {
         let expected = self
             .calls
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .pop_front()
             .expect("unexpected RPC call");
         assert_eq!(method, expected.method);
@@ -183,6 +184,7 @@ pub(super) fn runtime_fixture(client: FakeRpc, dry_run: bool) -> RuntimeFixture 
             category_wire: CATEGORY_WIRE.into(),
             client,
             journal,
+            scan_cache: ChainScanCache::default(),
             dry_run,
         },
         vault,

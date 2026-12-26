@@ -48,7 +48,7 @@ cargo safa params deployment.json
 A deployment has 2 to 63 `threads` vaults. Compilation and the genesis
 command reject 1, and 64 or more. A thread takes at most one claim per
 block; with SplitCap-ASERT's 6-hour half-life (below), a claim one
-ten-minute block after the last hardens the target by about 4.7% (with 4
+ten-minute block after the last hardens the target by about 5.6% (with 4
 threads, `ideal = 2,400` ticks) and a claim one one-minute block after it
 by about 7.2%. Each vault is
 a P2SH32 output of the covenant holding fungible tokens, satoshis, and one
@@ -325,8 +325,8 @@ and makes the script 18 bytes smaller than the no-market linear covenant
   claim on block 332,460 locks to 332,451, passes with a later lock and is
   refused one unit early; block 332,461 needs 332,452. After the switch the
   target eases by ticks: one, ten and forty one-minute blocks after the
-  state, across the switch, at the 172,800-tick cap and far past it, and a
-  leaf eased by blocks instead is refused.
+  state, across the switch, at the 86,400-tick next-state cap and far past it,
+  and a leaf eased by blocks instead is refused.
 - **Lock heights** (`tests/lock.rs`): Function 21 and the Rust model on
   heights around chipnet's switch and far past it: the block's ticks in
   600-tick units, rounded up; final after the coinbase's block and within
@@ -613,9 +613,9 @@ by the same pin (the 4-week fallback has been removed):
 
 | | Ten-minute blocks | One-minute blocks, counted in blocks (before) | One-minute blocks, counted in ticks (now) |
 |---|---|---|---|
-| Ease of a claim one block after the last, 4 threads | ×0.625 | ×0.625 | ×0.5125 |
+| Scale of a claim one block after the last, 4 threads | ×0.944 | ×0.944 | ×0.928 |
 | Target holds still at one claim per thread every | 4 blocks, 40 minutes | 4 blocks, 4 minutes | 40 blocks, 40 minutes |
-| Ease reaches its cap after | 288 blocks, 2 days | 288 blocks, 4.8 hours | 2,880 blocks, 2 days |
+| Next-state cap reached after | 144 blocks, 1 day | 144 blocks, 2.4 hours | 1,440 blocks, 1 day |
 
 While blocks are ten minutes a block is 600 ticks and every target is
 the draft's, integer for integer: the regenerated fixtures before
@@ -707,8 +707,8 @@ thread (21,000,000 tSAFA at 8 decimals in all) and a first reward of
 210,000 across the four, and the reward halves 32 times to 1 unit before
 the emission ends with at most 61,118 units left in each vault;
 2,000,000 satoshis seeded per thread; initial target bits `1d00ffff`
-(difficulty 1; the DAA hardens it by up to a factor of 0.625 per claim on
-ten-minute blocks, and 0.5125 for claims a one-minute block apart).
+(difficulty 1; SplitCap-ASERT hardens it by about 5.6% per claim on
+ten-minute blocks and 7.2% for claims a one-minute block apart).
 
 `test_data/tsafa-chipnet-fixture.json` holds what `cargo safa params`
 prints for these parameters, with a placeholder funding outpoint (txid
@@ -810,29 +810,23 @@ binds the time, and the vault pays its own fee.
 
 ## Open
 
-- A covenant cannot follow a switch it was not compiled with, so a token
-  deployed on mainnet before its 2027-05-15 switch block is pinned stops at
-  that block. Whether a covenant should carry a rule for a switch that has
-  not happened is undecided.
-- An independent review of the covenant, and a run against BCHN (regtest
-  or chipnet) with a real P2Pool coinbase.
-- Who funds the vaults. Claims pay their fees from the vault, about 3.0
-  to 3.9 BCH a year across the threads at the DAA's pace, so a token lives
-  on its seed and on top-ups; a vault without satoshis for a claim's fee
-  waits for a top-up. The seed and the emission constants are a proposal
-  for a test token.
-- The residual risks in `docs/merge-mining.md`: any SHA-256 work with a
-  header that passes these format checks can mine a token, and eCash
-  headers share BCH's ASERT anchor, so only the height bound stops them.
+- Mainnet 2027-05-15 faster-blocks activation is still governed by median time past (`upgrade2027ActivationTime = 1810382400`) in BCHN `master` and Knuth, not a pinned block height. A covenant compiled without that switch block height stops accepting post-switch blocks at that block.
+- An independent outside security audit of the covenant has not been performed. A line-by-line review by an AI agent is recorded in [`REVIEW.md`](REVIEW.md).
+- Who funds the vaults. Claims pay their fees from the vault, about 3.0 to 3.9 BCH a year across the threads at the DAA pace, so a token lives on its seed and on top-ups; a vault without satoshis for a claim fee waits for a top-up. The seed and the emission constants are a proposal for a test token.
+- The residual risks in `docs/merge-mining.md`: any SHA-256 work with a header that passes these format checks can mine a token, and eCash headers share the BCH ASERT anchor, so only the height bound stops them.
 
 ## Regtest evidence and reproduction
 
-This evidence is for the **v1** variant and format. On 2026-10-17 two
-isolated BCHN 29.2.0 nodes accepted P2Pool Job Declaration blocks carrying
-v1 SAFA work, and a v1 withdrawal
-(`d1d879194e1ca5df8a2dad35ebdf6436841b903a29ad6a3e484beb47d05c79be`, block
-`4aa8b6848906eba9df5d8293e08e00a047812f43b1003c569a3fdafbeda46d2e`) was
-rejected one block before its relative age matured and accepted after it;
-BCHN rejected a changed merkle sibling. The harness (`live-regtest.mjs`)
-and its fixture are in `tools/safa-auxpow`'s history at `34deb329`. The v2
-covenant has not yet been run against BCHN.
+Run the v2 real-node suite against local Docker images `bchn-test:29.2.0` and `bchn-mr2184-test:local` (every container binds `127.0.0.1` only and is removed on drop):
+
+```sh
+cargo nextest run --locked -p p2poolv2_safa --test bchn_regtest --run-ignored only --no-capture
+```
+
+All four ignored tests passed on 2026-12-26:
+
+- `chipnet_exact_covenant_on_bchn_29_2_0` (1.73 s on `bchn-test:29.2.0`) and `chipnet_exact_covenant_on_bchn_mr2184` (1.87 s on `bchn-mr2184-test:local`): compiled the exact 1,394-byte chipnet `safa.cash` (`fee_k` 1,975, `lock_hash` `7ed57cc7...8bc1e7`), deployed and mined genesis, mined real P2Pool-format `CTMM v2` coinbase blocks via `submitblock`, rejected lock height `L - 1`, rejected final sequence with CLTV, rejected wrong-thread spends and altered thread bytes, accepted and mined split claims, rejected top-ups of `+0` sat, `-1` sat, and `-1` token, accepted and mined a `+1` sat top-up followed by a claim using the pre-top-up proof, rejected a dry 1,000-satoshi vault claim (`64: dust`) until a `+20,000` satoshi top-up and then mined the claim, and exercised a halving boundary (`1,000 -> 750 -> 500`, rejecting era-0 reward `250`, accepting era-1 reward `125`).
+- `asert_band_and_600_to_60_switch_on_bchn_mr2184` (18.01 s on `bchn-mr2184-test:local` with `-upgrade2027activationtime=1700000000`, `S_reg = 121`, `ticks = 72,600`): verified pre-switch and post-switch ASERT band edges on both sides of the hard and easy limits, refused `powLimit` when `allow_pow_limit = false`, refused the 10x harder pre-switch formula after the switch, rejected a post-switch claim at `h_post + 8` (`64: bad-txns-nonfinal`) and mined it at `h_post + 9` into `h_post + 10` (`h_post = 142`, `ticks = 73,860`, `lock_height = 124`), and rejected a SplitCap-ASERT block-counted target while mining the tick-counted target.
+- `claimer_mainnet_scale_large_mempool_and_full_blocks` (20.31 s on `bchn-test:29.2.0` with `-blockmaxsize=8000000 -maxmempool=300`, 2,100 standard 70-output background transactions in the mempool and mined into a 4,818,929-byte block with 2,103 transactions): baseline sequential verbose `getrawtransaction(txid, true)` scanned 2,100 mempool transactions in 7,344.0 ms (48,731,490 bytes JSON); the new cold raw-hex bounded-batch scan finished in 1,169.2 ms (4,815,300 bytes raw, 2,100 RPCs); a warm poll with 0 new transactions finished in 8.0 ms (0 `getrawtransaction` calls, 0 `getblock` calls); a chained unconfirmed spend resolved via `getmempoolentry.spentby` in 2.84 ms (1 `getmempoolentry`, 1 `getrawtransaction`, 0 list or block calls); verbose `getblock(hash, 2)` on the 4.82 MB block took 5,833.7 ms (48,785,920 bytes JSON); raw binary `getblock(hash, 0)` followed both vault hops in that block in 769.8 ms (1 `getblock` call, 0 mempool list calls).
+
+Historical **v1** evidence: on 2026-10-17 two isolated BCHN 29.2.0 nodes accepted P2Pool Job Declaration blocks carrying v1 SAFA work, and a v1 withdrawal (`d1d879194e1ca5df8a2dad35ebdf6436841b903a29ad6a3e484beb47d05c79be`, block `4aa8b6848906eba9df5d8293e08e00a047812f43b1003c569a3fdafbeda46d2e`) was rejected one block before its relative age matured and accepted after it; BCHN rejected a changed merkle sibling. The harness (`live-regtest.mjs`) and its fixture are in `tools/safa-auxpow` history at `34deb329`.
