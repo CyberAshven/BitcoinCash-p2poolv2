@@ -10,6 +10,7 @@
 //! maps every old script to its replacement.
 
 pub mod ansi;
+pub mod asic_split;
 pub mod cargo_build;
 pub mod diagnose;
 pub mod donate_qr;

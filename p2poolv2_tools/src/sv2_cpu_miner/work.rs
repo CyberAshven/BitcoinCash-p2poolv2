@@ -2,9 +2,12 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! The jobs a standard channel receives and the header the miner grinds.
+//! The jobs a channel receives and the header the miner grinds.
 //!
 //! A standard channel's job carries the block version and the merkle root;
+//! an extended channel's carries the coinbase around the extranonce and the
+//! merkle path instead, from which the miner works out the root. What a job
+//! gives for the root is the `Root` of these types.
 //! `SetNewPrevHash` carries the previous block hash, nBits and the earliest
 //! ntime. A job without an `ntime_start` is a future job: it waits for the
 //! `SetNewPrevHash` that names it. A job with one mines on the current tip
@@ -15,12 +18,12 @@ use bitcoin::hashes::Hash;
 use bitcoin::{BlockHash, CompactTarget, Target, TxMerkleNode};
 use std::collections::HashMap;
 
-/// A job's own fields, as `NewMiningJob` gives them.
+/// A job's own fields, as `NewMiningJob` or `NewExtendedMiningJob` gives them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Job {
+pub(crate) struct Job<Root = [u8; 32]> {
     pub(crate) job_id: u32,
     pub(crate) version: u32,
-    pub(crate) merkle_root: [u8; 32],
+    pub(crate) merkle_root: Root,
     /// `None` for a future job.
     pub(crate) ntime_start: Option<u32>,
 }
@@ -36,12 +39,12 @@ pub(crate) struct Tip {
 
 /// Everything needed to grind one job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Work {
+pub(crate) struct Work<Root = [u8; 32]> {
     pub(crate) channel_id: u32,
     pub(crate) job_id: u32,
     pub(crate) version: u32,
     pub(crate) prev_hash: [u8; 32],
-    pub(crate) merkle_root: [u8; 32],
+    pub(crate) merkle_root: Root,
     pub(crate) ntime: u32,
     pub(crate) nbits: u32,
     /// The channel target, little-endian as SV2 sends it.
@@ -60,7 +63,9 @@ impl Work {
             nonce,
         }
     }
+}
 
+impl<Root> Work<Root> {
     /// What a header's hash meets: the channel target (a share), the
     /// network target (a block), both or neither.
     pub(crate) fn judge(&self, header: &Header) -> Verdict {
@@ -133,17 +138,17 @@ pub(crate) fn grind(
     (tried, None)
 }
 
-/// The jobs and tip of one standard channel, and the work they make.
+/// The jobs and tip of one channel, and the work they make.
 #[derive(Debug)]
-pub(crate) struct JobBook {
+pub(crate) struct JobBook<Root = [u8; 32]> {
     channel_id: u32,
     target: [u8; 32],
-    jobs: HashMap<u32, Job>,
+    jobs: HashMap<u32, Job<Root>>,
     tip: Option<Tip>,
-    current: Option<Work>,
+    current: Option<Work<Root>>,
 }
 
-impl JobBook {
+impl<Root: Clone> JobBook<Root> {
     pub(crate) fn new(channel_id: u32, target: [u8; 32]) -> Self {
         Self {
             channel_id,
@@ -156,14 +161,14 @@ impl JobBook {
 
     /// The work to grind now, if any.
     #[cfg(test)]
-    pub(crate) fn current(&self) -> Option<Work> {
-        self.current
+    pub(crate) fn current(&self) -> Option<Work<Root>> {
+        self.current.clone()
     }
 
     /// Record `job`. A job with an `ntime_start` on a known tip becomes the
     /// work; a future job waits for its tip. Returns new work.
-    pub(crate) fn new_job(&mut self, job: Job) -> Option<Work> {
-        self.jobs.insert(job.job_id, job);
+    pub(crate) fn new_job(&mut self, job: Job<Root>) -> Option<Work<Root>> {
+        self.jobs.insert(job.job_id, job.clone());
         let (Some(ntime), Some(tip)) = (job.ntime_start, self.tip) else {
             return None;
         };
@@ -174,10 +179,10 @@ impl JobBook {
     /// job, built on the old tip, is dropped. Returns new work, or `None`
     /// when the job it names never came: the miner then idles until a job
     /// on this tip arrives.
-    pub(crate) fn new_tip(&mut self, tip: Tip) -> Option<Work> {
+    pub(crate) fn new_tip(&mut self, tip: Tip) -> Option<Work<Root>> {
         self.tip = Some(tip);
         self.jobs.retain(|job_id, _| *job_id == tip.job_id);
-        match self.jobs.get(&tip.job_id).copied() {
+        match self.jobs.get(&tip.job_id).cloned() {
             Some(job) => self.set_current(job, tip, tip.ntime_start),
             None => {
                 self.current = None;
@@ -188,14 +193,14 @@ impl JobBook {
 
     /// Change the channel target. Returns the current work at the new
     /// target.
-    pub(crate) fn set_target(&mut self, target: [u8; 32]) -> Option<Work> {
+    pub(crate) fn set_target(&mut self, target: [u8; 32]) -> Option<Work<Root>> {
         self.target = target;
         let work = self.current.as_mut()?;
         work.target = target;
-        Some(*work)
+        Some(work.clone())
     }
 
-    fn set_current(&mut self, job: Job, tip: Tip, ntime: u32) -> Option<Work> {
+    fn set_current(&mut self, job: Job<Root>, tip: Tip, ntime: u32) -> Option<Work<Root>> {
         let work = Work {
             channel_id: self.channel_id,
             job_id: job.job_id,
@@ -206,7 +211,7 @@ impl JobBook {
             nbits: tip.nbits,
             target: self.target,
         };
-        self.current = Some(work);
+        self.current = Some(work.clone());
         Some(work)
     }
 }
