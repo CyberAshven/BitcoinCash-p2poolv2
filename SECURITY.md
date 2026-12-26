@@ -2,14 +2,19 @@
 
 ## Reporting a Vulnerability
 
-Please report security vulnerabilities privately. Do **not** open a
+Please report security vulnerabilities privately. Do **not** put them in a
 public GitHub issue.
 
-**Primary channel:** Use GitHub's private vulnerability reporting at
-https://github.com/p2poolv2/p2poolv2/security/advisories/new
+**This is the Bitcoin Cash fork.** Report to it with GitHub's private
+vulnerability reporting at
+https://github.com/CyberAshven/BitcoinCash-p2poolv2/security/advisories/new
 
-**Fallback channel:** If you cannot use GitHub's reporting feature,
-email the maintainer at kp@opdup.com.
+If you cannot use that page, open an issue that says only that you have a
+report to make, with no detail of it, and we will open a private channel.
+
+**Upstream P2Poolv2** has code of its own and maintainers of its own. If the
+vulnerability is in its code too, please also report it at
+https://github.com/p2poolv2/p2poolv2/security/advisories/new
 
 Please include, where possible:
 
