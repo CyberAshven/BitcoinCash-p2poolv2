@@ -80,11 +80,28 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::{Mutex, MutexGuard, mpsc};
-use tokio::time::{Instant, MissedTickBehavior, interval, sleep_until, timeout};
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout};
 use tracing::{debug, error, info, warn};
 
 /// How often the feeder asks BCHN for its best block.
 const FEED_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How many times the template relay tries to learn a new template's previous
+/// block before giving up. A single transient `getblockheader` failure would
+/// otherwise leave the parent unknown and make the notifier withdraw work from
+/// every miner.
+const TEMPLATE_PARENT_ATTEMPTS: u32 = 4;
+
+/// Initial wait before retrying a failed template-parent header lookup; doubles
+/// on each retry (`100 ms`, `200 ms`, `400 ms`) within
+/// [`TEMPLATE_PARENT_RETRY_LIMIT`].
+const TEMPLATE_PARENT_FIRST_BACKOFF: Duration = Duration::from_millis(100);
+
+/// Time budget for retrying a failed template-parent header lookup. Keeps a
+/// slow or silent node from stalling the relay across multiple RPC timeouts:
+/// if the first attempt already spent longer than this, no retry follows and
+/// the notifier withdraws work as usual.
+const TEMPLATE_PARENT_RETRY_LIMIT: Duration = Duration::from_secs(2);
 
 /// How far back a node first learns BCHN's headers, in ticks (seconds of
 /// target time): about 58 days, enough for the payout window (about 14.7
@@ -783,8 +800,35 @@ impl BchHeaderFeeder {
             .map_err(|error| format!("reading header {hash}: {error}"))
     }
 
+    /// Learn a new template's previous block `prev` from the node, retrying up
+    /// to [`TEMPLATE_PARENT_ATTEMPTS`] times with doubling waits from
+    /// [`TEMPLATE_PARENT_FIRST_BACKOFF`] within [`TEMPLATE_PARENT_RETRY_LIMIT`].
+    async fn learn_template_parent(&self, prev: BlockHash) -> Result<usize, String> {
+        let started = Instant::now();
+        let mut backoff = TEMPLATE_PARENT_FIRST_BACKOFF;
+        let mut attempt = 1;
+        let mut result = self.learn_from(prev).await;
+        while let Err(ref error) = result {
+            if attempt >= TEMPLATE_PARENT_ATTEMPTS
+                || started.elapsed() + backoff > TEMPLATE_PARENT_RETRY_LIMIT
+            {
+                return result;
+            }
+            debug!(
+                "Learning template parent {prev} failed on attempt {attempt}/{TEMPLATE_PARENT_ATTEMPTS} ({error}); retrying in {} ms",
+                backoff.as_millis()
+            );
+            sleep(backoff).await;
+            backoff *= 2;
+            attempt += 1;
+            result = self.learn_from(prev).await;
+        }
+        result
+    }
+
     /// Get `template` ready for the notifier: learn its previous block when
-    /// it is not `learned`, which then remembers it, and bound it by its
+    /// it is not `learned`, retrying transient header errors within
+    /// [`TEMPLATE_PARENT_RETRY_LIMIT`], and bound it by its
     /// minimum-difficulty mark ([`Self::bound_by_min_difficulty`]). Returns
     /// when and to which nBits that bound's ASERT nBits end.
     async fn prepare_template(
@@ -794,7 +838,7 @@ impl BchHeaderFeeder {
     ) -> Option<AsertBitsEnd> {
         let prev = BlockHash::from_str(&template.previousblockhash).ok()?;
         if *learned != Some(prev) {
-            match self.learn_from(prev).await {
+            match self.learn_template_parent(prev).await {
                 Ok(_) => *learned = Some(prev),
                 Err(error) => warn!("Cannot learn template parent {prev} from the node: {error}"),
             }
@@ -933,8 +977,10 @@ async fn switch_past_min_difficulty_mark(
 /// round, would build on a block this node does not know: it could not
 /// check the share, nor send peers the header to place it.
 ///
-/// A template whose previous block cannot be learned is still relayed: the
-/// feeder's next round retries, and holding work back would idle miners.
+/// A template whose previous block cannot be learned after
+/// [`TEMPLATE_PARENT_ATTEMPTS`] tries within [`TEMPLATE_PARENT_RETRY_LIMIT`]
+/// is still relayed so the notifier withdraws work rather than mining on an
+/// unknown parent.
 ///
 /// On a test network the minimum-difficulty rule ties a block's nBits to its
 /// time: ASERT's up to twice the parent's next interval after the parent,

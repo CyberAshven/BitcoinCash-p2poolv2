@@ -1043,6 +1043,13 @@ genesis re-pin.
 
 ### Fixed
 
+- One failed `getblockheader` call for a new template's parent no longer takes
+  mining work away from every miner (#370). The Bitcoin Cash template relay
+  now retries learning the parent header up to four times with doubling waits
+  (100 ms, 200 ms, 400 ms) within a two-second budget before giving up; a
+  node that stays unreachable or fails every attempt still leads to work
+  withdrawal so miners never mine on an unknown parent. No share-chain rule,
+  message or store change.
 - Live block effort on chipnet no longer reports millions of percent when a
   template carries minimum-difficulty `bits`. The live network difficulty
   now uses the chain difficulty in force from the template parent's header
