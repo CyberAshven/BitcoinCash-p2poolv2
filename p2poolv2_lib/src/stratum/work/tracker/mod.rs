@@ -704,7 +704,11 @@ mod tests {
     #[tokio::test]
     async fn chain_difficulty_overrides_minimum_difficulty_template_bits() {
         let tracker = start_tracker_actor();
-        let minimum_difficulty_bits = CompactTarget::from_consensus(0x207fffff);
+        let minimum_difficulty_bits = CompactTarget::from_consensus(0x1d00_ffff);
+        assert!(
+            (bitcoin::Target::from_compact(minimum_difficulty_bits).difficulty_float() - 1.0).abs()
+                < 1e-12
+        );
         let chain_difficulty = 776_294.1;
 
         tracker.set_network_difficulty(minimum_difficulty_bits, Some(chain_difficulty));

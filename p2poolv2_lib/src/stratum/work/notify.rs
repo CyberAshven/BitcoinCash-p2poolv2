@@ -1217,9 +1217,6 @@ mod tests {
             .expect_get_share_header()
             .returning(|_| Ok(genesis_for_tests().header));
         chain_store_handle
-            .expect_chain_difficulty_for_prev()
-            .returning(|_| None);
-        chain_store_handle
             .expect_get_confirmed_headers_in_range()
             .returning(|_, _| Ok(vec![]));
 
@@ -1970,9 +1967,6 @@ mod tests {
                 genesis_header.time,
             ))
         });
-        chain_store_handle
-            .expect_chain_difficulty_for_prev()
-            .returning(|_| None);
 
         // Setup config and tracker
         let stratum_config = StratumConfig::new_for_test_default().parse().unwrap();
@@ -2316,9 +2310,6 @@ mod tests {
         chain_store_handle
             .expect_get_share_header()
             .returning(|_| Ok(genesis_for_tests().header));
-        chain_store_handle
-            .expect_chain_difficulty_for_prev()
-            .returning(|_| None);
         chain_store_handle
             .expect_get_confirmed_headers_in_range()
             .returning(|_, _| Ok(vec![]));
