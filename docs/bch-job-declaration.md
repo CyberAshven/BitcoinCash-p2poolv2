@@ -269,15 +269,15 @@ which keeps a job for at least 15 minutes while its channel does. A job the
 channel drops leaves the tracker with it. A share on a job that is gone gets
 `stale-share`.
 
-Once a job is active, its target and credited difficulty stay fixed.
-Vardiff and `UpdateChannel` change later jobs. A hash that misses the target of
-its job and meets an easier one the channel got since is accepted all the same,
-at the easier one's difficulty. Device maximum targets apply when each job is
-assigned; zero maximum targets are refused. A channel whose difficulty is above
-the one from which the declared job pays
-([The difficulty cap](stratum.md#the-difficulty-cap)) gets a `SetTarget` before
-`SetCustomMiningJob.Success`. While the channel keeps a declared job, that cap
-holds for the pool's own jobs too.
+Once a job is active, its target and credited difficulty stay fixed, with one
+exception. Vardiff and `UpdateChannel` change later jobs, but a hash that misses
+the target of its job and meets an easier one the channel got since is accepted
+all the same, and the job has that target and its difficulty from then on.
+Device maximum targets apply when each job is assigned; zero maximum targets
+are refused. A channel whose difficulty is above the one from which the declared
+job pays ([The difficulty cap](stratum.md#the-difficulty-cap)) gets a
+`SetTarget` before `SetCustomMiningJob.Success`. While the channel keeps a
+declared job, that cap holds for the pool's own jobs too.
 
 ## Read-only preparation for an external declarator
 

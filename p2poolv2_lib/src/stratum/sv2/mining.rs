@@ -242,7 +242,8 @@ struct Channel {
     standard_enonce2: [u8; 8],
     /// Easiest target the device accepts, from its latest open/update request.
     max_target: Target,
-    /// Active jobs retain the target and credit assigned before hashing started.
+    /// Active jobs retain the target and credit assigned before hashing
+    /// started, until a hash at an easier one eases them (`Channel::credit`).
     jobs: BTreeMap<u32, ChannelJob>,
     next_job_id: u32,
     /// Parent and nbits of the channel's latest `SetNewPrevHash`. The jobs
@@ -401,21 +402,24 @@ impl Channel {
             .min(self.max_target)
     }
 
-    /// The difficulty `block_hash`, handed in on `job`, is credited at, or
-    /// `None` when it is refused.
+    /// The difficulty `block_hash`, handed in on job `job_id`, is credited at,
+    /// or `None` when it is refused.
     ///
     /// That is the difficulty of the job. A hash that misses the job's target
-    /// and meets the easier one the channel has now is credited at that one's
-    /// difficulty: a `SetTarget` is for the jobs after it, but some clients go
-    /// by it at once, and end the connection when their shares are refused.
-    fn credited_difficulty(&self, job: &ChannelJob, block_hash: BlockHash) -> Option<u64> {
-        if job.target.is_met_by(block_hash) {
-            return Some(job.difficulty);
-        }
+    /// and meets the easier one the channel has now eases the job to it: a
+    /// `SetTarget` is for the jobs after it, but some clients go by it at
+    /// once, and end the connection when their shares are refused. Such a
+    /// client hands in every hash that meets the easier target, so from then
+    /// on all of them count at its difficulty. Counting some at the harder
+    /// one as well would measure the miner at up to twice its hash rate.
+    fn credit(&mut self, job_id: u32, block_hash: BlockHash) -> Option<u64> {
         let current_target = self.current_target();
-        current_target
-            .is_met_by(block_hash)
-            .then(|| whole_difficulty(current_target))
+        let job = self.jobs.get_mut(&job_id)?;
+        if !job.target.is_met_by(block_hash) && current_target.is_met_by(block_hash) {
+            job.target = current_target;
+            job.difficulty = whole_difficulty(current_target);
+        }
+        job.target.is_met_by(block_hash).then_some(job.difficulty)
     }
 
     /// Whether this channel gave out `job_id`, now or before. Ids count up
@@ -1680,9 +1684,10 @@ impl MiningChannels {
         // The share is credited at the job's channel difficulty, so Hydrapool
         // stores it only when its hash meets the channel target, as SV1 does
         // with the session difficulty. `ignore_difficulty` never opens this.
-        let credited_difficulty = channel.credited_difficulty(channel_job, block_hash);
+        let job_difficulty = channel_job.difficulty;
+        let credited_difficulty = channel.credit(submission.job_id, block_hash);
         let hash_meets_channel_target = credited_difficulty.is_some();
-        let difficulty = credited_difficulty.unwrap_or(channel_job.difficulty);
+        let difficulty = credited_difficulty.unwrap_or(job_difficulty);
         let meets_channel_target = self.ctx.ignore_difficulty || hash_meets_channel_target;
         // Only a hash that can be credited is remembered, and it took its
         // work to find. One below every target takes none to make, so

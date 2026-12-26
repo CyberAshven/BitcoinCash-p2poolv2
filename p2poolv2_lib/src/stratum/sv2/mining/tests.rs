@@ -18,6 +18,7 @@ use crate::shares::weak_pool::WeakPool;
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::stratum::block_submit::FoundBlockSubmitter;
 use crate::stratum::difficulty_adjuster::share_difficulty_ceiling;
+use crate::stratum::emission::EmissionReceiver;
 use crate::stratum::merge_disclosure::{LineLog, MergeMiningLogs};
 use crate::stratum::sv2::session::encode_message;
 use crate::stratum::work::block_template::BlockTemplate;
@@ -47,6 +48,7 @@ use p2poolv2_wallet::bch_share::encode_payout_address;
 use p2poolv2_wallet::bch_share::{BchShareAddress, BchShareNetwork};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::sync::RwLock;
+use tempfile::TempDir;
 use tokio::sync::mpsc;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -1228,17 +1230,18 @@ async fn a_silent_channel_comes_down_to_the_weak_difficulty() {
     );
 }
 
-/// A share of difficulty 2,536, the genesis block of Bitcoin, handed in on a
-/// job of difficulty `job_difficulty` after the channel moved to
-/// `channel_difficulty`. Returns the difficulty it is credited at, `None` when
-/// it is refused, and whether the session has an accepted share after it.
-async fn genesis_hash_on_a_job(
+/// A standard channel eased to `channel_difficulty` after it got a job of
+/// difficulty `job_difficulty`. The genesis blocks of Bitcoin and of its test
+/// network are both hashes on that job: they differ in time and nonce only.
+/// Returns with it what has to live as long: the node, the emissions and the
+/// directories.
+async fn channels_on_a_genesis_job(
     job_difficulty: u64,
     channel_difficulty: u64,
-) -> (Option<u64>, bool) {
+) -> (MiningChannels, (MockServer, EmissionReceiver, [TempDir; 2])) {
     let (server, _) = setup_mock_bitcoin_rpc().await;
     mock_submit_block_with_any_body(&server).await;
-    let (mut ctx, _emissions, _directories) = test_bch_stratum_context(&server.uri()).await;
+    let (mut ctx, emissions, directories) = test_bch_stratum_context(&server.uri()).await;
     ctx.ignore_difficulty = false;
     let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
     let genesis = genesis_block(Network::Bitcoin).header;
@@ -1268,14 +1271,24 @@ async fn genesis_hash_on_a_job(
         .unwrap();
     let channel = channels.channels.get_mut(&1).unwrap();
     channel.session.difficulty_adjuster.current_difficulty = channel_difficulty;
-    let (job_id, job) = channel.jobs.iter_mut().next().unwrap();
+    let (_, job) = channel.jobs.iter_mut().next().unwrap();
     job.target = target_for_difficulty(job_difficulty);
     job.difficulty = job_difficulty;
     job.merkle_root = Some(genesis.merkle_root);
+    (channels, (server, emissions, directories))
+}
+
+/// Hand in the genesis block of `network` on the job of
+/// `channels_on_a_genesis_job`: difficulty 2,536 for Bitcoin and 27 for its
+/// test network. Returns the difficulty it is credited at, `None` when it is
+/// refused.
+async fn hand_in_genesis(channels: &mut MiningChannels, network: Network) -> Option<u64> {
+    let genesis = genesis_block(network).header;
+    let job_id = *channels.channels[&1].jobs.keys().next().unwrap();
     let mut submit = binary_sv2::to_bytes(SubmitSharesStandard {
         channel_id: 1,
         sequence_number: 1,
-        job_id: *job_id,
+        job_id,
         nonce: genesis.nonce,
         ntime: genesis.time,
         version: genesis.version.to_consensus() as u32,
@@ -1287,14 +1300,12 @@ async fn genesis_hash_on_a_job(
         .await
         .unwrap();
 
-    let credited = (frame_type(&reply[0]) == MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS).then(|| {
+    (frame_type(&reply[0]) == MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS).then(|| {
         let mut success_payload = payload(&reply[0]);
         SubmitSharesSuccess::from_bytes(&mut success_payload)
             .unwrap()
             .new_shares_sum
-    });
-    let known = channels.channels[&1].session.first_accepted_share.is_some();
-    (credited, known)
+    })
 }
 
 /// A `SetTarget` that eases the channel is for later jobs, but a client may
@@ -1303,16 +1314,36 @@ async fn genesis_hash_on_a_job(
 /// difficulty.
 #[tokio::test]
 async fn a_hash_at_the_eased_target_counts_on_the_job_before_it() {
-    let (credited, _) = genesis_hash_on_a_job(5000, 2536).await;
+    let (mut channels, _kept) = channels_on_a_genesis_job(5000, 2536).await;
+
+    let credited = hand_in_genesis(&mut channels, Network::Bitcoin).await;
 
     assert_eq!(credited, Some(2536));
+}
+
+/// A client that goes by an eased target hands in every hash that meets it.
+/// So from the first such hash on the whole job counts at that difficulty,
+/// also a hash that meets the target the job was given out at: at 1,000 it
+/// would count the work of the other hashes a second time, and the node would
+/// measure the miner too high.
+#[tokio::test]
+async fn a_hash_at_the_eased_target_eases_its_job_for_the_hashes_after_it() {
+    let (mut channels, _kept) = channels_on_a_genesis_job(1000, 20).await;
+
+    let eased = hand_in_genesis(&mut channels, Network::Testnet).await;
+    let after_it = hand_in_genesis(&mut channels, Network::Bitcoin).await;
+
+    assert_eq!(eased, Some(20));
+    assert_eq!(after_it, Some(20));
 }
 
 /// A hash that misses the target of its job and the one the channel has now
 /// is refused.
 #[tokio::test]
 async fn a_hash_that_misses_the_eased_target_too_is_refused() {
-    let (credited, _) = genesis_hash_on_a_job(5000, 2537).await;
+    let (mut channels, _kept) = channels_on_a_genesis_job(5000, 2537).await;
+
+    let credited = hand_in_genesis(&mut channels, Network::Bitcoin).await;
 
     assert_eq!(credited, None);
 }
@@ -1321,7 +1352,9 @@ async fn a_hash_that_misses_the_eased_target_too_is_refused() {
 /// that job, whatever the channel was eased to since.
 #[tokio::test]
 async fn a_hash_at_the_target_of_its_job_counts_at_that_difficulty() {
-    let (credited, _) = genesis_hash_on_a_job(2536, 100).await;
+    let (mut channels, _kept) = channels_on_a_genesis_job(2536, 100).await;
+
+    let credited = hand_in_genesis(&mut channels, Network::Bitcoin).await;
 
     assert_eq!(credited, Some(2536));
 }
@@ -1329,7 +1362,9 @@ async fn a_hash_at_the_target_of_its_job_counts_at_that_difficulty() {
 /// A job keeps its target when the channel gets a harder one.
 #[tokio::test]
 async fn a_harder_target_does_not_reach_the_job_before_it() {
-    let (credited, _) = genesis_hash_on_a_job(2536, 5000).await;
+    let (mut channels, _kept) = channels_on_a_genesis_job(2536, 5000).await;
+
+    let credited = hand_in_genesis(&mut channels, Network::Bitcoin).await;
 
     assert_eq!(credited, Some(2536));
 }
@@ -1337,17 +1372,21 @@ async fn a_harder_target_does_not_reach_the_job_before_it() {
 /// The node knows the miner of a channel from an accepted share on.
 #[tokio::test]
 async fn an_accepted_hash_is_remembered_as_the_first_of_its_session() {
-    let (_, known) = genesis_hash_on_a_job(2536, 2536).await;
+    let (mut channels, _kept) = channels_on_a_genesis_job(2536, 2536).await;
 
-    assert!(known);
+    hand_in_genesis(&mut channels, Network::Bitcoin).await;
+
+    assert!(channels.channels[&1].session.first_accepted_share.is_some());
 }
 
 /// A refused hash proves nothing about the miner.
 #[tokio::test]
 async fn a_refused_hash_is_not_the_first_accepted_of_its_session() {
-    let (_, known) = genesis_hash_on_a_job(5000, 5000).await;
+    let (mut channels, _kept) = channels_on_a_genesis_job(5000, 5000).await;
 
-    assert!(!known);
+    hand_in_genesis(&mut channels, Network::Bitcoin).await;
+
+    assert!(channels.channels[&1].session.first_accepted_share.is_none());
 }
 
 /// A miner big enough for a heavier job, of four times the work of the

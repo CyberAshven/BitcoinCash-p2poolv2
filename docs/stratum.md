@@ -379,7 +379,10 @@ keeps a job it declared, the pool's own jobs do not raise its cap. A
 `SetTarget` is for later jobs, but some clients go by it at once and end the
 connection when the pool then refuses their shares. So a hash that misses the
 target of its job and meets the easier one its channel has now is accepted
-too, at the difficulty of the easier one.
+too, and it eases the job: from then on every hash on that job counts at the
+easier difficulty. Such a client hands in every hash that meets the easier
+target, and with some of them counted at the harder one as well the node would
+measure up to twice its hashrate and cap it too high.
 
 The share difficulty and the weak difficulty are rounded down to a whole
 number, so that no target is harder than the one that pays, and the difficulty

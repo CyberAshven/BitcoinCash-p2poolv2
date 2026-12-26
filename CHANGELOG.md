@@ -1058,9 +1058,9 @@ genesis re-pin.
   ([stratum.md](docs/stratum.md#the-difficulty-cap)). No share-chain rule or
   wire change.
 - A hash that misses the target of its job and meets the easier one its
-  channel got since is accepted, at the easier difficulty. Clients that go by
-  a new target at once, Pickaxe among them so far, had such shares refused and
-  ended the connection after a few of them.
+  channel got since is accepted, and the job counts at the easier difficulty
+  from then on. Clients that go by a new target at once, Pickaxe among them so
+  far, had such shares refused and ended the connection after a few of them.
 - A job a miner declared makes weak shares. A hash on it that missed the
   share target and met the weak target was only counted, while its full
   shares were credited as weak ones, so Job Declaration paid a miner for one
