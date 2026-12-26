@@ -17,7 +17,7 @@ share and share transaction inside these messages are in
 [03](03-share-format.md); when each message is sent is in
 [08](08-sync-and-relay.md).
 
-Source of truth: commit `a2580e1c` (branch `alpha`). All paths are relative
+Source of truth: commit `1c4d225c` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Encoding
@@ -702,7 +702,7 @@ refuses them (section 2, step 6).
 The frame limit is sized for the two largest legitimate messages: a Bitcoin
 Cash `ShareBlock` with a 1,000,000-byte coinbase, 200 KiB of share
 transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
-`lib/shares/validation/mod.rs:248`) and up to `WEAK_BYTES` (983,040 bytes,
+`lib/shares/validation/mod.rs:249`) and up to `WEAK_BYTES` (983,040 bytes,
 960 KiB, `lib/shares/weak.rs:112`) of weak shares; and a full
 `ShareHeaders` answer of 620 worst-case headers
 (`lib/node/messages.rs:25`-`38`). The tests

@@ -7932,6 +7932,71 @@ mod tests {
         );
     }
 
+    /// What a window pays is settled once it can be worked out: shares on top
+    /// of its anchor and BCH headers that arrive later change nothing, not
+    /// even two more blocks on g, the chain that lost the tie for the main
+    /// chain to f. A node may therefore remember that a weak share pays its
+    /// window (`PassedWeakShares`) instead of working the window out again.
+    #[test]
+    fn test_bch_window_pays_the_same_after_both_chains_moved_on() {
+        let tree = bch_tree();
+        let headers = [
+            share_on(tree["c3"].block_hash(), PUBKEY_G, vec![]),
+            share_on(tree["f3"].block_hash(), PUBKEY_2G, vec![]),
+            share_on(tree["g3"].block_hash(), PUBKEY_3G, vec![]),
+        ];
+        let paying_block = PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION);
+        let mut window = current_chain_window(5);
+        cache_shares(&mut window, &headers);
+
+        let weights = window
+            .get_weights_from_start_hash(
+                headers[0].block_hash(),
+                paying_block,
+                &store_knowing(tree.values().copied()),
+            )
+            .unwrap();
+        assert_eq!(weights.weights.len(), 2);
+        assert!(
+            weights
+                .weights
+                .contains_key(&headers[1].miner_bitcoin_address),
+            "f wins the tie, so a window that followed g would show"
+        );
+
+        let g4 = bch_block(tree["g3"].block_hash(), 4, 44);
+        let g5 = bch_block(g4.block_hash(), 5, 45);
+        let on_g4 = share_on(g4.block_hash(), PUBKEY_4G, vec![]);
+        let on_g5 = share_on(g5.block_hash(), PUBKEY_5G, vec![]);
+        let mut later_window = current_chain_window(5);
+        let [on_c3, on_f3, on_g3] = headers;
+        let later_headers = [on_g5, on_g4, on_c3, on_f3, on_g3];
+        cache_shares(&mut later_window, &later_headers);
+        let rights = later_window
+            .rights
+            .as_mut()
+            .expect("a Bitcoin Cash window keeps the payout rights");
+        rights.apply_share(
+            ChainShare::from_header(later_headers[1].block_hash(), 3, &later_headers[1]),
+            share_coinbase_txid(&later_headers[1]),
+            &[],
+        );
+        rights.apply_share(
+            ChainShare::from_header(later_headers[0].block_hash(), 4, &later_headers[0]),
+            share_coinbase_txid(&later_headers[0]),
+            &[],
+        );
+
+        let later_weights = later_window
+            .get_weights_from_start_hash(
+                later_headers[2].block_hash(),
+                paying_block,
+                &store_knowing(tree.values().copied().chain([g4, g5])),
+            )
+            .unwrap();
+        assert_eq!(later_weights, weights);
+    }
+
     /// The window is sized by the nBits Bitcoin Cash requires after the
     /// paying block's prev, on regtest the prev's own, whatever the paying
     /// block claims. A prev at the share difficulty sizes three shares, as in

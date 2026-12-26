@@ -707,6 +707,10 @@ Within a single `WriteBatch`, reads from the DB return pre-batch (committed) sta
   store failure or without reading the block; one after the check is checked
   again
 - Spawns capped concurrent validation tasks (semaphore sized to available CPUs)
+- Checks with the node's one `ShareValidator`, as the organise worker and the
+  weak share worker do. The validator remembers which weak shares passed
+  (`PassedWeakShares`), so one that the weak share worker checked on arrival
+  is not checked again inside the share that carries it
 - Each task:
   1. Reads the share block from the chain store, unless the event carried it
   2. Picks the validation tier from `check_pplns_zone` (see "PPLNS zone

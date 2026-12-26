@@ -1039,6 +1039,16 @@ genesis re-pin.
 
 ### Fixed
 
+- A node checks a weak share once. It used to check it on arrival and again,
+  in full, inside the share that carries it, one after the other and with the
+  PPLNS window locked. It now remembers the weak shares that passed, so a
+  share with hundreds of them joins the best chain sooner. Measured in two
+  private pools of twelve nodes and 870 payees that ran side by side for 45
+  minutes: the median time from the finder's best chain to another node's fell
+  from 136 ms to 90 ms, for shares with 400 to 640 weak shares from 227 ms to
+  121 ms, and the nodes used 17% less processor time
+  ([network-sim.md](docs/simulation/network-sim.md), "What a node pays to
+  check a share"). No share-chain rule or wire change.
 - The weak share worker no longer hashes and scans every held weak share once
   per tracked fetch on each event. Held weak shares now cache their
   proof-of-work hash in a counted index, `retain_holds` runs under one lock

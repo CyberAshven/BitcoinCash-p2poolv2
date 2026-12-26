@@ -15,7 +15,7 @@ outputs it does not have yet. Message layouts are in
 are in [05-validation.md](05-validation.md); the limits are summarised in
 [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
 
-Source of truth: commit `a2580e1c` (branch `alpha`). All paths are relative
+Source of truth: commit `1c4d225c` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Terms and what is protocol
@@ -60,10 +60,10 @@ peer sees:
 | Behaviour | Current | Not current | Source |
 |---|---|---|---|
 | Relay a share received from a peer | Yes, once (section 7) | No | `lib/node/p2p_message_handlers/receivers/block_receiver.rs:665`, `should_relay` |
-| Relay a share this node mined | Yes | Yes | `lib/node/validation_worker.rs:556`, `validate_and_emit` |
+| Relay a share this node mined | Yes | Yes | `lib/node/validation_worker.rs:530`, `validate_and_emit` |
 | Ask a peer for headers of an unknown parent, uncle or announced hash | Yes | No | `lib/node/p2p_message_handlers/receivers/request_missing_blocks.rs:30`, `request_headers_for_missing_blocks` |
 | Fetch bodies from the peer that sent the headers | Preferred | Round robin | `lib/node/p2p_message_handlers/receivers/share_headers.rs:755`, `trigger_block_fetch` |
-| Sync retry timer (section 4.6) | Off | Every 60 s | `lib/node/actor.rs:1067` |
+| Sync retry timer (section 4.6) | Off | Every 60 s | `lib/node/actor.rs:1066` |
 | Stratum accepts miners (section 13) | Yes | Waits | `lib/stratum/server.rs:384`, `wait_for_chain_sync` |
 
 Weak shares and share transactions are relayed whether or not the node is
@@ -281,12 +281,12 @@ the share target, so a flood of siblings only slows sync in proportion.
 
 While the node is not current, every 60 seconds it sends a depth-0
 `GetShareHeaders` to one share-chain peer, chosen as
-`peers[unix_seconds mod peer_count]` (`lib/node/actor.rs:986`,
-`SYNC_RETRY_INTERVAL`; `:1414`, `on_sync_retry_tick`). The timer restarts
+`peers[unix_seconds mod peer_count]` (`lib/node/actor.rs:985`,
+`SYNC_RETRY_INTERVAL`; `:1413`, `on_sync_retry_tick`). The timer restarts
 whenever a `GetShareHeaders` is sent through the swarm channel
-(`SwarmSend::Request`, `:1026`); the requests the handshake handler and the
+(`SwarmSend::Request`, `:1025`); the requests the handshake handler and the
 retry tick itself send directly do not restart it, and a tick is skipped if
-the confirmed tip changed since the previous tick (`:1443`,
+the confirmed tip changed since the previous tick (`:1442`,
 `confirmed_tip_progressed`). This rescues a dropped page, a peer that went
 away, a rejected page or a dropped body. Reference policy.
 
@@ -465,9 +465,9 @@ body is first stored, when all of these hold
 The relay happens after the header checks of section 6 and **before full
 validation**, as BIP152 high-bandwidth compact blocks do. Full validation
 then marks the share; nothing is relayed again
-(`lib/node/validation_worker.rs:448`, `validate_and_emit`). A share this
+(`lib/node/validation_worker.rs:422`, `validate_and_emit`). A share this
 node mined is relayed once, after its own full validation, whether or not
-the node is current (`validation_worker.rs:556`).
+the node is current (`validation_worker.rs:530`).
 
 A compatible peer SHOULD relay at the same point. Relaying only after full
 validation is allowed but adds a validation delay per hop and raises the
@@ -477,7 +477,7 @@ stale rate. A peer MUST NOT relay a share that failed the arrival gate.
 
 The relay goes to every share-chain peer not already known to have the
 share (`lib/node/p2p_message_handlers/senders/share_block.rs:178`,
-`send_share_block_broadcast`; `lib/node/actor.rs:1220`). A peer is known
+`send_share_block_broadcast`; `lib/node/actor.rs:1219`). A peer is known
 to have a share once it sent it to this node (as a push, a response or a
 block `Inventory`) or this node sent it to that peer; the reference node
 remembers the last 100 such hashes per peer
@@ -723,7 +723,7 @@ A share whose coinbase outputs take at least 50,000 bytes (about 1,400
 P2PKH payees) is relayed as `ShareWithoutPayouts`: a `ShareWithWeakHashes`
 whose Bitcoin Cash coinbase has no outputs, plus the outputs' total in
 satoshis, the sum saturating at `2^64 - 1` (`lib/node/messages.rs:696`;
-`:709`, `ShareWithoutPayouts::new`). Decoding refuses one whose share
+`:683`, `ShareWithoutPayouts::new`). Decoding refuses one whose share
 header is not a Bitcoin Cash header carrying band fields, or whose
 coinbase has any output (`messages.rs:772`, `:777`).
 
@@ -738,10 +738,10 @@ travel. The receiver
    handles it as a plain body (section 6).
 2. Rebuilds the outputs from the PPLNS window anchored at the share's
    parent, the header and the carried total, and keeps the coinbase input
-   as sent (`lib/shares/validation/mod.rs:2227`,
+   as sent (`lib/shares/validation/mod.rs:2233`,
    `rebuild_coinbase_without_payouts`).
 3. **Protocol:** goes on only if the rebuilt coinbase's txid equals the
-   txid the header's coinbase proof gives (`validation/mod.rs:2256`). The
+   txid the header's coinbase proof gives (`validation/mod.rs:2262`). The
    proof of work commits to that txid, so the rebuilt coinbase is the
    coinbase the miner hashed.
 4. On success, continues with the weak hash list as in section 9.
@@ -775,7 +775,7 @@ receiver's weak pool.
 
 A weak share this node's miners found is checked like any other, pooled,
 and pushed whole as `WeakShare` to every share-chain peer
-(`lib/node/actor.rs:562`, `plan_weak_share_relay`; `:1187`,
+(`lib/node/actor.rs:562`, `plan_weak_share_relay`; `:1186`,
 `send_local_weak_share`). Each peer answers `Ack`.
 
 ### 11.2 Weak shares from peers: announce
@@ -785,7 +785,7 @@ hash, not pushed again (`lib/node/actor.rs:562`). Every 200 ms the node
 sends each share-chain peer one `Inventory(WeakShareHashes)` with up to
 640 queued hashes, leaving out the hashes that peer itself sent this node,
 and sends nothing to a peer left with an empty list (`actor.rs:467`,
-`WEAK_ANNOUNCE_INTERVAL`; `:527`, `flush`; `:1205`,
+`WEAK_ANNOUNCE_INTERVAL`; `:527`, `flush`; `:1204`,
 `flush_weak_announcements`). At most 122,880 hashes wait; the oldest is
 dropped past that (`:460`, `MAX_PENDING_WEAK_ANNOUNCEMENTS`). With no
 share-chain peer, hashes wait for the next interval. Interval and batch
@@ -903,7 +903,7 @@ Share transactions ([03-share-format.md](03-share-format.md),
 
 - A transaction the local pool accepts, from the node's API or a peer, is
   sent as `Transaction` to every share-chain peer except the one it came
-  from (`lib/node/actor.rs:1160`, `on_relay_transaction`). Each peer answers
+  from (`lib/node/actor.rs:1159`, `on_relay_transaction`). Each peer answers
   `Ack` (`lib/node/p2p_message_handlers/mod.rs:343`,
   `handle_share_transaction`).
 - The receiver offers it to its pool (`lib/shares/transaction_pool.rs:487`,
@@ -1200,7 +1200,7 @@ timers of this section:
 | Timer | Value | Source | Kind |
 |---|---|---|---|
 | Current if confirmed tip is at most | 300 s old | `chain_store_handle.rs:54` | Policy |
-| Sync retry while not current | 60 s | `actor.rs:964` | Policy |
+| Sync retry while not current | 60 s | `actor.rs:963` | Policy |
 | Block request timeout | 10 s (equal to the libp2p request timeout, `REQUEST_TIMEOUT_SECS` in `lib/node/behaviour/mod.rs`) | `block_fetcher/mod.rs:34` | Policy |
 | Parked block retry | 60 s, checked every 5 s | `block_fetcher/mod.rs:53` | Policy |
 | Share that a check lacks, asked for again | 60 s after the last time, when a check or the payout window names it | `block_receiver/needed_shares.rs:39` | Policy |

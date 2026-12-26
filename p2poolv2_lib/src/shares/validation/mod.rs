@@ -8,7 +8,7 @@ mod weak_shares;
 use crate::shares::weak::WeakShare;
 pub use weak_shares::WeakPayoutCache;
 pub(crate) use weak_shares::check_weak_shares_match_header;
-use weak_shares::check_weak_shares_size;
+use weak_shares::{PassedWeakShares, check_weak_shares_size};
 
 use super::share_block::{MAX_POOL_TARGET, ShareHeader};
 use crate::accounting::CoinbasePayouts;
@@ -56,6 +56,7 @@ use crate::shares::share_version::{
 use crate::shares::transactions::coinbase::{
     build_sharechain_coinbase_for_witness_root, compute_witness_root,
 };
+use crate::shares::weak_pool::MAX_POOL_WEAK_SHARES;
 use crate::sim_overrides;
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
 use crate::store::dag_store::MAX_UNCLES_DEPTH;
@@ -918,6 +919,10 @@ pub struct DefaultShareValidator {
     /// goes, to be kept and executed (`node::payout_tree_executor`). `None`
     /// keeps no trees, as in tests and on Bitcoin.
     payout_tree_sink: Option<PayoutTreeSender>,
+    /// The weak shares this validator has checked, so that a share carrying
+    /// them does not pay for the same checks again. The node's workers share
+    /// one validator, and with it this memory.
+    passed_weak_shares: PassedWeakShares,
 }
 
 impl DefaultShareValidator {
@@ -947,6 +952,7 @@ impl DefaultShareValidator {
             bch_asert: None,
             bch_header_rules: None,
             payout_tree_sink: None,
+            passed_weak_shares: PassedWeakShares::with_capacity(MAX_POOL_WEAK_SHARES),
         }
     }
 

@@ -25,7 +25,7 @@
 //! a node that restarted before checking a stored share checks it.
 
 use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
-use crate::config::{BitcoinCashNetwork, Chain};
+use crate::config::Chain;
 use crate::node::SwarmSend;
 use crate::node::messages::Message;
 use crate::node::organise_worker::{OrganiseEvent, OrganiseSender};
@@ -48,7 +48,7 @@ use crate::shares::validation::check_pplns_zone;
 use crate::shares::validation::{DefaultShareValidator, FailureKind, ShareValidator};
 use crate::store::block_tx_metadata::Status;
 use crate::utils::cpu::available_cpus;
-use bitcoin::{BlockHash, CompactTarget};
+use bitcoin::BlockHash;
 use libp2p::request_response::ResponseChannel;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -246,12 +246,8 @@ pub struct ValidationWorker {
     semaphore: Arc<Semaphore>,
     pool_difficulty: PoolDifficulty,
     chain: Chain,
-    /// Easiest share target the validator accepts. Defaults to the main ceiling.
-    target_ceiling: CompactTarget,
-    /// The Bitcoin Cash network whose ASERT checks token shares' headers.
-    bitcoin_cash_network: Option<BitcoinCashNetwork>,
-    /// The validator to check with; `None` builds the default one from the
-    /// settings above when the worker runs. Tests put a mock here.
+    /// The validator to check with; `None` builds a default one when the
+    /// worker runs. The node gives the one its other workers check with.
     share_validator: Option<Arc<dyn ShareValidator + Send + Sync>>,
     /// The block receiver, told which shares a check lacks. `None` tells
     /// nobody.
@@ -275,18 +271,15 @@ impl ValidationWorker {
             semaphore: Arc::new(Semaphore::new(available_cpus())),
             pool_difficulty,
             chain: Chain::Bitcoin,
-            target_ceiling: CompactTarget::from_consensus(
-                crate::shares::share_block::MAX_POOL_TARGET,
-            ),
-            bitcoin_cash_network: None,
             share_validator: None,
             block_receiver: None,
         }
     }
 
-    /// Check with `share_validator` instead of the default validator.
-    #[cfg(test)]
-    fn with_share_validator(
+    /// Check with `share_validator` instead of the default validator. The
+    /// node's workers share one, so that a weak share the weak share worker
+    /// checked is not checked again inside the share that carries it.
+    pub fn with_share_validator(
         mut self,
         share_validator: Arc<dyn ShareValidator + Send + Sync>,
     ) -> Self {
@@ -294,14 +287,8 @@ impl ValidationWorker {
         self
     }
 
-    /// Select the Bitcoin Cash network whose ASERT parameters check a token
-    /// share's bitcoin header (`DefaultShareValidator::with_bitcoin_cash_network`).
-    pub fn with_bitcoin_cash_network(mut self, network: Option<BitcoinCashNetwork>) -> Self {
-        self.bitcoin_cash_network = network;
-        self
-    }
-
-    /// Select the chain whose share owner this worker's validator accepts.
+    /// Select the chain whose depths this worker checks to, and whose share
+    /// owner its default validator accepts.
     pub fn for_chain(mut self, chain: Chain) -> Self {
         self.chain = chain;
         self
@@ -311,12 +298,6 @@ impl ValidationWorker {
     /// node has not stored them, so that it asks peers for them.
     pub fn with_block_receiver(mut self, block_receiver: BlockReceiverHandle) -> Self {
         self.block_receiver = Some(block_receiver);
-        self
-    }
-
-    /// Set the easiest share target this worker's validator accepts.
-    pub fn with_target_ceiling(mut self, target_ceiling: CompactTarget) -> Self {
-        self.target_ceiling = target_ceiling;
         self
     }
 
@@ -335,8 +316,6 @@ impl ValidationWorker {
             semaphore,
             pool_difficulty,
             chain,
-            target_ceiling,
-            bitcoin_cash_network,
             share_validator,
             block_receiver,
         } = self;
@@ -344,12 +323,7 @@ impl ValidationWorker {
 
         let share_validator: Arc<dyn ShareValidator + Send + Sync> = share_validator
             .unwrap_or_else(|| {
-                Arc::new(
-                    DefaultShareValidator::new(pool_difficulty)
-                        .for_chain(chain)
-                        .with_target_ceiling(target_ceiling)
-                        .with_bitcoin_cash_network(bitcoin_cash_network),
-                )
+                Arc::new(DefaultShareValidator::new(pool_difficulty).for_chain(chain))
             });
 
         let (finished_tx, mut finished_rx) = mpsc::unbounded_channel();
