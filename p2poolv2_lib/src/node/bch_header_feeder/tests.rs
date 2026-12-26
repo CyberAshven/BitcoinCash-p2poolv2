@@ -3,19 +3,30 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
-use crate::config::{BitcoinCashNetwork, Chain};
+use crate::accounting::payout::payout_distribution::MockPayoutDistribution;
+use crate::accounting::{CoinbasePayouts, OutputPair};
+use crate::config::{BitcoinCashNetwork, Chain, StratumConfig};
+use crate::pool_difficulty::{AsertParent, PoolDifficulty};
 use crate::shares::bch_asert::tests::{MAINNET_PAIRS, chipnet_times_around_activation, header};
 use crate::shares::bch_asert::{BCH_POW_LIMIT_BITS, BchAsert};
 use crate::shares::bch_headers::tests::ten_minute_header;
+use crate::stratum::sv2::PoolTransactionCache;
+use crate::stratum::work::coinbase_tag::NodeCoinbaseTag;
 use crate::stratum::work::gbt::start_gbt;
+use crate::stratum::work::notify::start_notify;
 use crate::stratum::work::template_trigger::merge_template_triggers;
-use crate::test_utils::{TestLog, bch_template_transaction};
+use crate::stratum::work::tracker::start_tracker_actor;
+use crate::test_utils::{
+    TestLog, bch_template_transaction, genesis_for_tests, test_share_chain_id,
+};
 use bitcoin::block::Version;
 use bitcoin::consensus::serialize;
-use bitcoin::{CompactTarget, Target, TxMerkleNode};
+use bitcoin::{Address, CompactTarget, Network, PubkeyHash, Target, TxMerkleNode};
 use bitcoindrpc::test_utils::{mock_method, setup_mock_bitcoin_rpc};
+use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
+use tokio::sync::watch;
 use wiremock::matchers::{body_partial_json, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1565,4 +1576,659 @@ async fn a_walk_reaching_a_known_header_keeps_the_values_worked_up_from_it() {
     }
     let logged = log.text();
     assert!(logged.contains("keeps the values worked up"), "{logged}");
+}
+
+/// One failed verbose `getblockheader` for a new template's parent must not
+/// leave the parent unknown and make the notifier withdraw mining work: the
+/// relay retries quickly, learns the header on the next call, and the
+/// notifier publishes the new template without withdrawing.
+#[tokio::test]
+async fn one_failed_verbose_header_call_keeps_miners_working() {
+    let chain = chain_from_first_block(3, 0);
+    let server = bchn(&chain[2], &at_heights(&chain)).await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblockheader",
+            "params": [chain[2].block_hash().to_string(), true]
+        })))
+        .respond_with(ResponseTemplate::new(503).set_body_string("busy"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let held = Arc::new(Mutex::new(Held::default()));
+    {
+        let mut locked = held.lock().unwrap();
+        locked
+            .headers
+            .insert(chain[0].block_hash(), known(0, chain[0]));
+        locked
+            .headers
+            .insert(chain[1].block_hash(), known(1, chain[1]));
+    }
+
+    let (template_tx, mut template_rx) = watch::channel(None);
+    let (input_tx, input_rx) = mpsc::channel(4);
+    let (notify_tx, notify_rx) = mpsc::channel(4);
+
+    let genesis = genesis_for_tests();
+    let genesis_hash = genesis.block_hash();
+    let genesis_header = genesis.header.clone();
+    let mut notify_store = ChainStoreHandle::default();
+    let notify_reads = Arc::clone(&held);
+    notify_store
+        .expect_get_bch_header()
+        .returning(move |hash| Ok(notify_reads.lock().unwrap().headers.get(hash).copied()));
+    notify_store
+        .expect_get_mining_base_and_uncles()
+        .returning(move || Ok((genesis_hash, vec![])));
+    notify_store.expect_get_asert_parent().returning(|_| {
+        let header = genesis_for_tests().header;
+        Ok(AsertParent::from_header(&header, 0, header.time))
+    });
+    notify_store
+        .expect_get_share_header()
+        .returning(|_| Ok(genesis_for_tests().header));
+    notify_store
+        .expect_chain_difficulty_for_prev()
+        .returning(|_| None);
+    notify_store
+        .expect_get_confirmed_headers_in_range()
+        .returning(|_, _| Ok(vec![]));
+
+    let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+    let address = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let mut payout = MockPayoutDistribution::default();
+    payout.expect_pplns_weights().returning(|| None);
+    payout.expect_pays_paying_share_alone().returning(|| false);
+    payout
+        .expect_get_output_distribution()
+        .returning(move |store, _, paying_block, amount, _| {
+            let bch_prev = paying_block
+                .bch_prev
+                .expect("BCH paying block carries previous block hash");
+            if store
+                .get_bch_header(&bch_prev)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err(format!("unknown BCH parent {bch_prev}").into());
+            }
+            Ok(CoinbasePayouts::direct(vec![OutputPair {
+                address: address.clone(),
+                amount,
+            }]))
+        });
+
+    let pool_difficulty = PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+    let relay = tokio::spawn(relay_templates_learning_prevs(
+        BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap(),
+        store_holding(Arc::clone(&held)),
+        Some(BitcoinCashNetwork::Regtest),
+        input_rx,
+        notify_tx,
+        None,
+    ));
+    let notifier = tokio::spawn(async move {
+        start_notify(
+            notify_rx,
+            template_tx,
+            notify_store,
+            &config,
+            NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            Box::new(payout),
+            pool_difficulty,
+            PoolTransactionCache::new(),
+            None,
+            None,
+            start_tracker_actor(),
+        )
+        .await;
+    });
+
+    let base_template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let mut first_template = base_template.clone();
+    first_template.previousblockhash = chain[1].block_hash().to_string();
+    first_template.height = 2;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(first_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(template_rx.borrow_and_update().is_some());
+
+    let mut next_template = base_template;
+    next_template.previousblockhash = chain[2].block_hash().to_string();
+    next_template.height = 3;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(next_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .expect("notifier must publish work after the retry learns the parent")
+        .unwrap();
+    let prepared = template_rx
+        .borrow_and_update()
+        .clone()
+        .expect("one failed header call must not withdraw mining work");
+    assert_eq!(
+        prepared.template().previousblockhash,
+        chain[2].block_hash().to_string()
+    );
+    assert!(
+        held.lock()
+            .unwrap()
+            .headers
+            .contains_key(&chain[2].block_hash())
+    );
+
+    drop(input_tx);
+    relay.await.unwrap();
+    notifier.await.unwrap();
+}
+
+/// One failed raw `getblockheader` during the walk for a new template's
+/// parent must also recover on retry and keep miners working.
+#[tokio::test]
+async fn one_failed_raw_header_call_keeps_miners_working() {
+    let chain = chain_from_first_block(3, 0);
+    let server = bchn(&chain[2], &at_heights(&chain)).await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblockheader",
+            "params": [chain[2].block_hash().to_string(), false]
+        })))
+        .respond_with(ResponseTemplate::new(503).set_body_string("busy"))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+
+    let held = Arc::new(Mutex::new(Held::default()));
+    {
+        let mut locked = held.lock().unwrap();
+        locked
+            .headers
+            .insert(chain[0].block_hash(), known(0, chain[0]));
+        locked
+            .headers
+            .insert(chain[1].block_hash(), known(1, chain[1]));
+    }
+
+    let (template_tx, mut template_rx) = watch::channel(None);
+    let (input_tx, input_rx) = mpsc::channel(4);
+    let (notify_tx, notify_rx) = mpsc::channel(4);
+
+    let genesis = genesis_for_tests();
+    let genesis_hash = genesis.block_hash();
+    let genesis_header = genesis.header.clone();
+    let mut notify_store = ChainStoreHandle::default();
+    let notify_reads = Arc::clone(&held);
+    notify_store
+        .expect_get_bch_header()
+        .returning(move |hash| Ok(notify_reads.lock().unwrap().headers.get(hash).copied()));
+    notify_store
+        .expect_get_mining_base_and_uncles()
+        .returning(move || Ok((genesis_hash, vec![])));
+    notify_store.expect_get_asert_parent().returning(|_| {
+        let header = genesis_for_tests().header;
+        Ok(AsertParent::from_header(&header, 0, header.time))
+    });
+    notify_store
+        .expect_get_share_header()
+        .returning(|_| Ok(genesis_for_tests().header));
+    notify_store
+        .expect_chain_difficulty_for_prev()
+        .returning(|_| None);
+    notify_store
+        .expect_get_confirmed_headers_in_range()
+        .returning(|_, _| Ok(vec![]));
+
+    let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+    let address = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let mut payout = MockPayoutDistribution::default();
+    payout.expect_pplns_weights().returning(|| None);
+    payout.expect_pays_paying_share_alone().returning(|| false);
+    payout
+        .expect_get_output_distribution()
+        .returning(move |store, _, paying_block, amount, _| {
+            let bch_prev = paying_block
+                .bch_prev
+                .expect("BCH paying block carries previous block hash");
+            if store
+                .get_bch_header(&bch_prev)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err(format!("unknown BCH parent {bch_prev}").into());
+            }
+            Ok(CoinbasePayouts::direct(vec![OutputPair {
+                address: address.clone(),
+                amount,
+            }]))
+        });
+
+    let pool_difficulty = PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+    let relay = tokio::spawn(relay_templates_learning_prevs(
+        BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap(),
+        store_holding(Arc::clone(&held)),
+        Some(BitcoinCashNetwork::Regtest),
+        input_rx,
+        notify_tx,
+        None,
+    ));
+    let notifier = tokio::spawn(async move {
+        start_notify(
+            notify_rx,
+            template_tx,
+            notify_store,
+            &config,
+            NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            Box::new(payout),
+            pool_difficulty,
+            PoolTransactionCache::new(),
+            None,
+            None,
+            start_tracker_actor(),
+        )
+        .await;
+    });
+
+    let base_template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let mut first_template = base_template.clone();
+    first_template.previousblockhash = chain[1].block_hash().to_string();
+    first_template.height = 2;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(first_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(template_rx.borrow_and_update().is_some());
+
+    let mut next_template = base_template;
+    next_template.previousblockhash = chain[2].block_hash().to_string();
+    next_template.height = 3;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(next_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .expect("notifier must publish work after the retry learns the parent")
+        .unwrap();
+    let prepared = template_rx
+        .borrow_and_update()
+        .clone()
+        .expect("one failed raw header call must not withdraw mining work");
+    assert_eq!(
+        prepared.template().previousblockhash,
+        chain[2].block_hash().to_string()
+    );
+    assert!(
+        held.lock()
+            .unwrap()
+            .headers
+            .contains_key(&chain[2].block_hash())
+    );
+
+    drop(input_tx);
+    relay.await.unwrap();
+    notifier.await.unwrap();
+}
+
+/// When the node keeps refusing `getblockheader`, the relay stops after its
+/// short retry cap and the notifier withdraws mining work rather than mining
+/// on an unknown parent.
+#[tokio::test]
+async fn persistent_header_failure_still_withdraws_mining_work() {
+    let chain = chain_from_first_block(3, 0);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblockheader"
+        })))
+        .respond_with(ResponseTemplate::new(503).set_body_string("busy"))
+        .mount(&server)
+        .await;
+
+    let held = Arc::new(Mutex::new(Held::default()));
+    {
+        let mut locked = held.lock().unwrap();
+        locked
+            .headers
+            .insert(chain[0].block_hash(), known(0, chain[0]));
+        locked
+            .headers
+            .insert(chain[1].block_hash(), known(1, chain[1]));
+    }
+
+    let (template_tx, mut template_rx) = watch::channel(None);
+    let (input_tx, input_rx) = mpsc::channel(4);
+    let (notify_tx, notify_rx) = mpsc::channel(4);
+
+    let genesis = genesis_for_tests();
+    let genesis_hash = genesis.block_hash();
+    let genesis_header = genesis.header.clone();
+    let mut notify_store = ChainStoreHandle::default();
+    let notify_reads = Arc::clone(&held);
+    notify_store
+        .expect_get_bch_header()
+        .returning(move |hash| Ok(notify_reads.lock().unwrap().headers.get(hash).copied()));
+    notify_store
+        .expect_get_mining_base_and_uncles()
+        .returning(move || Ok((genesis_hash, vec![])));
+    notify_store.expect_get_asert_parent().returning(|_| {
+        let header = genesis_for_tests().header;
+        Ok(AsertParent::from_header(&header, 0, header.time))
+    });
+    notify_store
+        .expect_get_share_header()
+        .returning(|_| Ok(genesis_for_tests().header));
+    notify_store
+        .expect_chain_difficulty_for_prev()
+        .returning(|_| None);
+    notify_store
+        .expect_get_confirmed_headers_in_range()
+        .returning(|_, _| Ok(vec![]));
+
+    let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+    let address = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let mut payout = MockPayoutDistribution::default();
+    payout.expect_pplns_weights().returning(|| None);
+    payout.expect_pays_paying_share_alone().returning(|| false);
+    payout
+        .expect_get_output_distribution()
+        .returning(move |store, _, paying_block, amount, _| {
+            let bch_prev = paying_block
+                .bch_prev
+                .expect("BCH paying block carries previous block hash");
+            if store
+                .get_bch_header(&bch_prev)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err(format!("unknown BCH parent {bch_prev}").into());
+            }
+            Ok(CoinbasePayouts::direct(vec![OutputPair {
+                address: address.clone(),
+                amount,
+            }]))
+        });
+
+    let pool_difficulty = PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+    let relay = tokio::spawn(relay_templates_learning_prevs(
+        BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap(),
+        store_holding(Arc::clone(&held)),
+        Some(BitcoinCashNetwork::Regtest),
+        input_rx,
+        notify_tx,
+        None,
+    ));
+    let notifier = tokio::spawn(async move {
+        start_notify(
+            notify_rx,
+            template_tx,
+            notify_store,
+            &config,
+            NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            Box::new(payout),
+            pool_difficulty,
+            PoolTransactionCache::new(),
+            None,
+            None,
+            start_tracker_actor(),
+        )
+        .await;
+    });
+
+    let base_template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let mut first_template = base_template.clone();
+    first_template.previousblockhash = chain[1].block_hash().to_string();
+    first_template.height = 2;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(first_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(template_rx.borrow_and_update().is_some());
+
+    let mut next_template = base_template;
+    next_template.previousblockhash = chain[2].block_hash().to_string();
+    next_template.height = 3;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(next_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .expect("notifier must withdraw work when the parent stays unknown")
+        .unwrap();
+    assert!(
+        template_rx.borrow_and_update().is_none(),
+        "must never mine on an unknown parent"
+    );
+    assert!(
+        !held
+            .lock()
+            .unwrap()
+            .headers
+            .contains_key(&chain[2].block_hash())
+    );
+    assert_eq!(
+        header_requests(&server).await,
+        usize::try_from(TEMPLATE_PARENT_ATTEMPTS).unwrap(),
+        "retries must stop at TEMPLATE_PARENT_ATTEMPTS"
+    );
+
+    drop(input_tx);
+    relay.await.unwrap();
+    notifier.await.unwrap();
+}
+
+/// When the first header attempt already spends longer than
+/// `TEMPLATE_PARENT_RETRY_LIMIT`, the relay stops without sending another
+/// request and the notifier withdraws mining work.
+#[tokio::test]
+async fn slow_header_failure_stops_at_retry_limit_and_withdraws_work() {
+    let chain = chain_from_first_block(3, 0);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblockheader"
+        })))
+        .respond_with(
+            ResponseTemplate::new(503)
+                .set_body_string("busy")
+                .set_delay(TEMPLATE_PARENT_RETRY_LIMIT + Duration::from_millis(100)),
+        )
+        .mount(&server)
+        .await;
+
+    let held = Arc::new(Mutex::new(Held::default()));
+    {
+        let mut locked = held.lock().unwrap();
+        locked
+            .headers
+            .insert(chain[0].block_hash(), known(0, chain[0]));
+        locked
+            .headers
+            .insert(chain[1].block_hash(), known(1, chain[1]));
+    }
+
+    let (template_tx, mut template_rx) = watch::channel(None);
+    let (input_tx, input_rx) = mpsc::channel(4);
+    let (notify_tx, notify_rx) = mpsc::channel(4);
+
+    let genesis = genesis_for_tests();
+    let genesis_hash = genesis.block_hash();
+    let genesis_header = genesis.header.clone();
+    let mut notify_store = ChainStoreHandle::default();
+    let notify_reads = Arc::clone(&held);
+    notify_store
+        .expect_get_bch_header()
+        .returning(move |hash| Ok(notify_reads.lock().unwrap().headers.get(hash).copied()));
+    notify_store
+        .expect_get_mining_base_and_uncles()
+        .returning(move || Ok((genesis_hash, vec![])));
+    notify_store.expect_get_asert_parent().returning(|_| {
+        let header = genesis_for_tests().header;
+        Ok(AsertParent::from_header(&header, 0, header.time))
+    });
+    notify_store
+        .expect_get_share_header()
+        .returning(|_| Ok(genesis_for_tests().header));
+    notify_store
+        .expect_chain_difficulty_for_prev()
+        .returning(|_| None);
+    notify_store
+        .expect_get_confirmed_headers_in_range()
+        .returning(|_, _| Ok(vec![]));
+
+    let mut config = StratumConfig::new_for_test_default().parse().unwrap();
+    config.chain = Chain::BitcoinCash;
+    config.bitcoin_cash_network = Some(BitcoinCashNetwork::Regtest);
+    let address = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    let mut payout = MockPayoutDistribution::default();
+    payout.expect_pplns_weights().returning(|| None);
+    payout.expect_pays_paying_share_alone().returning(|| false);
+    payout
+        .expect_get_output_distribution()
+        .returning(move |store, _, paying_block, amount, _| {
+            let bch_prev = paying_block
+                .bch_prev
+                .expect("BCH paying block carries previous block hash");
+            if store
+                .get_bch_header(&bch_prev)
+                .map_err(|error| error.to_string())?
+                .is_none()
+            {
+                return Err(format!("unknown BCH parent {bch_prev}").into());
+            }
+            Ok(CoinbasePayouts::direct(vec![OutputPair {
+                address: address.clone(),
+                amount,
+            }]))
+        });
+
+    let pool_difficulty = PoolDifficulty::new(genesis_header.bits, genesis_header.time, 0);
+    let relay = tokio::spawn(relay_templates_learning_prevs(
+        BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap(),
+        store_holding(Arc::clone(&held)),
+        Some(BitcoinCashNetwork::Regtest),
+        input_rx,
+        notify_tx,
+        None,
+    ));
+    let notifier = tokio::spawn(async move {
+        start_notify(
+            notify_rx,
+            template_tx,
+            notify_store,
+            &config,
+            NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            Box::new(payout),
+            pool_difficulty,
+            PoolTransactionCache::new(),
+            None,
+            None,
+            start_tracker_actor(),
+        )
+        .await;
+    });
+
+    let base_template: BlockTemplate = serde_json::from_str(include_str!(
+        "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+    ))
+    .unwrap();
+    let mut first_template = base_template.clone();
+    first_template.previousblockhash = chain[1].block_hash().to_string();
+    first_template.height = 2;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(first_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(template_rx.borrow_and_update().is_some());
+
+    let mut next_template = base_template;
+    next_template.previousblockhash = chain[2].block_hash().to_string();
+    next_template.height = 3;
+    input_tx
+        .send(NotifyCmd::SendToAll {
+            template: Arc::new(next_template),
+        })
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(5), template_rx.changed())
+        .await
+        .expect("notifier must withdraw work after a slow header failure")
+        .unwrap();
+    assert!(
+        template_rx.borrow_and_update().is_none(),
+        "must never mine on an unknown parent"
+    );
+    assert_eq!(
+        header_requests(&server).await,
+        1,
+        "a slow failure past TEMPLATE_PARENT_RETRY_LIMIT must not send extra retries"
+    );
+
+    drop(input_tx);
+    relay.await.unwrap();
+    notifier.await.unwrap();
 }
