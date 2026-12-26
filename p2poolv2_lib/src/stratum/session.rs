@@ -2,19 +2,18 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::accounting::calc::sane_time_diff;
-use crate::accounting::stats::metrics::{MetricsHandle, SUBMISSION_WINDOW_SECS};
+use crate::accounting::stats::metrics::MetricsHandle;
 use crate::address::Address as P2PoolAddress;
 use crate::stratum::work::level_policy::PayoutLevelChoice;
 use crate::utils::time_provider::SystemTimeProvider;
 use crate::{
-    stratum::difficulty_adjuster::{DifficultyAdjusterTrait, SETTLING_SECONDS},
+    stratum::difficulty_adjuster::{DifficultyAdjusterTrait, SETTLING_SECONDS, SILENT_SECONDS},
     utils::time_provider::TimeProvider,
 };
 use bitcoin::secp256k1::rand::{self, Rng};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Use 4 byte extranonce1
 pub const EXTRANONCE1_SIZE: usize = 4;
@@ -79,6 +78,9 @@ pub struct Session<D: DifficultyAdjusterTrait> {
     pub connected_at: SystemTime,
     /// Instant when the last valid share was submitted
     pub last_share_time: Option<SystemTime>,
+    /// When the session handed in its first hash that was accepted, `None`
+    /// before that ([`Self::settled_hashrate`]).
+    pub first_accepted_share: Option<SystemTime>,
     /// Authorization failed once
     pub auth_failed_once: bool,
     /// Set after authorization to trigger the first notify from the watch channel
@@ -131,6 +133,7 @@ impl<D: DifficultyAdjusterTrait> Session<D> {
             difficulty_from_password: false,
             connected_at: now,
             last_share_time: None,
+            first_accepted_share: None,
             auth_failed_once: false,
             needs_first_notify: false,
             last_job_tip: None,
@@ -177,19 +180,21 @@ impl<D: DifficultyAdjusterTrait> Session<D> {
     /// behind the session; `None` until then.
     ///
     /// That is more than [`SETTLING_SECONDS`] after the session's first
-    /// submission. Before it the measure may be of other devices with the
-    /// same payout address alone, or of too few submissions. A session that
-    /// has handed in nothing is known once it is older than the measured
-    /// window. A miner nothing was measured of by then is too slow to be
-    /// measured, which counts as no hashrate at all.
+    /// accepted share. Before it the measure may be of other devices with the
+    /// same payout address alone, or of too few shares. A session without an
+    /// accepted share [`SILENT_SECONDS`] after it connected is known from then
+    /// on: its miner is too slow for the difficulty it was given. A known
+    /// miner stays known until the session ends, and one nothing was measured
+    /// of counts as no hashrate at all.
     pub fn settled_hashrate(&self, measured: Option<f64>, now: SystemTime) -> Option<f64> {
-        let settled = match self.difficulty_adjuster.first_submission_time() {
-            Some(first_submission) => {
-                sane_time_diff(now, Some(first_submission)) > SETTLING_SECONDS
+        let silent_until = self.connected_at + Duration::from_secs_f64(SILENT_SECONDS);
+        let known_after = match self.first_accepted_share {
+            Some(first_accepted) if first_accepted < silent_until => {
+                first_accepted + Duration::from_secs_f64(SETTLING_SECONDS)
             }
-            None => sane_time_diff(now, Some(self.connected_at)) > SUBMISSION_WINDOW_SECS as f64,
+            _ => silent_until,
         };
-        settled.then(|| measured.unwrap_or(0.0))
+        (now > known_after).then(|| measured.unwrap_or(0.0))
     }
 
     /// Generates a random session ID.
@@ -205,7 +210,6 @@ mod tests {
 
     use super::*;
     use crate::stratum::difficulty_adjuster::DifficultyAdjuster;
-    use std::time::Duration;
 
     #[test]
     fn test_new_session() {
@@ -316,24 +320,24 @@ mod tests {
         assert_eq!(session.difficulty_adjuster.current_difficulty, 4);
     }
 
-    /// For 30 seconds after the first submission the hashrate is not known:
-    /// what the node measures for the address may still be other, smaller
-    /// devices of the same miner.
+    /// For 30 seconds after the first accepted share the hashrate is not
+    /// known: what the node measures for the address may still be other,
+    /// smaller devices of the same miner.
     #[test]
-    fn a_miner_is_not_known_30_seconds_after_its_first_submission() {
+    fn a_miner_is_not_known_30_seconds_after_its_first_accepted_share() {
         let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
         let now = SystemTime::now();
-        session.difficulty_adjuster.first_share_timestamp = Some(now - Duration::from_secs(30));
+        session.first_accepted_share = Some(now - Duration::from_secs(30));
 
         assert_eq!(session.settled_hashrate(Some(1.0e12), now), None);
     }
 
     /// After that it is what the node measures for the address.
     #[test]
-    fn a_miner_has_its_measured_hashrate_31_seconds_after_its_first_submission() {
+    fn a_miner_has_its_measured_hashrate_31_seconds_after_its_first_accepted_share() {
         let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
         let now = SystemTime::now();
-        session.difficulty_adjuster.first_share_timestamp = Some(now - Duration::from_secs(31));
+        session.first_accepted_share = Some(now - Duration::from_secs(31));
 
         assert_eq!(session.settled_hashrate(Some(1.0e12), now), Some(1.0e12));
     }
@@ -344,29 +348,66 @@ mod tests {
     fn a_settled_miner_the_node_measured_nothing_of_counts_as_slow() {
         let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
         let now = SystemTime::now();
-        session.difficulty_adjuster.first_share_timestamp = Some(now - Duration::from_secs(3600));
+        session.first_accepted_share = Some(now - Duration::from_secs(3600));
 
         assert_eq!(session.settled_hashrate(None, now), Some(0.0));
     }
 
-    /// A device that has handed in nothing for ten minutes may still be
-    /// starting.
+    /// A hash that misses every target the session was given took no work to
+    /// find. Vardiff counts it all the same, but it tells nothing about the
+    /// miner.
     #[test]
-    fn a_silent_miner_is_not_known_600_seconds_after_it_connected() {
+    fn a_refused_submission_does_not_make_a_miner_known() {
         let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
         let now = SystemTime::now();
-        session.connected_at = now - Duration::from_secs(600);
+        session.connected_at = now - Duration::from_secs(60);
+        session.difficulty_adjuster.first_share_timestamp = Some(now - Duration::from_secs(60));
+
+        assert_eq!(session.settled_hashrate(None, now), None);
+    }
+
+    /// A device that has handed in nothing for two minutes may still be
+    /// starting.
+    #[test]
+    fn a_silent_miner_is_not_known_120_seconds_after_it_connected() {
+        let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
+        let now = SystemTime::now();
+        session.connected_at = now - Duration::from_secs(120);
 
         assert_eq!(session.settled_hashrate(None, now), None);
     }
 
     /// After that it is a device too slow for the difficulty it was given.
     #[test]
-    fn a_silent_miner_counts_as_slow_601_seconds_after_it_connected() {
+    fn a_silent_miner_counts_as_slow_121_seconds_after_it_connected() {
         let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
         let now = SystemTime::now();
-        session.connected_at = now - Duration::from_secs(601);
+        session.connected_at = now - Duration::from_secs(121);
 
         assert_eq!(session.settled_hashrate(None, now), Some(0.0));
+    }
+
+    /// The first share of a miner already known as slow does not make it
+    /// unknown again, which would take it back up to the operator's floor.
+    #[test]
+    fn a_silent_miner_stays_known_when_its_first_share_comes() {
+        let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
+        let now = SystemTime::now();
+        session.connected_at = now - Duration::from_secs(130);
+        session.first_accepted_share = Some(now - Duration::from_secs(10));
+
+        assert_eq!(session.settled_hashrate(None, now), Some(0.0));
+    }
+
+    /// A first share a second before the two minutes are over is measured for
+    /// its 30 seconds like any other.
+    #[test]
+    fn a_first_share_within_two_minutes_is_measured_for_30_seconds() {
+        let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
+        let now = SystemTime::now();
+        session.connected_at = now - Duration::from_secs(129);
+        session.first_accepted_share = Some(now - Duration::from_secs(10));
+
+        assert_eq!(session.settled_hashrate(None, now), None);
     }
 }

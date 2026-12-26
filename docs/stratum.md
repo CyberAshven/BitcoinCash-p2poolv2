@@ -348,9 +348,12 @@ share difficulty, because a large device at the weak difficulty would flood
 the node:
 
 - One the node does not know yet, at the share difficulty. The node knows a
-  miner more than 30 seconds after the first submission of its channel, or
-  more than ten minutes after the channel opened when none came: that miner
-  is too slow for the difficulty it was given.
+  miner 30 seconds after the first share it accepted on the channel, or two
+  minutes after the channel opened when it accepted none by then. That miner
+  is too slow for the difficulty it was given, or does not hash yet: one that
+  hands in 32 hashes a second at a weak target 256 times easier than the
+  minimum finds about 15 shares in two minutes. The node knows it until the
+  channel closes.
 - One whose devices together would hand in more than 32 hashes a second at
   the weak difficulty, where they hand in 32. The weak target aims at no more
   than that for the whole share chain, 320 weak shares every 10 seconds while
@@ -359,15 +362,30 @@ the node:
 
 The hashrate is the one the node measured for the payout address in the last
 ten minutes. The declared `nominal_hash_rate` does not count here, because a
-proxy may declare the same rate for every device behind it.
+proxy may declare the same rate for every device behind it. All channels with
+one payout address therefore have the same cap, a small device beside a large
+one too.
+
+A device larger than the whole pool can still hand in more than 32 hashes a
+second for a while: up to ten minutes when it joins an address that is mining
+already, since the measure is of both, and about half a minute, until vardiff
+begins to raise its difficulty, when it starts to hash later than two minutes
+after it connected. The cap is for honest devices. A hostile client sends what
+it likes, and the node has no limit on submissions.
 
 The node lowers a channel above the cap with a `SetTarget` before the job,
 for a declared job before its `SetCustomMiningJob.Success`. While a channel
-keeps a job it declared, the pool's own jobs do not raise its cap. The cap is
-rounded down to a whole number, so its target is never harder than the one
-that pays. P2Pool v1, which had no weak shares, capped at the share
-difficulty ([What P2Pool v1 knew about Bitcoin Cash](p2pool-v1-bch-lessons.md),
-V8).
+keeps a job it declared, the pool's own jobs do not raise its cap. A
+`SetTarget` is for later jobs, but some clients go by it at once and end the
+connection when the pool then refuses their shares. So a hash that misses the
+target of its job and meets the easier one its channel has now is accepted
+too, at the difficulty of the easier one.
+
+The share difficulty and the weak difficulty are rounded down to a whole
+number, so that no target is harder than the one that pays, and the difficulty
+for 32 hashes a second is rounded up. P2Pool v1, which had no weak shares,
+capped at the share difficulty
+([What P2Pool v1 knew about Bitcoin Cash](p2pool-v1-bch-lessons.md), V8).
 
 ## The pool difficulty
 

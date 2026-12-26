@@ -33,9 +33,15 @@ pub const MIN_SHARES_BEFORE_ADJUST: u32 = 72;
 /// The minimum time in seconds between difficulty adjustments
 pub const MIN_SECONDS_BEFORE_ADJUST: u64 = 240; // 4 minutes
 
-/// Seconds after its first submission in which nothing is concluded about a
+/// Seconds after its first share in which nothing is concluded about a
 /// session's hashrate
 pub const SETTLING_SECONDS: f64 = 30.0;
+
+/// Seconds a session without an accepted share waits before its miner counts
+/// as too slow for the difficulty it was given. At a weak ratio of 256 a miner
+/// that would hand in 32 shares a second at the weak difficulty finds 15 in
+/// this time at the share difficulty.
+pub const SILENT_SECONDS: f64 = 120.0;
 
 /// Time constant for the bias calculation (in seconds)
 pub const BIAS_TIME_CONSTANT: f64 = 300.0; // 5 minutes
@@ -187,9 +193,6 @@ pub trait DifficultyAdjusterTrait {
     fn set_current_difficulty(&mut self, difficulty: u64);
 
     fn get_current_difficulty(&self) -> u64;
-
-    /// When the session handed in its first submission, `None` before it.
-    fn first_submission_time(&self) -> Option<SystemTime>;
 
     /// Record the difficulty from which the job about to be sent pays its
     /// miner (`PreparedNotifyParams::session_ceiling_difficulty`) and lower
@@ -504,10 +507,6 @@ impl DifficultyAdjusterTrait for DifficultyAdjuster {
     /// Get current difficulty
     fn get_current_difficulty(&self) -> u64 {
         self.current_difficulty
-    }
-
-    fn first_submission_time(&self) -> Option<SystemTime> {
-        self.first_share_timestamp
     }
 
     fn set_share_difficulty_ceiling(&mut self, ceiling: Option<u64>) -> Option<u64> {

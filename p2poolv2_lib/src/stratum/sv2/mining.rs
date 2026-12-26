@@ -401,6 +401,23 @@ impl Channel {
             .min(self.max_target)
     }
 
+    /// The difficulty `block_hash`, handed in on `job`, is credited at, or
+    /// `None` when it is refused.
+    ///
+    /// That is the difficulty of the job. A hash that misses the job's target
+    /// and meets the easier one the channel has now is credited at that one's
+    /// difficulty: a `SetTarget` is for the jobs after it, but some clients go
+    /// by it at once, and end the connection when their shares are refused.
+    fn credited_difficulty(&self, job: &ChannelJob, block_hash: BlockHash) -> Option<u64> {
+        if job.target.is_met_by(block_hash) {
+            return Some(job.difficulty);
+        }
+        let current_target = self.current_target();
+        current_target
+            .is_met_by(block_hash)
+            .then(|| whole_difficulty(current_target))
+    }
+
     /// Whether this channel gave out `job_id`, now or before. Ids count up
     /// from 1 and wrap, so one issued less than half the id space ago is
     /// behind `next_job_id`.
@@ -426,15 +443,12 @@ impl Channel {
         let job_id = self.next_job_id;
         self.next_job_id = self.next_job_id.wrapping_add(1);
         let target = self.current_target();
-        let difficulty = target
-            .difficulty(Network::Bitcoin)
-            .min(u128::from(u64::MAX)) as u64;
         self.jobs.insert(
             job_id,
             ChannelJob {
                 held,
                 target,
-                difficulty,
+                difficulty: whole_difficulty(target),
                 tip,
                 declared,
                 merkle_root,
@@ -1616,8 +1630,6 @@ impl MiningChannels {
             return submit_error(&submission, "invalid-job-id");
         };
         let tracker_job_id = channel_job.held.id();
-        let channel_target = channel_job.target;
-        let difficulty = channel_job.difficulty;
         let Some(job) = self.ctx.tracker_handle.get_job(tracker_job_id) else {
             return submit_error(&submission, "stale-share");
         };
@@ -1668,7 +1680,9 @@ impl MiningChannels {
         // The share is credited at the job's channel difficulty, so Hydrapool
         // stores it only when its hash meets the channel target, as SV1 does
         // with the session difficulty. `ignore_difficulty` never opens this.
-        let hash_meets_channel_target = channel_target.is_met_by(block_hash);
+        let credited_difficulty = channel.credited_difficulty(channel_job, block_hash);
+        let hash_meets_channel_target = credited_difficulty.is_some();
+        let difficulty = credited_difficulty.unwrap_or(channel_job.difficulty);
         let meets_channel_target = self.ctx.ignore_difficulty || hash_meets_channel_target;
         // Only a hash that can be credited is remembered, and it took its
         // work to find. One below every target takes none to make, so
@@ -1739,6 +1753,10 @@ impl MiningChannels {
         channel.session.last_share_time = Some(SystemTime::now());
         let truediff = get_true_difficulty(&block_hash);
         if meets_channel_target {
+            channel
+                .session
+                .first_accepted_share
+                .get_or_insert_with(SystemTime::now);
             channel
                 .authorize_named_worker(
                     share.workername.as_deref().unwrap_or_default(),
@@ -1909,6 +1927,14 @@ pub(crate) fn target_for_difficulty(difficulty: u64) -> Target {
         remainder %= divisor;
     }
     Target::from_be_bytes(quotient)
+}
+
+/// The difficulty of `target` rounded down, at which a hash that meets it is
+/// credited.
+fn whole_difficulty(target: Target) -> u64 {
+    target
+        .difficulty(Network::Bitcoin)
+        .min(u128::from(u64::MAX)) as u64
 }
 
 /// The `max_target` of an open request: a little-endian U256. A malformed

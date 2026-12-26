@@ -2530,8 +2530,7 @@ mod stratum_server_tests {
         session.share_owner = Some(p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh(
             [0x22; 20],
         ));
-        session.difficulty_adjuster.first_share_timestamp =
-            Some(SystemTime::now() - Duration::from_secs(60));
+        session.first_accepted_share = Some(SystemTime::now() - Duration::from_secs(60));
 
         let lines = job_lines(
             &mut session,

@@ -72,7 +72,8 @@ values below are what the P2Poolv2 node uses, for comparison.
 | Vardiff target | About 0.3 submissions per second per session (one per 3.3 s); no change while the rate ratio stays between 0.15 and 0.4 | `lib/stratum/difficulty_adjuster/mod.rs` (`TARGET_DRR`) |
 | Retarget | After 72 submissions or 240 s, and at least 30 s after the first | same file |
 | Bounds | At least `minimum_difficulty` and at least 1, at most `maximum_difficulty` (default 2^32) and at most the session ceiling | `apply_difficulty_constraints` in the same file |
-| Session ceiling | On a job heavier than the minimum: the job's share difficulty. On a job at the minimum (`bits == asert_bits`), and on a channel that keeps a declared job: the weak target's difficulty, or the difficulty at which the miner submits 32 hashes a second if that is higher, at most the share difficulty. The share difficulty for a miner the node does not know yet: up to 30 s after the session's first submission, or up to 600 s after it opened when it has submitted nothing. Rounded down, at least 1. An operator's `minimum_difficulty` above the ceiling is ignored: it is stratum policy, and the chain's own easiest target is `0x1c384bd7` (section 04) | `session_ceiling_difficulty`, `lib/stratum/work/prepared_notify.rs`; `Session::settled_hashrate`, `lib/stratum/session.rs` |
+| Session ceiling | On a job heavier than the minimum: the job's share difficulty. On a job at the minimum (`bits == asert_bits`), and on a channel that keeps a declared job: the weak target's difficulty, or the difficulty at which the miner submits 32 hashes a second if that is higher, at most the share difficulty. The share difficulty for a miner the node does not know yet: up to 30 s after the session's first accepted share, or up to 120 s after it opened when none was accepted by then. The share and weak difficulties are rounded down, the one for 32 hashes a second up; at least 1. An operator's `minimum_difficulty` above the ceiling is ignored: it is stratum policy, and the chain's own easiest target is `0x1c384bd7` (section 04) | `session_ceiling_difficulty`, `lib/stratum/work/prepared_notify.rs`; `Session::settled_hashrate`, `lib/stratum/session.rs` |
+| Target of a submission | The one its job was given out at. A hash that misses it and meets the easier one the channel has now is accepted at that one's difficulty: `SetTarget` is for later jobs, but some clients go by it at once | `Channel::credited_difficulty`, `lib/stratum/sv2/mining.rs` |
 | Duplicates | Rejected per job, by block hash. Only a hash that meets the channel target, or the network, share or weak target, is remembered, and only while the channel remembers its job; one below them all is answered `difficulty-too-low` every time | `MiningChannels::submit`, `lib/stratum/sv2/mining.rs`; `JobTracker::add_share`, `lib/stratum/work/tracker/mod.rs` |
 | Connections | `max_connections`, default 90% of the file descriptor limit, shared by every Stratum V2 connection | `lib/stratum/server.rs` |
 | Stratum V2 | At most 32 channels per connection, 32 jobs per channel, 10 s Noise handshake | `lib/stratum/sv2/mining.rs`, `lib/stratum/sv2/noise.rs` |
@@ -120,7 +121,8 @@ large device at the weak difficulty submits thousands of hashes a second:
 
 - The pool does not know the miner's hashrate yet. A declared rate does not
   settle it: a proxy may declare the same one for every device. The reference
-  node measures each payout address over ten minutes.
+  node measures each payout address over ten minutes, and takes a miner that
+  has handed in nothing two minutes after it connected for a slow one.
 - The miner would submit more than 32 hashes a second. The weak target steers
   at up to 320 weak shares every 10 seconds (`WEAK_FILL_MAX`, section 04),
   the same 32 a second for the whole chain, so the case ends when the weak

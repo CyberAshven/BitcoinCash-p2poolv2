@@ -989,8 +989,8 @@ impl PreparedNotifyParams {
     /// own share difficulty. A job at the minimum pays for every weak share,
     /// and for a full share no more than for a weak one: from the weak
     /// difficulty, or, for a miner that would hand in more than
-    /// [`most_submissions_per_second`] there, from where it hands in that
-    /// many, and never above the share difficulty.
+    /// [`most_submissions_per_second`] there, from the first whole difficulty
+    /// where it does not, and never above the share difficulty.
     ///
     /// `miner_hashrate` is `None` while the node does not know the miner
     /// (`Session::settled_hashrate`). Such a miner is held at the share
@@ -1011,7 +1011,7 @@ impl PreparedNotifyParams {
         };
         //* `as` saturates, so no hashrate wraps.
         let difficulty_at_most_submissions =
-            (hashrate / HASHES_PER_DIFFICULTY / most_submissions_per_second()) as u64;
+            (hashrate / HASHES_PER_DIFFICULTY / most_submissions_per_second()).ceil() as u64;
         Some(
             difficulty_at_most_submissions
                 .max(weak_difficulty)

@@ -643,6 +643,25 @@ fn a_fast_miner_at_the_minimum_is_held_at_32_submissions_a_second() {
     );
 }
 
+/// Difficulties are whole numbers. A miner between two of them is held at the
+/// upper one, since it would hand in more than 32 hashes a second at the
+/// lower.
+#[test]
+fn a_miner_between_two_difficulties_is_held_at_the_upper_one() {
+    let prepared = test_bch_prepared_with_targets(
+        CompactTarget::from_consensus(0x1b38_4bd7),
+        CompactTarget::from_consensus(0x1c38_4bd7),
+    )
+    .build()
+    .unwrap();
+    let one_difficulty = 32.0 * 4_294_967_296.0;
+
+    assert_eq!(
+        prepared.session_ceiling_difficulty(None, Some(4.01 * one_difficulty)),
+        Some(5)
+    );
+}
+
 /// However fast a miner is, it is never held above the share difficulty,
 /// 1164 here, so it hands in every share.
 #[test]
