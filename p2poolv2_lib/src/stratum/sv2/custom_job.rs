@@ -319,7 +319,7 @@ pub(crate) fn validate_custom_job(
             merge_tokens: None,
             payout_tree: distribution.tree.map(Arc::new),
             weak_shares: Arc::from([]),
-            weak_target: None,
+            weak_target: declared.prepared.weak_target(),
         },
         proposal,
     ))

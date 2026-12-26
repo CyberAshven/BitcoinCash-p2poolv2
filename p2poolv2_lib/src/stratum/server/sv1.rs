@@ -472,7 +472,7 @@ where
             // Clone inside a block to ensure the watch Ref guard is dropped before await
             let prepared_template = { template_rx.borrow_and_update().clone() };
             if let Some(prepared) = prepared_template {
-                let miner_hashrate = session_hashrate(session, &ctx);
+                let miner_hashrate = session.miner_hashrate(&ctx.metrics);
                 match job_lines(
                     session,
                     &prepared,
@@ -522,7 +522,7 @@ where
                 } else if session.username.is_none() {
                     // Not yet authorized, skip building notify
                 } else if let Some(prepared) = prepared_template {
-                    let miner_hashrate = session_hashrate(session, &ctx);
+                    let miner_hashrate = session.miner_hashrate(&ctx.metrics);
                     match job_lines(
                         session,
                         &prepared,
@@ -598,26 +598,14 @@ where
     Ok(())
 }
 
-/// The hashrate of the miner behind `session`, by the payout address it
-/// authorized with, as the metrics actor last published it: all of that
-/// miner's connections together, so each gets the same heavier target.
-fn session_hashrate<D: DifficultyAdjusterTrait>(
-    session: &Session<D>,
-    ctx: &StratumContext,
-) -> Option<f64> {
-    session
-        .btcaddress
-        .as_deref()
-        .and_then(|address| ctx.metrics.miner_hashrate(address))
-}
-
 /// The lines that send `prepared` to an SV1 miner: its `mining.notify`,
 /// preceded by a `mining.set_difficulty` when the session difficulty had to
-/// move to this job's own share difficulty: down to it from above, or up to
-/// the configured floor while the chain sits at or above that floor.
+/// move: down to the difficulty from which this job pays the miner
+/// (`PreparedNotifyParams::session_ceiling_difficulty`), or up to the
+/// configured floor where that is no harder.
 ///
 /// A miner submits only hashes that meet its session difficulty, so a session
-/// above the share difficulty throws away hashes that are valid shares.
+/// above that difficulty throws away hashes that are shares or weak shares.
 /// Hydrapool mode has no share chain and clears the ceiling.
 ///
 /// A miner whose login chose their own `donation=` gets the job at that
@@ -632,10 +620,9 @@ fn session_hashrate<D: DifficultyAdjusterTrait>(
 ///
 /// On Bitcoin Cash a miner whose `miner_hashrate` would make too many shares
 /// at the minimum gets a heavier job inside the difficulty band
-/// (`band_policy::miner_job_band`); the ceiling then follows that job's own
-/// share difficulty, held between the configured floor and the chain's. Its
-/// job carries its payout level: the one its login chose, or the node's,
-/// lowered when it would expect fewer than 3 payments a month
+/// (`band_policy::miner_job_band`), which pays from that job's own share
+/// difficulty. Its job carries its payout level: the one its login chose, or
+/// the node's, lowered when it would expect fewer than 3 payments a month
 /// (`level_policy::session_payout_level`).
 ///
 /// A job on another previous block or other nBits than the last one the
@@ -663,13 +650,15 @@ fn job_lines<D: DifficultyAdjusterTrait>(
             Some(session_payout_level(session, prepared, miner_hashrate)),
         )
     };
-    //* Hold the session at this job's own share difficulty: at the floor
-    //* while the chain is above it, never above the chain or the job
-    //* (`PreparedNotifyParams::session_ceiling_difficulty`).
+    //* Hold the session at the difficulty from which this job pays its
+    //* miner (`PreparedNotifyParams::session_ceiling_difficulty`).
     let ceiling = if is_hydrapool {
         None
     } else {
-        prepared.session_ceiling_difficulty(job_band, session.minimum_difficulty)
+        prepared.session_ceiling_difficulty(
+            job_band,
+            session.settled_hashrate(miner_hashrate, SystemTimeProvider.now()),
+        )
     };
     //* The lift to the floor happens inside the hold: only a session below
     //* the floor moves up, only a session above the ceiling moves down.
@@ -822,7 +811,10 @@ mod stratum_server_tests {
     use crate::test_utils::{
         TestShareBlockBuilder, free_dual_stack_port, setup_test_chain_store_handle,
     };
-    use crate::test_utils::{make_test_share_address, test_bch_prepared, test_bch_stratum_context};
+    use crate::test_utils::{
+        make_test_share_address, test_bch_prepared, test_bch_prepared_with_targets,
+        test_bch_stratum_context,
+    };
     use crate::utils::time_provider::TestTimeProvider;
     use bitcoin::block::Header;
     use bitcoin::hashes::Hash;
@@ -832,6 +824,7 @@ mod stratum_server_tests {
     use rcgen::generate_simple_self_signed;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::sync::Arc;
+    use std::time::SystemTime;
     use tokio::io::{AsyncReadExt, BufWriter, duplex};
     use tokio::sync::mpsc;
     use tokio_rustls::TlsConnector;
@@ -2510,6 +2503,53 @@ mod stratum_server_tests {
         assert_eq!(messages[0]["params"][0], 1);
         assert_eq!(messages[1]["method"], "mining.notify");
         assert_eq!(session.difficulty_adjuster.get_current_difficulty(), 1);
+    }
+
+    /// A session whose miner the node has measured comes down to the weak
+    /// difficulty, 4 here, not only to the share difficulty, 1164: every
+    /// hash between the two is a weak share its miner is paid for.
+    #[tokio::test]
+    async fn job_lines_lower_a_measured_session_to_the_weak_difficulty() {
+        let tracker_handle = start_tracker_actor();
+        let prepared = Arc::new(
+            test_bch_prepared_with_targets(
+                CompactTarget::from_consensus(0x1b38_4bd7),
+                CompactTarget::from_consensus(0x1c38_4bd7),
+            )
+            .build()
+            .unwrap(),
+        );
+        let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
+        session.parsed_address = Some(
+            bitcoin::Address::p2pkh(
+                bitcoin::PubkeyHash::from_byte_array([0x12; 20]),
+                bitcoin::Network::Regtest,
+            )
+            .into(),
+        );
+        session.share_owner = Some(p2poolv2_wallet::share_owner::ShareOwner::CashP2pkh(
+            [0x22; 20],
+        ));
+        session.difficulty_adjuster.first_share_timestamp =
+            Some(SystemTime::now() - Duration::from_secs(60));
+
+        let lines = job_lines(
+            &mut session,
+            &prepared,
+            false,
+            Some(1.0e11),
+            &tracker_handle,
+        )
+        .unwrap();
+
+        let messages: Vec<serde_json::Value> = lines
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["method"], "mining.set_difficulty");
+        assert_eq!(messages[0]["params"][0], 4);
+        assert_eq!(messages[1]["method"], "mining.notify");
     }
 
     #[tokio::test]

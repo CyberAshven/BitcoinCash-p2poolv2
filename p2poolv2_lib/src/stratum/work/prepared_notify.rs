@@ -23,6 +23,7 @@ use crate::accounting::payout::payout_distribution::build_pplns_outputs;
 use crate::accounting::payout::payout_levels::PplnsWeights;
 use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::accounting::payout::sharechain_pplns::pplns_window::paying_share_alone_weights;
+use crate::accounting::stats::metrics::HASHES_PER_DIFFICULTY;
 use crate::pool_difficulty::target_to_u512;
 use crate::shares::auxpow::{SplitSlot, TokenSplit};
 use crate::shares::band::{BAND_CAP_UNIT, JobBand, compact_at_or_above};
@@ -37,10 +38,11 @@ use crate::shares::share_version::ShareVersion;
 use crate::shares::transactions::coinbase::compute_witness_root;
 use crate::shares::validation::BLOCK_TXS_SIZE_LIMIT;
 use crate::shares::weak::{
-    GENESIS_WEAK_RATIO, WEAK_BYTES, WEAK_CAP, WeakShare, empty_weak_root, weak_cap_for_asking,
-    weak_count_allowed, weak_root,
+    GENESIS_WEAK_RATIO, WEAK_BYTES, WEAK_CAP, WEAK_FILL_MAX, WeakShare, empty_weak_root,
+    weak_cap_for_asking, weak_count_allowed, weak_root,
 };
 use crate::shares::witness_commitment::WitnessCommitment;
+use crate::sim_overrides;
 use crate::stratum::difficulty_adjuster::share_difficulty_ceiling;
 use crate::stratum::parse_password::MINER_DONATION_STEP;
 #[cfg(feature = "stratum-v1")]
@@ -90,6 +92,14 @@ const MERGE_MINING_ROOT_FIELDS_LENGTH: usize = 32 + 1 + 4;
 /// merge-mining v2 is these, the scriptSig, the sequence and a one-byte
 /// output count, so output 0 starts 47 bytes past the scriptSig's length.
 const COINBASE_BYTES_BEFORE_SCRIPT_SIG: usize = 4 + 1 + 36 + 1;
+
+/// The most submissions a second the node asks one miner for, 32: as many as
+/// the shares of the whole pool carry weak shares at most, [`WEAK_FILL_MAX`]
+/// each. The weak ratio follows what they carry, so once it has settled no
+/// miner finds more than that at the weak difficulty.
+fn most_submissions_per_second() -> f64 {
+    f64::from(WEAK_FILL_MAX) / f64::from(sim_overrides::ideal_block_time())
+}
 
 /// The bytes of a commitment's root, `h` and salt, as output 0 carries them.
 fn merge_mining_root_fields(commitment: &MergeMiningCommitment) -> Vec<u8> {
@@ -366,11 +376,6 @@ pub struct PreparedNotifyParams {
     /// Share chain difficulty target (for building ShareCommitment struct):
     /// the minimum, `T_asert`, on Bitcoin Cash
     bits: CompactTarget,
-    /// The share difficulty of the confirmed chain tip, its header's `bits`:
-    /// what a session's difficulty is measured against at connect
-    /// ([`Self::session_ceiling_difficulty`]). `None` while the chain has no
-    /// share header to read it from, or on Bitcoin.
-    chain_share_bits: Option<CompactTarget>,
     /// The band cap every share on these params carries, one step from the
     /// mining base's (`shares::band::next_band_cap`). Bitcoin Cash only.
     band_cap: u32,
@@ -702,8 +707,7 @@ impl PreparedNotifyParams {
         .spend_cost(self.spend_cost)
         .weak_target(self.weak_target)
         .share_chain_id(self.share_chain_id)
-        .share_transactions(self.share_transactions.to_vec())
-        .chain_share_bits(self.chain_share_bits);
+        .share_transactions(self.share_transactions.to_vec());
         builder.weak_ratio = self.weak_ratio;
         builder.shared_parts = Some(SharedParts {
             merkle_branches: self.merkle_branches.clone(),
@@ -865,11 +869,6 @@ impl PreparedNotifyParams {
         self.bits
     }
 
-    /// The share difficulty of the confirmed chain tip, its header's `bits`.
-    pub fn chain_share_bits(&self) -> Option<CompactTarget> {
-        self.chain_share_bits
-    }
-
     /// The band cap every share on these params carries.
     pub(crate) fn band_cap(&self) -> u32 {
         self.band_cap
@@ -974,73 +973,50 @@ impl PreparedNotifyParams {
         self.weak_target
     }
 
-    //* One rule for every difficulty announcement a session gets: while the
-    //* chain is at or above the configured floor, no session sits below that
-    //* floor and none sits above the chain's own share difficulty; while the
-    //* chain is below the floor, everything is as easy as the chain itself.
-
-    /// The difficulty ceiling a connect is granted, given the operator's
-    /// configured `minimum_difficulty`: the confirmed chain tip's own share
-    /// difficulty, while the chain is at or above the floor. The session
-    /// then holds `clamp(seed, floor, chain)`: the floor lifts a seed below
-    /// it, the chain holds down a seed above it, and a seed inside both
-    /// stands. Otherwise, exactly what a connect has always been granted:
-    /// the first job's [`Self::session_ceiling_difficulty`] with no band,
-    /// the weak target at the minimum or the template's own bits, floor and
-    /// start ignored while the chain is below the floor.
-    pub(crate) fn connect_ceiling_difficulty(&self, minimum_difficulty: u64) -> Option<u64> {
-        self.chain_share_bits
-            .and_then(share_difficulty_ceiling)
-            .filter(|chain| *chain >= minimum_difficulty)
-            .or_else(|| self.session_ceiling_difficulty(None, minimum_difficulty))
+    /// The weak target of a job with `job_bits` on these params. Only a job
+    /// at the minimum makes weak shares (rule 1 of part 3), including a
+    /// heavier miner's that the band cap holds at the minimum.
+    fn job_weak_target(&self, job_bits: CompactTarget) -> Option<Target> {
+        self.weak_target.filter(|_| job_bits == self.bits)
     }
 
-    /// The target a session's difficulty ceiling follows for a job with
-    /// `job_band` on these params, given the operator's configured
-    /// `minimum_difficulty`, as the difficulty to hold the session at.
+    /// The highest difficulty a session may mine a job with `job_band` on
+    /// these params at: the one from which its miner is paid for its hashes.
+    /// A miner hands in only what meets its session difficulty, so above it
+    /// the miner loses part of its pay.
     ///
-    /// While the confirmed chain tip's share difficulty is at or above the
-    /// floor: the job's own share difficulty, raised to the floor and held
-    /// down to the chain's. A job at the minimum therefore asks for the
-    /// floor rather than the chain's own weight, a heavier job's bits stand
-    /// while they sit inside the chain's, and no job takes a session below
-    /// the configured minimum (which is the point of setting one) or above
-    /// what the share chain pays for, on its first job or any later one.
+    /// A job heavier than the minimum pays for full shares alone, from its
+    /// own share difficulty. A job at the minimum pays for every weak share,
+    /// and for a full share no more than for a weak one: from the weak
+    /// difficulty, or, for a miner that would hand in more than
+    /// [`most_submissions_per_second`] there, from where it hands in that
+    /// many, and never above the share difficulty.
     ///
-    /// When the chain is below the floor, or there is none to measure
-    /// against, the configured floor and start are ignored rather than
-    /// raising a session above the chain's own weight: a job at the minimum
-    /// follows the weak target, so the miner submits every hash a weak share
-    /// needs; any other job its own bits.
+    /// `miner_hashrate` is `None` while the node does not know the miner
+    /// (`Session::settled_hashrate`). Such a miner is held at the share
+    /// difficulty: a big device at the weak difficulty would flood the node
+    /// until vardiff could raise it.
     pub(crate) fn session_ceiling_difficulty(
         &self,
         job_band: Option<JobBand>,
-        minimum_difficulty: u64,
+        miner_hashrate: Option<f64>,
     ) -> Option<u64> {
         let job_bits = job_band.map_or(self.bits, |band| band.bits);
-        //* Chain regime: the tip's own share difficulty decides it, never
-        //* the band, so every session on this template answers to the same
-        //* chain-level number: at or above the floor, held down to the
-        //* chain, so a job above the chain's own weight asks for the chain.
-        if let Some(chain_share_difficulty) = self
-            .chain_share_bits
-            .and_then(share_difficulty_ceiling)
-            .filter(|chain| *chain >= minimum_difficulty)
-        {
-            let job_share_difficulty = share_difficulty_ceiling(job_bits)?;
-            return Some(
-                job_share_difficulty
-                    .max(minimum_difficulty)
-                    .min(chain_share_difficulty),
-            );
-        }
-        //* Weak regime: as easy as the chain itself, floor ignored.
-        match self.weak_target {
-            Some(weak_target) if job_bits == self.bits => {
-                share_difficulty_ceiling(compact_at_or_above(target_to_u512(weak_target)))
-            }
-            _ => share_difficulty_ceiling(job_bits),
-        }
+        let share_difficulty = share_difficulty_ceiling(job_bits)?;
+        let weak_difficulty = self.job_weak_target(job_bits).and_then(|weak_target| {
+            share_difficulty_ceiling(compact_at_or_above(target_to_u512(weak_target)))
+        });
+        let (Some(weak_difficulty), Some(hashrate)) = (weak_difficulty, miner_hashrate) else {
+            return Some(share_difficulty);
+        };
+        //* `as` saturates, so no hashrate wraps.
+        let difficulty_at_most_submissions =
+            (hashrate / HASHES_PER_DIFFICULTY / most_submissions_per_second()) as u64;
+        Some(
+            difficulty_at_most_submissions
+                .max(weak_difficulty)
+                .min(share_difficulty),
+        )
     }
 
     /// The share transactions shares built on these params carry.
@@ -1157,7 +1133,6 @@ pub(crate) struct PreparedNotifyParamsBuilder {
     prev_share_blockhash: BlockHash,
     uncles: Vec<BlockHash>,
     bits: CompactTarget,
-    chain_share_bits: Option<CompactTarget>,
     donation_address: Option<PayoutAddress>,
     donation: Option<u16>,
     fee_address: Option<PayoutAddress>,
@@ -1203,7 +1178,6 @@ impl PreparedNotifyParamsBuilder {
             prev_share_blockhash: BlockHash::all_zeros(),
             uncles: Vec::new(),
             bits: CompactTarget::from_consensus(0),
-            chain_share_bits: None,
             donation_address: None,
             donation: None,
             fee_address: None,
@@ -1260,8 +1234,9 @@ impl PreparedNotifyParamsBuilder {
 
     /// The mining base's weak target: a submission on a job at the minimum
     /// that meets it but not the share target becomes a weak share, and the
-    /// session difficulty ceiling for such jobs follows it. `None`, the
-    /// default, makes no weak shares.
+    /// session difficulty ceiling for such jobs follows it once the miner is
+    /// known ([`PreparedNotifyParams::session_ceiling_difficulty`]). `None`,
+    /// the default, makes no weak shares.
     pub fn weak_target(mut self, weak_target: Option<Target>) -> Self {
         self.weak_target = weak_target;
         self
@@ -1324,15 +1299,6 @@ impl PreparedNotifyParamsBuilder {
 
     pub fn bits(mut self, bits: CompactTarget) -> Self {
         self.bits = bits;
-        self
-    }
-
-    /// The share difficulty of the confirmed chain tip, its header's `bits`:
-    /// what a session's difficulty is measured against at connect
-    /// (`stratum::work::prepared_notify::session_ceiling_difficulty`). By
-    /// default none, which measures sessions against `bits` instead.
-    pub fn chain_share_bits(mut self, chain_share_bits: Option<CompactTarget>) -> Self {
-        self.chain_share_bits = chain_share_bits;
         self
     }
 
@@ -1664,7 +1630,6 @@ impl PreparedNotifyParamsBuilder {
             prev_share_blockhash: self.prev_share_blockhash,
             uncles: self.uncles,
             bits: self.bits,
-            chain_share_bits: self.chain_share_bits,
             band_cap: self.band_cap,
             share_rate_limit: self.share_rate_limit,
             target_ceiling: self.target_ceiling,
@@ -1925,13 +1890,7 @@ pub(crate) fn insert_miner_job(
     } else {
         (minimum_band, 0)
     };
-    //* Only a job at the minimum makes weak shares (rule 1 of part 3),
-    //* including a heavier miner's that the band cap holds at the minimum.
-    let weak_target = if job_band.bits == prepared.bits {
-        prepared.weak_target
-    } else {
-        None
-    };
+    let weak_target = prepared.job_weak_target(job_band.bits);
     let (weak_ratio, weak_count, weak_asking, weak_root) = prepared.commitment_weak_shares();
 
     // Build ShareCommitment only when both addresses are available: the share

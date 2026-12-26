@@ -2,11 +2,14 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::accounting::calc::sane_time_diff;
+use crate::accounting::stats::metrics::{MetricsHandle, SUBMISSION_WINDOW_SECS};
 use crate::address::Address as P2PoolAddress;
 use crate::stratum::work::level_policy::PayoutLevelChoice;
 use crate::utils::time_provider::SystemTimeProvider;
 use crate::{
-    stratum::difficulty_adjuster::DifficultyAdjusterTrait, utils::time_provider::TimeProvider,
+    stratum::difficulty_adjuster::{DifficultyAdjusterTrait, SETTLING_SECONDS},
+    utils::time_provider::TimeProvider,
 };
 use bitcoin::secp256k1::rand::{self, Rng};
 use p2poolv2_wallet::payout_address::PayoutAddress;
@@ -88,8 +91,9 @@ pub struct Session<D: DifficultyAdjusterTrait> {
     /// node merge-mines tokens: each job's leaves and each token win's
     /// proof follow (`stratum::merge_disclosure`).
     pub merge_disclosure: bool,
-    /// The operator's configured `minimum_difficulty`, kept so the job
-    /// ceiling can be chosen against it (`session_ceiling_difficulty`).
+    /// The operator's configured `minimum_difficulty`, the floor of the
+    /// session wherever the job ceiling is not below it
+    /// ([`Self::hold_share_difficulty_ceiling`]).
     pub minimum_difficulty: u64,
 }
 
@@ -135,12 +139,13 @@ impl<D: DifficultyAdjusterTrait> Session<D> {
         }
     }
 
-    /// Hold the session at this job's share difficulty `ceiling`: down when
-    /// the session sits above it, and up to the configured floor when the
-    /// ceiling is at or above that floor and the session sits below it. A
-    /// ceiling below the floor (the weak regime) only ever lowers, so the
-    /// floor stays ignored while the chain is below it. Returns the
-    /// difficulty the session moved to, `None` when it did not move.
+    /// Hold the session at `ceiling`, the difficulty from which its job pays
+    /// the miner (`PreparedNotifyParams::session_ceiling_difficulty`): down
+    /// when the session sits above it, and up to the configured floor when
+    /// the ceiling is at or above that floor and the session sits below it. A
+    /// ceiling below the floor only ever lowers: a floor above it would cost
+    /// the miner part of its pay, so it stays ignored. Returns the difficulty
+    /// the session moved to, `None` when it did not move.
     pub fn hold_share_difficulty_ceiling(&mut self, ceiling: Option<u64>) -> Option<u64> {
         let moved = self
             .difficulty_adjuster
@@ -157,6 +162,36 @@ impl<D: DifficultyAdjusterTrait> Session<D> {
         moved
     }
 
+    /// The hashrate of the miner behind this session, by the payout address
+    /// it authorized with, as the metrics actor last published it: all of
+    /// that miner's connections together, so each gets the same heavier
+    /// target.
+    pub fn miner_hashrate(&self, metrics: &MetricsHandle) -> Option<f64> {
+        self.btcaddress
+            .as_deref()
+            .and_then(|address| metrics.miner_hashrate(address))
+    }
+
+    /// `measured`, what the node measured for this session's miner
+    /// ([`Self::miner_hashrate`]), once it says something about the device
+    /// behind the session; `None` until then.
+    ///
+    /// That is more than [`SETTLING_SECONDS`] after the session's first
+    /// submission. Before it the measure may be of other devices with the
+    /// same payout address alone, or of too few submissions. A session that
+    /// has handed in nothing is known once it is older than the measured
+    /// window. A miner nothing was measured of by then is too slow to be
+    /// measured, which counts as no hashrate at all.
+    pub fn settled_hashrate(&self, measured: Option<f64>, now: SystemTime) -> Option<f64> {
+        let settled = match self.difficulty_adjuster.first_submission_time() {
+            Some(first_submission) => {
+                sane_time_diff(now, Some(first_submission)) > SETTLING_SECONDS
+            }
+            None => sane_time_diff(now, Some(self.connected_at)) > SUBMISSION_WINDOW_SECS as f64,
+        };
+        settled.then(|| measured.unwrap_or(0.0))
+    }
+
     /// Generates a random session ID.
     fn generate_id() -> u32 {
         let mut rng = rand::thread_rng();
@@ -170,6 +205,7 @@ mod tests {
 
     use super::*;
     use crate::stratum::difficulty_adjuster::DifficultyAdjuster;
+    use std::time::Duration;
 
     #[test]
     fn test_new_session() {
@@ -278,5 +314,59 @@ mod tests {
 
         assert_eq!(session.hold_share_difficulty_ceiling(Some(4)), Some(4));
         assert_eq!(session.difficulty_adjuster.current_difficulty, 4);
+    }
+
+    /// For 30 seconds after the first submission the hashrate is not known:
+    /// what the node measures for the address may still be other, smaller
+    /// devices of the same miner.
+    #[test]
+    fn a_miner_is_not_known_30_seconds_after_its_first_submission() {
+        let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
+        let now = SystemTime::now();
+        session.difficulty_adjuster.first_share_timestamp = Some(now - Duration::from_secs(30));
+
+        assert_eq!(session.settled_hashrate(Some(1.0e12), now), None);
+    }
+
+    /// After that it is what the node measures for the address.
+    #[test]
+    fn a_miner_has_its_measured_hashrate_31_seconds_after_its_first_submission() {
+        let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
+        let now = SystemTime::now();
+        session.difficulty_adjuster.first_share_timestamp = Some(now - Duration::from_secs(31));
+
+        assert_eq!(session.settled_hashrate(Some(1.0e12), now), Some(1.0e12));
+    }
+
+    /// A miner so slow that nothing of it is in the measured window is known
+    /// to be slow, which is not the same as not known.
+    #[test]
+    fn a_settled_miner_the_node_measured_nothing_of_counts_as_slow() {
+        let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
+        let now = SystemTime::now();
+        session.difficulty_adjuster.first_share_timestamp = Some(now - Duration::from_secs(3600));
+
+        assert_eq!(session.settled_hashrate(None, now), Some(0.0));
+    }
+
+    /// A device that has handed in nothing for ten minutes may still be
+    /// starting.
+    #[test]
+    fn a_silent_miner_is_not_known_600_seconds_after_it_connected() {
+        let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
+        let now = SystemTime::now();
+        session.connected_at = now - Duration::from_secs(600);
+
+        assert_eq!(session.settled_hashrate(None, now), None);
+    }
+
+    /// After that it is a device too slow for the difficulty it was given.
+    #[test]
+    fn a_silent_miner_counts_as_slow_601_seconds_after_it_connected() {
+        let mut session = Session::<DifficultyAdjuster>::new(1000, 1, None, DEFAULT_VERSION_MASK);
+        let now = SystemTime::now();
+        session.connected_at = now - Duration::from_secs(601);
+
+        assert_eq!(session.settled_hashrate(None, now), Some(0.0));
     }
 }

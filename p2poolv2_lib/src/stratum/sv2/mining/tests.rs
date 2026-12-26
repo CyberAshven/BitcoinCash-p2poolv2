@@ -1,11 +1,21 @@
 use super::*;
 use crate::accounting::OutputPair;
-use crate::accounting::stats::metrics::{self, stopped_test_metrics_handle};
+use crate::accounting::payout::sharechain_pplns::pplns_window::MockPplnsWindow;
+use crate::accounting::stats::metrics::{
+    self, stopped_test_metrics_handle, test_metrics_handle_measuring,
+};
+use crate::node::weak_share_worker::WeakShareNetwork;
+use crate::pool_difficulty::{AsertParent, MockPoolDifficulty};
 use crate::shares::auxpow::{AuxProof, Disclosure};
+use crate::shares::band::BAND_CAP_UNIT;
 use crate::shares::bch_asert::{BCH_POW_LIMIT_BITS, BchAsert};
 use crate::shares::bch_headers::MinDifficultyMark;
+use crate::shares::chain::chain_store_handle::MockChainStoreHandle;
 use crate::shares::coinbase_proof::CoinbaseProof;
 use crate::shares::merge_mining::MergeMiningCommitment;
+use crate::shares::validation::{DefaultShareValidator, WeakPayoutCache};
+use crate::shares::weak_pool::WeakPool;
+use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::stratum::block_submit::FoundBlockSubmitter;
 use crate::stratum::difficulty_adjuster::share_difficulty_ceiling;
 use crate::stratum::merge_disclosure::{LineLog, MergeMiningLogs};
@@ -18,13 +28,13 @@ use crate::stratum::work::prepared_notify::build_notify_from_prepared;
 use crate::stratum::work::tracker::start_tracker_actor;
 #[cfg(not(feature = "sim"))]
 use crate::test_utils::test_bch_prepared_with_tree_payees;
-use crate::test_utils::{make_test_share_address, setup_test_chain_store_handle};
 use crate::test_utils::{
-    solve_job, test_bch_custom_job, test_bch_custom_job_with_prefix, test_bch_prepared,
-    test_bch_prepared_for_template, test_bch_prepared_with_payee_count,
-    test_bch_prepared_with_tokens, test_bch_solve_custom_job, test_bch_stratum_context,
-    test_merge_token_set,
+    TestShareBlockBuilder, solve_job, test_bch_custom_job, test_bch_custom_job_with_prefix,
+    test_bch_prepared, test_bch_prepared_for_template, test_bch_prepared_with_payee_count,
+    test_bch_prepared_with_targets, test_bch_prepared_with_tokens, test_bch_solve_custom_job,
+    test_bch_stratum_context, test_merge_token_set,
 };
+use crate::test_utils::{make_test_share_address, setup_test_chain_store_handle};
 use bitcoin::consensus::{deserialize, serialize};
 use bitcoin::hashes::sha256d;
 use bitcoin::script::Builder;
@@ -35,6 +45,7 @@ use p2poolv2_config::DEFAULT_VERSION_MASK;
 use p2poolv2_wallet::bch_share::encode_payout_address;
 use p2poolv2_wallet::bch_share::{BchShareAddress, BchShareNetwork};
 use p2poolv2_wallet::payout_address::PayoutAddress;
+use std::sync::RwLock;
 use tokio::sync::mpsc;
 use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
@@ -235,8 +246,10 @@ async fn a_declared_job_past_the_minimum_difficulty_mark_is_refused() {
         .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
+    // The channel comes down to the difficulty of the job first.
+    assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_SET_TARGET);
     assert_eq!(
-        frame_type(&frames[0]),
+        frame_type(&frames[1]),
         MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS
     );
     assert_eq!(channels.channels[&1].jobs.len(), 1);
@@ -275,8 +288,10 @@ async fn a_declared_job_is_installed_whatever_its_coinbase_tag() {
         .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
         .await
         .unwrap();
+    // The channel comes down to the difficulty of the job first.
+    assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_SET_TARGET);
     assert_eq!(
-        frame_type(&frames[0]),
+        frame_type(&frames[1]),
         MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS
     );
     assert_eq!(channels.channels[&1].jobs.len(), 1);
@@ -468,8 +483,10 @@ async fn declared_token_jobs_refuse_template_bits_outside_the_asert_band() {
         .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
+    // The channel comes down to the difficulty of the job first.
+    assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_SET_TARGET);
     assert_eq!(
-        frame_type(&frames[0]),
+        frame_type(&frames[1]),
         MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS
     );
     assert_eq!(channels.channels[&1].jobs.len(), 1);
@@ -517,7 +534,10 @@ async fn active_custom_job_keeps_its_share_credit_after_difficulty_changes() {
         .install_custom_job(&request, Vec::new(), declared, Some(prepared))
         .await
         .unwrap();
-    let mut install_payload = payload(&installed[0]);
+    // The channel came down from 5 to the share difficulty of the job, 1,
+    // before the job was confirmed.
+    assert_eq!(frame_type(&installed[0]), MESSAGE_TYPE_SET_TARGET);
+    let mut install_payload = payload(&installed[1]);
     let installed = SetCustomMiningJobSuccess::from_bytes(&mut install_payload).unwrap();
     channels
         .channels
@@ -530,7 +550,7 @@ async fn active_custom_job_keeps_its_share_credit_after_difficulty_changes() {
     channels.update(1, &next_target.to_le_bytes()).unwrap();
     assert_eq!(
         channels.channels[&1].jobs[&installed.job_id].target,
-        target_for_difficulty(5)
+        target_for_difficulty(1)
     );
     let header = test_bch_solve_custom_job(&request, opened.extranonce_prefix.as_bytes());
     let mut submit = binary_sv2::to_bytes(SubmitSharesExtended {
@@ -549,7 +569,7 @@ async fn active_custom_job_keeps_its_share_credit_after_difficulty_changes() {
         .unwrap();
     let mut accepted_payload = payload(&accepted[0]);
     let accepted = SubmitSharesSuccess::from_bytes(&mut accepted_payload).unwrap();
-    assert_eq!(accepted.new_shares_sum, 5);
+    assert_eq!(accepted.new_shares_sum, 1);
     // The share chain share carries no PPLNS credit; the reply above is
     // where the job's difficulty shows.
     assert_eq!(emissions.try_recv().unwrap().header, header);
@@ -557,6 +577,117 @@ async fn active_custom_job_keeps_its_share_credit_after_difficulty_changes() {
     let next_job = channels.channels[&1].jobs.values().next_back().unwrap();
     assert_eq!(next_job.target, next_target);
     assert_eq!(next_job.difficulty, 1000);
+}
+
+/// A hash on a declared job that misses the share target and meets its
+/// parent's weak target is a weak share, as on the pool's own jobs at the
+/// minimum: a declared share is at the minimum too and credited at the weak
+/// work alone, so without its weak shares its miner is paid for a fraction
+/// of its work. A peer that knows only the parent rebuilds the declared
+/// coinbase from it and takes it.
+#[tokio::test]
+async fn a_near_miss_on_a_declared_job_is_a_weak_share_a_peer_takes() {
+    let (mut ctx, mut emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let (pool_store, _pool_dir) = setup_test_chain_store_handle(false).await;
+    let (weak_pool, relay_rx) = WeakPool::new(pool_store);
+    let mut weak_shares = WeakShareNetwork::new(weak_pool, relay_rx);
+    ctx.weak_share_tx = Some(weak_shares.events_tx.clone());
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let mut open = open_extended_request(&bch_identity());
+    let opened = channels
+        .handle(MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL, &mut open, None)
+        .await
+        .unwrap();
+    let mut open_payload = payload(&opened[0]);
+    let opened = OpenExtendedMiningChannelSuccess::from_bytes(&mut open_payload).unwrap();
+    // The solved regtest header misses a share target of difficulty 1 and
+    // meets the weak one, as almost every hash does.
+    let share_bits = CompactTarget::from_consensus(0x1d00_ffff);
+    let weak_bits = CompactTarget::from_consensus(EASY_POOL_BITS);
+    let prepared = Arc::new(
+        test_bch_prepared_with_targets(share_bits, weak_bits)
+            .build()
+            .unwrap(),
+    );
+    let token = prepared
+        .mining_job_token([1; 32], prepared.template().curtime)
+        .unwrap();
+    let (mut bytes, declared) = test_bch_custom_job(
+        Arc::clone(&prepared),
+        token,
+        vec![],
+        false,
+        prepared.template().coinbasevalue,
+    );
+    let request = SetCustomMiningJob::from_bytes(&mut bytes).unwrap();
+    channels
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
+        .await
+        .unwrap();
+    let job_id = *channels.channels[&1].jobs.keys().next().unwrap();
+    let header = test_bch_solve_custom_job(&request, opened.extranonce_prefix.as_bytes());
+    let mut submit = binary_sv2::to_bytes(SubmitSharesExtended {
+        channel_id: 1,
+        sequence_number: 1,
+        job_id,
+        nonce: header.nonce,
+        ntime: header.time,
+        version: request.version,
+        extranonce: B032::new(&[0; 8]).unwrap(),
+    })
+    .unwrap();
+
+    channels
+        .handle(MESSAGE_TYPE_SUBMIT_SHARES_EXTENDED, &mut submit, None)
+        .await
+        .unwrap();
+
+    assert!(emissions.try_recv().is_err(), "it is no full share");
+    let weak_share = weak_shares.events_rx.try_recv().unwrap().weak_share;
+    assert_eq!(weak_share.header.bitcoin_header, header);
+    assert!(weak_share.header.bch_coinbase.is_some());
+
+    let parent = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+        .bits(weak_bits)
+        .build()
+        .header;
+    let asert_parent = AsertParent::from_header(&parent, 0, 0);
+    let mut peer_store = MockChainStoreHandle::default();
+    peer_store
+        .expect_get_asert_parent()
+        .returning(move |_| Ok(asert_parent));
+    peer_store
+        .expect_get_share_header()
+        .returning(move |_| Ok(parent.clone()));
+    peer_store.expect_get_block_metadata().returning(|_| {
+        Ok(BlockMetadata {
+            expected_height: Some(0),
+            chain_work: bitcoin::Work::from_le_bytes([0u8; 32]),
+            status: Status::BlockValid,
+            chain: ChainMembership::Confirmed,
+        })
+    });
+    let mut peer_difficulty = MockPoolDifficulty::default();
+    peer_difficulty
+        .expect_calculate_target_clamped()
+        .returning(move |_| share_bits);
+    let mut peer_window = MockPplnsWindow::default();
+    peer_window.expect_network().return_const(Network::Regtest);
+    let weights = prepared.pplns_weights().unwrap().clone();
+    peer_window
+        .expect_get_weights_from_start_hash()
+        .returning(move |_, _, _| Ok(weights.clone()));
+    let taken = DefaultShareValidator::new(peer_difficulty)
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(weak_bits)
+        .validate_relayed_weak_share(
+            &weak_share,
+            &peer_store,
+            &RwLock::new(peer_window),
+            &mut WeakPayoutCache::new(),
+        );
+    assert!(taken.is_ok(), "{}", taken.unwrap_err());
 }
 
 /// The node's answer to a block proposal: `null` for a block it accepts,
@@ -963,6 +1094,245 @@ async fn a_channel_above_the_share_difficulty_gets_set_target_before_the_job() {
     );
     let job = channel.jobs.values().next().unwrap();
     assert_eq!(job.target, Target::MAX_ATTAINABLE_MAINNET);
+}
+
+/// A miner the node has measured, on a job at the minimum, comes down to the
+/// weak difficulty, 4 here, not only to the share difficulty, 1164: its
+/// device keeps every hash between the two to itself, and each of those is a
+/// weak share it is not paid for. The node's `minimum_difficulty` of 500
+/// holds no miner above the weak difficulty.
+#[tokio::test]
+async fn a_measured_channel_comes_down_to_the_weak_difficulty() {
+    let (mut ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    ctx.minimum_difficulty = 500;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let prepared = Arc::new(
+        test_bch_prepared_with_targets(
+            CompactTarget::from_consensus(0x1b38_4bd7),
+            CompactTarget::from_consensus(0x1c38_4bd7),
+        )
+        .build()
+        .unwrap(),
+    );
+    let mut open = open_extended_request(&bch_identity());
+    channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open,
+            Some(Arc::clone(&prepared)),
+        )
+        .await
+        .unwrap();
+    let channel = channels.channels.get_mut(&1).unwrap();
+    channel.session.difficulty_adjuster.first_share_timestamp =
+        Some(SystemTime::now() - Duration::from_secs(60));
+    let address = channel.session.btcaddress.clone().unwrap();
+    channels.ctx.metrics = test_metrics_handle_measuring(&address, 1.0e11);
+
+    let frames = channels.on_template(&prepared).await;
+
+    assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_SET_TARGET);
+    let mut target_payload = payload(&frames[0]);
+    let set_target = SetTarget::from_bytes(&mut target_payload).unwrap();
+    assert_eq!(
+        set_target.target.as_bytes(),
+        &target_for_difficulty(4).to_le_bytes()
+    );
+    assert_eq!(frame_type(&frames[1]), MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB);
+}
+
+/// A new device opens at the share difficulty, 1164 here, although the node
+/// measures its address, by other devices, as slow enough for the weak
+/// difficulty: a big device there would flood the node.
+#[tokio::test]
+async fn a_new_device_of_a_slow_miner_opens_at_the_share_difficulty() {
+    let (mut ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let payout = PayoutAddress::from(Address::p2pkh(
+        bitcoin::PubkeyHash::from_byte_array([0x22; 20]),
+        Network::Regtest,
+    ));
+    ctx.metrics = test_metrics_handle_measuring(
+        &encode_payout_address(&payout, BchShareNetwork::Regtest).unwrap(),
+        1.0e11,
+    );
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let prepared = Arc::new(
+        test_bch_prepared_with_targets(
+            CompactTarget::from_consensus(0x1b38_4bd7),
+            CompactTarget::from_consensus(0x1c38_4bd7),
+        )
+        .build()
+        .unwrap(),
+    );
+    let mut open = open_extended_request(&bch_identity());
+
+    let opened = channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open,
+            Some(prepared),
+        )
+        .await
+        .unwrap();
+
+    let channel = &channels.channels[&1];
+    assert_eq!(
+        channel.session.miner_hashrate(&channels.ctx.metrics),
+        Some(1.0e11)
+    );
+    let mut open_payload = payload(&opened[0]);
+    let success = OpenExtendedMiningChannelSuccess::from_bytes(&mut open_payload).unwrap();
+    assert_eq!(
+        success.target.as_bytes(),
+        &target_for_difficulty(1164).to_le_bytes()
+    );
+    assert_eq!(frame_type(&opened[1]), MESSAGE_TYPE_NEW_EXTENDED_MINING_JOB);
+}
+
+/// A miner too slow to meet the difficulty its channel opened at never hands
+/// in anything the node could measure it by. Its channel comes down to the
+/// weak difficulty all the same, eleven minutes after it opened here.
+#[tokio::test]
+async fn a_silent_channel_comes_down_to_the_weak_difficulty() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let prepared = Arc::new(
+        test_bch_prepared_with_targets(
+            CompactTarget::from_consensus(0x1b38_4bd7),
+            CompactTarget::from_consensus(0x1c38_4bd7),
+        )
+        .build()
+        .unwrap(),
+    );
+    let mut open = open_extended_request(&bch_identity());
+    channels
+        .handle(
+            MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL,
+            &mut open,
+            Some(Arc::clone(&prepared)),
+        )
+        .await
+        .unwrap();
+    channels.channels.get_mut(&1).unwrap().session.connected_at =
+        SystemTime::now() - Duration::from_secs(660);
+
+    let frames = channels.on_template(&prepared).await;
+
+    assert_eq!(frame_type(&frames[0]), MESSAGE_TYPE_SET_TARGET);
+    assert_eq!(
+        channels.channels[&1]
+            .session
+            .difficulty_adjuster
+            .get_current_difficulty(),
+        4
+    );
+}
+
+/// A miner big enough for a heavier job, of four times the work of the
+/// minimum here, is held at the share difficulty of that job.
+#[tokio::test]
+async fn a_channel_on_a_heavier_job_is_held_at_its_share_difficulty() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    open_declaring_channel(&mut channels).await;
+    let channel = channels.channels.get_mut(&1).unwrap();
+    channel.session.difficulty_adjuster.first_share_timestamp =
+        Some(SystemTime::now() - Duration::from_secs(60));
+    let address = channel.session.btcaddress.clone().unwrap();
+    channels.ctx.metrics = test_metrics_handle_measuring(&address, 1.0e14);
+    let prepared = test_bch_prepared_with_targets(
+        CompactTarget::from_consensus(0x1b38_4bd7),
+        CompactTarget::from_consensus(0x1c38_4bd7),
+    )
+    .band_cap(4 * BAND_CAP_UNIT)
+    .share_rate_limit(Some(1.0))
+    .build()
+    .unwrap();
+
+    channels.on_template(&prepared).await;
+
+    assert_eq!(
+        channels.channels[&1]
+            .session
+            .difficulty_adjuster
+            .share_difficulty_ceiling,
+        Some(4656)
+    );
+}
+
+/// A declared job is at the minimum however big its miner is. The channel
+/// comes down to where that job makes weak shares before the job is
+/// confirmed, 727 for 100 TH/s, and the pool's own job after it, four times
+/// heavier, does not let it go up again.
+#[tokio::test]
+async fn a_channel_with_a_declared_job_is_held_where_a_job_at_the_minimum_holds_it() {
+    let (ctx, _emissions, _dirs) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    open_declaring_channel(&mut channels).await;
+    let channel = channels.channels.get_mut(&1).unwrap();
+    channel.session.difficulty_adjuster.first_share_timestamp =
+        Some(SystemTime::now() - Duration::from_secs(60));
+    let address = channel.session.btcaddress.clone().unwrap();
+    channels.ctx.metrics = test_metrics_handle_measuring(&address, 1.0e14);
+    let prepared = Arc::new(
+        test_bch_prepared_with_targets(
+            CompactTarget::from_consensus(0x1b38_4bd7),
+            CompactTarget::from_consensus(0x1c38_4bd7),
+        )
+        .band_cap(4 * BAND_CAP_UNIT)
+        .share_rate_limit(Some(1.0))
+        .build()
+        .unwrap(),
+    );
+    let token = prepared
+        .mining_job_token([1; 32], prepared.template().curtime)
+        .unwrap();
+    let (mut bytes, declared) = test_bch_custom_job(
+        Arc::clone(&prepared),
+        token,
+        vec![],
+        false,
+        prepared.template().coinbasevalue,
+    );
+    let request = SetCustomMiningJob::from_bytes(&mut bytes).unwrap();
+
+    let installed = channels
+        .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&prepared)))
+        .await
+        .unwrap();
+
+    assert_eq!(frame_type(&installed[0]), MESSAGE_TYPE_SET_TARGET);
+    let mut target_payload = payload(&installed[0]);
+    let set_target = SetTarget::from_bytes(&mut target_payload).unwrap();
+    assert_eq!(
+        set_target.target.as_bytes(),
+        &target_for_difficulty(727).to_le_bytes()
+    );
+    assert_eq!(
+        frame_type(&installed[1]),
+        MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS
+    );
+    let declared_job = channels.channels[&1].jobs.values().next().unwrap();
+    assert_eq!(declared_job.difficulty, 727);
+
+    channels.on_template(&prepared).await;
+
+    let channel = &channels.channels[&1];
+    let own_job = channel.jobs.values().next_back().unwrap();
+    let own_bits = channels
+        .ctx
+        .tracker_handle
+        .get_job(own_job.held.id())
+        .unwrap()
+        .share_commitment
+        .as_ref()
+        .unwrap()
+        .bits;
+    assert_eq!(share_difficulty_ceiling(own_bits), Some(4656));
+    assert_eq!(
+        channel.session.difficulty_adjuster.share_difficulty_ceiling,
+        Some(727)
+    );
 }
 
 #[tokio::test]
@@ -3420,7 +3790,8 @@ async fn open_declaring_channel(channels: &mut MiningChannels) {
 }
 
 /// Install a declared job on channel 1, built on `prepared` with a token of
-/// `nonce`, and return its job id.
+/// `nonce`, and return its job id. The first one also lowers the channel's
+/// difficulty, before the job is confirmed.
 async fn install_declared_job(
     channels: &mut MiningChannels,
     prepared: &Arc<PreparedNotifyParams>,
@@ -3441,11 +3812,12 @@ async fn install_declared_job(
         .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(prepared)))
         .await
         .unwrap();
+    let success = installed.last().unwrap();
     assert_eq!(
-        frame_type(&installed[0]),
+        frame_type(success),
         MESSAGE_TYPE_SET_CUSTOM_MINING_JOB_SUCCESS
     );
-    let mut installed_payload = payload(&installed[0]);
+    let mut installed_payload = payload(success);
     SetCustomMiningJobSuccess::from_bytes(&mut installed_payload)
         .unwrap()
         .job_id

@@ -128,17 +128,9 @@ and waits for enough shares, or enough time, before changing difficulty, so
 it does not overreact to luck. See
 [Difficulty adjustment in CKPool](difficulty_adjustment/ckpool.md).
 
-**Share difficulty cap.** A miner's difficulty never goes above the share
-difficulty of its job (`share_difficulty_ceiling` in
-`stratum/difficulty_adjuster/mod.rs`), whatever vardiff,
-`minimum_difficulty` or the channel's `nominal_hash_rate` ask for: a miner
-submits only hashes that meet its own difficulty, and a higher one would
-throw away shares. Before each job the node lowers a channel above the
-job's share difficulty with `SetTarget`. The cap is the share difficulty rounded down, so its target is never
-harder than the share target. P2Pool v1 did the same
-([What P2Pool v1 knew about Bitcoin Cash](p2pool-v1-bch-lessons.md), V8).
-Once ASERT has settled, vardiff's own choice stays below the share
-difficulty, so the cap binds mainly on explicit settings.
+**Difficulty cap.** Vardiff never gives a miner a difficulty above the one
+from which its job pays, which would cost it part of its pay
+([The difficulty cap](#the-difficulty-cap)).
 
 **Share validator.** Checks every submitted share against the miner's
 current difficulty and rejects duplicates. Then:
@@ -337,6 +329,45 @@ the node sends. A job without such a tag is accepted all the same, as the
 tag is not a share-chain rule; the reason is logged as a warning the first
 time on a channel
 ([Job Declaration](bch-job-declaration.md#rules-a-declared-job-must-meet)).
+
+## The difficulty cap
+
+A device hands in only the hashes that meet its own difficulty. One set above
+the difficulty from which its job pays throws away part of the miner's pay,
+so the node never goes above that, whatever vardiff, `minimum_difficulty` or
+the channel's `nominal_hash_rate` ask for (`session_ceiling_difficulty` in
+`stratum/work/prepared_notify.rs`):
+
+| The channel's job | Capped at |
+|---|---|
+| Heavier than the minimum ([the difficulty band](sharechain/small-miners-design.md#2-difficulty-band)) | The share difficulty of that job: it pays for full shares alone |
+| At the minimum, as every job a miner declares is | The weak difficulty. Such a job pays for [weak shares](sharechain/small-miners-design.md#3-weak-shares) too, and credits a full share with no more than a weak one, so a miner at four times the weak difficulty is paid a quarter of its work |
+
+Two miners on a job at the minimum are capped higher, though never above its
+share difficulty, because a large device at the weak difficulty would flood
+the node:
+
+- One the node does not know yet, at the share difficulty. The node knows a
+  miner more than 30 seconds after the first submission of its channel, or
+  more than ten minutes after the channel opened when none came: that miner
+  is too slow for the difficulty it was given.
+- One whose devices together would hand in more than 32 hashes a second at
+  the weak difficulty, where they hand in 32. The weak target aims at no more
+  than that for the whole share chain, 320 weak shares every 10 seconds while
+  enough miners ask, so this holds only until the weak target has caught up
+  with the miner.
+
+The hashrate is the one the node measured for the payout address in the last
+ten minutes. The declared `nominal_hash_rate` does not count here, because a
+proxy may declare the same rate for every device behind it.
+
+The node lowers a channel above the cap with a `SetTarget` before the job,
+for a declared job before its `SetCustomMiningJob.Success`. While a channel
+keeps a job it declared, the pool's own jobs do not raise its cap. The cap is
+rounded down to a whole number, so its target is never harder than the one
+that pays. P2Pool v1, which had no weak shares, capped at the share
+difficulty ([What P2Pool v1 knew about Bitcoin Cash](p2pool-v1-bch-lessons.md),
+V8).
 
 ## The pool difficulty
 

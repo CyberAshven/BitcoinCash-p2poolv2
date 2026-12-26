@@ -73,7 +73,9 @@ level outside 1 to 7, or bytes left over is not a token. Earlier layouts:
 [Rule history](sharechain/rule-history.md).
 `ShareCommitment::from_mining_job_token` decodes the terms: a declared
 share's bits are both its minimum and its wanted bits, and it carries no
-weak shares. Parsing alone does not authenticate a token.
+weak shares. A hash on the job that misses those bits and meets the weak
+target is itself a [weak share](sharechain/small-miners-design.md#3-weak-shares),
+as on any job at the minimum. Parsing alone does not authenticate a token.
 
 **Lifetime.** The node accepts only a token in its registry, for 120
 seconds after allocation, and consumes it once when a Mining connection
@@ -269,7 +271,11 @@ channel drops leaves the tracker with it. A share on a job that is gone gets
 
 Once a job is active, its target and credited difficulty stay fixed.
 Vardiff and `UpdateChannel` change later jobs. Device maximum targets apply
-when each job is assigned; zero maximum targets are refused.
+when each job is assigned; zero maximum targets are refused. A channel whose
+difficulty is above the one from which the declared job pays
+([The difficulty cap](stratum.md#the-difficulty-cap)) gets a `SetTarget` before
+`SetCustomMiningJob.Success`. While the channel keeps a declared job, that cap
+holds for the pool's own jobs too.
 
 ## Read-only preparation for an external declarator
 

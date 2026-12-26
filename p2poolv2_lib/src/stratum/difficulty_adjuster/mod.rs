@@ -33,6 +33,10 @@ pub const MIN_SHARES_BEFORE_ADJUST: u32 = 72;
 /// The minimum time in seconds between difficulty adjustments
 pub const MIN_SECONDS_BEFORE_ADJUST: u64 = 240; // 4 minutes
 
+/// Seconds after its first submission in which nothing is concluded about a
+/// session's hashrate
+pub const SETTLING_SECONDS: f64 = 30.0;
+
 /// Time constant for the bias calculation (in seconds)
 pub const BIAS_TIME_CONSTANT: f64 = 300.0; // 5 minutes
 
@@ -43,7 +47,8 @@ pub const MIN_DECAY_INTERVAL: f64 = 0.05;
 pub const MINIMUM_SESSION_DIFFICULTY: u64 = 1;
 
 /// Set once the node has warned that `[stratum] minimum_difficulty` is above
-/// the share difficulty, so the warning is logged once, not per session.
+/// the difficulty from which a job pays its miner, so the warning is logged
+/// once, not per session.
 static MINIMUM_ABOVE_SHARE_DIFFICULTY_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// Highest stratum difficulty that still lets every share-chain share
@@ -108,10 +113,12 @@ pub struct DifficultyAdjuster {
     /// Difficulty of shares that arrived too soon after the last decay to be
     /// decayed, saturating at `u64::MAX`.
     pub unaccounted_shares: u64,
-    /// Share difficulty of the latest job sent to this session, from
-    /// [`share_difficulty_ceiling`]. The session difficulty never goes above
-    /// it, whatever vardiff, the pool minimum or the miner asks for. `None`
-    /// before the first job and in Hydrapool mode, which has no share chain.
+    /// The difficulty from which the latest job sent to this session pays its
+    /// miner (`PreparedNotifyParams::session_ceiling_difficulty`): its share
+    /// difficulty, or less where weak shares count too. The session
+    /// difficulty never goes above it, whatever vardiff, the pool minimum or
+    /// the miner asks for. `None` before the first job and in Hydrapool mode,
+    /// which has no share chain.
     pub share_difficulty_ceiling: Option<u64>,
 }
 
@@ -181,11 +188,14 @@ pub trait DifficultyAdjusterTrait {
 
     fn get_current_difficulty(&self) -> u64;
 
-    /// Record the share difficulty ceiling of the job about to be sent (see
-    /// [`share_difficulty_ceiling`]) and lower the session difficulty to it
-    /// when it is above. Returns the new session difficulty when it was
-    /// lowered, so the caller tells the miner before sending the job. `None`
-    /// clears the ceiling (Hydrapool mode).
+    /// When the session handed in its first submission, `None` before it.
+    fn first_submission_time(&self) -> Option<SystemTime>;
+
+    /// Record the difficulty from which the job about to be sent pays its
+    /// miner (`PreparedNotifyParams::session_ceiling_difficulty`) and lower
+    /// the session difficulty to it when it is above. Returns the new session
+    /// difficulty when it was lowered, so the caller tells the miner before
+    /// sending the job. `None` clears the ceiling (Hydrapool mode).
     fn set_share_difficulty_ceiling(&mut self, ceiling: Option<u64>) -> Option<u64>;
 }
 
@@ -307,7 +317,7 @@ impl DifficultyAdjusterTrait for DifficultyAdjuster {
         // Check if we should adjust difficulty
         let should_adjust = (self.share_submission_difficulty_counter >= MIN_SHARES_BEFORE_ADJUST
             || time_since_last_difficulty_change > MIN_SECONDS_BEFORE_ADJUST as f64)
-            && time_since_first_share > 30.0; // Wait at least 30 seconds since first share
+            && time_since_first_share > SETTLING_SECONDS; // Wait at least 30 seconds since first share
 
         debug!(
             "Share submission counter: {}, should adjust: {}",
@@ -395,8 +405,8 @@ impl DifficultyAdjusterTrait for DifficultyAdjuster {
     /// pool maximum, which is [`DEFAULT_MAXIMUM_DIFFICULTY`] when none is
     /// configured, whatever the client asks for. The maximum wins over the
     /// minimum when an operator configures them crossed. Once a job has been
-    /// sent, the result is also at most that job's share difficulty
-    /// ([`Self::share_difficulty_ceiling`]), which wins over the pool
+    /// sent, the result is also at most the difficulty from which that job
+    /// pays ([`Self::share_difficulty_ceiling`]), which wins over the pool
     /// minimum and the client's suggestion.
     fn apply_difficulty_constraints(
         &self,
@@ -496,6 +506,10 @@ impl DifficultyAdjusterTrait for DifficultyAdjuster {
         self.current_difficulty
     }
 
+    fn first_submission_time(&self) -> Option<SystemTime> {
+        self.first_share_timestamp
+    }
+
     fn set_share_difficulty_ceiling(&mut self, ceiling: Option<u64>) -> Option<u64> {
         self.share_difficulty_ceiling = ceiling;
         let ceiling = ceiling?;
@@ -503,9 +517,8 @@ impl DifficultyAdjusterTrait for DifficultyAdjuster {
             && !MINIMUM_ABOVE_SHARE_DIFFICULTY_WARNED.swap(true, Ordering::Relaxed)
         {
             warn!(
-                "[stratum] minimum_difficulty {} is above the share difficulty {ceiling}; \
-                 miners are held at the share difficulty so they lose no shares. \
-                 Lower minimum_difficulty to {ceiling} or less.",
+                "[stratum] minimum_difficulty {} is not applied to a miner whose job pays \
+                 from difficulty {ceiling}: at a higher one it would lose part of its pay",
                 self.pool_minimum_difficulty
             );
         }
@@ -513,7 +526,7 @@ impl DifficultyAdjusterTrait for DifficultyAdjuster {
             return None;
         }
         debug!(
-            "Session difficulty {} is above the share difficulty {ceiling}, lowering it",
+            "Session difficulty {} is above {ceiling}, from which the job pays, lowering it",
             self.current_difficulty
         );
         self.old_difficulty = self.current_difficulty;

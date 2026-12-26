@@ -1043,6 +1043,27 @@ genesis re-pin.
 
 ### Fixed
 
+- A miner on a job at the minimum is paid for all of its work. Such a job
+  credits a full share with no more than a weak share, and a device keeps to
+  itself every hash below its own difficulty. The node allowed that
+  difficulty up to the share difficulty, so the weak shares in between were
+  never handed in and never paid. The loss hit miners that find more than the
+  0.3 weak shares a second vardiff aims at, in pools that find many blocks:
+  at a tenth of Bitcoin Cash with one-minute blocks, the largest miner at the
+  minimum was paid about 18% of its work while the weak ratio stood at 256,
+  the most without asks. The node now holds such a miner at the weak
+  difficulty, or where it hands in 32 hashes a second if that is higher, as
+  soon as it knows the hashrate of the miner; until then the share difficulty
+  stays the limit, so a large device that connects does not flood the node
+  ([stratum.md](docs/stratum.md#the-difficulty-cap)). No share-chain rule or
+  wire change.
+- A job a miner declared makes weak shares. A hash on it that missed the
+  share target and met the weak target was only counted, while its full
+  shares were credited as weak ones, so Job Declaration paid a miner for one
+  part in `R` of its work, `R` being the weak ratio: 35 to 88 in most pools,
+  and up to 256. The channel is also held where a declared job pays, not
+  where the heavier job of the pool does. Peers take these weak shares
+  without an update. No share-chain rule or wire change.
 - A node checks a weak share once. It used to check it on arrival and again,
   in full, inside the share that carries it, one after the other and with the
   PPLNS window locked. It now remembers the weak shares that passed, so a

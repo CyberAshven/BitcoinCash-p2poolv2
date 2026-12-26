@@ -53,9 +53,10 @@ A miner needs two addresses, on two different chains:
 - A channel starts at the difficulty its `nominal_hash_rate` calls for
   (within the node's bounds, or `start_difficulty` when the rate is 0),
   capped by its `max_target`; vardiff and `UpdateChannel` move it after
-  that, aiming at one share every 3.3 seconds. It never goes above the job's
-  share difficulty, which would discard hashes that are shares: a channel
-  gets a `SetTarget` before a job whose share difficulty is lower.
+  that, aiming at one share every 3.3 seconds. It never goes above the
+  difficulty from which the job pays, which would discard hashes the miner is
+  paid for: a channel above that gets a `SetTarget` before the job
+  ([The difficulty cap](stratum.md#the-difficulty-cap)).
 - A header that meets the network target goes to the node as a block
   whatever the channel target.
 - A refused channel gets `OpenMiningChannel.Error` with
@@ -276,7 +277,7 @@ Set by the operator under `[stratum]` (see `config.sample.toml`):
 |---|---|
 | `sv2_port` | Where miners connect, over Stratum V2. The node refuses the Stratum V1 settings (`port`, `tls_port`, `tls_cert_path`, `tls_key_path`) on every network. |
 | `start_difficulty` | A channel's difficulty when its `nominal_hash_rate` is 0. |
-| `minimum_difficulty`, `maximum_difficulty` | Bounds for a channel's starting difficulty, `UpdateChannel` and vardiff. Public nodes should set `maximum_difficulty`. The share difficulty caps both: a `minimum_difficulty` above it is not applied, with a warning logged once. |
+| `minimum_difficulty`, `maximum_difficulty` | Bounds for a channel's starting difficulty, `UpdateChannel` and vardiff. Public nodes should set `maximum_difficulty`. The difficulty from which a job pays its miner caps both ([The difficulty cap](stratum.md#the-difficulty-cap)): a `minimum_difficulty` above it is not applied, with a warning logged once. |
 | `miner_address` | Owns every share; `p2p=` becomes optional and must match. |
 | `version_mask` | Version bits miners may roll. |
 | `sv2_authority_public_key`, `sv2_authority_secret_key` | Turn on the Noise handshake for SV2. |
