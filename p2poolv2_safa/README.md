@@ -52,7 +52,7 @@ ten-minute block after the last hardens the target by about 5.6% (with 4
 threads, `ideal = 2,400` ticks) and a claim one one-minute block after it
 by about 7.2%. Each vault is
 a P2SH32 output of the covenant holding fungible tokens, satoshis, and one
-mutable NFT of the token category whose 12-byte commitment is the thread's
+mutable NFT of the token category whose 16-byte commitment is the thread's
 state:
 
 ```text
@@ -60,11 +60,75 @@ off len field
 0   4   thread         u32 LE, fixed at genesis
 4   4   state_height   u32 LE, the coinbase height of the last claim
 8   4   target_bits    u32 LE, the token's canonical compact target
+12  4   switch_height  u32 LE, 0 while unpinned (600 ticks/block) or last 600-tick block
 ```
 
 Every spend returns the vault to the output with its own index: the same
-locking bytecode, category and mutable capability, and a 12-byte state.
+locking bytecode, category and mutable capability, and a 16-byte state.
 No minting NFT exists, so no thread can be added after genesis.
+
+## Proposal: on-chain switch proof (Option 2)
+
+This draft branch extends the 12-byte, 1,394-byte covenant with a permissionless one-time `activate_switch` spend (Function 25) that pins `switch_height` on chain once median time past crosses `T + 14,400`.
+
+### Risk: any unactivated mainnet thread can be frozen and taken over
+
+Every unactivated mainnet thread is exposed, not only dormant ones. A forged pin at `S_forged = S_true + D` above the true switch block `S_true` always satisfies `S_forged >= state_height`, even for a thread claimed one block before the switch. It adds `540 * D` ticks, shifting the expected target harder than real Bitcoin Cash blocks. Mainnet's easy edge is `x1.05`, so real blocks are refused forever from `D = 23` onward (`2^(540 * 23 / 172,800) = 1.0511 > 1.05`; `D = 22` gives `1.0488 <= 1.05`; at `D = 40`, even a block 2 hours ahead of its parent fails).
+
+Dormant threads are also exposed to forged pins below `S_true`, where mainnet's `/2` hard edge rejects real blocks from `D = -321` at zero header-vs-parent skew (`2.0043 > 2.0`; `D = -320` gives `2.0000 <= 2.0`) and from `D = -320` at on-schedule `+60 s` skew (`2.0005 > 2.0`; `D = -319` gives `1.9962 <= 2.0`).
+
+Who can do it and for how much: any SHA-256 miner or hashrate renter. With 6 timestamps at `T - 1` and 6 at `T + 86,400` and targets at the `x1.05` easy edge of the pre-switch band, targets depend only on height and timestamp, and `H_0.prevBlockHash` and every `merkleRoot` are unconstrained. The attacker can mine the 960-byte proof weeks ahead and reuse the same 960 bytes on every thread, even in one transaction. Both honest and forged activations become final at the same moment (`CLTV(T + 14,400)`), turning each vault into a race.
+
+| Forged `S_forged - S_true` (`D`) | Effect on real BCH merge-miners | Forging cost (real BCH blocks of work) | Notes |
+| --- | --- | --- | --- |
+| `+22` | Still accepted (`1.0488 <= 1.05`) | `10.14` | Inside easy edge |
+| `+23` | Refused at on-schedule spacing (`1.0511 > 1.05`) | `10.16` | About `31.8 BCH` at `3.125 BCH`/block; slow block `>= 257 s` can slip in |
+| `+40` | Refused even at 2-hour future timestamp limit | `10.59` | Standalone claims wait `36` lock units (`360` one-minute blocks = `6 h`) |
+| `+100` | Refused permanently | `12.23` | Pre-minable; same 960 B hits all threads |
+| `+300` | Refused permanently | `19.79` | Pre-minable; same 960 B hits all threads |
+| `-321` | Refused permanently (`/2` hard edge) | `4.44` | Dormant thread (`state_height <= S_true - 321`); cost halves every 288 blocks |
+| `-1,440` | Refused permanently | `0.30` | Dormant 10 days below `S_true` |
+| `-2,880` | Refused permanently | `0.0094` | Dormant 20 days below `S_true` |
+| `-5,205` to `-5,700` (`min_switch_height = 998,000`) | Refused permanently | `0.000035` to `0.000011` | Projected `S_true` from block `974,000` is `1,003,534` (`D = -5,534`, `0.000016` blocks); within reach of one small home miner |
+
+What the attacker gains: this is not only damage. Honest BCH merge-miners are shut out permanently because real BCH headers carry `nBits` outside the shifted band. On claims, `safa.cash` checks `HASH256(header) <= expand(leaf_bits)` (Function 13) and checks only that the 4-byte `header.nBits` field sits in Function 7's band; it never checks `HASH256(header) <= SetCompact(header.nBits)`. After pinning a wrong `switch_height`, the attacker mines standalone SAFA-only headers with `header.nBits` set to the contract's expected target and grinds only to `T_claim`, taking the remaining emission alone as SplitCap-ASERT eases (unless another miner also runs a standalone forged-`nBits` SAFA miner). At `D = +40`, `CLTV` adds `36` lock units (`360` one-minute blocks, 6 hours behind tip); at `D <= -321`, `CLTV` falls below the real tip so claims pass immediately.
+
+### Ways out and their price
+
+1. Deploy mainnet after May 2027 with the known switch block height compiled in (as in PR #365 / Option 1): waits until after 2027-05-15 (or redeploys cleanly after), with zero activation attack surface, 12-byte state, 1,392-byte mainnet redeem script, and 7,142-byte max coinbase.
+2. Require a longer header proof in `activate_switch` (for example 50 to 100 consecutive headers): adds 80 bytes and about 43,000 op-cost per header (100 headers plus redeem script is about 9,680 bytes, near the 10,000-byte relay limit), scaling active-thread forging cost about 8x (`D = +40` from about 10.6 to about 85 real blocks), while dormant threads near `min_switch_height` remain cheap because exponential halving every 288 blocks outweighs linear header count, and pre-mining plus racing at `CLTV` remain.
+3. Add a challenge window where a proof with strictly more cumulative work replaces a provisional switch: widens state commitment (about 24 to 32+ bytes) and script (about 250 to 400 bytes), delays post-switch claims across the full challenge window, requires active watchers, and still needs a longer header chain or normalized work rule because 12 headers at the hard `/2` edge can carry more raw work than 12 honest on-schedule headers.
+
+### What the contract can and cannot see
+
+The covenant verifies twelve consecutive 80-byte headers `H_0..H_11` for heights `S - 11..=S` linked by `prevBlockHash`, full proof of work (`HASH256(H_i) <= SetCompact(H_i.nBits)`), the pre-switch ASERT band on every header (`F7(..., 0)`), a future timestamp cap (`H_i.time <= T + 86,400` for every header), and the exact median-time-past crossing without sorting: `MTP(S - 1) < T <= MTP(S)` holds if and only if `H_0.time < T`, `H_11.time >= T`, and exactly 5 of `H_1..H_10` have `time >= T`. It also enforces `S >= MIN_SWITCH_HEIGHT` (`998,000` on mainnet), `S < 500,000,000`, `S >= state_height`, one-time transition `0 -> S`, unchanged `thread`, `state_height`, `target_bits`, token amount, `output_value >= input_value` (caller pays the activation fee externally, so even a dry vault can activate), and time-domain `CLTV(T + 14,400)`.
+
+The covenant cannot verify chain ancestry from `H_0` back to genesis, nor can it distinguish Bitcoin Cash from another SHA-256 chain that shares the same ASERT anchor, such as eCash (`XEC`), which shares the November 15, 2020 ASERT anchor (`661,647`) roughly 1,900 blocks behind BCH.
+
+### Exact cost delta versus the 1,394-byte covenant
+
+| Metric | 12-byte PR 1 covenant | Option 2 draft | Delta |
+| --- | --- | --- | --- |
+| Chipnet redeem script | 1,394 B | 1,679 B | +285 B |
+| Chipnet `fee_k` | 1,975 | 2,264 | +289 B |
+| Mainnet redeem script | 1,392 B (estimate; 2 B smaller than chipnet) | 1,677 B | +285 B |
+| Mainnet `fee_k` | 1,973 | 2,262 | +289 B |
+| NFT state commitment | 12 B | 16 B | +4 B |
+| Max coinbase in 10,000 B unlock (`h=16, d=25`) | 7,142 B | 6,857 B | -285 B |
+| Claim `empty_branches` unlock / op-cost / hash-iters | 1,626 B / 137,080 / 40 | 1,911 B / 153,659 / 45 | +285 B / +16,579 / +5 |
+| Claim `deepest` unlock / op-cost / hash-iters | 3,008 B / 276,521 / 155 | 3,293 B / 293,101 / 160 | +285 B / +16,580 / +5 |
+| Claim `full_unlock` op-cost / hash-iters | 388,347 / 264 | 400,453 / 265 | +12,106 / +1 |
+| One-time `activate_switch` tx (test parameters, caller-funded) | none | 2,887 B (2,655 B unlock, 523,209 / 2,156,800 op-cost = 24.3%, 64 / 1,348 hash-iters = 4.7%) | new one-time tx |
+
+The one-time `activate_switch` transaction size and VM costs above were measured under regtest test parameters (`pow_limit_override = Some(max_token_target())`, nearby anchor `332,430`), whose redeem script is 1,689 bytes (10 bytes larger than production chipnet's 1,679 bytes and 12 bytes larger than production mainnet's 1,677 bytes).
+
+Pickaxe and external claimers must widen the commitment parser from 12 to 16 bytes, read `switch_height` from bytes `12..16` for tick and lock calculations, and update to the new `safa.cash` `lock_hash`.
+
+### Claims at block `S - 1`, block `S`, and block `S + 1`
+
+- Block `S - 1` (last block before the switch): identical ticks, lock height, and ASERT band whether `switch_height` is `0` or `S`. Claims pass before and after activation.
+- Block `S` (the switch block itself): identical ticks, lock height, and ASERT band whether `switch_height` is `0` or `S`. A claim mined on block `S` during the wait until `MTP` passes `T + 14,400` sets `state_height = S` and does not block activation because `activate_switch` requires `S >= state_height`, not `S > state_height`.
+- Block `S + 1` (first one-minute block): fails before activation under the narrow mainnet `/2..x1.05` band (the 10x easier one-minute target is outside the ten-minute band) and uses ten-minute ticks for CLTV and easing. Once `activate_switch` confirms after `MTP` passes `T + 14,400` (`CLTV(T + 14,400)` satisfied), `switch_height` becomes `S` permanently and claims on `S + 1` and later blocks pass.
 
 ## The claim
 
@@ -158,10 +222,10 @@ cb_branch`, `h ≤ 16`, `d ≤ 25`, nothing trailing). The covenant:
    (there is no other input), with no hardcoded satoshi floor on the
    surviving vault (current builders default to `1..=3` sat/byte and keep
    at least 800 satoshis in the vault for 2026 relay policy). `S = K + |proof|`,
-   with `K = 581 + redeem script length` (`CLAIM_FIXED_BYTES = 578` plus the
+   with `K = 585 + redeem script length` (`CLAIM_FIXED_BYTES = 582` plus the
    3-byte push prefix; the retired market covenant used `577`): the most
    bytes the claim has besides the proof (version, input, outpoint, a
-   3-byte unlocking length, sequence, output count, the 100-byte vault
+   3-byte unlocking length, sequence, output count, the 104-byte vault
    output, three 87-byte token outputs to scripts of at most 35 bytes, lock
    time, the split, payout, 4-byte `leaf_bits` and proof push overheads,
    the redeem script and its push) plus the 53-byte commitment output the
@@ -180,7 +244,7 @@ satoshis its claims pay as fees: the deployer seeds each vault at genesis,
 and the pool, its miners or the token's holders top it up. Any other inputs
 and outputs are free. A top-up replaces the vault's outpoint but not its
 state, so a proof mined for that state still claims afterwards. Every
-top-up must push the full ~1,394-byte redeem script (~1,650-byte
+top-up must push the full ~1,679-byte redeem script (~1,935-byte
 transaction), so the live relay fee on that transaction scales spam cost
 with the network's minimum relay fee and fractional satoshis.
 
@@ -223,8 +287,8 @@ first era.
   4-week wait throttles emission to roughly one claim per thread every four
   weeks (~4,000 years per era), while a shorter wait lets `>> 4` (16x
   harder per claim) reach BTC difficulty in about two claims. Dropping it
-  and `ref_bits` shrinks the state from 16 to 12 bytes and trims the script
-  by 65 bytes.
+  and `ref_bits` in the 12-byte PR 1 design shrank the state from 16 to 12 bytes and trimmed the script
+  by 65 bytes (Option 2 widens it back to 16 bytes to carry `switch_height`).
 - **CHIP-2025-03 ticks.** Lock heights, target intervals, and DAA deltas
   count ticks via the pinned switch block (600 ticks/block before, 60 after),
   matching CHIP-2025-03's 600-tick height-lock units.
@@ -238,22 +302,20 @@ first era; the last three use Bitcoin's (below):
 
 | Claim | Unlocking bytes | Op-cost / limit | Hash iterations / limit |
 |---|---|---|---|
-| `h` 0, `d` 0, no split | 1,626 | 137,080 / 1,333,600 | 40 / 833 |
-| `h` 1, `d` 1, split | 1,760 | 152,052 / 1,440,800 | 53 / 900 |
-| `h` 16, `d` 25, split | 3,008 | 276,521 / 2,439,200 | 155 / 1,524 |
-| `h` 16, `d` 25, split, 10,000-byte unlock | 10,000 | 388,347 / 8,032,800 | 264 / 5,020 |
-| Bitcoin's emission, first era, `h` 1, `d` 0 | 1,662 | 137,953 / 1,362,400 | 42 / 851 |
-| Bitcoin's emission, last era, `h` 1, `d` 0 | 1,662 | 209,117 / 1,362,400 | 42 / 851 |
-| Bitcoin's emission, last era, `h` 0, `d` 0 | 1,630 | 208,294 / 1,336,800 | 40 / 835 |
+| `h` 0, `d` 0, no split | 1,911 | 153,659 / 1,561,600 | 45 / 976 |
+| `h` 1, `d` 1, split | 2,045 | 168,632 / 1,668,800 | 58 / 1,043 |
+| `h` 16, `d` 25, split | 3,293 | 293,101 / 2,667,200 | 160 / 1,667 |
+| `h` 16, `d` 25, split, 10,000-byte unlock | 10,000 | 400,453 / 8,032,800 | 265 / 5,020 |
+| Bitcoin's emission, first era, `h` 1, `d` 0 | 1,947 | 154,531 / 1,590,400 | 47 / 994 |
+| Bitcoin's emission, last era, `h` 1, `d` 0 | 1,947 | 225,695 / 1,590,400 | 47 / 994 |
+| Bitcoin's emission, last era, `h` 0, `d` 0 | 1,915 | 224,873 / 1,564,800 | 45 / 978 |
 
 Function 18 halves once for each era, so a claim in the last era, 32
-halvings in, costs about 71,164 more than one in the first. The redeem
-script is 1,394 bytes on chipnet with 4 threads and Bitcoin's emission (it
-varies by a few bytes with the constants), so K is 1,975. The highest share
-measured is the smallest claim in the last era: 15.6% of the operation-cost
-limit. The deepest claim uses 10.2% of the hashing limit. The largest
+halvings in, costs about 71,164 more than one in the first. On this Option 2
+branch, the redeem script is 1,679 bytes on chipnet (K 2,264) and 1,677 bytes
+on mainnet (K 2,262) with 4 threads and Bitcoin's emission. The largest
 coinbase a claim can carry is the 10,000-byte unlocking limit less the
-redeem script, the other pushes and the proof's other parts: 7,142 bytes at
+redeem script, the other pushes and the proof's other parts: 6,857 bytes at
 the deepest branches (`h` 16, `d` 25), measured. P2Pool's token shares keep
 the coinbase within 3,072 bytes.
 
@@ -310,7 +372,7 @@ and makes the script 18 bytes smaller than the no-market linear covenant
   or older height, a replayed proof, lock times below `H` or in the time
   domain, a time-domain coinbase height, a negative fee or fee above `3S`,
   a share output above 800 satoshis, a 36-byte payout script, a wrong
-  next state, a 16-byte state, an easier target in the leaf, out-of-band
+  next state, a wrong-width state, an easier target in the leaf, out-of-band
   headers after 4,032 and 40,320 blocks (fallback dropped), a claim paying
   the previous era's reward and any claim after the last halving; and the
   VM cost above. Under non-standard consensus checks, 0-satoshi fee,
@@ -463,7 +525,7 @@ claim is final in the next block are considered, oldest height first: at or
 below the chain tip while blocks are ten minutes, and up to nine blocks
 below it on one-minute blocks, where a claim's lock height opens one to ten
 blocks after its coinbase's block. The leaf binds
-`HASH256` of the exact 12-byte commitment (or 16-byte on the retired market covenant). A proof for another state fails
+`HASH256` of the exact 16-byte commitment. A proof for another state fails
 the builder or VM and is journaled as dropped, never retried. Wins made
 obsolete by a newer state are dropped too. A win's random delay is chosen
 once, measured from its logged Unix time and saved across restarts. An
@@ -540,16 +602,16 @@ a share after the switch.
 
 What follows from compiling the pin in:
 
-- **A deployed covenant keeps the pins it was compiled with.** A switch
+- **A deployed covenant keeps the pins it was compiled with (12-byte PR 1 design).** A switch
   that happens after a deployment is not in it: from that block its ASERT
   target is ten times too hard, mainnet's band (×1.05 on the easy side)
   refuses every real header, and even the retired covenant's fallback band
-  (`ref × 1.1`) did not admit a tenfold easier target either. A covenant has
-  to be deployed
+  (`ref × 1.1`) did not admit a tenfold easier target either. A covenant
+  without `activate_switch` has to be deployed
   after the network's switch block is known and pinned.
 - **Mainnet has no pin yet**, here or in P2Pool's gate, because its switch
-  block does not exist yet. A mainnet covenant compiled today counts every
-  block as ten minutes and stops accepting claims at the switch. `genesis`
+  block does not exist yet. Under the 12-byte PR 1 design, a mainnet covenant compiled today counts every
+  block as ten minutes and stops accepting claims at the switch (whereas this Option 2 draft starts unpinned at `0` and switches via `activate_switch`). `genesis`
   refuses mainnet. Pinning the block takes a new covenant here and the same
   pin in P2Pool, in one change; a test fails if one side pins a switch the
   other does not. In P2Pool the pin changes the verdict only on token shares
@@ -714,10 +776,13 @@ redeem script, K, locking bytecode and `lock_hash` before any funding; the
 tests check it reproduces byte for byte. The covenant does not depend on
 the category, so the real funding txid changes only the leaves.
 
-For these parameters the covenant has a 1,394-byte redeem script (K
-1,975), `lock_hash` `7ed57cc7…8bc1e7` and the address
-`bchtest:rwapxylmr6gxqh8z65gpysrnrux2g2vr9gdekwg8n23kszf7vpdnxkhv8q40l`,
-with chipnet's one-minute switch pinned. Use the regenerated fixture
+For these parameters on this Option 2 branch, the covenant has a 1,679-byte
+redeem script (K 2,264), `lock_hash` `0d4c682f65c6b9514473fc667c784685c7cc5d60e53977b28162679c521f06e0`
+and the address `bchtest:rwxwtftu83jy0v9enu8redv2e6pyyhmzk5ncu3t95ykcs50eev0z2l4f792xm`,
+with chipnet's one-minute switch initialized at genesis (`332,450`). On the
+12-byte PR 1 branch (`feat/safa-chipnet-mainnet-readiness`), the chipnet
+covenant is 1,394 bytes (K 1,975), `lock_hash` `7ed57cc7...8bc1e7`, and
+`bchtest:rwapxylmr6gxqh8z65gpysrnrux2g2vr9gdekwg8n23kszf7vpdnxkhv8q40l`. Use the regenerated fixture
 before any genesis: a deployed covenant cannot be replaced. Proofs built for another `lock_hash`
 must be rebuilt and mined again, because the leaf, root, coinbase and
 header commitment all change.
@@ -736,8 +801,8 @@ cargo safa claim deployment.json p2poolv2_safa/test_data/tsafa-chipnet-claim.jso
 ```
 
 The command verifies the complete transaction in the standard BCH 2026 VM:
-txid `76fb92884889cf88a6973f3dc78334bc4eab2a67d1e866113c168537aac70a16`,
-2,140 bytes, a 2,231-satoshi fee within a 2,231-byte size bound, height
+txid `ae3a73faf7b18db3de9088ac71b009b58c5239348fe612a4622448390fd3df8c`,
+2,429 bytes, a 2,520-satoshi fee within a 2,520-byte size bound, height
 329,001 and target `20011f5e` (`next_target_bits` `20011f5e`). Its 5,000,000,000-unit reward pays
 4,900,500,000 to the miner, 50,000,000 to the donation and 49,500,000 to
 the fee recipient. This is an offline VM check; it was not broadcast or
@@ -748,7 +813,7 @@ at least 8,001,139 satoshis: 4 × 2,000,000 for the vaults, a 593-satoshi
 genesis fee at 1 sat/byte (593 bytes, estimated with the largest P2PKH
 signature, a 73-byte ECDSA one, and its key) and 546 satoshis of change.
 0.081 tBCH (8,100,000 satoshis) leaves 99,407 in change. Its txid becomes
-the token category. Each claim then costs its vault `S` (1,975 plus the
+the token category. Each claim then costs its vault `S` (2,264 plus the
 proof, so about 5,000 satoshis for a 3,000-byte coinbase) plus 800
 satoshis per token output: about 270 to 345 claims per thread, a week or
 so at the DAA's pace, before the seed runs out, estimated, unless someone
@@ -777,7 +842,7 @@ over the vaults beyond the covenant's rules.
    ```
 
    with `start_height` the tip height.
-3. `cargo safa genesis genesis.json` prints the unsigned genesis, the vault address, each thread's state (`commitment`) and the `signrawtransactionwithwallet` call (with the funding output as `prevtxs`). Review the outputs.
+3. `cargo safa genesis genesis.json` prints the unsigned genesis, the vault address, each thread's state (`commitment`) and the `signrawtransactionwithwallet` call (with the funding output as `prevtxs`). Check that all four printed chipnet thread states carry `switch_height` `332450` (trailing commitment bytes `a2120500`, never `00000000`; `build_genesis_with_switch` refuses `0` or any other value on chipnet). Review the outputs.
 4. Sign with that call, check `complete` is `true`, and extract its `hex` field. Broadcasting it with `sendrawtransaction <hex>` is the owner's decision.
 5. Publish the printed `deployment` object. Miners and pools then ask `cargo safa leaf` for each height they mine, and claim with `cargo safa claim`.
 6. To merge-mine one thread on P2Pool, save the printed `deployment` object as `deployment.json` and run `cargo safa params deployment.json` to read `lock_hash`. Write `merge-tokens.json` with `{"tokens":[{"category":"<category reversed to wire byte order>","lock_hash":"<lock_hash>","state_hash":"<HASH256 of the chosen thread's commitment>","target_bits":"1d00ffff"}]}`. Do not paste the `token` object from `cargo safa leaf` verbatim into `merge-tokens.json`: `p2poolv2` rejects unknown fields (`unknown field payout_hash, expected one of category, lock_hash, state_hash, target_bits, max_height`).
@@ -810,11 +875,12 @@ Run the v2 real-node suite against local Docker images `bchn-test:29.2.0` and `b
 cargo nextest run --locked -p p2poolv2_safa --test bchn_regtest --run-ignored only --no-capture
 ```
 
-All four ignored tests passed on 2026-12-26:
+All five ignored tests passed on the Option 2 branch on 2026-12-26 in 31.26 s (the first four also ran on the 1,394-byte, `fee_k` 1,975 PR 1 covenant):
 
-- `chipnet_exact_covenant_on_bchn_29_2_0` (1.73 s on `bchn-test:29.2.0`) and `chipnet_exact_covenant_on_bchn_mr2184` (1.87 s on `bchn-mr2184-test:local`): compiled the exact 1,394-byte chipnet `safa.cash` (`fee_k` 1,975, `lock_hash` `7ed57cc7...8bc1e7`), deployed and mined genesis, mined real P2Pool-format `CTMM v2` coinbase blocks via `submitblock`, rejected lock height `L - 1`, rejected final sequence with CLTV, rejected wrong-thread spends and altered thread bytes, accepted and mined split claims, rejected top-ups of `+0` sat, `-1` sat, and `-1` token, accepted and mined a `+1` sat top-up followed by a claim using the pre-top-up proof, rejected a dry 1,000-satoshi vault claim (`64: dust`) until a `+20,000` satoshi top-up and then mined the claim, and exercised a halving boundary (`1,000 -> 750 -> 500`, rejecting era-0 reward `250`, accepting era-1 reward `125`).
-- `asert_band_and_600_to_60_switch_on_bchn_mr2184` (18.01 s on `bchn-mr2184-test:local` with `-upgrade2027activationtime=1700000000`, `S_reg = 121`, `ticks = 72,600`): verified pre-switch and post-switch ASERT band edges on both sides of the hard and easy limits, refused `powLimit` when `allow_pow_limit = false`, refused the 10x harder pre-switch formula after the switch, rejected a post-switch claim at `h_post + 8` (`64: bad-txns-nonfinal`) and mined it at `h_post + 9` into `h_post + 10` (`h_post = 142`, `ticks = 73,860`, `lock_height = 124`), and rejected a SplitCap-ASERT block-counted target while mining the tick-counted target.
-- `claimer_mainnet_scale_large_mempool_and_full_blocks` (20.31 s on `bchn-test:29.2.0` with `-blockmaxsize=8000000 -maxmempool=300`, 2,100 standard 70-output background transactions in the mempool and mined into a 4,818,929-byte block with 2,103 transactions): baseline sequential verbose `getrawtransaction(txid, true)` scanned 2,100 mempool transactions in 7,344.0 ms (48,731,490 bytes JSON); the new cold raw-hex bounded-batch scan finished in 1,169.2 ms (4,815,300 bytes raw, 2,100 RPCs); a warm poll with 0 new transactions finished in 8.0 ms (0 `getrawtransaction` calls, 0 `getblock` calls); a chained unconfirmed spend resolved via `getmempoolentry.spentby` in 2.84 ms (1 `getmempoolentry`, 1 `getrawtransaction`, 0 list or block calls); verbose `getblock(hash, 2)` on the 4.82 MB block took 5,833.7 ms (48,785,920 bytes JSON); raw binary `getblock(hash, 0)` followed both vault hops in that block in 769.8 ms (1 `getblock` call, 0 mempool list calls).
+- `chipnet_exact_covenant_on_bchn_29_2_0` (1.97 s on `bchn-test:29.2.0` for PR 1; passed on Option 2) and `chipnet_exact_covenant_on_bchn_mr2184` (passed on `bchn-mr2184-test:local` for Option 2): compiled the exact chipnet `safa.cash` (1,394 bytes / `fee_k` 1,975 on PR 1; 1,679 bytes / `fee_k` 2,264 / `lock_hash` `0d4c682f...06e0` on Option 2), deployed and mined genesis, mined real P2Pool-format `CTMM v2` coinbase blocks via `submitblock`, rejected lock height `L - 1`, rejected final sequence with CLTV, rejected wrong-thread spends and altered thread bytes, accepted and mined split claims, rejected top-ups of `+0` sat, `-1` sat, and `-1` token, accepted and mined a `+1` sat top-up followed by a claim using the pre-top-up proof, rejected a dry 1,000-satoshi vault claim (`64: dust`) until a `+20,000` satoshi top-up and then mined the claim, and exercised a halving boundary (`1,000 -> 750 -> 500`, rejecting era-0 reward `250`, accepting era-1 reward `125`).
+- `asert_band_and_600_to_60_switch_on_bchn_mr2184` (passed on `bchn-mr2184-test:local` on Option 2 with `-upgrade2027activationtime=1700000000`, `S_reg = 121`, `ticks = 72,600`): verified pre-switch and post-switch ASERT band edges on both sides of the hard and easy limits, refused `powLimit` when `allow_pow_limit = false`, refused the 10x harder pre-switch formula after the switch, rejected a post-switch claim at `h_post + 8` (`64: bad-txns-nonfinal`) and mined it at `h_post + 9` into `h_post + 10` (`h_post = 142`, `ticks = 73,860`, `lock_height = 124`), and rejected a SplitCap-ASERT block-counted target while mining the tick-counted target.
+- `activate_switch_on_bchn_mr2184` (passed on `bchn-mr2184-test:local` with `-upgrade2027activationtime=1700000000`, `pow_limit_override = Some(max_token_target())`, `S_reg = 127`): deployed unpinned genesis (`switch_height = 0`), mined a pre-switch claim before `S_reg`, mined a claim on `S_reg` itself (`state_height == S_reg`), rejected a post-switch tick-locked claim before activation (`Locktime requirement not satisfied`), rejected premature `activate_switch` while `MTP <= T + 14,400` (`64: bad-txns-nonfinal`), rejected `locktime = T + 14,399` (`Locktime requirement not satisfied`), rejected future header timestamp (`H_11.time = T + 86,401`, `OP_VERIFY`), rejected bad MTP (`H_11.time = T - 1`, `OP_VERIFY`), broken `prevBlockHash` (`OP_EQUALVERIFY`), and failed PoW (`OP_VERIFY`), accepted and mined `activate_switch` using 12 real unmodified `getblockheader(..., false)` headers after `MTP > T + 14,400` (`6ab232bf...e826b`), rejected repeat `activate_switch` (`OP_EQUALVERIFY`), and mined a post-switch 1-minute claim (`2cf63044...9e6f8`).
+- `claimer_mainnet_scale_large_mempool_and_full_blocks` (passed on Option 2 on `bchn-test:29.2.0` with `-blockmaxsize=8000000 -maxmempool=300`, 2,100 standard 70-output background transactions in the mempool and mined into a 4,819,507-byte block with 2,103 transactions): baseline sequential verbose `getrawtransaction(txid, true)` scanned 2,100 mempool transactions in 6,740.4 ms (48,731,490 bytes JSON); the new cold raw-hex bounded-batch scan finished in 1,074.0 ms (4,815,300 bytes raw, 2,100 RPCs); a warm poll with 0 new transactions finished in 7.4 ms (0 `getrawtransaction` calls, 0 `getblock` calls); a chained unconfirmed spend resolved via `getmempoolentry.spentby` in 5.82 ms (1 `getmempoolentry`, 1 `getrawtransaction`, 0 list or block calls); verbose `getblock(hash, 2)` on the 4.82 MB block took 5,557.5 ms (48,789,372 bytes JSON); raw binary `getblock(hash, 0)` followed both vault hops in that block in 706.9 ms (1 `getblock` call, 0 mempool list calls).
 
 Live end-to-end rehearsal on private BCHN MR 2184 regtest (2026-12-26, unmodified `safa`, `p2poolv2`, `p2poolv2_cli`, and `sv2_cpu_miner` binaries built at `4152cb7d`, spare `127.0.0.1` ports only, container and data deleted after the run):
 

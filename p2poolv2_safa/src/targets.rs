@@ -84,7 +84,12 @@ pub fn get_compact(value: &BigInt) -> u32 {
 
 /// Expand header nBits and enforce BCH's proof-of-work limit.
 pub fn decode_header_bits(bits: u32) -> Option<BigInt> {
-    set_compact(bits).filter(|target| !target.cmp(&pow_limit()).is_gt())
+    decode_header_bits_with_limit(bits, &pow_limit())
+}
+
+/// Expand header nBits and enforce an explicit proof-of-work limit.
+pub fn decode_header_bits_with_limit(bits: u32, limit: &BigInt) -> Option<BigInt> {
+    set_compact(bits).filter(|target| !target.cmp(limit).is_gt())
 }
 
 /// BCHN aserti3-2d's fixed-point exponential scaling, matching Function 23 of
@@ -133,6 +138,27 @@ pub fn calculate_asert(
     next_interval: i64,
     half_life: i64,
 ) -> BigInt {
+    calculate_asert_with_limit(
+        reference,
+        time_diff,
+        tick_delta,
+        anchor_interval,
+        next_interval,
+        half_life,
+        &pow_limit(),
+    )
+}
+
+/// [`calculate_asert`] clamping to an explicit proof-of-work limit.
+pub fn calculate_asert_with_limit(
+    reference: &BigInt,
+    time_diff: i64,
+    tick_delta: i64,
+    anchor_interval: i64,
+    next_interval: i64,
+    half_life: i64,
+    limit: &BigInt,
+) -> BigInt {
     assert!(
         next_interval > 0 && anchor_interval % next_interval == 0,
         "the new block's interval must divide the anchor block's"
@@ -142,35 +168,78 @@ pub fn calculate_asert(
         .mul(&BigInt::from_u64((anchor_interval / next_interval) as u64));
     if next.is_zero() {
         BigInt::from_u64(1)
-    } else if next.cmp(&pow_limit()).is_gt() {
-        pow_limit()
+    } else if next.cmp(limit).is_gt() {
+        limit.clone()
     } else {
         next
     }
 }
 
 /// The ticks of the block at `parent_height`, counted from the ASERT
-/// anchor's, and the interval of a block built on it, by the deployment's
-/// pinned switch: 600 ticks a block up to the switch block and the switch's
-/// interval after it. P2Pool's header gate reads the same two numbers from
-/// its pins (`TickSchedule::tick_info` in `p2poolv2_lib`).
-pub fn tick_delta_and_interval(parameters: &NetworkParameters, parent_height: i64) -> (i64, i64) {
-    let switch = parameters.switch_constants();
+/// anchor's, and the interval of a block built on it, under `switch_height`
+/// (0 = unpinned 600 ticks/block; > 0 = `parameters.switch_interval` after it).
+pub fn tick_delta_and_interval_with_switch(
+    parameters: &NetworkParameters,
+    parent_height: i64,
+    switch_height: u32,
+) -> (i64, i64) {
     let spacing = i64::from(BCH_BLOCK_SPACING);
-    let before_switch = parent_height.min(i64::from(switch.height));
+    if switch_height == 0 {
+        return (
+            spacing * (parent_height - i64::from(parameters.anchor_height)),
+            spacing,
+        );
+    }
+    let switch = i64::from(switch_height);
+    let before_switch = parent_height.min(switch);
     let tick_delta = spacing * (before_switch - i64::from(parameters.anchor_height))
-        + i64::from(switch.interval) * (parent_height - before_switch);
-    let next_interval = if before_switch == i64::from(switch.height) {
-        i64::from(switch.interval)
+        + i64::from(parameters.switch_interval) * (parent_height - before_switch);
+    let next_interval = if before_switch == switch {
+        i64::from(parameters.switch_interval)
     } else {
         spacing
     };
     (tick_delta, next_interval)
 }
 
+/// The ticks of the block at `parent_height`, counted from the ASERT
+/// anchor's, and the interval of a block built on it, by the deployment's
+/// default pinned switch.
+pub fn tick_delta_and_interval(parameters: &NetworkParameters, parent_height: i64) -> (i64, i64) {
+    tick_delta_and_interval_with_switch(
+        parameters,
+        parent_height,
+        parameters.default_switch_height(),
+    )
+}
+
 /// Compute the deployment's ASERT target for the claimed height and time.
 pub fn asert_target(network: &str, height: u32, time: u32) -> Result<Option<BigInt>, String> {
     asert_target_for(&network_parameters(network)?, height, time)
+}
+
+/// [`asert_target`] for `parameters` under `switch_height`.
+pub fn asert_target_with_switch(
+    parameters: &NetworkParameters,
+    height: u32,
+    time: u32,
+    switch_height: u32,
+) -> Result<Option<BigInt>, String> {
+    let (tick_delta, next_interval) =
+        tick_delta_and_interval_with_switch(parameters, i64::from(height) - 1, switch_height);
+    if tick_delta < 0 {
+        return Ok(None);
+    }
+    let reference = set_compact(parameters.anchor_bits).ok_or("invalid ASERT anchor")?;
+    Ok(Some(calculate_asert_with_limit(
+        &reference,
+        i64::from(time) - i64::from(parameters.anchor_parent_time),
+        tick_delta,
+        i64::from(BCH_BLOCK_SPACING),
+        next_interval,
+        i64::from(parameters.half_life),
+        &parameters.pow_limit(),
+    )))
 }
 
 /// [`asert_target`] for `parameters`, such as a network's with another
@@ -180,19 +249,7 @@ pub fn asert_target_for(
     height: u32,
     time: u32,
 ) -> Result<Option<BigInt>, String> {
-    let (tick_delta, next_interval) = tick_delta_and_interval(parameters, i64::from(height) - 1);
-    if tick_delta < 0 {
-        return Ok(None);
-    }
-    let reference = set_compact(parameters.anchor_bits).ok_or("invalid ASERT anchor")?;
-    Ok(Some(calculate_asert(
-        &reference,
-        i64::from(time) - i64::from(parameters.anchor_parent_time),
-        tick_delta,
-        i64::from(BCH_BLOCK_SPACING),
-        next_interval,
-        i64::from(parameters.half_life),
-    )))
+    asert_target_with_switch(parameters, height, time, parameters.default_switch_height())
 }
 
 /// Check the agreed mainnet /2..x1.05 or chipnet /8..x8 ASERT band.
@@ -200,21 +257,21 @@ pub fn asert_band_ok(network: &str, bits: u32, time: u32, height: u32) -> Result
     asert_band_ok_for(&network_parameters(network)?, bits, time, height)
 }
 
-/// [`asert_band_ok`] for `parameters`, such as a network's with another
-/// pinned switch.
-pub fn asert_band_ok_for(
+/// [`asert_band_ok`] for `parameters` under an explicit `switch_height`.
+pub fn asert_band_ok_with_switch(
     parameters: &NetworkParameters,
     bits: u32,
     time: u32,
     height: u32,
+    switch_height: u32,
 ) -> Result<bool, String> {
-    let Some(target) = decode_header_bits(bits) else {
+    let Some(target) = decode_header_bits_with_limit(bits, &parameters.pow_limit()) else {
         return Ok(false);
     };
     if parameters.allow_pow_limit && bits == POW_LIMIT_BITS {
         return Ok(true);
     }
-    let Some(computed) = asert_target_for(parameters, height, time)? else {
+    let Some(computed) = asert_target_with_switch(parameters, height, time, switch_height)? else {
         return Ok(false);
     };
     Ok(!target
@@ -228,6 +285,23 @@ pub fn asert_band_ok_for(
             .mul(&BigInt::from_u64(u64::from(parameters.easy_denominator)))
             .cmp(&computed.mul(&BigInt::from_u64(u64::from(parameters.easy_numerator))))
             .is_gt())
+}
+
+/// [`asert_band_ok`] for `parameters`, such as a network's with another
+/// pinned switch.
+pub fn asert_band_ok_for(
+    parameters: &NetworkParameters,
+    bits: u32,
+    time: u32,
+    height: u32,
+) -> Result<bool, String> {
+    asert_band_ok_with_switch(
+        parameters,
+        bits,
+        time,
+        height,
+        parameters.default_switch_height(),
+    )
 }
 
 /// Check the fallback band once a claim is at least [`FALLBACK_TICKS`] (4,032

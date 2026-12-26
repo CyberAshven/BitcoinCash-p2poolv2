@@ -58,9 +58,12 @@ fn rebuild_pickaxe_claim() -> Rebuilt {
             .parse()
             .unwrap(),
         // The historical Pickaxe input carries a retired 16-byte commitment;
-        // this covenant keeps only the first 12 bytes (thread, height, target).
-        commitment: hex::decode(original["vault"]["commitment"].as_str().unwrap()).unwrap()[..12]
-            .to_vec(),
+        // replace bytes 12..16 (retired ref_bits) with chipnet's switch_height.
+        commitment: [
+            &hex::decode(original["vault"]["commitment"].as_str().unwrap()).unwrap()[..12],
+            &332_450_u32.to_le_bytes(),
+        ]
+        .concat(),
     };
     let split = Split {
         donation_bps: original["split"]["donation_bps"].as_u64().unwrap() as u16,
@@ -213,8 +216,12 @@ fn regenerate_recorded_fixtures() {
     let recorded_proof = claim["proof"].clone();
     claim["proof"] = proof.clone();
     let commitment = claim["vault"]["commitment"].as_str().unwrap();
-    if commitment.len() == 32 {
-        claim["vault"]["commitment"] = json!(&commitment[..24]);
+    if commitment.len() == 24 || commitment.len() == 32 {
+        claim["vault"]["commitment"] = json!(format!(
+            "{}{}",
+            &commitment[..24],
+            hex::encode(332_450_u32.to_le_bytes())
+        ));
     }
     write_fixture("tsafa-chipnet-claim.json", &claim);
 
@@ -233,19 +240,34 @@ fn regenerate_recorded_fixtures() {
     let mut cases = fixture("parity/cases.json");
     for case in cases.as_array_mut().unwrap() {
         let is_genesis = case["command"] == "genesis";
+        let is_mainnet = case["inputs"]
+            .as_array()
+            .and_then(|inputs| inputs.first())
+            .and_then(|input| input.get("network"))
+            .and_then(|network| network.as_str())
+            == Some("mainnet");
         for input in case["inputs"].as_array_mut().unwrap() {
             if input["proof"] == recorded_proof {
                 input["proof"] = proof.clone();
             }
             if let Some(commitment) = input["vault_commitment"].as_str()
-                && commitment.len() == 32
+                && (commitment.len() == 24 || commitment.len() == 32)
             {
-                input["vault_commitment"] = json!(&commitment[..24]);
+                let switch_hex = if is_mainnet {
+                    "00000000".to_string()
+                } else {
+                    hex::encode(332_450_u32.to_le_bytes())
+                };
+                input["vault_commitment"] = json!(format!("{}{}", &commitment[..24], switch_hex));
             }
             if let Some(commitment) = input["vault"]["commitment"].as_str()
-                && commitment.len() == 32
+                && (commitment.len() == 24 || commitment.len() == 32)
             {
-                input["vault"]["commitment"] = json!(&commitment[..24]);
+                input["vault"]["commitment"] = json!(format!(
+                    "{}{}",
+                    &commitment[..24],
+                    hex::encode(332_450_u32.to_le_bytes())
+                ));
             }
             if is_genesis && let Some(object) = input.as_object_mut() {
                 object.remove("ref_bits");

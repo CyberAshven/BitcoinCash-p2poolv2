@@ -43,6 +43,7 @@ fn claim_without_split_pays_whole_reward() {
             thread: 1,
             height: block_height(),
             target_bits: claim.plan.target_bits,
+            switch_height: 332_450,
             ref_bits: None
         }
     );
@@ -210,6 +211,7 @@ claim_attack!(
             thread: 2,
             height: block_height() - 10,
             target_bits: 0x2000_ffff,
+            switch_height: 332_450,
             ref_bits: None,
         })
         .unwrap();
@@ -237,14 +239,15 @@ claim_attack!(
     next_state_target_cannot_change,
     |claim: &mut safa::BuiltClaim| commitment_mut(&mut claim.transaction.outputs[0])[8] ^= 1
 );
-claim_attack!(
-    sixteen_byte_state_refused,
-    |claim: &mut safa::BuiltClaim| {
-        commitment_mut(&mut claim.source_outputs[0]).extend_from_slice(&block_bits().to_le_bytes());
-        commitment_mut(&mut claim.transaction.outputs[0])
-            .extend_from_slice(&block_bits().to_le_bytes());
-    }
-);
+claim_attack!(twenty_byte_state_refused, |claim: &mut safa::BuiltClaim| {
+    commitment_mut(&mut claim.source_outputs[0]).extend_from_slice(&block_bits().to_le_bytes());
+    commitment_mut(&mut claim.transaction.outputs[0])
+        .extend_from_slice(&block_bits().to_le_bytes());
+});
+claim_attack!(twelve_byte_state_refused, |claim: &mut safa::BuiltClaim| {
+    commitment_mut(&mut claim.source_outputs[0]).truncate(12);
+    commitment_mut(&mut claim.transaction.outputs[0]).truncate(12);
+});
 claim_attack!(
     cltv_refuses_early_locktime,
     |claim: &mut safa::BuiltClaim| claim.transaction.locktime = block_height() - 1
@@ -486,6 +489,7 @@ macro_rules! deployed_claim {
         #[test]
         fn $name() {
             let mut options = chipnet_block_claim(deployed_covenant(), $height);
+            options.state.switch_height = 0;
             options.state.ref_bits = Some(options.bits);
             // Ten blocks since the state, each eased as a ten-minute block,
             // in the leaf and in the next state.
@@ -632,6 +636,7 @@ macro_rules! mainnet_claim {
                 ..Default::default()
             };
             options.state.height = pair.0 - 9;
+            options.state.switch_height = 0;
             let scenario = scenario(options).unwrap();
             if $accepted {
                 accepts(&scenario.claim);
@@ -1557,7 +1562,7 @@ fn full_10000_byte_unlock_passes() {
     );
     // The largest coinbase a claim carries at the deepest branches.
     let proof = safa::decode_proof(&scenario.proof).unwrap();
-    assert_eq!(proof.head.len() + 53 + proof.tail.len(), 7142);
+    assert_eq!(proof.head.len() + 53 + proof.tail.len(), 6857);
     accepts(&scenario.claim);
 }
 #[test]
@@ -1572,8 +1577,8 @@ fn metrics_empty_branches() {
         ..Default::default()
     })
     .unwrap();
-    metrics(&scenario.claim, (1626, 137_080, 1_333_600, 40, 833));
-    assert!(scenario.covenant.redeem_script.len() < 1500);
+    metrics(&scenario.claim, (1911, 153_659, 1_561_600, 45, 976));
+    assert!(scenario.covenant.redeem_script.len() < 1700);
 }
 #[test]
 fn metrics_split() {
@@ -1585,7 +1590,7 @@ fn metrics_split() {
         })
         .unwrap()
         .claim,
-        (1760, 152_052, 1_440_800, 53, 900),
+        (2045, 168_632, 1_668_800, 58, 1043),
     );
 }
 #[test]
@@ -1599,14 +1604,14 @@ fn metrics_deepest() {
         })
         .unwrap()
         .claim,
-        (3008, 276_521, 2_439_200, 155, 1524),
+        (3293, 293_101, 2_667_200, 160, 1667),
     );
 }
 #[test]
 fn metrics_full_unlock() {
     metrics(
         &full_unlock(10000).unwrap().claim,
-        (10000, 388_347, 8_032_800, 264, 5020),
+        (10000, 400_453, 8_032_800, 265, 5020),
     );
 }
 #[test]
@@ -1622,13 +1627,13 @@ fn metrics_bitcoin_emission_first_and_last_era() {
     };
     metrics(
         &scenario(options(emission.supply_per_thread)).unwrap().claim,
-        (1662, 137_953, 1_362_400, 42, 851),
+        (1947, 154_531, 1_590_400, 47, 994),
     );
     metrics(
         &scenario(options((emission.supply_per_thread >> 33) + 1))
             .unwrap()
             .claim,
-        (1662, 209_117, 1_362_400, 42, 851),
+        (1947, 225_695, 1_590_400, 47, 994),
     );
     // The smallest claim, no other token, in the last era.
     metrics(
@@ -1638,6 +1643,6 @@ fn metrics_bitcoin_emission_first_and_last_era() {
         })
         .unwrap()
         .claim,
-        (1630, 208_294, 1_336_800, 40, 835),
+        (1915, 224_873, 1_564_800, 45, 978),
     );
 }

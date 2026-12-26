@@ -163,6 +163,14 @@ impl BchnRegtest {
         self.rpc("getblockheader", vec![json!(hash), json!(true)])
     }
 
+    fn raw_header_by_height(&self, height: u32) -> Vec<u8> {
+        let hash: String = self.rpc("getblockhash", vec![json!(height)]);
+        let raw_hex: String = self.rpc("getblockheader", vec![json!(hash), json!(false)]);
+        let bytes = hex::decode(raw_hex).expect("raw header hex");
+        assert_eq!(bytes.len(), 80);
+        bytes
+    }
+
     fn test_accept(&self, tx_hex: &str) -> Result<(), String> {
         let result: Vec<Value> = self.rpc("testmempoolaccept", vec![json!([tx_hex])]);
         let entry = &result[0];
@@ -235,12 +243,37 @@ impl BchnRegtest {
         start_height: u32,
         target_bits: u32,
     ) -> (String, String, Vec<safa::Vault>) {
+        let switch_height = safa::network_parameters(&covenant.network)
+            .map(|parameters| parameters.default_switch_height())
+            .unwrap_or(0);
+        self.deploy_genesis_with_switch(
+            covenant,
+            address,
+            funding_bch,
+            seed_sats,
+            start_height,
+            target_bits,
+            switch_height,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn deploy_genesis_with_switch(
+        &self,
+        covenant: &safa::Covenant,
+        address: &str,
+        funding_bch: &str,
+        seed_sats: u64,
+        start_height: u32,
+        target_bits: u32,
+        switch_height: u32,
+    ) -> (String, String, Vec<safa::Vault>) {
         let (funding_txid_hex, funding_sats, funding_script) =
             self.make_funding_vout0(address, funding_bch);
         let category = hex::decode(&funding_txid_hex).unwrap();
         let change_script = funding_script.clone();
         let built = if seed_sats >= 10_000 {
-            safa::build_genesis(
+            safa::build_genesis_with_switch(
                 covenant,
                 &safa::GenesisOptions {
                     funding: safa::Funding {
@@ -255,8 +288,9 @@ impl BchnRegtest {
                     target_bits,
                     fee_rate: 1,
                 },
+                switch_height,
             )
-            .expect("build_genesis")
+            .expect("build_genesis_with_switch")
             .transaction
         } else {
             // Test-only dry genesis bypassing build_genesis's 10,000-sat floor.
@@ -275,6 +309,7 @@ impl BchnRegtest {
                                 thread,
                                 height: start_height,
                                 target_bits,
+                                switch_height,
                                 ref_bits: None,
                             })
                             .unwrap(),
@@ -884,8 +919,8 @@ fn run_exact_chipnet_suite(image: &str) {
 
     let covenant = safa::create_covenant("chipnet", 4, safa::Emission::BITCOIN_ON_FOUR_THREADS)
         .expect("chipnet covenant");
-    assert_eq!(covenant.redeem_script.len(), 1_394);
-    assert_eq!(covenant.fee_k, 1_975);
+    assert_eq!(covenant.redeem_script.len(), 1_679);
+    assert_eq!(covenant.fee_k, 2_264);
     let params = safa::network_parameters("chipnet").unwrap();
     let start_height = node.tip();
 
@@ -1172,6 +1207,7 @@ fn run_exact_chipnet_suite(image: &str) {
         thread: 0,
         height: hdry,
         target_bits: dry_leaf.next_target_bits,
+        switch_height: 332_450,
         ref_bits: None,
     })
     .unwrap();
@@ -1439,6 +1475,10 @@ fn asert_band_and_600_to_60_switch_on_bchn_mr2184() {
             height: s_reg,
             interval: 60,
         }),
+        switch_activation_time: SWITCH_ACTIVATION_TIME,
+        min_switch_height: anchor_height + 12,
+        switch_interval: 60,
+        pow_limit_override: None,
         cash_address_prefix: "bchreg",
     };
     let covenant = safa::create_covenant_for(
@@ -1452,13 +1492,14 @@ fn asert_band_and_600_to_60_switch_on_bchn_mr2184() {
 
     // Deploy genesis at state_height = s_reg - 1 so a claim at h = s_reg + 1 tests the crossing.
     let start_height = s_reg - 1;
-    let (genesis_txid, _category_hex, vaults) = node.deploy_genesis(
+    let (genesis_txid, _category_hex, vaults) = node.deploy_genesis_with_switch(
         &covenant,
         &address,
         "0.081",
         2_000_000,
         start_height,
         GRIND_TARGET_BITS,
+        s_reg,
     );
     let genesis_bytes = hex::decode(&genesis_txid).unwrap();
 
@@ -1548,6 +1589,7 @@ fn asert_band_and_600_to_60_switch_on_bchn_mr2184() {
         thread: 0,
         height: pre_height,
         target_bits: pre_leaf.next_target_bits,
+        switch_height: s_reg,
         ref_bits: None,
     })
     .unwrap();
@@ -1589,13 +1631,14 @@ fn asert_band_and_600_to_60_switch_on_bchn_mr2184() {
         node.mine(1, &address);
     }
     let post_state_height = node.tip();
-    let (post_gen_txid, post_cat, post_vaults) = node.deploy_genesis(
+    let (post_gen_txid, post_cat, post_vaults) = node.deploy_genesis_with_switch(
         &covenant,
         &address,
         "0.081",
         2_000_000,
         post_state_height,
         GRIND_TARGET_BITS,
+        s_reg,
     );
     // Align again so the mined P2Pool block lands on tick offset 60 mod 600.
     while (node.header_by_height(node.tip())["ticks"].as_u64().unwrap() + 60) % 600 != 60 {
@@ -1750,13 +1793,14 @@ fn asert_band_and_600_to_60_switch_on_bchn_mr2184() {
     // SplitCap-ASERT 60-tick easing check: a block-counted target (dt = 600 per block instead of 60)
     // is strictly easier than the covenant's tick-counted target and is rejected by BCHN.
     let ease_state_h = node.tip();
-    let (ease_gen_txid, _ease_cat, ease_vaults) = node.deploy_genesis(
+    let (ease_gen_txid, _ease_cat, ease_vaults) = node.deploy_genesis_with_switch(
         &covenant,
         &address,
         "0.081",
         2_000_000,
         ease_state_h,
         0x2000_ffff,
+        s_reg,
     );
     let ease_next_h = node.tip() + 1;
     let tick_dt = reg_params.tick_delta(ease_state_h, ease_next_h).unwrap();
@@ -1826,7 +1870,7 @@ fn asert_band_and_600_to_60_switch_on_bchn_mr2184() {
     {
         node.mine(1, &address);
     }
-    // Rejected at safa.cash line 403 (leaf_bits <= claim_bits) before the leaf hash check.
+    // Rejected at safa.cash line 493 (leaf_bits <= claim_bits) before the leaf hash check.
     node.assert_rejected(
         "SplitCap-ASERT block-counted dt target",
         &wrong_ease_hex,
@@ -2180,4 +2224,615 @@ fn claimer_mainnet_scale_large_mempool_and_full_blocks() {
         blk_cache.stats.block_calls,
         blk_cache.stats.mempool_list_calls
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sign_activate_switch_tx(
+    node: &BchnRegtest,
+    covenant: &safa::Covenant,
+    category_hex: &str,
+    vault_txid: &str,
+    vault_vout: u32,
+    vault: &safa::Vault,
+    fund_txid: &str,
+    fund_sats: u64,
+    fund_script: &[u8],
+    headers: &[u8],
+    switch_height: u32,
+    locktime: u32,
+) -> String {
+    let mut next_state = vault.commitment.clone();
+    next_state[12..16].copy_from_slice(&switch_height.to_le_bytes());
+    let fee = 4_000_u64;
+    let unlocking = safa::activate_switch_unlocking_bytecode(covenant, headers)
+        .expect("activate_switch_unlocking_bytecode");
+    let tx = TransactionCommon {
+        version: 2,
+        locktime,
+        inputs: vec![
+            Input {
+                outpoint_transaction_hash: hex::decode(vault_txid).unwrap(),
+                outpoint_index: vault_vout,
+                sequence_number: 0xffff_fffe,
+                unlocking_bytecode: unlocking.clone(),
+            },
+            Input {
+                outpoint_transaction_hash: hex::decode(fund_txid).unwrap(),
+                outpoint_index: 0,
+                sequence_number: 0xffff_ffff,
+                unlocking_bytecode: Vec::new(),
+            },
+        ],
+        outputs: vec![
+            Output {
+                locking_bytecode: covenant.locking_bytecode.clone(),
+                value_satoshis: vault.value,
+                token: Some(Token {
+                    category: hex::decode(category_hex).unwrap(),
+                    amount: vault.token_amount,
+                    nft: Some(Nft {
+                        capability: NonFungibleTokenCapability::Mutable,
+                        commitment: next_state,
+                    }),
+                }),
+            },
+            Output {
+                locking_bytecode: fund_script.to_vec(),
+                value_satoshis: fund_sats - fee,
+                token: None,
+            },
+        ],
+    };
+    let unsigned_hex = hex::encode(encode_transaction_bch(&tx));
+    let signed: Value = node.rpc(
+        "signrawtransactionwithwallet",
+        vec![
+            json!(unsigned_hex),
+            json!([
+                {
+                    "txid": vault_txid,
+                    "vout": vault_vout,
+                    "scriptPubKey": hex::encode(&covenant.locking_bytecode),
+                    "amount": sats_to_bch_json(vault.value),
+                    "tokenData": {
+                        "category": category_hex,
+                        "amount": vault.token_amount.to_string(),
+                        "nft": {
+                            "capability": "mutable",
+                            "commitment": hex::encode(&vault.commitment),
+                        }
+                    }
+                },
+                {
+                    "txid": fund_txid,
+                    "vout": 0,
+                    "scriptPubKey": hex::encode(fund_script),
+                    "amount": sats_to_bch_json(fund_sats),
+                }
+            ]),
+        ],
+    );
+    // Input 0 belongs to the covenant, so signrawtransactionwithwallet signs input 1 only.
+    let mut decoded =
+        decode_transaction_bch(&hex::decode(signed["hex"].as_str().unwrap()).unwrap()).unwrap();
+    assert!(!decoded.inputs[1].unlocking_bytecode.is_empty());
+    decoded.inputs[0].unlocking_bytecode = unlocking;
+    hex::encode(encode_transaction_bch(&decoded))
+}
+
+#[test]
+#[ignore = "requires Docker image bchn-mr2184-test:local"]
+fn activate_switch_on_bchn_mr2184() {
+    eprintln!("=== Running Option 2 activate_switch suite on {BCHN_MR2184} ===");
+    let switch_arg = format!("-upgrade2027activationtime={SWITCH_ACTIVATION_TIME}");
+    let node = BchnRegtest::start(BCHN_MR2184, &[&switch_arg]);
+    let address: String = node.rpc("getnewaddress", vec![]);
+
+    // Mine pre-switch blocks at mocktime below SWITCH_ACTIVATION_TIME.
+    node.rpc::<Value>("setmocktime", vec![json!(1_699_990_000)]);
+    node.mine(115, &address);
+    let anchor_height = 105_u32;
+    let anchor_parent_time = node.header_by_height(anchor_height - 1)["time"]
+        .as_u64()
+        .unwrap() as u32;
+    let reg_params = safa::NetworkParameters {
+        anchor_height,
+        anchor_bits: 0x207f_ffff,
+        anchor_parent_time,
+        half_life: 172_800,
+        allow_pow_limit: false,
+        hard_divisor: 2,
+        easy_numerator: 105,
+        easy_denominator: 100,
+        interval_switch: None,
+        switch_activation_time: SWITCH_ACTIVATION_TIME,
+        min_switch_height: anchor_height + 12,
+        switch_interval: 60,
+        pow_limit_override: Some(safa::max_token_target()),
+        cash_address_prefix: "bchreg",
+    };
+    let covenant = safa::create_covenant_for(
+        "regtest",
+        &reg_params,
+        4,
+        safa::Emission::BITCOIN_ON_FOUR_THREADS,
+    )
+    .expect("option 2 regtest covenant");
+    let payout = hex::decode(PAYOUT_SCRIPT_A).unwrap();
+    let start_height = node.tip();
+    let (genesis_txid, category_hex, vaults) = node.deploy_genesis_with_switch(
+        &covenant,
+        &address,
+        "0.081",
+        2_000_000,
+        start_height,
+        GRIND_TARGET_BITS,
+        0,
+    );
+    let (fund_txid, fund_sats, fund_script) = node.make_funding_vout0(&address, "0.02");
+    let (fund2_txid, fund2_sats, fund2_script) = node.make_funding_vout0(&address, "0.02");
+    assert_eq!(
+        safa::decode_state(&vaults[0].commitment)
+            .unwrap()
+            .switch_height,
+        0
+    );
+
+    // Pre-switch claim on a block before the switch (S_reg - 1).
+    let (h_before, _t_before, _lb_before, proof_before) = make_proof_for_p2pool_coinbase(
+        &covenant,
+        &reg_params,
+        &vaults[0],
+        &payout,
+        None,
+        None,
+        0x207f_ffff,
+        &node,
+    );
+    let claim_before = safa::build_claim_for(
+        &covenant,
+        &reg_params,
+        &safa::Outpoint {
+            txid: hex::decode(&genesis_txid).unwrap(),
+            vout: 0,
+        },
+        &vaults[0],
+        &payout,
+        None,
+        None,
+        &proof_before,
+        default_claim_options(&covenant, &proof_before),
+        None,
+    )
+    .expect("build pre-switch claim");
+    let before_txid = node.send_and_confirm(
+        "pre-switch claim before S_reg",
+        &hex::encode(encode_transaction_bch(&claim_before.transaction)),
+        &address,
+    );
+    let vault_before = node.vault_from_chain(&covenant, &category_hex, &before_txid, 0, 0);
+    assert_eq!(
+        safa::decode_state(&vault_before.commitment).unwrap().height,
+        h_before
+    );
+    assert_eq!(
+        safa::decode_state(&vault_before.commitment)
+            .unwrap()
+            .switch_height,
+        0
+    );
+
+    // Cross SWITCH_ACTIVATION_TIME and mine the switch block S_reg itself via a P2Pool coinbase.
+    node.rpc::<Value>("setmocktime", vec![json!(1_700_001_000)]);
+    let mut s_reg = None;
+    let mut v0_txid = before_txid.clone();
+    let mut v0 = vault_before.clone();
+    for _ in 0..20 {
+        let next_h = node.tip() + 1;
+        let header_prev = node.header_by_height(next_h - 1);
+        if header_prev["next_target_time"].as_u64() == Some(60) {
+            panic!("crossed switch before claiming S_reg");
+        }
+        // Check if next block reaches MTP >= SWITCH_ACTIVATION_TIME by mining a real P2Pool block on v0.
+        let (h_cur, _t_cur, _lb_cur, proof_cur) = make_proof_for_p2pool_coinbase(
+            &covenant,
+            &reg_params,
+            &v0,
+            &payout,
+            None,
+            None,
+            0x207f_ffff,
+            &node,
+        );
+        assert_eq!(h_cur, next_h);
+        let cur_hdr = node.header_by_height(h_cur);
+        if cur_hdr["target_time"].as_u64() == Some(600)
+            && cur_hdr["next_target_time"].as_u64() == Some(60)
+        {
+            // Claim block S_reg itself so state_height == S_reg before activate_switch runs.
+            let claim_s = safa::build_claim_for(
+                &covenant,
+                &reg_params,
+                &safa::Outpoint {
+                    txid: hex::decode(&v0_txid).unwrap(),
+                    vout: 0,
+                },
+                &v0,
+                &payout,
+                None,
+                None,
+                &proof_cur,
+                default_claim_options(&covenant, &proof_cur),
+                None,
+            )
+            .expect("build claim on S_reg");
+            v0_txid = node.send_and_confirm(
+                "claim on switch block S_reg (state_height == S_reg)",
+                &hex::encode(encode_transaction_bch(&claim_s.transaction)),
+                &address,
+            );
+            v0 = node.vault_from_chain(&covenant, &category_hex, &v0_txid, 0, 0);
+            s_reg = Some(h_cur);
+            break;
+        }
+    }
+    let s_reg = s_reg.expect("failed to cross upgrade2027activationtime");
+    assert_eq!(safa::decode_state(&v0.commitment).unwrap().height, s_reg);
+    assert_eq!(safa::decode_state(&v0.commitment).unwrap().switch_height, 0);
+    eprintln!("  [switch] S_reg={s_reg}, state_height==S_reg, switch_height==0");
+
+    // Fetch 12 real unmodified 80-byte headers for S_reg - 11 ..= S_reg.
+    let mut headers = Vec::with_capacity(safa::SWITCH_PROOF_BYTES);
+    for h in (s_reg - 11)..=s_reg {
+        headers.extend_from_slice(&node.raw_header_by_height(h));
+    }
+    safa::validate_switch_headers(&reg_params, &headers, s_reg)
+        .expect("real unmodified headers pass validate_switch_headers");
+
+    // Before activation, a claim at S_reg + 2 locked to the 60-tick lock_height (S_reg + 1)
+    // must be rejected because unpinned switch_height == 0 demands lock_height == S_reg + 2.
+    // Advance tip to S_reg + 10 so lock_height S_reg + 1 is final in BCHN
+    // (next block ticks > 600 * (S_reg + 1)), ensuring rejection comes from safa.cash CLTV.
+    while node.tip() < s_reg + 10 {
+        node.mine(1, &address);
+    }
+    let h_pre_post = s_reg + 2;
+    let t_pre_post = node.header_by_height(h_pre_post)["time"].as_u64().unwrap() as u32;
+    let pre_post_lock = reg_params.lock_height_with_switch(h_pre_post, s_reg);
+    assert_eq!(pre_post_lock, s_reg + 1);
+    let pre_post_leaf =
+        safa::claim_leaf_for(&covenant, &reg_params, &v0, &payout, None, h_pre_post, None).unwrap();
+    let pre_post_tree = safa::build_tree(&[safa::TreeLeaf {
+        category: pre_post_leaf.leaf.category.clone(),
+        hash: pre_post_leaf.leaf_hash.clone(),
+    }])
+    .unwrap();
+    let pre_post_script_sig = [
+        encode_bip34_height(h_pre_post),
+        b"/P2Poolv2/prepost/".to_vec(),
+    ]
+    .concat();
+    let mut pre_post_head = Vec::new();
+    pre_post_head.extend_from_slice(&2_u32.to_le_bytes());
+    pre_post_head.push(1);
+    pre_post_head.extend_from_slice(&[0_u8; 32]);
+    pre_post_head.extend_from_slice(&0xffff_ffff_u32.to_le_bytes());
+    pre_post_head.push(pre_post_script_sig.len() as u8);
+    pre_post_head.extend_from_slice(&pre_post_script_sig);
+    pre_post_head.extend_from_slice(&0xffff_fffe_u32.to_le_bytes());
+    pre_post_head.push(2);
+    let mut pre_post_tail = Vec::new();
+    pre_post_tail.extend_from_slice(&1_000_000_u64.to_le_bytes());
+    pre_post_tail.push(payout.len() as u8);
+    pre_post_tail.extend_from_slice(&payout);
+    pre_post_tail.extend_from_slice(&(h_pre_post - 1).to_le_bytes());
+    let pre_post_out0 = safa::commitment_output(
+        &pre_post_tree.root,
+        pre_post_tree.height,
+        pre_post_tree.salt,
+    );
+    let pre_post_cb = [
+        pre_post_head.as_slice(),
+        pre_post_out0.as_slice(),
+        pre_post_tail.as_slice(),
+    ]
+    .concat();
+    let pre_post_merkle = safa::coinbase_merkle_root(&pre_post_cb, &[]);
+    let pre_post_proof = safa::encode_proof(&safa::Proof {
+        header: grind_header(
+            0x2000_0000,
+            &[0_u8; 32],
+            &pre_post_merkle,
+            t_pre_post,
+            0x207f_ffff,
+            &safa::expand_token_target(pre_post_leaf.target_bits).unwrap(),
+        ),
+        height: pre_post_tree.height,
+        salt: pre_post_tree.salt,
+        aux_branch: pre_post_tree.branches[0].clone(),
+        head: pre_post_head,
+        tail: pre_post_tail,
+        coinbase_branch: Vec::new(),
+    })
+    .unwrap();
+    let pre_post_next = safa::encode_state(&safa::State {
+        thread: 0,
+        height: h_pre_post,
+        target_bits: pre_post_leaf.next_target_bits,
+        switch_height: 0,
+        ref_bits: None,
+    })
+    .unwrap();
+    let pre_post_hex = raw_claim_tx(
+        &covenant,
+        &hex::decode(&v0_txid).unwrap(),
+        0,
+        &v0,
+        &payout,
+        None,
+        pre_post_leaf.target_bits,
+        &pre_post_proof,
+        pre_post_next,
+        5_000_000_000,
+        (covenant.fee_k + pre_post_proof.len()) as i64,
+        pre_post_lock,
+        0xffff_fffe,
+    );
+    node.assert_rejected(
+        "post-switch tick-locked claim before activate_switch",
+        &pre_post_hex,
+        "Locktime requirement not satisfied",
+    );
+
+    // Premature activate_switch with locktime T + 14,400 is still non-final while MTP <= T + 14,400.
+    let unlock_time = SWITCH_ACTIVATION_TIME + safa::SWITCH_CONFIRM_SECONDS;
+    let activate_hex = sign_activate_switch_tx(
+        &node,
+        &covenant,
+        &category_hex,
+        &v0_txid,
+        0,
+        &v0,
+        &fund_txid,
+        fund_sats,
+        &fund_script,
+        &headers,
+        s_reg,
+        unlock_time,
+    );
+    node.assert_rejected(
+        "activate_switch premature while MTP <= T + 14,400",
+        &activate_hex,
+        "nonfinal",
+    );
+
+    // Advance mocktime past T + 14,400 and mine until MTP > T + 14,400.
+    node.rpc::<Value>("setmocktime", vec![json!(unlock_time + 10)]);
+    while node.header_by_height(node.tip())["mediantime"]
+        .as_u64()
+        .unwrap()
+        <= u64::from(unlock_time)
+    {
+        node.mine(1, &address);
+    }
+
+    // locktime T + 14,399 is final in BCHN consensus now, so rejection comes from safa.cash CLTV.
+    let early_lock_hex = sign_activate_switch_tx(
+        &node,
+        &covenant,
+        &category_hex,
+        &v0_txid,
+        0,
+        &v0,
+        &fund_txid,
+        fund_sats,
+        &fund_script,
+        &headers,
+        s_reg,
+        unlock_time - 1,
+    );
+    node.assert_rejected(
+        "activate_switch locktime T + 14,399",
+        &early_lock_hex,
+        "Locktime requirement not satisfied",
+    );
+
+    // Future header timestamp above T + 86,400 with valid PoW is rejected by Function 25.
+    let mut bad_future = headers.clone();
+    bad_future[11 * 80 + 68..11 * 80 + 72].copy_from_slice(
+        &(SWITCH_ACTIVATION_TIME + safa::SWITCH_MAX_FUTURE_SECONDS + 1).to_le_bytes(),
+    );
+    let limit = safa::max_token_target();
+    let mut future_nonce = 0_u32;
+    loop {
+        bad_future[11 * 80 + 76..11 * 80 + 80].copy_from_slice(&future_nonce.to_le_bytes());
+        if safa::BigInt::from_bytes_le(&safa::hash256(&bad_future[11 * 80..12 * 80]))
+            .cmp(&limit)
+            .is_le()
+        {
+            break;
+        }
+        future_nonce = future_nonce
+            .checked_add(1)
+            .expect("bad_future grind budget");
+    }
+    let bad_future_hex = sign_activate_switch_tx(
+        &node,
+        &covenant,
+        &category_hex,
+        &v0_txid,
+        0,
+        &v0,
+        &fund_txid,
+        fund_sats,
+        &fund_script,
+        &bad_future,
+        s_reg,
+        unlock_time,
+    );
+    node.assert_rejected(
+        "activate_switch future header (H_11.time = T + 86,401)",
+        &bad_future_hex,
+        "OP_VERIFY",
+    );
+
+    let mut bad_mtp = headers.clone();
+    bad_mtp[11 * 80 + 68..11 * 80 + 72]
+        .copy_from_slice(&(SWITCH_ACTIVATION_TIME - 1).to_le_bytes());
+    let mut nonce = 0_u32;
+    loop {
+        bad_mtp[11 * 80 + 76..11 * 80 + 80].copy_from_slice(&nonce.to_le_bytes());
+        if safa::BigInt::from_bytes_le(&safa::hash256(&bad_mtp[11 * 80..12 * 80]))
+            .cmp(&limit)
+            .is_le()
+        {
+            break;
+        }
+        nonce = nonce.checked_add(1).expect("bad_mtp grind budget");
+    }
+    let bad_mtp_hex = sign_activate_switch_tx(
+        &node,
+        &covenant,
+        &category_hex,
+        &v0_txid,
+        0,
+        &v0,
+        &fund_txid,
+        fund_sats,
+        &fund_script,
+        &bad_mtp,
+        s_reg,
+        unlock_time,
+    );
+    node.assert_rejected(
+        "activate_switch bad MTP (H_11.time = T - 1)",
+        &bad_mtp_hex,
+        "OP_VERIFY",
+    );
+
+    let mut bad_link = headers.clone();
+    bad_link[80 + 4] ^= 0x01;
+    let bad_link_hex = sign_activate_switch_tx(
+        &node,
+        &covenant,
+        &category_hex,
+        &v0_txid,
+        0,
+        &v0,
+        &fund_txid,
+        fund_sats,
+        &fund_script,
+        &bad_link,
+        s_reg,
+        unlock_time,
+    );
+    node.assert_rejected(
+        "activate_switch broken prevBlockHash",
+        &bad_link_hex,
+        "OP_EQUALVERIFY",
+    );
+
+    let mut bad_pow = headers.clone();
+    let mut bad_nonce = 0_u32;
+    loop {
+        bad_pow[11 * 80 + 76..11 * 80 + 80].copy_from_slice(&bad_nonce.to_le_bytes());
+        if safa::BigInt::from_bytes_le(&safa::hash256(&bad_pow[11 * 80..12 * 80]))
+            .cmp(&limit)
+            .is_gt()
+        {
+            break;
+        }
+        bad_nonce = bad_nonce.checked_add(1).expect("bad_pow grind budget");
+    }
+    let bad_pow_hex = sign_activate_switch_tx(
+        &node,
+        &covenant,
+        &category_hex,
+        &v0_txid,
+        0,
+        &v0,
+        &fund_txid,
+        fund_sats,
+        &fund_script,
+        &bad_pow,
+        s_reg,
+        unlock_time,
+    );
+    node.assert_rejected("activate_switch failed PoW", &bad_pow_hex, "OP_VERIFY");
+
+    let act_txid = node.send_and_confirm(
+        "activate_switch with 12 real unmodified headers after MTP > T + 14,400",
+        &activate_hex,
+        &address,
+    );
+    let v0_active = node.vault_from_chain(&covenant, &category_hex, &act_txid, 0, 0);
+    let active_state = safa::decode_state(&v0_active.commitment).unwrap();
+    assert_eq!(active_state.switch_height, s_reg);
+    assert_eq!(active_state.height, s_reg);
+
+    // Repeat activation is refused (in_switch != 0). Use s_reg + 1 so out_c != in_c
+    // and dispatch enters activate_switch rather than Top-up.
+    let repeat_hex = sign_activate_switch_tx(
+        &node,
+        &covenant,
+        &category_hex,
+        &act_txid,
+        0,
+        &v0_active,
+        &fund2_txid,
+        fund2_sats,
+        &fund2_script,
+        &headers,
+        s_reg + 1,
+        unlock_time,
+    );
+    node.assert_rejected("repeat activate_switch", &repeat_hex, "OP_EQUALVERIFY");
+
+    // Post-switch 1-minute P2Pool coinbase claim on activated vault succeeds and confirms!
+    let (h_after, _t_after, _lb_after, proof_after) = make_proof_for_p2pool_coinbase(
+        &covenant,
+        &reg_params,
+        &v0_active,
+        &payout,
+        None,
+        None,
+        0x207f_ffff,
+        &node,
+    );
+    let claim_after = safa::build_claim_for(
+        &covenant,
+        &reg_params,
+        &safa::Outpoint {
+            txid: hex::decode(&act_txid).unwrap(),
+            vout: 0,
+        },
+        &v0_active,
+        &payout,
+        None,
+        None,
+        &proof_after,
+        default_claim_options(&covenant, &proof_after),
+        None,
+    )
+    .expect("build post-switch claim after activation");
+    assert_eq!(
+        claim_after.transaction.locktime,
+        reg_params.lock_height_with_switch(h_after, s_reg)
+    );
+    assert!(claim_after.transaction.locktime < h_after);
+    // Advance until the post-switch tick lock is final (at most 10 one-minute blocks).
+    while (node.header_by_height(node.tip())["ticks"].as_u64().unwrap() + 60)
+        <= u64::from(claim_after.transaction.locktime) * 600
+    {
+        node.mine(1, &address);
+    }
+    let after_txid = node.send_and_confirm(
+        "post-switch 1-minute claim after activate_switch",
+        &hex::encode(encode_transaction_bch(&claim_after.transaction)),
+        &address,
+    );
+    let v0_final = node.vault_from_chain(&covenant, &category_hex, &after_txid, 0, 0);
+    let final_state = safa::decode_state(&v0_final.commitment).unwrap();
+    assert_eq!(final_state.height, h_after);
+    assert_eq!(final_state.switch_height, s_reg);
 }
