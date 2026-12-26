@@ -58,6 +58,8 @@ The rule tag's segments today, in order:
 | `weak4-640-100-48-256-320-64-4096-64-32-summary` | weak shares | `BCH_WEAK_SHARE_RULE_TAG` |
 | `own-work` | chain work counts each share's own work only | `BCH_OWN_WORK_RULE_TAG` |
 | `found-block-on-chain` | a share that found a block is paid only on a chain holding the block | `BCH_FOUND_BLOCK_RULE_TAG` |
+| `compact-canonical` | a share's `bits` and `wanted_bits` are canonical compact targets above zero | `BCH_CANONICAL_COMPACT_RULE_TAG` |
+| `uncles-valid` | a share is valid only when every uncle it names is valid | `BCH_UNCLES_VALID_RULE_TAG` |
 
 The message tag today is `weak-by-hash/without-payouts/headers-resume`.
 
@@ -85,6 +87,7 @@ The weak-share segment has its own table below.
 | 2026-11-15 | `bch-prev-1off-ticks`, `mm2-roots-asert8-ticks` | Each known BCH header carries its CHIP-2025-03 ticks and next interval, worked out from its own branch; the required nBits, the window sizing and the token ASERT band follow them. Before, each node learned one-minute blocks while running, so two nodes could require different nBits of one header. | #136 |
 | 2026-12-04 | `own-work` | A share's chain work counts its own work only, not the work of the uncles it names, which upstream `604fe3ce` counts; uncles are still paid. Counting it let a private fork of light shares, naming the public chain's shares as uncles, outgrow the public chain with a fraction of a percent of the hashrate. | #234 |
 | 2026-12-05 | `found-block-on-chain` | A share whose hash meets the nBits Bitcoin Cash requires after its BCH prev found a block, and a coinbase pays it, as a share or an uncle, only when the paying chain holds that block. A withheld, invalid or orphaned block's share earns nothing, so Coinbase-Only Job Declaration is open to every miner. | #245 |
+| 2026-12-10 | `compact-canonical`, `uncles-valid` | One flag day. A share's `bits` and `wanted_bits` must each be the canonical compact form of a target above zero: a `wanted_bits` with the sign bit set had decoded to target 0 and counted as wanting `C_MAX`, and a `bits` equal to its minimum by value but not by form passed the band without being at the minimum. A share is valid only when every uncle it names is valid: `Consensus` invalid once an uncle is `Invalid`, `Recoverable` while one is not validated yet. An `Invalid` uncle had been paid 9/10 of its weight and its nephew 1/10. | #261, #262 (issues) |
 
 ## Weak-share segment
 
@@ -132,6 +135,7 @@ needed a new store all the same, and #32 added a byte to each stored output.
 | 12 | 2026-11-16 | Known BCH headers carry their CHIP-2025-03 ticks and next interval. | #136 |
 | 13 | 2026-12-04 | Bitcoin Cash chain work counts each share's own work only. | #234 |
 | 14 | 2026-12-10 | A share that found a block is paid only on a chain holding the block (`found-block-on-chain`). The flag day itself, on 2026-12-05, kept format 13, so a store validated under the old payout rule was not refused; format 14 refuses it. | #245 |
+| 15 | 2026-12-10 | Canonical compact targets and valid uncles (`compact-canonical`, `uncles-valid`): a store validated under the old rules may hold shares with non-canonical targets, or nephews of an `Invalid` uncle, that the new rules refuse. | #261, #262 (issues) |
 
 ## Constants
 

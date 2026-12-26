@@ -105,7 +105,10 @@ How the weights become coinbase outputs is on
 
 A share can name at most three uncles, each at most three shares below it, and
 an uncle may have only one nephew on a chain
-([Share validation](validation.md#uncles-follow-the-rules)).
+([Share validation](validation.md#uncles-follow-the-rules)). On Bitcoin Cash
+every uncle a share names must itself be valid (`uncles-valid`), so the
+window pays only valid uncles: a share naming an invalid one is invalid and
+pays nobody.
 
 ```text
 Main chain:  S1 <- S2 <- S3 <- S4 <- S5

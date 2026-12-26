@@ -999,14 +999,43 @@ sim (SYNC_ISSUES, August 15th): two nodes at different confirmation heights
 disagreed about the same block, and the nephew that would have healed the split
 was the one being rejected.
 
-For the same reason, acceptance does not reject a nephew whose uncle this node
-holds as `Invalid`. `Invalid` is a consensus verdict, but *when* a node reaches
-it depends on validation progress, which differs across nodes and lags far
-behind header sync during catchup. A node that had not yet validated the uncle
-would accept the nephew while a node that had would reject it, and since
-`Invalid` is terminal, that split is permanent. The rule would also make payouts
-*less* consistent, not more: the distribution is derived from chain shape, so
-nodes agree as long as they agree on which blocks are in the chain.
+On Bitcoin Cash, a nephew must also name only valid uncles (`uncles-valid`,
+`shares/validation/uncles_valid.rs`), which does read each uncle's status.
+It is kept out of the chain-shape rules above and runs with the
+chain-context checks (`validate_with_chain_context`), only in the payout
+zone, because `Invalid` is a verdict whose *timing* depends on validation
+progress, which differs across nodes and lags far behind header sync during
+catchup. Reading it as "uncle is not `Invalid`" would split nodes: one that
+had not yet validated the uncle would accept the nephew, one that had would
+reject it, and `Invalid` is terminal. So the rule waits for the uncle's own
+verdict instead:
+
+- any uncle `Invalid`: the nephew is `Consensus` invalid;
+- every uncle `BlockValid` (or confirmed): the nephew passes;
+- otherwise: `Recoverable`. The organise worker buffers the nephew under
+  its parent's height and tries it again on a later drain, as for any
+  `Recoverable` chain-context failure; a descendant arriving on top of it
+  re-drives it too (`redrive_stranded_parent`).
+
+The verdict is then the uncle's verdict, which every node reaches the same
+way, whenever it reaches it. Without the rule an `Invalid` uncle was paid
+9/10 of its weight and its nephew 1/10 (#262): a miner could mine part of
+its hashrate on jobs whose Bitcoin Cash coinbase paid only itself, keep any
+block found, and have its own next share name the invalid share as an uncle.
+An uncle that can never be validated, such as one built on an `Invalid`
+share, leaves its nephew `Recoverable` and never `BlockValid`; the mining
+base builds on validated shares only, so honest miners outgrow it as they
+outgrow a body-withholding chain.
+
+One `Invalid` verdict is still reached unevenly: the confirmation re-check
+(`recheck_block_prevouts_with_overlay`, run in `extend_confirmed` and
+`reorg_confirmed`) marks a `BlockValid` share `Invalid` only on a node that
+tries to confirm it. An uncle is by definition off the nephew's chain, so a
+node that never had the uncle's branch as its candidate keeps the uncle
+`BlockValid` and accepts the nephew, while a node that tried to confirm it
+refuses the nephew. That needs an uncle whose share transactions spend an
+output not confirmed on its own ancestry, or one already spent there. It is
+listed as an open question in `docs/porting/spec/05-validation.md`.
 
 **Selection** (`Store::find_uncles`) is node-local policy and carries none of
 that risk, so it is stricter: candidates must be `BlockValid`, skipping
@@ -1018,20 +1047,17 @@ header check (see "Relay after the header check"), before any node has
 checked the body. An honest sibling is validated within milliseconds, so it
 is named one job later at most, well within `MAX_UNCLES_DEPTH`.
 
-The cost of the gap this leaves is bounded, because an uncle contributes
-**nothing to chain state**. `put_confirmed_entry` applies `add_spends_for_block`
-only for the block being confirmed, never for its uncles, and an uncle's outputs
-are unspendable anyway since `recheck_block_prevouts_with_overlay` requires the
-source txid to be confirmed before any spender of it can be confirmed. Referencing an uncle only pays PPLNS weight
-(`UNCLE_SCALED_WEIGHT`, plus the nephew's `NEPHEW_SCALED_BONUS`). So the worst
-case is that a peer's nephew credits a block we consider invalid -- for work
-that was really done, since the block passed PoW at pool difficulty and was
-rejected over its contents.
-
-Closing that gap safely would need invalidation to cascade: `mark_invalid`
-would also invalidate the block's nephews via the `Uncles` index, so every node
-converges on the same verdict whenever it learns. That makes invalidation
-recursive over the DAG and needs its own bounding; it is not implemented.
+On Bitcoin, which follows upstream, the uncle's status is not read: the
+worst case there is that a peer's nephew credits a block we consider
+invalid -- for work that was really done, since the block passed PoW at pool
+difficulty and was rejected over its contents. An uncle contributes
+**nothing to chain state** on either chain. `put_confirmed_entry` applies
+`add_spends_for_block` only for the block being confirmed, never for its
+uncles, and an uncle's outputs are unspendable anyway since
+`recheck_block_prevouts_with_overlay` requires the source txid to be
+confirmed before any spender of it can be confirmed. Referencing an uncle
+only pays PPLNS weight (`UNCLE_SCALED_WEIGHT`, plus the nephew's
+`NEPHEW_SCALED_BONUS`).
 
 ## Files
 

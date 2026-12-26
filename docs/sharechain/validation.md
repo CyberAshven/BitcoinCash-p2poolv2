@@ -41,7 +41,19 @@ never easier ([Share chain redesign](small-miners-design.md#2-difficulty-band);
   ASERT computes from the parent; the next share's ASERT is anchored at it;
 - `band_cap`, `C` in units of 1/1024, which must equal one step from the
   parent's (`next_band_cap`), between 1 and 64;
-- `wanted_bits`, a signal only: a share is never refused for it.
+- `wanted_bits`, a signal only beyond its form: a share is refused for it
+  only when it is not a canonical compact target (below).
+
+`bits` and `wanted_bits` must each be the canonical compact form of a
+target above zero: the one form BCHN's `GetCompact` writes, which decodes
+to the same target and encodes back to the same four bytes
+(`shares/canonical_compact.rs`, tagged `compact-canonical`). A form BCHN
+flags as negative or overflowing, a zero target, and a target written one
+byte off (`0x1d004000` for `0x1c400000`) are refused. Without it a
+`wanted_bits` with the sign bit set decoded to target 0, counted as wanting
+the largest band and moved the next cap up by the largest step, and a
+`bits` equal to its minimum by value but not by form passed the band yet was
+not mined "at the minimum", which weak shares and weak work compare by form.
 
 The share's own target `T` must satisfy `T_asert / C <= T <= T_asert`,
 compared exactly on the 256-bit targets (the lower bound as
@@ -148,7 +160,17 @@ Uncles are paid, so they pass the same checks as every share, plus:
 - an uncle may have only one nephew on a chain: a share may not name an
   uncle that one of its ancestors already names. Without this, an uncle
   named twice would be paid twice. On Bitcoin Cash this rule is tagged
-  `uncle-once` in the protocol strings.
+  `uncle-once` in the protocol strings;
+- on Bitcoin Cash, every uncle a share names must be valid (`uncles-valid`,
+  `shares/validation/uncles_valid.rs`). A share naming an uncle the node
+  has found invalid is invalid too; a share naming an uncle not validated
+  yet waits until the uncle has its own verdict, so the verdict does not
+  depend on the order in which a node validates the two. Without this an
+  invalid uncle was paid 9/10 of its weight and its nephew 1/10: a miner
+  could mine on jobs whose Bitcoin Cash coinbase paid only itself, keep any
+  block found, and have its own next share name the invalid share as an
+  uncle to be paid for it by the pool as well. The check runs with the
+  payout checks, only within the payout depth, where uncles are paid.
 
 How uncles are paid is on [PPLNS accounting](pplns-accounting.md#uncles).
 
@@ -322,12 +344,12 @@ chain holds that block
 
 Shares within `BCH_PAYOUT_DEPTH` (121,063 shares) of the tip are fully validated:
 every share a coinbase near the tip can pay. Deeper shares, met while a new
-node syncs, get every check above except the payout, uncle-body and share
-transaction checks (`is_within_payout_depth`, `validate_below_pplns_depth`).
+node syncs, get every check above except the payout, uncle-body,
+valid-uncle and share transaction checks (`is_within_payout_depth`, `validate_below_pplns_depth`).
 The coinbase-at-index-0 rule is the exception among transaction rules: it
 runs at every depth.
 
 A check that cannot be decided is never a verdict. A share whose parent or
-uncle has not arrived waits for it. A share whose PPLNS window reaches below
+uncle has not arrived, or whose uncle is not validated yet, waits for it. A share whose PPLNS window reaches below
 what this node still holds is dropped without a verdict, because another
 node holding more may judge it valid.

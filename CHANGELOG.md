@@ -17,6 +17,22 @@ format and genesis re-pin.
 
 ### Breaking
 
+- A Bitcoin Cash share's `bits` and `wanted_bits` must each be the
+  canonical compact form of a target above zero, the one form BCHN's
+  `GetCompact` writes. A `wanted_bits` with the sign bit set had decoded to
+  target 0 and pushed the next band cap up by the largest step, and a
+  `bits` equal to its minimum by value but written in another form passed
+  the band without being at the minimum (`compact-canonical`, #261).
+- A Bitcoin Cash share is valid only when every uncle it names is valid: a
+  share naming an `Invalid` uncle is invalid, and one naming an uncle not
+  validated yet waits for it. Before, such an uncle was paid 9/10 of its
+  weight and its nephew 1/10, so a miner could mine jobs that paid only
+  itself, keep any block found, and still be paid for the share
+  (`uncles-valid`, #262).
+- Store format 15: a share-chain store validated before `compact-canonical`
+  and `uncles-valid` is refused at start-up; delete the store directory and
+  restart to resync. Both rules ship in one flag day, with a fresh share
+  chain store; the genesis share does not change.
 - A Bitcoin Cash share whose hash meets the nBits Bitcoin Cash requires
   after its BCH prev found a block, and a coinbase pays it, as a share or an
   uncle, only when the paying chain holds that block. A withheld, invalid or

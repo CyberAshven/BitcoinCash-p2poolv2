@@ -155,7 +155,7 @@ line 83).
 | 5 | 22 | share owner | `miner_address` | Section 2.2, starting with `0x20`. After a `0x21` or `0x23` tag the owner MUST be a cash owner (line 482) |
 | 6 | 4 | `u32` | `share_version.version` | Rule version the share follows. 1 today (`BCH_SHARE_VERSION`, `lib/shares/share_version.rs:43`) |
 | 7 | 4 | `u32` | `share_version.desired_version` | Newest version the share's node implements. 1 today (`MAX_SUPPORTED_SHARE_VERSION`, line 48) |
-| 8 | 4 | `compact` | `wanted_bits` | Target the share's node wanted; a signal only (section [04](04-difficulty.md#3-difficulty-band)) |
+| 8 | 4 | `compact` | `wanted_bits` | Target the share's node wanted; a canonical compact target, otherwise a signal only (section [04](04-difficulty.md#3-difficulty-band)) |
 | 9 | 4 | `u32` | `band_cap` | Band cap `C` in units of 1/1024 |
 | 10 | 4 | `compact` | `asert_bits` | The share's minimum target `T_asert` |
 | 11 | 1 | `u8` | `payout_level` | 1 to 7 (section 2.3) |
@@ -169,7 +169,7 @@ line 83).
 | 19 | 4 | `u32` | `bitcoin_header.time` | |
 | 20 | 4 | `compact` | `bitcoin_header.bits` | nBits of the Bitcoin Cash block |
 | 21 | 4 | `u32` | `bitcoin_header.nonce` | |
-| 22 | 4 | `compact` | `bits` | The share's own target `T` |
+| 22 | 4 | `compact` | `bits` | The share's own target `T`; a canonical compact target (section [04](04-difficulty.md#15-exact-compact-values-or-decoded-targets)) |
 | 23 | 4 | `u32` | `time` | Share timestamp, Unix seconds, set by the miner |
 | 24 | var | optional payout address | `donation_address` | Section 2.1 |
 | 25 | 2 | `u16` | `donation` | Section 2.4 |
@@ -543,13 +543,13 @@ The same four hashes and tags, and the chipnet header bytes below, are
 published for porters in `docs/porting/vectors/genesis.json`. Each hash is
 asserted against it by `genesis_vector_<network>_share_hash`
 (`lib/shares/bch_genesis.rs:327` to `:357`), each tag by
-`genesis_vector_<network>_tag` (`lib/node/behaviour/request_response.rs:1339`
-to `:1375`), and the header bytes by `genesis_vector_chipnet_header_bytes`
+`genesis_vector_<network>_tag` (`lib/node/behaviour/request_response.rs:1383`
+to `:1419`), and the header bytes by `genesis_vector_chipnet_header_bytes`
 (`lib/shares/bch_genesis.rs:369`).
 
 The genesis tag in the protocol string is the first 8 hex characters of the
 genesis share hash in display order (`genesis_tag`,
-`lib/node/behaviour/request_response.rs:47`; `GENESIS_TAG_LEN = 8`,
+`lib/node/behaviour/request_response.rs:48`; `GENESIS_TAG_LEN = 8`,
 line 40; [01](01-transport-and-handshake.md)). It is not the Bitcoin Cash
 genesis hash.
 
@@ -607,7 +607,7 @@ production nodes.
 | `MAX_MERGE_MINING_TREE_HEIGHT` | 16 | `lib/shares/merge_mining.rs:53` |
 | `SHARE_VALUE` | 1 share unit, 100,000,000 base units | `lib/shares/transactions/coinbase.rs:13` |
 | `MINI_ANCHOR_TARGET` | `0x1c384bd7` | `lib/shares/bch_genesis.rs:34` |
-| `GENESIS_TAG_LEN` | 8 | `lib/node/behaviour/request_response.rs:40` |
+| `GENESIS_TAG_LEN` | 8 | `lib/node/behaviour/request_response.rs:41` |
 
 ## Open questions
 
@@ -622,8 +622,10 @@ production nodes.
   the share's whole credit stays with its payee (`cuts_of`,
   `lib/accounting/payout/sharechain_pplns/pplns_window.rs:1377`). A port
   MUST do the same.
-- `bits` and `wanted_bits` in non-canonical compact form: a port MUST
-  accept them, compare them by decoded value where
-  [04](04-difficulty.md) compares targets, and by exact `u32` where it
-  compares encodings. A port MUST write canonical forms. Refusing them is a
-  share-chain rule change ([#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261)).
+- `bits` and `wanted_bits` in non-canonical compact form, or decoding to
+  target 0: a port MUST refuse them, at the band check
+  ([04](04-difficulty.md) section 3.3, rule tag `compact-canonical`,
+  [#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261)).
+  The header still decodes: the refusal is a validation outcome (Drop at
+  block receipt, batch refused at header sync, `Consensus` in full
+  validation), not a decoding error. A port MUST write canonical forms.

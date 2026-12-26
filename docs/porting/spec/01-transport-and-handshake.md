@@ -72,9 +72,9 @@ All parts are ASCII. There is no trailing newline or terminator; the Noise
 prologue is exactly these bytes (`lib/node/mod.rs:371`,
 `network_protocol.as_bytes()`).
 
-Built by `network_prologue` (`lib/node/behaviour/request_response.rs:220`),
-`request_response_protocol_string` (`:244`) and `kad_protocol_string`
-(`:263`), all through `share_chain_segment` (`:120`).
+Built by `network_prologue` (`lib/node/behaviour/request_response.rs:221`),
+`request_response_protocol_string` (`:245`) and `kad_protocol_string`
+(`:264`), all through `share_chain_segment` (`:121`).
 
 ### 2.2 Network segment
 
@@ -98,7 +98,7 @@ Chipnet and scalenet share the segment `test`; their genesis tags differ.
 The genesis tag is the first 8 characters of the share chain's genesis
 share hash written in display order (byte-reversed, lowercase hex, as
 explorers show hashes): `GENESIS_TAG_LEN = 8` and `genesis_tag`
-(`lib/node/behaviour/request_response.rs:40`, `:47`). The genesis share is
+(`lib/node/behaviour/request_response.rs:41`, `:48`). The genesis share is
 `bch_genesis::build` for the network (`lib/shares/bch_genesis.rs:65`;
 [03](03-share-format.md)). It is the share genesis, not the Bitcoin Cash
 genesis block.
@@ -116,8 +116,8 @@ all four hashes and tags); it MUST NOT use the Bitcoin Cash genesis block hash.
 
 ### 2.4 Rule tag and message tag
 
-The rule tag is 23 segments joined by `/`, in this order
-(`share_chain_rule_tag`, `lib/node/behaviour/request_response.rs:68`-`79`).
+The rule tag is 25 segments joined by `/`, in this order
+(`share_chain_rule_tag`, `lib/node/behaviour/request_response.rs:69`-`80`).
 Each segment is built from the constants of its rule, so a rule change
 changes the string.
 
@@ -146,13 +146,15 @@ changes the string.
 | 21 | `weak4-640-100-48-256-320-64-4096-64-32-summary` | `BCH_WEAK_SHARE_RULE_TAG` | `lib/shares/weak.rs:149` |
 | 22 | `own-work` | `BCH_OWN_WORK_RULE_TAG` | `lib/store/organise/organise_header.rs:21` |
 | 23 | `found-block-on-chain` | `BCH_FOUND_BLOCK_RULE_TAG` | `lib/accounting/payout/sharechain_pplns/pplns_window.rs:514` |
+| 24 | `compact-canonical` | `BCH_CANONICAL_COMPACT_RULE_TAG` | `lib/shares/canonical_compact.rs:35` |
+| 25 | `uncles-valid` | `BCH_UNCLES_VALID_RULE_TAG` | `lib/shares/validation/uncles_valid.rs:44` |
 
 The four computed segments (5, 10, 11, 12) evaluate to the values shown at
 this commit; `test_bitcoin_cash_protocol_string_carries_the_payout_rule`
-(`lib/node/behaviour/request_response.rs:536`) pins the whole string.
+(`lib/node/behaviour/request_response.rs:537`) pins the whole string.
 
 The message tag is `weak-by-hash/without-payouts/headers-resume`
-(`BCH_MESSAGES_TAG`, `lib/node/behaviour/request_response.rs:116`). It names
+(`BCH_MESSAGES_TAG`, `lib/node/behaviour/request_response.rs:117`). It names
 the P2P messages a Bitcoin Cash node speaks beyond upstream's. It is not a
 share-chain rule, but two nodes that cannot read each other's messages MUST
 NOT peer, so it is part of every string.
@@ -164,33 +166,33 @@ constant is only safe when the constant and the format are copied exactly.
 
 | Use | String | Source |
 |---|---|---|
-| Noise prologue | `<prefix>/1.0.0` | `network_prologue`, `lib/node/behaviour/request_response.rs:220`; `lib/node/mod.rs:332`, `:371` |
+| Noise prologue | `<prefix>/1.0.0` | `network_prologue`, `lib/node/behaviour/request_response.rs:221`; `lib/node/mod.rs:332`, `:371` |
 | Identify protocol version | `<prefix>/1.0.0` (the prologue) | `lib/node/behaviour/mod.rs:88` |
-| Request-response | `<prefix>/1.1.0` | `request_response_protocol_string`, `:244`; `protocol_versions`, `:178` |
-| Kademlia | `<prefix>/kad/1.0.0` | `kad_protocol_string`, `:263` |
+| Request-response | `<prefix>/1.1.0` | `request_response_protocol_string`, `:245`; `protocol_versions`, `:179` |
+| Kademlia | `<prefix>/kad/1.0.0` | `kad_protocol_string`, `:264` |
 
 The prologue's `1.0.0` is fixed. It does not follow the request-response
 version, because Noise needs byte-identical prologues and a change would
 stop old and new nodes from connecting at all
-(`lib/node/behaviour/request_response.rs:214`-`219`).
+(`lib/node/behaviour/request_response.rs:215`-`220`).
 
 A Bitcoin Cash node offers request-response version 1.1.0 only
-(`protocol_versions`, `lib/node/behaviour/request_response.rs:181`). It
+(`protocol_versions`, `lib/node/behaviour/request_response.rs:182`). It
 neither offers nor accepts `<prefix>/1.0.0` as a request-response protocol.
 A compatible peer MUST offer and accept `<prefix>/1.1.0`, and MUST use the
 1.1.0 message layouts of [02](02-wire-messages.md).
 
-The chipnet prologue at this commit, 474 bytes (genesis tag from section
-2.3, the rest from the test at `lib/node/behaviour/request_response.rs:545`):
+The chipnet prologue at this commit, 505 bytes (genesis tag from section
+2.3, the rest from the test at `lib/node/behaviour/request_response.rs:546`):
 
 ```text
-/p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/weak-by-hash/without-payouts/headers-resume/1.0.0
+/p2pool/test/ebfe6801/pplns-k3-m100/asert-parent/trade-htlc/payout-holder/payout-hybrid-t3072-f500-r1to3-z8-cov1/cuts-per-share/uncle-once/body-1000000-204800/payee-p2pkh-p2sh20-p2sh32/merkle32/depths-m100/sigchecks3000-1452/no-segwit/weight-work/mm2-roots-asert8-ticks/version-vote/bch-prev-1off-ticks/genesis-last-resort/band-c64/levels-546x2-k1/weak4-640-100-48-256-320-64-4096-64-32-summary/own-work/found-block-on-chain/compact-canonical/uncles-valid/weak-by-hash/without-payouts/headers-resume/1.0.0
 ```
 
 The request-response string is the same with `/1.1.0` at the end, and the
 Kademlia string the same with `/kad/1.0.0`
 (`test_bitcoin_cash_kad_protocol_string_carries_the_payout_rule`,
-`lib/node/behaviour/request_response.rs:1193`).
+`lib/node/behaviour/request_response.rs:1237`).
 
 ### 2.6 Matching
 
@@ -299,7 +301,7 @@ and MAY support Kademlia.
 - The reference Bitcoin Cash node negotiates each outbound stream with
   multistream-select "V1 lazy": it sends its protocol proposal and the
   request together, without waiting for the remote's confirmation
-  (`substream_negotiation`, `lib/node/behaviour/request_response.rs:195`-`199`;
+  (`substream_negotiation`, `lib/node/behaviour/request_response.rs:196`-`200`;
   `lib/node/mod.rs:417`-`420`). A compatible peer MUST accept a request that
   arrives in the same flight as the protocol proposal. It MAY negotiate its
   own outbound streams either way.

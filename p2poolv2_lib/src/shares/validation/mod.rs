@@ -2333,6 +2333,7 @@ impl ShareValidator for DefaultShareValidator {
         chain_store_handle: &ChainStoreHandle,
         pplns_window: Arc<RwLock<PplnsWindow>>,
     ) -> Result<(), ValidationError> {
+        self.validate_uncles_valid(&share.header, chain_store_handle)?;
         self.validate_timestamp(share, chain_store_handle, self.time_provider.as_ref())?;
         self.validate_bitcoin_coinbase(share, chain_store_handle, Arc::clone(&pplns_window))?;
         self.validate_carried_weak_coinbases(share, chain_store_handle, &pplns_window)?;
@@ -2512,6 +2513,8 @@ mockall::mock! {
         ) -> Result<Transaction, ValidationError>;
     }
 }
+
+pub mod uncles_valid;
 
 #[cfg(test)]
 mod tests {

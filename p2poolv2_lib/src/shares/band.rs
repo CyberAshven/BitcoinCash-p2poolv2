@@ -31,8 +31,8 @@
 //! blocks P2Pool finds stay ordinary Bitcoin Cash blocks.
 
 use crate::pool_difficulty::{U512, target_to_u512, u512_to_target};
-use crate::shares::share_block::ShareHeader;
 use crate::shares::weak::next_weak_ratio;
+use crate::shares::{canonical_compact::is_canonical_compact, share_block::ShareHeader};
 use bitcoin::{CompactTarget, Target, Work};
 use std::fmt;
 
@@ -179,6 +179,12 @@ pub enum BandError {
     /// The share's weak ratio is not one step from its parent's
     /// (`shares::weak::next_weak_ratio`).
     WeakRatio { declared: u32, expected: u32 },
+    /// The share's `bits` are not the canonical compact form of a target
+    /// above zero (`shares::canonical_compact`).
+    NonCanonicalBits { bits: u32 },
+    /// The share's `wanted_bits` are not the canonical compact form of a
+    /// target above zero (`shares::canonical_compact`).
+    NonCanonicalWantedBits { wanted_bits: u32 },
 }
 
 impl fmt::Display for BandError {
@@ -204,6 +210,14 @@ impl fmt::Display for BandError {
                 formatter,
                 "weak ratio {declared} is not one step from the parent's, which gives {expected}"
             ),
+            BandError::NonCanonicalBits { bits } => write!(
+                formatter,
+                "bits {bits:#010x} are not the canonical compact form of a target above zero"
+            ),
+            BandError::NonCanonicalWantedBits { wanted_bits } => write!(
+                formatter,
+                "wanted bits {wanted_bits:#010x} are not the canonical compact form of a target above zero"
+            ),
         }
     }
 }
@@ -219,10 +233,13 @@ impl std::error::Error for BandError {}
 /// band. The bounds compare exact 256-bit targets, the lower one as
 /// `T * band_cap >= T_asert * 1024`.
 ///
-/// The target the share's node wanted, `wanted_bits`, is a signal only and
-/// makes no share invalid: harder than the cap allows it moves the next
-/// share's cap up, and easier than the share's own target it asks for an
-/// easier weak target (`shares::weak::weak_share_asks`).
+/// `bits` and `wanted_bits` must each be the canonical compact form of a
+/// target above zero (`shares::canonical_compact::is_canonical_compact`,
+/// `BCH_CANONICAL_COMPACT_RULE_TAG`), checked first. Beyond its form, the
+/// target the share's node wanted, `wanted_bits`, is a signal only and makes
+/// no share invalid: harder than the cap allows it moves the next share's
+/// cap up, and easier than the share's own target it asks for an easier
+/// weak target (`shares::weak::weak_share_asks`).
 ///
 /// The share's weak ratio, the second state each Bitcoin Cash share carries
 /// from its parent's header, must likewise be one step from the parent's
@@ -234,7 +251,15 @@ pub fn check_share_band(header: &ShareHeader, parent: &ParentBand) -> Result<(),
         next_weak_ratio(parent.weak_ratio, parent.weak_count, parent.weak_asking);
     let minimum = target_to_u512(Target::from_compact(header.asert_bits));
     let target = target_to_u512(Target::from_compact(header.bits));
-    if header.weak_ratio != expected_weak_ratio {
+    if !is_canonical_compact(header.bits) {
+        Err(BandError::NonCanonicalBits {
+            bits: header.bits.to_consensus(),
+        })
+    } else if !is_canonical_compact(header.wanted_bits) {
+        Err(BandError::NonCanonicalWantedBits {
+            wanted_bits: header.wanted_bits.to_consensus(),
+        })
+    } else if header.weak_ratio != expected_weak_ratio {
         Err(BandError::WeakRatio {
             declared: header.weak_ratio,
             expected: expected_weak_ratio,
@@ -759,6 +784,144 @@ mod tests {
                 declared: 4104,
                 expected: 4096,
             })
+        );
+    }
+
+    /// `0x1d004000` is the minimum `0x1c400000` by value, written one byte
+    /// off. Compared by value it lay inside the band, yet was not "at the
+    /// minimum", which compares forms; it is refused before the band.
+    #[test]
+    fn bits_at_the_minimum_written_one_byte_off_are_refused() {
+        let parent = ParentBand {
+            bits: CompactTarget::from_consensus(MINIMUM),
+            asert_bits: CompactTarget::from_consensus(MINIMUM),
+            wanted_bits: CompactTarget::from_consensus(MINIMUM),
+            band_cap: 4104,
+            weak_ratio: WEAK_RATIO_MAX,
+            weak_count: 0,
+            weak_asking: 0,
+        };
+        let header = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+            .bits(CompactTarget::from_consensus(0x1d00_4000))
+            .band(
+                CompactTarget::from_consensus(MINIMUM),
+                CompactTarget::from_consensus(MINIMUM),
+                4096,
+            )
+            .build()
+            .header;
+
+        assert_eq!(
+            check_share_band(&header, &parent),
+            Err(BandError::NonCanonicalBits { bits: 0x1d00_4000 })
+        );
+    }
+
+    /// `wanted_bits` with the sign bit set decoded to target 0, whose work
+    /// counted as wanting `C_MAX`; it is refused. One mantissa step below,
+    /// the largest mantissa without the sign bit, is canonical and inside
+    /// the band (an easier target, which asks).
+    #[test]
+    fn wanted_bits_with_the_sign_bit_are_refused() {
+        let parent = ParentBand {
+            bits: CompactTarget::from_consensus(MINIMUM),
+            asert_bits: CompactTarget::from_consensus(MINIMUM),
+            wanted_bits: CompactTarget::from_consensus(MINIMUM),
+            band_cap: 4104,
+            weak_ratio: WEAK_RATIO_MAX,
+            weak_count: 0,
+            weak_asking: 0,
+        };
+        let sign_bit = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+            .bits(CompactTarget::from_consensus(MINIMUM))
+            .band(
+                CompactTarget::from_consensus(MINIMUM),
+                CompactTarget::from_consensus(0x1c80_0000),
+                4096,
+            )
+            .build()
+            .header;
+        let largest_mantissa = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+            .bits(CompactTarget::from_consensus(MINIMUM))
+            .band(
+                CompactTarget::from_consensus(MINIMUM),
+                CompactTarget::from_consensus(0x1c7f_ffff),
+                4096,
+            )
+            .build()
+            .header;
+
+        assert_eq!(
+            check_share_band(&sign_bit, &parent),
+            Err(BandError::NonCanonicalWantedBits {
+                wanted_bits: 0x1c80_0000
+            })
+        );
+        assert_eq!(check_share_band(&largest_mantissa, &parent), Ok(()));
+    }
+
+    /// `wanted_bits` equal to the share's own target by value but written
+    /// one byte off are refused.
+    #[test]
+    fn wanted_bits_written_one_byte_off_are_refused() {
+        let parent = ParentBand {
+            bits: CompactTarget::from_consensus(MINIMUM),
+            asert_bits: CompactTarget::from_consensus(MINIMUM),
+            wanted_bits: CompactTarget::from_consensus(MINIMUM),
+            band_cap: 4104,
+            weak_ratio: WEAK_RATIO_MAX,
+            weak_count: 0,
+            weak_asking: 0,
+        };
+        let header = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+            .bits(CompactTarget::from_consensus(MINIMUM))
+            .band(
+                CompactTarget::from_consensus(MINIMUM),
+                CompactTarget::from_consensus(0x1d00_4000),
+                4096,
+            )
+            .build()
+            .header;
+
+        assert_eq!(
+            check_share_band(&header, &parent),
+            Err(BandError::NonCanonicalWantedBits {
+                wanted_bits: 0x1d00_4000
+            })
+        );
+    }
+
+    /// `wanted_bits` of zero decode to target 0 like the sign bit and are
+    /// refused.
+    #[test]
+    fn zero_wanted_bits_are_refused() {
+        let parent = ParentBand {
+            bits: CompactTarget::from_consensus(MINIMUM),
+            asert_bits: CompactTarget::from_consensus(MINIMUM),
+            wanted_bits: CompactTarget::from_consensus(MINIMUM),
+            band_cap: 4104,
+            weak_ratio: WEAK_RATIO_MAX,
+            weak_count: 0,
+            weak_asking: 0,
+        };
+        let header = TestShareBlockBuilder::new()
+            .share_owner(ShareOwner::CashP2pkh([0x11; 20]))
+            .bits(CompactTarget::from_consensus(MINIMUM))
+            .band(
+                CompactTarget::from_consensus(MINIMUM),
+                CompactTarget::from_consensus(0),
+                4096,
+            )
+            .build()
+            .header;
+
+        assert_eq!(
+            check_share_band(&header, &parent),
+            Err(BandError::NonCanonicalWantedBits { wanted_bits: 0 })
         );
     }
 

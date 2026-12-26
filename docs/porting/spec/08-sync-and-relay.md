@@ -160,7 +160,7 @@ A decoder accepts up to `MAX_HEADERS_IN_RESPONSE + MAX_BLOCKS_PER_HEIGHT`,
 620, headers and as many distinct branches (`lib/node/messages.rs:40`,
 `MAX_SHARE_HEADER_BATCH_LENGTH`; `lib/store/dag_store.rs:45`,
 `MAX_BLOCKS_PER_HEIGHT`), the slack a protocol 1.0.0 server may overshoot
-by. Bitcoin Cash peers speak 1.1.0 only (`lib/node/behaviour/request_response.rs:181`)
+by. Bitcoin Cash peers speak 1.1.0 only (`lib/node/behaviour/request_response.rs:182`)
 and a 1.1.0 server never overshoots.
 
 ### 4.3 Serving `GetShareHeaders` (protocol 1.1.0)

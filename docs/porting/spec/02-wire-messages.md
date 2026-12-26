@@ -54,7 +54,7 @@ There is no network magic and no command string; the first payload byte is
 the message discriminant. Built by `RawMessage::new_with_version` and its
 encoder (`lib/node/messages.rs:276`-`294`, `:1061`-`1071`); read by
 `ConsensusCodec::read_message`
-(`lib/node/behaviour/request_response.rs:315`-`365`).
+(`lib/node/behaviour/request_response.rs:316`-`366`).
 
 A receiver MUST, in this order:
 
@@ -62,12 +62,12 @@ A receiver MUST, in this order:
 2. Refuse the frame if `payload_len` exceeds `MAX_P2P_MESSAGE_SIZE`,
    2,195,456 bytes (2,144 KiB), before allocating or reading the payload
    (`lib/node/messages.rs:35`; check at
-   `lib/node/behaviour/request_response.rs:339`-`345`).
+   `lib/node/behaviour/request_response.rs:340`-`346`).
 3. Read exactly `payload_len` bytes.
 4. Refuse the frame if the checksum does not match
-   (`lib/node/behaviour/request_response.rs:351`-`359`).
+   (`lib/node/behaviour/request_response.rs:352`-`360`).
 5. Decode the payload as in this section, refusing it on any decoding error
-   or failed decoding check (`:361`-`362`).
+   or failed decoding check (`:362`-`363`).
 
 A sender MUST NOT send a frame whose payload is larger than
 `MAX_P2P_MESSAGE_SIZE`. The reference encoder does not check this on send
@@ -564,7 +564,7 @@ decoder refuses the bytes for the reason given. Hashes in the inputs are in
 display order, as the tests write them; on the wire they are reversed.
 
 A Bitcoin Cash node offers protocol version 1.1.0 alone (`protocol_versions`,
-`lib/node/behaviour/request_response.rs:178`-`182`), so on Bitcoin Cash the
+`lib/node/behaviour/request_response.rs:179`-`183`), so on Bitcoin Cash the
 `GetShareHeaders` resume presence byte is always on the wire. The 1.0.0
 vector below is Bitcoin only.
 

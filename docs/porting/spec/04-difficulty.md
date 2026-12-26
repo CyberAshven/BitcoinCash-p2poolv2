@@ -57,9 +57,10 @@ input:
 | `e > 34` | the shift wraps modulo 256 (`U256::wrapping_shl`, `src/pow.rs:857`) | overflow flag |
 | Mantissa 0 | target 0 | 0 |
 
-A target of 0 can never be met. It still flows through the rules: work
-(1.4) treats it as the hardest target, and the band (section 3) refuses a
-share whose `bits` decode to it.
+A target of 0 can never be met. Work (1.4) treats it as the hardest target.
+The band check (section 3.3) refuses a share whose `bits` or `wanted_bits`
+decode to it, and every other form this decoder reads differently from
+BCHN, as not canonical (1.5).
 
 ### 1.3 Compact encode
 
@@ -111,41 +112,60 @@ in each place:
 | `asert_bits` equals the ASERT result | compact `u32` equality | `validate_with_pool_difficulty`, `lib/shares/validation/mod.rs:2108` (the check at line 2131) |
 | A weak share's `bits` equals its `asert_bits` | compact `u32` equality | `validate_weak_share_header_for_target`, `lib/shares/validation/weak_shares.rs:463` |
 | Is a share mined at its minimum (`is_at_minimum`) | compact `u32` equality | `lib/shares/weak.rs:323` |
+| `bits` and `wanted_bits` are canonical | decode, then re-encode, compared as compact `u32` | `is_canonical_compact`, `lib/shares/canonical_compact.rs:45`; section 3.3 |
 | Band bounds, `wanted_bits` signals | decoded 256-bit targets | section 3 |
 | Weak target, asking | exact 256-bit targets, never compact | section 4 |
 | Proof of work | decoded target | 1.1 |
 
 Because of the first row, `asert_bits` is always a canonical encoder output,
-and so is every anchor ASERT reads. `bits` and `wanted_bits` are only
-compared by value, so a non-canonical form with the same value
-(`0x1d004000` decodes to the same target as `0x1c400000`) passes the band.
-It is not "at the minimum", though, under the second and third rows.
+and so is every anchor ASERT reads. `bits` and `wanted_bits` MUST each be
+canonical too (rule tag `compact-canonical`,
+`BCH_CANONICAL_COMPACT_RULE_TAG`, `lib/shares/canonical_compact.rs:35`):
+
+```text
+is_canonical(c: u32) -> bool:
+    t = decode_compact(c)                  # 1.2
+    return t != 0 and encode_compact(t) == c   # 1.3
+```
+
+A form passing it is one BCHN's `SetCompact` reads without its negative or
+overflow flag, written the one way `GetCompact` writes it. It refuses a
+set sign bit (`0x1c800000`), the shifted sign bit of `0x01800000`,
+exponents above the target's size (`0x2300ffff`), a zero target
+(`0x00000000`), and a target written one byte off (`0x1d004000` for
+`0x1c400000`, `0x1e000080` for `0x1d008000`). With every form canonical,
+value equality and `u32` equality agree, so a share whose `bits` equals its
+minimum by value is "at the minimum" under the second and third rows.
 
 ### 1.6 Vectors
 
 Each row is asserted by a reference test and published for porters in
 `docs/porting/vectors/difficulty.json`. The compact rows are under
 `compact`, named by the compact value's 8 hex digits, and each is asserted by
-`difficulty_vector_compact_<name>` (`lib/pool_difficulty.rs:1347` to
-`:1486`): `Target::from_compact` gives the decoded target and
-`Target::to_compact_lossy` the re-encoded value. The work rows are under
+`difficulty_vector_compact_<name>` (`lib/pool_difficulty.rs:1348` to
+`:1582`): `Target::from_compact` gives the decoded target,
+`Target::to_compact_lossy` the re-encoded value, and `is_canonical_compact`
+the canonical flag (1.5). The work rows are under
 `work`, asserted by `difficulty_vector_work_<name>` through `target_work`
 (`lib/shares/weak.rs:1355` to `:1382`).
 
-| Compact | Decoded target | Re-encoded |
-|---|---|---|
-| `0x1c384bd7` | `0x384bd7 << 200` | `0x1c384bd7` |
-| `0x1d00ffff` | `0xffff << 208` | `0x1d00ffff` |
-| `0x1c400000` | `0x400000 << 200` (`2^222`) | `0x1c400000` |
-| `0x1d004000` | `0x4000 << 208` (`2^222`) | `0x1c400000` |
-| `0x04923456` | 0 (sign bit) | - |
-| `0x01003456` | 0 | - |
-| `0x01123456` | `0x12` | `0x01120000` |
-| `0x02123456` | `0x1234` | `0x02123400` |
-| `0x03123456` | `0x123456` | `0x03123456` |
-| `0x04123456` | `0x12345600` | `0x04123456` |
-| `0x01800000` | `0x80` | `0x02008000` |
-| `0x05009234` | `0x92340000` | `0x05009234` |
+| Compact | Decoded target | Re-encoded | Canonical |
+|---|---|---|---|
+| `0x1c384bd7` | `0x384bd7 << 200` | `0x1c384bd7` | yes |
+| `0x1d00ffff` | `0xffff << 208` | `0x1d00ffff` | yes |
+| `0x1c400000` | `0x400000 << 200` (`2^222`) | `0x1c400000` | yes |
+| `0x1d004000` | `0x4000 << 208` (`2^222`) | `0x1c400000` | no |
+| `0x04923456` | 0 (sign bit) | - | no |
+| `0x01003456` | 0 | - | no |
+| `0x01123456` | `0x12` | `0x01120000` | no |
+| `0x02123456` | `0x1234` | `0x02123400` | no |
+| `0x03123456` | `0x123456` | `0x03123456` | yes |
+| `0x04123456` | `0x12345600` | `0x04123456` | yes |
+| `0x01800000` | `0x80` | `0x02008000` | no |
+| `0x05009234` | `0x92340000` | `0x05009234` | yes |
+| `0x1d008000` | `0x8000 << 208` (`2^223`) | `0x1d008000` | yes |
+| `0x1e000080` | `0x80 << 216` (`2^223`) | `0x1d008000` | no |
+| `0x00000000` | 0 | - | no |
 
 | Target | `work` |
 |---|---|
@@ -301,22 +321,22 @@ which returns `0x1b4188f5` for these anchors.
 
 | Test (line) | anchor | td | hd | clamp | Result |
 |---|---|---|---|---|---|
-| `test_asert_on_schedule_returns_anchor_target` (525) | `0x1b4188f5` | 10 | 0 | `0x1b4188f5` | `0x1b4188f5` |
-| `test_asert_on_schedule_height_1` (535) | `0x1b4188f5` | 20 | 1 | `0x1b4188f5` | `0x1b4188f5` |
-| `test_asert_on_schedule_height_60` (543) | `0x1b4188f5` | 610 | 60 | `0x1b4188f5` | `0x1b4188f5` |
-| `test_asert_on_schedule_below_max_anchor` (551) | `0x1a4188f5` | 10 | 0 | `0x1b4188f5` | `0x1a4188f5` |
-| `test_asert_large_positive_time_delta_clamps_to_max` (864) | `0x1b4188f5` | 72393399 | 3033 | `0x1b4188f5` | `0x1b4188f5` |
-| `parent_anchor_keeps_the_parent_target_when_the_parent_is_on_schedule` (1048) | `0x1a4188f5` | 10 | 0 | `0x1b384bd7` | `0x1a4188f5` |
-| `parent_anchor_clamps_a_slow_mini_parent_to_the_mini_ceiling` (1107) | `0x1c2a0000` | 4000 | 0 | `0x1c384bd7` | `0x1c384bd7` |
+| `test_asert_on_schedule_returns_anchor_target` (526) | `0x1b4188f5` | 10 | 0 | `0x1b4188f5` | `0x1b4188f5` |
+| `test_asert_on_schedule_height_1` (536) | `0x1b4188f5` | 20 | 1 | `0x1b4188f5` | `0x1b4188f5` |
+| `test_asert_on_schedule_height_60` (544) | `0x1b4188f5` | 610 | 60 | `0x1b4188f5` | `0x1b4188f5` |
+| `test_asert_on_schedule_below_max_anchor` (552) | `0x1a4188f5` | 10 | 0 | `0x1b4188f5` | `0x1a4188f5` |
+| `test_asert_large_positive_time_delta_clamps_to_max` (865) | `0x1b4188f5` | 72393399 | 3033 | `0x1b4188f5` | `0x1b4188f5` |
+| `parent_anchor_keeps_the_parent_target_when_the_parent_is_on_schedule` (1049) | `0x1a4188f5` | 10 | 0 | `0x1b384bd7` | `0x1a4188f5` |
+| `parent_anchor_clamps_a_slow_mini_parent_to_the_mini_ceiling` (1108) | `0x1c2a0000` | 4000 | 0 | `0x1c384bd7` | `0x1c384bd7` |
 
 Other tests in the same file pin properties rather than values:
 
-- `parent_anchor_doubles_the_target_after_a_half_life_late_parent` (1066):
+- `parent_anchor_doubles_the_target_after_a_half_life_late_parent` (1067):
   anchor `0x1a4188f5` with `td = 610` gives a result in
   `(2T - 2T/1024, 2T]`, where `T = decode(0x1a4188f5)`.
-- `parent_anchor_gives_the_first_share_the_genesis_anchor_target` (1092):
+- `parent_anchor_gives_the_first_share_the_genesis_anchor_target` (1093):
   the first share's minimum is the same under both anchor rules.
-- `public_asert_with_production_constants_is_the_parent_anchor_rule` (1129):
+- `public_asert_with_production_constants_is_the_parent_anchor_rule` (1130):
   the public function with production constants is the Bitcoin Cash rule.
 
 The following vectors use `hd = 0`, halflife 600, ideal 10 and clamp
@@ -324,11 +344,11 @@ The following vectors use `hd = 0`, halflife 600, ideal 10 and clamp
 porters in `docs/porting/vectors/difficulty.json` under
 `share_asert.vectors`, named `anchor_<anchor>_td_<td>` (`td_minus_<n>` for a
 negative `td`). Each Result is asserted by `difficulty_vector_asert_<name>`
-(`lib/pool_difficulty.rs:1521` to `:1922`), which runs the vector through the
+(`lib/pool_difficulty.rs:1619` to `:2020`), which runs the vector through the
 Bitcoin Cash parent-anchor rule, `PoolDifficulty::calculate_target_clamped`
 with `Chain::BitcoinCash`; `difficulty_vector_asert_constants_are_the_bitcoin_cash_rules`
-(`:1502`) checks the shared arguments against the production constants and
-the chain's ceiling, and the `td = 0` test (`:1544`) also checks that the
+(`:1600`) checks the shared arguments against the production constants and
+the chain's ceiling, and the `td = 0` test (`:1642`) also checks that the
 first share after each network's genesis share gets `0x1c37a6cc`. The
 exponent, shifts, rem and factor columns are the intermediate values of 2.3
 for debugging a port; the code does not expose them and no test asserts
@@ -398,36 +418,39 @@ next_band_cap(p) =
 
 ### 3.3 The band check
 
-This is `check_share_band` (`lib/shares/band.rs:231`), run on every Bitcoin
+This is `check_share_band` (`lib/shares/band.rs:248`), run on every Bitcoin
 Cash share and weak share after the `asert_bits` check of 2.5. The checks
 run in this order, and the first failure decides the error:
 
 | # | Condition that MUST hold | Error |
 |---|---|---|
-| 1 | `weak_ratio == next_weak_ratio(parent.weak_ratio, parent.weak_count, parent.weak_asking)` (4.3) | `WeakRatio` |
-| 2 | `band_cap == next_band_cap(parent)` | `BandCap` |
-| 3 | `decode(bits) <= decode(asert_bits)` | `EasierThanMinimum` |
-| 4 | `decode(bits) * band_cap >= decode(asert_bits) * 1024`, in u512, using the share's own `band_cap` | `HarderThanCap` |
+| 1 | `is_canonical(bits)` (1.5) | `NonCanonicalBits` |
+| 2 | `is_canonical(wanted_bits)` (1.5) | `NonCanonicalWantedBits` |
+| 3 | `weak_ratio == next_weak_ratio(parent.weak_ratio, parent.weak_count, parent.weak_asking)` (4.3) | `WeakRatio` |
+| 4 | `band_cap == next_band_cap(parent)` | `BandCap` |
+| 5 | `decode(bits) <= decode(asert_bits)` | `EasierThanMinimum` |
+| 6 | `decode(bits) * band_cap >= decode(asert_bits) * 1024`, in u512, using the share's own `band_cap` | `HarderThanCap` |
 
-`wanted_bits` is never checked against anything. It only feeds the next
-share's cap (3.2) and the asking signal (4.4).
+Rows 1 and 2 are the `compact-canonical` rule; they need no parent. Beyond
+its form, `wanted_bits` is never checked against anything. It only feeds
+the next share's cap (3.2) and the asking signal (4.4).
 
 ### 3.4 Job targets (node policy, not consensus)
 
 To mine at `m / 1024` times the minimum's work, a node SHOULD do the
-following (`heavier_job_band`, `lib/shares/band.rs:284`):
+following (`heavier_job_band`, `lib/shares/band.rs:309`):
 
 - Set `bits = target_at_multiple(asert_bits, clamp(m, 1024, band_cap))`.
 - Set `wanted_bits` to the harder of `target_at_multiple(asert_bits, m)` and
   `bits` when `m` exceeds the cap. Otherwise set it to `bits`.
 
-`target_at_multiple` (line 301) works as follows:
+`target_at_multiple` (line 326) works as follows:
 
 1. It takes `ceil(T_asert * 1024 / m)`.
-2. `compact_at_or_above` (line 310) then picks the easiest compact value
+2. `compact_at_or_above` (line 335) then picks the easiest compact value
    whose decoded target is at least that. This is the truncating encoder's
    output, moved one mantissa step up when encoding lost precision.
-3. `next_compact_up` (line 323) carries a mantissa of `0x7fffff` into the
+3. `next_compact_up` (line 348) carries a mantissa of `0x7fffff` into the
    exponent as `0x008000`.
 
 The resulting target always stays inside the band.
@@ -435,7 +458,7 @@ The resulting target always stays inside the band.
 ### 3.5 Vectors
 
 These are asserted by unit tests in `lib/shares/band.rs`. Test constants
-(line 401):
+(line 426):
 
 - `MINIMUM = 0x1c400000`
 - `MINIMUM/2 = 0x1c200000`
@@ -448,33 +471,37 @@ In every case the parent's `asert_bits` is `MINIMUM`.
 
 | Test (line) | Parent `band_cap` | Parent `wanted_bits` | Expected |
 |---|---|---|---|
-| `a_genesis_parent_gives_a_band_of_one` (416) | 1024 | `MINIMUM` | 1024 |
-| `a_parent_that_wanted_no_more_pulls_the_cap_down_one_step` (431) | 2048 | `MINIMUM/2` | 2044 |
-| `a_parent_that_wanted_more_pushes_the_cap_up_by_the_work_it_wanted` (447) | 4096 | `MINIMUM/8` | 4160 (`u = 8`) |
-| `a_parent_held_at_the_minimum_counts_the_work_it_wanted` (464) | 1024 | `MINIMUM/2` | 1028 (`u = 2`) |
-| `the_work_multiple_is_at_most_c_max` (481) | 2048 | `FAR_HARDER` | 2304 (`u = 64`) |
-| `the_work_multiple_rounds_down` (497) | 2048 | `0x1c199999` (2/5) | 2056 (`u = 2`) |
-| `the_cap_stops_at_c_max` (515) | 65536 | harder | 65536 |
-| `the_cap_never_falls_below_one` (530) | 1024 | `MINIMUM` | 1024 |
-| `a_minority_wanting_thirty_times_the_work_opens_a_band_of_one` (549) | 1024 | `0x1c022222` (1/30) | 1084, then 1066 after nine shares that wanted no more |
-| `a_parent_that_wanted_an_easier_target_did_not_want_more` (807) | 4096 | easier than its target | 4088 |
+| `a_genesis_parent_gives_a_band_of_one` (441) | 1024 | `MINIMUM` | 1024 |
+| `a_parent_that_wanted_no_more_pulls_the_cap_down_one_step` (456) | 2048 | `MINIMUM/2` | 2044 |
+| `a_parent_that_wanted_more_pushes_the_cap_up_by_the_work_it_wanted` (472) | 4096 | `MINIMUM/8` | 4160 (`u = 8`) |
+| `a_parent_held_at_the_minimum_counts_the_work_it_wanted` (489) | 1024 | `MINIMUM/2` | 1028 (`u = 2`) |
+| `the_work_multiple_is_at_most_c_max` (506) | 2048 | `FAR_HARDER` | 2304 (`u = 64`) |
+| `the_work_multiple_rounds_down` (522) | 2048 | `0x1c199999` (2/5) | 2056 (`u = 2`) |
+| `the_cap_stops_at_c_max` (540) | 65536 | harder | 65536 |
+| `the_cap_never_falls_below_one` (555) | 1024 | `MINIMUM` | 1024 |
+| `a_minority_wanting_thirty_times_the_work_opens_a_band_of_one` (574) | 1024 | `0x1c022222` (1/30) | 1084, then 1066 after nine shares that wanted no more |
+| `a_parent_that_wanted_an_easier_target_did_not_want_more` (970) | 4096 | easier than its target | 4088 |
 
 The next table checks shares against a parent with cap 4104, so the share's
 cap is 4096 and `asert_bits = MINIMUM`:
 
 | Test (line) | Share `bits` | Result |
 |---|---|---|
-| `a_share_at_the_minimum_is_inside_the_band` (588) | `MINIMUM` | valid |
-| `a_share_at_the_cap_is_inside_the_band` (615) | `MINIMUM/4` | valid |
-| `a_share_one_compact_step_past_the_cap_is_refused` (640) | `0x1c0fffff` | `HarderThanCap` |
-| `a_share_twice_past_the_cap_is_refused` (672) | `MINIMUM/8` | `HarderThanCap` |
-| `a_share_easier_than_the_minimum_is_refused` (704) | `0x1c400001` | `EasierThanMinimum` |
-| `a_band_cap_off_its_step_is_refused` (735) | declares `band_cap` 4104 | `BandCap { declared: 4104, expected: 4096 }` |
-| `wanted_bits_easier_than_the_share_are_inside_the_band` (768) | `MINIMUM`, wanted easier | valid |
-| `a_weak_ratio_one_step_from_the_parents_is_inside_the_band` (352) | parent ratio 256000 carrying 33 | ratio 255000 valid |
-| `a_weak_ratio_off_its_step_is_refused` (373) | another ratio | `WeakRatio { expected: 255000 }` |
+| `a_share_at_the_minimum_is_inside_the_band` (613) | `MINIMUM` | valid |
+| `a_share_at_the_cap_is_inside_the_band` (640) | `MINIMUM/4` | valid |
+| `a_share_one_compact_step_past_the_cap_is_refused` (665) | `0x1c0fffff` | `HarderThanCap` |
+| `a_share_twice_past_the_cap_is_refused` (697) | `MINIMUM/8` | `HarderThanCap` |
+| `a_share_easier_than_the_minimum_is_refused` (729) | `0x1c400001` | `EasierThanMinimum` |
+| `a_band_cap_off_its_step_is_refused` (760) | declares `band_cap` 4104 | `BandCap { declared: 4104, expected: 4096 }` |
+| `bits_at_the_minimum_written_one_byte_off_are_refused` (794) | `0x1d004000` (`MINIMUM` by value) | `NonCanonicalBits` |
+| `wanted_bits_with_the_sign_bit_are_refused` (826) | `MINIMUM`, wanted `0x1c800000`; wanted `0x1c7fffff` | `NonCanonicalWantedBits`; valid |
+| `wanted_bits_written_one_byte_off_are_refused` (869) | `MINIMUM`, wanted `0x1d004000` | `NonCanonicalWantedBits` |
+| `zero_wanted_bits_are_refused` (901) | `MINIMUM`, wanted `0x00000000` | `NonCanonicalWantedBits` |
+| `wanted_bits_easier_than_the_share_are_inside_the_band` (931) | `MINIMUM`, wanted easier | valid |
+| `a_weak_ratio_one_step_from_the_parents_is_inside_the_band` (377) | parent ratio 256000 carrying 33 | ratio 255000 valid |
+| `a_weak_ratio_off_its_step_is_refused` (398) | another ratio | `WeakRatio { expected: 255000 }` |
 
-Job policy, `heavier_job_band(MINIMUM, 4096, m)` (lines 828 to 862):
+Job policy, `heavier_job_band(MINIMUM, 4096, m)` (lines 991 to 1025):
 
 | `m` | `bits` | `wanted_bits` |
 |---|---|---|
@@ -483,7 +510,7 @@ Job policy, `heavier_job_band(MINIMUM, 4096, m)` (lines 828 to 862):
 | 8192 | `MINIMUM/4` | `MINIMUM/8` |
 
 `next_compact_up(0x1c7fffff) = 0x1d008000`
-(`a_compact_step_up_carries_into_the_exponent`, line 891).
+(`a_compact_step_up_carries_into_the_exponent`, line 1054).
 
 ## 4. Weak target controller
 
@@ -736,15 +763,16 @@ These are asserted in `lib/shares/bch_asert/tests.rs`.
 
 ### Settled
 
-- Compact forms BCHN would refuse (`0x01800000`, exponents above 34) in
-  `bits` and `wanted_bits`: a port MUST decode them as in 1.2 and accept
-  them. A share whose `bits` equals its minimum by value but not by
-  encoding passes the band but is not "at the minimum" (1.5). A port MUST
-  write canonical forms; `asert_bits` always is (2.5).
-- `wanted_bits` with the sign bit set decodes to target 0, counts as
-  wanting `C_MAX`, and moves the next cap up by the largest step. A port
-  MUST apply it so. Refusing it, or the forms above, is a share-chain rule
-  change tracked in [#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261).
+- Compact forms BCHN would refuse (`0x01800000`, exponents above 34), a
+  zero target, and forms one byte off the canonical one, in `bits` and
+  `wanted_bits`: a port MUST refuse them at the band check (3.3, rule tag
+  `compact-canonical`,
+  [#261](https://github.com/CyberAshven/BitcoinCash-p2poolv2/issues/261)).
+  Before the rule a `wanted_bits` with the sign bit set decoded to target
+  0, counted as wanting `C_MAX` and moved the next cap up by the largest
+  step, and a `bits` equal to its minimum by value but not by form passed
+  the band without being "at the minimum". A port MUST write canonical
+  forms; `asert_bits` always is (2.5).
 - No rule bounds the ASERT interval `td` beyond the median-time-past and
   future-time limits of [05](05-validation.md). A port MUST NOT add one; a
   share dated before its parent may lower the target by more than one

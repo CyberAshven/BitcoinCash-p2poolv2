@@ -157,8 +157,8 @@ pub struct ShareHeader {
     /// The target this share's node wanted for its miner: equal to `bits`;
     /// harder when the band cap stopped it, which moves the next share's
     /// band cap up; or easier, which on a weak share asks for an easier weak
-    /// target (`shares::weak::weak_share_asks`). A signal only: it makes no
-    /// share valid or invalid.
+    /// target (`shares::weak::weak_share_asks`). Its form must be canonical
+    /// (`shares::canonical_compact`); otherwise it is a signal only.
     #[serde(default)]
     pub wanted_bits: CompactTarget,
     /// This share's band cap `C` in units of 1/1024 (1024 is a band of one),
