@@ -16,8 +16,8 @@ Any SHA-256 miner or hashrate renter can pre-mine the 960-byte proof weeks ahead
 | `+100` | Refused permanently | `12.23` | Same 960 B serves all threads |
 | `+300` | Refused permanently | `19.79` | Same 960 B serves all threads |
 | `-321` | Refused permanently (`/2` hard edge) | `4.44` | Dormant thread; halves every 288 blocks |
-| `-1,440` | Refused permanently | `0.30` | Dormant 5 days below `S_true` |
-| `-2,880` | Refused permanently | `0.0094` | Dormant 10 days below `S_true` |
+| `-1,440` | Refused permanently | `0.30` | Dormant 10 days below `S_true` |
+| `-2,880` | Refused permanently | `0.0094` | Dormant 20 days below `S_true` |
 | `-5,205` to `-5,700` (`min_switch_height = 998,000`) | Refused permanently | `0.000035` to `0.000011` | Projected `S_true = 1,003,534` from block `974,000` (`0.000016` blocks); within reach of one small home miner |
 
 What the attacker gains: honest BCH merge-miners are locked out permanently while the attacker is not. On claims, `safa.cash` checks `HASH256(header) <= expand(leaf_bits)` (Function 13) and checks only that the 4-byte `header.nBits` field sits in Function 7's band; it never checks `HASH256(header) <= SetCompact(header.nBits)`. A standalone SAFA-only miner sets `header.nBits` to the contract's expected target and grinds only to `T_claim`, capturing the remaining emission as SplitCap-ASERT eases (unless another miner also runs a standalone forged-`nBits` SAFA miner).

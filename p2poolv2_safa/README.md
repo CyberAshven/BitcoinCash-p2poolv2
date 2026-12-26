@@ -87,8 +87,8 @@ Who can do it and for how much: any SHA-256 miner or hashrate renter. With 6 tim
 | `+100` | Refused permanently | `12.23` | Pre-minable; same 960 B hits all threads |
 | `+300` | Refused permanently | `19.79` | Pre-minable; same 960 B hits all threads |
 | `-321` | Refused permanently (`/2` hard edge) | `4.44` | Dormant thread (`state_height <= S_true - 321`); cost halves every 288 blocks |
-| `-1,440` | Refused permanently | `0.30` | Dormant 5 days below `S_true` |
-| `-2,880` | Refused permanently | `0.0094` | Dormant 10 days below `S_true` |
+| `-1,440` | Refused permanently | `0.30` | Dormant 10 days below `S_true` |
+| `-2,880` | Refused permanently | `0.0094` | Dormant 20 days below `S_true` |
 | `-5,205` to `-5,700` (`min_switch_height = 998,000`) | Refused permanently | `0.000035` to `0.000011` | Projected `S_true` from block `974,000` is `1,003,534` (`D = -5,534`, `0.000016` blocks); within reach of one small home miner |
 
 What the attacker gains: this is not only damage. Honest BCH merge-miners are shut out permanently because real BCH headers carry `nBits` outside the shifted band. On claims, `safa.cash` checks `HASH256(header) <= expand(leaf_bits)` (Function 13) and checks only that the 4-byte `header.nBits` field sits in Function 7's band; it never checks `HASH256(header) <= SetCompact(header.nBits)`. After pinning a wrong `switch_height`, the attacker mines standalone SAFA-only headers with `header.nBits` set to the contract's expected target and grinds only to `T_claim`, taking the remaining emission alone as SplitCap-ASERT eases (unless another miner also runs a standalone forged-`nBits` SAFA miner). At `D = +40`, `CLTV` adds `36` lock units (`360` one-minute blocks, 6 hours behind tip); at `D <= -321`, `CLTV` falls below the real tip so claims pass immediately.
