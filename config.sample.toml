@@ -178,9 +178,9 @@ hostname = "0.0.0.0"
 # Stratum port never opens.
 wait_for_chain_sync = false
 # Difficulty a new miner starts at, and the lowest vardiff gives one. A
-# miner's difficulty never goes above the share difficulty of its job (4 on
-# the share chain at its easiest), so small values suit chipnet's CPU miners
-# and Bitaxes; vardiff raises it for ASICs.
+# miner's difficulty never goes above the one from which its job pays, at most
+# the share difficulty (4 on the share chain at its easiest), so small values
+# suit chipnet's CPU miners and Bitaxes; vardiff raises it for ASICs.
 start_difficulty = 1000
 minimum_difficulty = 1
 # Highest difficulty a miner gets. Default 4294967296 (2^32), about 5.5 EH/s at one

@@ -209,6 +209,9 @@ pub(crate) async fn handle_submit<'a, D: DifficultyAdjusterTrait>(
         stratum_context.ignore_difficulty || hash_meets_session_difficulty;
 
     if meets_session_difficulty {
+        session
+            .first_accepted_share
+            .get_or_insert_with(SystemTime::now);
         let _ = stratum_context
             .metrics
             .record_share_accepted(stratum_share, truediff as u64)

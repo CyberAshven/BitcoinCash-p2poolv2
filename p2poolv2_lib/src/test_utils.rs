@@ -1076,16 +1076,56 @@ pub(crate) fn test_bch_prepared_on_anchor(anchor: BlockHash) -> Arc<PreparedNoti
     )
 }
 
+/// The builder of [`test_bch_prepared`]'s snapshot on a chain whose minimum
+/// is `bits` and whose weak shares meet `weak_bits`. Its shares carry the
+/// weak ratio of a share mined on one of [`TestShareBlockBuilder`]'s.
+#[cfg(test)]
+pub(crate) fn test_bch_prepared_with_targets(
+    bits: CompactTarget,
+    weak_bits: CompactTarget,
+) -> PreparedNotifyParamsBuilder {
+    let prepared = test_bch_prepared();
+    test_bch_prepared_builder(
+        prepared.prev_share_blockhash(),
+        prepared.template().as_ref().clone(),
+        prepared.pplns_weights().unwrap().clone(),
+        (None, None),
+        (None, None),
+        None,
+    )
+    .bits(bits)
+    .weak_shares(crate::shares::weak::WEAK_RATIO_MAX, Vec::new(), 0)
+    .weak_target(Some(bitcoin::Target::from_compact(weak_bits)))
+}
+
 /// [`test_bch_prepared_with_weights_and_cuts`] on the share `anchor`.
 #[cfg(any(test, feature = "test-utils"))]
 fn test_bch_prepared_on(
     anchor: BlockHash,
     template: BlockTemplate,
     weights: PplnsWeights,
+    donation: (Option<PayoutAddress>, Option<u16>),
+    fee: (Option<PayoutAddress>, Option<u16>),
+    merge_tokens: Option<Arc<TokenSet>>,
+) -> Arc<PreparedNotifyParams> {
+    Arc::new(
+        test_bch_prepared_builder(anchor, template, weights, donation, fee, merge_tokens)
+            .build()
+            .unwrap(),
+    )
+}
+
+/// The builder behind the BCH payout snapshots, for a test that changes what
+/// they leave at a default.
+#[cfg(any(test, feature = "test-utils"))]
+fn test_bch_prepared_builder(
+    anchor: BlockHash,
+    template: BlockTemplate,
+    weights: PplnsWeights,
     (donation_address, donation): (Option<PayoutAddress>, Option<u16>),
     (fee_address, fee): (Option<PayoutAddress>, Option<u16>),
     merge_tokens: Option<Arc<TokenSet>>,
-) -> Arc<PreparedNotifyParams> {
+) -> PreparedNotifyParamsBuilder {
     let payout_split =
         PayoutSplit::for_chain(crate::config::Chain::BitcoinCash, merge_tokens.is_some());
     let outputs = build_pplns_outputs(
@@ -1098,25 +1138,21 @@ fn test_bch_prepared_on(
         payout_split,
     )
     .unwrap();
-    Arc::new(
-        PreparedNotifyParamsBuilder::new(Arc::new(template), outputs, b"P2Poolv2", true)
-            .share_chain_id(Some(test_share_chain_id()))
-            .pplns_weights(Some(weights))
-            .payout_split(payout_split)
-            .prev_share_blockhash(anchor)
-            .bits(CompactTarget::from_consensus(0x2100ffff))
-            .donation_address(donation_address)
-            .donation(donation)
-            .fee_address(fee_address)
-            .fee(fee)
-            .include_merge_mining(true)
-            .merge_tokens(merge_tokens)
-            .miner_donations(Some(crate::config::example_donation_address(
-                crate::config::BitcoinCashNetwork::Regtest,
-            )))
-            .build()
-            .unwrap(),
-    )
+    PreparedNotifyParamsBuilder::new(Arc::new(template), outputs, b"P2Poolv2", true)
+        .share_chain_id(Some(test_share_chain_id()))
+        .pplns_weights(Some(weights))
+        .payout_split(payout_split)
+        .prev_share_blockhash(anchor)
+        .bits(CompactTarget::from_consensus(0x2100ffff))
+        .donation_address(donation_address)
+        .donation(donation)
+        .fee_address(fee_address)
+        .fee(fee)
+        .include_merge_mining(true)
+        .merge_tokens(merge_tokens)
+        .miner_donations(Some(crate::config::example_donation_address(
+            crate::config::BitcoinCashNetwork::Regtest,
+        )))
 }
 
 /// The token leaves a Full-Template declarator paid to P2PKH(22 x 20)

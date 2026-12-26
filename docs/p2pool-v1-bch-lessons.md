@@ -43,7 +43,7 @@ Line numbers are jtoomim's at `ece15b0` unless marked "forrestv".
 | Donation and fee | Donation by per-share weight; operator fee by crediting a random fraction of shares to the operator (`work.py:212-213`) | 1% donation and an operator fee, each capped at 10%, taken off each share's own weight (decisions 9, 13) |
 | Share difficulty | Per share, up to 30 times the pool minimum (`data.py:170`); minimum retargeted over 200 shares (`data.py:162-168`) | One chain, ASERT anchored at the parent (decision 12), heavier shares inside the difficulty band |
 | Lowest share difficulty | 1 (`networks/bitcoincash.py:19`) | The chain's ceiling, about 4.55 (`0x1c384bd7`) |
-| Stratum difficulty | Never above the share difficulty (`bitcoin/stratum.py:86, 136-150`) | ckpool-style vardiff, capped at the share difficulty |
+| Stratum difficulty | Never above the share difficulty (`bitcoin/stratum.py:86, 136-150`) | ckpool-style vardiff, capped where the job pays: at the share difficulty, or at the weak difficulty on a job at the minimum |
 | Block size | Hard-coded 32 MB (`networks/bitcoincash.py:36`) | From BCHN |
 | BCH transactions in shares | None since share version 34 (2019) | None |
 | Coinbase in shares | Not carried; rebuilt by peers, tied by a SHA-256 midstate (`data.py:24-42`) | Carried, but relayed without its outputs once they pass 50,000 bytes |
@@ -64,7 +64,7 @@ changes BCH consensus rules.
 | V5 | Shares weighted by expected hashes | `data.py:672-674` | **Done**: exact work on BCH (A17, PR #33) | yes |
 | V6 | A node raises its miners' share difficulty until one share pays at least 0.001 BCH a block | `work.py:330-339`; `data.py:170` | **Done differently**: payout levels (PRs #83, #102) | yes |
 | V7 | Heavier shares for big miners, and a pool minimum that counts shares at minimum work, so the minimum is easier for small miners | `work.py:197-202, 320-326`; `data.py:162-170, 888-898` | **Done differently**: one share chain with a difficulty band (PR #82) | yes |
-| V8 | The node never sets a miner's stratum difficulty above the share difficulty | `bitcoin/stratum.py:80-86, 148`; `work.py:396-397` | **Done**: the session difficulty is capped at the job's share difficulty, SV1 and SV2, minimum 1 (PR #33) | no |
+| V8 | The node never sets a miner's stratum difficulty above the share difficulty | `bitcoin/stratum.py:80-86, 148`; `work.py:396-397` | **Done**: the session difficulty is capped at the job's share difficulty, SV1 and SV2, minimum 1 (PR #33), and at the weak difficulty on a job at the minimum ([The difficulty cap](stratum.md#the-difficulty-cap)) | no |
 | V9 | A found block goes to the node over its P2P port and over RPC, each retried | `bitcoin/helper.py:143-171`; `util/deferral.py:28-54` | **Partly**: RPC retries for two minutes, extra BCHN nodes in `[[submit_nodes]]`, `submitblocklight` for light templates (PRs #33, #41). **Open**: submission over the node's P2P port | no |
 | V10 | Every node rebuilt a block found by a peer and submitted it to its own node (dropped in share version 34) | `node.py:282-300`; `data.py:629-633` | **Open**: a peer's block-grade share is only counted. An optional relay of the found block to share-chain peers, a node message, would help home nodes with slow uplinks | no |
 | V11 | Shares carry no BCH transactions. v1 forwarded them and raised the limits at each block size step, a share-protocol hard fork each time, then removed it all | `p2p.py:30-33, 195-255`; `data.py:123-126` | **Have**. Never put BCH transactions or the BCH block size in share rules | no |

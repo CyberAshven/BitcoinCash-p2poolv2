@@ -37,6 +37,7 @@
 //! miner's submissions.
 
 use super::prepared_notify::PreparedNotifyParams;
+use crate::accounting::stats::metrics::HASHES_PER_DIFFICULTY;
 use crate::pool_difficulty::{U512, target_to_u512, u512_to_target};
 use crate::shares::band::{BAND_CAP_UNIT, JobBand, heavier_job_band};
 use crate::shares::chain::chain_store_handle::ConfirmedHeaderResult;
@@ -62,9 +63,6 @@ pub const MONTH_SECONDS: f64 = 30.0 * 24.0 * 60.0 * 60.0;
 /// Confirmed shares the pool hashrate is estimated from: ten minutes of
 /// 10-second shares.
 pub const POOL_HASHRATE_SHARES: u32 = 60;
-
-/// Hashes one unit of difficulty takes on average.
-const HASHES_PER_DIFFICULTY: f64 = 4_294_967_296.0;
 
 /// The hashes a target takes on average: its difficulty times 2^32.
 pub(crate) fn expected_hashes(bits: CompactTarget) -> f64 {

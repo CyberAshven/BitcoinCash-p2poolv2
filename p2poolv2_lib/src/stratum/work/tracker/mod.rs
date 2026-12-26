@@ -86,9 +86,9 @@ pub struct JobDetails {
     /// empty on Bitcoin and for declared jobs.
     pub weak_shares: Arc<[WeakShare]>,
     /// The weak target of a Bitcoin Cash job at the minimum
-    /// (`shares::weak::parent_weak_target`): a submission meeting it but not
-    /// the share target becomes a weak share. `None` for heavier jobs,
-    /// declared jobs and on Bitcoin.
+    /// (`shares::weak::parent_weak_target`), as every declared job is: a
+    /// submission meeting it but not the share target becomes a weak share.
+    /// `None` for heavier jobs and on Bitcoin.
     pub weak_target: Option<Target>,
 }
 
