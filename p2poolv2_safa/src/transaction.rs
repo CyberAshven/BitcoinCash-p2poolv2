@@ -10,12 +10,14 @@ use libauth::{
 };
 
 use crate::{
-    Covenant, Economics, Input, LOCKTIME_THRESHOLD, Leaf, MAX_FEE_RATE, MAX_PAYOUT_SCRIPT_BYTES,
-    MAX_SPLIT_BPS, MAX_UNLOCKING_BYTES, MIN_FEE_RATE, NetworkParameters, Nft,
-    NonFungibleTokenCapability, OUTPUT_SATS, Output, Proof, Shares, SplitCommitment, State, Token,
-    TransactionCommon, claim_target_bits, coinbase_height, decode_proof, decode_state_for,
-    encode_state, expand_token_target, hash256, leaf_hash, legacy_claim_target_bits,
-    network_parameters, next_state_target_bits, read_uint32, split_ext, split_preimage,
+    BigInt, Covenant, Economics, Input, LOCKTIME_THRESHOLD, Leaf, MAX_FEE_RATE,
+    MAX_PAYOUT_SCRIPT_BYTES, MAX_SPLIT_BPS, MAX_UNLOCKING_BYTES, MIN_FEE_RATE, NetworkParameters,
+    Nft, NonFungibleTokenCapability, OUTPUT_SATS, Output, Proof, SWITCH_CONFIRM_SECONDS,
+    SWITCH_MAX_FUTURE_SECONDS, SWITCH_PROOF_BYTES, SWITCH_PROOF_HEADERS, Shares, SplitCommitment,
+    State, Token, TransactionCommon, asert_band_ok_with_switch, claim_target_bits, coinbase_height,
+    decode_header_bits_with_limit, decode_proof, decode_state_for, encode_state,
+    expand_token_target, hash256, leaf_hash, legacy_claim_target_bits, network_parameters,
+    next_state_target_bits, read_uint32, split_ext, split_preimage,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,8 +122,12 @@ pub fn claim_leaf_for(
         );
     }
     let height_delta = height - state.height;
+    let switch_height = match covenant.economics {
+        Economics::Halving(_) => state.switch_height,
+        Economics::Market { .. } => parameters.default_switch_height(),
+    };
     let tick_delta = parameters
-        .tick_delta(state.height, height)
+        .tick_delta_with_switch(state.height, height, switch_height)
         .ok_or("the coinbase is not newer than the thread state")?;
     let (claim_bits, next_target_bits) = match covenant.economics {
         Economics::Halving(_) => (
@@ -324,6 +330,10 @@ pub fn plan_claim_for(
         thread: info.state.thread,
         height,
         target_bits: info.next_target_bits,
+        switch_height: match covenant.economics {
+            Economics::Halving(_) => info.state.switch_height,
+            Economics::Market { .. } => 0,
+        },
         ref_bits: match covenant.economics {
             Economics::Halving(_) => None,
             Economics::Market { .. } => Some(read_uint32(&parts.header, 72)),
@@ -587,7 +597,13 @@ pub fn build_claim_for(
         })?;
     // The covenant locks a claim to its coinbase block's ticks in the
     // 600-tick units of a lock height, rounded up (Function 21).
-    let lock_height = parameters.lock_height(plan.height);
+    let switch_height = match covenant.economics {
+        Economics::Halving(_) => {
+            decode_state_for(&covenant.economics, &vault.commitment)?.switch_height
+        }
+        Economics::Market { .. } => parameters.default_switch_height(),
+    };
+    let lock_height = parameters.lock_height_with_switch(plan.height, switch_height);
     let locktime = locktime.unwrap_or(lock_height);
     if locktime < lock_height || locktime >= LOCKTIME_THRESHOLD {
         return Err(format!(
@@ -674,9 +690,21 @@ pub struct BuiltGenesis {
 }
 
 /// Prepare genesis vaults and change without signing or creating a minting baton.
+/// Initializes `switch_height` to the network's default pinned switch (332,450 on
+/// chipnet, 0 on mainnet).
 pub fn build_genesis(
     covenant: &Covenant,
     options: &GenesisOptions,
+) -> Result<BuiltGenesis, String> {
+    let switch_height = network_parameters(&covenant.network)?.default_switch_height();
+    build_genesis_with_switch(covenant, options, switch_height)
+}
+
+/// [`build_genesis`] with an explicit initial `switch_height` (0 = unpinned).
+pub fn build_genesis_with_switch(
+    covenant: &Covenant,
+    options: &GenesisOptions,
+    switch_height: u32,
 ) -> Result<BuiltGenesis, String> {
     if options.funding.vout != 0 {
         return Err("the funding output must be output 0 of its transaction".into());
@@ -695,6 +723,16 @@ pub fn build_genesis(
     if options.fee_rate == 0 {
         return Err("fee_rate must be positive".into());
     }
+    if switch_height != 0 {
+        if switch_height >= LOCKTIME_THRESHOLD {
+            return Err("switch_height must remain a block height".into());
+        }
+        if let Ok(parameters) = network_parameters(&covenant.network)
+            && switch_height < parameters.min_switch_height
+        {
+            return Err("switch_height is below min_switch_height".into());
+        }
+    }
     let mut vaults = Vec::with_capacity(covenant.threads as usize);
     for thread in 0..covenant.threads {
         vaults.push(Output {
@@ -709,6 +747,7 @@ pub fn build_genesis(
                         thread,
                         height: options.start_height,
                         target_bits: options.target_bits,
+                        switch_height,
                         ref_bits: None,
                     })?,
                 }),
@@ -762,5 +801,254 @@ pub fn build_genesis(
         fee,
         size,
         vaults,
+    })
+}
+
+/// Unlocking bytecode for `activate_switch`: `[headers_960, redeem_script]`.
+pub fn activate_switch_unlocking_bytecode(
+    covenant: &Covenant,
+    headers: &[u8],
+) -> Result<Vec<u8>, String> {
+    if headers.len() != SWITCH_PROOF_BYTES {
+        return Err(format!(
+            "switch proof must be {SWITCH_PROOF_BYTES} bytes ({SWITCH_PROOF_HEADERS} headers)"
+        ));
+    }
+    let mut unlocking = Vec::with_capacity(headers.len() + covenant.redeem_script.len() + 10);
+    unlocking.extend_from_slice(&encode_data_push(headers));
+    unlocking.extend_from_slice(&encode_data_push(&covenant.redeem_script));
+    if unlocking.len() > MAX_UNLOCKING_BYTES {
+        return Err("the switch activation exceeds the 10,000-byte unlocking limit".into());
+    }
+    Ok(unlocking)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BuiltActivateSwitch {
+    pub transaction: TransactionCommon,
+    pub source_outputs: Vec<Output>,
+    pub fee: u64,
+    pub size: usize,
+    pub switch_height: u32,
+    pub next_state: Vec<u8>,
+}
+
+/// Validate 12 consecutive pre-switch headers (`S-11..=S`) against `parameters`.
+pub fn validate_switch_headers(
+    parameters: &NetworkParameters,
+    headers: &[u8],
+    switch_height: u32,
+) -> Result<(), String> {
+    if headers.len() != SWITCH_PROOF_BYTES {
+        return Err(format!(
+            "switch proof must be {SWITCH_PROOF_BYTES} bytes ({SWITCH_PROOF_HEADERS} headers)"
+        ));
+    }
+    if switch_height < parameters.min_switch_height {
+        return Err("switch_height is below min_switch_height".into());
+    }
+    if switch_height >= LOCKTIME_THRESHOLD {
+        return Err("switch_height must remain a block height".into());
+    }
+    let limit = parameters.pow_limit();
+    if limit.is_negative() || limit.is_zero() {
+        return Err("pow_limit must be positive".into());
+    }
+    let activation = parameters.switch_activation_time;
+    if activation < LOCKTIME_THRESHOLD {
+        return Err("switch_activation_time must be a Unix timestamp (>= 500,000,000)".into());
+    }
+    let max_time = activation
+        .checked_add(SWITCH_MAX_FUTURE_SECONDS)
+        .ok_or("switch_activation_time plus max future window overflows u32")?;
+    let mut prev_hash: Option<Vec<u8>> = None;
+    let mut middle_ge_count = 0_usize;
+    for (index, header) in headers.as_chunks::<80>().0.iter().enumerate() {
+        let height = switch_height - 11 + index as u32;
+        if let Some(expected) = &prev_hash
+            && &header[4..36] != expected.as_slice()
+        {
+            return Err(format!("header {index} prevBlockHash mismatch"));
+        }
+        let nbits = read_uint32(header, 72);
+        let time = read_uint32(header, 68);
+        if time > max_time {
+            return Err(format!(
+                "header {index} timestamp exceeds activation max future window"
+            ));
+        }
+        let target = decode_header_bits_with_limit(nbits, &limit)
+            .ok_or_else(|| format!("header {index} has invalid nBits"))?;
+        let digest = hash256(header);
+        if BigInt::from_bytes_le(&digest).cmp(&target).is_gt() {
+            return Err(format!("header {index} does not meet its PoW target"));
+        }
+        if !asert_band_ok_with_switch(parameters, nbits, time, height, 0)? {
+            return Err(format!("header {index} fails pre-switch ASERT band"));
+        }
+        if index == 0 && time >= activation {
+            return Err("header 0 timestamp must be below activation time".into());
+        }
+        if index == SWITCH_PROOF_HEADERS - 1 && time < activation {
+            return Err("header 11 timestamp must be at or above activation time".into());
+        }
+        if (1..SWITCH_PROOF_HEADERS - 1).contains(&index) && time >= activation {
+            middle_ge_count += 1;
+        }
+        prev_hash = Some(digest);
+    }
+    if middle_ge_count != 5 {
+        return Err(format!(
+            "expected exactly 5 of headers 1..=10 at or above activation time, got {middle_ge_count}"
+        ));
+    }
+    Ok(())
+}
+
+/// Build a permissionless `activate_switch` transaction funded externally by `funding`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_activate_switch(
+    covenant: &Covenant,
+    vault_outpoint: &Outpoint,
+    vault: &Vault,
+    funding: &Funding,
+    change_locking_bytecode: &[u8],
+    headers: &[u8],
+    switch_height: u32,
+    fee_rate: u32,
+) -> Result<BuiltActivateSwitch, String> {
+    build_activate_switch_for(
+        covenant,
+        &network_parameters(&covenant.network)?,
+        vault_outpoint,
+        vault,
+        funding,
+        change_locking_bytecode,
+        headers,
+        switch_height,
+        fee_rate,
+    )
+}
+
+/// [`build_activate_switch`] for explicit `parameters`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_activate_switch_for(
+    covenant: &Covenant,
+    parameters: &NetworkParameters,
+    vault_outpoint: &Outpoint,
+    vault: &Vault,
+    funding: &Funding,
+    change_locking_bytecode: &[u8],
+    headers: &[u8],
+    switch_height: u32,
+    fee_rate: u32,
+) -> Result<BuiltActivateSwitch, String> {
+    if parameters.pow_limit_override.is_some()
+        && (covenant.network == "mainnet"
+            || covenant.network == "chipnet"
+            || parameters.cash_address_prefix != "bchreg")
+    {
+        return Err(
+            "pow_limit_override is allowed only on regtest (network not mainnet/chipnet, prefix bchreg)"
+                .into(),
+        );
+    }
+    if matches!(covenant.economics, Economics::Market { .. }) {
+        return Err("activate_switch is not supported on the retired market covenant".into());
+    }
+    if vault_outpoint.txid.len() != 32 || funding.txid.len() != 32 {
+        return Err("outpoint txid must be 32 bytes".into());
+    }
+    if vault_outpoint.txid == funding.txid && vault_outpoint.vout == funding.vout {
+        return Err("funding outpoint must differ from the vault outpoint".into());
+    }
+    if fee_rate == 0 {
+        return Err("fee_rate must be positive".into());
+    }
+    let state = decode_state_for(&covenant.economics, &vault.commitment)?;
+    if state.thread >= covenant.threads {
+        return Err("vault thread is out of range for this covenant".into());
+    }
+    if state.switch_height != 0 {
+        return Err("switch_height is already activated on this vault".into());
+    }
+    if switch_height < state.height {
+        return Err("switch_height must be at or above state_height".into());
+    }
+    validate_switch_headers(parameters, headers, switch_height)?;
+    let locktime = parameters
+        .switch_activation_time
+        .checked_add(SWITCH_CONFIRM_SECONDS)
+        .ok_or("switch_activation_time plus confirm window overflows u32")?;
+    let next_state = encode_state(&State {
+        switch_height,
+        ..state
+    })?;
+    let unlocking = activate_switch_unlocking_bytecode(covenant, headers)?;
+    let source_outputs = vec![
+        vault_source_output(covenant, vault),
+        Output {
+            locking_bytecode: funding.locking_bytecode.clone(),
+            value_satoshis: funding.value_satoshis,
+            token: None,
+        },
+    ];
+    let mut transaction = TransactionCommon {
+        version: 2,
+        locktime,
+        inputs: vec![
+            Input {
+                outpoint_transaction_hash: vault_outpoint.txid.clone(),
+                outpoint_index: vault_outpoint.vout,
+                sequence_number: 0xffff_fffe,
+                unlocking_bytecode: unlocking,
+            },
+            Input {
+                outpoint_transaction_hash: funding.txid.clone(),
+                outpoint_index: funding.vout,
+                sequence_number: 0xffff_ffff,
+                unlocking_bytecode: Vec::new(),
+            },
+        ],
+        outputs: vec![
+            Output {
+                locking_bytecode: covenant.locking_bytecode.clone(),
+                value_satoshis: vault.value,
+                token: Some(Token {
+                    category: vault.category.clone(),
+                    amount: vault.token_amount,
+                    nft: Some(Nft {
+                        capability: NonFungibleTokenCapability::Mutable,
+                        commitment: next_state.clone(),
+                    }),
+                }),
+            },
+            Output {
+                locking_bytecode: change_locking_bytecode.to_vec(),
+                value_satoshis: 0,
+                token: None,
+            },
+        ],
+    };
+    let size = encode_transaction_bch(&transaction)
+        .len()
+        .checked_add(108)
+        .ok_or("switch activation size overflow")?;
+    let fee = (size as u64)
+        .checked_mul(u64::from(fee_rate))
+        .ok_or("switch activation fee overflow")?;
+    let change = funding
+        .value_satoshis
+        .checked_sub(fee)
+        .filter(|value| *value >= 546)
+        .ok_or("the funding output cannot pay the switch activation fee and change")?;
+    transaction.outputs[1].value_satoshis = change;
+    Ok(BuiltActivateSwitch {
+        transaction,
+        source_outputs,
+        fee,
+        size,
+        switch_height,
+        next_state,
     })
 }

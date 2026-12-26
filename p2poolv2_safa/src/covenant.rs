@@ -13,10 +13,11 @@ use libauth::{
 };
 
 use crate::{
-    BigInt, CLAIM_FIXED_BYTES, Input, LEGACY_CLAIM_FIXED_BYTES, MARKET_REWARD_DIVISOR, MAX_THREADS,
-    MIN_THREADS, Output, Shares, TOKEN_ASERT_HALF_LIFE_TICKS, TOKEN_STATE_CAP_TICKS,
-    TransactionCommon, hash256, market_split_shares, max_token_target, pow_limit, set_compact,
-    split_shares,
+    BigInt, CLAIM_FIXED_BYTES, Input, LEGACY_CLAIM_FIXED_BYTES, LOCKTIME_THRESHOLD,
+    MARKET_REWARD_DIVISOR, MAX_THREADS, MIN_THREADS, Output, SWITCH_CONFIRM_SECONDS,
+    SWITCH_MAX_FUTURE_SECONDS, SWITCH_PROOF_HEADERS, Shares, TOKEN_ASERT_HALF_LIFE_TICKS,
+    TOKEN_STATE_CAP_TICKS, TransactionCommon, hash256, market_split_shares, max_token_target,
+    pow_limit, set_compact, split_shares,
 };
 
 pub const SOURCE: &str = include_str!("../safa.cash");
@@ -49,18 +50,32 @@ pub struct NetworkParameters {
     pub hard_divisor: u32,
     pub easy_numerator: u32,
     pub easy_denominator: u32,
-    /// The network's switch from ten-minute blocks, pinned to the block it
-    /// follows as P2Pool's header gate pins it (`TickSchedule` in
-    /// `p2poolv2_lib`). `None` until the network has switched and a release
-    /// pins the block: every block then counts 600 ticks.
+    /// Optional known switch height used as the default initial `switch_height`
+    /// at genesis and by helper methods that do not take an explicit vault switch.
     pub interval_switch: Option<IntervalSwitch>,
+    /// Median-time-past activation timestamp enforced by `activate_switch` (CHIP-2025-03).
+    pub switch_activation_time: u32,
+    /// Lowest block height accepted by `activate_switch`.
+    pub min_switch_height: u32,
+    /// Block interval in ticks after `switch_height` is activated.
+    pub switch_interval: u32,
+    /// Optional test-only proof-of-work limit override (`None` -> BCH `2^224 - 1`).
+    pub pow_limit_override: Option<BigInt>,
     pub cash_address_prefix: &'static str,
 }
 
 impl NetworkParameters {
-    /// The switch the covenant is compiled with. Without a pinned switch it
-    /// is the anchor block with an interval of 600, which counts every block
-    /// as ten minutes.
+    /// The proof-of-work limit used by Function 5, Function 6, and header checks.
+    pub fn pow_limit(&self) -> BigInt {
+        self.pow_limit_override.clone().unwrap_or_else(pow_limit)
+    }
+
+    /// The default switch height when no explicit vault state is passed.
+    pub fn default_switch_height(&self) -> u32 {
+        self.interval_switch.map_or(0, |switch| switch.height)
+    }
+
+    /// The switch the covenant uses when no explicit vault state is supplied.
     pub fn switch_constants(&self) -> IntervalSwitch {
         self.interval_switch.unwrap_or(IntervalSwitch {
             height: self.anchor_height,
@@ -68,52 +83,79 @@ impl NetworkParameters {
         })
     }
 
-    /// The ticks of the block at `height` by the pinned switch, as the
-    /// covenant counts them (Function 22): 600 for each block up to the
-    /// switch block, then the switch's interval for each block after it.
+    /// The ticks of the block at `height` under `switch_height` (0 = unpinned
+    /// 600 ticks/block; > 0 = 600 up to `switch_height`, then `self.switch_interval`).
+    pub fn ticks_with_switch(&self, height: u32, switch_height: u32) -> u64 {
+        if switch_height == 0 {
+            u64::from(BCH_BLOCK_SPACING) * u64::from(height)
+        } else {
+            let before_switch = height.min(switch_height);
+            u64::from(BCH_BLOCK_SPACING) * u64::from(before_switch)
+                + u64::from(self.switch_interval) * u64::from(height - before_switch)
+        }
+    }
+
+    /// The ticks of the block at `height` by the network's default pinned switch.
     pub fn ticks(&self, height: u32) -> u64 {
-        let switch = self.switch_constants();
-        let before_switch = height.min(switch.height);
-        u64::from(BCH_BLOCK_SPACING) * u64::from(before_switch)
-            + u64::from(switch.interval) * u64::from(height - before_switch)
+        self.ticks_with_switch(height, self.default_switch_height())
     }
 
-    /// The lock height of a claim on a coinbase at `height`, as the covenant
-    /// requires it (Function 21). CHIP-2025-03 counts a lock height in units
-    /// of 600 ticks: a transaction locked to `L` is final in the first block
-    /// whose ticks pass `600 * L`. This is the coinbase block's ticks in
-    /// those units, rounded up: the height itself up to the switch block,
-    /// and one unit for every `600 / interval` blocks after it. The claim is
-    /// never final in the coinbase's own block or before it, and is final at
-    /// most `600 / interval` blocks after it.
+    /// The lock height of a claim on a coinbase at `height` under `switch_height`.
+    pub fn lock_height_with_switch(&self, height: u32, switch_height: u32) -> u32 {
+        u32::try_from(
+            self.ticks_with_switch(height, switch_height)
+                .div_ceil(u64::from(BCH_BLOCK_SPACING)),
+        )
+        .unwrap_or(u32::MAX)
+    }
+
+    /// The lock height of a claim on a coinbase at `height` by the default switch.
     pub fn lock_height(&self, height: u32) -> u32 {
-        u32::try_from(self.ticks(height).div_ceil(u64::from(BCH_BLOCK_SPACING))).unwrap_or(u32::MAX)
+        self.lock_height_with_switch(height, self.default_switch_height())
     }
 
-    /// The ticks from the block at `state_height` to the one at `height`, as
-    /// a claim's easing and fallback count them. `None` unless `height` is
-    /// above `state_height`: a height is never claimed twice.
+    /// The ticks from `state_height` to `height` under `switch_height`.
+    /// `None` unless `height` is strictly above `state_height`.
+    pub fn tick_delta_with_switch(
+        &self,
+        state_height: u32,
+        height: u32,
+        switch_height: u32,
+    ) -> Option<u64> {
+        (height > state_height).then(|| {
+            self.ticks_with_switch(height, switch_height)
+                - self.ticks_with_switch(state_height, switch_height)
+        })
+    }
+
+    /// The ticks from `state_height` to `height` by the default switch.
     pub fn tick_delta(&self, state_height: u32, height: u32) -> Option<u64> {
-        (height > state_height).then(|| self.ticks(height) - self.ticks(state_height))
+        self.tick_delta_with_switch(state_height, height, self.default_switch_height())
     }
 
-    /// The highest coinbase height whose claim can be mined in the block
-    /// after `tip`: the last one whose [`Self::lock_height`] `L` has `600 *
-    /// L` below that block's ticks. It is `tip` while blocks are ten
-    /// minutes, and up to `600 / interval - 1` blocks below it after the
-    /// switch.
-    pub fn last_claimable_height(&self, tip: u32) -> u32 {
-        let switch = self.switch_constants();
+    /// The highest coinbase height whose claim is final in the block after `tip`
+    /// under `switch_height`.
+    pub fn last_claimable_height_with_switch(&self, tip: u32, switch_height: u32) -> u32 {
+        if switch_height == 0 {
+            return tip;
+        }
         let spacing = u64::from(BCH_BLOCK_SPACING);
-        // The highest lock height that is final in the block after the tip.
-        let final_lock = (self.ticks(tip.saturating_add(1)).saturating_sub(1)) / spacing;
-        let switch_height = u64::from(switch.height);
-        let height = if final_lock <= switch_height {
+        let final_lock = (self
+            .ticks_with_switch(tip.saturating_add(1), switch_height)
+            .saturating_sub(1))
+            / spacing;
+        let switch = u64::from(switch_height);
+        let height = if final_lock <= switch {
             final_lock
         } else {
-            switch_height + (final_lock - switch_height) * (spacing / u64::from(switch.interval))
+            switch + (final_lock - switch) * (spacing / u64::from(self.switch_interval))
         };
         u32::try_from(height).unwrap_or(u32::MAX)
+    }
+
+    /// The highest claimable coinbase height by the default switch.
+    pub fn last_claimable_height(&self, tip: u32) -> u32 {
+        self.last_claimable_height_with_switch(tip, self.default_switch_height())
     }
 }
 
@@ -121,8 +163,9 @@ impl NetworkParameters {
 pub fn network_parameters(network: &str) -> Result<NetworkParameters, String> {
     match network {
         // One-minute blocks from median time past 1,810,382,400 (2027-05-15
-        // 12:00 UTC). The block that reaches it is not known yet, so it is
-        // not pinned.
+        // 12:00 UTC). The block that reaches it is not known yet, so mainnet
+        // vaults start with switch_height = 0 and activate on chain via
+        // activate_switch once MTP passes 1,810,382,400 + 14,400.
         "mainnet" => Ok(NetworkParameters {
             anchor_height: 661_647,
             anchor_bits: 0x1804dafe,
@@ -133,6 +176,10 @@ pub fn network_parameters(network: &str) -> Result<NetworkParameters, String> {
             easy_numerator: 105,
             easy_denominator: 100,
             interval_switch: None,
+            switch_activation_time: 1_810_382_400,
+            min_switch_height: 998_000,
+            switch_interval: 60,
+            pow_limit_override: None,
             cash_address_prefix: "bitcoincash",
         }),
         // One-minute blocks after block 332,450, whose median time past was
@@ -150,6 +197,10 @@ pub fn network_parameters(network: &str) -> Result<NetworkParameters, String> {
                 height: 332_450,
                 interval: 60,
             }),
+            switch_activation_time: 1_794_744_000,
+            min_switch_height: 332_450,
+            switch_interval: 60,
+            pow_limit_override: None,
             cash_address_prefix: "bchtest",
         }),
         _ => Err(format!("unknown network {network}: mainnet or chipnet")),
@@ -303,23 +354,58 @@ fn substitute(text: &str, values: &[(&str, String)]) -> Result<String, String> {
 }
 
 fn library_source(parameters: &NetworkParameters) -> Result<String, String> {
-    let switch = parameters.switch_constants();
-    // CHIP-2025-03 allows intervals from 1 to 600 ticks that divide 600, so
-    // the anchor block's 600 is a whole multiple of every block's interval.
-    // 600 is no multiple of 0.
-    if !BCH_BLOCK_SPACING.is_multiple_of(switch.interval) {
+    let switch_interval = parameters.switch_interval;
+    if !BCH_BLOCK_SPACING.is_multiple_of(switch_interval) {
         return Err(format!(
-            "block interval {} does not divide {BCH_BLOCK_SPACING}",
-            switch.interval
+            "block interval {switch_interval} does not divide {BCH_BLOCK_SPACING}"
         ));
     }
+    if let Some(switch) = parameters.interval_switch {
+        if !BCH_BLOCK_SPACING.is_multiple_of(switch.interval) {
+            return Err(format!(
+                "block interval {} does not divide {BCH_BLOCK_SPACING}",
+                switch.interval
+            ));
+        }
+        if switch.interval != switch_interval {
+            return Err(format!(
+                "interval_switch interval {} does not match switch_interval {switch_interval}",
+                switch.interval
+            ));
+        }
+    }
+    let min_allowed = parameters
+        .anchor_height
+        .checked_add(SWITCH_PROOF_HEADERS as u32)
+        .ok_or("anchor_height plus switch proof header count overflows u32")?;
+    if parameters.min_switch_height < min_allowed {
+        return Err("min_switch_height must be at least 12 blocks after anchor_height".into());
+    }
+    if parameters.min_switch_height >= LOCKTIME_THRESHOLD {
+        return Err("min_switch_height must remain a block height".into());
+    }
+    let pow_limit = parameters.pow_limit();
+    if pow_limit.is_negative() || pow_limit.is_zero() {
+        return Err("pow_limit must be positive".into());
+    }
+    if parameters.switch_activation_time < LOCKTIME_THRESHOLD {
+        return Err("switch_activation_time must be a Unix timestamp (>= 500,000,000)".into());
+    }
+    let switch_max_time = parameters
+        .switch_activation_time
+        .checked_add(SWITCH_MAX_FUTURE_SECONDS)
+        .ok_or("switch_activation_time plus max future window overflows u32")?;
+    parameters
+        .switch_activation_time
+        .checked_add(SWITCH_CONFIRM_SECONDS)
+        .ok_or("switch_activation_time plus confirm window overflows u32")?;
     let (library, _) = SOURCE
         .split_once(MAIN_MARKER)
         .ok_or("safa.cash has no main marker")?;
     substitute(
         library,
         &[
-            ("POW_LIMIT", pow_limit().to_string()),
+            ("POW_LIMIT", pow_limit.to_string()),
             (
                 "ALLOW_POW_LIMIT",
                 u8::from(parameters.allow_pow_limit).to_string(),
@@ -340,8 +426,12 @@ fn library_source(parameters: &NetworkParameters) -> Result<String, String> {
             ),
             ("HALF_LIFE", parameters.half_life.to_string()),
             ("ANCHOR_INTERVAL", BCH_BLOCK_SPACING.to_string()),
-            ("SWITCH_HEIGHT", switch.height.to_string()),
-            ("SWITCH_INTERVAL", switch.interval.to_string()),
+            ("SWITCH_INTERVAL", switch_interval.to_string()),
+            (
+                "SWITCH_ACTIVATION_TIME",
+                parameters.switch_activation_time.to_string(),
+            ),
+            ("SWITCH_MAX_TIME", switch_max_time.to_string()),
             ("HARD_DIVISOR", parameters.hard_divisor.to_string()),
             ("EASY_NUMERATOR", parameters.easy_numerator.to_string()),
             ("EASY_DENOMINATOR", parameters.easy_denominator.to_string()),
@@ -441,7 +531,21 @@ pub fn create_covenant_for(
     threads: u32,
     emission: Emission,
 ) -> Result<Covenant, String> {
+    if parameters.pow_limit_override.is_some()
+        && (network == "mainnet"
+            || network == "chipnet"
+            || parameters.cash_address_prefix != "bchreg")
+    {
+        return Err(
+            "pow_limit_override is allowed only on regtest (network not mainnet/chipnet, prefix bchreg)"
+                .into(),
+        );
+    }
     let library = library_source(parameters)?;
+    let switch_unlock_time = parameters
+        .switch_activation_time
+        .checked_add(SWITCH_CONFIRM_SECONDS)
+        .ok_or("switch_activation_time plus confirm window overflows u32")?;
     if !(MIN_THREADS..=MAX_THREADS).contains(&threads) {
         return Err(format!(
             "threads must be an integer from {MIN_THREADS} to {MAX_THREADS}"
@@ -456,6 +560,11 @@ pub fn create_covenant_for(
         let main = substitute(
             main,
             &[
+                (
+                    "MIN_SWITCH_HEIGHT",
+                    parameters.min_switch_height.to_string(),
+                ),
+                ("SWITCH_UNLOCK_TIME", switch_unlock_time.to_string()),
                 ("FEE_K", fee_k.to_string()),
                 // The easing divides by threads x 600 ticks (`claim_target_bits`).
                 (
@@ -519,8 +628,8 @@ pub fn covenant_from_redeem_script(
 }
 
 impl Covenant {
-    /// NFT commitment width enforced by this covenant: 12 bytes for the
-    /// current covenant and 16 bytes for the retired market covenant.
+    /// NFT commitment width enforced by this covenant: 16 bytes for both the
+    /// current covenant and the retired market covenant.
     pub fn state_len(&self) -> usize {
         match self.economics {
             Economics::Halving(_) => crate::STATE_BYTES,

@@ -883,7 +883,7 @@ mod tests {
                 amount: 525_000_000_000_000,
                 nft: Some(Nft {
                     capability: NonFungibleTokenCapability::Mutable,
-                    commitment: hex::decode("0300000011090500ffff001d").unwrap(),
+                    commitment: hex::decode("0300000011090500ffff001da2120500").unwrap(),
                 }),
             }),
         }
@@ -916,7 +916,7 @@ mod tests {
             "tokenData": {
                 "category": category,
                 "amount": "525000000000000",
-                "nft": {"capability": "mutable", "commitment": "0300000011090500ffff001d"}
+                "nft": {"capability": "mutable", "commitment": "0300000011090500ffff001da2120500"}
             }
         });
         let vault = parse_vault_output(&output, &covenant, category, Some(3)).unwrap();
@@ -1098,7 +1098,7 @@ mod tests {
         let output = json!({
             "value": 0.02, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
             "tokenData": {"category": "aa".repeat(32), "amount": "525000000000000", "nft": {
-                "capability": "mutable", "commitment": "0300000011090500ffff001d"
+                "capability": "mutable", "commitment": "0300000011090500ffff001da2120500"
             }}
         });
         let rpc = QueuedRpc {
@@ -1151,7 +1151,7 @@ mod tests {
         let output = json!({
             "value": 0.03, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
             "tokenData": {"category": category, "amount": "525000000000000", "nft": {
-                "capability": "mutable", "commitment": "0300000011090500ffff001d"
+                "capability": "mutable", "commitment": "0300000011090500ffff001da2120500"
             }}
         });
         let rpc = QueuedRpc {
@@ -1289,7 +1289,7 @@ mod tests {
         let output = json!({
             "value": 0.02, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
             "tokenData": {"category": category, "amount": "525000000000000", "nft": {
-                "capability": "mutable", "commitment": "0300000011090500ffff001d"
+                "capability": "mutable", "commitment": "0300000011090500ffff001da2120500"
             }}
         });
         let rpc = QueuedRpc {
@@ -1358,7 +1358,7 @@ mod tests {
         let output = json!({
             "value": 0.02, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
             "tokenData": {"category": category, "amount": "525000000000000", "nft": {
-                "capability": "mutable", "commitment": "0300000011090500ffff001d"
+                "capability": "mutable", "commitment": "0300000011090500ffff001da2120500"
             }}
         });
         let original = json!({"txid": point.txid, "vout": [null, null, null, output.clone()], "blockhash": "birth-hash"});
@@ -1531,7 +1531,7 @@ mod tests {
         let output = json!({
             "value": 0.02, "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
             "tokenData": {"category": "aa".repeat(32), "amount": "525000000000000", "nft": {
-                "capability": "mutable", "commitment": "0300000011090500ffff001d"
+                "capability": "mutable", "commitment": "0300000011090500ffff001da2120500"
             }}
         });
         let rpc = QueuedRpc {

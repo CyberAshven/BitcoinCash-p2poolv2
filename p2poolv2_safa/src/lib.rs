@@ -52,11 +52,22 @@ pub const TOKEN_STATE_CAP_TICKS: u64 = 86_400;
 pub const MIN_THREADS: u32 = 2;
 pub const MAX_THREADS: u32 = 63;
 /// Vault state commitment length for this covenant:
-/// `thread (4) | height (4) | target_bits (4)`.
-pub const STATE_BYTES: usize = 12;
+/// `thread (4) | height (4) | target_bits (4) | switch_height (4)`.
+pub const STATE_BYTES: usize = 16;
 /// Vault state commitment length for the retired 2026-10-29 market covenant:
 /// `thread (4) | height (4) | target_bits (4) | ref_bits (4)`.
 pub const LEGACY_STATE_BYTES: usize = 16;
+/// Time-domain confirmation window added to `switch_activation_time` in
+/// `activate_switch`: 14,400 seconds (4 hours), so `CLTV(T + 14,400)` prevents
+/// activating a switch before `MTP` passes `T + 14,400`.
+pub const SWITCH_CONFIRM_SECONDS: u32 = 14_400;
+/// Maximum seconds past `switch_activation_time` permitted for any header
+/// timestamp in Function 25's 12-header proof (`H_i.time <= T + 86,400`).
+pub const SWITCH_MAX_FUTURE_SECONDS: u32 = 86_400;
+/// Number of consecutive pre-switch headers required to prove `MTP(S-1) < T <= MTP(S)`.
+pub const SWITCH_PROOF_HEADERS: usize = 12;
+/// Serialized byte length of [`SWITCH_PROOF_HEADERS`] 80-byte block headers.
+pub const SWITCH_PROOF_BYTES: usize = SWITCH_PROOF_HEADERS * 80;
 /// Retired market covenant only: the fallback band applied from this many
 /// ticks after the state's block (4,032 ten-minute blocks, four weeks).
 pub const FALLBACK_TICKS: u64 = 4_032 * 600;
@@ -69,9 +80,9 @@ pub const MIN_FEE_RATE: u32 = 1;
 pub const MAX_FEE_RATE: u32 = 3;
 pub const LOCKTIME_THRESHOLD: u32 = 500_000_000;
 /// Maximum transaction bytes besides the proof, redeem script, and its push
-/// for this covenant (12-byte state commitment, 4-byte `leaf_bits` push and
+/// for this covenant (16-byte state commitment, 4-byte `leaf_bits` push and
 /// its length).
-pub const CLAIM_FIXED_BYTES: usize = 578;
+pub const CLAIM_FIXED_BYTES: usize = 582;
 /// Maximum transaction bytes besides the proof, redeem script, and its push
 /// for the retired market covenant (2026-10-29 chipnet, 3-argument unlock).
 pub const LEGACY_CLAIM_FIXED_BYTES: usize = 577;

@@ -433,6 +433,7 @@ impl Default for ScenarioOptions {
                 thread: 1,
                 height: block_height() - 10,
                 target_bits: 0x2000_ffff,
+                switch_height: 332_450,
                 ref_bits: None,
             },
             value: 2_000_000,
@@ -608,6 +609,7 @@ pub fn raw_claim(
         thread: 1,
         height: state_height,
         target_bits: 0x2000_ffff,
+        switch_height: 332_450,
         ref_bits: None,
     })
     .unwrap();
@@ -654,6 +656,7 @@ pub fn raw_claim(
         &commitment[..4],
         &height.to_le_bytes(),
         &next_target_bits.to_le_bytes(),
+        &commitment[12..16],
     ]
     .concat();
     claim.source_outputs[0]
@@ -839,17 +842,37 @@ pub fn band_with(
     time: u32,
     height: u32,
 ) -> bool {
-    let accepted = band_in_vm(caller, bits, time, height);
+    let switch_height = parameters.default_switch_height();
+    let accepted = band_in_vm_with_switch(caller, bits, time, height, switch_height);
     assert_eq!(
         accepted,
-        safa::asert_band_ok_for(parameters, bits, time, height).unwrap(),
+        safa::asert_band_ok_with_switch(parameters, bits, time, height, switch_height).unwrap(),
         "{bits:#010x} at height {height}, time {time}"
     );
     accepted
 }
-/// Function 7's verdict from compiled functions alone.
+/// Function 7's verdict on the retired 2026-10-29 deployed covenant (3 arguments).
 pub fn band_in_vm(caller: &FunctionCaller, bits: u32, time: u32, height: u32) -> bool {
     let result = ok(caller.call(7, &[uint32(bits), uint32(time), numeric(height as i64)]));
+    stack_number(&result[0]) == number(1)
+}
+/// Function 7's verdict for an explicit `switch_height`.
+pub fn band_in_vm_with_switch(
+    caller: &FunctionCaller,
+    bits: u32,
+    time: u32,
+    height: u32,
+    switch_height: u32,
+) -> bool {
+    let result = ok(caller.call(
+        7,
+        &[
+            uint32(bits),
+            uint32(time),
+            numeric(height as i64),
+            numeric(i64::from(switch_height)),
+        ],
+    ));
     stack_number(&result[0]) == number(1)
 }
 pub fn check_band_matrix() {

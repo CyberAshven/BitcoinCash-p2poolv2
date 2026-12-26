@@ -421,6 +421,7 @@ fn a_switch_to_an_interval_that_does_not_divide_600_does_not_compile() {
                 height: 332_450,
                 interval,
             }),
+            switch_interval: interval,
             ..chipnet.clone()
         };
         assert_eq!(
@@ -566,10 +567,15 @@ macro_rules! invalid_header_bits {
     ($name:ident,$bits:expr) => {
         #[test]
         fn $name() {
-            fails(
-                FunctionCaller::new("mainnet")
-                    .call(7, &[uint32($bits), uint32(1_605_447_844), numeric(661648)]),
-            );
+            fails(FunctionCaller::new("mainnet").call(
+                7,
+                &[
+                    uint32($bits),
+                    uint32(1_605_447_844),
+                    numeric(661648),
+                    numeric(0),
+                ],
+            ));
         }
     };
 }
@@ -580,16 +586,26 @@ invalid_header_bits!(asert_rejects_large_exponent, 0x2100_ffff);
 invalid_header_bits!(asert_rejects_above_limit, 0x1d01_0000);
 #[test]
 fn asert_rejects_zero_height() {
-    fails(
-        FunctionCaller::new("mainnet")
-            .call(7, &[uint32(0x1804_dafe), uint32(1_605_447_844), numeric(0)]),
-    );
+    fails(FunctionCaller::new("mainnet").call(
+        7,
+        &[
+            uint32(0x1804_dafe),
+            uint32(1_605_447_844),
+            numeric(0),
+            numeric(0),
+        ],
+    ));
 }
 #[test]
 fn asert_rejects_anchor_height() {
     fails(FunctionCaller::new("mainnet").call(
         7,
-        &[uint32(0x1804_dafe), uint32(1_605_447_844), numeric(661647)],
+        &[
+            uint32(0x1804_dafe),
+            uint32(1_605_447_844),
+            numeric(661647),
+            numeric(0),
+        ],
     ));
 }
 

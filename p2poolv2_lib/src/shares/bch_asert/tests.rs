@@ -560,6 +560,7 @@ impl SafaBand {
 
     fn accepts(&self, bits: CompactTarget, time: u32, height: u32) -> bool {
         let bits = bits.to_consensus();
+        let switch_height = self.parameters.default_switch_height();
         let stack = p2poolv2_safa::evaluate_function(
             &self.library,
             7,
@@ -567,6 +568,9 @@ impl SafaBand {
                 bits.to_le_bytes().to_vec(),
                 time.to_le_bytes().to_vec(),
                 libauth::big_int_to_vm_number(&p2poolv2_safa::BigInt::from_u64(u64::from(height))),
+                libauth::big_int_to_vm_number(&p2poolv2_safa::BigInt::from_u64(u64::from(
+                    switch_height,
+                ))),
             ],
         );
         // A header outside the band leaves false. Invalid nBits and a height
@@ -574,7 +578,14 @@ impl SafaBand {
         let in_vm = stack.is_ok_and(|stack| stack.last().is_some_and(|top| top.as_slice() == [1]));
         assert_eq!(
             in_vm,
-            p2poolv2_safa::asert_band_ok_for(&self.parameters, bits, time, height).unwrap(),
+            p2poolv2_safa::asert_band_ok_with_switch(
+                &self.parameters,
+                bits,
+                time,
+                height,
+                switch_height,
+            )
+            .unwrap(),
             "{bits:#010x} at height {height}, time {time}"
         );
         in_vm
@@ -901,14 +912,18 @@ fn the_safa_covenants_lock_height_opens_after_the_coinbases_block() {
     let chipnet = TickSchedule::for_network(BitcoinCashNetwork::Chipnet);
     let parameters = p2poolv2_safa::network_parameters("chipnet").unwrap();
     let library = p2poolv2_safa::compile_library("chipnet", "").unwrap();
-    // Function `function` of the covenant on a height, in the VM.
+    // Function `function` of the covenant on a height and switch_height, in the VM.
+    let switch_height = parameters.default_switch_height();
     let in_vm = |function: u64, height: u32| {
         let stack = p2poolv2_safa::evaluate_function(
             &library,
             function,
-            &[libauth::big_int_to_vm_number(
-                &p2poolv2_safa::BigInt::from_u64(u64::from(height)),
-            )],
+            &[
+                libauth::big_int_to_vm_number(&p2poolv2_safa::BigInt::from_u64(u64::from(height))),
+                libauth::big_int_to_vm_number(&p2poolv2_safa::BigInt::from_u64(u64::from(
+                    switch_height,
+                ))),
+            ],
         )
         .unwrap();
         libauth::vm_number_to_big_int(stack.last().unwrap(), None, Some(true))

@@ -225,8 +225,13 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
             )?;
             let state = decode_state_for(&self.covenant.economics, &state_bytes)?;
             let height = tip.saturating_add(1).max(state.height.saturating_add(1));
-            let tick_delta = network_parameters(&self.covenant.network)?
-                .tick_delta(state.height, height)
+            let parameters = network_parameters(&self.covenant.network)?;
+            let switch_height = match self.covenant.economics {
+                Economics::Halving(_) => state.switch_height,
+                Economics::Market { .. } => parameters.default_switch_height(),
+            };
+            let tick_delta = parameters
+                .tick_delta_with_switch(state.height, height, switch_height)
                 .ok_or("next block height is not above the vault state")?;
             let target_bits = match self.covenant.economics {
                 Economics::Halving(_) => {
@@ -332,11 +337,17 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
     }
 
     async fn claim_next(&mut self, vault: &Vault, tip: u32) -> Result<(), String> {
-        let height = decode_state_for(&self.covenant.economics, &vault.commitment)?.height;
+        let state = decode_state_for(&self.covenant.economics, &vault.commitment)?;
+        let height = state.height;
         self.drop_stale_wins(height)?;
         // A claim is locked to its coinbase block's ticks: a win waits until
         // that lock is final in the next block, up to ten one-minute blocks.
-        let claimable = network_parameters(&self.covenant.network)?.last_claimable_height(tip);
+        let parameters = network_parameters(&self.covenant.network)?;
+        let switch_height = match self.covenant.economics {
+            Economics::Halving(_) => state.switch_height,
+            Economics::Market { .. } => parameters.default_switch_height(),
+        };
+        let claimable = parameters.last_claimable_height_with_switch(tip, switch_height);
         let available = candidates(
             &self.journal.wins,
             height,

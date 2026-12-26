@@ -4,14 +4,19 @@
 //
 // SAFA AuxPoW covenant for merge-mining common format v2, based on the SAFA
 // design by 2qx. One P2SH32 vault per thread holds the thread's fungible
-// tokens and a mutable NFT whose 12-byte commitment is the thread's state:
+// tokens and a mutable NFT whose 16-byte commitment is the thread's state:
 //
-//   thread (u32 LE) | state_height (u32 LE) | target_bits (u32 LE)
+//   thread (u32 LE) | state_height (u32 LE) | target_bits (u32 LE) | switch_height (u32 LE)
+//
+// switch_height is 0 while blocks count 600 ticks, and pins the last
+// 600-tick block forever once activated via the permissionless switch path
+// (CHIP-2025-03).
 //
 // Double-brace placeholders are deployment parameters that covenant.rs fills in
-// before compiling: the network's ASERT anchor and band, its pinned switch to
-// shorter blocks (CHIP-2025-03), the thread count, each thread's emission (half
-// its genesis supply and its first reward) and the fee constant K.
+// before compiling: the network's ASERT anchor and band, its timed switch to
+// shorter blocks (CHIP-2025-03), the minimum switch height, the thread count,
+// each thread's emission (half its genesis supply and its first reward) and
+// the fee constant K.
 //
 // There is no market: a spend that keeps the state is a top-up, which keeps
 // the tokens and strictly increases the vault's satoshis (by at least 1
@@ -116,27 +121,30 @@
 // standing in for its parent's: computed / HARD_DIVISOR <= target <=
 // computed * EASY_NUMERATOR / EASY_DENOMINATOR: mainnet /2 to x1.05,
 // test networks /8 to x8, or (test networks) nBits exactly powLimit's.
-// The parent's ticks (Function 22) and the header's interval follow the
-// pinned switch, as P2Pool's header gate counts them: the header's interval
-// is SWITCH_INTERVAL once its parent is at SWITCH_HEIGHT or above. A network
-// without a pinned switch has SWITCH_INTERVAL 600.
-// [nbits4 time4 height] -> [ok]
+// The parent's ticks (Function 22) and the header's interval follow
+// switch_height from the vault state (0 = unpinned 600 ticks/block; > 0 =
+// SWITCH_INTERVAL once parent >= switch_height).
+// [nbits4 time4 height switch_height] -> [ok]
 <
-    OP_ROT
+    <3> OP_ROLL
     OP_DUP <0xffff001d> OP_EQUAL <{{ALLOW_POW_LIMIT}}> OP_BOOLAND
     OP_SWAP <5> OP_INVOKE
     OP_SWAP OP_IF
-        OP_DROP OP_2DROP OP_1
+        OP_2DROP OP_2DROP OP_1
     OP_ELSE
-        OP_ROT <0x00> OP_CAT OP_BIN2NUM <{{ANCHOR_PARENT_TIME}}> OP_SUB
+        <3> OP_ROLL <0x00> OP_CAT OP_BIN2NUM <{{ANCHOR_PARENT_TIME}}> OP_SUB
         <{{ANCHOR_TARGET}}> OP_SWAP
         <3> OP_ROLL
-        // target reference time_diff height: the parent's ticks from the anchor's.
-        OP_1SUB OP_DUP <22> OP_INVOKE <{{ANCHOR_TICKS}}> OP_SUB
+        <4> OP_ROLL
+        OP_1SUB
+        OP_2DUP OP_SWAP <22> OP_INVOKE <{{ANCHOR_TICKS}}> OP_SUB
         OP_DUP OP_0 OP_GREATERTHANOREQUAL OP_VERIFY
-        // ... parent tick_delta: the header's interval.
-        OP_SWAP <{{SWITCH_HEIGHT}}> OP_GREATERTHANOREQUAL
+        OP_TOALTSTACK
+        OP_SWAP
+        OP_DUP OP_0 OP_GREATERTHAN
+        OP_ROT OP_ROT OP_GREATERTHANOREQUAL OP_BOOLAND
         OP_IF <{{SWITCH_INTERVAL}}> OP_ELSE <{{ANCHOR_INTERVAL}}> OP_ENDIF
+        OP_FROMALTSTACK OP_SWAP
         <{{HALF_LIFE}}> <{{ANCHOR_INTERVAL}}> OP_ROT
         <6> OP_INVOKE
         OP_2DUP <{{HARD_DIVISOR}}> OP_DIV OP_GREATERTHANOREQUAL
@@ -301,24 +309,24 @@
 // Function 21: the lock height of a claim on a coinbase at a block height.
 // CHIP-2025-03 counts a lock height in units of 600 ticks: a transaction
 // locked to L is final in the first block whose ticks pass 600 * L. This is
-// the coinbase block's ticks (Function 22) in those units, rounded up: the
-// block height itself up to SWITCH_HEIGHT, and one unit for every
-// 600 / SWITCH_INTERVAL blocks after it. The claim is then never final in
-// the coinbase's own block or before it, and is final at most
-// 600 / SWITCH_INTERVAL blocks after it.
-// [height] -> [lock_height]
+// the coinbase block's ticks (Function 22) in those units, rounded up.
+// [height switch_height] -> [lock_height]
 <
     <22> OP_INVOKE <599> OP_ADD <600> OP_DIV
 > <21> OP_DEFINE
 
-// Function 22: a block's ticks by the pinned switch (CHIP-2025-03), the sum
-// of the target intervals of the blocks up to it: 600 for each block up to
-// SWITCH_HEIGHT, then SWITCH_INTERVAL for each block after it.
-// [height] -> [ticks]
+// Function 22: a block's ticks by switch_height (CHIP-2025-03): 600 ticks
+// per block when switch_height is 0, else 600 up to switch_height and
+// SWITCH_INTERVAL for each block after it.
+// [height switch_height] -> [ticks]
 <
-    OP_DUP <{{SWITCH_HEIGHT}}> OP_MIN
-    OP_TUCK OP_SUB <{{SWITCH_INTERVAL}}> OP_MUL
-    OP_SWAP <{{ANCHOR_INTERVAL}}> OP_MUL OP_ADD
+    OP_DUP OP_IF
+        OP_OVER OP_MIN
+        OP_TUCK OP_SUB <{{SWITCH_INTERVAL}}> OP_MUL
+        OP_SWAP <{{ANCHOR_INTERVAL}}> OP_MUL OP_ADD
+    OP_ELSE
+        OP_DROP <{{ANCHOR_INTERVAL}}> OP_MUL
+    OP_ENDIF
 > <22> OP_DEFINE
 
 // Function 23: BCHN aserti3-2d's fixed-point exponential scaling,
@@ -355,101 +363,186 @@
     <4> OP_INVOKE
 > <24> OP_DEFINE
 
+// Function 25: verify 12 consecutive pre-switch headers H_0..H_11 at heights
+// S-11..=S prove MTP(S-1) < SWITCH_ACTIVATION_TIME <= MTP(S) with every
+// header timestamp capped at SWITCH_ACTIVATION_TIME + 86,400.
+// Equivalent without sorting: H_0.time < T, H_11.time >= T, and exactly 5
+// of H_1..H_10 have time >= T.
+// [headers_960 switch_height] -> []
+<
+    OP_SWAP OP_SIZE <960> OP_NUMEQUALVERIFY
+    OP_SWAP <11> OP_SUB
+    OP_0 OP_0
+    // Stack: [rem, h, cnt, prev_hash]
+    OP_BEGIN
+        <3> OP_ROLL <80> OP_SPLIT
+        OP_TOALTSTACK
+        // Stack: [h, cnt, prev_hash, header]; alt: [rem_next]
+        OP_OVER OP_SIZE OP_NIP OP_IF
+            OP_DUP <4> OP_SPLIT OP_NIP <32> OP_SPLIT OP_DROP
+            OP_2 OP_PICK OP_EQUALVERIFY
+        OP_ENDIF
+        OP_NIP
+        OP_DUP OP_HASH256
+        OP_OVER <72> OP_SPLIT OP_NIP <4> OP_SPLIT OP_DROP
+        // Stack: [h, cnt, header, hash, nbits4]
+        OP_DUP <5> OP_INVOKE
+        OP_2 OP_PICK <0x00> OP_CAT OP_BIN2NUM
+        OP_GREATERTHANOREQUAL OP_VERIFY
+        OP_ROT <68> OP_SPLIT OP_NIP <4> OP_SPLIT OP_DROP
+        // Stack: [h, cnt, hash, nbits4, time4]
+        OP_DUP OP_TOALTSTACK
+        <4> OP_PICK OP_0 <7> OP_INVOKE OP_VERIFY
+        OP_FROMALTSTACK OP_FROMALTSTACK
+        // Stack: [h, cnt, hash, time4, rem_next]
+        OP_SWAP <0x00> OP_CAT OP_BIN2NUM OP_DUP <{{SWITCH_MAX_TIME}}> OP_LESSTHANOREQUAL OP_VERIFY <{{SWITCH_ACTIVATION_TIME}}> OP_GREATERTHANOREQUAL
+        OP_OVER OP_SIZE OP_NIP
+        OP_DUP <880> OP_NUMEQUAL OP_IF
+            OP_DROP OP_NOT OP_VERIFY
+        OP_ELSE
+            OP_0 OP_NUMEQUAL OP_IF
+                OP_VERIFY
+            OP_ELSE
+                OP_3 OP_ROLL OP_ADD
+                OP_ROT OP_ROT
+            OP_ENDIF
+        OP_ENDIF
+        // Stack: [h, cnt, hash, rem_next]
+        OP_3 OP_ROLL OP_1ADD
+        OP_3 OP_ROLL
+        OP_3 OP_ROLL
+        OP_3 OP_PICK OP_SIZE OP_NIP OP_NOT
+    OP_UNTIL
+    OP_DROP <5> OP_NUMEQUALVERIFY OP_2DROP
+> <25> OP_DEFINE
+
 // == main ==
 // Every spend returns the vault: the same locking bytecode, category and
-// mutable NFT at the input's own output index, with a 12-byte state.
+// mutable NFT at the input's own output index, with a 16-byte state:
+// thread (4) | state_height (4) | target_bits (4) | switch_height (4).
 OP_INPUTINDEX OP_OUTPUTBYTECODE OP_INPUTINDEX OP_UTXOBYTECODE OP_EQUALVERIFY
 OP_INPUTINDEX OP_UTXOTOKENCATEGORY
 OP_DUP OP_INPUTINDEX OP_OUTPUTTOKENCATEGORY OP_EQUALVERIFY
 <32> OP_SPLIT <0x01> OP_EQUALVERIFY OP_SIZE <32> OP_NUMEQUALVERIFY OP_DROP
-OP_INPUTINDEX OP_UTXOTOKENCOMMITMENT OP_SIZE <12> OP_NUMEQUALVERIFY
-OP_INPUTINDEX OP_OUTPUTTOKENCOMMITMENT OP_EQUAL
+OP_INPUTINDEX OP_UTXOTOKENCOMMITMENT OP_SIZE <16> OP_NUMEQUALVERIFY
+OP_INPUTINDEX OP_OUTPUTTOKENCOMMITMENT OP_SIZE <16> OP_NUMEQUALVERIFY
+OP_2DUP OP_EQUAL
 OP_IF
     // Top-up: the state and the tokens are unchanged and the vault gains at
     // least 1 satoshi. Strict > avoids sub-satoshi shaving under TXv5
     // truncation; the live relay fee on this transaction deters spam.
+    OP_2DROP
     OP_INPUTINDEX OP_OUTPUTTOKENAMOUNT OP_INPUTINDEX OP_UTXOTOKENAMOUNT OP_NUMEQUALVERIFY
     OP_INPUTINDEX OP_OUTPUTVALUE OP_INPUTINDEX OP_UTXOVALUE OP_GREATERTHAN OP_VERIFY
 OP_ELSE
-    // Claim. Unlocking arguments: split preimage (69 bytes or empty),
-    // payout_hash, leaf_bits (4-byte canonical target committed in the leaf),
-    // AuxProof v2. The vault is the only input, so index 0.
-    OP_TXINPUTCOUNT OP_1 OP_NUMEQUALVERIFY
-    OP_SIZE <{{FEE_K}}> OP_ADD OP_TOALTSTACK
-    <1> OP_INVOKE
-    // split payout leaf_bits header h salt aux head tail branch
-    OP_2 OP_PICK <2> OP_INVOKE
-    OP_DUP <500000000> OP_LESSTHAN OP_VERIFY
-    // ... H: the claim is locked to its coinbase block's ticks.
-    OP_DUP <21> OP_INVOKE OP_CHECKLOCKTIMEVERIFY OP_DROP
-    OP_0 OP_UTXOTOKENCOMMITMENT <4> OP_SPLIT OP_NIP <4> OP_SPLIT OP_DROP <0x00> OP_CAT OP_BIN2NUM
-    // ... H state_height: a height is never claimed twice, and dt is the
-    // ticks from the state's block to the coinbase's.
-    OP_2DUP OP_GREATERTHAN OP_VERIFY
-    <22> OP_INVOKE OP_OVER <22> OP_INVOKE OP_SWAP OP_SUB
-    // ... H dt: SplitCap-ASERT with a 6-hour half-life. The claim target uses
-    // the uncapped dt; the next state caps dt at 1 day. When dt <= 86400 both
-    // match and Function 24 runs once.
-    OP_0 OP_UTXOTOKENCOMMITMENT <8> OP_SPLIT OP_NIP <3> OP_INVOKE
-    OP_OVER <{{TOKEN_STATE_CAP_TICKS}}> OP_GREATERTHAN OP_IF
-        OP_DUP OP_2 OP_PICK <{{THREAD_TICKS}}> <24> OP_INVOKE
-        OP_SWAP <{{TOKEN_STATE_CAP_TICKS}}> <{{THREAD_TICKS}}> <24> OP_INVOKE
+    // Split both 16-byte commitments at offset 12 into (prefix_12, switch_4).
+    <12> OP_SPLIT OP_TOALTSTACK OP_SWAP <12> OP_SPLIT OP_TOALTSTACK
+    // Stack: [out_p, in_p]; alt: [out_sw, in_sw]
+    OP_EQUAL
+    OP_IF
+        // activate_switch: permissionless one-time transition of switch_height
+        // from 0 to S in [MIN_SWITCH_HEIGHT, 499_999_999], keeping thread,
+        // state_height, target_bits, tokens, and at least the input's satoshis
+        // (caller funds fees externally), locked until T + 14,400.
+        OP_INPUTINDEX OP_OUTPUTTOKENAMOUNT OP_INPUTINDEX OP_UTXOTOKENAMOUNT OP_NUMEQUALVERIFY
+        OP_INPUTINDEX OP_OUTPUTVALUE OP_INPUTINDEX OP_UTXOVALUE OP_GREATERTHANOREQUAL OP_VERIFY
+        OP_FROMALTSTACK <0x00000000> OP_EQUALVERIFY
+        OP_FROMALTSTACK <0x00> OP_CAT OP_BIN2NUM
+        OP_DUP <{{MIN_SWITCH_HEIGHT}}> OP_GREATERTHANOREQUAL OP_VERIFY
+        OP_DUP <500000000> OP_LESSTHAN OP_VERIFY
+        OP_INPUTINDEX OP_UTXOTOKENCOMMITMENT <4> OP_SPLIT OP_NIP <4> OP_SPLIT OP_DROP <0x00> OP_CAT OP_BIN2NUM
+        OP_OVER OP_SWAP OP_GREATERTHANOREQUAL OP_VERIFY
+        <{{SWITCH_UNLOCK_TIME}}> OP_CHECKLOCKTIMEVERIFY OP_DROP
+        <25> OP_INVOKE
     OP_ELSE
-        OP_OVER <{{THREAD_TICKS}}> <24> OP_INVOKE OP_DUP
+        // Claim. switch_height is immutable on claims. Unlocking arguments:
+        // split preimage (69 bytes or empty), payout_hash, leaf_bits (4-byte
+        // canonical target committed in the leaf), AuxProof v2. The vault is
+        // the only input, so index 0.
+        OP_FROMALTSTACK OP_FROMALTSTACK OP_EQUALVERIFY
+        OP_TXINPUTCOUNT OP_1 OP_NUMEQUALVERIFY
+        OP_SIZE <{{FEE_K}}> OP_ADD OP_TOALTSTACK
+        <1> OP_INVOKE
+        // split payout leaf_bits header h salt aux head tail branch
+        OP_2 OP_PICK <2> OP_INVOKE
+        OP_DUP <500000000> OP_LESSTHAN OP_VERIFY
+        // ... H: the claim is locked to its coinbase block's ticks.
+        OP_DUP OP_0 OP_UTXOTOKENCOMMITMENT <12> OP_SPLIT OP_NIP <0x00> OP_CAT OP_BIN2NUM
+        <21> OP_INVOKE OP_CHECKLOCKTIMEVERIFY OP_DROP
+        OP_0 OP_UTXOTOKENCOMMITMENT <4> OP_SPLIT OP_NIP <4> OP_SPLIT OP_DROP <0x00> OP_CAT OP_BIN2NUM
+        // ... H state_height: a height is never claimed twice, and dt is the
+        // ticks from the state's block to the coinbase's.
+        OP_2DUP OP_GREATERTHAN OP_VERIFY
+        OP_DUP OP_0 OP_UTXOTOKENCOMMITMENT <12> OP_SPLIT OP_NIP <0x00> OP_CAT OP_BIN2NUM <22> OP_INVOKE
+        OP_NIP
+        OP_OVER OP_0 OP_UTXOTOKENCOMMITMENT <12> OP_SPLIT OP_NIP <0x00> OP_CAT OP_BIN2NUM <22> OP_INVOKE
+        OP_SWAP OP_SUB
+        // ... H dt: SplitCap-ASERT with a 6-hour half-life. The claim target uses
+        // the uncapped dt; the next state caps dt at 1 day. When dt <= 86400 both
+        // match and Function 24 runs once.
+        OP_0 OP_UTXOTOKENCOMMITMENT <8> OP_SPLIT OP_NIP <4> OP_SPLIT OP_DROP <3> OP_INVOKE
+        OP_OVER <{{TOKEN_STATE_CAP_TICKS}}> OP_GREATERTHAN OP_IF
+            OP_DUP OP_2 OP_PICK <{{THREAD_TICKS}}> <24> OP_INVOKE
+            OP_SWAP <{{TOKEN_STATE_CAP_TICKS}}> <{{THREAD_TICKS}}> <24> OP_INVOKE
+        OP_ELSE
+            OP_OVER <{{THREAD_TICKS}}> <24> OP_INVOKE OP_DUP
+        OP_ENDIF
+        // ... H dt claim_bits next_bits: leaf_bits must be canonical 4-byte bits
+        // at or harder than claim_bits; next_bits goes into the next state.
+        <11> OP_PICK OP_SIZE <4> OP_NUMEQUALVERIFY <3> OP_INVOKE
+        OP_ROT <3> OP_INVOKE OP_LESSTHANOREQUAL OP_VERIFY
+        // ... H dt next_bits: rebuild the leaf from introspection with leaf_bits.
+        <12> OP_PICK <15> OP_INVOKE OP_2DROP OP_2DROP
+        OP_0 OP_UTXOTOKENCATEGORY <32> OP_SPLIT OP_DROP
+        OP_0 OP_UTXOBYTECODE OP_HASH256
+        OP_0 OP_UTXOTOKENCOMMITMENT OP_HASH256
+        <15> OP_PICK <15> OP_PICK <5> OP_ROLL
+        <14> OP_INVOKE
+        // ... next_bits leaf: slot, root, output 0, coinbase, merkle root.
+        OP_0 OP_UTXOTOKENCATEGORY <32> OP_SPLIT OP_DROP
+        <9> OP_PICK <11> OP_PICK <9> OP_INVOKE
+        <8> OP_ROLL <10> OP_INVOKE
+        <8> OP_ROLL <8> OP_ROLL <11> OP_INVOKE
+        <6> OP_ROLL OP_SWAP <6> OP_ROLL <6> OP_ROLL <12> OP_INVOKE
+        // split payout leaf_bits header H dt next_bits merkle
+        <4> OP_PICK <36> OP_SPLIT OP_NIP <32> OP_SPLIT OP_DROP OP_EQUALVERIFY
+        OP_3 OP_PICK <5> OP_ROLL <3> OP_INVOKE <13> OP_INVOKE
+        // BCH only: the header's nBits must sit in the ASERT band.
+        OP_3 OP_PICK <72> OP_SPLIT OP_NIP <4> OP_SPLIT OP_DROP
+        <4> OP_PICK <68> OP_SPLIT OP_NIP <4> OP_SPLIT OP_DROP
+        <4> OP_PICK
+        OP_0 OP_UTXOTOKENCOMMITMENT <12> OP_SPLIT OP_NIP <0x00> OP_CAT OP_BIN2NUM
+        <7> OP_INVOKE OP_VERIFY
+        OP_NIP
+        // split payout header H bits: the next state (preserving switch_height).
+        OP_0 OP_UTXOTOKENCOMMITMENT <4> OP_SPLIT OP_DROP
+        OP_2 OP_PICK <4> OP_NUM2BIN OP_CAT
+        OP_OVER OP_CAT
+        OP_0 OP_UTXOTOKENCOMMITMENT <12> OP_SPLIT OP_NIP OP_CAT
+        OP_0 OP_OUTPUTTOKENCOMMITMENT OP_EQUALVERIFY
+        OP_2DROP OP_DROP
+        // split payout: the reward and the vault's remainder.
+        OP_0 OP_UTXOTOKENAMOUNT <{{HALF_SUPPLY}}> <{{FIRST_REWARD}}> <18> OP_INVOKE
+        OP_DUP OP_0 OP_GREATERTHAN OP_VERIFY
+        OP_0 OP_UTXOTOKENAMOUNT OP_OVER OP_SUB OP_0 OP_OUTPUTTOKENAMOUNT OP_NUMEQUALVERIFY
+        OP_2 OP_PICK <15> OP_INVOKE
+        OP_TOALTSTACK OP_SWAP OP_TOALTSTACK
+        OP_ROT OP_DROP
+        <17> OP_INVOKE
+        // split payout miner donation fee: outputs 1.. in that order, tracking
+        // total satoshis paid across share outputs (each 0 to 800 satoshis).
+        OP_0 OP_1
+        OP_4 OP_ROLL OP_5 OP_ROLL <20> OP_INVOKE
+        OP_3 OP_ROLL OP_FROMALTSTACK <20> OP_INVOKE
+        OP_ROT OP_FROMALTSTACK <20> OP_INVOKE
+        OP_TXOUTPUTCOUNT OP_NUMEQUALVERIFY
+        // split paid: the vault pays 0 to 3S satoshis from its cash, S = K + the
+        // proof's size, with no hardcoded satoshi floor on fee or surviving vault.
+        OP_0 OP_UTXOVALUE OP_SWAP OP_SUB
+        OP_0 OP_OUTPUTVALUE OP_SUB
+        OP_DUP OP_0 OP_GREATERTHANOREQUAL OP_VERIFY
+        OP_FROMALTSTACK OP_3 OP_MUL OP_LESSTHANOREQUAL OP_VERIFY
+        OP_DROP
     OP_ENDIF
-    // ... H dt claim_bits next_bits: leaf_bits must be canonical 4-byte bits
-    // at or harder than claim_bits; next_bits goes into the next state.
-    <11> OP_PICK OP_SIZE <4> OP_NUMEQUALVERIFY <3> OP_INVOKE
-    OP_ROT <3> OP_INVOKE OP_LESSTHANOREQUAL OP_VERIFY
-    // ... H dt next_bits: rebuild the leaf from introspection with leaf_bits.
-    <12> OP_PICK <15> OP_INVOKE OP_2DROP OP_2DROP
-    OP_0 OP_UTXOTOKENCATEGORY <32> OP_SPLIT OP_DROP
-    OP_0 OP_UTXOBYTECODE OP_HASH256
-    OP_0 OP_UTXOTOKENCOMMITMENT OP_HASH256
-    <15> OP_PICK <15> OP_PICK <5> OP_ROLL
-    <14> OP_INVOKE
-    // ... next_bits leaf: slot, root, output 0, coinbase, merkle root.
-    OP_0 OP_UTXOTOKENCATEGORY <32> OP_SPLIT OP_DROP
-    <9> OP_PICK <11> OP_PICK <9> OP_INVOKE
-    <8> OP_ROLL <10> OP_INVOKE
-    <8> OP_ROLL <8> OP_ROLL <11> OP_INVOKE
-    <6> OP_ROLL OP_SWAP <6> OP_ROLL <6> OP_ROLL <12> OP_INVOKE
-    // split payout leaf_bits header H dt next_bits merkle
-    <4> OP_PICK <36> OP_SPLIT OP_NIP <32> OP_SPLIT OP_DROP OP_EQUALVERIFY
-    OP_3 OP_PICK <5> OP_ROLL <3> OP_INVOKE <13> OP_INVOKE
-    // BCH only: the header's nBits must sit in the ASERT band.
-    OP_3 OP_PICK <72> OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP
-    <4> OP_PICK <68> OP_SPLIT OP_NIP OP_4 OP_SPLIT OP_DROP
-    <4> OP_PICK
-    <7> OP_INVOKE OP_VERIFY
-    OP_NIP
-    // split payout header H bits: the next state.
-    OP_0 OP_UTXOTOKENCOMMITMENT <4> OP_SPLIT OP_DROP
-    OP_2 OP_PICK <4> OP_NUM2BIN OP_CAT
-    OP_OVER OP_CAT
-    OP_0 OP_OUTPUTTOKENCOMMITMENT OP_EQUALVERIFY
-    OP_2DROP OP_DROP
-    // split payout: the reward and the vault's remainder.
-    OP_0 OP_UTXOTOKENAMOUNT <{{HALF_SUPPLY}}> <{{FIRST_REWARD}}> <18> OP_INVOKE
-    OP_DUP OP_0 OP_GREATERTHAN OP_VERIFY
-    OP_0 OP_UTXOTOKENAMOUNT OP_OVER OP_SUB OP_0 OP_OUTPUTTOKENAMOUNT OP_NUMEQUALVERIFY
-    OP_2 OP_PICK <15> OP_INVOKE
-    OP_TOALTSTACK OP_SWAP OP_TOALTSTACK
-    OP_ROT OP_DROP
-    <17> OP_INVOKE
-    // split payout miner donation fee: outputs 1.. in that order, tracking
-    // total satoshis paid across share outputs (each 0 to 800 satoshis).
-    OP_0 OP_1
-    OP_4 OP_ROLL OP_5 OP_ROLL <20> OP_INVOKE
-    OP_3 OP_ROLL OP_FROMALTSTACK <20> OP_INVOKE
-    OP_ROT OP_FROMALTSTACK <20> OP_INVOKE
-    OP_TXOUTPUTCOUNT OP_NUMEQUALVERIFY
-    // split paid: the vault pays 0 to 3S satoshis from its cash, S = K + the
-    // proof's size, with no hardcoded satoshi floor on fee or surviving vault.
-    OP_0 OP_UTXOVALUE OP_SWAP OP_SUB
-    OP_0 OP_OUTPUTVALUE OP_SUB
-    OP_DUP OP_0 OP_GREATERTHANOREQUAL OP_VERIFY
-    OP_FROMALTSTACK OP_3 OP_MUL OP_LESSTHANOREQUAL OP_VERIFY
-    OP_DROP
 OP_ENDIF
 OP_1

@@ -18,10 +18,18 @@ use test_utils::*;
 /// Chipnet's last ten-minute block.
 const SWITCH: u32 = 332_450;
 
-fn lock_in_vm(caller: &FunctionCaller, height: u32) -> u32 {
-    stack_number(&ok(caller.call(21, &[numeric(i64::from(height))]))[0])
-        .to_u64()
-        .unwrap() as u32
+fn lock_in_vm(caller: &FunctionCaller, height: u32, switch_height: u32) -> u32 {
+    stack_number(
+        &ok(caller.call(
+            21,
+            &[
+                numeric(i64::from(height)),
+                numeric(i64::from(switch_height)),
+            ],
+        ))[0],
+    )
+    .to_u64()
+    .unwrap() as u32
 }
 
 /// The first block a transaction locked to `lock` is final in: the first
@@ -54,14 +62,14 @@ fn lock_heights_follow_the_pinned_switch() {
         (332_470, 332_452),
         (333_800, 332_585),
     ] {
-        assert_eq!(lock_in_vm(&caller, height), lock, "height {height}");
+        assert_eq!(lock_in_vm(&caller, height, SWITCH), lock, "height {height}");
         assert_eq!(chipnet.lock_height(height), lock, "height {height}");
     }
     // Mainnet has no pinned switch: the lock height is the block height.
     let mainnet = safa::network_parameters("mainnet").unwrap();
     let caller = FunctionCaller::for_parameters(&mainnet);
     for height in [1, 661_647, 661_648, 974_001, 2_000_000] {
-        assert_eq!(lock_in_vm(&caller, height), height);
+        assert_eq!(lock_in_vm(&caller, height, 0), height);
         assert_eq!(mainnet.lock_height(height), height);
     }
 }
@@ -73,7 +81,7 @@ fn a_lock_height_is_the_coinbase_blocks_ticks_rounded_up() {
     let chipnet = safa::network_parameters("chipnet").unwrap();
     let caller = FunctionCaller::for_parameters(&chipnet);
     for height in heights() {
-        let lock = lock_in_vm(&caller, height);
+        let lock = lock_in_vm(&caller, height, SWITCH);
         assert_eq!(lock, chipnet.lock_height(height), "height {height}");
         let ticks = chipnet.ticks(height);
         assert!(600 * u64::from(lock) >= ticks, "height {height}");
