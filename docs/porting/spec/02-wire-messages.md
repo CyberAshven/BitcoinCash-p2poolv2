@@ -702,7 +702,7 @@ refuses them (section 2, step 6).
 The frame limit is sized for the two largest legitimate messages: a Bitcoin
 Cash `ShareBlock` with a 1,000,000-byte coinbase, 200 KiB of share
 transactions (`BCH_SHARE_BODY_SIZE_LIMIT`, 1,204,800 bytes,
-`lib/shares/validation/mod.rs:248`) and up to `WEAK_BYTES` (983,040 bytes,
+`lib/shares/validation/mod.rs:249`) and up to `WEAK_BYTES` (983,040 bytes,
 960 KiB, `lib/shares/weak.rs:112`) of weak shares; and a full
 `ShareHeaders` answer of 620 worst-case headers
 (`lib/node/messages.rs:25`-`38`). The tests

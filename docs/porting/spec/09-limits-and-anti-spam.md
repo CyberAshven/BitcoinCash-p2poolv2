@@ -238,5 +238,7 @@ and worth doing better in a new implementation:
   finds weak shares at once, as on a new share chain, is not measured
   ([requirements.md](../../requirements.md), "Memory and CPU", lists what is).
   One check costs 0.08 ms with 1,000 miners in the window and 1.0 ms with
-  10,000 ([network-sim.md](../../simulation/network-sim.md), "What a node
-  pays to check a share").
+  10,000, and the reference node makes it once for each weak share, not again
+  in the share that carries it
+  ([network-sim.md](../../simulation/network-sim.md), "What a node pays to
+  check a share").

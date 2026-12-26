@@ -528,6 +528,30 @@ parent and template, the node's `WeakPayoutCache` leaves only the coinbase
 rebuild and merkle check: 0.08 ms with 1,000 miners, 1.0 ms with 10,000 and
 1.4 ms with 100,000 (`validation_cost_of_a_cached_weak_share`).
 
+The node makes that check once for each weak share. It remembers the ones that
+passed (`shares/validation/weak_shares/passed.rs`), so the share that carries
+them does not pay for them again, nor for the walk of each parent they build
+on. It used to check every carried weak share a second time, one after the
+other and with the window locked. Two private pools of the real node software
+ran side by side on one desktop for 45 minutes, one with the old node and one
+with the new: twelve nodes each, 10 to 57 ms of delay on each node's messages,
+870 payees, a share every 3 seconds, the miners of half the nodes asking for
+easier weak shares. The time from the finder's best chain to another node's,
+median, without the first 200 shares:
+
+| Weak shares in the share | Shares | Checked twice | Checked once |
+|---:|---:|---:|---:|
+| 0 to 15 | 31 and 47 | 64 ms | 66 ms |
+| 16 to 63 | 150 and 140 | 97 ms | 79 ms |
+| 65 to 199 | 250 and 242 | 127 ms | 87 ms |
+| 200 to 399 | 164 and 166 | 176 ms | 102 ms |
+| 400 to 640 | 81 and 78 | 227 ms | 121 ms |
+| all | 684 and 687 | 136 ms | 90 ms |
+
+The twelve nodes used 1,872 seconds of processor time instead of 2,254. Uncles
+were 34 of 737 shares instead of 48 of 747, which is too few to say how much of
+the difference is chance.
+
 `netsim sweep limits` (or one of `limits-coinbase`, `limits-relay-early`,
 `limits-fanout`, `limits-uncles`, `limits-period`, `limits-network`) runs
 each objection on 1,000 nodes at the measured level-5 costs, one validation

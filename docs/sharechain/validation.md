@@ -222,7 +222,10 @@ header is read. Full validation checks rules 1, 2, 4 and 5 with the share's
 other parallel checks, and rule 3 with its own coinbase check. Weak work
 does not count in fork choice, so header sync does not read weak shares. A
 node checks a weak share a peer relays against rules 1 to 4 before it keeps
-or relays it. BCHN never sees weak shares.
+or relays it. Apart from the time limit, those rules read only the weak share
+and what its parent and its BCH prev fix, so a node remembers that a weak
+share passed them and does not check it again inside the share that carries it
+(`shares/validation/weak_shares/passed.rs`). BCHN never sees weak shares.
 
 ## Bitcoin Cash payouts follow the PPLNS window
 

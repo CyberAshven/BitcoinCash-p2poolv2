@@ -837,8 +837,7 @@ impl NodeActor {
             pool_difficulty,
         )
         .for_chain(chain)
-        .with_target_ceiling(target_ceiling)
-        .with_bitcoin_cash_network(bitcoin_cash_network)
+        .with_share_validator(share_validator.clone())
         .with_block_receiver(block_receiver_tx_for_validation);
         let validation_worker_id = workers
             .spawn(async move {
