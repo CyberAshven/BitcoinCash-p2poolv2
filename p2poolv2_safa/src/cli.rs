@@ -9,7 +9,6 @@ use std::io::Read;
 use std::path::Path;
 
 use libauth::encode_transaction_bch;
-use libauth::runtime::number::number_to_string;
 use serde_json::{Value, json};
 
 use crate::{
@@ -359,6 +358,20 @@ pub(crate) fn claim(
     }))
 }
 
+fn format_satoshis_as_bch(satoshis: u64) -> String {
+    let whole = satoshis / 100_000_000;
+    let fraction = satoshis % 100_000_000;
+    if fraction == 0 {
+        whole.to_string()
+    } else {
+        let mut digits = format!("{fraction:08}");
+        while digits.ends_with('0') {
+            digits.pop();
+        }
+        format!("{whole}.{digits}")
+    }
+}
+
 fn genesis(input: &Value) -> Result<Value, String> {
     if input["network"] != "chipnet" {
         return Err("genesis is prepared for chipnet only".into());
@@ -392,7 +405,7 @@ fn genesis(input: &Value) -> Result<Value, String> {
         serde_json::to_string(&input["funding"]["txid"]).map_err(|error| error.to_string())?;
     let script =
         serde_json::to_string(&input["funding"]["script"]).map_err(|error| error.to_string())?;
-    let funding_amount = number_to_string(funding.value_satoshis as f64 / 100_000_000.0);
+    let funding_amount = format_satoshis_as_bch(funding.value_satoshis);
     let previous = format!(
         "[{{\"txid\":{txid},\"vout\":0,\"scriptPubKey\":{script},\"amount\":{funding_amount}}}]"
     );
@@ -443,4 +456,19 @@ fn verify(deployment: &Value, input: &Value) -> Result<Value, String> {
     verify_transaction(&built.transaction, &built.source_outputs)
         .map_err(|error| format!("the covenant refuses this claim: {error}"))?;
     Ok(json!({ "verified": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_satoshis_as_bch;
+
+    #[test]
+    fn formats_funding_amounts_exactly_without_float_rounding() {
+        assert_eq!(format_satoshis_as_bch(0), "0");
+        assert_eq!(format_satoshis_as_bch(1), "0.00000001");
+        assert_eq!(format_satoshis_as_bch(8_100_000), "0.081");
+        assert_eq!(format_satoshis_as_bch(12_345_678), "0.12345678");
+        assert_eq!(format_satoshis_as_bch(100_000_000), "1");
+        assert_eq!(format_satoshis_as_bch(2_100_000_000_000_000), "21000000");
+    }
 }

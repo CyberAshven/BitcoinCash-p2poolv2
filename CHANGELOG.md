@@ -163,6 +163,7 @@ genesis re-pin.
 
 ### Added
 
+- SAFA v2 (`p2poolv2_safa`): real-node BCHN regtest integration tests (`bchn_regtest`, ignored by default) covering `bchn-test:29.2.0` and `bchn-mr2184-test:local` (CHIP-2025-03 600-to-60 tick switch, ASERT band edges, tick-counted CLTV, SplitCap-ASERT, real P2Pool-format `CTMM v2` coinbases, top-ups, dry vault, halving boundary, and mainnet-scale 2,100-tx mempool and 4.82 MB block scans); a line-by-line review by an AI agent (`p2poolv2_safa/REVIEW.md`, not an independent outside audit); custom-parameter builders (`create_covenant_for`, `claim_leaf_for`, `plan_claim_for`, `build_claim_for`); exact integer BCH amount formatting in `safa genesis`; and raw binary block scanning, `getmempoolentry.spentby` O(1) chained-spend lookup, mempool delta caching, and bounded concurrent raw-transaction fetches in the claimer.
 - `cargo asic-split`: one Stratum V1 ASIC mines for many miners in turn, each
   with a Stratum V2 connection, a payout address and a share address of its
   own, so that a share chain can be tested with many miners of chosen sizes

@@ -447,8 +447,11 @@ default to `1..=3` sat/byte and `800`-satoshi outputs and vault floor). The
 vault holds no market: anyone can top it up by strictly increasing its
 satoshis (at least 1 whole satoshi), and only a claim takes anything out.
 Threads, parameters, tests and the chipnet tSAFA deployment are in its
-README; a run against BCHN with a real P2Pool coinbase and an independent
-review are open
+README; a line-by-line review by an AI agent (not an independent outside
+audit) is in [`p2poolv2_safa/REVIEW.md`](../p2poolv2_safa/REVIEW.md), and
+the v2 covenant has been run against BCHN `29.2.0` and BCHN MR 2184
+(`29.2.1`) on regtest with real P2Pool-format coinbases, while an
+independent outside audit remains open
 ([regtest evidence](../p2poolv2_safa/README.md#regtest-evidence-and-reproduction)).
 
 Any token covenant must append a zero sign byte before converting a 32-byte

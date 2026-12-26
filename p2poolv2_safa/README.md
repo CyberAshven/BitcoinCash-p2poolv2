@@ -48,7 +48,7 @@ cargo safa params deployment.json
 A deployment has 2 to 63 `threads` vaults. Compilation and the genesis
 command reject 1, and 64 or more. A thread takes at most one claim per
 block; with SplitCap-ASERT's 6-hour half-life (below), a claim one
-ten-minute block after the last hardens the target by about 4.7% (with 4
+ten-minute block after the last hardens the target by about 5.6% (with 4
 threads, `ideal = 2,400` ticks) and a claim one one-minute block after it
 by about 7.2%. Each vault is
 a P2SH32 output of the covenant holding fungible tokens, satoshis, and one
@@ -325,8 +325,8 @@ and makes the script 18 bytes smaller than the no-market linear covenant
   claim on block 332,460 locks to 332,451, passes with a later lock and is
   refused one unit early; block 332,461 needs 332,452. After the switch the
   target eases by ticks: one, ten and forty one-minute blocks after the
-  state, across the switch, at the 172,800-tick cap and far past it, and a
-  leaf eased by blocks instead is refused.
+  state, across the switch, at the 86,400-tick next-state cap and far past it,
+  and a leaf eased by blocks instead is refused.
 - **Lock heights** (`tests/lock.rs`): Function 21 and the Rust model on
   heights around chipnet's switch and far past it: the block's ticks in
   600-tick units, rounded up; final after the coinbase's block and within
@@ -444,12 +444,9 @@ starting from an already-spent vault: BCHN's
 [`getrawtransaction`](https://docs.bitcoincashnode.org/doc/json-rpc/getrawtransaction/)
 needs that index for a historical transaction without its block hash.
 
-`payout_scripts` lists miners' locking bytecodes, matched by `HASH256`
-against each win's `payout_hash`. `split_scripts` lists the donation and
-operator fee locking bytecodes named by the 69-byte split preimage. A
-zero-rate split slot needs no script. Unknown recipients are logged and
-skipped permanently; add all intended scripts before running. Other token
-categories and malformed lines are ignored, with malformed lines logged.
+`payout_scripts` lists miners' locking bytecodes, matched by `HASH256` against each win's `payout_hash`. `split_scripts` lists both the `donation_address` and the operator `fee_address` locking bytecodes named by the 69-byte split preimage (fetch each with BCHN's `getaddressinfo <address>`, field `scriptPubKey`). A zero-rate split slot needs no script. Unknown recipients are logged and skipped permanently; add all intended scripts before running. Other token categories and malformed lines are ignored, with malformed lines logged.
+
+One P2Pool node's `merge-tokens.json` allows at most one entry per token category, and all threads of a SAFA deployment share one category. A single P2Pool node therefore mines one thread of a deployment at a time. To mine another thread, run a separate P2Pool node and token file or switch the entry's `state_hash` to that thread's commitment hash, with one claimer process and journal per vault.
 
 Each pass checks `gettxout(txid, vout, true)`, including mempool spends.
 Every vault must have the deployment's category, a mutable NFT, the exact
@@ -613,9 +610,9 @@ by the same pin (the 4-week fallback has been removed):
 
 | | Ten-minute blocks | One-minute blocks, counted in blocks (before) | One-minute blocks, counted in ticks (now) |
 |---|---|---|---|
-| Ease of a claim one block after the last, 4 threads | ×0.625 | ×0.625 | ×0.5125 |
+| Scale of a claim one block after the last, 4 threads | ×0.944 | ×0.944 | ×0.928 |
 | Target holds still at one claim per thread every | 4 blocks, 40 minutes | 4 blocks, 4 minutes | 40 blocks, 40 minutes |
-| Ease reaches its cap after | 288 blocks, 2 days | 288 blocks, 4.8 hours | 2,880 blocks, 2 days |
+| Next-state cap reached after | 144 blocks, 1 day | 144 blocks, 2.4 hours | 1,440 blocks, 1 day |
 
 While blocks are ten minutes a block is 600 ticks and every target is
 the draft's, integer for integer: the regenerated fixtures before
@@ -707,8 +704,8 @@ thread (21,000,000 tSAFA at 8 decimals in all) and a first reward of
 210,000 across the four, and the reward halves 32 times to 1 unit before
 the emission ends with at most 61,118 units left in each vault;
 2,000,000 satoshis seeded per thread; initial target bits `1d00ffff`
-(difficulty 1; the DAA hardens it by up to a factor of 0.625 per claim on
-ten-minute blocks, and 0.5125 for claims a one-minute block apart).
+(difficulty 1; SplitCap-ASERT hardens it by about 5.6% per claim on
+ten-minute blocks and 7.2% for claims a one-minute block apart).
 
 `test_data/tsafa-chipnet-fixture.json` holds what `cargo safa params`
 prints for these parameters, with a placeholder funding outpoint (txid
@@ -764,12 +761,7 @@ over the vaults beyond the covenant's rules.
 
 **Steps for the owner** (BCHN chipnet RPC):
 
-1. Make the output-0 UTXO with a self-send whose change goes second:
-   `createrawtransaction '[]' '{"<own address>":0.081}'`, then
-   `fundrawtransaction <hex> '{"changePosition":1}'`,
-   `signrawtransactionwithwallet` and `sendrawtransaction`. Note the txid,
-   output 0's `scriptPubKey`, the current tip height (`getblockcount`) and
-   its nBits (`getblockheader <tip hash>`, field `bits`).
+1. Make the output-0 UTXO with a self-send whose change goes second: `createrawtransaction '[]' '{"<own address>":0.081}'`, then `fundrawtransaction <hex> '{"changePosition":1}'` (take its `hex` field), `signrawtransactionwithwallet <hex>` (check `complete` is `true` and take its `hex` field), and `sendrawtransaction <hex>`. Confirm it in a block or mempool, then note the txid, output 0's `scriptPubKey.hex` from `gettxout <txid> 0`, a change address `scriptPubKey` from `getaddressinfo <change address>`, and the current tip height from `getblockcount`.
 2. Write `genesis.json`:
 
    ```json
@@ -785,18 +777,13 @@ over the vaults beyond the covenant's rules.
    ```
 
    with `start_height` the tip height.
-3. `cargo safa genesis genesis.json` prints the unsigned genesis, the vault
-   address, each thread's state and the `signrawtransactionwithwallet` call
-   (with the funding output as `prevtxs`). Review the outputs.
-4. Sign with that call. Broadcasting it with `sendrawtransaction` is the
-   owner's decision.
-5. Publish the printed `deployment` object. Miners and pools then ask
-   `cargo safa leaf` for each height they mine, and claim with
-   `cargo safa claim`.
+3. `cargo safa genesis genesis.json` prints the unsigned genesis, the vault address, each thread's state (`commitment`) and the `signrawtransactionwithwallet` call (with the funding output as `prevtxs`). Review the outputs.
+4. Sign with that call, check `complete` is `true`, and extract its `hex` field. Broadcasting it with `sendrawtransaction <hex>` is the owner's decision.
+5. Publish the printed `deployment` object. Miners and pools then ask `cargo safa leaf` for each height they mine, and claim with `cargo safa claim`.
+6. To merge-mine one thread on P2Pool, save the printed `deployment` object as `deployment.json` and run `cargo safa params deployment.json` to read `lock_hash`. Write `merge-tokens.json` with `{"tokens":[{"category":"<category reversed to wire byte order>","lock_hash":"<lock_hash>","state_hash":"<HASH256 of the chosen thread's commitment>","target_bits":"1d00ffff"}]}`. Do not paste the `token` object from `cargo safa leaf` verbatim into `merge-tokens.json`: `p2poolv2` rejects unknown fields (`unknown field payout_hash, expected one of category, lock_hash, state_hash, target_bits, max_height`).
+7. Configure `claimer.json` for that thread (`vault.vout` equal to the thread index, `payout_scripts` and `split_scripts` from `getaddressinfo <address>` field `scriptPubKey`, covering both `donation_address` and `fee_address`). Run `cargo safa claimer --once claimer.json` before starting mining so the claimer updates `target_bits` to `T_claim` for the next block height; `state_written` is emitted only when `state_hash` or `target_bits` actually changes. If constructing a manual top-up with BCHN's `signrawtransactionwithwallet`, include the vault's `tokenData` object in `prevtxs` for input 0.
 
-Operators can use the claimer above for pool wins. Its real-win test is an
-offline BCH 2026 VM check; a live run and claim broadcast are separate
-operator steps.
+Operators can use the claimer above for pool wins. A live end-to-end rehearsal of `safa`, `p2poolv2`, `sv2_cpu_miner`, and `safa claimer` has been run on private BCHN MR 2184 regtest (recorded below); a live chipnet deployment and broadcast remain separate operator steps.
 
 ## Changes from the v1 variant
 
@@ -810,29 +797,35 @@ binds the time, and the vault pays its own fee.
 
 ## Open
 
-- A covenant cannot follow a switch it was not compiled with, so a token
-  deployed on mainnet before its 2027-05-15 switch block is pinned stops at
-  that block. Whether a covenant should carry a rule for a switch that has
-  not happened is undecided.
-- An independent review of the covenant, and a run against BCHN (regtest
-  or chipnet) with a real P2Pool coinbase.
-- Who funds the vaults. Claims pay their fees from the vault, about 3.0
-  to 3.9 BCH a year across the threads at the DAA's pace, so a token lives
-  on its seed and on top-ups; a vault without satoshis for a claim's fee
-  waits for a top-up. The seed and the emission constants are a proposal
-  for a test token.
-- The residual risks in `docs/merge-mining.md`: any SHA-256 work with a
-  header that passes these format checks can mine a token, and eCash
-  headers share BCH's ASERT anchor, so only the height bound stops them.
+- Mainnet 2027-05-15 faster-blocks activation is still governed by median time past (`upgrade2027ActivationTime = 1810382400`) in BCHN `master` and Knuth, not a pinned block height. A covenant compiled without that switch block height stops accepting post-switch blocks at that block.
+- An independent outside security audit of the covenant has not been performed. A line-by-line review by an AI agent is recorded in [`REVIEW.md`](REVIEW.md).
+- Who funds the vaults. Claims pay their fees from the vault, about 3.0 to 3.9 BCH a year across the threads at the DAA pace, so a token lives on its seed and on top-ups; a vault without satoshis for a claim fee waits for a top-up. The seed and the emission constants are a proposal for a test token.
+- The residual risks in `docs/merge-mining.md`: any SHA-256 work with a header that passes these format checks can mine a token, and eCash headers share the BCH ASERT anchor, so only the height bound stops them.
 
 ## Regtest evidence and reproduction
 
-This evidence is for the **v1** variant and format. On 2026-10-17 two
-isolated BCHN 29.2.0 nodes accepted P2Pool Job Declaration blocks carrying
-v1 SAFA work, and a v1 withdrawal
-(`d1d879194e1ca5df8a2dad35ebdf6436841b903a29ad6a3e484beb47d05c79be`, block
-`4aa8b6848906eba9df5d8293e08e00a047812f43b1003c569a3fdafbeda46d2e`) was
-rejected one block before its relative age matured and accepted after it;
-BCHN rejected a changed merkle sibling. The harness (`live-regtest.mjs`)
-and its fixture are in `tools/safa-auxpow`'s history at `34deb329`. The v2
-covenant has not yet been run against BCHN.
+Run the v2 real-node suite against local Docker images `bchn-test:29.2.0` and `bchn-mr2184-test:local` (every container binds `127.0.0.1` only and is removed on drop):
+
+```sh
+cargo nextest run --locked -p p2poolv2_safa --test bchn_regtest --run-ignored only --no-capture
+```
+
+All four ignored tests passed on 2026-12-26:
+
+- `chipnet_exact_covenant_on_bchn_29_2_0` (1.73 s on `bchn-test:29.2.0`) and `chipnet_exact_covenant_on_bchn_mr2184` (1.87 s on `bchn-mr2184-test:local`): compiled the exact 1,394-byte chipnet `safa.cash` (`fee_k` 1,975, `lock_hash` `7ed57cc7...8bc1e7`), deployed and mined genesis, mined real P2Pool-format `CTMM v2` coinbase blocks via `submitblock`, rejected lock height `L - 1`, rejected final sequence with CLTV, rejected wrong-thread spends and altered thread bytes, accepted and mined split claims, rejected top-ups of `+0` sat, `-1` sat, and `-1` token, accepted and mined a `+1` sat top-up followed by a claim using the pre-top-up proof, rejected a dry 1,000-satoshi vault claim (`64: dust`) until a `+20,000` satoshi top-up and then mined the claim, and exercised a halving boundary (`1,000 -> 750 -> 500`, rejecting era-0 reward `250`, accepting era-1 reward `125`).
+- `asert_band_and_600_to_60_switch_on_bchn_mr2184` (18.01 s on `bchn-mr2184-test:local` with `-upgrade2027activationtime=1700000000`, `S_reg = 121`, `ticks = 72,600`): verified pre-switch and post-switch ASERT band edges on both sides of the hard and easy limits, refused `powLimit` when `allow_pow_limit = false`, refused the 10x harder pre-switch formula after the switch, rejected a post-switch claim at `h_post + 8` (`64: bad-txns-nonfinal`) and mined it at `h_post + 9` into `h_post + 10` (`h_post = 142`, `ticks = 73,860`, `lock_height = 124`), and rejected a SplitCap-ASERT block-counted target while mining the tick-counted target.
+- `claimer_mainnet_scale_large_mempool_and_full_blocks` (20.31 s on `bchn-test:29.2.0` with `-blockmaxsize=8000000 -maxmempool=300`, 2,100 standard 70-output background transactions in the mempool and mined into a 4,818,929-byte block with 2,103 transactions): baseline sequential verbose `getrawtransaction(txid, true)` scanned 2,100 mempool transactions in 7,344.0 ms (48,731,490 bytes JSON); the new cold raw-hex bounded-batch scan finished in 1,169.2 ms (4,815,300 bytes raw, 2,100 RPCs); a warm poll with 0 new transactions finished in 8.0 ms (0 `getrawtransaction` calls, 0 `getblock` calls); a chained unconfirmed spend resolved via `getmempoolentry.spentby` in 2.84 ms (1 `getmempoolentry`, 1 `getrawtransaction`, 0 list or block calls); verbose `getblock(hash, 2)` on the 4.82 MB block took 5,833.7 ms (48,785,920 bytes JSON); raw binary `getblock(hash, 0)` followed both vault hops in that block in 769.8 ms (1 `getblock` call, 0 mempool list calls).
+
+Live end-to-end rehearsal on private BCHN MR 2184 regtest (2026-12-26, unmodified `safa`, `p2poolv2`, `p2poolv2_cli`, and `sv2_cpu_miner` binaries built at `4152cb7d`, spare `127.0.0.1` ports only, container and data deleted after the run):
+
+- Setup and negative checks: funding transaction `0d17d15469cf7e99f8157c5b68a0d525a10c6512e2d9984ac81b6c48ac00e78e` (`0.081` at `vout: 0`, tip height `111`); `safa genesis` compiled the 1,394-byte chipnet covenant (`fee_k` 1,975, `lock_hash` `7ed57cc76673c556222810f4d5794d4a835443810aa79e5901f958904b8bc1e7`, `category` wire `8ee700ac486c1bc84a98d9e212650ca125d5a0685b7c15f8997ecf6954d1170d`, `target_bits` `203fffff` for CPU mining); BCHN signed the printed `sign_with` call verbatim (`complete: true`) and mined genesis `150be712ee5f75f8ab774648c30fc307f8eeb5f115041ad450545ca2a041d034` (585 bytes, 4 vaults of `2,000,000` satoshis and `525,000,000,000,000` tokens each). Pasting `safa leaf`'s `token` object verbatim into `merge-tokens.json` caused `p2poolv2` to shut down with `unknown field payout_hash, expected one of category, lock_hash, state_hash, target_bits, max_height`. Pointing `safa claimer --once` with `p2pool_config` directly at raw BCHN regtest parsed `[bitcoinrpc]` cleanly and refused with `RPC network does not match the deployment`.
+- Five live scenarios on fresh genesis vaults 2 and 3 (every claim 2,293 bytes, fee 2,384 satoshis, dust 3 x 800 satoshis, recipient outputs `4,900,500,000` miner, `50,000,000` donation, `49,500,000` fee verified by `gettxout`):
+  - First win on thread 2: `9d566f3ed130a9dc3f66827bb01d492b01428b997564e764556ba6050db9f868` (height 157, vault `524,995,000,000,000` tokens, `1,995,216` satoshis).
+  - Second win on thread 2 after automatic `p2poolv2` mtime reload of `merge-tokens.json`: `c424c50be88e77582dca4f857a38837560320f1afde4a298ee5e58908bdb2035` (height 159, `524,990,000,000,000` tokens, `1,990,432` satoshis).
+  - Live `+10,000`-satoshi top-up on thread 2 (`22ec43736de8b17712886a43edcb0939e1b10b469b744920df32d2104f686511`, 1,725 bytes, vault `2,000,432` satoshis, unchanged commitment) followed by `vault_followed` and third win spending that outpoint: `2f9d01ff9a9311ec47b632eb7528236db29d0f4ad992741c9a388c9f933af549` (height 162, `524,985,000,000,000` tokens, `1,995,648` satoshis).
+  - Claimer restart mid-delay (`delay_seconds: [15, 15]`, win `1de6dc4a84faeace...` saved in journal with `pending: 0` and future ready timestamp before `SIGTERM`, restarted process broadcast once with no duplicate): `8dcba96c77299bd8e60cf2c6f4e1d90c0f269a80faac585690f8168699b1a067` (height 164, `524,980,000,000,000` tokens, `1,990,864` satoshis).
+  - Separate thread-3 claimer (`vout: 3`) after switching `merge-tokens.json` to thread 3: dropped 4 earlier thread-2 wins from the shared wins log via VM checks, then claimed `fdc3f0139242e5d8f376cdf4f666bdf60011490019439dee3b861ec1d597703a` (height 166, `524,995,000,000,000` tokens, `1,995,216` satoshis), leaving thread 2 untouched at `524,980,000,000,000`.
+- Exact counts across the final run (ending at tip height 167): thread-2 claimer recorded `4` broadcasts, `0` rejections, `0` dropped wins, `0` skipped wins, journal `claimed: 4 / dropped: 0 / pending: 0`; thread-3 claimer recorded `1` broadcast, `0` rejections, `4` dropped wins (the earlier thread-2 wins), `0` skipped wins, journal `claimed: 1 / dropped: 4 / pending: 0`; `p2poolv2` logged `14` `Merge-mining 1 token(s)` load/reload lines. In the initial discovery pass before fixing the script event name (`broadcast` instead of `claim_sent`), thread 0 also completed 9 chained live claims (heights 138 to 154, ending at `b3fdeeebb385fb04b066e4ea5e172adcf5bc52144653cacffda2f443442daa56`, `524,955,000,000,000` tokens).
+- What the two test-only regtest adapters left untested: because `safa` intentionally refuses regtest without production-code changes, a loopback RPC proxy rewrote only `getblockchaininfo.chain` from `regtest` to `chip`, and a win-log bridge rewrote only header bytes `72..76` (`nBits`) from `0x207fffff` to `0x1d00ffff` and re-ground the 4-byte nonce to meet `target_bits`. Those adapters leave untested the unmodified live chipnet `chain == "chip"` check without a proxy, real chipnet block headers with `nBits <= 0x1d00ffff` from BCHN without rewriting `nBits`, and real chipnet P2P relay.
+
+Historical **v1** evidence: on 2026-10-17 two isolated BCHN 29.2.0 nodes accepted P2Pool Job Declaration blocks carrying v1 SAFA work, and a v1 withdrawal (`d1d879194e1ca5df8a2dad35ebdf6436841b903a29ad6a3e484beb47d05c79be`, block `4aa8b6848906eba9df5d8293e08e00a047812f43b1003c569a3fdafbeda46d2e`) was rejected one block before its relative age matured and accepted after it; BCHN rejected a changed merkle sibling. The harness (`live-regtest.mjs`) and its fixture are in `tools/safa-auxpow` history at `34deb329`.
