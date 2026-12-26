@@ -723,13 +723,18 @@ pub fn build_genesis_with_switch(
     if options.fee_rate == 0 {
         return Err("fee_rate must be positive".into());
     }
-    if switch_height != 0 {
-        if switch_height >= LOCKTIME_THRESHOLD {
-            return Err("switch_height must remain a block height".into());
-        }
-        if let Ok(parameters) = network_parameters(&covenant.network)
-            && switch_height < parameters.min_switch_height
-        {
+    if switch_height >= LOCKTIME_THRESHOLD {
+        return Err("switch_height must remain a block height".into());
+    }
+    if let Ok(parameters) = network_parameters(&covenant.network) {
+        if let Some(known) = parameters.interval_switch {
+            if switch_height != known.height {
+                return Err(format!(
+                    "switch_height must be {} on {} (0 or any other value is refused)",
+                    known.height, covenant.network
+                ));
+            }
+        } else if switch_height != 0 && switch_height < parameters.min_switch_height {
             return Err("switch_height is below min_switch_height".into());
         }
     }

@@ -69,13 +69,41 @@ No minting NFT exists, so no thread can be added after genesis.
 
 ## Proposal: on-chain switch proof (Option 2)
 
-This draft branch extends the 12-byte, 1,394-byte covenant with a permissionless one-time `activate_switch` spend (Function 25) that pins `switch_height` on chain once the network crosses its CHIP-2025-03 median-time-past activation timestamp.
+This draft branch extends the 12-byte, 1,394-byte covenant with a permissionless one-time `activate_switch` spend (Function 25) that pins `switch_height` on chain once median time past crosses `T + 14,400`.
+
+### Risk: any unactivated mainnet thread can be frozen and taken over
+
+Every unactivated mainnet thread is exposed, not only dormant ones. A forged pin at `S_forged = S_true + D` above the true switch block `S_true` always satisfies `S_forged >= state_height`, even for a thread claimed one block before the switch. It adds `540 * D` ticks, shifting the expected target harder than real Bitcoin Cash blocks. Mainnet's easy edge is `x1.05`, so real blocks are refused forever from `D = 23` onward (`2^(540 * 23 / 172,800) = 1.0511 > 1.05`; `D = 22` gives `1.0488 <= 1.05`; at `D = 40`, even a block 2 hours ahead of its parent fails).
+
+Dormant threads are also exposed to forged pins below `S_true`, where mainnet's `/2` hard edge rejects real blocks from `D = -321` at zero header-vs-parent skew (`2.0043 > 2.0`; `D = -320` gives `2.0000 <= 2.0`) and from `D = -320` at on-schedule `+60 s` skew (`2.0005 > 2.0`; `D = -319` gives `1.9962 <= 2.0`).
+
+Who can do it and for how much: any SHA-256 miner or hashrate renter. With 6 timestamps at `T - 1` and 6 at `T + 86,400` and targets at the `x1.05` easy edge of the pre-switch band, targets depend only on height and timestamp, and `H_0.prevBlockHash` and every `merkleRoot` are unconstrained. The attacker can mine the 960-byte proof weeks ahead and reuse the same 960 bytes on every thread, even in one transaction. Both honest and forged activations become final at the same moment (`CLTV(T + 14,400)`), turning each vault into a race.
+
+| Forged `S_forged - S_true` (`D`) | Effect on real BCH merge-miners | Forging cost (real BCH blocks of work) | Notes |
+| --- | --- | --- | --- |
+| `+22` | Still accepted (`1.0488 <= 1.05`) | `10.14` | Inside easy edge |
+| `+23` | Refused at on-schedule spacing (`1.0511 > 1.05`) | `10.16` | About `31.8 BCH` at `3.125 BCH`/block; slow block `>= 257 s` can slip in |
+| `+40` | Refused even at 2-hour future timestamp limit | `10.59` | Standalone claims wait `36` lock units (`360` one-minute blocks = `6 h`) |
+| `+100` | Refused permanently | `12.23` | Pre-minable; same 960 B hits all threads |
+| `+300` | Refused permanently | `19.79` | Pre-minable; same 960 B hits all threads |
+| `-321` | Refused permanently (`/2` hard edge) | `4.44` | Dormant thread (`state_height <= S_true - 321`); cost halves every 288 blocks |
+| `-1,440` | Refused permanently | `0.30` | Dormant 5 days below `S_true` |
+| `-2,880` | Refused permanently | `0.0094` | Dormant 10 days below `S_true` |
+| `-5,205` to `-5,700` (`min_switch_height = 998,000`) | Refused permanently | `0.000035` to `0.000011` | Projected `S_true` from block `974,000` is `1,003,534` (`D = -5,534`, `0.000016` blocks); within reach of one small home miner |
+
+What the attacker gains: this is not only damage. Honest BCH merge-miners are shut out permanently because real BCH headers carry `nBits` outside the shifted band. On claims, `safa.cash` checks `HASH256(header) <= expand(leaf_bits)` (Function 13) and checks only that the 4-byte `header.nBits` field sits in Function 7's band; it never checks `HASH256(header) <= SetCompact(header.nBits)`. After pinning a wrong `switch_height`, the attacker mines standalone SAFA-only headers with `header.nBits` set to the contract's expected target and grinds only to `T_claim`, taking the remaining emission alone as SplitCap-ASERT eases (unless another miner also runs a standalone forged-`nBits` SAFA miner). At `D = +40`, `CLTV` adds `36` lock units (`360` one-minute blocks, 6 hours behind tip); at `D <= -321`, `CLTV` falls below the real tip so claims pass immediately.
+
+### Ways out and their price
+
+1. Deploy mainnet after May 2027 with the known switch block height compiled in (as in PR #365 / Option 1): waits until after 2027-05-15 (or redeploys cleanly after), with zero activation attack surface, 12-byte state, 1,392-byte mainnet redeem script, and 7,142-byte max coinbase.
+2. Require a longer header proof in `activate_switch` (for example 50 to 100 consecutive headers): adds 80 bytes and about 43,000 op-cost per header (100 headers plus redeem script is about 9,680 bytes, near the 10,000-byte relay limit), scaling active-thread forging cost about 8x (`D = +40` from about 10.6 to about 85 real blocks), while dormant threads near `min_switch_height` remain cheap because exponential halving every 288 blocks outweighs linear header count, and pre-mining plus racing at `CLTV` remain.
+3. Add a challenge window where a proof with strictly more cumulative work replaces a provisional switch: widens state commitment (about 24 to 32+ bytes) and script (about 250 to 400 bytes), delays post-switch claims across the full challenge window, requires active watchers, and still needs a longer header chain or normalized work rule because 12 headers at the hard `/2` edge can carry more raw work than 12 honest on-schedule headers.
 
 ### What the contract can and cannot see
 
-The covenant can verify twelve consecutive 80-byte headers `H_0..H_11` for heights `S - 11..=S` linked by `prevBlockHash`, full proof of work (`HASH256(H_i) <= SetCompact(H_i.nBits)`), the pre-switch ASERT band on every header (`F7(..., 0)`), a future timestamp cap (`H_i.time <= T + 86,400` for every header), and the exact median-time-past crossing without sorting: `MTP(S - 1) < T <= MTP(S)` holds if and only if `H_0.time < T`, `H_11.time >= T`, and exactly 5 of `H_1..H_10` have `time >= T`. It also enforces `S >= MIN_SWITCH_HEIGHT` (`998,000` on mainnet), `S < 500,000,000`, `S >= state_height`, one-time transition `0 -> S`, unchanged `thread`, `state_height`, `target_bits`, token amount, `output_value >= input_value` (caller pays the activation fee externally, so even a dry vault can activate), and time-domain `CLTV(T + 14,400)` (4 hours past the upgrade timestamp, replacing the initial height-domain `CLTV(S + 10)` that allowed unbounded future timestamps to forge an early `S` months before 2027-05-15).
+The covenant verifies twelve consecutive 80-byte headers `H_0..H_11` for heights `S - 11..=S` linked by `prevBlockHash`, full proof of work (`HASH256(H_i) <= SetCompact(H_i.nBits)`), the pre-switch ASERT band on every header (`F7(..., 0)`), a future timestamp cap (`H_i.time <= T + 86,400` for every header), and the exact median-time-past crossing without sorting: `MTP(S - 1) < T <= MTP(S)` holds if and only if `H_0.time < T`, `H_11.time >= T`, and exactly 5 of `H_1..H_10` have `time >= T`. It also enforces `S >= MIN_SWITCH_HEIGHT` (`998,000` on mainnet), `S < 500,000,000`, `S >= state_height`, one-time transition `0 -> S`, unchanged `thread`, `state_height`, `target_bits`, token amount, `output_value >= input_value` (caller pays the activation fee externally, so even a dry vault can activate), and time-domain `CLTV(T + 14,400)`.
 
-The covenant cannot verify chain ancestry from `H_0` back to genesis, nor can it tell Bitcoin Cash apart from another SHA-256 chain that shares the same ASERT anchor. Even with `CLTV(T + 14,400)` and `H_i.time <= T + 86,400`, once `MTP` passes `T + 14,400`, a thread dormant for more than about 2.23 days past `T` remains exposed to BCH-scale SHA-256 forging of `S = state_height`. Because eCash (`XEC`) shares the November 15, 2020 BCH ASERT anchor (`661,647`) and trails BCH by roughly 1,900 blocks (about 13 days), a thread left dormant for more than about 13 days across 2027-05-15 remains exposed to eCash headers pinning a wrong `switch_height`.
+The covenant cannot verify chain ancestry from `H_0` back to genesis, nor can it distinguish Bitcoin Cash from another SHA-256 chain that shares the same ASERT anchor, such as eCash (`XEC`), which shares the November 15, 2020 ASERT anchor (`661,647`) roughly 1,900 blocks behind BCH.
 
 ### Exact cost delta versus the 1,394-byte covenant
 
@@ -824,7 +852,10 @@ over the vaults beyond the covenant's rules.
    with `start_height` the tip height.
 3. `cargo safa genesis genesis.json` prints the unsigned genesis, the vault
    address, each thread's state and the `signrawtransactionwithwallet` call
-   (with the funding output as `prevtxs`). Review the outputs.
+   (with the funding output as `prevtxs`). Check that all four printed
+   chipnet thread states carry `switch_height` `332450` (trailing commitment
+   bytes `a2120500`, never `00000000`; `build_genesis_with_switch` refuses
+   `0` or any other value on chipnet). Review the outputs.
 4. Sign with that call. Broadcasting it with `sendrawtransaction` is the
    owner's decision.
 5. Publish the printed `deployment` object. Miners and pools then ask
