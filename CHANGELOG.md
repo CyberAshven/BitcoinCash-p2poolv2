@@ -163,6 +163,10 @@ genesis re-pin.
 
 ### Added
 
+- `cargo asic-split`: one Stratum V1 ASIC mines for many miners in turn, each
+  with a Stratum V2 connection, a payout address and a share address of its
+  own, so that a share chain can be tested with many miners of chosen sizes
+  that really mine ([docs/tooling.md](docs/tooling.md)).
 - One node serves peers on every network at once, under one peer ID: IPv4,
   IPv6, Tor, I2P and Yggdrasil. No share-chain rule or wire change.
   - `[network] listen_address` and `external_address` take one address or a
