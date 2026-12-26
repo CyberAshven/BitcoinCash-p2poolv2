@@ -163,6 +163,168 @@ genesis re-pin.
 
 ### Added
 
+- `cargo asic-split`: one Stratum V1 ASIC mines for many miners in turn, each
+  with a Stratum V2 connection, a payout address and a share address of its
+  own, so that a share chain can be tested with many miners of chosen sizes
+  that really mine ([docs/tooling.md](docs/tooling.md)).
+- One node serves peers on every network at once, under one peer ID: IPv4,
+  IPv6, Tor, I2P and Yggdrasil. No share-chain rule or wire change.
+  - `[network] listen_address` and `external_address` take one address or a
+    list, in an environment variable separated by commas. An IPv6 address the
+    host cannot use is skipped with a warning when the list has an IPv4 one.
+    All external addresses are announced to peers
+    and on Nostr, and the onion, I2P and Yggdrasil addresses beside them.
+    Without `external_address` the node announces the public addresses of its
+    host while the host has them, and the first IPv4 and first IPv6 address
+    peers see it come from.
+  - A peer is dialed at all its addresses together, one in each network group,
+    and the first connection is kept. A dial used to try one of them.
+  - Yggdrasil (`200::/7`) needs no setting: a host on it dials and announces
+    Yggdrasil addresses, also when Yggdrasil starts after the node. `onlynet`
+    takes `"yggdrasil"`.
+  - `[network] freedom_names_dns` names a Freedom Names node that answers for
+    `.fn` names in `dial_peers` and `dns_seed_hosts`, without a change to
+    `/etc/resolv.conf`.
+- Peers are found while DNS or the Nostr relays fail. A node that still has no
+  peer a minute after its start dials the seed nodes at addresses built into
+  it (`fixed_seeds`, `fixed_seed_addresses`), DNS seeds are asked again every
+  10 minutes while it has none, and an offline node no longer forgets the
+  peers it has reached. A pool with `dns_seed_hosts` of its own never dials
+  the built-in addresses unless `fixed_seeds = true`. `docs/p2p-network.md`
+  lists every way and its setting.
+- CI runs two nodes that find each other over the real Yggdrasil network
+  (`yggdrasil-e2e.yml`) and by a `.fn` name published on the real Freedom
+  Names network (`freedom-names-e2e.yml`), as it does for Tor, I2P and Nostr.
+  `docs/network-results.md` lists what was run on each network, and what was
+  not tested.
+- The out-of-band service on Bitcoin Cash: a transaction that consensus
+  allows but default relay refuses can be handed to the node
+  (`POST /out_of_band` on the API, one transaction or a package of up to 25,
+  parent first) and is mined in the node's templates for its own fee, which
+  PPLNS splits like any other. Each is checked without script (500 inputs at
+  most, inputs confirmed or in the package, unspent counting the mempool, no
+  P2PKH input signed with `SIGHASH_UTXOS`), then by a block proposal that
+  proves it valid and its fee real, and must pay the bar: an ordinary fee
+  plus three times its expected cost in orphan risk over two hops, from its
+  size and measured check time. Held transactions go into templates in
+  canonical order within one block's room (20 transactions and one second of
+  check time by default, a slower one alone), beside the pool's own coinbase,
+  and a whole-block proposal runs whenever the tip or the held set changes.
+  When public transactions fill the block, the cheapest of them make way for a
+  held one that pays more than they do together; a Template Provider's never
+  do, since it does not say what they pay. SigChecks are counted at the most
+  a transaction's bytes allow, and one transaction of each template may go
+  over what is left, where the proposal decides, again whenever a template
+  leaves fewer, so blocks as small as chipnet's take them too. The plain
+  template goes out at once and the filled one when its check is back, or at
+  once when no new check is needed. The public mempool wins: a held
+  transaction whose coin is spent elsewhere, seen on BCHN's `rawtx` feed
+  (`zmqpubrawtx`), on a coin lookup at every template or in a template, is
+  dropped, new jobs without it go out at once and the job tracker forgets
+  the jobs that held it. First seen holds; no replacement. A held
+  transaction leaves the store when a block mines it; a reorg that undoes
+  that block before BCHN finalizes it (6,000 ticks deep, 10 ten-minute or
+  100 one-minute blocks, and known for two hours) holds it again at once.
+  The bar's block interval follows the one-minute switch by median time
+  past. A transaction that passed every check but finds the store full of
+  ones paying as much per byte or more, or is pushed out by one paying more,
+  waits (8 MB, `max_waiting_bytes`) and is held once there is room; `POST
+  /out_of_band` answers `placed: "waiting"` for it. One dropped for a spent
+  coin is remembered beside those, up to `max_held_bytes`, and held again when
+  a reorg brings the coin back. One the node gave no verdict on is kept (8 MB,
+  `max_unchecked_bytes`) and checked again with the next template, at most one
+  unanswered check per template and none for three times as long as the node
+  gave no answer; one it cannot check in 10 seconds is refused. When a
+  public payment spends a P2PKH coin a held or waiting transaction spends,
+  the double-spend proof of the two goes to the node as a peer over
+  `[stratum] node_p2p_address` (`double_spend_proof_message`, default
+  `dsproof-beta`), so the payment's receiver is warned. Envelopes: the
+  node reads the commits in each new block (output 0, `OP_RETURN` with tag
+  `P194`, the txid or package hash, the size and an expiry height, burning
+  at least `envelope_price_per_kb` for the size, up to
+  `envelope_max_claimed_bytes_per_block` a block, highest burn first) and
+  takes the bytes they name at `POST /out_of_band` with `"envelope": true`
+  until the next block, at the envelope's bar, dropping them once the
+  expiry passes. Between rival envelopes on one coin, the earlier commit block
+  holds, and inside one block the lowest double SHA-256 of the confirming
+  block hash and payload id wins, dropping a held loser with clean jobs once
+  the winner passes every check. Recent public spends are cached (4 MB) and
+  both P2PKH signatures are verified locally before any proof is sent, so
+  envelope bytes conflicting with the mempool send proofs on every conflicting
+  input even when refused as a lost race or sitting unchecked. On by
+  default with
+  `template_source = "rpc"` or `"sv2"`, off with `"rpc_light"`. One setting
+  chooses what a node takes, `[out_of_band] preset`: `balanced` (the
+  default), `max_earnings` (lower fees, more in a block), `careful` (higher
+  fees, fewer) or `off`. No share-chain rule changes. `GET /out_of_band`
+  shows what is held, and `POST /out_of_band/quote` checks a transaction and
+  answers its fee and the least the node takes it for, by a note and in an
+  envelope, without holding it. Design and remaining work:
+  `docs/out-of-band/`.
+- `cargo out-of-band-lab`: the out-of-band service's experiments on three
+  throwaway BCHN regtest nodes, with ten-minute or one-minute blocks, and the
+  cost bar for both (`docs/out-of-band/lab.md`). The nightly run includes it.
+- Pool nodes tell each other about out-of-band transactions, so one handed to
+  one node can be mined in the blocks of all of them. A note names the
+  transaction, its fee, its size and the last height it may be mined at,
+  signed with a share key that found shares in the last week (60,480 share
+  heights, 100 deep, weak shares and uncles included). An envelope needs no
+  note: its commit in the newest block speaks for the bytes until the next
+  one. A node offers its peers only what it checked itself, and they fetch it
+  in parts on the connection they already have. With `[out_of_band]
+  share_key_path` the node signs the notes of what it is handed with
+  `"announce": "fast"`; `p2poolv2_cli out-of-band sign-note` signs one where
+  the key is kept, for `"note"` in the same request. A key may lose two notes
+  for each weak share's worth of work in the week, and a false claim pauses it
+  for a week. A peer that sends a bad signature, wrong bytes or nothing three
+  times in a row is not listened to about these transactions for a day, while
+  shares go on. `GET /out_of_band` shows the peers, what is queued and offered
+  and the key's allowance. P2P message version 2 (`OutOfBand`, type 18), sent
+  only to peers that read it: nodes on version 1 keep peering, and no
+  share-chain rule changes (porting specification 02 section 6.16 and 08
+  section 12a, `sharechain-spec-5`).
+- Another miner can announce an out-of-band transaction, so that the pool does
+  not learn who sent it: `"announce": "private"` on `POST /out_of_band`, or a
+  request signed elsewhere with `out-of-band sign-note --private`. The node
+  checks the transaction, asks one connected miner at a time, drawn by work,
+  and lends that one the bytes; the miner's node checks it too and announces it
+  with its own key. Three miners learn of it at most, and what the request
+  costs falls on the key that asked. Nodes with a share key do this for each
+  other with at most half of their own allowance (`[out_of_band] relay_swap`,
+  on by default). With `relay_price` and `relay_address` a node also announces
+  anyone's transaction that pays that price in one of its outputs
+  (`"announce": "paid"`). `GET /out_of_band` shows who announces for others,
+  what was sent out and what this node relays and earned.
+- "Get a transaction mined", a page of the dashboard
+  (`/dashboard/transaction`) for transactions that nodes do not pass on: paste
+  one, see what it has to pay and how soon the pool usually mines one, and
+  send it through another miner, with the node's own key, through a miner it
+  pays, or as an envelope. A link there tells later what became of it. A form
+  sent from another web page is refused.
+- On a public node (`public_dashboard`) visitors send from that page without a
+  login. A miner without a P2Pool node signs a line in the wallet that owns
+  their shares, and the node announces the transaction with its own key, for
+  free (`relay_swap`); someone who does not mine pays the node through an output
+  (`relay_price`), or uses an envelope. The node checks nothing before one of
+  these answers for the transaction, and visitors wait in places of their own.
+  On a public node without a login, the API routes that send with the node's
+  own key answer nobody (403).
+- The nginx role passes requests of up to 3 MB
+  (`p2poolv2_nginx_max_body_size`), and no longer adds the API login to
+  requests for `/out_of_band`, `/out_of_band/quote` and
+  `/dashboard/transaction`, which send with the node's own mining key.
+- What the pool earned with out-of-band transactions, on the dashboard's
+  overview, in the web app and in the terminal app. The node keeps in its
+  store each of them that it saw mined, and counts those in the pool's blocks.
+  The store gets a column family for them at the first start, after which an
+  earlier version cannot open it;
+  `GET /out_of_band/mined` answers the sum and the newest 20 to anyone who can
+  read the dashboard. Both Umbrel apps and the terminal app's config editor
+  have the preset as a field.
+- `p2poolv2_cli out-of-band commit`, `offers` and `send`: an envelope's commit
+  output, the miners that announce for others with their prices, and handing a
+  transaction to pool nodes without a node of one's own, over a SOCKS5 proxy
+  if wanted.
 - Share version 2 on Bitcoin Cash, the first share-chain rule change that
   goes by the share-version vote instead of a flag day. Upgraded nodes vote
   for it with every share, keep peering with nodes that have not upgraded,
@@ -473,9 +635,50 @@ genesis re-pin.
 - Docker: a BCHN 29.2.0 image and a regtest stack that mines through the
   pool (#31).
 - Ansible: Bitcoin Cash config keys and a `monitoring_p2poolv2` role (#31).
+- `docs/out-of-band/`: out-of-band submission of non-standard transactions
+  (#194). The design settled with the maintainer, toorik2's envelope lab
+  results (BCHN, Knuth beside BCHN, Knuth alone on k-nuth/kth#1169,
+  packages, a sidecar double-spend proof, one-minute blocks), and a build
+  plan as checklists. Docs only; no code, no share-chain rule.
 
 ### Changed
 
+- `onlynet = ["ipv6"]` no longer covers Yggdrasil addresses (`200::/7`), which
+  are a network of their own: add `"yggdrasil"` to dial them. A host that is
+  not on Yggdrasil no longer keeps or dials them.
+- The node refuses to start with half a login under `[api]`: `auth_user`
+  without `auth_token`, `auth_token` without `auth_user`, an empty one, or a
+  token not in the form `p2poolv2_cli gen-auth` prints. Such a node had no
+  login at all, which left its own routes open to whoever reached it.
+- A node that lists no IP address in `external_address` announces itself on
+  Nostr only through a Tor proxy, and without one not at all, so no relay sees
+  its IP beside its onion, I2P or Yggdrasil address. Before, only a node
+  without clearnet connections did. An `onion_only` node that dials IP peers
+  directly now announces itself too. Look-ups go to the relays directly when
+  none answers through Tor, except on a node that opens no clearnet
+  connection of its own.
+- Five of the six public Nostr relays built into the node take announcements
+  through Tor, where two did. `relay.snort.social`, `nostr.bitcoiner.social`
+  and `relay.nostrcheck.me` replace `nostr.oxtr.dev`, which refuses the
+  announcements, and `nostr.mom` and `offchain.pub`, whose operators run
+  another relay of the list.
+- A node tells its peers only the addresses it announces, no longer the ones
+  it listens on. It used to send every peer the private and IPv6 addresses of
+  its host through Identify, also beside an onion `external_address`, unless
+  `onion_only` was set.
+- Docker Compose: the node listens on IPv6 beside IPv4. Take
+  `P2POOL_P2P_HOST=0.0.0.0` out of an older `.env` for that; with it the node
+  listens on that one address, as before.
+- `/metrics` lists the newest 100 found blocks and the newest 100 orphaned
+  ones instead of every one, so a scrape does not grow with the age of the
+  pool. `found_blocks_total` and `orphaned_blocks_total` still count all of
+  them, and `/found_blocks` still lists them. From upstream p2poolv2; the
+  orphaned blocks are this fork's.
+- A dial that fails is logged at debug level, no longer as an error. A node
+  tries many addresses it learned from other nodes, so a healthy one filled
+  its log with them. The node still warns of a peer from `dial_peers` that it
+  cannot reach, now with the cause, and of a peer that seems to run other
+  share-chain rules. From upstream p2poolv2.
 - The fork's licence is recorded where tools read it: a root `LICENSE`
   holds the AGPL-3.0 text, every crate's `Cargo.toml` and the Docker images
   say `AGPL-3.0-or-later`, and the fork's own source files carry the
@@ -840,6 +1043,106 @@ genesis re-pin.
 
 ### Fixed
 
+- A miner on a job at the minimum is paid for all of its work. Such a job
+  credits a full share with no more than a weak share, and a device keeps to
+  itself every hash below its own difficulty. The node allowed that
+  difficulty up to the share difficulty, so the weak shares in between were
+  never handed in and never paid. The loss hit miners that find more than the
+  0.3 weak shares a second vardiff aims at, in pools that find many blocks:
+  at a tenth of Bitcoin Cash with one-minute blocks, the largest miner at the
+  minimum was paid about 18% of its work while the weak ratio stood at 256,
+  the most without asks. The node now holds such a miner at the weak
+  difficulty, or where it hands in 32 hashes a second if that is higher, as
+  soon as it knows the hashrate of the miner; until then the share difficulty
+  stays the limit, so a large device that connects does not flood the node
+  ([stratum.md](docs/stratum.md#the-difficulty-cap)). No share-chain rule or
+  wire change.
+- A hash that misses the target of its job and meets the easier one its
+  channel got since is accepted, and the job counts at the easier difficulty
+  from then on. Clients that go by a new target at once, Pickaxe among them so
+  far, had such shares refused and ended the connection after a few of them.
+- A job a miner declared makes weak shares. A hash on it that missed the
+  share target and met the weak target was only counted, while its full
+  shares were credited as weak ones, so Job Declaration paid a miner for one
+  part in `R` of its work, `R` being the weak ratio: 35 to 88 in most pools,
+  and up to 256. The channel is also held where a declared job pays, not
+  where the heavier job of the pool does. Peers take these weak shares
+  without an update. No share-chain rule or wire change.
+- A node checks a weak share once. It used to check it on arrival and again,
+  in full, inside the share that carries it, one after the other and with the
+  PPLNS window locked. It now remembers the weak shares that passed, so a
+  share with hundreds of them joins the best chain sooner. Measured in two
+  private pools of twelve nodes and 870 payees that ran side by side for 45
+  minutes: the median time from the finder's best chain to another node's fell
+  from 136 ms to 90 ms, for shares with 400 to 640 weak shares from 227 ms to
+  121 ms, and the nodes used 17% less processor time
+  ([network-sim.md](docs/simulation/network-sim.md), "What a node pays to
+  check a share"). No share-chain rule or wire change.
+- The weak share worker no longer hashes and scans every held weak share once
+  per tracked fetch on each event. Held weak shares now cache their
+  proof-of-work hash in a counted index, `retain_holds` runs under one lock
+  only after a hold has been removed, and forgetting expired holds runs in a
+  single linear pass instead of scanning the hold queue once per expired
+  hash. In a release build with 20,000 held weak shares, `dispatch_fetches`
+  drops from 37.38 s per call to 1.43 microseconds when no hold left and
+  1.83 ms to 2.25 ms after holds drop. No share-chain rule or wire change.
+- Off regtest, a node no longer dials unconfigured non-routable IP addresses
+  reported by peers. Non-routable addresses configured in `dial_peers` or
+  `fixed_seed_addresses` (when fixed seeds are enabled), and regtest nodes,
+  keep working. IPv4 and IPv6 globality checks now reject `192.0.0.0/24`,
+  `fec0::/10`, `2001:0::/32`, `2001:2::/48`, `2001:10::/28`, `2001:20::/28`,
+  `3fff::/20`, `5f00::/16`, `::ffff:0:0:0/96`, and `64:ff9b:1::/48`, check
+  the embedded IPv4 in `64:ff9b::/96` and `2002::/16`, and enforce exact
+  `::/96` and `::ffff:0:0/96` bounds.
+- With `proxy_clearnet = true` and no `external_address`, a node no longer
+  advertises its host's routable listen addresses through Identify, Kademlia
+  or Nostr.
+- A node could stop confirming shares for good when a share carried a weak
+  share mined on a branch the node had never seen, as when two halves of the
+  pool meet again through a third node. It asked its peers for the weak
+  share's parent, dropped the answer when it did not know the share below that
+  one either, and never asked again, so the carrying share could not be
+  checked and confirmation ended there, also after a restart. It now keeps
+  the answer and asks for the shares below it, down to one it has stored. A
+  check or a payout window that still lacks shares names them, and the node
+  asks for those again, each at most once a minute. The API answers 503, not
+  500, while the payout window lacks one. No share-chain rule or wire change.
+- A damaged copy of a share no longer ends the search for the good one. When
+  the peer a node asked for a share sends a copy it cannot use (a body that
+  does not match the header, one pruned inside the payout depth, one that
+  comes with a bad Bitcoin Cash header, or a share timed ahead of the node's
+  clock), the node asks another peer at once. A bad copy from a peer it did
+  not ask changes nothing. Either one used to mark the request as done, and
+  the share stayed without its body until the next missing-body scan. Node
+  policy only: no share-chain rule or wire change. From upstream p2poolv2,
+  where a bad copy from the asked peer ends the request; asking another peer
+  is this fork's.
+- The share chain Electrum server closes the connection when it cannot read
+  the history of an address a wallet watches. Electrum has no message for
+  such an error, and the wallet went on with an old balance. From upstream
+  p2poolv2.
+- When a worker opens a second connection, its best share of the session
+  stays. It went back to zero, though the worker had never stopped mining.
+  From upstream p2poolv2.
+- `p2poolv2_cli info` with `--db-path` prints the genesis share's hash; it
+  printed `null`. From upstream p2poolv2.
+- `p2poolv2_cli shares`, `candidates` and `dag` with `--dot` and no
+  `--db-path` stop with an error that names the missing option. They printed
+  JSON, which no DOT program reads. From upstream p2poolv2.
+- The Admin button asks for the login again instead of showing a bare 401
+  error. So does every other page that needs the login when a person opens it
+  in a browser. Scripts and the web app get the bare 401 as before.
+- The Ansible example gave mainnet the API port of chipnet, 46886; it is
+  46884.
+- A node that listens on `127.0.0.1` only no longer announces the public
+  address its peers see it come from, where nobody gets in.
+- Stopping a node while a miner's connection was closing could end it with a
+  crash (exit code 139 in a container) instead of in order.
+- Through Tor, pool nodes are found by their onion addresses too. Most of
+  Tor's exits refuse the ports pool nodes listen on, 6884 and 6886, and an
+  onion address needs no exit. `p2poolv2_cli out-of-band send` and `offers`
+  with `--proxy` also go to nodes that announce one on Nostr, and a node dials
+  the onion address of a peer beside its IP address.
 - Memory and CPU of a node with many miners, or with one that submits fast
   (#267). No share-chain rule or wire change.
   - A Stratum V2 channel's job leaves the node's job table when the channel
@@ -852,8 +1155,20 @@ genesis re-pin.
   - The duplicate check looks a hash up instead of searching a list, and
     remembers only hashes that can earn something. A miner sending 6,799
     submissions a second cost 112 microseconds for each, more the longer it
-    went on; one costs 14 now. A hash below every target is answered
-    `difficulty-too-low` again when it is repeated, not `duplicate-share`.
+    went on. A hash below every target is answered `difficulty-too-low` again
+    when it is repeated, not `duplicate-share`.
+  - The coinbase is no longer put together for every submission and every
+    job. A job hashes it once, in place, and only a hash that meets a chain
+    target needs the whole of it. A submission cost 333 microseconds on a
+    block paying about 920 miners and 2,138 on one paying about 8,000; it
+    costs 12 to 15 now whatever the block pays. With 10,000 miners on the
+    larger block the node answered 63% of their submissions, sent the last
+    miner a new job 42 s late and used 7,537 MiB. It answers all of them now,
+    takes 2.1 s and 1,065 MiB.
+  - While a new share chain's blocks pay each miner alone, a miner's job no
+    longer hashes the whole template and every weak share again. On a full
+    15.9 MB block a new job took 25 s to reach the last of 10,000 miners, and
+    575 of them lost their connection. It takes 0.4 s now and none do.
 - A Bitcoin Cash template is trimmed when it has no room for a miner paid
   alone. When the PPLNS window pays no entry, each miner's coinbase pays that
   miner alone and can be 128 bytes larger than the node's own. Only the
@@ -1108,6 +1423,35 @@ genesis re-pin.
 
 ### Security
 
+- Reading the API can no longer hold up share processing. The REST API and
+  the dashboard's pages read the store on threads of their own, at most four
+  reads at a time. They used to read on the threads that check shares, so
+  many large requests to a public node could make shares wait. A request that
+  waits more than two seconds for its turn gets `503` with `Retry-After`,
+  `/metrics` leaves out its store series instead, `/health` always answers,
+  and an overview page left open keeps refreshing. `/miner`, `/miners` and
+  the sharechain chart are read one at a time, and such a read goes on when
+  its client hangs up, so asking again starts no second one. From upstream
+  p2poolv2, extended to the pages and endpoints only this fork has.
+- On a public node (`public_dashboard`) with no login configured, the node's
+  own routes answered everyone: `/metrics`, `/blocked_ips`, with which a
+  stranger could cut off its peers, `/jd_prepare` and `/share_transaction`.
+  They answer nobody there now (`403`), as `/out_of_band` did already. To use
+  them, set a login (`p2poolv2_cli gen-auth`). A node that only you reach
+  needs none: leave `public_dashboard` off, and everything is open to you.
+- An address that names a second host behind the first is never dialed. The
+  node judged the first and connected to the last, so an address from a peer
+  or a Nostr announcement got past `blocked_ips` and the refusal of private
+  addresses.
+- The operator's routes that change something refuse what another website
+  makes the operator's browser send (`403`), as the dashboard's form did
+  already, unless `cors_allowed` is on. Programs and scripts are not affected.
+- The Ansible nginx role added the node's login to visitors' requests, which
+  made each of them its operator. It adds none now. The instance behind nginx
+  is public by default instead, so visitors still read the dashboard, and you
+  sign in with its Admin button. Prometheus logs in with the instance's
+  `api_auth_user` and `api_auth_pass`, and the playbook stops when a public
+  instance has no login for it. Run the playbook again to deploy it.
 - Updated `snow` to 0.10.3 for RUSTSEC-2026-0626, in the workspace and the
   fuzz crate lockfiles. From upstream p2poolv2.
 - The Docker sample serves the API on `127.0.0.1` instead of every address

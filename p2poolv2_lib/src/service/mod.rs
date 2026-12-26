@@ -209,6 +209,7 @@ mod tests {
             share_transaction_pool: None,
             weak_share_tx: None,
             coinbase_rebuilder: None,
+            notes: None,
         }
     }
 

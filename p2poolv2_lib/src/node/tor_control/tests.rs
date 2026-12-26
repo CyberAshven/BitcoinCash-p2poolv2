@@ -350,7 +350,7 @@ fn reply_pairs_are_read_as_tor_writes_them() {
 #[test]
 fn the_service_follows_the_config() {
     let mut config = crate::config::Config::load("../config.sample.toml").unwrap();
-    config.network.listen_address = "/ip4/0.0.0.0/tcp/6890".to_string();
+    config.network.listen_address = vec!["/ip4/0.0.0.0/tcp/6890".to_string()];
     let made = OnionService::from_config(&config).expect("listen_onion is on by default");
     assert_eq!(made.target, "127.0.0.1:0".parse().unwrap());
     // The sample config is chipnet's: its peers dial port 6886.
@@ -364,10 +364,10 @@ fn the_service_follows_the_config() {
     config.network.ephemeral_node_key = true;
     assert_eq!(OnionService::from_config(&config).unwrap().key_file, None);
 
-    config.network.external_address = Some(format!("/onion3/{SERVICE_ID}:6884"));
+    config.network.external_address = vec![format!("/onion3/{SERVICE_ID}:6884")];
     assert!(OnionService::from_config(&config).is_none());
 
-    config.network.external_address = None;
+    config.network.external_address = Vec::new();
     config.network.onlynet = Some(vec![crate::config::PeerNetwork::Ipv4]);
     assert!(OnionService::from_config(&config).is_none());
     config.network.onlynet = Some(vec![crate::config::PeerNetwork::Onion]);

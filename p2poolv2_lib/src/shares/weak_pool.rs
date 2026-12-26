@@ -419,6 +419,8 @@ struct PooledWeakShare {
 /// A weak share waiting for its parent, or to be checked again.
 struct HeldWeakShare {
     weak_share: WeakShare,
+    /// Cached proof-of-work hash of `weak_share`, indexed in `held_pow_counts`.
+    pow_hash: BlockHash,
     source: WeakShareSource,
     held_at_millis: u64,
     /// Its encoded size, which [`MAX_HELD_WEAK_SHARE_BYTES`] bounds.
@@ -452,6 +454,12 @@ struct WeakPoolState {
     /// Weak shares waiting for their parent, by the order they were held:
     /// the first is the oldest.
     held: BTreeMap<u64, HeldWeakShare>,
+    /// Count of held weak shares per proof-of-work hash, because two distinct
+    /// held weak shares may share one hash.
+    held_pow_counts: HashMap<BlockHash, usize>,
+    /// Monotonic count of removals from `held`, so callers can skip scanning
+    /// held fetches when nothing has been dropped.
+    held_drops: u64,
     /// The keys of `held`, by the parent each waits for.
     held_by_parent: HashMap<BlockHash, Vec<u64>>,
     /// The keys of `held`, by the source each came from.
@@ -477,6 +485,8 @@ impl WeakPoolState {
             allowances: HashMap::with_capacity(16),
             next_sequence: 0,
             held: BTreeMap::new(),
+            held_pow_counts: HashMap::new(),
+            held_drops: 0,
             held_by_parent: HashMap::with_capacity(MAX_HELD_WEAK_SHARES),
             held_by_source: HashMap::with_capacity(16),
             held_bytes: 0,
@@ -520,18 +530,21 @@ impl WeakPoolState {
                 break;
             }
         }
+        let pow_hash = weak_share.pow_hash();
         let key = self.next_held_key;
         self.next_held_key += 1;
         self.held.insert(
             key,
             HeldWeakShare {
                 weak_share,
+                pow_hash,
                 source,
                 held_at_millis,
                 bytes,
                 retry_above_tip,
             },
         );
+        *self.held_pow_counts.entry(pow_hash).or_insert(0) += 1;
         self.held_bytes += bytes;
         self.earliest_held_at_millis = self.earliest_held_at_millis.min(held_at_millis);
         let from_source = self.held_by_source.entry(source).or_default();
@@ -550,6 +563,16 @@ impl WeakPoolState {
     /// indexes by parent and by source.
     fn take_held(&mut self, key: u64) -> Option<HeldWeakShare> {
         let held = self.held.remove(&key)?;
+        if let std::collections::hash_map::Entry::Occupied(mut entry) =
+            self.held_pow_counts.entry(held.pow_hash)
+        {
+            if *entry.get() <= 1 {
+                entry.remove();
+            } else {
+                *entry.get_mut() -= 1;
+            }
+        }
+        self.held_drops = self.held_drops.wrapping_add(1);
         self.held_bytes -= held.bytes;
         let parent = held.weak_share.header.prev_share_blockhash;
         if let Some(keys) = self.held_by_parent.get_mut(&parent) {
@@ -650,7 +673,7 @@ impl WeakPoolState {
         let mut released = Vec::with_capacity(ready.len());
         for (key, parent_height) in ready {
             if let Some(held) = self.take_held(key) {
-                if self.seen.contains(&held.weak_share.pow_hash()) {
+                if self.seen.contains(&held.pow_hash) {
                     self.counts.refused.count(WeakShareRefusal::Duplicate);
                 } else if can_be_carried(parent_height, tip_height) {
                     released.push(ReleasedWeakShare {
@@ -1166,10 +1189,29 @@ impl WeakPool {
     /// expired from one that is still waiting, so it does not ask for a
     /// second copy of a share this node already has in hand.
     pub fn holds(&self, pow_hash: &BlockHash) -> bool {
-        self.lock()
-            .held
-            .values()
-            .any(|held| held.weak_share.pow_hash() == *pow_hash)
+        self.lock().held_pow_counts.contains_key(pow_hash)
+    }
+
+    /// Monotonic count of removals from the held weak shares.
+    pub(crate) fn held_drops(&self) -> u64 {
+        self.lock().held_drops
+    }
+
+    /// Run `retain` with the held proof-of-work hash counts under one lock if
+    /// at least one held weak share was removed since `seen_drops` was last
+    /// updated. `retain` runs while the pool mutex is held, so it must stay
+    /// in memory and must not call back into `WeakPool`.
+    pub(crate) fn retain_if_held_dropped(
+        &self,
+        seen_drops: &mut u64,
+        retain: impl FnOnce(&HashMap<BlockHash, usize>),
+    ) {
+        let state = self.lock();
+        if state.held_drops == *seen_drops {
+            return;
+        }
+        *seen_drops = state.held_drops;
+        retain(&state.held_pow_counts);
     }
 }
 

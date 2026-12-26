@@ -26,9 +26,16 @@
 //! carry more than `WEAK_IDLE_CAP` of them only while more than one in
 //! `WEAK_ASK_DIVISOR` ask (`shares::weak::weak_count_allowed`). These are
 //! share-chain rules; a Bitcoin Cash node never sees them.
+//!
+//! Rules 1 to 4 read only the weak share and what its parent and its Bitcoin
+//! Cash prev fix, so a weak share that passed them once, on arrival or in
+//! another share, is not held to them again ([`PassedWeakShares`]).
 
+mod passed;
 #[cfg(test)]
 mod tests;
+
+pub(super) use passed::PassedWeakShares;
 
 use super::{
     ChainStoreHandle, DefaultShareValidator, MAX_UNCLES, PplnsWindow, ValidationError,
@@ -56,6 +63,7 @@ use crate::stratum::work::coinbase::check_bch_coinbase_limit;
 use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::utils::parallel::try_map_in_parallel;
 use bitcoin::consensus::Encodable;
+use bitcoin::hashes::sha256d;
 use bitcoin::{
     BlockHash, OutPoint, Sequence, Target, Transaction, TxIn, Witness, absolute::LockTime,
     transaction::Version,
@@ -472,6 +480,16 @@ fn weak_read_error(what: &str, error: StoreError) -> ValidationError {
     }
 }
 
+/// [`weak_read_error`] for the parent of a weak share, naming the parent when
+/// this node has not stored it.
+fn weak_parent_read_error(parent_hash: BlockHash, error: StoreError) -> ValidationError {
+    let missing_shares = match error {
+        StoreError::NotFound(_) => vec![parent_hash],
+        _ => Vec::new(),
+    };
+    weak_read_error("the weak share's parent", error).with_missing_shares(missing_shares)
+}
+
 impl DefaultShareValidator {
     /// Rules 1, 2 and 4 of a weak share: every header rule a full share
     /// passes but the share target, its bits the minimum from its parent,
@@ -479,7 +497,7 @@ impl DefaultShareValidator {
     /// bits. Needs the parent header and its ancestry, not the PPLNS window.
     ///
     /// A parent, ancestor or Bitcoin Cash prev not stored yet is
-    /// `Recoverable`.
+    /// `Recoverable`, and such a parent is named.
     ///
     /// The future limit of its time is not checked here, because it depends on
     /// who asks: a relayed weak share is held to this node's clock
@@ -492,6 +510,26 @@ impl DefaultShareValidator {
     ) -> Result<(), ValidationError> {
         self.validate_weak_share_header_for_target(weak_share, chain_store_handle)
             .map(|_weak_target| ())
+    }
+
+    /// Whether `weak_share`, whose bytes hash to `committed_hash`, asks for an
+    /// easier weak target (`shares::weak::weak_share_asks`), once it passes
+    /// the header rules: remembered if they passed before, checked now
+    /// otherwise.
+    fn passed_weak_share_asks(
+        &self,
+        weak_share: &WeakShare,
+        committed_hash: sha256d::Hash,
+        chain_store_handle: &ChainStoreHandle,
+    ) -> Result<bool, ValidationError> {
+        if let Some(asks) = self.passed_weak_shares.asks(&committed_hash) {
+            return Ok(asks);
+        }
+        let weak_target =
+            self.validate_weak_share_header_for_target(weak_share, chain_store_handle)?;
+        let asks = weak_share_asks(&weak_share.header, weak_target);
+        self.passed_weak_shares.header_passed(committed_hash, asks);
+        Ok(asks)
     }
 
     /// [`Self::validate_weak_share_header`], giving the weak target the weak
@@ -513,7 +551,7 @@ impl DefaultShareValidator {
         }
         let asert_parent = chain_store_handle
             .get_asert_parent(&parent_hash)
-            .map_err(|error| weak_read_error("the weak share's parent", error))?;
+            .map_err(|error| weak_parent_read_error(parent_hash, error))?;
         let minimum = self.pool_difficulty.calculate_target_clamped(asert_parent);
         if header.asert_bits != minimum {
             return Err(ValidationError::consensus(format!(
@@ -531,7 +569,7 @@ impl DefaultShareValidator {
         }
         let parent = chain_store_handle
             .get_share_header(&parent_hash)
-            .map_err(|error| weak_read_error("the weak share's parent", error))?;
+            .map_err(|error| weak_parent_read_error(parent_hash, error))?;
         check_share_band(header, &ParentBand::from_header(&parent)).map_err(|error| {
             ValidationError::consensus(format!(
                 "Weak share is outside the difficulty band: {error}"
@@ -709,6 +747,10 @@ impl DefaultShareValidator {
     /// [`Self::validate_weak_share_coinbase`]). Rule 5 and the depth rule are
     /// the carrier's ([`Self::validate_carried_weak_positions`]); the weak
     /// pool applies them against the best chain.
+    ///
+    /// A pass is remembered, so the share that carries this weak share does
+    /// not check these rules again, but for the time limit, which is then its
+    /// own.
     pub fn validate_relayed_weak_share(
         &self,
         weak_share: &WeakShare,
@@ -716,15 +758,21 @@ impl DefaultShareValidator {
         pplns_window: &RwLock<PplnsWindow>,
         cache: &mut WeakPayoutCache,
     ) -> Result<(), ValidationError> {
-        self.validate_weak_share_header(weak_share, chain_store_handle)?;
+        let committed_hash = weak_share.committed_hash();
+        self.passed_weak_share_asks(weak_share, committed_hash, chain_store_handle)?;
         check_relayed_weak_time(
             weak_share.header.time,
             self.time_provider.seconds_since_epoch(),
         )?;
+        if self.passed_weak_shares.pays_window(&committed_hash) {
+            return Ok(());
+        }
         let mut window = pplns_window
             .write()
             .expect("PPLNS window lock poisoned on write");
-        self.validate_weak_share_coinbase(weak_share, chain_store_handle, &mut window, cache)
+        self.validate_weak_share_coinbase(weak_share, chain_store_handle, &mut window, cache)?;
+        self.passed_weak_shares.coinbase_passed(committed_hash);
+        Ok(())
     }
 
     /// Where a share may carry its weak shares: each one's parent at most
@@ -844,7 +892,9 @@ impl DefaultShareValidator {
     /// other parallel checks: each one's header rules
     /// ([`Self::validate_weak_share_header`]), how many of them ask
     /// ([`check_weak_asking_matches_header`]) and where each may be carried
-    /// ([`Self::validate_carried_weak_positions`]).
+    /// ([`Self::validate_carried_weak_positions`]). The header rules of a weak
+    /// share that passed them before are not run again; its time is, against
+    /// this carrier's.
     ///
     /// Runs on a stored body, which passed [`check_weak_shares_match_header`]:
     /// the carrier's weak root fixes every weak share it reads, so a
@@ -859,23 +909,21 @@ impl DefaultShareValidator {
         share: &ShareBlock,
         chain_store_handle: &ChainStoreHandle,
     ) -> Result<(), ValidationError> {
-        let weak_targets = try_map_in_parallel(&share.weak_shares, |weak_share| {
+        let asks = try_map_in_parallel(&share.weak_shares, |weak_share| {
             check_carried_weak_time(weak_share.header.time, share.header.time)?;
-            self.validate_weak_share_header_for_target(weak_share, chain_store_handle)
+            let committed_hash = weak_share.committed_hash();
+            self.passed_weak_share_asks(weak_share, committed_hash, chain_store_handle)
         })?;
-        let asking = share
-            .weak_shares
-            .iter()
-            .zip(weak_targets)
-            .filter(|(weak_share, weak_target)| weak_share_asks(&weak_share.header, *weak_target))
-            .count();
+        let asking = asks.into_iter().filter(|asks| *asks).count();
         check_weak_asking_matches_header(&share.header, asking)?;
         self.validate_carried_weak_positions(share, chain_store_handle)
     }
 
     /// The coinbase check of every weak share a share carries
     /// ([`Self::validate_weak_share_coinbase`]), with one payout cache for
-    /// the share, under one hold of the window.
+    /// the share, under one hold of the window. One that passed it before, on
+    /// arrival or in another share, is not checked again, and a share that
+    /// carries no other leaves the window alone.
     ///
     /// Runs on a stored body, which passed [`check_weak_shares_match_header`]:
     /// the scriptSig, total value, branch and header each weak share's
@@ -887,20 +935,27 @@ impl DefaultShareValidator {
         chain_store_handle: &ChainStoreHandle,
         pplns_window: &Arc<RwLock<PplnsWindow>>,
     ) -> Result<(), ValidationError> {
-        if share.weak_shares.is_empty() {
+        let unchecked: Vec<(&WeakShare, sha256d::Hash)> = share
+            .weak_shares
+            .iter()
+            .map(|weak_share| (weak_share, weak_share.committed_hash()))
+            .filter(|(_, committed_hash)| !self.passed_weak_shares.pays_window(committed_hash))
+            .collect();
+        if unchecked.is_empty() {
             return Ok(());
         }
         let mut cache = WeakPayoutCache::new();
         let mut window = pplns_window
             .write()
             .expect("PPLNS window lock poisoned on write");
-        for weak_share in &share.weak_shares {
+        for (weak_share, committed_hash) in unchecked {
             self.validate_weak_share_coinbase(
                 weak_share,
                 chain_store_handle,
                 &mut window,
                 &mut cache,
             )?;
+            self.passed_weak_shares.coinbase_passed(committed_hash);
         }
         Ok(())
     }

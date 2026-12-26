@@ -92,6 +92,7 @@ a value you save overrides the app's default and its `p2pool.toml`.
 |---|---|---|
 | `P2POOL_STRATUM__MINER_ADDRESS` | both | The share address (`p2pool:q...` on mainnet, `tp2pool:q...` on chipnet) that owns every share this node mines. Make it from a key in your own wallet with `p2poolv2_cli bch-share-address`. Leave it unset when each miner sends `p2p=<share address>` in its Stratum password. |
 | `P2POOL_NETWORK__EXTERNAL_ADDRESS` | both | `/ip4/<public IP>/tcp/<P2P port>`, the address other nodes should dial, when you forward the P2P port on your router. |
+| `P2POOL_OUT_OF_BAND__PRESET` | both | Earn extra fees from special transactions, which nodes do not pass on: `balanced` (default), `max_earnings`, `careful` or `off`. An image older than this setting ignores it. |
 | `RUST_LOG` | both | Log level: `error`, `warn`, `info` (default), `debug` or `trace`. |
 | `P2POOL_BITCOINRPC__URL` | external | BCHN's JSON-RPC, `http://<address>:48332` on chipnet, `http://<address>:8332` on mainnet. |
 | `P2POOL_BITCOINRPC__USERNAME` | external | `rpcuser` in BCHN's `bitcoin.conf`. |
@@ -99,8 +100,9 @@ a value you save overrides the app's default and its `p2pool.toml`.
 | `P2POOL_STRATUM__ZMQPUBHASHBLOCK` | external | BCHN's ZMQ hashblock endpoint, `tcp://<address>:28332`. |
 
 On older umbrelOS, which has no settings page, set the matching keys in the
-app's `p2pool.toml` (`miner_address`, `external_address`, `[bitcoinrpc]`
-and `zmqpubhashblock`); the log level then stays at `info`.
+app's `p2pool.toml` (`miner_address`, `external_address`, `[bitcoinrpc]`,
+`zmqpubhashblock` and `[out_of_band] preset`); the log level then stays at
+`info`.
 
 ### 5. Point your miners at it
 
@@ -141,9 +143,9 @@ both.
 Other things to set in the file (umbrelOS 2.0's custom variables can also
 set a single value as `P2POOL_<SECTION>__<KEY>`, but not a list):
 
-- `dial_peers`, the share chain nodes to join, as `/ip4/<address>/tcp/<port>`.
-  Bitcoin Cash has no DNS seeds yet, so without one the node only waits for
-  peers to dial it. When you list a node of a running share chain, also set
+- `dial_peers`, share chain nodes of your own to join, as
+  `/ip4/<address>/tcp/<port>`. The node also finds peers through its network's
+  DNS seed and Nostr. When it joins a running share chain, also set
   `wait_for_chain_sync = true`, so miners connect only once this node has
   caught up.
 - `donation` (default 100 basis points, 1%; 0 opts out; a miner's login may

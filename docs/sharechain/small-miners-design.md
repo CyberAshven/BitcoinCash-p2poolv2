@@ -200,11 +200,19 @@ Cash header it carries. One proof of work is credited once, as a share or as
 a weak share.
 
 A node turns a submission that meets the weak target on a job at the
-minimum into a weak share. For that a connection's vardiff must not exceed
-the weak difficulty: the cap that keeps a session's difficulty at or below
-the share difficulty (lessons V8, `share_difficulty_ceiling`) is the weak
-difficulty for miners at the minimum. SV1 and SV2 work the same way; miners
-change nothing.
+minimum into a weak share, whether the pool built that job or the miner
+declared it: a declared job is always at the minimum. For that a
+connection's vardiff must not exceed the weak difficulty: the cap that keeps
+a session's difficulty at or below the share difficulty (lessons V8) is the
+weak difficulty for miners at the minimum (`session_ceiling_difficulty`). A
+miner held above it loses weak shares and is not paid for them, since its
+full shares are credited at the weak work alone ([How weak shares are
+paid](#how-weak-shares-are-paid)). So a node goes above it, never past the
+share difficulty, only where a large device would flood it: while it does not
+know the miner's hashrate yet, and where the miner would hand in more than 32
+hashes a second, as many as `WEAK_FILL_MAX` asks of the whole chain ([The
+difficulty cap](../stratum.md#the-difficulty-cap)). SV1 and SV2 work the same
+way; miners change nothing.
 
 ### The weak target
 
@@ -303,7 +311,9 @@ share that carries one is judged by the rules above alone. Header sync
 never serves an invalid share, so a node that stores a share carrying a
 weak share whose parent it has never seen asks its peers for that parent by
 hash, which they serve whatever its status; without it the carrier could
-not be checked.
+not be checked. If the parent is on a branch the node never saw, it asks in
+the same way for each share below, down to one it has stored, because the
+weak share's payouts are rebuilt from them.
 
 ### How weak shares are paid
 

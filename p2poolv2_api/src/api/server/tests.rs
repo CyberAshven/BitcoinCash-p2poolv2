@@ -78,6 +78,8 @@ async fn build_test_state_on(
         node_fee_bp: 0,
         donation_bp: 0,
         pplns_window: None,
+        out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     })
 }
 
@@ -121,6 +123,35 @@ async fn test_metrics_endpoint_without_a_weak_pool_omits_its_series() {
     assert!(!exposition.contains("weak_shares_refused_total"));
 }
 
+#[tokio::test]
+async fn test_metrics_omits_store_series_when_store_reads_saturated() {
+    let node_handle = NodeHandle::new_for_test();
+    let (state, _temp_dir) = build_test_state(node_handle).await;
+    state
+        .chain_store_handle
+        .init_or_setup_genesis(TestShareBlockBuilder::new().nonce(0xe9695791).build())
+        .await
+        .unwrap();
+
+    //* One read slot with a short wait, held by the test, as when the
+    //* API is already serving its limit of reads.
+    let mut saturated_state = (*state).clone();
+    saturated_state.store_reads = StoreReadLimit::new(1, Duration::from_millis(10));
+    let _held = saturated_state
+        .store_reads
+        .permits()
+        .acquire_owned()
+        .await
+        .unwrap();
+
+    let exposition = metrics(State(Arc::new(saturated_state))).await;
+
+    //* The scrape still answers with the series that need no store
+    //* read, and leaves out the found blocks series it could not read.
+    assert!(exposition.contains("p2p_connected_peers 0\n"));
+    assert!(!exposition.contains("found_blocks_total"));
+}
+
 /// R is carried in units of 1/1024 and C likewise: 2048 is a ratio of 2,
 /// 3072 a cap of 3.
 #[test]
@@ -146,7 +177,7 @@ fn test_tip_weak_ratio_and_band_cap_exposition_is_empty_for_a_bitcoin_tip() {
 }
 
 #[test]
-fn test_found_blocks_exposition_lists_each_block() {
+fn test_found_blocks_exposition_keeps_total_independent_of_rows() {
     let found_blocks = vec![FoundBlock {
         bitcoin_height: 840000,
         bitcoin_blockhash: bitcoin::BlockHash::from_str(
@@ -162,9 +193,9 @@ fn test_found_blocks_exposition_lists_each_block() {
         effort: None,
     }];
 
-    let exposition = found_blocks_exposition(&found_blocks, Network::Bitcoin);
+    let exposition = found_blocks_exposition(&found_blocks, 101, Network::Bitcoin);
 
-    assert!(exposition.contains("# TYPE found_blocks_total counter\nfound_blocks_total 1\n"));
+    assert!(exposition.contains("# TYPE found_blocks_total counter\nfound_blocks_total 101\n"));
     assert!(exposition.contains("# TYPE found_block_time_seconds gauge\n"));
     assert!(exposition.contains(
             "found_block_time_seconds{blockhash=\"0000000000000000000320283a032748cef8227873ff4872689bf23f1cda83a5\",height=\"840000\",miner=\"bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh\",network=\"main\"} 1713571767\n"
@@ -195,7 +226,7 @@ fn test_found_blocks_exposition_labels_effort_of_annotated_blocks() {
         }),
     }];
 
-    let exposition = found_blocks_exposition(&found_blocks, Network::Bitcoin);
+    let exposition = found_blocks_exposition(&found_blocks, 1, Network::Bitcoin);
 
     assert!(exposition.contains(
             "found_block_effort{blockhash=\"0000000000000000000320283a032748cef8227873ff4872689bf23f1cda83a5\",height=\"840000\",miner=\"bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh\",network=\"main\"} 1.5\n"
@@ -204,11 +235,75 @@ fn test_found_blocks_exposition_labels_effort_of_annotated_blocks() {
 
 #[test]
 fn test_found_blocks_exposition_with_no_blocks() {
-    let exposition = found_blocks_exposition(&[], Network::Testnet4);
+    let exposition = found_blocks_exposition(&[], 0, Network::Testnet4);
 
     assert!(exposition.contains("found_blocks_total 0\n"));
     assert!(!exposition.contains("found_block_time_seconds{"));
     assert!(!exposition.contains("found_block_effort{"));
+}
+
+/// A pool block at `height`, with a hash and a time of its own.
+fn found_block_at(height: u8) -> FoundBlock {
+    FoundBlock {
+        bitcoin_height: u64::from(height),
+        bitcoin_blockhash: bitcoin::BlockHash::from_byte_array([height; 32]),
+        share_blockhash: bitcoin::BlockHash::from_byte_array([0xee; 32]),
+        bitcoin_time: 1_713_571_767 + u32::from(height),
+        miner_bitcoin_address: "miner".to_string(),
+        effort: None,
+    }
+}
+
+#[tokio::test]
+async fn test_metrics_limits_found_blocks_to_latest_100() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    for height in 1..=101 {
+        state
+            .chain_store_handle
+            .record_accepted_found_block(found_block_at(height))
+            .await
+            .unwrap();
+    }
+
+    let exposition = metrics(State(state)).await;
+
+    assert!(exposition.contains("found_blocks_total 101\n"));
+    assert_eq!(exposition.matches("found_block_time_seconds{").count(), 100);
+    assert!(!exposition.contains("height=\"1\""));
+    let lowest = exposition.find("height=\"2\"").unwrap();
+    let highest = exposition.find("height=\"101\"").unwrap();
+    assert!(lowest < highest);
+}
+
+#[test]
+fn test_orphaned_blocks_exposition_lists_the_latest_100_and_counts_all() {
+    let orphaned_blocks: Vec<FoundBlock> = (1..=101).map(found_block_at).collect();
+
+    let exposition = orphaned_blocks_exposition(&orphaned_blocks, Network::Bitcoin);
+
+    assert!(exposition.contains("orphaned_blocks_total 101\n"));
+    assert_eq!(
+        exposition.matches("orphaned_block_time_seconds{").count(),
+        100
+    );
+    assert!(!exposition.contains("height=\"1\""));
+    let lowest = exposition.find("height=\"2\"").unwrap();
+    let highest = exposition.find("height=\"101\"").unwrap();
+    assert!(lowest < highest);
+}
+
+#[test]
+fn test_orphaned_blocks_exposition_lists_all_of_100() {
+    let orphaned_blocks: Vec<FoundBlock> = (1..=100).map(found_block_at).collect();
+
+    let exposition = orphaned_blocks_exposition(&orphaned_blocks, Network::Bitcoin);
+
+    assert!(exposition.contains("orphaned_blocks_total 100\n"));
+    assert_eq!(
+        exposition.matches("orphaned_block_time_seconds{").count(),
+        100
+    );
+    assert!(exposition.contains("height=\"1\""));
 }
 
 #[tokio::test]
@@ -454,6 +549,8 @@ async fn test_metrics_endpoint_exposes_coinbase_split() {
         node_fee_bp: 0,
         donation_bp: 0,
         pplns_window: None,
+        out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
 
     let response_body = metrics(State(state)).await;
@@ -566,6 +663,8 @@ async fn build_auth_test_state() -> (Arc<AppState>, tempfile::TempDir, String) {
         node_fee_bp: 0,
         donation_bp: 0,
         pplns_window: None,
+        out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
     (state, temp_dir, base64_credentials)
 }
@@ -655,8 +754,8 @@ async fn test_miner_route_with_auth_reaches_the_handler() {
     assert_eq!(response.status(), http::StatusCode::BAD_REQUEST);
 }
 
-/// The Admin landing page sits with the node's own routes: a bare visit is
-/// a 401 with no challenge, the styled page comes with the login.
+/// The Admin landing page sits with the node's own routes: a script's visit is
+/// a bare 401, the styled page comes with the login.
 #[tokio::test]
 async fn test_signin_route_is_behind_the_api_login() {
     use tower::ServiceExt;
@@ -665,7 +764,7 @@ async fn test_signin_route_is_behind_the_api_login() {
     let app = build_router(state.clone(), state.app_config.clone());
 
     let request = http::Request::builder()
-        .uri("/dashboard/signin")
+        .uri("/signin")
         .body(http_body_util::Empty::<bytes::Bytes>::new())
         .unwrap();
     let response = app.clone().oneshot(request).await.unwrap();
@@ -673,7 +772,7 @@ async fn test_signin_route_is_behind_the_api_login() {
     assert!(!response.headers().contains_key("www-authenticate"));
 
     let request = http::Request::builder()
-        .uri("/dashboard/signin")
+        .uri("/signin")
         .header("Authorization", format!("Basic {base64_credentials}"))
         .body(http_body_util::Empty::<bytes::Bytes>::new())
         .unwrap();
@@ -897,6 +996,8 @@ async fn test_cors_headers_present_when_enabled() {
         node_fee_bp: 0,
         donation_bp: 0,
         pplns_window: None,
+        out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
 
     let app = build_router(state.clone(), state.app_config.clone());
@@ -917,6 +1018,80 @@ async fn test_cors_headers_present_when_enabled() {
     );
 }
 
+/// The routes that change something on the node, each with its method.
+const CHANGING_ROUTES: [(&str, &str); 6] = [
+    ("POST", "/jd_prepare"),
+    ("POST", "/share_transaction"),
+    ("POST", "/out_of_band"),
+    ("POST", "/out_of_band/quote"),
+    ("POST", "/blocked_ips"),
+    ("DELETE", "/blocked_ips"),
+];
+
+/// What each of [`CHANGING_ROUTES`] answers to an empty request with the
+/// operator's login, which the browser says comes from `site`.
+async fn answers_to_site(
+    cors_allowed: bool,
+    site: Option<&str>,
+) -> Vec<(&'static str, http::StatusCode)> {
+    use tower::ServiceExt;
+
+    let (state, _temp_dir, login) = build_auth_test_state().await;
+    let mut app_config = state.app_config.clone();
+    app_config.cors_allowed = cors_allowed;
+    let app = build_router(state, app_config);
+    let mut answers = Vec::with_capacity(CHANGING_ROUTES.len());
+    for (method, uri) in CHANGING_ROUTES {
+        let mut request = http::Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("Authorization", format!("Basic {login}"))
+            .header("Content-Type", "text/plain");
+        if let Some(site) = site {
+            request = request.header("Sec-Fetch-Site", site);
+        }
+        let request = request
+            .body(http_body_util::Empty::<bytes::Bytes>::new())
+            .unwrap();
+        answers.push((uri, app.clone().oneshot(request).await.unwrap().status()));
+    }
+    answers
+}
+
+/// A website cannot use the login that the operator's browser keeps.
+#[tokio::test]
+async fn another_site_cannot_change_anything_with_the_operators_login() {
+    for site in ["cross-site", "same-site"] {
+        for (uri, status) in answers_to_site(false, Some(site)).await {
+            assert_eq!(status, http::StatusCode::FORBIDDEN, "{site} {uri}");
+        }
+    }
+}
+
+/// The node's own pages, and scripts, which say no site, reach the routes:
+/// each then asks for JSON.
+#[tokio::test]
+async fn own_pages_and_scripts_reach_the_operators_routes() {
+    for site in [Some("same-origin"), None] {
+        for (uri, status) in answers_to_site(false, site).await {
+            assert_eq!(
+                status,
+                http::StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "{site:?} {uri}"
+            );
+        }
+    }
+}
+
+/// With `cors_allowed` another site reaches the routes, but what a browser
+/// sends there with the login it keeps is never JSON, which they ask for.
+#[tokio::test]
+async fn with_cors_another_site_still_cannot_use_the_operators_login() {
+    for (uri, status) in answers_to_site(true, Some("cross-site")).await {
+        assert_eq!(status, http::StatusCode::UNSUPPORTED_MEDIA_TYPE, "{uri}");
+    }
+}
+
 async fn get_json(app: Router, uri: &str) -> (http::StatusCode, serde_json::Value) {
     use http_body_util::BodyExt;
     use tower::ServiceExt;
@@ -929,6 +1104,126 @@ async fn get_json(app: Router, uri: &str) -> (http::StatusCode, serde_json::Valu
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// Post `body` to `uri`, with the operator's `login` if given.
+async fn post_json(
+    state: &Arc<AppState>,
+    uri: &str,
+    login: Option<&str>,
+    body: String,
+) -> (http::StatusCode, serde_json::Value) {
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    let mut request = http::Request::builder()
+        .method("POST")
+        .uri(uri)
+        .header("Content-Type", "application/json");
+    if let Some(login) = login {
+        request = request.header("Authorization", format!("Basic {login}"));
+    }
+    let request = request.body(http_body_util::Full::from(body)).unwrap();
+    let app = build_router(state.clone(), state.app_config.clone());
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// The quote call hands the operator's transactions to the service and
+/// answers with its figures or its refusal.
+#[tokio::test]
+async fn test_out_of_band_quote() {
+    use p2poolv2_lib::out_of_band::bar::BarSettings;
+    use p2poolv2_lib::out_of_band::envelope::EnvelopeSettings;
+    use p2poolv2_lib::out_of_band::notes::NotesNetwork;
+    use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
+    use p2poolv2_lib::out_of_band::offer::Offer;
+    use p2poolv2_lib::out_of_band::service::{OutOfBandCmd, OutOfBandHandle, Quote, Refused};
+
+    let transaction = bitcoin::Transaction {
+        version: bitcoin::transaction::Version::TWO,
+        lock_time: bitcoin::absolute::LockTime::ZERO,
+        input: vec![bitcoin::TxIn {
+            previous_output: bitcoin::OutPoint::new(bitcoin::Txid::from_byte_array([1; 32]), 0),
+            ..Default::default()
+        }],
+        output: vec![TxOut {
+            value: Amount::from_sat(1_000),
+            script_pubkey: bitcoin::ScriptBuf::from_bytes(vec![0x51; 25]),
+        }],
+    };
+    let hex = bitcoin::consensus::encode::serialize_hex(&transaction);
+    let body = format!(r#"{{"transactions": ["{hex}"]}}"#);
+    let uri = "/out_of_band/quote";
+
+    let (mut state, _temp_dir, login) = build_auth_test_state().await;
+    let (status, _) = post_json(&state, uri, None, body.clone()).await;
+    assert_eq!(status, http::StatusCode::UNAUTHORIZED);
+    let (status, answer) = post_json(&state, uri, Some(&login), body.clone()).await;
+    assert_eq!(status, http::StatusCode::SERVICE_UNAVAILABLE);
+    assert!(answer["error"].as_str().unwrap().contains("is off"));
+
+    let (service, mut commands) = OutOfBandHandle::new();
+    let settings = NotesSettings {
+        genesis: genesis_block(Network::Regtest).block_hash(),
+        bar: BarSettings::default(),
+        envelope: EnvelopeSettings::default(),
+        max_payload_bytes: 1_000_000,
+        offer: Offer::default(),
+        network: BitcoinCashNetwork::Regtest,
+    };
+    let ceiling = bitcoin::CompactTarget::from_consensus(0x207f_ffff);
+    let (notes, _news) = NotesNetwork::new(service.clone(), settings, ceiling, None);
+    let handles = OutOfBandHandles {
+        max_inputs: 500,
+        service,
+        notes: notes.handle,
+    };
+    Arc::get_mut(&mut state).unwrap().out_of_band = Some(handles.into());
+    let quote = Quote {
+        id: transaction.compute_txid(),
+        txids: vec![transaction.compute_txid()],
+        size: 85,
+        fee: 7,
+        check_ms: 3,
+        bar: 90,
+        envelope_bar: 180,
+        envelope_burn: 85,
+    };
+    let refused = Refused::Invalid("bad-txns".to_string());
+    let undecided = Refused::NoVerdict {
+        reason: "no template yet".to_string(),
+        kept: false,
+    };
+    let answers = [Ok(quote), Err(refused), Err(undecided)];
+    tokio::spawn(async move {
+        for answer in answers {
+            let Some(OutOfBandCmd::Quote { reply, .. }) = commands.recv().await else {
+                panic!("the quote call asked the service for something else");
+            };
+            reply.send(answer).unwrap();
+        }
+    });
+
+    let (status, answer) = post_json(&state, uri, Some(&login), body.clone()).await;
+    assert_eq!(status, http::StatusCode::OK);
+    let id = transaction.compute_txid().to_string();
+    assert_eq!(answer["id"], id);
+    assert_eq!(answer["txids"], serde_json::json!([id]));
+    assert_eq!((&answer["fee"], &answer["bar"]), (&7.into(), &90.into()));
+    let (status, answer) = post_json(&state, uri, Some(&login), body.clone()).await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(answer["error"].as_str().unwrap().contains("bad-txns"));
+    let (status, _) = post_json(&state, uri, Some(&login), body).await;
+    assert_eq!(status, http::StatusCode::SERVICE_UNAVAILABLE);
+
+    // What is no transaction never reaches the service.
+    let body = r#"{"transactions": ["00"]}"#.to_string();
+    let (status, answer) = post_json(&state, uri, Some(&login), body).await;
+    assert_eq!(status, http::StatusCode::BAD_REQUEST);
+    assert!(answer["error"].as_str().unwrap().contains("not a payload"));
 }
 
 #[tokio::test]
@@ -1445,4 +1740,74 @@ fn test_api_on_every_interface_on_regtest_without_login_is_not_flagged() {
         false,
         Network::Regtest
     ));
+}
+
+#[tokio::test]
+async fn test_start_api_server_refuses_user_with_password_but_no_token() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let config = ApiConfig {
+        hostname: "127.0.0.1".to_string(),
+        port: 0,
+        auth_user: Some("operator".to_string()),
+        auth_token: None,
+        auth_password: Some("pw".to_string()),
+        cors_allowed: false,
+        public_dashboard: false,
+        web_root: None,
+    };
+    let error = start_api_server(
+        config,
+        state.chain_store_handle.clone(),
+        state.metrics_handle.clone(),
+        state.tracker_handle.clone(),
+        state.node_handle.clone(),
+        state.monitoring_event_sender.clone(),
+        Network::Regtest,
+        None,
+        None,
+        None,
+        None,
+        0,
+        0,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("auth_token"), "{error}");
+}
+
+#[tokio::test]
+async fn test_start_api_server_refuses_token_without_user() {
+    let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+    let config = ApiConfig {
+        hostname: "127.0.0.1".to_string(),
+        port: 0,
+        auth_user: None,
+        auth_token: Some("salt$hmac".to_string()),
+        auth_password: None,
+        cors_allowed: false,
+        public_dashboard: false,
+        web_root: None,
+    };
+    let error = start_api_server(
+        config,
+        state.chain_store_handle.clone(),
+        state.metrics_handle.clone(),
+        state.tracker_handle.clone(),
+        state.node_handle.clone(),
+        state.monitoring_event_sender.clone(),
+        Network::Regtest,
+        None,
+        None,
+        None,
+        None,
+        0,
+        0,
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("auth_user"), "{error}");
 }

@@ -26,6 +26,13 @@
   hosts: p2poolv2_nodes
   become: true
 
+  vars:
+    # The API port nginx opens to visitors, 0 without nginx. From hostvars: the
+    # p2poolv2 role gets each instance's port under the same name.
+    p2poolv2_visitors_api_port: >-
+      {{ hostvars[inventory_hostname].p2poolv2_api_port | default(0)
+         if p2poolv2_nginx_enabled | default(true) | bool else 0 }}
+
   tasks:
     # Miners connect over Stratum V2 only; the node refuses a Stratum V1
     # port on every network. Stop here rather than deploy a config the node
@@ -44,6 +51,28 @@
         loop_var: instance
         label: "{{ instance.instance }}"
       tags: [p2poolv2]
+
+    # Such a node takes whoever reaches it for its operator.
+    - name: Refuse to open an instance to visitors that is not public and has no login
+      ansible.builtin.assert:
+        that: >-
+          instance.public_dashboard | default(true) | bool
+          or (instance.api_auth_user | default('') | length > 0
+              and instance.api_auth_token | default('') | length > 0)
+        fail_msg: >-
+          nginx opens instance {{ instance.instance }} to visitors, and with
+          public_dashboard: false and no login each of them could use every
+          route, /blocked_ips included. Leave public_dashboard out, or set
+          both api_auth_user and api_auth_token (p2poolv2_cli gen-auth).
+        quiet: true
+      loop: "{{ p2poolv2_instances }}"
+      loop_control:
+        loop_var: instance
+        label: "{{ instance.instance }}"
+      when:
+        - instance.enabled | default(true)
+        - instance.api_port | int == p2poolv2_visitors_api_port | int
+      tags: [p2poolv2, nginx]
 
     - name: Deploy p2poolv2 instance
       ansible.builtin.include_role:
@@ -74,7 +103,9 @@
         p2poolv2_api_port: "{{ instance.api_port }}"
         p2poolv2_api_auth_user: "{{ instance.api_auth_user | default('') }}"
         p2poolv2_api_auth_token: "{{ instance.api_auth_token | default('') }}"
-        p2poolv2_api_public_dashboard: "{{ instance.public_dashboard | default(false) }}"
+        p2poolv2_api_public_dashboard: >-
+          {{ instance.public_dashboard
+             | default(instance.api_port | int == p2poolv2_visitors_api_port | int) }}
         p2poolv2_api_web_root: "{{ instance.web_root | default('') }}"
         p2poolv2_pool_signature: "{{ instance.pool_signature | default('') }}"
         p2poolv2_pool_mode: "{{ instance.pool_mode | default('p2poolv2') }}"

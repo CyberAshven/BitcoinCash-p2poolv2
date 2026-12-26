@@ -157,22 +157,37 @@ themselves are already organised by then.
 ### Retrying a block that failed without a verdict
 
 A `Recoverable` or `StoreAccess` validation failure leaves the block at
-`HeaderValid`, never `Invalid`. Only re-delivery revalidates it:
+`HeaderValid`, never `Invalid`. Three things validate it again. On re-delivery
 `handle_share_block` re-sends `ValidationEvent::ValidateBlockHash` for any block
 already in the store that is not yet confirmed (`share_blocks.rs`), and that
-handler serves both peer broadcasts and `GetData` responses. Nothing else does:
-a candidate reorg never re-validates, and the block fetcher will not re-request
-the body since `share_block_exists` is true. The retry is therefore
-opportunistic -- it depends on a peer sending the block again, which this node
-does not solicit. A delivery that arrives during the check is noted and
-queues the block once more if the check ends without a verdict (`CheckQueue`,
-under "Validation Worker").
+handler serves both peer broadcasts and `GetData` responses. When a block
+arrives on top of it, the organise worker re-drives it
+(`redrive_stranded_parent`), and through each block checked again the one below
+it. After a restart `seed_revalidation` does the same for the candidate chain.
+A candidate reorg never re-validates, and the block fetcher will not re-request
+the body since `share_block_exists` is true. A delivery that arrives during the
+check is noted and queues the block once more if the check ends without a
+verdict (`CheckQueue`, under "Validation Worker").
+
+A check that could not read a share because this node has not stored it names
+that share (`ValidationError::into_missing_shares`), and so does an update of
+the payout window (`WindowError::MissingShares`). The validation worker and the
+organise worker report the names to the BlockReceiver
+(`report_missing_shares`), which asks the peers for those shares, each at most
+once a minute (`request_missing_shares`). A check names the shares it came to,
+which may not be all it needs: the check of the carried weak shares stops at
+the first parent it cannot read. The next check then names the next one.
+
+A payout check that ends without a verdict also updates the payout window
+again (`update_pplns_window`). A failed update leaves the window empty. No
+payout check passes without a window, so nothing is promoted, and the update
+that follows a promotion never comes.
 
 The BlockReceiver's ancestry gate (below) makes the common causes unreachable,
 but not all of them: `collect_recent_ancestry` walks `MAX_UNCLES_DEPTH` of
-ancestry, and an uncle's `expected_height` may be absent. Until a re-delivery
-arrives, such a block stalls, and in the PPLNS zone a stalled candidate stops
-confirmation at its height.
+ancestry, and an uncle's `expected_height` may be absent. Until a check gets
+what it lacks, such a block stalls, and in the PPLNS zone a stalled candidate
+stops confirmation at its height.
 
 ### Shares relayed without their payouts
 
@@ -207,8 +222,10 @@ share worker. The share waits up to `WEAK_FILL_TIMEOUT` (10 s) in the fill
 book (`node/weak_share_fill.rs`: 64 waits, 8 a peer), then must match its
 header's weak root (`check_weak_shares_match_header`) and goes to
 `handle_share_block`. One not filled in time, or not matching, is never
-stored: the block fetcher fetches it whole. Header sync and `GetData::Block`
-send weak shares whole.
+stored: the block fetcher fetches it whole. If `handle_share_block` refuses
+the completed share, another peer that relayed it meanwhile is asked for it
+whole, as its relay was dropped for the one that waited. Header sync and
+`GetData::Block` send weak shares whole.
 
 ### BlockReceiver ancestry gate
 
@@ -244,6 +261,17 @@ block older than `PENDING_BLOCK_TTL` (10 minutes) dropped on the next
 arrival. An honest block evicted while on the candidate chain is fetched
 again by the block fetcher. Upstream's `receive_block.puml` still shows an
 unbounded buffer.
+
+One kind of block waits with an unknown parent or uncle: a share this node
+asked for by hash because a stored share needs it (`needed_shares`), as a rule
+the parent of a weak share it carries. That weak share may be mined on a
+branch this node never saw, and its check rebuilds the payouts from the bodies
+of that branch down to the confirmed chain. So `process_needed_share` buffers
+the share and asks for those of its parent and uncles that are neither stored
+nor waiting (`missing_bodies`), and each of those does the same when it
+arrives, until one is found whose parent is stored. The branch is then stored
+from there up. Dropping the share instead would leave the share that carries
+the weak share without a verdict, and stop confirmation there.
 
 ### Relay after the header check
 
@@ -679,6 +707,10 @@ Within a single `WriteBatch`, reads from the DB return pre-batch (committed) sta
   store failure or without reading the block; one after the check is checked
   again
 - Spawns capped concurrent validation tasks (semaphore sized to available CPUs)
+- Checks with the node's one `ShareValidator`, as the organise worker and the
+  weak share worker do. The validator remembers which weak shares passed
+  (`PassedWeakShares`), so one that the weak share worker checked on arrival
+  is not checked again inside the share that carries it
 - Each task:
   1. Reads the share block from the chain store, unless the event carried it
   2. Picks the validation tier from `check_pplns_zone` (see "PPLNS zone
@@ -871,10 +903,13 @@ and again in both validation paths, reading only the block itself:
    cover.
 
 A failure at the gate is a bad copy of the block, not a bad block: it is never
-stored, so the hash stays fetchable. After the gate the body is the one the
-proof of work fixes, and a later failure is the miner's. `validate_bitcoin_payout`
-reads the aux flags, extranonce, nanosecond timestamp, pool signature and
-witness commitment back out of the bitcoin coinbase
+stored, so the hash stays fetchable, and it never ends a fetch: the block
+fetcher asks another peer when the asked one sent it, and ignores it from any
+other (`BlockFetcherEvent::BlockNotDelivered`). After the gate the body is the
+one the proof of work fixes, and a later failure is the miner's.
+`validate_bitcoin_payout` reads the aux flags, extranonce, nanosecond
+timestamp, pool signature and witness commitment back out of the bitcoin
+coinbase
 (`parse_bitcoin_coinbase_fields`), rebuilds the coinbase from the PPLNS window,
 and requires the two to be equal. The pool signature is read rather than taken
 from this node's config because it is only a tag: nodes configured with

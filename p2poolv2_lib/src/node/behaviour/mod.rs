@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 pub mod request_response;
-use crate::config::Config;
+use crate::config::{Chain, Config};
 use bitcoin::BlockHash;
 use libp2p::connection_limits;
 use libp2p::ping;
@@ -123,15 +123,10 @@ impl P2PoolBehaviour {
             kad::Behaviour::with_config(local_key.public().to_peer_id(), store, kad_config);
         kademlia_behaviour.set_mode(Some(kad::Mode::Server));
 
-        let identify_config = identify_config(
+        let identify_behaviour = identify::Behaviour::new(identify_config(
             network_prologue(config.stratum.network, config.stratum.chain, genesis_hash),
             local_key.public(),
-        )
-        // An onion-only node (`onion_only`, or an `onlynet` without IPv4 and
-        // IPv6) sends only its external, onion, address: a listen address
-        // would name the host it hides.
-        .with_hide_listen_addrs(config.network.announces_no_clearnet());
-        let identify_behaviour = identify::Behaviour::new(identify_config);
+        ));
 
         let limits_config = connection_limits::ConnectionLimits::default()
             .with_max_pending_incoming(Some(config.network.max_pending_incoming))
@@ -147,22 +142,10 @@ impl P2PoolBehaviour {
             kademlia: kademlia_behaviour,
             identify: identify_behaviour,
             ping: ping_behaviour,
-            request_response: RequestResponseBehaviour::with_codec(
-                ConsensusCodec,
-                protocol_versions(config.stratum.chain)
-                    .iter()
-                    .map(|&version| {
-                        (
-                            P2PoolRequestResponseProtocol::new(
-                                config.stratum.network,
-                                config.stratum.chain,
-                                genesis_hash,
-                                version,
-                            ),
-                            ProtocolSupport::Full,
-                        )
-                    }),
-                request_response_config(),
+            request_response: request_response_behaviour(
+                config.stratum.network,
+                config.stratum.chain,
+                genesis_hash,
             ),
             limits,
         };
@@ -185,11 +168,14 @@ impl P2PoolBehaviour {
 /// The Identify configuration: `protocol_version` is the network prologue,
 /// the agent version names this crate and the commit it was built from,
 /// listen address changes are pushed, and the interval and cache size are
-/// set explicitly.
+/// set explicitly. Only external addresses are sent, those the node
+/// announces: a listen address may name a host its operator hides behind an
+/// onion address, or a network `onlynet` leaves out.
 fn identify_config(protocol_version: String, local_public_key: PublicKey) -> identify::Config {
     identify::Config::new(protocol_version, local_public_key)
         .with_agent_version(format!("p2poolv2/{}", crate::VERSION))
         .with_push_listen_addr_updates(true)
+        .with_hide_listen_addrs(true)
         .with_interval(Duration::from_secs(IDENTIFY_INTERVAL_SECS))
         .with_cache_size(IDENTIFY_CACHE_SIZE)
 }
@@ -200,6 +186,22 @@ fn ping_config() -> ping::Config {
     ping::Config::new()
         .with_interval(Duration::from_secs(PING_INTERVAL_SECS))
         .with_timeout(Duration::from_secs(PING_TIMEOUT_SECS))
+}
+
+/// The request-response behaviour of the share chain identified by
+/// `genesis_hash`, offering every protocol version `chain` speaks.
+pub(crate) fn request_response_behaviour(
+    network: bitcoin::Network,
+    chain: Chain,
+    genesis_hash: BlockHash,
+) -> RequestResponseBehaviour {
+    let protocols = protocol_versions(chain).iter().map(|&version| {
+        (
+            P2PoolRequestResponseProtocol::new(network, chain, genesis_hash, version),
+            ProtocolSupport::Full,
+        )
+    });
+    RequestResponseBehaviour::with_codec(ConsensusCodec, protocols, request_response_config())
 }
 
 /// The request-response configuration: `REQUEST_TIMEOUT_SECS` per exchange
@@ -292,7 +294,7 @@ mod tests {
         assert_eq!(config.interval(), Duration::from_secs(300));
         assert_eq!(config.cache_size(), 100);
         assert!(config.push_listen_addr_updates());
-        assert!(!config.hide_listen_addrs());
+        assert!(config.hide_listen_addrs());
     }
 
     /// 512 streams per connection; and the yamux defaults libp2p-yamux

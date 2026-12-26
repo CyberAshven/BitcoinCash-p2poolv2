@@ -5,9 +5,10 @@
 use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
+use crate::api::store_read::run_store_read_json;
 use axum::{
-    Json,
     extract::{Query, State},
+    response::Response,
 };
 use p2poolv2_lib::address_display::ShareInfoDisplay;
 use serde::{Deserialize, Serialize};
@@ -31,11 +32,13 @@ pub struct CandidatesResponse {
 }
 
 /// Returns candidate shares and their uncles for a height range.
+///
+/// Reads the store on a blocking thread and answers 503 when the API
+/// is at its store read limit.
 pub(crate) async fn candidates(
     State(state): State<Arc<AppState>>,
     Query(query): Query<CandidatesQuery>,
-) -> Result<Json<CandidatesResponse>, ApiError> {
-    let chain_store_handle = &state.chain_store_handle;
+) -> Result<Response, ApiError> {
     let num = query.num.unwrap_or(10);
 
     if !(1..=MAX_NUM_SHARES_IN_RESPONSE).contains(&num) {
@@ -44,46 +47,52 @@ pub(crate) async fn candidates(
         )));
     }
 
-    let candidate_height = chain_store_handle
-        .get_candidate_tip_height()
-        .map_err(|error| {
-            ApiError::ServerError(format!("Failed to get candidate tip height: {error}"))
-        })?
-        .ok_or_else(|| ApiError::NotFound("No candidate chain tip found".to_string()))?;
+    let chain_store_handle = state.chain_store_handle.clone();
+    let network = state.app_config.network;
+    let cash_network = state.app_config.cash_network;
+    let requested_to = query.to;
+    run_store_read_json(&state.store_reads, move || {
+        let candidate_height = chain_store_handle
+            .get_candidate_tip_height()
+            .map_err(|error| {
+                ApiError::ServerError(format!("Failed to get candidate tip height: {error}"))
+            })?
+            .ok_or_else(|| ApiError::NotFound("No candidate chain tip found".to_string()))?;
 
-    let to_height = match query.to {
-        Some(height) => {
-            if height > candidate_height {
-                candidate_height
-            } else {
-                height
+        let to_height = match requested_to {
+            Some(height) => {
+                if height > candidate_height {
+                    candidate_height
+                } else {
+                    height
+                }
             }
-        }
-        None => candidate_height,
-    };
+            None => candidate_height,
+        };
 
-    let from_height = to_height.saturating_sub(num.saturating_sub(1));
+        let from_height = to_height.saturating_sub(num.saturating_sub(1));
 
-    let store = chain_store_handle.store_handle().store();
-    let candidates = store
-        .query_candidates(from_height, to_height)
-        .map_err(|error| ApiError::ServerError(format!("Failed to query candidates: {error}")))?;
+        let store = chain_store_handle.store_handle().store();
+        let candidates = store
+            .query_candidates(from_height, to_height)
+            .map_err(|error| {
+                ApiError::ServerError(format!("Failed to query candidates: {error}"))
+            })?;
 
-    Ok(Json(CandidatesResponse {
-        from_height,
-        to_height,
-        shares: ShareInfoDisplay::from_share_infos(
-            &candidates,
-            Some(state.app_config.network),
-            state.app_config.cash_network,
-        ),
-    }))
+        Ok(CandidatesResponse {
+            from_height,
+            to_height,
+            shares: ShareInfoDisplay::from_share_infos(&candidates, Some(network), cash_network),
+        })
+    })
+    .await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::api::server::{AppConfig, AppState};
+    use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use axum::extract::{Query, State};
     use p2poolv2_lib::accounting::stats::metrics;
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
@@ -117,6 +126,8 @@ mod tests {
             node_fee_bp: 0,
             donation_bp: 0,
             pplns_window: None,
+            out_of_band: None,
+            store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
         });
         (state, temp_dir)
     }

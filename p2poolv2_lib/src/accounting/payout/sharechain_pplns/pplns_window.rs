@@ -1256,6 +1256,11 @@ pub enum WindowError {
     /// uncle, builds on is not known yet. It may become known once its header
     /// arrives.
     UnknownBchPrev { block: BlockHash },
+    /// Bitcoin Cash: the window reads these shares, and this node has not
+    /// stored them: parents of weak shares it credits, or shares of the
+    /// anchor's branch known by header only. It can be worked out once they
+    /// are stored.
+    MissingShares { shares: Vec<BlockHash> },
     /// Bitcoin Cash: the window walked shares and paid none, because it holds
     /// only genesis or every other entry found a block no paid chain holds.
     /// The caller pays the paying share alone (`paying_share_alone_weights`).
@@ -1293,6 +1298,17 @@ impl fmt::Display for WindowError {
             WindowError::UnknownBchPrev { block } => {
                 write!(formatter, "Bitcoin Cash block {block} is not known yet")
             }
+            WindowError::MissingShares { shares } => {
+                write!(
+                    formatter,
+                    "{} shares the PPLNS window reads are not stored",
+                    shares.len()
+                )?;
+                match shares.first() {
+                    Some(first) => write!(formatter, ", among them {first}"),
+                    None => Ok(()),
+                }
+            }
             WindowError::PaysNoEntry { anchor, bch_prev } => write!(
                 formatter,
                 "PPLNS window for anchor {anchor} pays no entry on the chain of \
@@ -1305,9 +1321,24 @@ impl fmt::Display for WindowError {
 
 impl Error for WindowError {}
 
+impl WindowError {
+    /// The shares the window reads that this node has not stored. Empty for
+    /// any error but `MissingShares`.
+    pub fn into_missing_shares(self) -> Vec<BlockHash> {
+        match self {
+            WindowError::MissingShares { shares } => shares,
+            _ => Vec::new(),
+        }
+    }
+}
+
 impl From<Box<dyn Error + Send + Sync>> for WindowError {
+    /// A window error that was boxed on its way here is itself again. Any
+    /// other error is a read failure.
     fn from(error: Box<dyn Error + Send + Sync>) -> Self {
-        WindowError::ReadFailure(error)
+        error
+            .downcast::<WindowError>()
+            .map_or_else(WindowError::ReadFailure, |window_error| *window_error)
     }
 }
 
@@ -2146,8 +2177,8 @@ impl PplnsWindow {
     /// anchor's own ancestry only. Empty on Bitcoin.
     ///
     /// Errors with `RightsHistoryTooShallow` when the fork point is deeper
-    /// than the index can undo, and with `ReadFailure` when a branch share's
-    /// transactions cannot be read.
+    /// than the index can undo, with `MissingShares` when the body of a branch
+    /// share is not stored, and with `ReadFailure` when it cannot be read.
     fn transferred_payees(
         &mut self,
         start_hash: BlockHash,
@@ -3165,8 +3196,8 @@ fn confirmed_share_transactions(
 /// cached chain: none when its header commits to none.
 ///
 /// Unlike a confirmed share, a branch share's transactions can move the
-/// rights of the anchor's own window, so a missing body is a read failure
-/// the caller may retry, never an empty share.
+/// rights of the anchor's own window, so a missing body is an error that names
+/// the share, never an empty share.
 fn branch_share_transactions(
     blockhash: &BlockHash,
     header: &ShareHeader,
@@ -3177,11 +3208,14 @@ fn branch_share_transactions(
     }
     chain_store_handle
         .get_share_transactions(blockhash)
-        .map_err(|error| {
-            WindowError::ReadFailure(
+        .map_err(|error| match error {
+            StoreError::NotFound(_) => WindowError::MissingShares {
+                shares: vec![*blockhash],
+            },
+            error => WindowError::ReadFailure(
                 format!("Failed to read the transactions of branch share {blockhash}: {error}")
                     .into(),
-            )
+            ),
         })
 }
 
@@ -3409,7 +3443,7 @@ mod tests {
     use bitcoin::consensus::{deserialize, serialize};
     use bitcoin::hashes::Hash;
     use bitcoin::hex::{DisplayHex, FromHex};
-    use bitcoin::{Network, PublicKey, TxMerkleNode, Work};
+    use bitcoin::{Network, PublicKey, TxMerkleNode, WitnessMerkleNode, Work};
     use p2poolv2_config::EXAMPLE_DONATION_PUBKEY_HASH;
     use std::collections::BTreeMap;
     use std::str::FromStr;
@@ -6564,6 +6598,33 @@ mod tests {
         assert_eq!(window.immature_share_count(20_000), COINBASE_MATURITY - 1);
     }
 
+    /// A branch share that spends is paid only with its transactions. When its
+    /// body is not stored, it is named; any other failed read names nothing.
+    #[test]
+    fn test_a_branch_share_without_its_stored_body_is_named() {
+        let mut header = build_test_header(&BlockHash::all_zeros().to_string(), PUBKEY_G, 1);
+        header.coinbase_proof.share_witness_root = WitnessMerkleNode::from_byte_array([1; 32]);
+        let blockhash = header.block_hash();
+        let mut store = MockChainStoreHandle::default();
+        store
+            .expect_get_share_transactions()
+            .times(1)
+            .returning(|_| Err(StoreError::NotFound("no body".to_string())));
+        store
+            .expect_get_share_transactions()
+            .times(1)
+            .returning(|_| Err(StoreError::Database("cannot read".to_string())));
+
+        let missing = branch_share_transactions(&blockhash, &header, &store).unwrap_err();
+        let failed = branch_share_transactions(&blockhash, &header, &store).unwrap_err();
+
+        assert!(
+            matches!(&missing, WindowError::MissingShares { shares } if *shares == [blockhash]),
+            "{missing}"
+        );
+        assert!(matches!(failed, WindowError::ReadFailure(_)), "{failed}");
+    }
+
     #[test]
     fn test_bch_transferred_share_and_uncle_keep_their_own_cuts() {
         let mut window = PplnsWindow::new(Network::Regtest).for_chain(Chain::BitcoinCash);
@@ -7869,6 +7930,71 @@ mod tests {
             distribution.contains_key(&headers[3].miner_bitcoin_address),
             "the share on s2 is paid once the chain is complete"
         );
+    }
+
+    /// What a window pays is settled once it can be worked out: shares on top
+    /// of its anchor and BCH headers that arrive later change nothing, not
+    /// even two more blocks on g, the chain that lost the tie for the main
+    /// chain to f. A node may therefore remember that a weak share pays its
+    /// window (`PassedWeakShares`) instead of working the window out again.
+    #[test]
+    fn test_bch_window_pays_the_same_after_both_chains_moved_on() {
+        let tree = bch_tree();
+        let headers = [
+            share_on(tree["c3"].block_hash(), PUBKEY_G, vec![]),
+            share_on(tree["f3"].block_hash(), PUBKEY_2G, vec![]),
+            share_on(tree["g3"].block_hash(), PUBKEY_3G, vec![]),
+        ];
+        let paying_block = PayingBlock::new(1, tree["c3"].block_hash(), BCH_SHARE_VERSION);
+        let mut window = current_chain_window(5);
+        cache_shares(&mut window, &headers);
+
+        let weights = window
+            .get_weights_from_start_hash(
+                headers[0].block_hash(),
+                paying_block,
+                &store_knowing(tree.values().copied()),
+            )
+            .unwrap();
+        assert_eq!(weights.weights.len(), 2);
+        assert!(
+            weights
+                .weights
+                .contains_key(&headers[1].miner_bitcoin_address),
+            "f wins the tie, so a window that followed g would show"
+        );
+
+        let g4 = bch_block(tree["g3"].block_hash(), 4, 44);
+        let g5 = bch_block(g4.block_hash(), 5, 45);
+        let on_g4 = share_on(g4.block_hash(), PUBKEY_4G, vec![]);
+        let on_g5 = share_on(g5.block_hash(), PUBKEY_5G, vec![]);
+        let mut later_window = current_chain_window(5);
+        let [on_c3, on_f3, on_g3] = headers;
+        let later_headers = [on_g5, on_g4, on_c3, on_f3, on_g3];
+        cache_shares(&mut later_window, &later_headers);
+        let rights = later_window
+            .rights
+            .as_mut()
+            .expect("a Bitcoin Cash window keeps the payout rights");
+        rights.apply_share(
+            ChainShare::from_header(later_headers[1].block_hash(), 3, &later_headers[1]),
+            share_coinbase_txid(&later_headers[1]),
+            &[],
+        );
+        rights.apply_share(
+            ChainShare::from_header(later_headers[0].block_hash(), 4, &later_headers[0]),
+            share_coinbase_txid(&later_headers[0]),
+            &[],
+        );
+
+        let later_weights = later_window
+            .get_weights_from_start_hash(
+                later_headers[2].block_hash(),
+                paying_block,
+                &store_knowing(tree.values().copied().chain([g4, g5])),
+            )
+            .unwrap();
+        assert_eq!(later_weights, weights);
     }
 
     /// The window is sized by the nBits Bitcoin Cash requires after the

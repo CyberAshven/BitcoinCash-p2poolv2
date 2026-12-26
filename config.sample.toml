@@ -6,8 +6,11 @@
 # config-bitcoin.sample.toml is the Bitcoin sample kept from upstream.
 
 [network]
-# Where peers reach this node's share chain.
-listen_address = "/ip4/0.0.0.0/tcp/6886"
+# Where peers reach this node's share chain, one address or a list: here IPv4
+# and IPv6. On a computer without IPv6 the second is skipped. With /ip6/:: the
+# node also takes peers over Yggdrasil when the computer is on it, which needs
+# a firewall rule (docs/private-networking.md).
+listen_address = ["/ip4/0.0.0.0/tcp/6886", "/ip6/::/tcp/6886"]
 # Share chain peers to dial at startup and keep reconnecting to. A peer is
 # an IP address or a host name, as /dns4/, /dns6/ or /dns/; only host names
 # listed here are ever dialed, never ones learned from peers.
@@ -20,20 +23,23 @@ listen_address = "/ip4/0.0.0.0/tcp/6886"
 # Dial IPv4, IPv6 and host-name peers through tor_proxy too, names
 # unresolved, as Bitcoin Cash Node's -proxy. This node's TCP then only
 # listens, DNS seeds are skipped and Nostr relays are reached through Tor.
-# The peers it dials see a Tor exit, so the node takes no address from what
-# they observe, as -proxy sets -discover=0 in Bitcoin Cash Node. Needs
-# tor_proxy.
+# Peers it dials see a Tor exit, so it takes no observed address and does
+# not announce its own listen addresses, as -proxy sets -discover=0 in
+# Bitcoin Cash Node. Most exits refuse pool ports (6884, 6886), so name a
+# peer in dial_peers by its onion address if it has one. Needs tor_proxy.
 # proxy_clearnet = false
 # The networks to dial peers on, as Bitcoin Cash Node's -onlynet: "ipv4",
-# "ipv6", "onion", "i2p". Unset, every network the node can reach. ["onion"]
-# makes an onion-only node, which opens no clearnet connection: DNS seeds are
-# skipped and Nostr relays are reached through Tor. It announces only onion
+# "ipv6", "onion", "i2p", "yggdrasil". Unset, every network the node can
+# reach. "ipv6" does not include Yggdrasil's addresses. ["onion"] makes an
+# onion-only node, which opens no clearnet connection: DNS seeds are skipped
+# and Nostr relays are reached through Tor. It announces only onion
 # addresses, as with onion_only below, and on Nostr through Tor. It needs
 # tor_proxy, or listen_onion: then it dials through 127.0.0.1:9050 once the
 # Tor control port has made this node an onion service, and dials nothing
 # before. Saved onion peers are kept across restarts only with tor_proxy.
 # ["i2p"] makes an I2P-only node, which needs i2p_sam; ["onion", "i2p"]
-# dials both and still no clearnet. docs/private-networking.md has recipes.
+# dials both and still no clearnet; ["yggdrasil"] dials only Yggdrasil peers.
+# docs/private-networking.md has recipes.
 # onlynet = ["onion"]
 # Make this node an onion service through the Tor control port, as
 # -listenonion in Bitcoin Cash Node: on by default, and quiet (debug logs
@@ -63,13 +69,12 @@ listen_address = "/ip4/0.0.0.0/tcp/6886"
 # listen_i2p = true
 # Announce this node only as an onion service or I2P destination: peers
 # learn only an /onion3 or /garlic32 external_address, or the ones
-# listen_onion and listen_i2p make. The node then takes no
-# address from what peers observe, never makes a listen address its
-# external one and sends no listen addresses through Identify; an IP
-# external_address stops it at start. It announces on Nostr only when it
-# reaches the relays through Tor (onlynet = ["onion"] or proxy_clearnet):
-# a relay reached directly would see its IP beside the onion address. It
-# only announces: without onlynet or proxy_clearnet, its dials to IP
+# listen_onion and listen_i2p make. The node then takes no address from what
+# peers observe and never makes a listen address its external one; an IP
+# external_address stops it at start. It announces on Nostr only through
+# Tor (tor_proxy, or the onion service listen_onion makes): a relay reached
+# directly would see its IP beside the onion address. onion_only governs
+# what is announced: without onlynet or proxy_clearnet, its dials to IP
 # addresses, from dial_peers, the outgoing target or Kademlia, still go out
 # directly and show those peers its IP. An onlynet without "ipv4" and
 # "ipv6" turns it on.
@@ -80,6 +85,18 @@ listen_address = "/ip4/0.0.0.0/tcp/6886"
 # new seed works before a release names it. Seeds are a fallback:
 # dns_seed = false skips them.
 # dns_seed_hosts = ["seed.example.org", "seed.example.net:6890"]
+# While the node has no peer it also asks the DNS seeds, every 10 minutes, and
+# a minute after its start dials the seed addresses built into it, which need
+# no DNS. dns_seed = false turns both off, dns_seed_hosts of your own the
+# built-in addresses too, and fixed_seeds decides when set.
+# fixed_seed_addresses replaces them, onion, I2P and Yggdrasil addresses
+# included, but takes no host names.
+# fixed_seeds = true
+# fixed_seed_addresses = ["/ip4/203.0.113.1/tcp/6886"]
+# A Freedom Names node's DNS server, for .fn names in dial_peers and
+# dns_seed_hosts: they are looked up there and nowhere else, and no other name
+# is. Unset, .fn names go to the system's resolver, like any other.
+# freedom_names_dns = "127.0.0.1:8053"
 max_pending_incoming = 10
 max_pending_outgoing = 10
 # Inbound peers. Each outgoing peer is another node's inbound one, so with
@@ -90,8 +107,8 @@ max_established_outgoing = 50
 # Outgoing peers to keep, 16 unless set. While the node has fewer, it dials
 # a peer that its peers told it of (Kademlia and Identify) once a second,
 # never past max_established_outgoing and never in an IPv4 /16 or IPv6 /32
-# where it already has an outgoing peer (dial_peers do not count). It only
-# dials public IP addresses, so list peers on a LAN or on this machine in
+# where it already has an outgoing peer (dial_peers do not count). It never
+# dials private IP addresses, so list peers on a LAN or on this machine in
 # dial_peers. Connections Kademlia opens for a lookup close once no lookup
 # needs them. 0 turns both off.
 # target_outgoing_peers = 16
@@ -106,9 +123,10 @@ max_inventory_per_second = 100
 max_transaction_per_second = 100
 max_requests_per_second = 100
 dial_timeout_secs = 10
-# Optional external address for nodes behind NAT. If set, this address
-# is advertised to peers instead of auto-detecting from identify observations.
-# external_address = "/ip4/203.0.113.1/tcp/6886"
+# Optional external address(es) for nodes behind NAT: one multiaddr string
+# or a list. All listed addresses are advertised to peers and on Nostr, and
+# the node's onion, I2P and Yggdrasil addresses beside them.
+# external_address = ["/ip4/203.0.113.1/tcp/6886", "/ip6/2001:db8::1/tcp/6886"]
 # This node's peer ID comes from a key kept in p2p_node_key beside the store,
 # made on the first start, so peers keep finding the node under one peer ID
 # after a restart. node_key_path puts the key elsewhere; ephemeral_node_key =
@@ -118,13 +136,14 @@ dial_timeout_secs = 10
 # directory.
 # node_key_path = "./p2p_node_key"
 # ephemeral_node_key = false
-# Nostr: a node announces its external_address on these relays (NIP-78
-# events, signed, expiring after 3 hours, with a small proof of work), and a
-# node with fewer than 8 peers asks them for other nodes' announcements on its
-# own network and share-chain rules, and dials a few. Only a node with an
-# external_address announces; set nostr_announce = false to only look. An
-# empty list keeps the node off Nostr. See docs/p2p-network.md.
-# nostr_relays = ["wss://nos.lol", "wss://relay.primal.net", "wss://nostr.mom", "wss://offchain.pub", "wss://nostr.oxtr.dev", "wss://relay.nostr.net"]
+# Nostr: a node announces its external_address, onion, I2P and Yggdrasil
+# addresses on these relays (NIP-78 events, signed, expiring after 3 hours,
+# with a small proof of work), and a node with fewer than 8 peers asks them
+# for other nodes' announcements on its own network and share-chain rules, and
+# dials a few. A node with none of these addresses announces nothing; set
+# nostr_announce = false to only look. An empty list keeps the node off Nostr.
+# See docs/p2p-network.md.
+# nostr_relays = ["wss://nos.lol", "wss://relay.primal.net", "wss://relay.nostr.net", "wss://relay.snort.social", "wss://nostr.bitcoiner.social", "wss://relay.nostrcheck.me"]
 # nostr_announce = true
 
 [store]
@@ -159,9 +178,9 @@ hostname = "0.0.0.0"
 # Stratum port never opens.
 wait_for_chain_sync = false
 # Difficulty a new miner starts at, and the lowest vardiff gives one. A
-# miner's difficulty never goes above the share difficulty of its job (4 on
-# the share chain at its easiest), so small values suit chipnet's CPU miners
-# and Bitaxes; vardiff raises it for ASICs.
+# miner's difficulty never goes above the one from which its job pays, at most
+# the share difficulty (4 on the share chain at its easiest), so small values
+# suit chipnet's CPU miners and Bitaxes; vardiff raises it for ASICs.
 start_difficulty = 1000
 minimum_difficulty = 1
 # Highest difficulty a miner gets. Default 4294967296 (2^32), about 5.5 EH/s at one
@@ -356,7 +375,7 @@ hostname = "127.0.0.1"
 port = 46884
 # Optional authentication credentials
 # auth_user = "admin"
-# auth_token is of the format salt:password-hmac. Use can p2poolv2_cli gen-auth to generate a token.
+# auth_token has the form salt$hmac. Make one with p2poolv2_cli gen-auth <user>.
 # auth_token = "your_secret_token"
 # auth_password is the raw password for p2poolv2_cli client auth only. Do not set on server config.
 # auth_password = "your_password"
@@ -364,15 +383,93 @@ port = 46884
 # cors_allowed = false
 # Show the dashboard (/dashboard), the web_root frontend, the read-only
 # share chain routes (including GET /peers and a tokenless /ws connection)
-# they read to anyone who can reach this port, for a public node. /metrics,
-# /blocked_ips and /jd_prepare keep requiring auth_user, and peers' IP
-# addresses and ports show only to a request with that login (to nobody when
-# no login is set). Default false: everything asks for the API login.
+# they read to anyone who can reach this port, for a public node. Its own
+# routes, such as /metrics and /blocked_ips, and peers' IP addresses and
+# ports are then for the login above alone, and for nobody while none is set.
+# Default false: everything asks for the login. With none set, everything is
+# open to whoever reaches this port, as suits a node that only you reach.
+# On a public node visitors can also send transactions from the page "Get a
+# transaction mined", once a miner's signature, a payment to relay_address or an
+# envelope answers for them ([out_of_band] below).
 # public_dashboard = false
 # Serve a self-hosted frontend: a folder with its build (index.html plus its
 # files, from TypeScript, Rust/WASM or anything that builds to static files).
 # It gets every path no API route takes and reads the same JSON API.
 # web_root = "/srv/p2pool-frontend"
+
+# Out-of-band transactions: earn extra fees from special transactions. Bitcoin
+# Cash consensus allows them but default relay refuses them; this node mines
+# them in its templates for their own fee, which PPLNS splits like any other.
+# On by default on a Bitcoin Cash node with template_source "rpc" or "sv2"; off
+# with "rpc_light". Each is checked by a block proposal, must pay at least its
+# cost to the pool (the bar), and is dropped when the public mempool spends one
+# of its coins: at the next template, or at once with zmqpubrawtx (below). The
+# dashboard takes them on its page "Get a transaction mined" and the API at
+# POST /out_of_band. See docs/out-of-band/. Every value has a default.
+# [out_of_band]
+# What this node takes: "balanced", "max_earnings" (for lower fees, and more of
+# them in a block), "careful" (for higher fees, and fewer) or "off".
+# preset = "balanced"
+# BCHN's raw transaction feed (-zmqpubrawtx), so a public spend drops a held
+# transaction at once rather than at the next template.
+# zmqpubrawtx = "tcp://127.0.0.1:28332"
+# Check proposals on the first [[submit_nodes]] node, which spares the main
+# lock of the node templates come from. That node should be near: a check has
+# 10 seconds, with the time its bytes take to get there.
+# check_on_submit_node = true
+# max_held_bytes = 8000000
+# Transactions that passed but wait for room, and those the checking node gave
+# no verdict on yet, each kept up to this many bytes. Those that lost a coin are
+# remembered beside them for a reorg, up to max_held_bytes.
+# max_waiting_bytes = 8000000
+# max_unchecked_bytes = 8000000
+# max_inputs = 500
+# The bar: ordinary fee + margin x hops x expected orphan loss per hop.
+# ordinary_fee_per_kb = 1000
+# round_trip_ms = 115
+# bandwidth_mbit = 100
+# hops = 2
+# Advanced: these three come with the preset, and a value here replaces the
+# preset's. The margin of the bar, how many of these transactions a block of
+# this node holds, and how long a node may take to check them all. One that
+# takes longer by itself goes into a block alone.
+#                 margin   max_payloads   max_check_ms
+#   balanced         3.0             20           1000
+#   max_earnings     1.5             50           2000
+#   careful         10.0              5            250
+# margin = 3.0
+# max_payloads = 20
+# max_check_ms = 1000
+# envelope_surcharge_percent = 100
+# Envelopes: a commit in a block names a transaction (txid, size, expiry
+# height) and burns its price; its bytes must come before the next block.
+# The least a commit burns per 1,000 bytes it claims, and the bytes one
+# block's commits may claim in all, highest burn first.
+# envelope_price_per_kb = 1000
+# envelope_max_claimed_bytes_per_block = 8000000
+# When a public payment spends a P2PKH coin a held transaction spends, a
+# double-spend proof goes to the node on [stratum] node_p2p_address, in this
+# P2P message, so the payment's receiver is warned. No node_p2p_address, no
+# proofs.
+# double_spend_proof_message = "dsproof-beta"
+# The pool's nodes pass these transactions on to each other when a note
+# announces them, signed with a share key that found shares in the last week.
+# This node signs its own notes ("announce": "fast" on the API) with the key in
+# this file, in WIF: the key of the share address your shares are owned by. It
+# can also spend those shares, so let only the node read the file. Without it
+# the node still takes and passes on the pool's transactions.
+# share_key_path = "/etc/p2poolv2/share-key.wif"
+# With a share key, this node also announces transactions for other miners, so
+# that the pool does not learn who sent them ("announce": "private" on their
+# node, or a line signed in their wallet on this node's page when it is public).
+# Only miners with shares can ask, this node checks a transaction before it
+# signs, and others use at most half of what your key may lose in a week.
+# relay_swap = true
+# Announce anyone's transactions that pay this many satoshis to relay_address in
+# their own outputs. 0 is off. A price needs share_key_path and relay_address,
+# and is at least the dust limit of that address (546 for most).
+# relay_price = 0
+# relay_address = "bitcoincash:qr..."
 
 # Electrum wallet server: Electrum JSON-RPC over plain TCP, serving the share
 # chain queries to your own wallet. Off unless enabled. It binds localhost and has no

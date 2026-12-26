@@ -272,19 +272,24 @@ impl WeakShareFetch {
         self.holding_order.push_back(hash);
     }
 
+    /// Whether any held weak-share hashes are tracked.
+    pub(crate) fn has_holds(&self) -> bool {
+        !self.holding.is_empty()
+    }
+
     /// Forget held hashes for which `still_held` is false. Those holds
     /// expired, or the share was pooled, so a later announcement may fetch
     /// one that is no longer in hand.
     pub(crate) fn retain_holds(&mut self, mut still_held: impl FnMut(&BlockHash) -> bool) {
-        let expired: Vec<BlockHash> = self
-            .holding_order
-            .iter()
-            .filter(|hash| !still_held(hash))
-            .copied()
-            .collect();
-        for hash in expired {
-            self.forget_hold(hash);
-        }
+        let holding = &mut self.holding;
+        self.holding_order.retain(|hash| {
+            if still_held(hash) {
+                true
+            } else {
+                holding.remove(hash);
+                false
+            }
+        });
     }
 
     /// Move fetches that have waited longer than [`WEAK_FETCH_TIMEOUT`] to
@@ -409,12 +414,6 @@ impl WeakShareFetch {
     fn remove_wanted(&mut self, hash: BlockHash) {
         if self.wanted.remove(&hash).is_some() {
             self.wanted_order.retain(|wanted| *wanted != hash);
-        }
-    }
-
-    fn forget_hold(&mut self, hash: BlockHash) {
-        if self.holding.remove(&hash) {
-            self.holding_order.retain(|held| *held != hash);
         }
     }
 
@@ -632,5 +631,42 @@ mod tests {
             book.poll(past).is_empty(),
             "body_arrived then poll produces nothing for hash H"
         );
+    }
+
+    #[test]
+    fn retain_holds_drops_expired_batch_and_keeps_remaining_in_order() {
+        let hashes: Vec<BlockHash> = (0u8..6)
+            .map(|i| BlockHash::from_byte_array([i + 1; 32]))
+            .collect();
+        let mut book = WeakShareFetch::new();
+        for &hash in &hashes {
+            book.held(hash);
+        }
+        book.retain_holds(|hash| {
+            hashes
+                .iter()
+                .position(|candidate| candidate == hash)
+                .is_some_and(|idx| idx % 2 == 1)
+        });
+        let expected: Vec<BlockHash> = vec![hashes[1], hashes[3], hashes[5]];
+        assert_eq!(
+            book.holding_order.iter().copied().collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(book.holding.len(), expected.len());
+        for kept in &expected {
+            assert!(book.holding.contains(kept));
+        }
+        let announcer = peer();
+        for dropped in [hashes[0], hashes[2], hashes[4]] {
+            assert!(!book.holding.contains(&dropped));
+            book.note(announcer, dropped, false);
+        }
+        for kept in &expected {
+            book.note(announcer, *kept, false);
+        }
+        let sends = book.take_next(Instant::now());
+        let fetched: Vec<BlockHash> = sends.into_iter().map(|send| send.hash).collect();
+        assert_eq!(fetched, vec![hashes[0], hashes[2], hashes[4]]);
     }
 }

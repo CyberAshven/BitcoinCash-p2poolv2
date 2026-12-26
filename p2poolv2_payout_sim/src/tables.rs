@@ -165,11 +165,16 @@ pub enum Table {
     /// The best selfish mining attack, as a Markov decision process
     /// (upstream issue #162).
     SelfishMdp,
+    /// What a week of shares lets a miner announce for free
+    /// (`docs/out-of-band/design.md`).
+    Ticket,
+    /// The most that one miner's lost notes cost every node.
+    TicketLoad,
 }
 
 impl Table {
     /// Every table, in the order of the default run.
-    pub const ALL: [Table; 40] = [
+    pub const ALL: [Table; 42] = [
         Table::Designs,
         Table::Hashrate,
         Table::Pool,
@@ -210,6 +215,8 @@ impl Table {
         Table::WeakAsksRuleAttacks,
         Table::SelfishMining,
         Table::SelfishMdp,
+        Table::Ticket,
+        Table::TicketLoad,
     ];
 
     /// Name on the command line.
@@ -255,6 +262,8 @@ impl Table {
             Table::Storage => "storage",
             Table::SelfishMining => "selfish-mining",
             Table::SelfishMdp => "selfish-mdp",
+            Table::Ticket => "ticket",
+            Table::TicketLoad => "ticket-load",
         }
     }
 
@@ -368,6 +377,12 @@ impl Table {
             Table::SelfishMdp => {
                 "Selfish mining, the best attack: a Markov decision process under each rule set"
             }
+            Table::Ticket => {
+                "Share-key ticket: a Bitaxe's first share that counts, weeks with none, and notes held back (50% industrial)"
+            }
+            Table::TicketLoad => {
+                "Share-key ticket: the most one miner's lost notes cost every node, at two a weak share (50% industrial)"
+            }
         }
     }
 
@@ -415,6 +430,8 @@ impl Table {
             Table::Storage => crate::storage::storage(),
             Table::SelfishMining => crate::selfish::selfish_mining(base.seed),
             Table::SelfishMdp => crate::selfish_mdp::selfish_mdp(base.seed),
+            Table::Ticket => crate::ticket::ticket(base),
+            Table::TicketLoad => crate::ticket::ticket_load(base),
         };
         format!("## {}\n\n{body}", self.title())
     }

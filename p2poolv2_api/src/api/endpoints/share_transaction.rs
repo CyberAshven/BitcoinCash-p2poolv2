@@ -68,6 +68,7 @@ pub(crate) async fn submit(
 mod tests {
     use super::*;
     use crate::api::server::AppConfig;
+    use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use bitcoin::consensus::serialize;
     use bitcoin::hashes::Hash;
     use bitcoin::{Amount, NetworkKind, OutPoint, PrivateKey, Txid};
@@ -112,6 +113,8 @@ mod tests {
             node_fee_bp: 0,
             donation_bp: 0,
             pplns_window: None,
+            out_of_band: None,
+            store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
         });
         (state, metrics_temp)
     }

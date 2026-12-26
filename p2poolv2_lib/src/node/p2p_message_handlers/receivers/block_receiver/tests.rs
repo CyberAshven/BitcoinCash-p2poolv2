@@ -1,3 +1,5 @@
+mod weak_parents;
+
 use super::*;
 use crate::accounting::payout::sharechain_pplns::pplns_window::PRUNE_DEPTH;
 use crate::node::request_response_handler::block_fetcher;
@@ -714,7 +716,8 @@ async fn test_process_share_block_below_prune_height_is_dropped() {
 
 /// A body served with its weak shares pruned is dropped without being
 /// stored when the share is inside this node's payout depth: there it is
-/// checked with its weak shares whole, and the hash stays fetchable.
+/// checked with its weak shares whole, and its fetch goes on, so the block
+/// fetcher is not told the request is done.
 #[tokio::test]
 async fn test_process_share_block_with_pruned_weak_shares_inside_the_payout_depth_is_dropped() {
     let mut mock_store = ChainStoreHandle::default();
@@ -734,7 +737,8 @@ async fn test_process_share_block_with_pruned_weak_shares_inside_the_payout_dept
         .never();
 
     let (_, event_rx) = create_block_receiver_channel();
-    let (block_fetcher_handle, _block_fetcher_rx) = block_fetcher::create_block_fetcher_channel();
+    let (block_fetcher_handle, mut block_fetcher_rx) =
+        block_fetcher::create_block_fetcher_channel();
     let (validation_tx, mut validation_rx) = validation_worker::create_validation_channel();
     let mut receiver = BlockReceiver::new(
         event_rx,
@@ -752,9 +756,107 @@ async fn test_process_share_block_with_pruned_weak_shares_inside_the_payout_dept
 
     let result = receiver.process_share_block(block).await;
 
-    assert!(result.is_ok(), "Expected Ok, got: {}", result.unwrap_err());
+    assert_eq!(result.unwrap(), ReceiveOutcome::WeakSharesPruned);
     assert_eq!(receiver.pending_count(), 0);
     assert!(validation_rx.try_recv().is_err());
+    assert!(
+        block_fetcher_rx.try_recv().is_err(),
+        "a whole copy is still wanted"
+    );
+}
+
+/// A pruned copy inside the payout depth leaves a whole copy of the share,
+/// buffered until its parent arrives, where it is.
+#[tokio::test]
+async fn test_process_share_block_with_pruned_weak_shares_keeps_a_buffered_whole_copy() {
+    let mut mock_store = ChainStoreHandle::default();
+    mock_store
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(100)));
+    mock_store.expect_get_block_metadata().returning(|_| {
+        Ok(BlockMetadata {
+            expected_height: Some(90),
+            chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+            status: Status::HeaderValid,
+            chain: ChainMembership::Candidate,
+        })
+    });
+
+    let (_, event_rx) = create_block_receiver_channel();
+    let (block_fetcher_handle, mut block_fetcher_rx) =
+        block_fetcher::create_block_fetcher_channel();
+    let (validation_tx, _validation_rx) = validation_worker::create_validation_channel();
+    let mut receiver = BlockReceiver::new(
+        event_rx,
+        Arc::new(MockDefaultShareValidator::default()),
+        mock_store,
+        block_fetcher_handle,
+        validation_tx,
+    );
+    let whole = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .weak_shares(vec![test_weak_share_on(BlockHash::all_zeros(), 1)])
+        .build();
+    let block_hash = whole.block_hash();
+    let mut pruned = whole.clone();
+    pruned.pruned_weak_shares = Some(PrunedWeakShares::of(&pruned.weak_shares));
+    pruned.weak_shares.clear();
+    receiver.add_to_pending(block_hash, whole.clone(), Instant::now());
+
+    let result = receiver.process_share_block(pruned).await;
+
+    assert_eq!(result.unwrap(), ReceiveOutcome::WeakSharesPruned);
+    assert_eq!(receiver.pending_count(), 1);
+    assert_eq!(receiver.pending[&block_hash].share_block, whole);
+    assert!(block_fetcher_rx.try_recv().is_err());
+}
+
+/// Below the prune height no body is wanted, so a pruned copy ends the fetch
+/// there as a whole one does, though it is not stored either.
+#[tokio::test]
+async fn test_process_share_block_with_pruned_weak_shares_below_prune_height_ends_the_fetch() {
+    let mut mock_store = ChainStoreHandle::default();
+    mock_store
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(PRUNE_DEPTH as u32 + 10)));
+    mock_store.expect_get_block_metadata().returning(|_| {
+        Ok(BlockMetadata {
+            expected_height: Some(5),
+            chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+            status: Status::HeaderValid,
+            chain: ChainMembership::Confirmed,
+        })
+    });
+    mock_store
+        .expect_add_share_block_and_organise_header()
+        .never();
+
+    let (_, event_rx) = create_block_receiver_channel();
+    let (block_fetcher_handle, mut block_fetcher_rx) =
+        block_fetcher::create_block_fetcher_channel();
+    let (validation_tx, _validation_rx) = validation_worker::create_validation_channel();
+    let mut receiver = BlockReceiver::new(
+        event_rx,
+        Arc::new(MockDefaultShareValidator::default()),
+        mock_store,
+        block_fetcher_handle,
+        validation_tx,
+    );
+    let mut block = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .weak_shares(vec![test_weak_share_on(BlockHash::all_zeros(), 1)])
+        .build();
+    let block_hash = block.block_hash();
+    block.pruned_weak_shares = Some(PrunedWeakShares::of(&block.weak_shares));
+    block.weak_shares.clear();
+
+    let result = receiver.process_share_block(block).await;
+
+    assert_eq!(result.unwrap(), ReceiveOutcome::Settled);
+    match block_fetcher_rx.try_recv().unwrap() {
+        BlockFetcherEvent::BlockRequestCompleted(hash) => assert_eq!(hash, block_hash),
+        other => panic!("Expected BlockRequestCompleted, got: {other}"),
+    }
 }
 
 /// The store refusing a body below the prune target, after the
@@ -3172,7 +3274,19 @@ async fn test_a_stored_share_asks_for_the_missing_parent_of_a_weak_share_it_carr
         .returning(|| Ok(Some(0)));
     mock_store
         .expect_all_block_and_uncle_data_available()
+        .with(
+            mockall::predicate::eq(vec![parent_hash]),
+            mockall::predicate::always(),
+        )
         .returning(|_, _| Ok(true));
+    mock_store
+        .expect_all_block_and_uncle_data_available()
+        .with(
+            mockall::predicate::eq(vec![weak_parent_hash]),
+            mockall::predicate::always(),
+        )
+        .times(1)
+        .returning(|_, _| Err(StoreError::NotFound("not found".to_string())));
     mock_store
         .expect_get_block_metadata()
         .returning(move |hash| {
@@ -3203,11 +3317,6 @@ async fn test_a_stored_share_asks_for_the_missing_parent_of_a_weak_share_it_carr
     mock_store
         .expect_get_share_header()
         .returning(|_| Ok(TestShareBlockBuilder::new().build().header));
-    mock_store
-        .expect_get_missing_blockhashes()
-        .with(mockall::predicate::eq(vec![weak_parent_hash]))
-        .times(1)
-        .returning(|hashes| hashes.to_vec());
 
     let mut mock_validator = MockDefaultShareValidator::default();
     mock_validator.expect_bch_header_rules().return_const(None);

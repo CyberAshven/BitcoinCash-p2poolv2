@@ -1,6 +1,7 @@
 use super::history::Sample;
 use super::*;
 use crate::api::server::{AppConfig, WebOptions, build_router_with_history};
+use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, header};
 use p2poolv2_lib::accounting::payout::simple_pplns::SimplePplnsShare;
@@ -16,6 +17,7 @@ use p2poolv2_lib::test_utils::{
     PUBKEY_G, TestShareBlockBuilder, build_confirmed_test_chain, genesis_for_tests,
     seed_confirmed_test_chain, setup_test_chain_store_handle,
 };
+use std::time::Duration;
 use tower::ServiceExt;
 
 async fn build_state(
@@ -56,6 +58,8 @@ async fn build_state(
         node_fee_bp: 0,
         donation_bp: 0,
         pplns_window: None,
+        out_of_band: None,
+        store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
     });
     (state, store_dir, metrics_dir)
 }
@@ -164,6 +168,75 @@ async fn get_with_history(
         String::from_utf8_lossy(&bytes).into_owned(),
         headers,
     )
+}
+
+/// A page that reads the store takes one of the API's read slots, so with
+/// none free it answers 503 instead of adding to the load, and says when to
+/// ask again.
+#[tokio::test]
+async fn a_page_answers_503_when_no_read_slot_is_free() {
+    let (state, _store_dir, _metrics_dir) = build_state(None, None).await;
+    let mut saturated_state = (*state).clone();
+    saturated_state.store_reads = StoreReadLimit::new(1, Duration::from_millis(10));
+    let _held = saturated_state
+        .store_reads
+        .permits()
+        .acquire_owned()
+        .await
+        .unwrap();
+
+    let (status, body, headers) = get(&Arc::new(saturated_state), "/dashboard/blocks").await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        headers.get(header::RETRY_AFTER).unwrap(),
+        RETRY_AFTER_SECONDS
+    );
+    assert!(body.contains("API is busy, retry shortly"));
+    assert!(!body.contains("http-equiv=\"refresh\""));
+}
+
+/// The overview reloads itself, so its error page does too: one busy moment
+/// must not end the refresh of a dashboard left open on a screen.
+#[tokio::test]
+async fn the_overview_keeps_its_refresh_when_no_read_slot_is_free() {
+    let (state, _store_dir, _metrics_dir) = build_state(None, None).await;
+    let mut saturated_state = (*state).clone();
+    saturated_state.store_reads = StoreReadLimit::new(1, Duration::from_millis(10));
+    let _held = saturated_state
+        .store_reads
+        .permits()
+        .acquire_owned()
+        .await
+        .unwrap();
+    let saturated_state = Arc::new(saturated_state);
+
+    let (status, body, _) = get(&saturated_state, "/dashboard").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(body.contains("<meta http-equiv=\"refresh\" content=\"30\">"));
+
+    let (status, body, _) = get(&saturated_state, "/dashboard?auto=off").await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(!body.contains("http-equiv=\"refresh\""));
+}
+
+/// The sharechain series waits for its cache's own lock, so it takes no read
+/// slot, and it answers while the others are all in use.
+#[tokio::test]
+async fn the_sharechain_series_answers_when_no_read_slot_is_free() {
+    let (state, _store_dir, _metrics_dir) = build_state(None, None).await;
+    let mut saturated_state = (*state).clone();
+    saturated_state.store_reads = StoreReadLimit::new(1, Duration::from_millis(10));
+    let _held = saturated_state
+        .store_reads
+        .permits()
+        .acquire_owned()
+        .await
+        .unwrap();
+
+    let (status, _, _) = get(&Arc::new(saturated_state), "/sharechain").await;
+
+    assert_eq!(status, StatusCode::OK);
 }
 
 fn public() -> WebOptions {
@@ -349,11 +422,172 @@ async fn a_miner_without_submissions_has_no_hashrate() {
 }
 
 #[tokio::test]
-async fn a_first_visit_gets_a_bare_401() {
+async fn a_script_without_the_login_gets_a_bare_401() {
     let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
-    let (status, _, headers) = get(&state, "/dashboard").await;
+    let (status, body, headers) = get(&state, "/dashboard").await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
+    assert_eq!(body, "");
+}
+
+/// Open `uri` in a browser that holds no login, on a node with one.
+async fn open_in_a_browser(uri: &str, web: WebOptions) -> (StatusCode, String, HeaderMap) {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    get_with_headers(&state, uri, web, &[BROWSER]).await
+}
+
+/// What a browser asks for when a person opens an address.
+const BROWSER: (&str, &str) = (
+    "accept",
+    "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+);
+
+/// Both the status and the challenge, without which a browser asks nothing.
+fn asks_for_the_login(status: StatusCode, headers: &HeaderMap) -> bool {
+    status == StatusCode::UNAUTHORIZED
+        && headers
+            .get(header::WWW_AUTHENTICATE)
+            .is_some_and(|challenge| challenge.to_str().unwrap().starts_with("Basic realm="))
+}
+
+#[tokio::test]
+async fn the_admin_button_asks_for_the_login() {
+    let (status, body, headers) = open_in_a_browser("/signin", public()).await;
+    assert!(asks_for_the_login(status, &headers));
+    assert!(
+        body.contains("Reload the page"),
+        "for who closes the prompt"
+    );
+}
+
+#[tokio::test]
+async fn the_old_dashboard_signin_path_redirects_to_signin() {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    let (status, _, headers) = get_with(&state, "/dashboard/signin", public()).await;
+    assert!(status.is_redirection());
+    assert_eq!(headers.get(header::LOCATION).unwrap(), "/signin");
+}
+
+#[tokio::test]
+async fn a_first_visit_to_a_private_node_asks_for_the_login() {
+    let (status, _, headers) = open_in_a_browser("/dashboard", WebOptions::default()).await;
+    assert!(asks_for_the_login(status, &headers));
+}
+
+/// The root leads to the dashboard, but to who may read it only.
+#[tokio::test]
+async fn the_root_of_a_private_node_asks_for_the_login() {
+    let (status, _, headers) = open_in_a_browser("/", WebOptions::default()).await;
+    assert!(asks_for_the_login(status, &headers));
+}
+
+/// The page behind the Admin button names it.
+#[tokio::test]
+async fn the_metrics_opened_in_a_browser_ask_for_the_login() {
+    let (status, _, headers) = open_in_a_browser("/metrics", public()).await;
+    assert!(asks_for_the_login(status, &headers));
+}
+
+#[tokio::test]
+async fn the_public_pages_of_a_node_ask_for_no_login() {
+    let (status, _, headers) = open_in_a_browser("/dashboard", public()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
+}
+
+#[tokio::test]
+async fn the_wasm_app_gets_no_prompt_whatever_it_accepts() {
+    let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
+    let headers = [BROWSER, ("x-requested-with", "XMLHttpRequest")];
+    let (status, _, headers) = get_with_headers(&state, "/metrics", public(), &headers).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
+}
+
+/// What a public node without a login answers to `method` on `uri`, whoever
+/// asks.
+async fn public_node_without_a_login(method: &str, uri: &str) -> (StatusCode, String) {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let history = Arc::new(HashrateHistory::default());
+    let app = build_router_with_history(
+        Arc::clone(&state),
+        state.app_config.clone(),
+        history,
+        public(),
+    );
+    let request = Request::builder().method(method).uri(uri);
+    let request = request.header(header::CONTENT_TYPE, "application/json");
+    let body = Body::from(r#"{"ip": "203.0.113.7"}"#);
+    let response = app.oneshot(request.body(body).unwrap()).await.unwrap();
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn a_public_node_without_a_login_keeps_its_metrics() {
+    let (status, answer) = public_node_without_a_login("GET", "/metrics").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(answer.contains("This public node has no login"));
+}
+
+#[tokio::test]
+async fn a_public_node_without_a_login_keeps_its_blocklist() {
+    let (status, _) = public_node_without_a_login("GET", "/blocked_ips").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn nobody_blocks_a_peer_of_a_public_node_without_a_login() {
+    let (status, _) = public_node_without_a_login("POST", "/blocked_ips").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn nobody_unblocks_a_peer_of_a_public_node_without_a_login() {
+    let (status, _) = public_node_without_a_login("DELETE", "/blocked_ips").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn nobody_prepares_a_job_on_a_public_node_without_a_login() {
+    let (status, _) = public_node_without_a_login("POST", "/jd_prepare").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn nobody_sends_shares_on_from_a_public_node_without_a_login() {
+    let (status, _) = public_node_without_a_login("POST", "/share_transaction").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn nobody_signs_in_to_a_public_node_without_a_login() {
+    let (status, _) = public_node_without_a_login("GET", "/signin").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_public_node_without_a_login_opens_its_pages() {
+    let (status, _) = public_node_without_a_login("GET", "/dashboard").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+/// An owner whose node only they reach needs no login.
+#[tokio::test]
+async fn a_node_that_is_not_public_opens_its_metrics_without_a_login() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let (status, _, _) = get(&state, "/metrics").await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn a_node_that_is_not_public_opens_its_blocklist_without_a_login() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let (status, body, _) = get(&state, "/blocked_ips").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 #[tokio::test]
@@ -400,12 +634,7 @@ async fn a_public_node_opens_its_share_chain_but_not_its_own_routes() {
     // The peer list opens beside the share chain, not with the node's own routes.
     let (status, _, _) = get_with(&state, "/peers", public()).await;
     assert_eq!(status, StatusCode::OK);
-    for own_route in [
-        "/metrics",
-        "/blocked_ips",
-        "/jd_prepare",
-        "/dashboard/signin",
-    ] {
+    for own_route in ["/metrics", "/blocked_ips", "/jd_prepare", "/signin"] {
         let (status, _, headers) = get_with(&state, own_route, public()).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{own_route}");
         assert!(
@@ -419,13 +648,13 @@ async fn a_public_node_opens_its_share_chain_but_not_its_own_routes() {
 async fn the_admin_signin_page_answers_the_api_login() {
     use base64::Engine;
     let (state, _store, _metrics) = build_state(Some(("operator", "secret-token")), None).await;
-    let (status, _, headers) = get_with(&state, "/dashboard/signin", public()).await;
+    let (status, _, headers) = get_with(&state, "/signin", public()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(!headers.contains_key(header::WWW_AUTHENTICATE));
     let credentials = base64::engine::general_purpose::STANDARD.encode("operator:secret-token");
     let (status, body, _) = get_with_headers(
         &state,
-        "/dashboard/signin",
+        "/signin",
         public(),
         &[("authorization", &format!("Basic {credentials}"))],
     )
@@ -434,6 +663,14 @@ async fn the_admin_signin_page_answers_the_api_login() {
     assert!(body.contains("Signed in"));
     assert!(body.contains("/metrics"));
     assert!(!body.contains("<script"));
+}
+
+#[tokio::test]
+async fn the_admin_button_is_hidden_when_only_auth_user_is_set() {
+    let (state, _store, _metrics) = build_state(None, None).await;
+    let mut half = (*state).clone();
+    half.auth_user = Some("operator".to_string());
+    assert!(!site(&half).auth);
 }
 
 #[tokio::test]
@@ -1337,3 +1574,5 @@ async fn the_genesis_share_page_links_to_no_parent() {
 }
 
 mod browser;
+mod out_of_band;
+mod visitors;

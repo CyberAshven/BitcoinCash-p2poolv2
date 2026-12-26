@@ -28,13 +28,15 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 time = { workspace = true }
 subtle = "2"
-tower-http = { version = "0.7", features = ["cors", "fs", "compression-gzip"] }
+tower-http = { version = "0.7", features = ["cors", "csrf", "fs", "compression-gzip"] }
 maud = "0.28"
 
 [dev-dependencies]
 p2poolv2_lib = { workspace = true, features = ["test-utils"] }
 tempfile.workspace = true
 test-log = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+tokio-stream = { workspace = true }
 tracing-subscriber = { workspace = true, features = ["env-filter"] }
 tower = { workspace = true }
 http = "1"

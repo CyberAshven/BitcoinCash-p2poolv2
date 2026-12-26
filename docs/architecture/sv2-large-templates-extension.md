@@ -375,7 +375,9 @@ one comes with it, and arrive before the next `NewTemplate`:
   Its coinbase goes in `0x08` chunks first when it is more than 65,535
   bytes, up to the template's `max_coinbase_size` (from its `0x09`, or
   1,000,000 bytes without one). A coinbase past that, or past 65,535 bytes
-  on a connection without `0x4C54`, goes to the node over RPC instead.
+  on a connection without `0x4C54`, goes to the node over RPC instead. So does
+  a block with [out-of-band transactions](../out-of-band/design.md#template-sources),
+  which the provider does not know.
 - The coinbase output bytes the node asks the provider to keep free in
   `CoinbaseOutputConstraints` stay the core 65,535: a one-minute chipnet
   block can be smaller than a coinbase at the transaction limit, and a

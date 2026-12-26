@@ -23,7 +23,7 @@ use crate::config_editor::ConfigEditor;
 use crate::explorer::FileExplorer;
 use crate::model::{
     BchnStatus, ChainInfo, FoundBlock, Hashrate, LiveEvent, MAX_SHARE_CHAIN_PEERS, Miner, Miners,
-    Peer, PeerEvent, PeerStatus, Share, Shares, Site,
+    OutOfBand, Peer, PeerEvent, PeerStatus, Share, Shares, Site,
 };
 use crate::node_config::{self, NodeConnection};
 use crate::remote::Remote;
@@ -78,6 +78,7 @@ pub enum Source {
     Network,
     ChainInfo,
     Hashrate,
+    OutOfBand,
     Shares,
     Miners,
     Miner,
@@ -87,7 +88,7 @@ pub enum Source {
     Service,
 }
 
-const SOURCE_COUNT: usize = 10;
+const SOURCE_COUNT: usize = 11;
 
 /// A finished fetch.
 #[derive(Debug)]
@@ -96,6 +97,7 @@ pub enum Payload {
     Network(Result<Site, String>),
     ChainInfo(Result<ChainInfo, String>),
     Hashrate(Result<Hashrate, String>),
+    OutOfBand(Result<OutOfBand, String>),
     Shares(Result<Shares, String>),
     Miners(Result<Miners, String>),
     Miner(Result<Miner, String>),
@@ -118,6 +120,7 @@ impl Payload {
             Payload::Network(_) => Source::Network,
             Payload::ChainInfo(_) => Source::ChainInfo,
             Payload::Hashrate(_) => Source::Hashrate,
+            Payload::OutOfBand(_) => Source::OutOfBand,
             Payload::Shares(_) => Source::Shares,
             Payload::Miners(_) => Source::Miners,
             Payload::Miner(_) => Source::Miner,
@@ -192,6 +195,7 @@ pub struct App {
     pub site: Remote<Site>,
     pub chain_info: Remote<ChainInfo>,
     pub hashrate: Remote<Hashrate>,
+    pub out_of_band: Remote<OutOfBand>,
     pub shares: Remote<Shares>,
     pub miners: Remote<Miners>,
     pub miner: Remote<Miner>,
@@ -255,6 +259,7 @@ impl App {
             site: Remote::Unconfigured,
             chain_info: Remote::Unconfigured,
             hashrate: Remote::Unconfigured,
+            out_of_band: Remote::Unconfigured,
             shares: Remote::Unconfigured,
             miners: Remote::Unconfigured,
             miner: Remote::Unconfigured,
@@ -370,6 +375,7 @@ impl App {
         self.site = Remote::Unconfigured;
         self.chain_info = Remote::Unconfigured;
         self.hashrate = Remote::Unconfigured;
+        self.out_of_band = Remote::Unconfigured;
         self.shares = Remote::Unconfigured;
         self.miners = Remote::Unconfigured;
         self.miner = Remote::Unconfigured;
@@ -398,12 +404,17 @@ impl App {
 
     /// The sources the shown screen and tab draw.
     pub fn wanted_sources(&self) -> Vec<Source> {
-        let mut sources = Vec::with_capacity(3);
+        let mut sources = Vec::with_capacity(4);
         match (self.screen, self.pool_tab) {
             (Screen::Home, _) => sources.extend([Source::Network, Source::Bchn]),
             (Screen::Bchn, _) => sources.push(Source::Bchn),
             (Screen::PoolStatus, 0) => {
-                sources.extend([Source::Network, Source::ChainInfo, Source::Hashrate]);
+                sources.extend([
+                    Source::Network,
+                    Source::ChainInfo,
+                    Source::Hashrate,
+                    Source::OutOfBand,
+                ]);
             }
             (Screen::PoolStatus, 1) => sources.push(Source::Shares),
             (Screen::PoolStatus, 2) => {
@@ -462,6 +473,9 @@ impl App {
             }
             Source::Hashrate => {
                 api.map(|api| async move { Payload::Hashrate(api.hashrate().await) }.boxed())
+            }
+            Source::OutOfBand => {
+                api.map(|api| async move { Payload::OutOfBand(api.out_of_band().await) }.boxed())
             }
             Source::Shares => {
                 api.map(|api| async move { Payload::Shares(api.shares().await) }.boxed())
@@ -578,6 +592,7 @@ impl App {
             Source::Network => loading(&mut self.site),
             Source::ChainInfo => loading(&mut self.chain_info),
             Source::Hashrate => loading(&mut self.hashrate),
+            Source::OutOfBand => loading(&mut self.out_of_band),
             Source::Shares => loading(&mut self.shares),
             Source::Miners => loading(&mut self.miners),
             Source::Miner => loading(&mut self.miner),
@@ -639,6 +654,7 @@ impl App {
             Payload::Network(result) => self.site = Remote::from_result(result),
             Payload::ChainInfo(result) => self.chain_info = Remote::from_result(result),
             Payload::Hashrate(result) => self.hashrate = Remote::from_result(result),
+            Payload::OutOfBand(result) => self.out_of_band = Remote::from_result(result),
             Payload::Shares(result) => self.shares = Remote::from_result(result),
             Payload::Miners(result) => {
                 self.miners = Remote::from_result(result);
@@ -997,6 +1013,7 @@ impl App {
                     site: &self.site,
                     chain_info: &self.chain_info,
                     hashrate: &self.hashrate,
+                    out_of_band: &self.out_of_band,
                     shares: &self.shares,
                     live_shares: &self.live_shares,
                     miners: &self.miners,

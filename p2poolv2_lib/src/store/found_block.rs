@@ -159,7 +159,7 @@ impl Decodable for FoundBlockValue {
 }
 
 /// Build the FoundBlocks key: big endian bitcoin height, then blockhash.
-fn found_block_key(bitcoin_height: u64, bitcoin_blockhash: &BlockHash) -> Vec<u8> {
+pub(super) fn found_block_key(bitcoin_height: u64, bitcoin_blockhash: &BlockHash) -> Vec<u8> {
     let mut key = Vec::with_capacity(HEIGHT_KEY_PREFIX_LENGTH + 32);
     key.extend_from_slice(&bitcoin_height.to_be_bytes());
     key.extend_from_slice(&encode::serialize(bitcoin_blockhash));
@@ -465,6 +465,45 @@ impl Store {
             found_blocks.push(found_block);
         }
         Ok(found_blocks)
+    }
+
+    /// Whether a block at `bitcoin_height` is a pool block BCHN accepted and
+    /// still has in its best chain.
+    pub(super) fn is_accepted_found_block(
+        &self,
+        bitcoin_height: u64,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<bool, StoreError> {
+        let column_family = self
+            .db
+            .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
+            .unwrap();
+        let key = found_block_key(bitcoin_height, bitcoin_blockhash);
+        Ok(self.db.get_pinned_cf(&column_family, key)?.is_some())
+    }
+
+    /// How many BCHN-accepted pool blocks lie from height `first` to `last`,
+    /// both counted. Only the keys in between are read.
+    pub(super) fn count_accepted_found_blocks(
+        &self,
+        first: u64,
+        last: u64,
+    ) -> Result<u64, StoreError> {
+        let column_family = self
+            .db
+            .cf_handle(&ColumnFamily::AcceptedFoundBlocks)
+            .unwrap();
+        let mut iterator = self.db.raw_iterator_cf(&column_family);
+        let mut count = 0;
+        iterator.seek(first.to_be_bytes());
+        while let Some(key) = iterator.key()
+            && key < last.saturating_add(1).to_be_bytes().as_slice()
+        {
+            count += 1;
+            iterator.next();
+        }
+        iterator.status()?;
+        Ok(count)
     }
 
     /// Return the `limit` most recent BCHN-accepted pool blocks, highest

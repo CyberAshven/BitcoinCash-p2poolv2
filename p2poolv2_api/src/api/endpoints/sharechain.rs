@@ -121,13 +121,12 @@ async fn sharechain(
     let cache = Arc::clone(&state.share_series);
     let line_samples = window_samples.clone();
     let oldest_sample = window_samples.first().map(|sample| sample.time);
-    let (height, diff_min, diff_max, uncles, weak) = tokio::task::spawn_blocking(move || {
-        cache.read(blocking_app.as_ref(), window, oldest_sample, |shares| {
+    let (height, diff_min, diff_max, uncles, weak) = cache
+        .read_in_turn(blocking_app, window, oldest_sample, move |shares| {
             sharechain_series(shares, &line_samples)
         })
-    })
-    .await
-    .unwrap_or_default();
+        .await
+        .unwrap_or_default();
     Ok(Json(SharechainResponse {
         window_secs: window,
         sample_interval_secs: history::SAMPLE_INTERVAL.as_secs(),

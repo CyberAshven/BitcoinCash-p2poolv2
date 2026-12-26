@@ -53,9 +53,10 @@ A miner needs two addresses, on two different chains:
 - A channel starts at the difficulty its `nominal_hash_rate` calls for
   (within the node's bounds, or `start_difficulty` when the rate is 0),
   capped by its `max_target`; vardiff and `UpdateChannel` move it after
-  that, aiming at one share every 3.3 seconds. It never goes above the job's
-  share difficulty, which would discard hashes that are shares: a channel
-  gets a `SetTarget` before a job whose share difficulty is lower.
+  that, aiming at one share every 3.3 seconds. It never goes above the
+  difficulty from which the job pays, which would discard hashes the miner is
+  paid for: a channel above that gets a `SetTarget` before the job
+  ([The difficulty cap](stratum.md#the-difficulty-cap)).
 - A header that meets the network target goes to the node as a block
   whatever the channel target.
 - A refused channel gets `OpenMiningChannel.Error` with
@@ -276,7 +277,7 @@ Set by the operator under `[stratum]` (see `config.sample.toml`):
 |---|---|
 | `sv2_port` | Where miners connect, over Stratum V2. The node refuses the Stratum V1 settings (`port`, `tls_port`, `tls_cert_path`, `tls_key_path`) on every network. |
 | `start_difficulty` | A channel's difficulty when its `nominal_hash_rate` is 0. |
-| `minimum_difficulty`, `maximum_difficulty` | Bounds for a channel's starting difficulty, `UpdateChannel` and vardiff. Public nodes should set `maximum_difficulty`. The share difficulty caps both: a `minimum_difficulty` above it is not applied, with a warning logged once. |
+| `minimum_difficulty`, `maximum_difficulty` | Bounds for a channel's starting difficulty, `UpdateChannel` and vardiff. Public nodes should set `maximum_difficulty`. The difficulty from which a job pays its miner caps both ([The difficulty cap](stratum.md#the-difficulty-cap)): a `minimum_difficulty` above it is not applied, with a warning logged once. |
 | `miner_address` | Owns every share; `p2p=` becomes optional and must match. |
 | `version_mask` | Version bits miners may roll. |
 | `sv2_authority_public_key`, `sv2_authority_secret_key` | Turn on the Noise handshake for SV2. |
@@ -287,6 +288,22 @@ Set by the operator under `[stratum]` (see `config.sample.toml`):
 | `fee_address`, `fee` | The operator's fee, taken from what the donation leaves: 1% once `fee_address` is set, unless `fee` says otherwise; at most 10%. |
 | `payout_level` | The payout level of miners whose identity chooses none, 1 to 7: level 5 (17,472 satoshis) by default. |
 | `spend_cost` | What spending one payment costs, in satoshis, for `fee-tolerance=` and the node's level policy: 148 by default. |
+
+Set by the operator under `[out_of_band]`:
+
+| Setting | Effect on miners |
+|---|---|
+| `preset` | `balanced` by default: the node mines transactions that consensus allows but default relay refuses, for their own fee, which PPLNS splits like any other fee ([out-of-band](out-of-band/README.md)). `max_earnings` takes them for lower fees and puts more of them in a block, `careful` asks for higher fees and puts fewer in, `off` takes none ([what each asks](out-of-band/design.md#operator-experience)). Off with `template_source = "rpc_light"` too. |
+| `zmqpubrawtx` | The node's raw transaction feed. When a public payment spends a coin a held transaction spends, the node drops it, sends new jobs without it and forgets the jobs that held it: at once with the feed, at the next template without it. |
+| `max_payloads`, `max_check_ms` | How many held transactions one job carries, and how much check time they may add to a block, at most, in place of the preset's: 20 and one second with `balanced`, 50 and two seconds with `max_earnings`, 5 and a quarter of a second with `careful`. A transaction that takes longer by itself goes into a block alone. |
+| `max_held_bytes`, `max_inputs` | Bytes of held transactions (8 MB), and inputs of a transaction, or of a package in all (500), at most. |
+| `max_waiting_bytes`, `max_unchecked_bytes` | Bytes of transactions that passed but wait for room, and of those the checking node gave no verdict on yet, 8 MB each. A waiting transaction is held once there is room; one without a verdict is checked again with the next template, and one that takes longer than 10 seconds to check is refused. Those that lost a coin to a public spend are remembered beside them, up to `max_held_bytes`, in case a reorg brings it back. |
+| `ordinary_fee_per_kb`, `round_trip_ms`, `bandwidth_mbit`, `hops`, `margin` | The bar: the least fee a transaction pays, its cost in orphan risk to every miner in the window, times the margin. The margin is the preset's unless it is set: 3 with `balanced`, 1.5 with `max_earnings`, 10 with `careful`. |
+| `envelope_price_per_kb`, `envelope_max_claimed_bytes_per_block` | Envelopes: a commit in a block names a transaction, its size and an expiry height, and burns its price; the node takes the transaction's bytes only before the next block, and drops it once the expiry passes. The least a commit burns, per 1,000 bytes it claims (1,000 satoshis, the ordinary fee), and the bytes one block's commits may claim in all, highest burn first (8 MB). |
+| `double_spend_proof_message` | When a public payment spends a P2PKH coin a transaction the node holds spends, the node sends its Bitcoin Cash node the double-spend proof of the two over `[stratum] node_p2p_address`, so the payment's receiver is warned, as when a block found on an earlier job carries the held one. The P2P message is `dsproof-beta` by default, the name BCHN, Knuth and Flowee use. Without `node_p2p_address` no proof is sent. |
+| `share_key_path` | A file with a share key in WIF. The node signs a note for a transaction handed to it with `"announce": "fast"`, so the other pool nodes take it too and whichever finds the next block mines it. It is the key of the share address your shares are owned by (`p2p=` or `miner_address`), and it counts while it found shares in the last week. It can also spend those shares, so let only the node read the file. Without it the node still takes and passes on the pool's transactions, and `p2poolv2_cli out-of-band sign-note` signs a note where the key is kept. With it, `"announce": "private"` has another miner announce the transaction with their key, so the pool does not learn that it is yours. |
+| `relay_swap` | On by default, and works once `share_key_path` is set. The node announces transactions for other miners with your key, as theirs do for you: only for miners with shares in the last week, only what the node checked itself, and with at most half of what your key may lose in a week. Another miner's node asks for it; on a [public node's page](out-of-band/README.md#mining-on-a-node-that-is-not-yours) a miner without a node does, with a line signed in the wallet that owns the shares. Turning it off does not stop you from sending your own that way. |
+| `relay_price`, `relay_address` | The node announces anyone's transaction whose outputs to this address come to at least this many satoshis, from another node or from a visitor of a public node's page. Off by default (0). You are paid when the transaction is mined, by whichever pool miner. A price needs `relay_address` and `share_key_path`, and is no smaller than an output that nodes relay (546 satoshis to most addresses): the node does not start otherwise. |
 
 Each block's coinbase pays the miners in the PPLNS window directly; the
 outputs can be spent about 17 hours later (1,000 one-minute or 100 ten-minute

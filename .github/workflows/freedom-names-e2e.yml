@@ -1,0 +1,356 @@
+name: Freedom Names e2e
+
+# Two sim nodes on Bitcoin Cash regtest, one of which finds the other by a
+# .fn name that was published on the real Freedom Names network
+# (https://github.com/FreedomNames/FreedomNames).
+#
+# A first Freedom Names node publishes the name of node A and is stopped. A
+# second one, which starts with an empty folder after that, answers for the
+# name on its DNS port: it can only have the record from the public network.
+# Node B asks that port through freedom_names_dns, once with the name in
+# dial_peers and once with the name as its only seed. Node B runs as its own
+# user, so iptables counts what it asks of any other name server.
+#
+# The name leads to an address in Yggdrasil's range (200::/7) on an interface
+# of the runner: seeds lead only to public addresses, and this one belongs to
+# nobody. Yggdrasil itself is tested in yggdrasil-e2e.yml.
+#
+# Passes when:
+#   1. the second Freedom Names node answers with the published address within
+#      5 minutes;
+#   2. B connects to A by the name in dial_peers within 3 minutes, and the two
+#      share chains meet;
+#   3. B connects to A by the name as a seed within 3 minutes;
+#   4. B sent no DNS query to the system's name server.
+
+on:
+  pull_request:
+    branches: ["main", "alpha"]
+    paths:
+      - "p2poolv2_lib/src/node/freedom_names.rs"
+      - "p2poolv2_lib/src/node/dns_seeds.rs"
+      - ".github/workflows/freedom-names-e2e.yml"
+  schedule:
+    - cron: "29 5 * * 5" # Fridays 05:29 UTC: the network changes under us
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  A_DIR: /srv/p2pool-a
+  B_DIR: /srv/p2pool-b
+  A_API: http://127.0.0.1:7600
+  B_API: http://127.0.0.1:7601
+  FN_DIR: /srv/freedom-names
+  FN_API: http://127.0.0.1:18420
+  FN_DNS_PORT: "18053"
+
+jobs:
+  freedom-names:
+    name: A node found by its .fn name
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Freedom Names 0.10.0, by commit: its releases are not signed.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: FreedomNames/FreedomNames
+          ref: 1d2a1a7fc4f839bb1d564d0788eb0c66ea91a4da
+          path: freedom-names
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: 1.99.0
+
+      # The nightly run of sim-nightly.yml builds the same programs and keeps
+      # their dependencies in this cache. A copy for each network would push
+      # the caches of the Rust, CodeQL and fuzz jobs out of GitHub's 10 GB.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: sim
+          save-if: false
+
+      # Go checks every module against go.sum.
+      - name: Build Freedom Names
+        run: |
+          set -euo pipefail
+          cd freedom-names
+          go version
+          CGO_ENABLED=0 go build -trimpath -mod=readonly -o "$RUNNER_TEMP/freedom-names" ./cmd/freedom-names
+          sudo install -m 0755 "$RUNNER_TEMP/freedom-names" /usr/local/bin/
+
+      - name: Install BCHN
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bind9-dnsutils netcat-openbsd jq
+          dockerfile=docker/bchn/Dockerfile
+          version=$(sed -n 's/^ARG BCHN_VERSION=//p' "$dockerfile" | head -n 1)
+          sum=$(sed -n 's/^ARG BCHN_SHA256_AMD64=//p' "$dockerfile" | head -n 1)
+          tarball="bitcoin-cash-node-${version}-x86_64-linux-gnu.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/v${version}/${tarball}"
+          echo "${sum}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bchn"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/bchn" --strip-components=1
+          sudo install -m 0755 "$RUNNER_TEMP/bchn/bin/bitcoind" "$RUNNER_TEMP/bchn/bin/bitcoin-cli" /usr/local/bin/
+          if ! ldconfig -p | grep 'libatomic\.so\.1' > /dev/null; then
+            sudo apt-get install -y --no-install-recommends libatomic1
+          fi
+          bitcoind --version | head -n 1
+
+      - name: Build the harness and the sim node
+        run: |
+          cargo build --release --locked -p p2poolv2_tools --bin sim_harness
+          cargo build --release --locked -p p2poolv2_sim --features sim
+          sudo install -m 0755 target/release/p2poolv2_sim /usr/local/bin/
+
+      - name: Give node A an address in Yggdrasil's range
+        run: |
+          set -euo pipefail
+          address=$(python3 -c 'import ipaddress, os; print(ipaddress.IPv6Address(bytes([2]) + os.urandom(15)))')
+          sudo sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
+          sudo ip link add ygg0 type dummy
+          sudo ip link set ygg0 up
+          sudo ip -6 addr add "$address/7" dev ygg0 nodad
+          ip -6 addr show dev ygg0
+          echo "A_ADDRESS=$address" >> "$GITHUB_ENV"
+
+      - name: Publish the name on the Freedom Names network
+        run: |
+          set -euo pipefail
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 "$FN_DIR" "$FN_DIR/one" "$FN_DIR/two"
+          # node.sh one|two: starts that Freedom Names node.
+          cat > "$RUNNER_TEMP/node.sh" << 'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          cd "$FN_DIR/$1"
+          HOME="$FN_DIR/$1" FREEDOM_HTTP_ADDR=127.0.0.1:18420 FREEDOM_AUTHORING_ADDR=127.0.0.1:18421 \
+            FREEDOM_DNS_ADDR="127.0.0.1:$FN_DNS_PORT" \
+            setsid /usr/local/bin/freedom-names >> "$FN_DIR/$1.log" 2>&1 < /dev/null &
+          echo $! > "$FN_DIR/$1.pid"
+          for attempt in $(seq 1 90); do
+            peers=$(curl -s -m 2 "$FN_API/peers" | jq '[.peers[]?] | length' 2> /dev/null || echo 0)
+            if [ "${peers:-0}" -gt 0 ]; then
+              echo "Freedom Names node $1 has $peers peers"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Freedom Names node $1 found no peer in 3 minutes: its public network did not answer" >&2
+          tail -n 40 "$FN_DIR/$1.log" >&2
+          exit 1
+          EOF
+          chmod 0755 "$RUNNER_TEMP/node.sh"
+          "$RUNNER_TEMP/node.sh" one
+          export HOME="$FN_DIR/one"
+          freedom-names freedom keygen pool
+          freedom-names freedom set pool AAAA "$A_ADDRESS" 300
+          name=$(freedom-names freedom name pool)
+          echo "A_NAME=$name" >> "$GITHUB_ENV"
+          for attempt in $(seq 1 30); do
+            if freedom-names freedom publish pool --api "$FN_API" 2>&1 | tee "$FN_DIR/publish.log" | grep '^Published'; then
+              published=yes
+              break
+            fi
+            sleep 5
+          done
+          [ "${published:-}" = yes ] || { echo "The name was not published" >&2; cat "$FN_DIR/publish.log"; exit 1; }
+          kill "$(cat "$FN_DIR/one.pid")"
+          for attempt in $(seq 1 30); do
+            kill -0 "$(cat "$FN_DIR/one.pid")" 2> /dev/null || break
+            sleep 1
+          done
+          ! kill -0 "$(cat "$FN_DIR/one.pid")" 2> /dev/null || kill -9 "$(cat "$FN_DIR/one.pid")"
+
+      - name: Another Freedom Names node knows the name
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/node.sh" two
+          start=$(date +%s)
+          for attempt in $(seq 1 60); do
+            answer=$(dig @127.0.0.1 -p "$FN_DNS_PORT" +short +time=5 +tries=1 "$A_NAME" AAAA || true)
+            if [ "$answer" = "$A_ADDRESS" ]; then
+              echo "$A_NAME is $answer, $(( $(date +%s) - start )) s after the second node joined"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "The second node never answered with $A_ADDRESS, last with '$answer'" >&2
+          tail -n 40 "$FN_DIR/two.log"
+          exit 1
+
+      - name: Start BCHN regtest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bchn-data"
+          bitcoind -regtest -daemon -datadir="$RUNNER_TEMP/bchn-data" \
+            -rpcport=19981 -port=18981 -listen=0 \
+            -rpcuser=p2pool -rpcpassword=p2pool \
+            -zmqpubhashblock=tcp://127.0.0.1:28981 \
+            -fallbackfee=0.00001 -allowunconnectedmining
+          cli="bitcoin-cli -regtest -rpcport=19981 -rpcuser=p2pool -rpcpassword=p2pool"
+          for i in $(seq 1 30); do $cli getblockcount > /dev/null 2>&1 && break; sleep 2; done
+          $cli createwallet p2pool > /dev/null
+          address=$($cli -rpcwallet=p2pool getnewaddress)
+          for n in 1 2 3 4 5 6; do $cli -rpcwallet=p2pool generatetoaddress 300 "$address" > /dev/null; done
+          $cli getblockcount
+
+      # The harness writes two complete sim configs (share addresses, payout
+      # addresses, ports) and starts the nodes; they are stopped at once and
+      # only the configs are kept.
+      - name: Write the configs and start node A
+        env:
+          RUN_DIR: ${{ runner.temp }}/gen/
+          RPC_URL: http://127.0.0.1:19981
+          ZMQ: tcp://127.0.0.1:28981
+          SIM_BIN: /usr/local/bin/p2poolv2_sim
+          IDEAL_BLOCK_TIME: "10"
+          SHARES_PER_BLOCK: "20"
+          HASHRATE: "1e15"
+          HASHRATE_DIST: equal
+          LOG_LEVEL: "info,p2poolv2_lib::node=debug"
+        run: |
+          set -euo pipefail
+          target/release/sim_harness run-swarm 2
+          target/release/sim_harness stop-swarm || true
+          pkill -9 -f p2poolv2_sim || true
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 "$A_DIR"
+          sed -e "s|^path = .*|path = \"$A_DIR/store.db\"|" \
+              -e "s|^stats_dir = .*|stats_dir = \"$A_DIR/stats\"|" \
+              -e "s|^listen_address = .*|listen_address = \"/ip6/$A_ADDRESS/tcp/6884\"|" \
+              -e 's|^dial_peers = .*|dial_peers = []|' \
+              "${RUN_DIR}node-0.toml" > "$A_DIR/node.toml"
+          cp "${RUN_DIR}node-1.toml" "$RUNNER_TEMP/b-template.toml"
+          setsid /usr/local/bin/p2poolv2_sim --config "$A_DIR/node.toml" \
+            >> "$A_DIR/node.log" 2>&1 < /dev/null &
+          echo $! > "$A_DIR/pid"
+          for attempt in $(seq 1 60); do
+            nc -6 -z "$A_ADDRESS" 6884 && exit 0
+            kill -0 "$(cat "$A_DIR/pid")" || { tail -n 50 "$A_DIR/node.log"; exit 1; }
+            sleep 1
+          done
+          echo "Node A does not listen on $A_ADDRESS" >&2
+          exit 1
+
+      # iptables counts the packets of B's user to port 53 on any address,
+      # the runner's own resolver at 127.0.0.53 included.
+      - name: Make a user for node B, with a DNS counter
+        run: |
+          set -euo pipefail
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin p2poolb
+          for table in iptables ip6tables; do
+            sudo "$table" -I OUTPUT -m owner --uid-owner p2poolb -p udp --dport 53 -m comment --comment b-dns
+            sudo "$table" -I OUTPUT -m owner --uid-owner p2poolb -p tcp --dport 53 -m comment --comment b-dns
+          done
+          sudo iptables -I OUTPUT -m owner --uid-owner p2poolb -p udp --dport "$FN_DNS_PORT" -m comment --comment b-freedom-names
+          sudo -u p2poolb dig @127.0.0.53 +time=2 +tries=1 counter-check.invalid > /dev/null || true
+          count=$(sudo iptables -nvxL OUTPUT | awk '/b-dns/ { s += $1 } END { print s + 0 }')
+          [ "$count" -gt 0 ] || { echo "The DNS counter missed a lookup" >&2; exit 1; }
+          sudo iptables -Z OUTPUT
+          sudo ip6tables -Z OUTPUT
+          # b.sh DIAL_PEERS SEEDS: starts node B from an empty folder.
+          cat > "$RUNNER_TEMP/b.sh" << 'EOF'
+          #!/bin/bash
+          set -euo pipefail
+          sudo pkill -u p2poolb p2poolv2_sim && sleep 5 || true
+          sudo rm -rf "$B_DIR"
+          sudo install -d -o p2poolb -g p2poolb -m 0700 "$B_DIR"
+          sed -e "s|^path = .*|path = \"$B_DIR/store.db\"|" \
+              -e "s|^stats_dir = .*|stats_dir = \"$B_DIR/stats\"|" \
+              -e "s|^dial_peers = .*|dial_peers = $1|" \
+              -e 's|^ephemeral_node_key = .*|ephemeral_node_key = true|' \
+              "$RUNNER_TEMP/b-template.toml" > "$RUNNER_TEMP/b.toml"
+          printf 'freedom_names_dns = "127.0.0.1:%s"\ndns_seed_hosts = %s\n' "$FN_DNS_PORT" "$2" \
+            > "$RUNNER_TEMP/b-network.toml"
+          sed -i "/^\[network\]\$/r $RUNNER_TEMP/b-network.toml" "$RUNNER_TEMP/b.toml"
+          sed -n '/^\[network\]/,/^\[store\]/p' "$RUNNER_TEMP/b.toml"
+          sudo install -o p2poolb -g p2poolb -m 0600 "$RUNNER_TEMP/b.toml" "$B_DIR/node.toml"
+          sudo -u p2poolb setsid sh -c "exec /usr/local/bin/p2poolv2_sim --config '$B_DIR/node.toml' >> '$B_DIR/node.log' 2>&1" \
+            < /dev/null > /dev/null 2>&1 &
+          start=$(date +%s)
+          for attempt in $(seq 1 90); do
+            sleep 2
+            if curl -s -m 2 "$B_API/peers" | jq -e --arg name "/$A_NAME/" --arg address "/ip6/$A_ADDRESS/" \
+                '[.[]? | (.address // "") + "/" | select(contains($name) or contains($address))] | length > 0' > /dev/null; then
+              echo "B connected to A by its name after $(( $(date +%s) - start )) s"
+              curl -s -m 2 "$B_API/peers" | jq .
+              sudo sed -E 's/\x1b\[[0-9;]*m//g' "$B_DIR/node.log" | grep -F "$A_NAME" | head -n 5 || true
+              exit 0
+            fi
+            pgrep -u p2poolb p2poolv2_sim > /dev/null || { sudo tail -n 50 "$B_DIR/node.log"; exit 1; }
+          done
+          echo "B did not connect to A by its name in 3 minutes" >&2
+          sudo sed -E 's/\x1b\[[0-9;]*m//g' "$B_DIR/node.log" | tail -n 60
+          exit 1
+          EOF
+          chmod 0755 "$RUNNER_TEMP/b.sh"
+
+      - name: B connects to A by the name in dial_peers
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/b.sh" "[\"/dns6/$A_NAME/tcp/6884\"]" "[]"
+          for attempt in $(seq 1 300); do
+            a=$(curl -s -m 2 "$A_API/chain_info" || true)
+            b=$(curl -s -m 2 "$B_API/chain_info" || true)
+            a_tip=$(echo "$a" | jq -r '.chain_tip_blockhash // empty' 2> /dev/null || true)
+            b_tip=$(echo "$b" | jq -r '.chain_tip_blockhash // empty' 2> /dev/null || true)
+            height=$(echo "$a" | jq -r '.chain_tip_height // 0' 2> /dev/null || echo 0)
+            if [ -n "$a_tip" ] && [ "$a_tip" = "$b_tip" ] && [ "$height" -ge 5 ]; then
+              echo "A and B share tip $a_tip at height $height"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "A and B never had the same tip at height 5 or more" >&2
+          echo "$a"; echo "$b"
+          exit 1
+
+      - name: B connects to A by the name as its only seed
+        run: |
+          set -euo pipefail
+          sudo cp "$B_DIR/node.log" "$RUNNER_TEMP/b-dial-peers.log"
+          "$RUNNER_TEMP/b.sh" "[]" "[\"$A_NAME:6884\"]"
+
+      - name: B asked no other name server
+        run: |
+          set -euo pipefail
+          sudo iptables -nvxL OUTPUT
+          sudo ip6tables -nvxL OUTPUT
+          dns=$( { sudo iptables -nvxL OUTPUT; sudo ip6tables -nvxL OUTPUT; } | awk '/b-dns/ { s += $1 } END { print s + 0 }')
+          names=$(sudo iptables -nvxL OUTPUT | awk '/b-freedom-names/ { s += $1 } END { print s + 0 }')
+          echo "B: $names packets to Freedom Names, $dns to other name servers"
+          [ "$names" -gt 0 ] || { echo "B never asked Freedom Names" >&2; exit 1; }
+          [ "$dns" -eq 0 ] || { echo "B asked another name server" >&2; exit 1; }
+
+      - name: Stop
+        if: always()
+        run: |
+          kill "$(cat "$A_DIR/pid" 2> /dev/null)" 2> /dev/null || true
+          sudo pkill -u p2poolb p2poolv2_sim || true
+          pkill -x freedom-names || true
+          bitcoin-cli -regtest -rpcport=19981 -rpcuser=p2pool -rpcpassword=p2pool stop || true
+          mkdir -p "$RUNNER_TEMP/logs"
+          cp "$A_DIR/node.log" "$RUNNER_TEMP/logs/a.log" 2> /dev/null || true
+          cp "$A_DIR/node.toml" "$RUNNER_TEMP/logs/a.toml" 2> /dev/null || true
+          sudo cp "$RUNNER_TEMP/b-dial-peers.log" "$RUNNER_TEMP/logs/b-dial-peers.log" 2> /dev/null || true
+          sudo cp "$B_DIR/node.log" "$RUNNER_TEMP/logs/b-seed.log" 2> /dev/null || true
+          sudo cp "$B_DIR/node.toml" "$RUNNER_TEMP/logs/b-seed.toml" 2> /dev/null || true
+          cp "$FN_DIR"/*.log "$RUNNER_TEMP/logs/" 2> /dev/null || true
+          sudo chown -R "$(id -u)" "$RUNNER_TEMP/logs"
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: freedom-names-e2e-logs
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn

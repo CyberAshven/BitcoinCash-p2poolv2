@@ -76,8 +76,9 @@ connections (`max_established_*`, `max_connections`), block addresses at run
 time (`/blocked_ips`), and ask peers for headers on a stale tip. Outgoing
 peers are spread over IPv4 /16 and IPv6 /32 groups, and saved anchors are
 redialed first after a restart ([Outgoing peers](p2p-network.md#outgoing-peers)).
-With no DNS seeds, peers come from `dial_peers` and Nostr relays of
-different operators: list several `dial_peers` on different networks. There
+A new node finds peers through DNS seeds, Nostr relays of different operators
+and built-in addresses, but mainnet and chipnet have one seed node each, so
+list several `dial_peers` on different networks. There
 is no alert when the tip stops; the Grafana node dashboard shows the peer
 count in red at zero.
 
@@ -127,7 +128,7 @@ and [the Bitcoin assumptions audit](bch-btc-assumptions-audit.md), A1 and M1.
 ## Bitcoin Cash chain risks
 
 **A made-up or hostile BCH chain** fed to a node through its templates.
-**Mitigated, not yet run on chipnet:** shares carry the BCH headers they
+**Mitigated, and in use on chipnet:** shares carry the BCH headers they
 build on, every node checks them (aserti3-2d and chipnet's difficulty-1 rule),
 and a coinbase pays only work on its block's BCH chain, give or take one
 block ([Mining on the current chain](sharechain/current-chain.md)). A hostile
@@ -151,4 +152,16 @@ coinbase root instead of stalling a syncing node
   tip in Grafana.
 - Keep the clock in sync.
 - Put a rate-limiting reverse proxy in front of a public API
-  (`public_dashboard = true`); the Ansible nginx role does this.
+  (`public_dashboard = true`); the Ansible nginx role does this. It also holds a
+  slow upload until it is complete, so nobody can keep the 16 places for
+  visitors who send a transaction busy that way.
+- Set the API login (`p2poolv2_cli gen-auth`) also on a node whose API listens on
+  localhost only. A web page open in a browser on the same machine can point a
+  name of its own at that address (DNS rebinding), and without a login the
+  node cannot tell the page from its operator.
+- Never let a proxy add the API login to requests. It makes everyone who reaches
+  it the operator, who can block the node's peers (`/blocked_ips`) and send with
+  its mining key (`/out_of_band`). `public_dashboard = true` opens the dashboard
+  to visitors without a login.
+- On a public node with no login the routes of its operator answer nobody, so
+  strangers cannot use them and neither can you. Set a login to use them.

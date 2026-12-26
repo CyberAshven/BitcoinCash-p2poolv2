@@ -1,5 +1,8 @@
 use super::*;
 use crate::config::Sv2Authority;
+use crate::out_of_band::bar::Route as PayloadRoute;
+use crate::out_of_band::template::{Room, with_payloads};
+use crate::out_of_band::test_support::{coin, held, template as out_of_band_template, tx};
 use crate::stratum::sv2::large_templates::{MAX_CORE_FIELD, MAX_IDS_PER_MESSAGE};
 use crate::stratum::sv2::sort_ctor;
 use crate::test_utils::{
@@ -2883,7 +2886,7 @@ async fn a_block_on_a_provided_template_goes_to_its_provider_and_not_over_rpc() 
     template.provided = Some(ProvidedTemplate {
         template_id: 12,
         height: 102,
-        solutions,
+        solutions: Some(solutions),
         bounds: None,
     });
     let job = JobDetails {
@@ -2940,7 +2943,7 @@ async fn a_block_whose_provider_connection_is_gone_goes_over_rpc() {
     template.provided = Some(ProvidedTemplate {
         template_id: 12,
         height: 102,
-        solutions,
+        solutions: Some(solutions),
         bounds: None,
     });
     let job = JobDetails {
@@ -2997,7 +3000,7 @@ async fn a_block_on_a_provided_template_switched_past_its_mark_goes_over_rpc() {
     template.provided = Some(ProvidedTemplate {
         template_id: 12,
         height: 102,
-        solutions,
+        solutions: Some(solutions),
         bounds: None,
     });
     let mark = template.curtime;
@@ -3005,7 +3008,8 @@ async fn a_block_on_a_provided_template_switched_past_its_mark_goes_over_rpc() {
     let switched = template
         .past_min_difficulty_mark(CompactTarget::from_consensus(BCH_POW_LIMIT_BITS))
         .unwrap();
-    assert!(switched.provided.is_none());
+    // The provider's template all the same: never trimmed, its fees not told.
+    assert!(switched.provided.is_some());
     let job = JobDetails {
         block_available: true,
         blocktemplate: Arc::new(switched),
@@ -3033,6 +3037,39 @@ async fn a_block_on_a_provided_template_switched_past_its_mark_goes_over_rpc() {
         .await
         .unwrap();
     assert!(queue.try_recv().is_err(), "nothing goes to the provider");
+}
+
+/// The provider does not know the payloads the out-of-band service put into
+/// its template, so a block on that one comes back for the RPC.
+#[test]
+fn a_provided_template_with_payloads_never_goes_back_to_its_provider() {
+    let (solutions, mut queue) = mpsc::channel(1);
+    let mut template = out_of_band_template(&[]);
+    template.provided = Some(ProvidedTemplate {
+        template_id: 12,
+        height: 200,
+        solutions: Some(solutions),
+        bounds: None,
+    });
+    let transactions = vec![tx(&[coin(1, 0)], &[1_000])];
+    let payload = held(transactions, 1_000, PayloadRoute::Note, 0);
+    let filled = with_payloads(&template, &[&payload], Room::default()).unwrap();
+    let block = Block {
+        header: Header {
+            version: Version::from_consensus(0x2000_0000),
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: TxMerkleNode::all_zeros(),
+            time: 1,
+            bits: CompactTarget::from_consensus(0x207f_ffff),
+            nonce: 5,
+        },
+        txdata: vec![test_coinbase_transaction(1)],
+    };
+    let changed = filled.template.provided.unwrap();
+    assert_eq!(changed.submit(block.clone()), Err(block.clone()));
+    assert!(queue.try_recv().is_err(), "nothing goes to the provider");
+    template.provided.unwrap().submit(block).unwrap();
+    assert!(queue.try_recv().is_ok());
 }
 
 #[cfg(not(feature = "sim"))]

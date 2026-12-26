@@ -38,6 +38,11 @@ pub fn iso_seconds() -> String {
     iso_seconds_at(now())
 }
 
+/// Seconds since 1970, for a line of a run's record.
+pub fn unix_seconds() -> f64 {
+    OffsetDateTime::now_utc().unix_timestamp_nanos() as f64 / 1e9
+}
+
 fn time_of_day_at(moment: OffsetDateTime) -> String {
     moment
         .format(format_description!("[hour]:[minute]:[second]"))

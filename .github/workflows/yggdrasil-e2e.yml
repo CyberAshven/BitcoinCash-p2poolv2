@@ -1,0 +1,449 @@
+name: Yggdrasil e2e
+
+# Two sim nodes on Bitcoin Cash regtest that reach each other only over
+# Yggdrasil, each through its own Yggdrasil node, which joins the real
+# network through public peers the other one does not use.
+#
+# Node A runs on the runner with ordinary settings and an IPv6 listen
+# address: that the computer is on Yggdrasil is something it finds out. Node B
+# is Yggdrasil-only (onlynet = ["yggdrasil"]) and runs in a network namespace
+# of its own, as its own user. The namespace reaches the internet too, so
+# iptables can count what B sends anywhere but over Yggdrasil. B also has a
+# DNS seed and a Nostr relay configured, which must not leak.
+#
+# Passes when:
+#   1. B connects to A at its Yggdrasil address within 5 minutes;
+#   2. the two share chains meet;
+#   3. A notices that Yggdrasil went away and came back, and the share chains
+#      meet again within 10 minutes;
+#   4. B sent nothing outside Yggdrasil but to its Bitcoin Cash node, and made
+#      no DNS query.
+
+on:
+  pull_request:
+    branches: ["main", "alpha"]
+    paths:
+      - "p2poolv2_lib/src/node/yggdrasil.rs"
+      - "p2poolv2_lib/src/node/address_filter.rs"
+      - "p2poolv2_lib/src/node/dial_filter.rs"
+      - ".github/workflows/yggdrasil-e2e.yml"
+  schedule:
+    - cron: "17 5 * * 4" # Thursdays 05:17 UTC: the network changes under us
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  A_DIR: /srv/p2pool-a
+  B_DIR: /srv/p2pool-b
+  A_API: http://127.0.0.1:7600
+  B_API: http://127.0.0.1:7601
+  # Public peers near the runners, by different operators, from
+  # https://github.com/yggdrasil-network/public-peers. One that answers is
+  # enough for each side, and no entry may be in both lists: a common peer
+  # would connect the two in one hop.
+  A_PEERS: >-
+    tls://mn.us.ygg.triplebit.org:993
+    tls://ygg-kcmo.incognet.io:8884
+    tls://longseason.1200bps.xyz:13122
+    tls://marisa.nadeko.net:44442
+    tls://51.15.204.214:54321
+  B_PEERS: >-
+    tls://ygg4.mk16.de:1338
+    tls://us.laerad.top:54001
+    tls://ygg.mnpnk.com:443
+    tls://leo.node.3dt.net:9003
+    tls://ygg.mkg20001.io:443
+
+jobs:
+  yggdrasil:
+    name: Two nodes over Yggdrasil
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: 1.99.0
+
+      # The nightly run of sim-nightly.yml builds the same programs and keeps
+      # their dependencies in this cache. A copy for each network would push
+      # the caches of the Rust, CodeQL and fuzz jobs out of GitHub's 10 GB.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: sim
+          save-if: false
+
+      - name: Install Yggdrasil and BCHN
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends yggdrasil netcat-openbsd jq
+          yggdrasil -version | head -n 2
+          dockerfile=docker/bchn/Dockerfile
+          version=$(sed -n 's/^ARG BCHN_VERSION=//p' "$dockerfile" | head -n 1)
+          sum=$(sed -n 's/^ARG BCHN_SHA256_AMD64=//p' "$dockerfile" | head -n 1)
+          tarball="bitcoin-cash-node-${version}-x86_64-linux-gnu.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$tarball" \
+            "https://github.com/bitcoin-cash-node/bitcoin-cash-node/releases/download/v${version}/${tarball}"
+          echo "${sum}  $RUNNER_TEMP/$tarball" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bchn"
+          tar -xzf "$RUNNER_TEMP/$tarball" -C "$RUNNER_TEMP/bchn" --strip-components=1
+          sudo install -m 0755 "$RUNNER_TEMP/bchn/bin/bitcoind" "$RUNNER_TEMP/bchn/bin/bitcoin-cli" /usr/local/bin/
+          if ! ldconfig -p | grep 'libatomic\.so\.1' > /dev/null; then
+            sudo apt-get install -y --no-install-recommends libatomic1
+          fi
+          bitcoind --version | head -n 1
+
+      - name: Build the harness and the sim node
+        run: |
+          cargo build --release --locked -p p2poolv2_tools --bin sim_harness
+          cargo build --release --locked -p p2poolv2_sim --features sim
+          sudo install -m 0755 target/release/p2poolv2_sim /usr/local/bin/
+
+      # The namespace "b" has the runner's internet through address
+      # translation, and its own loopback, routes and firewall.
+      - name: Make a network of its own for node B
+        run: |
+          set -euo pipefail
+          sudo sysctl -qw net.ipv4.ip_forward=1
+          sudo sysctl -qw net.ipv6.conf.all.disable_ipv6=0 net.ipv6.conf.default.disable_ipv6=0
+          sudo ip netns add b
+          sudo ip link add to-b type veth peer name uplink netns b
+          sudo ip addr add 10.99.0.1/24 dev to-b
+          sudo ip link set to-b up
+          sudo ip -n b addr add 10.99.0.2/24 dev uplink
+          sudo ip -n b link set lo up
+          sudo ip -n b link set uplink up
+          sudo ip -n b route add default via 10.99.0.1
+          sudo ip netns exec b sysctl -qw net.ipv6.conf.all.disable_ipv6=0
+          sudo iptables -t nat -A POSTROUTING -s 10.99.0.0/24 ! -o to-b -j MASQUERADE
+          sudo iptables -I FORWARD -i to-b -j ACCEPT
+          sudo iptables -I FORWARD -o to-b -j ACCEPT
+          sudo mkdir -p /etc/netns/b
+          echo "nameserver 1.1.1.1" | sudo tee /etc/netns/b/resolv.conf
+          sudo ip netns exec b getent ahostsv4 github.com | head -n 1
+
+      # Both interfaces are called ygg0, one in each network. Neither node
+      # looks for peers on local links, so the two meet only on the network.
+      # Yggdrasil has no firewall: only the P2P port is let in, as
+      # docs/private-networking.md says.
+      - name: Start two Yggdrasil nodes
+        run: |
+          set -euo pipefail
+          ygg_dir=/srv/yggdrasil
+          sudo install -d -m 0700 "$ygg_dir"
+          cat > "$RUNNER_TEMP/yggdrasil.sh" << 'EOF'
+          #!/bin/bash
+          # yggdrasil.sh a|b: starts that side's Yggdrasil node, as root.
+          set -euo pipefail
+          run=()
+          [ "$1" = b ] && run=(ip netns exec b)
+          rm -f "/run/yggdrasil-$1.sock"
+          setsid "${run[@]}" yggdrasil -useconffile "/srv/yggdrasil/$1.conf" \
+            >> "/srv/yggdrasil/$1.log" 2>&1 < /dev/null &
+          echo $! > "/srv/yggdrasil/$1.pid"
+          EOF
+          sudo install -m 0755 "$RUNNER_TEMP/yggdrasil.sh" /usr/local/sbin/yggdrasil-side
+          for side in a b; do
+            peers=$([ "$side" = a ] && echo "$A_PEERS" || echo "$B_PEERS")
+            yggdrasil -genconf -json | jq --arg peers "$peers" --arg socket "unix:///run/yggdrasil-$side.sock" \
+              '.Peers = ($peers | split(" ")) | .MulticastInterfaces = [] | .IfName = "ygg0" | .AdminListen = $socket' \
+              | sudo install -m 0600 /dev/stdin "$ygg_dir/$side.conf"
+          done
+          for exec in "" "ip netns exec b"; do
+            sudo $exec ip6tables -A INPUT -i ygg0 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+            sudo $exec ip6tables -A INPUT -i ygg0 -p ipv6-icmp --icmpv6-type echo-request -j ACCEPT
+            sudo $exec ip6tables -A INPUT -i ygg0 -p tcp --dport 6884 -j ACCEPT
+            sudo $exec ip6tables -A INPUT -i ygg0 -j DROP
+          done
+          for side in a b; do
+            sudo yggdrasil-side "$side"
+          done
+          for side in a b; do
+            up=0
+            for attempt in $(seq 1 60); do
+              up=$(sudo yggdrasilctl -json -endpoint="unix:///run/yggdrasil-$side.sock" getPeers 2> /dev/null \
+                | jq '[.peers[]? | select(.up)] | length' || echo 0)
+              [ "${up:-0}" -gt 0 ] && break
+              sleep 2
+            done
+            sudo yggdrasilctl -endpoint="unix:///run/yggdrasil-$side.sock" getPeers || true
+            [ "${up:-0}" -gt 0 ] || { echo "None of $side's public peers answered: change the list above" >&2; sudo tail -n 40 "$ygg_dir/$side.log"; exit 1; }
+            address=$(sudo yggdrasil -useconffile "$ygg_dir/$side.conf" -address)
+            echo "$side is on Yggdrasil at $address through $up public peers"
+            echo "${side^^}_YGG=$address" >> "$GITHUB_ENV"
+          done
+
+      - name: The two reach each other over the public network
+        run: |
+          set -euo pipefail
+          start=$(date +%s)
+          for attempt in $(seq 1 60); do
+            if sudo ip netns exec b ping -6 -c 1 -W 4 "$A_YGG" > /dev/null 2>&1; then
+              echo "A answers B over Yggdrasil after $(( $(date +%s) - start )) s"
+              sudo ip netns exec b ping -6 -c 5 "$A_YGG"
+              sudo yggdrasilctl -endpoint=unix:///run/yggdrasil-b.sock getPaths || true
+              # Neither is a peer of the other: the public network is between.
+              if sudo yggdrasilctl -json -endpoint=unix:///run/yggdrasil-b.sock getPeers | grep -qF "$A_YGG"; then
+                echo "B's Yggdrasil node is connected to A's directly" >&2
+                exit 1
+              fi
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "A did not answer B over Yggdrasil in 5 minutes" >&2
+          exit 1
+
+      - name: Start BCHN regtest
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bchn-data"
+          bitcoind -regtest -daemon -datadir="$RUNNER_TEMP/bchn-data" \
+            -rpcport=19981 -port=18981 -listen=0 \
+            -rpcbind=127.0.0.1 -rpcbind=10.99.0.1 -rpcallowip=127.0.0.1 -rpcallowip=10.99.0.0/24 \
+            -rpcuser=p2pool -rpcpassword=p2pool \
+            -zmqpubhashblock=tcp://0.0.0.0:28981 \
+            -fallbackfee=0.00001 -allowunconnectedmining
+          cli="bitcoin-cli -regtest -rpcport=19981 -rpcuser=p2pool -rpcpassword=p2pool"
+          for i in $(seq 1 30); do $cli getblockcount > /dev/null 2>&1 && break; sleep 2; done
+          $cli createwallet p2pool > /dev/null
+          address=$($cli -rpcwallet=p2pool getnewaddress)
+          for n in 1 2 3 4 5 6; do $cli -rpcwallet=p2pool generatetoaddress 300 "$address" > /dev/null; done
+          $cli getblockcount
+
+      # The harness writes two complete sim configs (share addresses, payout
+      # addresses, ports) and starts the nodes; they are stopped at once and
+      # only the configs are kept.
+      - name: Write the two configs
+        env:
+          RUN_DIR: ${{ runner.temp }}/gen/
+          RPC_URL: http://127.0.0.1:19981
+          ZMQ: tcp://127.0.0.1:28981
+          SIM_BIN: /usr/local/bin/p2poolv2_sim
+          IDEAL_BLOCK_TIME: "10"
+          SHARES_PER_BLOCK: "20"
+          HASHRATE: "1e15"
+          HASHRATE_DIST: equal
+          LOG_LEVEL: "info,p2poolv2_lib::node=debug"
+        run: |
+          set -euo pipefail
+          target/release/sim_harness run-swarm 2
+          target/release/sim_harness stop-swarm || true
+          pkill -9 -f p2poolv2_sim || true
+          sudo install -d -o "$(id -u)" -g "$(id -g)" -m 0700 "$A_DIR"
+          # A has no setting for Yggdrasil: it only listens on IPv6 too.
+          sed -e "s|^path = .*|path = \"$A_DIR/store.db\"|" \
+              -e "s|^stats_dir = .*|stats_dir = \"$A_DIR/stats\"|" \
+              -e 's|^listen_address = .*|listen_address = ["/ip4/127.0.0.1/tcp/6884", "/ip6/::/tcp/6884"]|' \
+              -e 's|^dial_peers = .*|dial_peers = []|' \
+              -e 's|^ephemeral_node_key = .*|ephemeral_node_key = false|' \
+              -e 's|^dial_timeout_secs = .*|dial_timeout_secs = 60|' \
+              "${RUN_DIR}node-0.toml" > "$A_DIR/node.toml"
+          cp "${RUN_DIR}node-1.toml" "$RUNNER_TEMP/b-template.toml"
+          sed -n '/^\[network\]/,/^\[store\]/p' "$A_DIR/node.toml"
+
+      - name: Start node A, which finds its Yggdrasil address
+        run: |
+          set -euo pipefail
+          setsid /usr/local/bin/p2poolv2_sim --config "$A_DIR/node.toml" \
+            >> "$A_DIR/node.log" 2>&1 < /dev/null &
+          echo $! > "$A_DIR/pid"
+          for attempt in $(seq 1 60); do
+            if sed -E 's/\x1b\[[0-9;]*m//g' "$A_DIR/node.log" | grep -F "reachable over Yggdrasil at /ip6/$A_YGG/tcp/6884"; then
+              exit 0
+            fi
+            kill -0 "$(cat "$A_DIR/pid")" || { tail -n 50 "$A_DIR/node.log"; exit 1; }
+            sleep 1
+          done
+          echo "Node A did not find its Yggdrasil address $A_YGG" >&2
+          sed -E 's/\x1b\[[0-9;]*m//g' "$A_DIR/node.log" | grep -iE 'yggdrasil|listen' | tail -n 20
+          exit 1
+
+      # B runs as its own user. In its namespace iptables counts its packets
+      # on ygg0, which must not stay at 0, and those that leave any other way,
+      # which must, along with its DNS queries. Its RPC and ZMQ connections to
+      # the Bitcoin Cash node on the runner are let through before the count.
+      - name: Start node B as its own user, with packet counters
+        run: |
+          set -euo pipefail
+          sudo sed -i 's/^hosts:.*/hosts: files dns/' /etc/nsswitch.conf
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin p2poolb
+          sudo install -d -o p2poolb -g p2poolb -m 0700 "$B_DIR"
+          in_b() { sudo ip netns exec b "$@"; }
+          for table in iptables ip6tables; do
+            in_b "$table" -A OUTPUT -m owner --uid-owner p2poolb -p udp --dport 53 -m comment --comment b-dns
+            in_b "$table" -A OUTPUT -m owner --uid-owner p2poolb -p tcp --dport 53 -m comment --comment b-dns
+          done
+          in_b iptables -A OUTPUT -m owner --uid-owner p2poolb -d 10.99.0.1 -p tcp -m multiport --dports 19981,28981 -j ACCEPT
+          in_b ip6tables -A OUTPUT -m owner --uid-owner p2poolb -o ygg0 -m comment --comment b-yggdrasil -j ACCEPT
+          for table in iptables ip6tables; do
+            in_b "$table" -A OUTPUT -m owner --uid-owner p2poolb ! -o lo -m comment --comment b-elsewhere
+          done
+          # The counters see this user's lookups and other packets ...
+          in_b sudo -u p2poolb getent ahosts counter-check.invalid > /dev/null || true
+          in_b sudo -u p2poolb nc -z -w 2 192.0.2.1 6884 || true
+          counters() {
+            in_b "$1" -nvxL OUTPUT | awk -v c="$2" '$0 ~ c { s += $1 } END { print s + 0 }'
+          }
+          [ "$(counters iptables b-dns)" -gt 0 ] || { echo "The DNS counter missed a lookup" >&2; exit 1; }
+          [ "$(counters iptables b-elsewhere)" -gt 0 ] || { echo "The other counter missed a packet" >&2; exit 1; }
+          # ... and start from 0 for B.
+          in_b iptables -Z OUTPUT
+          in_b ip6tables -Z OUTPUT
+          sed -e "s|^path = .*|path = \"$B_DIR/store.db\"|" \
+              -e "s|^stats_dir = .*|stats_dir = \"$B_DIR/stats\"|" \
+              -e "s|^listen_address = .*|listen_address = \"/ip6/$B_YGG/tcp/6884\"|" \
+              -e "s|^dial_peers = .*|dial_peers = [\"/ip6/$A_YGG/tcp/6884\"]|" \
+              -e 's|^ephemeral_node_key = .*|ephemeral_node_key = true|' \
+              -e 's|^dial_timeout_secs = .*|dial_timeout_secs = 60|' \
+              -e 's|^nostr_relays = .*|nostr_relays = ["wss://relay.invalid"]|' \
+              -e 's|http://127\.0\.0\.1:19981|http://10.99.0.1:19981|' \
+              -e 's|tcp://127\.0\.0\.1:28981|tcp://10.99.0.1:28981|' \
+              "$RUNNER_TEMP/b-template.toml" > "$RUNNER_TEMP/b.toml"
+          {
+            echo 'onlynet = ["yggdrasil"]'
+            echo 'dns_seed_hosts = ["seed.invalid"]'
+          } > "$RUNNER_TEMP/b-network.toml"
+          sed -i "/^\[network\]\$/r $RUNNER_TEMP/b-network.toml" "$RUNNER_TEMP/b.toml"
+          sed -n '/^\[network\]/,/^\[store\]/p' "$RUNNER_TEMP/b.toml"
+          sudo install -o p2poolb -g p2poolb -m 0600 "$RUNNER_TEMP/b.toml" "$B_DIR/node.toml"
+          rm "$RUNNER_TEMP/b.toml" "$RUNNER_TEMP/b-network.toml"
+          in_b sudo -u p2poolb setsid sh -c "exec /usr/local/bin/p2poolv2_sim --config '$B_DIR/node.toml' >> '$B_DIR/node.log' 2>&1" \
+            < /dev/null > /dev/null 2>&1 &
+          sleep 5
+          pgrep -u p2poolb p2poolv2_sim || { sudo tail -n 50 "$B_DIR/node.log"; exit 1; }
+
+      - name: B connects to A over Yggdrasil
+        run: |
+          set -euo pipefail
+          b_peers() { sudo ip netns exec b curl -s -m 2 "$B_API/peers"; }
+          start=$(date +%s)
+          for attempt in $(seq 1 150); do
+            if b_peers | jq -e --arg address "/ip6/$A_YGG/" \
+                '[.[]? | select((.address // "") | startswith($address))] | length > 0' > /dev/null; then
+              echo "B connected to A over Yggdrasil after $(( $(date +%s) - start )) s"
+              b_peers | jq .
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "B did not connect to A over Yggdrasil in 5 minutes" >&2
+          sudo sed -E 's/\x1b\[[0-9;]*m//g' "$B_DIR/node.log" | grep -iE 'yggdrasil|dial' | tail -n 40
+          exit 1
+
+      - name: The share chains meet
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 300); do
+            a=$(curl -s -m 2 "$A_API/chain_info" || true)
+            b=$(sudo ip netns exec b curl -s -m 2 "$B_API/chain_info" || true)
+            a_tip=$(echo "$a" | jq -r '.chain_tip_blockhash // empty' 2> /dev/null || true)
+            b_tip=$(echo "$b" | jq -r '.chain_tip_blockhash // empty' 2> /dev/null || true)
+            height=$(echo "$a" | jq -r '.chain_tip_height // 0' 2> /dev/null || echo 0)
+            if [ -n "$a_tip" ] && [ "$a_tip" = "$b_tip" ] && [ "$height" -ge 5 ]; then
+              echo "A and B share tip $a_tip at height $height"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "A and B never had the same tip at height 5 or more" >&2
+          echo "$a"; echo "$b"
+          exit 1
+
+      - name: Yggdrasil goes away under A and comes back
+        run: |
+          set -euo pipefail
+          log_since() { tail -n +"$1" "$A_DIR/node.log" | sed -E 's/\x1b\[[0-9;]*m//g'; }
+          from=$(( $(wc -l < "$A_DIR/node.log") + 1 ))
+          sudo kill -TERM "$(sudo cat /srv/yggdrasil/a.pid)"
+          gone=""
+          for attempt in $(seq 1 60); do
+            gone=$(log_since "$from" | grep -m 1 -F "no longer reachable over Yggdrasil at /ip6/$A_YGG/tcp/6884" || true)
+            [ -n "$gone" ] && break
+            sleep 1
+          done
+          [ -n "$gone" ] || { echo "Node A kept its Yggdrasil address without Yggdrasil" >&2; ip -6 addr; exit 1; }
+          echo "$gone"
+          kill -0 "$(cat "$A_DIR/pid")" || { echo "Node A stopped" >&2; tail -n 50 "$A_DIR/node.log"; exit 1; }
+          from=$(( $(wc -l < "$A_DIR/node.log") + 1 ))
+          sudo yggdrasil-side a
+          back=""
+          for attempt in $(seq 1 60); do
+            back=$(log_since "$from" | grep -m 1 -F "This node is reachable over Yggdrasil at /ip6/$A_YGG/tcp/6884" || true)
+            [ -n "$back" ] && break
+            sleep 1
+          done
+          [ -n "$back" ] || { echo "Node A did not notice that Yggdrasil is back" >&2; ip -6 addr; exit 1; }
+          echo "$back"
+          restarted=$(date +%s)
+          # Both mined on alone in between. They are together again once they
+          # share a tip above anything either had when the network came back.
+          height_of() { jq -r '.chain_tip_height // 0' 2> /dev/null || echo 0; }
+          a_height=$({ curl -s -m 2 "$A_API/chain_info" || true; } | height_of)
+          b_height=$({ sudo ip netns exec b curl -s -m 2 "$B_API/chain_info" || true; } | height_of)
+          goal=$(( (a_height > b_height ? a_height : b_height) + 3 ))
+          for attempt in $(seq 1 600); do
+            a=$(curl -s -m 2 "$A_API/chain_info" || true)
+            b=$(sudo ip netns exec b curl -s -m 2 "$B_API/chain_info" || true)
+            a_tip=$(echo "$a" | jq -r '.chain_tip_blockhash // empty' 2> /dev/null || true)
+            b_tip=$(echo "$b" | jq -r '.chain_tip_blockhash // empty' 2> /dev/null || true)
+            height=$(echo "$a" | height_of)
+            if [ -n "$a_tip" ] && [ "$a_tip" = "$b_tip" ] && [ "$height" -ge "$goal" ]; then
+              echo "A and B share tip $a_tip at height $height, $(( $(date +%s) - restarted )) s after Yggdrasil came back"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "A and B never shared a tip at height $goal or more in 10 minutes" >&2
+          echo "$a"; echo "$b"
+          exit 1
+
+      - name: B sent nothing outside Yggdrasil
+        run: |
+          set -euo pipefail
+          in_b() { sudo ip netns exec b "$@"; }
+          counters() {
+            in_b "$1" -nvxL OUTPUT | awk -v c="$2" '$0 ~ c { s += $1 } END { print s + 0 }'
+          }
+          in_b iptables -nvxL OUTPUT
+          in_b ip6tables -nvxL OUTPUT
+          elsewhere=$(( $(counters iptables b-elsewhere) + $(counters ip6tables b-elsewhere) ))
+          dns=$(( $(counters iptables b-dns) + $(counters ip6tables b-dns) ))
+          yggdrasil=$(counters ip6tables b-yggdrasil)
+          echo "B: $yggdrasil packets over Yggdrasil, $elsewhere elsewhere, $dns DNS packets"
+          [ "$yggdrasil" -gt 0 ] || { echo "B never used Yggdrasil" >&2; exit 1; }
+          [ "$elsewhere" -eq 0 ] || { echo "B sent packets outside Yggdrasil" >&2; exit 1; }
+          [ "$dns" -eq 0 ] || { echo "B made DNS queries" >&2; exit 1; }
+
+      - name: Stop
+        if: always()
+        run: |
+          kill "$(cat "$A_DIR/pid" 2> /dev/null)" 2> /dev/null || true
+          sudo pkill -u p2poolb p2poolv2_sim || true
+          sudo pkill yggdrasil || true
+          bitcoin-cli -regtest -rpcport=19981 -rpcuser=p2pool -rpcpassword=p2pool stop || true
+          mkdir -p "$RUNNER_TEMP/logs"
+          cp "$A_DIR/node.log" "$RUNNER_TEMP/logs/a.log" 2> /dev/null || true
+          cp "$A_DIR/node.toml" "$RUNNER_TEMP/logs/a.toml" 2> /dev/null || true
+          sudo cp "$B_DIR/node.log" "$RUNNER_TEMP/logs/b.log" 2> /dev/null || true
+          sudo cp "$B_DIR/node.toml" "$RUNNER_TEMP/logs/b.toml" 2> /dev/null || true
+          # The logs, not the settings: those hold the private keys.
+          sudo cp /srv/yggdrasil/a.log "$RUNNER_TEMP/logs/yggdrasil-a.log" 2> /dev/null || true
+          sudo cp /srv/yggdrasil/b.log "$RUNNER_TEMP/logs/yggdrasil-b.log" 2> /dev/null || true
+          sudo chown -R "$(id -u)" "$RUNNER_TEMP/logs"
+
+      - name: Keep the logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: yggdrasil-e2e-logs
+          path: ${{ runner.temp }}/logs/
+          if-no-files-found: warn

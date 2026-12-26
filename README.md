@@ -90,6 +90,20 @@ Status: **alpha.** The pool runs on chipnet; mainnet has not started, and
 starts after the 2027-05-15 12:00 UTC one-minute block upgrade (median
 time past 1810382400). Try it on regtest or chipnet first.
 
+## One node on every network
+
+A node serves peers on all of these at once, under one peer ID. Time until two
+nodes were connected, on the real networks:
+
+| IPv4 | IPv6 | Tor | I2P | Yggdrasil | Freedom Names |
+|---|---|---|---|---|---|
+| 0.5 s | 0.5 s | 6.2 s | 25.6 s | 0.2 s | 0.3 s |
+
+It finds peers through DNS, Nostr, addresses built into it, other peers and
+the peers it saved, and each way works without the others. See
+[the results and what was not tested](docs/network-results.md), and
+[settings to copy](docs/private-networking.md).
+
 ## Decisions in short
 
 The full list, with reasons, is in [docs/bch-plan.md](docs/bch-plan.md),
@@ -172,7 +186,9 @@ hardware, disk and ports are in
 
     Point `[bitcoinrpc]` at BCHN (`http://127.0.0.1:48332` on chipnet,
     `8332` on mainnet). The node finds share chain peers through its
-    network's DNS seed; `[network] dial_peers` adds peers of your own.
+    network's DNS seed and Nostr; `[network] dial_peers` adds peers of
+    your own. It serves peers over IPv4, IPv6, Tor, I2P and Yggdrasil at
+    once ([Private networking](docs/private-networking.md)).
     `config-bitcoin.sample.toml` is upstream's Bitcoin sample.
 
 4.  Run `p2poolv2 --config config.toml` and point miners at its
@@ -274,10 +290,13 @@ is in [docs/small-miners.md](docs/small-miners.md).
 - **Built-in dashboard:** every node serves
   `http://<api hostname>:<api port>/dashboard`,
   rendered in Rust with no scripts: pool, node and network hashrate,
-  found blocks, the newest shares, and per-miner pages
-  (`/dashboard/miner?address=` takes a payout or share address). With
+  found blocks, the newest shares, per-miner pages
+  (`/dashboard/miner?address=` takes a payout or share address), and
+  "Get a transaction mined" for transactions that nodes do not pass on
+  ([docs/out-of-band](docs/out-of-band/README.md)). With
   `auth_user` set it asks for the API login; set
-  `public_dashboard = true` for a public node.
+  `public_dashboard = true` for a public node, where visitors can send
+  such transactions too.
 
 - **Your own frontend:** `web_root` under `[api]` serves a static build
   that reads the JSON API. `p2poolv2_web` is one, in Rust compiled to

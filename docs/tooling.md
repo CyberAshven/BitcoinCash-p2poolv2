@@ -13,9 +13,11 @@ are binaries of the `p2poolv2_tools` crate, run through cargo aliases in
 | `cargo share-latency <log or glob>...` | `share_latency` | Share propagation and confirmation latencies across node logs |
 | `cargo sv2-cpu-miner` | `sv2_cpu_miner` | Stratum V2 CPU miner for regtest and test networks; the Docker regtest stack's miner |
 | `cargo stratum-load` | `stratum_load` | Load of many Stratum V2 miners on a regtest node: its CPU, memory and reply times |
+| `cargo asic-split` | `asic_split` | One Stratum V1 ASIC that mines for many miners in turn, each with a connection and addresses of its own |
 | `cargo tcp-monitor` | `tcp_monitor` | TCP connection monitor for a pool's Stratum V2 port |
 | `cargo nostr-relay` | `nostr_relay` | In-memory Nostr relay (NIP-01) for tests; CI's `nostr-e2e.yml` points nodes at it |
 | `cargo pool-diagnose` | `pool_diagnose` | System and process diagnostics for a pool under load |
+| `cargo out-of-band-lab <command>` | `out_of_band_lab` (feature `out-of-band-lab`) | Out-of-band experiments on three throwaway BCHN regtest nodes (`run`), and the cost bar for ten-minute and one-minute blocks (`cost-bar`); see `docs/out-of-band/lab.md` |
 | `cargo netsim <command>` | `netsim` (crate `p2poolv2_netsim`) | Discrete-event simulation of share propagation at scale; see `docs/simulation/network-sim.md` |
 | `cargo donate-qr` | `donate_qr` | Writes the landing page's donation QR codes, `website/donate-*.svg`; see `website/README.md` |
 | `cargo safa <command>` | `safa` (crate `p2poolv2_safa`) | The SAFA AuxPoW covenant: parameters, a miner's leaf, verified claims and an unsigned chipnet genesis; see `p2poolv2_safa/README.md` |
@@ -152,13 +154,45 @@ long a new job takes to reach every miner. `--submits-per-minute` paces each
 miner (18 is where vardiff settles), and 0 submits as fast as the node
 answers. Measure a release build of `p2poolv2_sim` (`--features sim`): its own
 miner keeps the share chain moving, so jobs keep coming. Submissions below
-every target are refused, but take the path of an accepted one up to the
-credit.
+every target are refused. They cost the node the whole check, but not the
+coinbase that a share, a weak share or a block needs besides.
+
+The figures hold for the block the node was working on. A new regtest chain
+pays one miner and its blocks are empty. To measure a pool that pays many
+miners, set `[sim] virtual_miners` and `weak_shares` and let the PPLNS window
+fill first. To measure full blocks, give the BCH node transactions.
 
 ```sh
 cargo stratum-load --pool 127.0.0.1:3336 --pool-pid "$(pidof p2poolv2_sim)" \
   --connections 1000 --submits-per-minute 18 --duration-secs 30
 ```
+
+`asic-split` tests a share chain with many miners that really mine, with one
+ASIC. It takes the ASIC's Stratum V1 connection and opens one Stratum V2
+extended channel for each miner of its list, on one or more nodes. Each miner
+has a payout address and a share address of its own. The ASIC mines the jobs
+of the miners in turn, half a second each, and a miner's part of the turns is
+its part of the hashrate. The nodes see miners of the sizes you give:
+
+```sh
+cargo asic-split --listen 0.0.0.0:3338 \
+  --pool '127.0.0.1:3336' --pool '127.0.0.1:3346' \
+  --miners 8x3,40x0.7,120x0.2 --hashrate 4e12 \
+  --payout-key-hash 0123456789abcdef0123456789abcdef01234567 \
+  --log split.jsonl
+```
+
+Here eight miners have 3% each, forty 0.7% and a hundred and twenty 0.2%.
+Point the ASIC at the address of `--listen`, under any worker name. The
+addresses are for chipnet, or for regtest with `--network regtest`. With
+`--payout-key-hash` every miner is paid at a P2SH address of its own that one
+key spends (`cargo asic-split --help` gives the script). `--device-difficulty`
+is the difficulty of what the ASIC sends. Set it below that of a weak share,
+or weak shares are missed. The log has a line for each miner, each turn and
+each hash the ASIC found, to compare with what the share chain paid.
+
+A device that cannot take a long coinbase stops finding work when the block
+pays many miners, so begin with few.
 
 The JMeter stratum load test (`load-tests/jmeter-testing/`, its
 `jmeter-bench` driver and `stratum.jmx`) is gone: it drove Stratum V1, which

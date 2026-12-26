@@ -23,12 +23,14 @@ way to find an encoding or arithmetic bug.
       tag or genesis prefix fails the handshake.
 - [ ] Sends and answers the application `Handshake` message. On Bitcoin
       Cash it sends `HandshakeWithMessageVersion` (17) with its message
-      version, reproduces the `handshake_message_version_1_height_42_tip_h5`
-      vector, sends each peer only the messages of that peer's version, and
-      keeps peering with a peer that gives a newer version
-      ([02](spec/02-wire-messages.md) section 6.9a).
-- [ ] Encodes and decodes every message of [02](spec/02-wire-messages.md),
-      and reproduces the test vectors of its section 11. Every message it
+      version, reproduces the handshake vector of that version
+      (`handshake_message_version_1_height_42_tip_h5` or
+      `handshake_message_version_2_height_42_tip_h5`), sends each peer only
+      the messages of that peer's version, and keeps peering with a peer that
+      gives a newer version ([02](spec/02-wire-messages.md) section 6.9a).
+- [ ] Encodes and decodes every message of [02](spec/02-wire-messages.md)
+      in its message version, and reproduces their test vectors in section
+      11. Every message it
       sends is in canonical form (02 section 9); re-encoding a canonical
       message gives the same bytes. The reference decoder also accepts some
       non-canonical input, which does not round-trip.
@@ -100,6 +102,28 @@ way to find an encoding or arithmetic bug.
       shares, unknown-parent shares, oversized messages and slow reads.
 - [ ] Runs on chipnet for a week next to a reference node without
       diverging.
+
+## Out-of-band payloads (optional)
+
+For a port that gives message version 2. One that stays on version 1 skips
+this and loses no share.
+
+- [ ] Reproduces the `out_of_band_` frames of
+      [vectors/wire.json](vectors/wire.json), and the signed bytes, digest
+      and key hash of each claim in
+      [vectors/out_of_band.json](vectors/out_of_band.json); refuses every
+      entry of both that must fail ([02](spec/02-wire-messages.md) section
+      6.16).
+- [ ] Without the service behind them, still answers these messages as 02
+      section 6.16 says.
+- [ ] Offers its peers only payloads it holds and checked itself, with a
+      block proposal on its Bitcoin Cash node
+      ([08](spec/08-sync-and-relay.md) section 12a).
+- [ ] A note its own node signs with a share key that found shares in the
+      last week brings its payload into the reference node's templates, and
+      the other way round.
+- [ ] Goes on exchanging shares with a peer that sends a bad note or bytes
+      that are not the payload's.
 
 ## BCH SV2 extensions
 

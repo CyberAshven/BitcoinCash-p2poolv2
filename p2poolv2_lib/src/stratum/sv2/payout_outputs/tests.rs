@@ -1231,3 +1231,14 @@ fn the_payout_messages_round_trip_the_chip_vectors() {
         }
     );
 }
+
+/// Another node may have stored the shares this one lacks, so a client told
+/// that the anchor is unknown here can ask it.
+#[test]
+fn shares_missing_from_the_window_make_the_anchor_unknown() {
+    let error = WindowError::MissingShares {
+        shares: vec![BlockHash::all_zeros()],
+    };
+
+    assert_eq!(anchor_error_code(&error), UNKNOWN_ANCHOR);
+}

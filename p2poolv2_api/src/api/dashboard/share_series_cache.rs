@@ -20,7 +20,9 @@ use super::{SHARE_SERIES_MAX, SeriesSource, ShareSeriesItem, WalkEnd, share_seri
 use bitcoin::BlockHash;
 use p2poolv2_lib::store::hashrate_samples::RETENTION_SECS;
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::task::{JoinError, spawn_blocking};
 
 /// The trailing hour the difficulty, uncle and weak lines look back over.
 const TRAILING_SECS: u64 = 3600;
@@ -42,14 +44,19 @@ const APPEND_PAGE: u32 = 100;
 /// The sharechain tab's shares for every window up to the widest one asked
 /// for so far, shared by the dashboard and `/sharechain`.
 ///
-/// One lock guards it, held for a whole [`ShareSeriesCache::read`], store
-/// reads included: concurrent requests on a cold cache wait for one walk
-/// instead of each walking the store. It is the only lock taken on this
-/// path, and the store reads under it take none of the API's locks, so it
-/// cannot deadlock. Never hold it across an `.await`: call `read` from a
-/// blocking thread.
+/// Requests read it one at a time, store reads included
+/// ([`ShareSeriesCache::read_in_turn`]): concurrent requests on a cold cache
+/// wait for one walk instead of each walking the store. They wait for their
+/// turn, an async lock, before they take a blocking thread, and take none of
+/// the API's read slots ([`crate::api::store_read`]): a waiting request would
+/// keep either from every other reader.
+///
+/// The lock on the series is taken after the turn and only by the task that
+/// has it, and the store reads under it take none of the API's locks, so the
+/// two cannot deadlock. Never hold it across an `.await`.
 #[derive(Default)]
 pub(crate) struct ShareSeriesCache {
+    turn: Arc<AsyncMutex<()>>,
     series: Mutex<Series>,
 }
 
@@ -58,6 +65,26 @@ impl ShareSeriesCache {
         // A panic while holding this lock leaves plain data behind, still
         // usable; the next read checks it against the tip anyway.
         self.series.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Run `read` over the shares the sharechain tab needs ([`Self::read`])
+    /// on a blocking thread, once every read before it has ended.
+    ///
+    /// The turn belongs to that task, not to the request: a read whose client
+    /// has gone keeps it until its shares are in the cache.
+    pub(crate) async fn read_in_turn<R: Send + 'static>(
+        self: Arc<Self>,
+        source: Arc<impl SeriesSource + Send + Sync + 'static>,
+        window_secs: u64,
+        oldest_sample: Option<u64>,
+        read: impl FnOnce(&[ShareSeriesItem]) -> R + Send + 'static,
+    ) -> Result<R, JoinError> {
+        let turn = Arc::clone(&self.turn).lock_owned().await;
+        spawn_blocking(move || {
+            let _turn = turn;
+            self.read(source.as_ref(), window_secs, oldest_sample, read)
+        })
+        .await
     }
 
     /// Run `read` over the shares the sharechain tab needs, oldest first:
@@ -69,7 +96,7 @@ impl ShareSeriesCache {
     /// of the chart's first sample) when that is earlier: the samples are
     /// timed by the sampler, not by the shares, and can lag them. Brings
     /// the cache up to `source`'s confirmed tip first.
-    pub(crate) fn read<R>(
+    fn read<R>(
         &self,
         source: &dyn SeriesSource,
         window_secs: u64,

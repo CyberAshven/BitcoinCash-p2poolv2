@@ -23,6 +23,7 @@ use crate::accounting::payout::payout_distribution::build_pplns_outputs;
 use crate::accounting::payout::payout_levels::PplnsWeights;
 use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::accounting::payout::sharechain_pplns::pplns_window::paying_share_alone_weights;
+use crate::accounting::stats::metrics::HASHES_PER_DIFFICULTY;
 use crate::pool_difficulty::target_to_u512;
 use crate::shares::auxpow::{SplitSlot, TokenSplit};
 use crate::shares::band::{BAND_CAP_UNIT, JobBand, compact_at_or_above};
@@ -37,10 +38,11 @@ use crate::shares::share_version::ShareVersion;
 use crate::shares::transactions::coinbase::compute_witness_root;
 use crate::shares::validation::BLOCK_TXS_SIZE_LIMIT;
 use crate::shares::weak::{
-    GENESIS_WEAK_RATIO, WEAK_BYTES, WEAK_CAP, WeakShare, empty_weak_root, weak_cap_for_asking,
-    weak_count_allowed, weak_root,
+    GENESIS_WEAK_RATIO, WEAK_BYTES, WEAK_CAP, WEAK_FILL_MAX, WeakShare, empty_weak_root,
+    weak_cap_for_asking, weak_count_allowed, weak_root,
 };
 use crate::shares::witness_commitment::WitnessCommitment;
+use crate::sim_overrides;
 use crate::stratum::difficulty_adjuster::share_difficulty_ceiling;
 use crate::stratum::parse_password::MINER_DONATION_STEP;
 #[cfg(feature = "stratum-v1")]
@@ -49,7 +51,7 @@ use crate::utils::time_provider::{SystemTimeProvider, TimeProvider};
 use bitcoin::consensus::Encodable;
 use bitcoin::hashes::{self, Hash, sha256d};
 use bitcoin::transaction::Version;
-use bitcoin::{BlockHash, CompactTarget, ScriptBuf, Target, WitnessMerkleNode};
+use bitcoin::{BlockHash, CompactTarget, ScriptBuf, Target, TxMerkleNode, WitnessMerkleNode};
 use p2poolv2_config::{DEFAULT_PAYOUT_LEVEL, DEFAULT_SPEND_COST, MAX_BITCOIN_CASH_CUT};
 use p2poolv2_wallet::payout_address::PayoutAddress;
 use std::collections::HashMap;
@@ -91,18 +93,26 @@ const MERGE_MINING_ROOT_FIELDS_LENGTH: usize = 32 + 1 + 4;
 /// output count, so output 0 starts 47 bytes past the scriptSig's length.
 const COINBASE_BYTES_BEFORE_SCRIPT_SIG: usize = 4 + 1 + 36 + 1;
 
+/// The most submissions a second the node asks one miner for, 32: as many as
+/// the shares of the whole pool carry weak shares at most, [`WEAK_FILL_MAX`]
+/// each. The weak ratio follows what they carry, so once it has settled no
+/// miner finds more than that at the weak difficulty.
+fn most_submissions_per_second() -> f64 {
+    f64::from(WEAK_FILL_MAX) / f64::from(sim_overrides::ideal_block_time())
+}
+
 /// The bytes of a commitment's root, `h` and salt, as output 0 carries them.
-fn merge_mining_root_fields(commitment: &MergeMiningCommitment) -> String {
+fn merge_mining_root_fields(commitment: &MergeMiningCommitment) -> Vec<u8> {
     let mut fields = Vec::with_capacity(MERGE_MINING_ROOT_FIELDS_LENGTH);
     fields.extend_from_slice(&commitment.root);
     fields.push(commitment.height);
     fields.extend_from_slice(&commitment.salt.to_le_bytes());
-    hex::encode(fields)
+    fields
 }
 
-/// Where a miner's token root goes in coinbase2's static middle: the hex
-/// offset of the root, `h` and salt of output 0, which the coinbase was
-/// built with as `placeholder`.
+/// Where a miner's token root goes in coinbase2's static middle: the offset
+/// of the root, `h` and salt of output 0, which the coinbase was built with
+/// as `placeholder`.
 ///
 /// Output 0 follows the coinbase's fixed-shape head
 /// (`COINBASE_BYTES_BEFORE_SCRIPT_SIG`, the scriptSig, the sequence and a
@@ -112,7 +122,7 @@ fn merge_mining_root_fields(commitment: &MergeMiningCommitment) -> String {
 fn merge_mining_root_offset(
     coinbase: &bitcoin::Transaction,
     coinbase1: &str,
-    coinbase2_middle: &str,
+    coinbase2_middle: &[u8],
     placeholder: &MergeMiningCommitment,
 ) -> Result<usize, WorkError> {
     let script_sig_length = coinbase
@@ -125,14 +135,11 @@ fn merge_mining_root_offset(
     let middle_start = coinbase1.len() / HEX_PER_BYTE
         + super::coinbase::EXTRANONCE_SEPARATOR.len()
         + NSECS_PUSH_HEX_LENGTH / HEX_PER_BYTE;
-    let offset = root
-        .checked_sub(middle_start)
-        .map(|bytes| bytes * HEX_PER_BYTE)
-        .ok_or_else(|| WorkError {
-            message: "the merge-mining output is not in coinbase2".to_string(),
-        })?;
+    let offset = root.checked_sub(middle_start).ok_or_else(|| WorkError {
+        message: "the merge-mining output is not in coinbase2".to_string(),
+    })?;
     let expected = merge_mining_root_fields(placeholder);
-    if coinbase2_middle.get(offset..offset + expected.len()) != Some(expected.as_str()) {
+    if coinbase2_middle.get(offset..offset + expected.len()) != Some(expected.as_slice()) {
         return Err(WorkError {
             message:
                 "coinbase2 does not carry the merge-mining output where each miner's root goes"
@@ -143,8 +150,8 @@ fn merge_mining_root_offset(
 }
 
 /// Split coinbase2 around its per-miner parts -- the nsecs push at the front
-/// and the commitment hash before the locktime -- into the static middle and
-/// the locktime.
+/// and the commitment hash before the locktime -- into the bytes of the
+/// static middle and the hex of the locktime.
 ///
 /// Checks the layout before slicing: the nsecs push opens coinbase2, and the
 /// commitment output's opcodes and `dummy_commitment_hex` sit right before the
@@ -154,7 +161,7 @@ fn merge_mining_root_offset(
 fn split_coinbase2(
     coinbase2: &str,
     dummy_commitment_hex: &str,
-) -> Result<(Arc<str>, String), WorkError> {
+) -> Result<(Arc<[u8]>, String), WorkError> {
     let minimum_length = NSECS_PUSH_HEX_LENGTH
         + COMMITMENT_SCRIPT_OPCODES_HEX.len()
         + COMMITMENT_HASH_HEX_LENGTH
@@ -177,10 +184,13 @@ fn split_coinbase2(
         });
     }
 
-    Ok((
-        Arc::from(&coinbase2[NSECS_PUSH_HEX_LENGTH..commitment_start]),
-        coinbase2[locktime_start..].to_string(),
-    ))
+    let middle =
+        hex::decode(&coinbase2[NSECS_PUSH_HEX_LENGTH..commitment_start]).map_err(|error| {
+            WorkError {
+                message: format!("coinbase2 is not hex: {error}"),
+            }
+        })?;
+    Ok((middle.into(), coinbase2[locktime_start..].to_string()))
 }
 
 /// Donations a miner may choose: 0 to [`MAX_BITCOIN_CASH_CUT`] in steps of
@@ -227,6 +237,18 @@ const MAX_PAYING_SHARE_ALONE_VARIANTS: usize = 64;
 const PAYING_SHARE_ALONE_GROWTH: u64 =
     (2 * TREE_OUTPUT_BYTES).next_multiple_of(SHA256_BLOCK_SIZE) as u64;
 
+/// How the pool's coinbase fits a Bitcoin Cash block
+/// ([`PreparedNotifyParamsBuilder::bch_coinbase_fit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CoinbaseFit {
+    /// Its size in bytes.
+    pub size: u64,
+    /// How many bytes the block with it is over the block size limit; `None`
+    /// when it fits, and for a template the pool never trims
+    /// ([`BlockTemplate::bch_block_excess`]).
+    pub excess: Option<u64>,
+}
+
 /// Rebuilder for a Bitcoin Cash window that paid no entry
 /// (`WindowError::PaysNoEntry`): the coinbase pays only the paying share
 /// itself, so miners with different payout scripts or `donation=` choices get
@@ -246,6 +268,44 @@ struct PayingShareAlone {
     clean_jobs: bool,
     include_merge_mining: bool,
     variants: Mutex<AloneVariants>,
+}
+
+/// The parts of a job that do not depend on whom its coinbase pays, so a
+/// rebuild ([`PreparedNotifyParams::rebuild_variant`]) takes them over from
+/// the params it starts from.
+///
+/// They are what costs most to compute: the merkle branches hash the whole
+/// template and the weak root every weak share carried. When the window paid
+/// no entry each miner's job is a rebuild, so computing them again there
+/// would cost the node a full template's hashing for every miner.
+struct SharedParts {
+    merkle_branches: Vec<TxMerkleNode>,
+    weak_shares: Arc<[WeakShare]>,
+    weak_asking: u16,
+    weak_root: sha256d::Hash,
+}
+
+impl SharedParts {
+    /// The parts of the node's own params on `template`, carrying
+    /// `weak_shares` of which `weak_asking` ask, or why no share can carry
+    /// them ([`checked_weak_shares`]).
+    fn new(
+        template: &BlockTemplate,
+        weak_shares: Vec<WeakShare>,
+        weak_asking: u16,
+    ) -> Result<Self, WorkError> {
+        let merkle_branches = build_merkle_branches_for_template(template)?
+            .into_iter()
+            .map(TxMerkleNode::from_raw_hash)
+            .collect();
+        let weak_shares = checked_weak_shares(weak_shares, weak_asking)?;
+        Ok(Self {
+            merkle_branches,
+            weak_root: weak_root(&weak_shares),
+            weak_shares: weak_shares.into(),
+            weak_asking,
+        })
+    }
 }
 
 /// Pre-serialized notify message with placeholders for per-miner fields.
@@ -316,11 +376,6 @@ pub struct PreparedNotifyParams {
     /// Share chain difficulty target (for building ShareCommitment struct):
     /// the minimum, `T_asert`, on Bitcoin Cash
     bits: CompactTarget,
-    /// The share difficulty of the confirmed chain tip, its header's `bits`:
-    /// what a session's difficulty is measured against at connect
-    /// ([`Self::session_ceiling_difficulty`]). `None` while the chain has no
-    /// share header to read it from, or on Bitcoin.
-    chain_share_bits: Option<CompactTarget>,
     /// The band cap every share on these params carries, one step from the
     /// mining base's (`shares::band::next_band_cap`). Bitcoin Cash only.
     band_cap: u32,
@@ -372,15 +427,15 @@ pub struct PreparedNotifyParams {
     template: Arc<BlockTemplate>,
     /// Static coinbase1 hex (identical for all miners)
     coinbase1: String,
-    /// Coinbase2 hex between the nsecs push and the commitment hash bytes:
+    /// Coinbase2 bytes between the nsecs push and the commitment hash bytes:
     /// [pool_sig][sequence][outputs..][padding output][commitment output header]
-    /// Every job built on these params shares it ([`Coinbase2`]).
-    coinbase2_middle: Arc<str>,
+    /// Every job built on these params shares them ([`Coinbase2`]).
+    coinbase2_middle: Arc<[u8]>,
     /// Coinbase2 hex after the commitment hash bytes: the locktime.
     coinbase2_locktime: String,
     /// Merkle branches for the template transactions (excluding coinbase).
     /// Passed through to JobDetails so validators can verify the bitcoin merkle root.
-    merkle_branches: Vec<bitcoin::TxMerkleNode>,
+    merkle_branches: Vec<TxMerkleNode>,
     /// Share transactions every share on these params carries after its
     /// coinbase, shared with each job.
     share_transactions: Arc<[ShareTransaction]>,
@@ -398,7 +453,7 @@ pub struct PreparedNotifyParams {
     /// donation, then the node's fee, each to the script the coinbase pays
     /// it to.
     merge_token_split: TokenSplit,
-    /// Hex offset in `coinbase2_middle` of output 0's root, `h` and salt,
+    /// Offset in `coinbase2_middle` of output 0's root, `h` and salt,
     /// which each miner's job replaces with their own. Set with
     /// `merge_tokens`.
     merge_mining_offset: Option<usize>,
@@ -603,7 +658,9 @@ impl PreparedNotifyParams {
     }
 
     /// These params built again with `weights`, `donation_address` and
-    /// `donation`, through the same builder as the node's own.
+    /// `donation`, through the same builder as the node's own. What does not
+    /// depend on whom the coinbase pays is taken over, not computed again
+    /// ([`SharedParts`]).
     fn rebuild_variant(
         &self,
         pool_signature: &[u8],
@@ -648,11 +705,16 @@ impl PreparedNotifyParams {
         .pool_hashrate(self.pool_hashrate)
         .payout_level(self.payout_level)
         .spend_cost(self.spend_cost)
-        .weak_shares(self.weak_ratio, self.weak_shares.to_vec(), self.weak_asking)
         .weak_target(self.weak_target)
         .share_chain_id(self.share_chain_id)
-        .share_transactions(self.share_transactions.to_vec())
-        .chain_share_bits(self.chain_share_bits);
+        .share_transactions(self.share_transactions.to_vec());
+        builder.weak_ratio = self.weak_ratio;
+        builder.shared_parts = Some(SharedParts {
+            merkle_branches: self.merkle_branches.clone(),
+            weak_shares: Arc::clone(&self.weak_shares),
+            weak_asking: self.weak_asking,
+            weak_root: self.weak_root,
+        });
         builder.pplns_weights = Some(weights);
         builder.pays_paying_share_alone = self.pays_paying_share_alone;
         builder.build()
@@ -807,11 +869,6 @@ impl PreparedNotifyParams {
         self.bits
     }
 
-    /// The share difficulty of the confirmed chain tip, its header's `bits`.
-    pub fn chain_share_bits(&self) -> Option<CompactTarget> {
-        self.chain_share_bits
-    }
-
     /// The band cap every share on these params carries.
     pub(crate) fn band_cap(&self) -> u32 {
         self.band_cap
@@ -916,73 +973,50 @@ impl PreparedNotifyParams {
         self.weak_target
     }
 
-    //* One rule for every difficulty announcement a session gets: while the
-    //* chain is at or above the configured floor, no session sits below that
-    //* floor and none sits above the chain's own share difficulty; while the
-    //* chain is below the floor, everything is as easy as the chain itself.
-
-    /// The difficulty ceiling a connect is granted, given the operator's
-    /// configured `minimum_difficulty`: the confirmed chain tip's own share
-    /// difficulty, while the chain is at or above the floor. The session
-    /// then holds `clamp(seed, floor, chain)`: the floor lifts a seed below
-    /// it, the chain holds down a seed above it, and a seed inside both
-    /// stands. Otherwise, exactly what a connect has always been granted:
-    /// the first job's [`Self::session_ceiling_difficulty`] with no band,
-    /// the weak target at the minimum or the template's own bits, floor and
-    /// start ignored while the chain is below the floor.
-    pub(crate) fn connect_ceiling_difficulty(&self, minimum_difficulty: u64) -> Option<u64> {
-        self.chain_share_bits
-            .and_then(share_difficulty_ceiling)
-            .filter(|chain| *chain >= minimum_difficulty)
-            .or_else(|| self.session_ceiling_difficulty(None, minimum_difficulty))
+    /// The weak target of a job with `job_bits` on these params. Only a job
+    /// at the minimum makes weak shares (rule 1 of part 3), including a
+    /// heavier miner's that the band cap holds at the minimum.
+    fn job_weak_target(&self, job_bits: CompactTarget) -> Option<Target> {
+        self.weak_target.filter(|_| job_bits == self.bits)
     }
 
-    /// The target a session's difficulty ceiling follows for a job with
-    /// `job_band` on these params, given the operator's configured
-    /// `minimum_difficulty`, as the difficulty to hold the session at.
+    /// The highest difficulty a session may mine a job with `job_band` on
+    /// these params at: the one from which its miner is paid for its hashes.
+    /// A miner hands in only what meets its session difficulty, so above it
+    /// the miner loses part of its pay.
     ///
-    /// While the confirmed chain tip's share difficulty is at or above the
-    /// floor: the job's own share difficulty, raised to the floor and held
-    /// down to the chain's. A job at the minimum therefore asks for the
-    /// floor rather than the chain's own weight, a heavier job's bits stand
-    /// while they sit inside the chain's, and no job takes a session below
-    /// the configured minimum (which is the point of setting one) or above
-    /// what the share chain pays for, on its first job or any later one.
+    /// A job heavier than the minimum pays for full shares alone, from its
+    /// own share difficulty. A job at the minimum pays for every weak share,
+    /// and for a full share no more than for a weak one: from the weak
+    /// difficulty, or, for a miner that would hand in more than
+    /// [`most_submissions_per_second`] there, from the first whole difficulty
+    /// where it does not, and never above the share difficulty.
     ///
-    /// When the chain is below the floor, or there is none to measure
-    /// against, the configured floor and start are ignored rather than
-    /// raising a session above the chain's own weight: a job at the minimum
-    /// follows the weak target, so the miner submits every hash a weak share
-    /// needs; any other job its own bits.
+    /// `miner_hashrate` is `None` while the node does not know the miner
+    /// (`Session::settled_hashrate`). Such a miner is held at the share
+    /// difficulty: a big device at the weak difficulty would flood the node
+    /// until vardiff could raise it.
     pub(crate) fn session_ceiling_difficulty(
         &self,
         job_band: Option<JobBand>,
-        minimum_difficulty: u64,
+        miner_hashrate: Option<f64>,
     ) -> Option<u64> {
         let job_bits = job_band.map_or(self.bits, |band| band.bits);
-        //* Chain regime: the tip's own share difficulty decides it, never
-        //* the band, so every session on this template answers to the same
-        //* chain-level number: at or above the floor, held down to the
-        //* chain, so a job above the chain's own weight asks for the chain.
-        if let Some(chain_share_difficulty) = self
-            .chain_share_bits
-            .and_then(share_difficulty_ceiling)
-            .filter(|chain| *chain >= minimum_difficulty)
-        {
-            let job_share_difficulty = share_difficulty_ceiling(job_bits)?;
-            return Some(
-                job_share_difficulty
-                    .max(minimum_difficulty)
-                    .min(chain_share_difficulty),
-            );
-        }
-        //* Weak regime: as easy as the chain itself, floor ignored.
-        match self.weak_target {
-            Some(weak_target) if job_bits == self.bits => {
-                share_difficulty_ceiling(compact_at_or_above(target_to_u512(weak_target)))
-            }
-            _ => share_difficulty_ceiling(job_bits),
-        }
+        let share_difficulty = share_difficulty_ceiling(job_bits)?;
+        let weak_difficulty = self.job_weak_target(job_bits).and_then(|weak_target| {
+            share_difficulty_ceiling(compact_at_or_above(target_to_u512(weak_target)))
+        });
+        let (Some(weak_difficulty), Some(hashrate)) = (weak_difficulty, miner_hashrate) else {
+            return Some(share_difficulty);
+        };
+        //* `as` saturates, so no hashrate wraps.
+        let difficulty_at_most_submissions =
+            (hashrate / HASHES_PER_DIFFICULTY / most_submissions_per_second()).ceil() as u64;
+        Some(
+            difficulty_at_most_submissions
+                .max(weak_difficulty)
+                .min(share_difficulty),
+        )
     }
 
     /// The share transactions shares built on these params carry.
@@ -998,11 +1032,11 @@ impl PreparedNotifyParams {
     pub(crate) fn coinbase_part_lengths(&self) -> (usize, usize) {
         (
             self.coinbase1.len() / HEX_PER_BYTE,
-            (NSECS_PUSH_HEX_LENGTH
-                + self.coinbase2_middle.len()
-                + COMMITMENT_HASH_HEX_LENGTH
-                + self.coinbase2_locktime.len())
-                / HEX_PER_BYTE,
+            self.coinbase2_middle.len()
+                + (NSECS_PUSH_HEX_LENGTH
+                    + COMMITMENT_HASH_HEX_LENGTH
+                    + self.coinbase2_locktime.len())
+                    / HEX_PER_BYTE,
         )
     }
 }
@@ -1099,7 +1133,6 @@ pub(crate) struct PreparedNotifyParamsBuilder {
     prev_share_blockhash: BlockHash,
     uncles: Vec<BlockHash>,
     bits: CompactTarget,
-    chain_share_bits: Option<CompactTarget>,
     donation_address: Option<PayoutAddress>,
     donation: Option<u16>,
     fee_address: Option<PayoutAddress>,
@@ -1119,6 +1152,9 @@ pub(crate) struct PreparedNotifyParamsBuilder {
     weak_target: Option<Target>,
     share_transactions: Vec<ShareTransaction>,
     share_chain_id: Option<ShareChainId>,
+    /// Set for a rebuild: used in place of `weak_shares` and of the
+    /// template's merkle branches.
+    shared_parts: Option<SharedParts>,
 }
 
 impl PreparedNotifyParamsBuilder {
@@ -1142,7 +1178,6 @@ impl PreparedNotifyParamsBuilder {
             prev_share_blockhash: BlockHash::all_zeros(),
             uncles: Vec::new(),
             bits: CompactTarget::from_consensus(0),
-            chain_share_bits: None,
             donation_address: None,
             donation: None,
             fee_address: None,
@@ -1162,6 +1197,7 @@ impl PreparedNotifyParamsBuilder {
             weak_target: None,
             share_transactions: Vec::new(),
             share_chain_id: None,
+            shared_parts: None,
         }
     }
 
@@ -1198,8 +1234,9 @@ impl PreparedNotifyParamsBuilder {
 
     /// The mining base's weak target: a submission on a job at the minimum
     /// that meets it but not the share target becomes a weak share, and the
-    /// session difficulty ceiling for such jobs follows it. `None`, the
-    /// default, makes no weak shares.
+    /// session difficulty ceiling for such jobs follows it once the miner is
+    /// known ([`PreparedNotifyParams::session_ceiling_difficulty`]). `None`,
+    /// the default, makes no weak shares.
     pub fn weak_target(mut self, weak_target: Option<Target>) -> Self {
         self.weak_target = weak_target;
         self
@@ -1262,15 +1299,6 @@ impl PreparedNotifyParamsBuilder {
 
     pub fn bits(mut self, bits: CompactTarget) -> Self {
         self.bits = bits;
-        self
-    }
-
-    /// The share difficulty of the confirmed chain tip, its header's `bits`:
-    /// what a session's difficulty is measured against at connect
-    /// (`stratum::work::prepared_notify::session_ceiling_difficulty`). By
-    /// default none, which measures sessions against `bits` instead.
-    pub fn chain_share_bits(mut self, chain_share_bits: Option<CompactTarget>) -> Self {
-        self.chain_share_bits = chain_share_bits;
         self
     }
 
@@ -1419,13 +1447,11 @@ impl PreparedNotifyParamsBuilder {
         Ok((coinbase, merge_mining))
     }
 
-    /// How many bytes a Bitcoin Cash block on this builder's template, with
-    /// the largest coinbase a miner's job on it carries, is over the block
-    /// size limit; `None` when it fits, on Bitcoin, and for a template the
-    /// pool never trims ([`BlockTemplate::bch_block_excess`]). The largest is
+    /// How the largest coinbase a miner's job on this builder's template
+    /// carries fits a Bitcoin Cash block; `None` on Bitcoin. The largest is
     /// the node's own, and [`PAYING_SHARE_ALONE_GROWTH`] more when the window
     /// paid no entry.
-    pub fn bch_block_excess(&self) -> Result<Option<u64>, WorkError> {
+    pub fn bch_coinbase_fit(&self) -> Result<Option<CoinbaseFit>, WorkError> {
         if !self.include_merge_mining {
             return Ok(None);
         }
@@ -1435,7 +1461,10 @@ impl PreparedNotifyParamsBuilder {
             0
         };
         let (coinbase, _) = self.placeholder_coinbase()?;
-        Ok(self.template.bch_block_excess(&coinbase, growth))
+        Ok(Some(CoinbaseFit {
+            size: coinbase.total_size() as u64 + growth,
+            excess: self.template.bch_block_excess(&coinbase, growth),
+        }))
     }
 
     /// Build the PreparedNotifyParams by constructing the coinbase transaction
@@ -1484,12 +1513,22 @@ impl PreparedNotifyParamsBuilder {
             self.fee,
         )?;
 
-        // Pre-compute merkle branches
-        let merkle_branches_raw = build_merkle_branches_for_template(&self.template)?;
+        let SharedParts {
+            merkle_branches,
+            weak_shares,
+            weak_asking,
+            weak_root,
+        } = match self.shared_parts {
+            Some(shared_parts) => shared_parts,
+            None if self.include_merge_mining => {
+                SharedParts::new(&self.template, self.weak_shares, self.weak_asking)?
+            }
+            None => SharedParts::new(&self.template, Vec::new(), 0)?,
+        };
         // The Stratum V1 notify, serialized once for every miner.
         #[cfg(feature = "stratum-v1")]
         let (json_template, job_id_offset, coinbase2_offset, coinbase2_placeholder_len) = {
-            let merkle_branches_hex: Vec<String> = merkle_branches_raw
+            let merkle_branches_hex: Vec<String> = merkle_branches
                 .iter()
                 .map(|branch| to_be_hex(&branch.to_string()))
                 .collect();
@@ -1536,15 +1575,6 @@ impl PreparedNotifyParamsBuilder {
         //* the share version, and the weak shares follow the level; a heavier
         //* job, or a miner at another level, replaces all three from the
         //* band's offset.
-        let (weak_shares, weak_asking) = if self.include_merge_mining {
-            (
-                checked_weak_shares(self.weak_shares, self.weak_asking)?,
-                self.weak_asking,
-            )
-        } else {
-            (Vec::new(), 0)
-        };
-        let weak_root = weak_root(&weak_shares);
         let commitment_band_offset = self.include_merge_mining.then(|| {
             let band_offset = commitment_suffix.len();
             append_band(&mut commitment_suffix, self.bits, self.band_cap, self.bits);
@@ -1600,7 +1630,6 @@ impl PreparedNotifyParamsBuilder {
             prev_share_blockhash: self.prev_share_blockhash,
             uncles: self.uncles,
             bits: self.bits,
-            chain_share_bits: self.chain_share_bits,
             band_cap: self.band_cap,
             share_rate_limit: self.share_rate_limit,
             target_ceiling: self.target_ceiling,
@@ -1608,7 +1637,7 @@ impl PreparedNotifyParamsBuilder {
             payout_level: self.payout_level,
             spend_cost: self.spend_cost,
             weak_ratio: self.weak_ratio,
-            weak_shares: weak_shares.into(),
+            weak_shares,
             weak_asking,
             weak_root,
             weak_target: self.weak_target.filter(|_| self.include_merge_mining),
@@ -1620,10 +1649,7 @@ impl PreparedNotifyParamsBuilder {
             coinbase1,
             coinbase2_middle,
             coinbase2_locktime,
-            merkle_branches: merkle_branches_raw
-                .into_iter()
-                .map(bitcoin::TxMerkleNode::from_raw_hash)
-                .collect(),
+            merkle_branches,
             share_transactions: share_transactions.into(),
             share_witness_root,
             share_version: self.share_version,
@@ -1781,21 +1807,21 @@ fn get_commitment_hex(
 /// and the middle and locktime every miner shares.
 ///
 /// With `merge_mining` the miner's own output 0 fields replace those at that
-/// hex offset of the middle. Only the hex up to there is the miner's own; the
-/// payouts after it stay shared.
+/// offset of the middle. Only what is before them becomes the miner's own;
+/// the payouts after them stay shared.
 fn build_per_miner_coinbase2(
     commitment_hash_hex: &str,
     nsecs: u64,
-    coinbase2_middle: &Arc<str>,
-    merge_mining: Option<(usize, &str)>,
+    coinbase2_middle: &Arc<[u8]>,
+    merge_mining: Option<(usize, &[u8])>,
     coinbase2_locktime: &str,
 ) -> Coinbase2 {
     // nsecs push: 0x08 opcode + 8 bytes LE
     let mut head = format!("08{}", hex::encode(nsecs.to_le_bytes()));
     let mut shared_start = 0;
     if let Some((offset, fields)) = merge_mining {
-        head.push_str(&coinbase2_middle[..offset]);
-        head.push_str(fields);
+        head.push_str(&hex::encode(&coinbase2_middle[..offset]));
+        head.push_str(&hex::encode(fields));
         shared_start = offset + fields.len();
     }
     Coinbase2::new(
@@ -1864,13 +1890,7 @@ pub(crate) fn insert_miner_job(
     } else {
         (minimum_band, 0)
     };
-    //* Only a job at the minimum makes weak shares (rule 1 of part 3),
-    //* including a heavier miner's that the band cap holds at the minimum.
-    let weak_target = if job_band.bits == prepared.bits {
-        prepared.weak_target
-    } else {
-        None
-    };
+    let weak_target = prepared.job_weak_target(job_band.bits);
     let (weak_ratio, weak_count, weak_asking, weak_root) = prepared.commitment_weak_shares();
 
     // Build ShareCommitment only when both addresses are available: the share
@@ -1947,7 +1967,7 @@ pub(crate) fn insert_miner_job(
         &prepared.coinbase2_middle,
         miner_root
             .as_ref()
-            .map(|(offset, fields)| (*offset, fields.as_str())),
+            .map(|(offset, fields)| (*offset, fields.as_slice())),
         &prepared.coinbase2_locktime,
     );
 

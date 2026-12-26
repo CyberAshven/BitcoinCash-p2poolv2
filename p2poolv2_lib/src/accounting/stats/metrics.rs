@@ -24,7 +24,7 @@ const METRICS_SAVE_INTERVAL: u64 = 5;
 /// cannot speak for the rate the live window would report now.
 pub const SUBMISSION_WINDOW_SECS: u64 = 600;
 /// Hashes a difficulty-1 share takes on average (2^32).
-const HASHES_PER_DIFFICULTY: f64 = 4_294_967_296.0;
+pub(crate) const HASHES_PER_DIFFICULTY: f64 = 4_294_967_296.0;
 /// Confirmed share headers summed per store read when the block effort
 /// numerator is recomputed from the chain at startup, bounding the walk's
 /// peak memory on a long share chain.
@@ -675,11 +675,18 @@ impl MetricsActor {
 
     /// Increment worker counts - called after worker has authorised successfully.
     /// Uses entry().or_default() to preserve existing worker stats on reconnect.
+    ///
+    /// Counts this connection as open. The worker stays active until the last
+    /// open connection closes. The session best share resets only when the
+    /// first open connection authorizes, so a second connection does not
+    /// wipe the best share of a worker that never disconnected.
     fn worker_authorized(&mut self, btcaddress: String, workername: String) {
-        *self
+        let connections = self
             .worker_connections
             .entry((btcaddress.clone(), workername.clone()))
-            .or_insert(0) += 1;
+            .or_insert(0);
+        *connections += 1;
+        let first_connection = *connections == 1;
         let worker = self
             .metrics
             .users
@@ -689,7 +696,9 @@ impl MetricsActor {
             .entry(workername)
             .or_default();
         worker.active = true;
-        worker.best_share = 0;
+        if first_connection {
+            worker.best_share = 0;
+        }
     }
 
     /// Decrement pool wide worker counts, if worker found as authorised. Unauthorised workers are not counted.
@@ -779,24 +788,35 @@ impl MetricsHandle {
         Arc::clone(&self.node_rates.borrow())
     }
 
+    /// Send the actor the message that `message` makes of a channel for the
+    /// answer, and wait for that answer. A stopped actor is an error, not a
+    /// panic: a panic ends the whole process, and miners still say goodbye
+    /// while the node stops.
+    async fn ask<T>(
+        &self,
+        message: impl FnOnce(oneshot::Sender<T>) -> MetricsMessage,
+    ) -> Result<T, tokio::sync::oneshot::error::RecvError> {
+        let (response_tx, response_rx) = oneshot::channel();
+        // A send to a stopped actor drops the message with its response
+        // sender, which `response_rx` reports as an error.
+        let _ = self.sender.send(message(response_tx)).await;
+        response_rx.await
+    }
+
     /// Record an accepted share with the given difficulty
     pub async fn record_share_accepted(
         &self,
         share: SimplePplnsShare,
         truediff: u64,
     ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        self.sender
-            .send(MetricsMessage::RecordShareAccepted {
-                btcaddress: share.btcaddress.unwrap_or_default(),
-                workername: share.workername.unwrap_or_default(),
-                difficulty: share.difficulty,
-                truediff,
-                response: response_tx,
-            })
-            .await
-            .expect("Error recording share");
-        response_rx.await
+        self.ask(|response| MetricsMessage::RecordShareAccepted {
+            btcaddress: share.btcaddress.unwrap_or_default(),
+            workername: share.workername.unwrap_or_default(),
+            difficulty: share.difficulty,
+            truediff,
+            response,
+        })
+        .await
     }
 
     /// Record a rejected share
@@ -804,14 +824,8 @@ impl MetricsHandle {
     pub async fn record_share_rejected(
         &self,
     ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        self.sender
-            .send(MetricsMessage::RecordShareRejected {
-                response: response_tx,
-            })
+        self.ask(|response| MetricsMessage::RecordShareRejected { response })
             .await
-            .expect("Error recording share");
-        response_rx.await
     }
 
     /// Record a found share the emission worker dropped as beyond uncle
@@ -819,28 +833,16 @@ impl MetricsHandle {
     pub async fn record_stale_share_dropped(
         &self,
     ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        self.sender
-            .send(MetricsMessage::RecordStaleShareDropped {
-                response: response_tx,
-            })
+        self.ask(|response| MetricsMessage::RecordStaleShareDropped { response })
             .await
-            .expect("Error recording stale share drop");
-        response_rx.await
     }
 
     /// Reset the block effort accumulator after the pool finds a bitcoin
     /// block, replying with the work that was reset so the caller can keep
     /// it as the accepted block's effort snapshot.
     pub async fn reset_block_effort(&self) -> Result<f64, tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        self.sender
-            .send(MetricsMessage::ResetBlockEffort {
-                response: response_tx,
-            })
+        self.ask(|response| MetricsMessage::ResetBlockEffort { response })
             .await
-            .expect("Error resetting block effort");
-        response_rx.await
     }
 
     /// Record the pool difficulty of a confirmed sharechain share for the
@@ -849,15 +851,11 @@ impl MetricsHandle {
         &self,
         difficulty: f64,
     ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        self.sender
-            .send(MetricsMessage::RecordConfirmedShare {
-                difficulty,
-                response: response_tx,
-            })
-            .await
-            .expect("Error recording confirmed share");
-        response_rx.await
+        self.ask(|response| MetricsMessage::RecordConfirmedShare {
+            difficulty,
+            response,
+        })
+        .await
     }
 
     /// Increment worker count
@@ -866,16 +864,12 @@ impl MetricsHandle {
         btcaddress: String,
         workername: String,
     ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        self.sender
-            .send(MetricsMessage::IncrementWorkerCount {
-                response: response_tx,
-                btcaddress,
-                workername,
-            })
-            .await
-            .expect("Error incrementing worker count");
-        response_rx.await
+        self.ask(|response| MetricsMessage::IncrementWorkerCount {
+            btcaddress,
+            workername,
+            response,
+        })
+        .await
     }
 
     /// Decrement worker count
@@ -884,40 +878,31 @@ impl MetricsHandle {
         btcaddress: Option<String>,
         workername: String,
     ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        self.sender
-            .send(MetricsMessage::DecrementWorkerCount {
-                btcaddress,
-                workername,
-                response: response_tx,
-            })
-            .await
-            .expect("Error decrementing worker count");
-        response_rx.await
+        self.ask(|response| MetricsMessage::DecrementWorkerCount {
+            btcaddress,
+            workername,
+            response,
+        })
+        .await
     }
 
     /// Commit metrics and get JSON result
     pub async fn commit(&self) -> Result<String, tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        self.sender
-            .send(MetricsMessage::Commit {
-                response: response_tx,
-            })
+        self.ask(|response| MetricsMessage::Commit { response })
             .await
-            .expect("Error committing metrics");
-        response_rx.await
     }
 
-    /// Get current metrics
+    /// Get current metrics. The actor stops only with the node, and then this
+    /// never answers: whoever asked goes with the node, where a panic would
+    /// end the process at once and empty metrics would look like a reset.
     pub async fn get_metrics(&self) -> PoolMetrics {
-        let (response_tx, response_rx) = oneshot::channel();
-        self.sender
-            .send(MetricsMessage::GetMetrics {
-                response: response_tx,
-            })
+        match self
+            .ask(|response| MetricsMessage::GetMetrics { response })
             .await
-            .expect("Error getting metrics");
-        response_rx.await.expect("Error getting metrics")
+        {
+            Ok(metrics) => metrics,
+            Err(_) => std::future::pending().await,
+        }
     }
 
     /// Count a found block sent to the BCHN node labelled `node` with
@@ -930,19 +915,13 @@ impl MetricsHandle {
         outcome: &'static str,
         retries: u32,
     ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        // A send to a stopped actor drops the message with its response
-        // sender, which `response_rx` reports as an error.
-        let _ = self
-            .sender
-            .send(MetricsMessage::RecordBlockSubmission {
-                node,
-                outcome,
-                retries,
-                response: response_tx,
-            })
-            .await;
-        response_rx.await
+        self.ask(|response| MetricsMessage::RecordBlockSubmission {
+            node,
+            outcome,
+            retries,
+            response,
+        })
+        .await
     }
 
     /// Count `count` weak shares carried by a share of `carrier`'s: one this
@@ -953,18 +932,12 @@ impl MetricsHandle {
         carrier: WeakShareCarrier,
         count: u64,
     ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        // A send to a stopped actor drops the message with its response
-        // sender, which `response_rx` reports as an error.
-        let _ = self
-            .sender
-            .send(MetricsMessage::RecordWeakSharesCarried {
-                carrier,
-                count,
-                response: response_tx,
-            })
-            .await;
-        response_rx.await
+        self.ask(|response| MetricsMessage::RecordWeakSharesCarried {
+            carrier,
+            count,
+            response,
+        })
+        .await
     }
 
     /// Set last update time. Largely used for testing.
@@ -972,15 +945,11 @@ impl MetricsHandle {
         &self,
         lastupdate: u64,
     ) -> Result<(), tokio::sync::oneshot::error::RecvError> {
-        let (response_tx, response_rx) = oneshot::channel();
-        self.sender
-            .send(MetricsMessage::SetLastUpdate {
-                lastupdate,
-                response: response_tx,
-            })
-            .await
-            .expect("Error setting last update");
-        response_rx.await
+        self.ask(|response| MetricsMessage::SetLastUpdate {
+            lastupdate,
+            response,
+        })
+        .await
     }
 }
 
@@ -998,6 +967,34 @@ pub(crate) fn spawn_test_metrics_handle() -> MetricsHandle {
         actor.run().await;
     });
     MetricsHandle::new(sender, miner_hashrates, node_rates)
+}
+
+/// [`spawn_test_metrics_handle`], measuring the miner that authorized with
+/// `btcaddress` at `hashrate` hashes a second and no other miner, whatever
+/// they submit.
+#[cfg(test)]
+pub(crate) fn test_metrics_handle_measuring(btcaddress: &str, hashrate: f64) -> MetricsHandle {
+    let handle = spawn_test_metrics_handle();
+    let measured: MinerHashrates = Arc::new(HashMap::from([(btcaddress.to_string(), hashrate)]));
+    //* A receiver still reads the last value once its sender is gone.
+    let (_sender, miner_hashrates) = watch::channel(measured);
+    MetricsHandle {
+        miner_hashrates,
+        ..handle
+    }
+}
+
+/// The handle of a metrics actor that has stopped, as every task finds it
+/// while the node stops.
+#[cfg(test)]
+pub(crate) fn stopped_test_metrics_handle() -> MetricsHandle {
+    let (sender, receiver) = mpsc::channel(METRICS_MESSAGE_BUFFER_SIZE);
+    let actor = MetricsActor::new(receiver);
+    MetricsHandle::new(
+        sender,
+        actor.subscribe_miner_hashrates(),
+        actor.subscribe_node_rates(),
+    )
 }
 
 /// The block effort numerator recomputed from the store: the summed
@@ -1131,6 +1128,43 @@ mod tests {
     };
     use bitcoin::TxMerkleNode;
     use bitcoin::hashes::Hash;
+
+    /// A release build ends the whole process on a panic, and the actor may be
+    /// gone while other tasks of a stopping node still run.
+    #[tokio::test]
+    async fn a_stopped_actor_is_an_error_and_no_panic() {
+        let handle = stopped_test_metrics_handle();
+        let (address, worker) = ("miner1".to_string(), "rig1".to_string());
+        let share = SimplePplnsShare {
+            user_id: 1,
+            difficulty: 1000,
+            btcaddress: Some(address.clone()),
+            workername: Some(worker.clone()),
+            n_time: 1000,
+            job_id: "job1".to_string(),
+            extranonce2: "extra1".to_string(),
+            nonce: "nonce1".to_string(),
+        };
+        let carried = handle.record_weak_shares_carried(WeakShareCarrier::ThisNode, 1);
+        let submission = handle.record_block_submission("node".to_string(), "accepted", 0);
+        let joined = handle.increment_worker_count(address.clone(), worker.clone());
+        let left = handle.decrement_worker_count(Some(address), worker);
+
+        assert!(handle.record_share_accepted(share, 1500).await.is_err());
+        assert!(handle.record_share_rejected().await.is_err());
+        assert!(handle.record_stale_share_dropped().await.is_err());
+        assert!(handle.record_confirmed_share(1.0).await.is_err());
+        assert!(handle.reset_block_effort().await.is_err());
+        assert!(carried.await.is_err());
+        assert!(submission.await.is_err());
+        assert!(joined.await.is_err());
+        assert!(left.await.is_err());
+        assert!(handle.set_last_update(1).await.is_err());
+        assert!(handle.commit().await.is_err());
+        // It ends with the node, and says nothing that is not so.
+        let metrics = tokio::time::timeout(Duration::from_millis(20), handle.get_metrics());
+        assert!(metrics.await.is_err());
+    }
 
     #[tokio::test]
     async fn weak_shares_carried_by_this_nodes_shares_are_counted_apart_from_the_chains() {
@@ -2071,5 +2105,53 @@ mod tests {
         assert_eq!(user.shares_valid_total, 3000);
         assert_eq!(worker.best_share, 4100);
         assert_eq!(worker.best_share_ever, 5500);
+    }
+
+    #[tokio::test]
+    async fn test_second_connection_keeps_worker_best_share() {
+        let log_dir = tempfile::tempdir().unwrap();
+        let handle = start_metrics(log_dir.path().to_str().unwrap().to_string())
+            .await
+            .unwrap();
+
+        //* First connection authorizes and finds a share.
+        handle
+            .increment_worker_count("miner1".to_string(), "rig1".to_string())
+            .await
+            .unwrap();
+        handle
+            .record_share_accepted(
+                SimplePplnsShare {
+                    user_id: 1,
+                    difficulty: 1000,
+                    btcaddress: Some("miner1".to_string()),
+                    workername: Some("rig1".to_string()),
+                    n_time: 1000,
+                    job_id: "job1".to_string(),
+                    extranonce2: "extra1".to_string(),
+                    nonce: "nonce1".to_string(),
+                },
+                5000,
+            )
+            .await
+            .unwrap();
+
+        //* A second connection authorizes while the first stays open.
+        handle
+            .increment_worker_count("miner1".to_string(), "rig1".to_string())
+            .await
+            .unwrap();
+
+        //* The session best survives because the worker never disconnected.
+        let metrics = handle.get_metrics().await;
+        let worker = metrics
+            .users
+            .get("miner1")
+            .unwrap()
+            .workers
+            .get("rig1")
+            .unwrap();
+        assert_eq!(worker.best_share, 5000);
+        assert!(worker.active);
     }
 }

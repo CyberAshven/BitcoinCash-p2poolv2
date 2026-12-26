@@ -18,9 +18,9 @@
 
 [network]
 # Share chain peers to dial at startup and keep reconnecting to, as
-# "/ip4/<address>/tcp/<port>". Bitcoin Cash has no DNS seeds yet: without a
-# peer here the node only waits for peers to dial it. If you list one, also
-# set wait_for_chain_sync = true below.
+# "/ip4/<address>/tcp/<port>". The node also finds peers through its
+# network's DNS seed and Nostr, so the list may stay empty. When it joins a
+# running share chain, also set wait_for_chain_sync = true below.
 dial_peers = []
 # The address peers should dial, when you forward port 6891 on your router:
 # "/ip4/<public IP>/tcp/6891". Or set it on the app's settings page.

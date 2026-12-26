@@ -84,6 +84,9 @@ fn build_test_handler_parts(
         coinbase_rebuilder: None,
         handshaken: Default::default(),
         lookup_only: Default::default(),
+        notes: None,
+        takes_notes: Default::default(),
+        dialed: HashSet::new(),
     };
     (handler, response_worker_rx)
 }
@@ -988,4 +991,124 @@ async fn test_remove_peer() {
             .peer_knows_block(&peer_id, &block_hash)
     );
     assert!(!handler.peer_handles.contains_key(&peer_id));
+}
+
+/// A handler of a node whose own chain is where every peer's is, so a
+/// handshake starts no sync, with its out-of-band notes.
+fn build_test_handler_with_notes() -> (
+    RequestResponseHandler<TestChannel>,
+    crate::out_of_band::notes::NotesTask,
+    mpsc::Receiver<SwarmSend<TestChannel>>,
+) {
+    let (swarm_tx, swarm_rx) = mpsc::channel(32);
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle.expect_clone().returning(|| {
+        let mut mock = ChainStoreHandle::default();
+        mock.expect_get_tip_height().returning(|| Ok(Some(7)));
+        mock.expect_get_chain_tip()
+            .returning(|| Ok(BlockHash::all_zeros()));
+        mock
+    });
+    let mut handler = build_test_handler(chain_store_handle, swarm_tx);
+    let (network, _news, _commands) = crate::out_of_band::test_support::notes_network(None);
+    handler.notes = Some(network.handle);
+    (handler, network.task, swarm_rx)
+}
+
+fn send_handshake(
+    handler: &mut RequestResponseHandler<TestChannel>,
+    peer_id: PeerId,
+    message_version: Option<u32>,
+) {
+    let (response_tx, _response_rx) = oneshot::channel::<Message>();
+    handler
+        .dispatch_request(
+            peer_id,
+            ConnectionId::new_unchecked(1),
+            Message::Handshake(crate::node::messages::HandshakeData {
+                tip_height: 7,
+                tip_hash: BlockHash::all_zeros(),
+                message_version,
+            }),
+            response_tx,
+            &mut MockRequestSender::new(),
+        )
+        .unwrap();
+}
+
+/// The notes task hears of a peer once, and only of one whose handshake
+/// gave a message version with out-of-band messages: an older node drops a
+/// connection that sends it a message it cannot read.
+#[tokio::test]
+async fn test_notes_are_traded_only_with_peers_that_read_them() {
+    let (mut handler, mut task, _swarm_rx) = build_test_handler_with_notes();
+    let last_without = OUT_OF_BAND_MESSAGE_VERSION - 1;
+    for (message_version, takes_notes) in [
+        (None, false),
+        (Some(last_without), false),
+        (Some(OUT_OF_BAND_MESSAGE_VERSION), true),
+        (Some(OUT_OF_BAND_MESSAGE_VERSION + 1), true),
+    ] {
+        let peer_id = PeerId::random();
+        handler.add_peer(peer_id);
+        send_handshake(&mut handler, peer_id, message_version);
+        send_handshake(&mut handler, peer_id, message_version);
+        handler.remove_peer(&peer_id);
+        let expected = if takes_notes {
+            vec![(peer_id, true), (peer_id, false)]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(task.peer_changes(), expected, "{message_version:?}");
+    }
+}
+
+/// A peer reached only by a lookup trades no notes until it has a
+/// connection that is not one.
+#[tokio::test]
+async fn test_a_lookup_only_peer_trades_no_notes() {
+    let (mut handler, mut task, _swarm_rx) = build_test_handler_with_notes();
+    let peer_id = PeerId::random();
+    handler.add_peer(peer_id);
+    handler.set_lookup_only(peer_id);
+    send_handshake(&mut handler, peer_id, Some(OUT_OF_BAND_MESSAGE_VERSION));
+    assert_eq!(task.peer_changes(), Vec::new());
+    assert!(handler.clear_lookup_only(&peer_id));
+    assert_eq!(task.peer_changes(), vec![(peer_id, true)]);
+    // Cleared again, it is the same peer.
+    assert!(!handler.clear_lookup_only(&peer_id));
+    assert_eq!(task.peer_changes(), Vec::new());
+}
+
+/// An out-of-band answer goes to the task that asked for it. A node without
+/// the service drops it. Neither gives it to the response worker.
+#[tokio::test]
+async fn test_out_of_band_answers_go_to_the_notes_task() {
+    use crate::node::messages::out_of_band::OutOfBandMessage;
+
+    let (swarm_tx, _swarm_rx) = mpsc::channel(32);
+    let (mut handler, mut response_worker_rx) = build_test_handler_parts(
+        ChainStoreHandle::default(),
+        swarm_tx,
+        Arc::new(MockDefaultShareValidator::default()),
+    );
+    let (network, _news, _commands) = crate::out_of_band::test_support::notes_network(None);
+    let mut task = network.task;
+    let peer_id = PeerId::random();
+    let answer = OutOfBandMessage::NotFound(bitcoin::Txid::from_byte_array([7; 32]));
+    let mut dispatch = |handler: &mut RequestResponseHandler<TestChannel>| {
+        handler
+            .dispatch_response(
+                peer_id,
+                ConnectionId::new_unchecked(1),
+                Message::OutOfBand(answer.clone()),
+            )
+            .unwrap();
+        assert!(response_worker_rx.try_recv().is_err());
+    };
+    dispatch(&mut handler);
+    assert_eq!(task.answers(), Vec::new());
+    handler.notes = Some(network.handle);
+    dispatch(&mut handler);
+    assert_eq!(task.answers(), vec![(peer_id, answer.clone())]);
 }

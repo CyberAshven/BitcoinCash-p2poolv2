@@ -11,7 +11,7 @@ reference implementation adds as local policy. This is the section a public
 pool operator asks about first: "what stops many miners sending many
 low-difficulty shares?"
 
-Source of truth: commit `c1ac39f9` (branch `alpha`). All paths are relative
+Source of truth: commit `9f4db6f8` (branch `alpha`). All paths are relative
 to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Two kinds of share
@@ -71,12 +71,14 @@ values below are what the P2Poolv2 node uses, for comparison.
 |---|---|---|
 | Vardiff target | About 0.3 submissions per second per session (one per 3.3 s); no change while the rate ratio stays between 0.15 and 0.4 | `lib/stratum/difficulty_adjuster/mod.rs` (`TARGET_DRR`) |
 | Retarget | After 72 submissions or 240 s, and at least 30 s after the first | same file |
-| Bounds | At least `minimum_difficulty` and at least 1, at most `maximum_difficulty` (default 2^32) and at most the job's share difficulty | `apply_difficulty_constraints` in the same file |
-| Ceiling below the operator floor | When the tip's share difficulty is below the operator's `minimum_difficulty`, that floor is ignored for jobs at the tip's own bits and the session ceiling becomes the weak target's difficulty, so a miner submits every hash a weak share needs. `minimum_difficulty` is stratum policy; the chain's own easiest target is `0x1c384bd7` (section 04) | `session_ceiling_difficulty`, `lib/stratum/work/prepared_notify.rs` |
+| Bounds | At least `minimum_difficulty` and at least 1, at most `maximum_difficulty` (default 2^32) and at most the session ceiling | `apply_difficulty_constraints` in the same file |
+| Session ceiling | On a job heavier than the minimum: the job's share difficulty. On a job at the minimum (`bits == asert_bits`), and on a channel that keeps a declared job: the weak target's difficulty, or the difficulty at which the miner submits 32 hashes a second if that is higher, at most the share difficulty. The share difficulty for a miner the node does not know yet: up to 30 s after the session's first accepted share, or up to 120 s after it opened when none was accepted by then. The share and weak difficulties are rounded down, the one for 32 hashes a second up; at least 1. An operator's `minimum_difficulty` above the ceiling is ignored: it is stratum policy, and the chain's own easiest target is `0x1c384bd7` (section 04) | `session_ceiling_difficulty`, `lib/stratum/work/prepared_notify.rs`; `Session::settled_hashrate`, `lib/stratum/session.rs` |
+| Target of a submission | The one its job was given out at. A hash that misses it and meets the easier one the channel has now is accepted, and the job has that target and its difficulty from then on: `SetTarget` is for later jobs, but some clients go by it at once and hand in every hash that meets it | `Channel::credit`, `lib/stratum/sv2/mining.rs` |
 | Duplicates | Rejected per job, by block hash. Only a hash that meets the channel target, or the network, share or weak target, is remembered, and only while the channel remembers its job; one below them all is answered `difficulty-too-low` every time | `MiningChannels::submit`, `lib/stratum/sv2/mining.rs`; `JobTracker::add_share`, `lib/stratum/work/tracker/mod.rs` |
 | Connections | `max_connections`, default 90% of the file descriptor limit, shared by every Stratum V2 connection | `lib/stratum/server.rs` |
 | Stratum V2 | At most 32 channels per connection, 32 jobs per channel, 10 s Noise handshake | `lib/stratum/sv2/mining.rs`, `lib/stratum/sv2/noise.rs` |
 | Stratum V2 idle connections | Closed after 900 s without work, counted from connecting and then from the last work message: a share submission, a custom job, a Job Declaration message, or a message of the `0x5052` or `0x4C54` extension. Setting up, the extensions negotiation and opening, updating or closing channels are not work | `IDLE_TIMEOUT` and `is_work`, `lib/stratum/sv2/server.rs` |
+| Submit rate limit, miner bans | None | Not implemented |
 
 The reference node takes miners over Stratum V2 only. Its Stratum V1 code
 (8 KiB line limit, `lib/stratum/server/sv1.rs`; 900 s from connecting to the
@@ -85,24 +87,46 @@ first share, authorized or not, and between shares,
 `stratum-v1` feature, for tests, and no release enables it. Another
 implementation that serves Stratum V1 to its own miners sets its own limits
 there.
-| Submit rate limit, miner bans | None | Not implemented |
 
 Operator note: while the share chain is small and sits at its floor, a
 large miner's session difficulty is held near the share difficulty (about
 4.55) or lower, so it submits very often. That load stays on your stratum
-server and your vardiff; nothing about it reaches peers. The reference node
-answers such a submission in about 14 microseconds of processor time
+server and your vardiff; only a hash that meets a chain target reaches peers.
+The reference node answers such a submission in 12 to 15 microseconds of
+processor time, however many miners the block pays
 ([requirements.md](../../requirements.md), "Memory and CPU"). To stay that
-cheap, look a submitted hash up in constant time, remember only hashes that
-can earn a credit, and drop a job with its hashes when its channel does.
+cheap:
+
+- Look a submitted hash up in constant time, remember only hashes that can
+  earn a credit, and drop a job with its hashes when its channel does.
+- Keep the merkle root a standard channel was given with its job, and check
+  its submissions against that. Hashing a coinbase that pays thousands of
+  miners costs more than the rest of the check.
+- Build the coinbase transaction only for a hash that meets a chain target.
 
 A pool MUST NOT raise a miner's session difficulty above the share chain's
-target for that miner's jobs (the weak target's difficulty on a job at the
-floor, else the share difficulty), as the reference session ceiling does: a
-miner submits only hashes at or above its session difficulty, so the shares
-and weak shares between the two are never submitted and the miner loses their
-credit. Tier sorting (section 1) then forwards every submission that meets
-a chain target; the rest are stratum shares only.
+target for that miner's jobs: the weak target's difficulty on a job at the
+minimum (`bits == asert_bits`), else the job's share difficulty. A miner
+submits only hashes at or above its session difficulty, so the shares and
+weak shares between the two are never submitted and the miner loses their
+credit. Full shares do not make up for it: one from a job at the minimum is
+credited at the weak work too (section 07), so a miner held at four times
+the weak difficulty is paid a quarter of its work. Tier sorting (section 1)
+then forwards every submission that meets a chain target; the rest are
+stratum shares only.
+
+On a job at the minimum a pool MAY go above the weak difficulty, up to the
+share difficulty, in the two cases where the reference node does, because a
+large device at the weak difficulty submits thousands of hashes a second:
+
+- The pool does not know the miner's hashrate yet. A declared rate does not
+  settle it: a proxy may declare the same one for every device. The reference
+  node measures each payout address over ten minutes, and takes a miner that
+  has handed in nothing two minutes after it connected for a slow one.
+- The miner would submit more than 32 hashes a second. The weak target steers
+  at up to 320 weak shares every 10 seconds (`WEAK_FILL_MAX`, section 04),
+  the same 32 a second for the whole chain, so the case ends when the weak
+  target has followed the miner's hashrate.
 
 ## 4. Peer limits: what a compatible peer MUST enforce
 
@@ -139,12 +163,15 @@ including the carried Bitcoin Cash header check that runs first. A share
 pushed to us as a request that fails any of these is an error from the
 sending peer, which is disconnected (`run_peer_service`,
 `lib/service/mod.rs`). A share that fails them after we fetched it with
-`GetData` is only logged and dropped (`lib/node/response_worker.rs`). A
+`GetData` is only logged and dropped (`lib/node/response_worker.rs`), and
+asked of another peer. A copy that fails them never ends a fetch
+([08](08-sync-and-relay.md), section 5.3). A
 share more than 120 s in the future is not invalid: it is dropped and its
 sender kept, unless it also fails checks 3 to 6, which disconnect as above
 (`drop_share_ahead_of_clock`, `lib/node/p2p_message_handlers/receivers/share_blocks.rs`).
 A share that names an unknown parent or uncle is dropped, not buffered
-without bound (section 08).
+without bound, unless this node asked for it because a stored share needs
+it; it then waits in the same bounded buffer (section 08).
 
 A share is relayed once, when its body is first stored, its parent is not
 invalid and the local chain is current. Relay happens before full
@@ -160,10 +187,12 @@ marks the share invalid without relaying anything further.
 | Uncles per share | 3 | section 03 |
 | Carried Bitcoin Cash headers | 1 to 128 per message that carries them; a sender carries nothing for a share whose path exceeds 100 headers, adds a weak share's path only in the room the shares' own leave, and keeps a share's message within the message size (08) | `lib/shares/bch_carried_headers.rs`, `MAX_CARRIED_BCH_HEADERS`, `MAX_PATH_HEADERS`; section 02 |
 | Pending shares waiting for a parent | 1,024 shares or 32 MiB, each for at most 600 s, oldest evicted first | `lib/node/p2p_message_handlers/receivers/block_receiver.rs` |
+| Shares asked for by hash because a stored share needs them | At most 640 parents of weak shares when a share is stored; besides, each hash at most once every 60 s and 1,024 hashes in that time (08, section 8) | `lib/node/p2p_message_handlers/receivers/block_receiver/needed_shares.rs` |
 | Weak share fetches | 16 per peer, 512 in flight in total, 10 s timeout | `lib/node/weak_share_fetch.rs` |
 | Weak share fills | 64 in progress, 8 per peer, 10 s timeout | `lib/node/weak_share_fill.rs` |
 | Weak share relay rate | 192 per second per peer, bursts of 1,280 | `lib/shares/weak_pool.rs` |
 | Share transactions | Pool of 1,000 transactions or 4 MiB; each at most 50 KiB; 10 per second from all peers together, bursts of 100 (one shared bucket, `PEER_TRANSACTIONS_PER_SECOND`); at most 64 KiB selected into one local share (`MAX_SHARE_TRANSACTION_BYTES`, local policy) | `lib/shares/transaction_pool.rs` |
+| Out-of-band notes (message version 2) | 256 notes or ids a message; 512 signature checks per peer at once, then 10 a second; 256 notes waiting, 4 notes', 16 envelopes' and 1 paid relayer's payloads under way, 1 of each per peer; per share key, notes lost in a week up to two for each weak share's worth of work, half of them at most for others (08, section 12a) | `lib/out_of_band/notes/book.rs`, `lib/out_of_band/ledger.rs` |
 | Block fetches | 16 in flight per peer, 10 s timeout; at most 1,000 blocks every peer failed, each asked of every peer again once a minute (08, section 5.3) | `lib/node/request_response_handler/block_fetcher/mod.rs` |
 
 A peer MUST bound every queue and buffer it keeps per peer and in total.
@@ -187,6 +216,10 @@ smaller ones, but it then drops traffic that reference nodes accept.
 - Shares that fail later checks (needing the parent or full validation)
   are dropped or marked invalid without disconnecting, since an honest
   peer can relay a share before validating it.
+- A peer at fault about out-of-band payloads (a note, request or offer with a bad signature,
+  bytes that are not the payload it announced, three payloads in a row
+  undelivered) stays connected. Its out-of-band messages are ignored for a
+  day ([08](08-sync-and-relay.md) section 12a.5).
 - Connections: 10 pending incoming and 10 pending outgoing, 128
   established incoming, 50 established outgoing, 2 per peer (sample
   configuration, `config.sample.toml`). Idle connections close after
@@ -218,6 +251,11 @@ and worth doing better in a new implementation:
 
 ### Still open
 
-- The load of the weak share worker and of a mainnet-size coinbase on a node
-  that serves a large public pool is not measured
+- The load of the weak share worker when every miner of a large public pool
+  finds weak shares at once, as on a new share chain, is not measured
   ([requirements.md](../../requirements.md), "Memory and CPU", lists what is).
+  One check costs 0.08 ms with 1,000 miners in the window and 1.0 ms with
+  10,000, and the reference node makes it once for each weak share, not again
+  in the share that carries it
+  ([network-sim.md](../../simulation/network-sim.md), "What a node pays to
+  check a share").

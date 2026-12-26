@@ -837,3 +837,75 @@ async fn refilled_peer_allowances_are_forgotten_first() {
     assert_eq!(state.allowances.len(), 1);
     assert!(state.allowances.contains_key(&newcomer));
 }
+
+/// Two distinct held weak shares sharing one proof-of-work hash keep the hash
+/// held until both leave.
+#[tokio::test]
+async fn holds_counts_distinct_weak_shares_with_the_same_pow_hash() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let (pool, _relay_rx) = WeakPool::new(chain_store_handle);
+    let parent = BlockHash::from_byte_array([1; 32]);
+    let first = pool_weak_share_on(parent, 1);
+    let mut second = first.clone();
+    second.coinbase_value = first.coinbase_value + 1;
+    let pow_hash = first.pow_hash();
+    assert_eq!(second.pow_hash(), pow_hash);
+    assert_ne!(first, second);
+
+    let held_at = now_millis();
+    pool.hold_for_retry(first, WeakShareSource::Local, held_at, Some(10));
+    pool.hold_for_retry(second, WeakShareSource::Local, held_at, Some(11));
+    assert_eq!(pool.held_len(), 2);
+    assert!(pool.holds(&pow_hash));
+
+    let released_one = pool.release_held(&HashMap::from([(parent, 10)]), 11);
+    assert_eq!(released_one.len(), 1);
+    assert_eq!(pool.held_len(), 1);
+    assert!(
+        pool.holds(&pow_hash),
+        "hash must stay held while the second weak share with it is still held"
+    );
+
+    let released_two = pool.release_held(&HashMap::from([(parent, 10)]), 12);
+    assert_eq!(released_two.len(), 1);
+    assert_eq!(pool.held_len(), 0);
+    assert!(
+        !pool.holds(&pow_hash),
+        "hash must stop being held after the last weak share with it leaves"
+    );
+    assert!(pool.lock().held_pow_counts.is_empty());
+}
+
+#[tokio::test]
+async fn holds_clears_after_expiry_and_after_eviction() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let (pool, _relay_rx) = WeakPool::new(chain_store_handle);
+    let expiring = pool_weak_share_on(BlockHash::from_byte_array([2; 32]), 1);
+    let expiring_hash = expiring.pow_hash();
+    pool.lock()
+        .hold(expiring, WeakShareSource::Local, 1_000, None);
+    assert!(pool.holds(&expiring_hash));
+
+    pool.lock().expire_held(1_000 + max_held_millis() + 1);
+    assert_eq!(pool.held_len(), 0);
+    assert!(!pool.holds(&expiring_hash), "expired share leaves holds");
+
+    let flooder = WeakShareSource::Peer(PeerId::random());
+    let evicted = pool_weak_share_on(BlockHash::from_byte_array([3; 32]), 0);
+    let evicted_hash = evicted.pow_hash();
+    pool.hold(evicted, flooder);
+    assert!(pool.holds(&evicted_hash));
+    for nonce in 1..=MAX_HELD_WEAK_SHARES as u32 {
+        let mut parent = [0u8; 32];
+        parent[..4].copy_from_slice(&nonce.to_le_bytes());
+        pool.hold(
+            pool_weak_share_on(BlockHash::from_byte_array(parent), nonce),
+            flooder,
+        );
+    }
+    assert_eq!(pool.held_len(), MAX_HELD_WEAK_SHARES);
+    assert!(!pool.holds(&evicted_hash), "evicted share leaves holds");
+    let state = pool.lock();
+    assert!(!state.held_pow_counts.contains_key(&evicted_hash));
+    assert_eq!(state.held_pow_counts.len(), MAX_HELD_WEAK_SHARES);
+}

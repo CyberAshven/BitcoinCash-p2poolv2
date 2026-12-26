@@ -42,6 +42,7 @@
 //! as Bitcoin Core uses port 0 for I2P.
 
 use super::SwarmSend;
+use super::address_filter::{forward_target_ip, main_listen_address};
 use super::onion::base32_lower;
 use crate::config::{Config, PeerNetwork};
 use base64::Engine;
@@ -57,7 +58,7 @@ use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::hash::BuildHasher;
 use std::io::{self, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
@@ -351,19 +352,17 @@ impl I2pService {
             info!("i2p_sam: onlynet leaves i2p out, so the node opens no I2P session");
             return None;
         }
-        let target = if network.listen_i2p && !network.listen_address.is_empty() {
-            match listen_ip(&network.listen_address) {
+        let target = match main_listen_address(&network.listen_address) {
+            Some(listen_address) if network.listen_i2p => match forward_target_ip(listen_address) {
                 Some(ip) => Some(SocketAddr::new(ip, 0)),
                 None => {
                     warn!(
-                        "listen_i2p: listen_address {} has no IP address for the I2P router to forward to; dialing I2P peers only",
-                        network.listen_address
+                        "listen_i2p: listen_address {listen_address} has no IP address for the I2P router to forward to; dialing I2P peers only"
                     );
                     None
                 }
-            }
-        } else {
-            None
+            },
+            _ => None,
         };
         Some(Self {
             sam,
@@ -374,19 +373,6 @@ impl I2pService {
             target,
             saved_key_wait: SAVED_KEY_WAIT,
         })
-    }
-}
-
-/// The IP of a listen address for a router or Tor to forward to: the
-/// loopback address for an unspecified one.
-pub(crate) fn listen_ip(listen_address: &str) -> Option<IpAddr> {
-    let address = listen_address.parse::<Multiaddr>().ok()?;
-    match address.iter().next()? {
-        Protocol::Ip4(ip) if ip.is_unspecified() => Some(IpAddr::V4(Ipv4Addr::LOCALHOST)),
-        Protocol::Ip4(ip) => Some(IpAddr::V4(ip)),
-        Protocol::Ip6(ip) if ip.is_unspecified() => Some(IpAddr::V6(Ipv6Addr::LOCALHOST)),
-        Protocol::Ip6(ip) => Some(IpAddr::V6(ip)),
-        _ => None,
     }
 }
 

@@ -23,6 +23,12 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 filter = 'package(p2poolv2_tests) and test(found_block_verifier_regtest_test::)'
 slow-timeout = { period = "30s", terminate-after = 8 }
 
+# Fills a 32 MB block with 146,779 transactions in a release build, ignored by
+# default: about 7 seconds on a desktop. Allow it two minutes on a CI runner.
+[[profile.default.overrides]]
+filter = 'package(p2poolv2_tests) and test(full_32_mb_block)'
+slow-timeout = { period = "30s", terminate-after = 4 }
+
 # Explicitly selected only for the ignored PHOTON feasibility stress tests.
 [profile.photon-heavy]
 slow-timeout = { period = "60s", terminate-after = 60 }

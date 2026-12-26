@@ -161,6 +161,20 @@ pub fn with_commas(value: u64) -> String {
     formatted
 }
 
+/// An amount of satoshis, e.g. `12,345 sats`; in BCH from a hundredth of
+/// one, e.g. `0.0125 BCH`.
+pub fn sats(amount: u64) -> String {
+    match amount {
+        1 => "1 sat".to_string(),
+        0..=999_999 => format!("{} sats", with_commas(amount)),
+        _ => {
+            let coins = format!("{}.{:08}", amount / 100_000_000, amount % 100_000_000);
+            let coins = coins.trim_end_matches('0').trim_end_matches('.');
+            format!("{coins} BCH")
+        }
+    }
+}
+
 /// `value` cut to at most `max_len` characters by keeping its head and tail
 /// around `...`, as hashes and addresses are shown.
 pub fn short(value: &str, max_len: usize) -> String {
@@ -329,6 +343,19 @@ mod tests {
         assert_eq!(with_commas(0), "0");
         assert_eq!(with_commas(999), "999");
         assert_eq!(with_commas(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn test_sats_below_a_hundredth_of_a_coin() {
+        assert_eq!(sats(1), "1 sat");
+        assert_eq!(sats(999_999), "999,999 sats");
+    }
+
+    #[test]
+    fn test_sats_from_a_hundredth_of_a_coin() {
+        assert_eq!(sats(1_000_000), "0.01 BCH");
+        assert_eq!(sats(1_250_000), "0.0125 BCH");
+        assert_eq!(sats(200_000_000), "2 BCH");
     }
 
     #[test]

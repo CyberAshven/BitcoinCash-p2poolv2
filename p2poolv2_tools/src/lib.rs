@@ -10,6 +10,7 @@
 //! maps every old script to its replacement.
 
 pub mod ansi;
+pub mod asic_split;
 pub mod cargo_build;
 pub mod diagnose;
 pub mod donate_qr;
@@ -20,6 +21,8 @@ pub mod log_time;
 pub mod mock_bitcoind;
 pub mod node_api;
 pub mod nostr_relay;
+#[cfg(feature = "out-of-band-lab")]
+pub mod out_of_band_lab;
 pub mod process;
 pub mod repo;
 pub mod seeded;

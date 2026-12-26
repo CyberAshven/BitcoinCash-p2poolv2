@@ -21,7 +21,7 @@ different source, already in this book.
 | `getting_started.adoc` | [Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md) | No public node (upstream points to its testnet4 node). |
 | `why_p2poolv2.adoc` | [Why P2Poolv2](why-p2poolv2.md) | Block space, fees, SegWit, Lightning, covenants, coinbase size. |
 | `requirements.adoc` | [Requirements](requirements.md), "Design requirements" | This fork's status on each. |
-| `p2p_network_of_miners.adoc` | [P2P network of miners](p2p-network.md) | One share chain per network, rule tags, no DNS seeds. |
+| `p2p_network_of_miners.adoc` | [P2P network of miners](p2p-network.md) | One share chain per network, rule tags, and Tor, I2P, Yggdrasil, Nostr and Freedom Names beside IP and DNS. |
 | `node_components.adoc` | [Node components](node-components.md) | BCHN or a Template Provider for bitcoind. |
 | `stratum.adoc` | [Stratum server and vardiff](stratum.md) | Miner options on [Miner options](miner-options.md). |
 | `pool_difficulty_adjustment.adoc` | [Stratum server and vardiff](stratum.md), "The pool difficulty" | ASERT ([Share difficulty: ASERT](difficulty_adjustment/asert.md)). |
@@ -77,6 +77,11 @@ that commit:
 | `docs/architecture/pruning.md` | [Pruning](architecture/pruning.md) | Script history and its compaction filter; on Bitcoin Cash the script history window is `BCH_PAYOUT_DEPTH`. |
 | `docs/architecture/store-schema.md` | [Store schema](architecture/store-schema.md) | The `ScriptHistory` column family. |
 | `docs/testnet5.md` | not ported | A Bitcoin test network; upstream's `Chain` config type for it collides with this fork's `chain` setting. |
+
+Since then single commits are taken with `git cherry-pick -x`, and the pull
+request of each port lists what was left out and why. The last one compared
+upstream up to `611dd5c6` (v0.21.0 and one fix after it) on 2026-12-25, so the
+next one starts there.
 
 The Electrum crate's `README.adoc` came with the code. Shell scripts upstream
 changed under `load-tests/sim/` stay deleted here; their changes (the

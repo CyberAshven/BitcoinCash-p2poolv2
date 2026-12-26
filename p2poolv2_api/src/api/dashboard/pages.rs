@@ -12,14 +12,17 @@
 //! pauses it, and chart tooltips are hit zones with styled tips plus SVG titles.
 //! Every value is escaped by maud.
 
+pub(crate) mod out_of_band;
+
 use super::ShareSeriesItem;
 use super::assets;
 use super::chart::{ChartBlock, Series, line_chart, line_chart_with};
 use super::history::Sample;
 use crate::api::endpoints::miner::{MinerResponse, MinerShare};
 use crate::api::endpoints::share::ShareLookupOutput;
-use bitcoin::{BlockHash, CompactTarget, Target};
+use bitcoin::{Amount, BlockHash, CompactTarget, Denomination, Target};
 use maud::{DOCTYPE, Html, html};
+use out_of_band::ExtraFees;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
 use p2poolv2_lib::node::upgrade_watch::{UpgradeStage, UpgradeStatus};
@@ -92,6 +95,15 @@ impl Auto {
         match auto {
             Some("off") => Auto::Off,
             _ => Auto::On,
+        }
+    }
+
+    /// Seconds until the overview reloads itself, or the error page shown in
+    /// its place; none while auto is off.
+    pub(crate) fn refresh_seconds(self) -> Option<u32> {
+        match self {
+            Auto::On => Some(OVERVIEW_REFRESH_SECONDS),
+            Auto::Off => None,
         }
     }
 }
@@ -212,7 +224,7 @@ pub(crate) struct Site {
     /// The short name in the header badge, for example "chipnet".
     pub(crate) badge: String,
     /// Whether the node has an API login, so the header offers the Admin
-    /// button that leads to `/dashboard/signin`.
+    /// button that leads to `/signin`.
     pub(crate) auth: bool,
     /// The port the stratum V2 endpoint listens on, or `None` when the node
     /// runs without SV2; the help page then prints a placeholder.
@@ -321,6 +333,8 @@ pub(crate) struct FoundBlockRow {
 pub(crate) struct Overview {
     pub(crate) site: Site,
     pub(crate) now: u64,
+    /// What out-of-band transactions bring in; none when the service is off.
+    pub(crate) extra_fees: Option<ExtraFees>,
     pub(crate) tip_height: Option<u32>,
     pub(crate) pool_hashrate: Option<f64>,
     pub(crate) local_hashrate: Option<f64>,
@@ -628,6 +642,34 @@ pub(crate) fn fmt_duration(secs: u64) -> String {
         60..=3_599 => format!("{} min", secs / 60),
         3_600..=86_399 => format!("{}h {:02}m", secs / 3_600, secs % 3_600 / 60),
         _ => format!("{}d {:02}h", secs / 86_400, secs % 86_400 / 3_600),
+    }
+}
+
+/// A whole number with a comma between thousands: 1,234,567.
+pub(crate) fn fmt_count(count: u64) -> String {
+    let digits = count.to_string();
+    let mut text = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.char_indices() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+/// From this many satoshis on an amount reads better in coins.
+const LEAST_SHOWN_IN_COINS: u64 = 1_000_000;
+
+/// An amount of satoshis, exact: "12,345 sats", "0.0125 BCH".
+pub(crate) fn fmt_sats(sats: u64) -> String {
+    match sats {
+        1 => "1 sat".to_string(),
+        _ if sats < LEAST_SHOWN_IN_COINS => format!("{} sats", fmt_count(sats)),
+        _ => format!(
+            "{} BCH",
+            Amount::from_sat(sats).display_in(Denomination::Bitcoin)
+        ),
     }
 }
 
@@ -1154,7 +1196,7 @@ pub(crate) fn layout(
                             }
                             @if site.auth {
                                 li {
-                                    a.outline.header-btn role="button" href="/dashboard/signin"
+                                    a.outline.header-btn role="button" href="/signin"
                                         title="Sign in to the node's own routes" { "Admin" }
                                 }
                             }
@@ -1515,6 +1557,7 @@ pub(crate) fn overview(view: &Overview) -> Html {
                 div.panel-more { a href="/dashboard/blocks" { "All found blocks →" } }
             }
         }
+        @if let Some(extra_fees) = &view.extra_fees { (out_of_band::overview_panel(extra_fees)) }
         div.panel {
             h2 {
                 "Shares"
@@ -1585,13 +1628,12 @@ pub(crate) fn overview(view: &Overview) -> Html {
             }
         }
     };
-    let refresh = matches!(view.auto, Auto::On).then_some(OVERVIEW_REFRESH_SECONDS);
     layout(
         &view.site,
         "Dashboard",
         Tab::Dashboard,
         &[],
-        refresh,
+        view.auto.refresh_seconds(),
         Some(view.auto),
         Some(view.range_key),
         &series_arg,
@@ -2237,6 +2279,7 @@ pub(crate) fn help(site: &Site, host: &str) -> Html {
                     li { a href="/dashboard/blocks" { "Blocks" } ": every block the pool found." }
                     li { a href="/dashboard/miners" { "Miners" } ": the miners on this node and their workers." }
                     li { a href="/dashboard/peers" { "Peers" } ": the peers connected to this node, longest uptime first." }
+                    li { a href=(super::out_of_band::PAGE) { (out_of_band::TITLE) } ": send a transaction that nodes do not pass on to the miners of the pool." }
                     li { "Search: a payout or share chain address opens the miner, a share hash opens the share." }
                 }
             }
@@ -2250,8 +2293,8 @@ pub(crate) fn help(site: &Site, host: &str) -> Html {
                     li { code { "/hashrate" } ", " code { "/found_blocks" } ", " code { "/miners" } ", " code { "/network" }
                         ", " code { "/peers" } }
                     li { code { "/metrics" } " (Prometheus), " code { "/blocked_ips" }
-                        ", " code { "/jd_prepare" } " and " code { "/share_transaction" }
-                        ": always behind the API login" }
+                        ", " code { "/jd_prepare" } ", " code { "/share_transaction" }
+                        " and " code { "/out_of_band" } ": always behind the API login" }
                 }
             }
             div.help-section {
@@ -2264,7 +2307,7 @@ pub(crate) fn help(site: &Site, host: &str) -> Html {
             div.help-section {
                 h3 { "Admin sign in and out" }
                 p {
-                    "The Admin button in the header opens " code { "/dashboard/signin" }
+                    "The Admin button in the header opens " code { "/signin" }
                     ". Your browser asks for the API login; the page then lists what that login unlocks."
                 }
                 p {
@@ -2302,6 +2345,8 @@ pub(crate) fn signin(site: &Site) -> Html {
                     li { code { "/blocked_ips" } ": read, block and unblock peer IPs." }
                     li { code { "/jd_prepare" } " and " code { "/share_transaction" }
                         ": the node's own controls, by POST." }
+                    li { a href=(super::out_of_band::FORM) { (out_of_band::TITLE) }
+                        ": send a transaction that nodes do not pass on." }
                 }
                 p {
                     "With the login, the " a href="/dashboard/peers" { "Peers" } " page also shows "
@@ -2331,8 +2376,9 @@ pub(crate) fn signin(site: &Site) -> Html {
     )
 }
 
-/// A page for a request the dashboard could not answer.
-pub(crate) fn error(site: &Site, message: &str) -> Html {
+/// A page for a request the dashboard could not answer, which reloads
+/// itself after `refresh` seconds if it stands in for a page that does.
+pub(crate) fn error(site: &Site, message: &str, refresh: Option<u32>) -> Html {
     let body = html! {
         div.toast role="alert" { (message) }
         div.panel {
@@ -2346,7 +2392,7 @@ pub(crate) fn error(site: &Site, message: &str) -> Html {
         "Not available",
         Tab::None,
         &[dashboard_crumb(), Crumb::here("Not available")],
-        None,
+        refresh,
         None,
         None,
         "",
@@ -2362,7 +2408,7 @@ mod tests {
         BitcoinHeaderOutput, WeakCreditGroupOutput, WeakShareOutput, WeakSummaryOutput,
     };
 
-    fn site() -> Site {
+    pub(super) fn site() -> Site {
         Site {
             network: "Bitcoin Cash chipnet".to_string(),
             badge: "chipnet".to_string(),
@@ -2438,6 +2484,7 @@ mod tests {
         Overview {
             site: site(),
             now: 1_000,
+            extra_fees: None,
             tip_height: None,
             pool_hashrate: None,
             local_hashrate: None,
@@ -2761,6 +2808,23 @@ mod tests {
     }
 
     #[test]
+    fn counts_have_a_comma_between_thousands() {
+        assert_eq!(fmt_count(0), "0");
+        assert_eq!(fmt_count(999), "999");
+        assert_eq!(fmt_count(1_000), "1,000");
+        assert_eq!(fmt_count(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn amounts_are_exact_in_sats_and_from_a_million_on_in_coins() {
+        assert_eq!(fmt_sats(0), "0 sats");
+        assert_eq!(fmt_sats(1), "1 sat");
+        assert_eq!(fmt_sats(999_999), "999,999 sats");
+        assert_eq!(fmt_sats(1_000_000), "0.01 BCH");
+        assert_eq!(fmt_sats(1_000_001), "0.01000001 BCH");
+    }
+
+    #[test]
     fn long_hashes_are_shortened() {
         assert_eq!(short("abc"), "abc");
         let hash = "00000000000cb752459c2b08e1955e5f33252b0207b1c7b5b2f069d5254b9025";
@@ -2834,7 +2898,7 @@ mod tests {
         ));
         assert!(page.contains("aria-label=\"breadcrumb\""));
         assert!(page.contains("action=\"/dashboard/search\""));
-        assert!(page.contains("href=\"/dashboard/signin\""));
+        assert!(page.contains("href=\"/signin\""));
         assert!(page.contains(">Admin</a>"));
         assert!(page.contains(&assets::href("dashboard.css")));
     }
@@ -2859,7 +2923,7 @@ mod tests {
             html! { p { "hi" } },
         )
         .into_string();
-        assert!(!page.contains("/dashboard/signin"));
+        assert!(!page.contains("/signin"));
         assert!(!page.contains(">Admin</a>"));
     }
 
@@ -2878,7 +2942,7 @@ mod tests {
     fn the_help_page_explains_signing_in_and_out() {
         let page = help(&site(), "pool.example.org").into_string();
         assert!(!page.contains("<script"));
-        assert!(page.contains("/dashboard/signin"));
+        assert!(page.contains("/signin"));
         assert!(page.contains("wrong password"));
     }
 

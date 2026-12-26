@@ -2,8 +2,10 @@
 //
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use crate::api::error::ApiError;
 use crate::api::server::{AppState, WebOptions};
 use axum::{
+    Extension,
     extract::{Request, State},
     http::{HeaderMap, StatusCode, header},
     middleware::Next,
@@ -76,21 +78,19 @@ fn validate_password(password: &str, stored_token: &str) -> bool {
         .into()
 }
 
-/// Whether a request may see the IP address and port of each connected
-/// peer, in `/peers` and on the dashboard.
+/// Whether a request comes from the node's operator, who sees what other
+/// readers of a public node do not: the IP address and port of each
+/// connected peer, in `/peers` and on the dashboard, and the form that sends
+/// a transaction to the pool.
 ///
-/// A node that is not public serves those routes behind [`auth_middleware`],
+/// A node that is not public serves its pages behind [`auth_middleware`],
 /// beside `/blocked_ips`: a request that reaches them carries the node's
 /// login, or the node has none and treats every caller as its operator. A
 /// public node serves them to anyone, so there only a request carrying the
-/// configured login as Basic credentials sees the addresses, and with no
-/// login configured no request does. The caller's own address is not
+/// configured login as Basic credentials is the operator's, and with no
+/// login configured no request is. The caller's own address is not
 /// consulted: behind a reverse proxy every visitor arrives from loopback.
-pub(crate) fn shows_peer_addresses(
-    state: &AppState,
-    web: &WebOptions,
-    headers: &HeaderMap,
-) -> bool {
+pub(crate) fn is_operator(state: &AppState, web: &WebOptions, headers: &HeaderMap) -> bool {
     if !web.public {
         return true;
     }
@@ -136,4 +136,23 @@ pub(crate) async fn auth_middleware(
             Err(StatusCode::UNAUTHORIZED)
         }
     }
+}
+
+/// Lets only the node's operator through ([`is_operator`]) to the node's own
+/// routes, before the body of the request is read. It stands behind
+/// [`auth_middleware`], which lets everyone through while no login is
+/// configured: on a public node that is anyone on the internet.
+pub(crate) async fn operator_middleware(
+    State(state): State<Arc<AppState>>,
+    Extension(web): Extension<WebOptions>,
+    headers: HeaderMap,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if is_operator(&state, &web, &headers) {
+        return Ok(next.run(request).await);
+    }
+    Err(ApiError::Forbidden(
+        "This public node has no login, so nobody can show that it is theirs. To use this route, its operator sets auth_user and auth_token under [api] (p2poolv2_cli gen-auth), or turns public_dashboard off.".to_string(),
+    ))
 }

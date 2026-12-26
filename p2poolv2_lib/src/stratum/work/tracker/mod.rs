@@ -9,12 +9,16 @@ use crate::accounting::payout::payout_tree::PayoutTree;
 use crate::shares::share_block::ShareTransaction;
 use crate::shares::share_commitment::ShareCommitment;
 use crate::shares::weak::WeakShare;
+use crate::stratum::work::gbt::compute_merkle_root_from_branches;
 use crate::stratum::work::tracker::coinbase2::Coinbase2;
 use bitcoin::BlockHash;
 use bitcoin::Target;
+use bitcoin::hashes::{Hash, HashEngine};
 use bitcoin::pow::CompactTarget;
+use bitcoin::{TxMerkleNode, Txid};
 use dashmap::DashMap;
-use std::collections::HashSet;
+use hex::FromHexError;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use tracing::debug;
@@ -82,13 +86,38 @@ pub struct JobDetails {
     /// empty on Bitcoin and for declared jobs.
     pub weak_shares: Arc<[WeakShare]>,
     /// The weak target of a Bitcoin Cash job at the minimum
-    /// (`shares::weak::parent_weak_target`): a submission meeting it but not
-    /// the share target becomes a weak share. `None` for heavier jobs,
-    /// declared jobs and on Bitcoin.
+    /// (`shares::weak::parent_weak_target`), as every declared job is: a
+    /// submission meeting it but not the share target becomes a weak share.
+    /// `None` for heavier jobs and on Bitcoin.
     pub weak_target: Option<Target>,
 }
 
 impl JobDetails {
+    /// The merkle root a miner hashes on this job with its extranonce.
+    ///
+    /// The coinbase is hashed as its parts lie in the job, without putting it
+    /// together or reading it as a transaction. A pool pays thousands of
+    /// miners in it, and every job of every channel needs this, as does every
+    /// share of an extended channel.
+    pub(crate) fn merkle_root(
+        &self,
+        enonce1_hex: &str,
+        enonce2: &[u8],
+    ) -> Result<TxMerkleNode, FromHexError> {
+        let mut coinbase = Txid::engine();
+        coinbase.input(&hex::decode(&self.coinbase1)?);
+        coinbase.input(&hex::decode(enonce1_hex)?);
+        coinbase.input(enonce2);
+        let [own_head, payouts, own_tail] = self.coinbase2.parts()?;
+        coinbase.input(&own_head);
+        coinbase.input(&payouts);
+        coinbase.input(&own_tail);
+        Ok(compute_merkle_root_from_branches(
+            Txid::from_engine(coinbase),
+            &self.template_merkle_branches,
+        ))
+    }
+
     /// Whether a header hash found on this job is worth anything whatever
     /// the miner's own difficulty: it meets the network target `bits`, the
     /// share target or the weak target, or wins one of the job's tokens.
@@ -145,6 +174,23 @@ impl Drop for HeldJob {
     }
 }
 
+/// The size of the pool's coinbase, which the notifier learns for each
+/// template and whoever fills the next one leaves room for. Clones share it.
+#[derive(Debug, Clone, Default)]
+pub struct CoinbaseSize(Arc<AtomicU64>);
+
+impl CoinbaseSize {
+    /// Bytes of the largest coinbase in the newest jobs, 0 before the first.
+    pub fn get(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// It takes `bytes` now.
+    pub fn set(&self, bytes: u64) {
+        self.0.store(bytes, Ordering::Relaxed);
+    }
+}
+
 /// Lock-free job tracker using DashMap for concurrent access.
 #[derive(Debug)]
 pub struct JobTracker {
@@ -177,6 +223,9 @@ pub struct JobTracker {
     share_chain_id: RwLock<Option<ShareChainId>>,
     /// Ids for jobs miners declare, apart from `latest_job_id`.
     declared_job_id: AtomicU64,
+    /// Refreshed on every notify build of a Bitcoin Cash template, also when
+    /// the coinbase is too large for it.
+    coinbase_size: CoinbaseSize,
 }
 
 impl JobTracker {
@@ -195,6 +244,7 @@ impl JobTracker {
             pool_target: RwLock::new(None),
             share_chain_id: RwLock::new(None),
             declared_job_id: AtomicU64::new(DECLARED_JOB_ID_BASE),
+            coinbase_size: CoinbaseSize::default(),
         }
     }
 
@@ -262,6 +312,11 @@ impl JobTracker {
     /// Get job details by job id
     pub fn get_job(&self, job_id: JobId) -> Option<JobDetails> {
         self.job_details.get(&job_id).map(|r| r.clone())
+    }
+
+    /// The size of the coinbase in the newest jobs.
+    pub fn coinbase_size(&self) -> &CoinbaseSize {
+        &self.coinbase_size
     }
 
     /// Record the newest block template's `bits`.
@@ -393,6 +448,37 @@ impl JobTracker {
             keep
         });
 
+        before_count - self.job_details.len()
+    }
+
+    /// Forget every job whose template holds one of `txids`, and return how
+    /// many were forgotten. The service drops a held out-of-band
+    /// transaction once a coin it spends is spent in public; clean jobs
+    /// replace the work, but a rig that ignores them could still find a
+    /// block on an old job, and a block found on any job this tracker
+    /// still holds is submitted. A share for a forgotten job is refused as
+    /// stale.
+    pub fn forget_jobs_holding(&self, txids: &[bitcoin::Txid]) -> usize {
+        if txids.is_empty() {
+            return 0;
+        }
+        let wanted: HashSet<String> = txids.iter().map(|txid| txid.to_string()).collect();
+        // Every miner's job on a template shares it, so each is read once.
+        let mut templates: HashMap<*const BlockTemplate, (Arc<BlockTemplate>, bool)> =
+            HashMap::new();
+        let before_count = self.job_details.len();
+        self.job_details.retain(|job_id, details| {
+            let template = &details.blocktemplate;
+            let (_, holds_one) = templates.entry(Arc::as_ptr(template)).or_insert_with(|| {
+                let mut transactions = template.transactions.iter();
+                let holds_one = transactions.any(|held| wanted.contains(&held.txid));
+                (Arc::clone(template), holds_one)
+            });
+            if *holds_one {
+                self.job_shares.remove(job_id);
+            }
+            !*holds_one
+        });
         before_count - self.job_details.len()
     }
 
@@ -736,6 +822,111 @@ mod tests {
         // Verify job was removed
         let result = tracker.get_job(job_id);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn forgetting_a_txid_forgets_only_the_jobs_holding_it() {
+        use bitcoin::hashes::Hash as _;
+        let template_str = include_str!(
+            "../../../../../p2poolv2_tests/test_data/gbt/signet/gbt-no-transactions.json"
+        );
+        let plain: BlockTemplate = serde_json::from_str(template_str).unwrap();
+        let dropped: bitcoin::Txid =
+            "0101010101010101010101010101010101010101010101010101010101010101"
+                .parse()
+                .unwrap();
+        let kept: bitcoin::Txid =
+            "0202020202020202020202020202020202020202020202020202020202020202"
+                .parse()
+                .unwrap();
+        let holding = |txid: bitcoin::Txid| {
+            let mut template = plain.clone();
+            template
+                .transactions
+                .push(crate::stratum::work::block_template::TemplateTransaction {
+                    data: String::new(),
+                    txid: txid.to_string(),
+                    hash: txid.to_string(),
+                    depends: Vec::new(),
+                    fee: 0,
+                    sigops: 0,
+                    weight: 0,
+                });
+            Arc::new(template)
+        };
+        let tracker = JobTracker::new();
+        for (job_id, template) in [
+            (JobId(1), holding(dropped)),
+            (JobId(2), holding(kept)),
+            (JobId(3), Arc::new(plain.clone())),
+            (JobId(4), holding(dropped)),
+        ] {
+            tracker.insert_job(
+                template,
+                String::new(),
+                String::new(),
+                None,
+                TEST_COINBASE_NSECS,
+                vec![],
+                job_id,
+            );
+        }
+        assert_eq!(tracker.forget_jobs_holding(&[]), 0);
+        assert_eq!(tracker.forget_jobs_holding(&[dropped]), 2);
+        assert!(tracker.get_job(JobId(1)).is_none());
+        assert!(tracker.get_job(JobId(4)).is_none());
+        assert!(!tracker.add_share(JobId(1), bitcoin::BlockHash::all_zeros()));
+        assert!(tracker.get_job(JobId(2)).is_some());
+        assert!(tracker.get_job(JobId(3)).is_some());
+        assert_eq!(tracker.forget_jobs_holding(&[dropped]), 0);
+    }
+
+    #[test]
+    fn a_clone_of_the_coinbase_size_follows_it() {
+        let tracker = JobTracker::new();
+        let clone = tracker.coinbase_size().clone();
+        assert_eq!(clone.get(), 0);
+        tracker.coinbase_size().set(2_370);
+        assert_eq!(clone.get(), 2_370);
+    }
+
+    /// Miners' jobs on one template go or stay together, whatever other
+    /// template the jobs between them are on.
+    #[test]
+    fn jobs_that_share_a_template_are_forgotten_together() {
+        let plain: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../../p2poolv2_tests/test_data/gbt/signet/gbt-no-transactions.json"
+        ))
+        .unwrap();
+        let held = crate::test_utils::bch_template_transaction(1);
+        let mut holding = plain.clone();
+        holding.transactions.push(held.clone());
+        // The first two hold it, each a template of its own.
+        let templates = [holding.clone(), holding, plain].map(Arc::new);
+        let tracker = JobTracker::new();
+        for job_id in 0..30 {
+            tracker.insert_job(
+                Arc::clone(&templates[job_id % 3]),
+                String::new(),
+                String::new(),
+                None,
+                TEST_COINBASE_NSECS,
+                vec![],
+                JobId(job_id as u64),
+            );
+        }
+        assert_eq!(
+            tracker.forget_jobs_holding(&[held.txid.parse().unwrap()]),
+            20
+        );
+        for job_id in 0..30 {
+            let is_kept = tracker.get_job(JobId(job_id)).is_some();
+            assert_eq!(is_kept, job_id % 3 == 2, "{job_id}");
+        }
+        assert_eq!(
+            templates.map(|template| Arc::strong_count(&template)),
+            [1, 1, 11]
+        );
     }
 
     #[test]

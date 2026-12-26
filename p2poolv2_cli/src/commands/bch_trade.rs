@@ -20,9 +20,7 @@
 use bitcoin::consensus::encode::{deserialize_hex, serialize_hex};
 use bitcoin::hashes::Hash;
 use bitcoin::hex::{DisplayHex, FromHex};
-use bitcoin::{
-    Amount, NetworkKind, OutPoint, PrivateKey, PubkeyHash, ScriptBuf, Transaction, Txid,
-};
+use bitcoin::{Amount, OutPoint, PubkeyHash, ScriptBuf, Transaction, Txid};
 use clap::{Args, Subcommand, ValueEnum};
 use p2poolv2_lib::address::bch_share::{self, encode_p2sh32_cashaddr};
 use p2poolv2_lib::config::{BitcoinCashNetwork, Chain, parse_payout_address};
@@ -529,28 +527,15 @@ fn address_text(chain: ChainArgs, hash: &[u8; 20]) -> String {
 }
 
 /// Read a WIF key from `file`, or from a hidden prompt.
-fn read_key(file: Option<&Path>, network: BitcoinCashNetwork) -> Result<TradeKey, Box<dyn Error>> {
+pub(super) fn read_key(
+    file: Option<&Path>,
+    network: BitcoinCashNetwork,
+) -> Result<TradeKey, Box<dyn Error>> {
     let text = match file {
         Some(path) => std::fs::read_to_string(path)?,
         None => rpassword::prompt_password("WIF private key: ")?,
     };
-    parse_key(&text, network)
-}
-
-/// Parse a WIF key and require its network kind to match `network`.
-fn parse_key(text: &str, network: BitcoinCashNetwork) -> Result<TradeKey, Box<dyn Error>> {
-    let private_key =
-        PrivateKey::from_wif(text.trim()).map_err(|_| "the key is not a WIF private key")?;
-    let expected = match network {
-        BitcoinCashNetwork::Mainnet => NetworkKind::Main,
-        BitcoinCashNetwork::Chipnet
-        | BitcoinCashNetwork::Regtest
-        | BitcoinCashNetwork::Scalenet => NetworkKind::Test,
-    };
-    if private_key.network != expected {
-        return Err("the WIF key is for another network".into());
-    }
-    Ok(TradeKey::new(private_key))
+    Ok(TradeKey::from_wif(&text, network)?)
 }
 
 /// Read a 32-byte secret in hex from `file`, or from a hidden prompt.
@@ -570,6 +555,7 @@ fn parse_secret(text: &str) -> Result<[u8; SECRET_LENGTH], Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bitcoin::{NetworkKind, PrivateKey};
     use p2poolv2_lib::shares::bch_script::{verify_outputs, verify_transaction};
 
     /// Fixed test keys, spelled out so no test generates one.
@@ -685,12 +671,16 @@ mod tests {
     }
 
     #[test]
-    fn a_wif_key_for_another_network_is_refused() {
+    fn a_wif_file_for_another_network_is_refused() {
         let wif = PrivateKey::from_slice(&SELLER_SECRET_KEY, NetworkKind::Test)
             .unwrap()
             .to_wif();
-        assert!(parse_key(&wif, BitcoinCashNetwork::Chipnet).is_ok());
-        let error = parse_key(&wif, BitcoinCashNetwork::Mainnet).err().unwrap();
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), format!("{wif}\n")).unwrap();
+        assert!(read_key(Some(file.path()), BitcoinCashNetwork::Chipnet).is_ok());
+        let error = read_key(Some(file.path()), BitcoinCashNetwork::Mainnet)
+            .err()
+            .unwrap();
         assert!(error.to_string().contains("another network"), "{error}");
     }
 

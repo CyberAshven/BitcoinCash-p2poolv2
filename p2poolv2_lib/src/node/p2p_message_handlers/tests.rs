@@ -1,10 +1,10 @@
 use super::*;
-use crate::config::Chain;
+use crate::config::{BitcoinCashNetwork, Chain};
 use crate::node::SwarmSend;
 use crate::node::messages::{GetShareHeaders, InventoryMessage};
 use crate::node::organise_worker::create_candidate_changed_signal;
 use crate::node::p2p_message_handlers::receivers::block_receiver::{
-    BlockReceiverEvent, create_block_receiver_channel,
+    BlockReceiver, BlockReceiverEvent, ReceiveOutcome, create_block_receiver_channel,
 };
 use crate::node::request_response_handler::block_fetcher::BlockFetcherHandle;
 use crate::node::request_response_handler::block_fetcher::create_block_fetcher_channel;
@@ -13,16 +13,21 @@ use crate::node::validation_worker::ValidationSender;
 use crate::node::validation_worker::create_validation_channel;
 #[mockall_double::double]
 use crate::pool_difficulty::PoolDifficulty;
+use crate::shares::bch_asert::tests::{MAINNET_PAIRS, header};
+use crate::shares::bch_headers::{BchHeaderRules, KnownBchHeader};
 #[mockall_double::double]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::shares::share_block::Txids;
 use crate::shares::validation::{
     DefaultShareValidator, MAX_FUTURE_TIME_SECS, MockDefaultShareValidator, ValidationError,
 };
+use crate::shares::weak::PrunedWeakShares;
+use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::test_utils::setup_header_chain_validation_mocks;
 use crate::test_utils::share_header_batch_with_empty_branches;
 use crate::test_utils::{
-    TestShareBlockBuilder, test_coinbase_transaction, valid_share_block_from_fixture,
+    TestShareBlockBuilder, test_coinbase_transaction, test_weak_share_on,
+    valid_share_block_from_fixture,
 };
 use crate::utils::time_provider::{TestTimeProvider, TimeProvider};
 use bitcoin::hashes::Hash as _;
@@ -90,6 +95,7 @@ async fn test_handle_request_getheaders() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -147,6 +153,7 @@ async fn test_handle_get_share_blocks() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -209,6 +216,7 @@ async fn test_handle_request_inventory_for_blocks() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -265,6 +273,7 @@ async fn test_handle_request_inventory_for_txns() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -304,6 +313,7 @@ async fn test_handle_request_not_found_is_acked() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -341,6 +351,7 @@ async fn test_handle_request_not_found_ack_fails_on_a_closed_swarm_channel() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     assert!(handle_request(ctx).await.is_err());
@@ -385,6 +396,7 @@ async fn test_handle_request_get_data_for_block_confirmed() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -434,6 +446,7 @@ async fn test_handle_request_get_data_for_block_not_found() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -478,6 +491,7 @@ async fn test_handle_request_get_data_for_txn_answers_not_found() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -514,6 +528,7 @@ async fn test_handle_request_get_data_for_txn_fails_on_a_closed_swarm_channel() 
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     assert!(handle_request(ctx).await.is_err());
@@ -545,6 +560,7 @@ async fn test_handle_request_transaction() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -592,6 +608,7 @@ async fn test_handle_request_share_headers() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -637,6 +654,7 @@ async fn test_handle_request_share_block_sends_ack_and_processes() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -704,6 +722,7 @@ async fn test_handle_request_share_block_missing_parent_sends_getheaders() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     };
 
     let result = handle_request(ctx).await;
@@ -777,7 +796,7 @@ async fn test_a_peer_relaying_a_share_whose_header_checks_out_is_kept_one_failin
         if let Some(BlockReceiverEvent::ShareBlockReceived { result_tx, .. }) =
             block_receiver_rx.recv().await
         {
-            let _ = result_tx.send(Ok(()));
+            let _ = result_tx.send(Ok(ReceiveOutcome::Settled));
         }
     });
 
@@ -795,6 +814,7 @@ async fn test_a_peer_relaying_a_share_whose_header_checks_out_is_kept_one_failin
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     })
     .await;
 
@@ -839,6 +859,7 @@ async fn test_a_peer_relaying_a_share_whose_header_checks_out_is_kept_one_failin
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     })
     .await;
 
@@ -901,6 +922,7 @@ async fn test_a_peer_pushing_a_sound_share_121_seconds_ahead_is_kept() {
         share_transaction_pool: None,
         weak_share_tx: None,
         coinbase_rebuilder: None,
+        notes: None,
     })
     .await;
 
@@ -1029,9 +1051,9 @@ async fn test_handle_response_not_found_notifies_block_fetcher() {
 
     let event = block_fetcher_rx
         .try_recv()
-        .expect("Expected BlockNotFound event from NotFound handler");
+        .expect("Expected BlockNotDelivered event from NotFound handler");
     match event {
-        BlockFetcherEvent::BlockNotFound {
+        BlockFetcherEvent::BlockNotDelivered {
             blockhash,
             peer_id: answering_peer,
         } => {
@@ -1041,7 +1063,7 @@ async fn test_handle_response_not_found_notifies_block_fetcher() {
                 "the fetcher must know who had no body"
             );
         }
-        other => panic!("Expected BlockNotFound, got: {other}"),
+        other => panic!("Expected BlockNotDelivered, got: {other}"),
     }
 }
 
@@ -1104,6 +1126,360 @@ async fn test_a_not_found_answer_sends_the_block_request_to_another_peer() {
     assert!(fetcher_task.await.unwrap().is_ok());
 }
 
+/// A bad copy pushed by a peer that was never asked for the block does not
+/// end the fetch in flight to another: when the asked peer disconnects, the
+/// running block fetcher asks the next one.
+#[tokio::test]
+async fn test_a_bad_copy_from_a_peer_not_asked_does_not_end_the_fetch() {
+    let asked = libp2p::PeerId::random();
+    let other = libp2p::PeerId::random();
+    let pusher = libp2p::PeerId::random();
+    let share_block = TestShareBlockBuilder::new().build();
+    let block_hash = share_block.block_hash();
+    let (block_fetcher_handle, block_fetcher_rx) = create_block_fetcher_channel();
+    let (fetcher_swarm_tx, mut fetcher_swarm_rx) = mpsc::channel(32);
+    let fetcher_task = tokio::spawn(BlockFetcher::new(block_fetcher_rx, fetcher_swarm_tx).run());
+    block_fetcher_handle
+        .send(BlockFetcherEvent::PeersUpdated(vec![asked, other]))
+        .await
+        .unwrap();
+    block_fetcher_handle
+        .send(BlockFetcherEvent::FetchBlocks {
+            blockhashes: vec![block_hash],
+            peer_id: asked,
+            use_peer: true,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        fetcher_swarm_rx.recv().await,
+        Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(_)))) if peer == asked
+    ));
+
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle
+        .expect_share_block_exists()
+        .returning(|_| false);
+    let mut share_validator = MockDefaultShareValidator::default();
+    share_validator
+        .expect_validate_header_on_arrival()
+        .returning(|_| Ok(()));
+    share_validator
+        .expect_validate_coinbase_proof()
+        .returning(|_, _| Ok(()));
+    share_validator
+        .expect_validate_block_size()
+        .returning(|_| Ok(()));
+    share_validator
+        .expect_validate_body_matches_header()
+        .returning(|_| {
+            Err(ValidationError::consensus(
+                "Share transactions root a does not match the header's b",
+            ))
+        });
+    let (swarm_tx, _swarm_rx) = mpsc::channel(32);
+    let (_, validation_tx, block_receiver_handle) = test_handles();
+    let refused = handle_request(RequestContext {
+        peer: pusher,
+        request: Message::ShareBlock(share_block, Vec::new()),
+        chain_store_handle,
+        response_channel: 1u32,
+        swarm_tx,
+        time_provider: TestTimeProvider::new(SystemTime::now()),
+        block_fetcher_handle: block_fetcher_handle.clone(),
+        validation_tx,
+        block_receiver_handle,
+        share_validator: Arc::new(share_validator),
+        share_transaction_pool: None,
+        weak_share_tx: None,
+        coinbase_rebuilder: None,
+        notes: None,
+    })
+    .await;
+    assert!(refused.is_err(), "the sender of a bad copy is disconnected");
+
+    block_fetcher_handle
+        .send(BlockFetcherEvent::PeerRemoved(asked))
+        .await
+        .unwrap();
+    let retry = tokio::time::timeout(Duration::from_secs(2), fetcher_swarm_rx.recv())
+        .await
+        .expect("the fetch must outlive a bad copy from a peer that was not asked");
+    match retry {
+        Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(hash)))) => {
+            assert_eq!(peer, other);
+            assert_eq!(hash, block_hash);
+        }
+        other => panic!("Expected GetData::Block to the other peer, got: {other:?}"),
+    }
+    drop(block_fetcher_handle);
+    assert!(fetcher_task.await.unwrap().is_ok());
+}
+
+/// A bad copy in answer to a block request does not end the fetch: the
+/// running block fetcher asks the other share-chain peer at once.
+#[tokio::test]
+async fn test_a_bad_copy_from_the_asked_peer_sends_the_block_request_to_another() {
+    let asked = libp2p::PeerId::random();
+    let other = libp2p::PeerId::random();
+    let share_block = TestShareBlockBuilder::new().build();
+    let block_hash = share_block.block_hash();
+    let (block_fetcher_handle, block_fetcher_rx) = create_block_fetcher_channel();
+    let (fetcher_swarm_tx, mut fetcher_swarm_rx) = mpsc::channel(32);
+    let fetcher_task = tokio::spawn(BlockFetcher::new(block_fetcher_rx, fetcher_swarm_tx).run());
+    block_fetcher_handle
+        .send(BlockFetcherEvent::PeersUpdated(vec![asked, other]))
+        .await
+        .unwrap();
+    block_fetcher_handle
+        .send(BlockFetcherEvent::FetchBlocks {
+            blockhashes: vec![block_hash],
+            peer_id: asked,
+            use_peer: true,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        fetcher_swarm_rx.recv().await,
+        Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(_)))) if peer == asked
+    ));
+
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle
+        .expect_share_block_exists()
+        .returning(|_| false);
+    let mut share_validator = MockDefaultShareValidator::default();
+    share_validator
+        .expect_validate_header_on_arrival()
+        .returning(|_| Ok(()));
+    share_validator
+        .expect_validate_coinbase_proof()
+        .returning(|_, _| Ok(()));
+    share_validator
+        .expect_validate_block_size()
+        .returning(|_| Ok(()));
+    share_validator
+        .expect_validate_body_matches_header()
+        .returning(|_| {
+            Err(ValidationError::consensus(
+                "Share transactions root a does not match the header's b",
+            ))
+        });
+    let (swarm_tx, _swarm_rx) = mpsc::channel::<SwarmSend<oneshot::Sender<Message>>>(32);
+    let (_, validation_tx, block_receiver_handle) = test_handles();
+    let refused = handle_response(
+        asked,
+        Message::ShareBlock(share_block, Vec::new()),
+        chain_store_handle,
+        swarm_tx,
+        block_fetcher_handle.clone(),
+        validation_tx,
+        &create_candidate_changed_signal(),
+        block_receiver_handle,
+        Arc::new(share_validator),
+    )
+    .await;
+    assert!(refused.is_err());
+
+    let retry = tokio::time::timeout(Duration::from_secs(2), fetcher_swarm_rx.recv())
+        .await
+        .expect("the block must be asked of another peer, not dropped");
+    match retry {
+        Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(hash)))) => {
+            assert_eq!(peer, other);
+            assert_eq!(hash, block_hash);
+        }
+        other => panic!("Expected GetData::Block to the other peer, got: {other:?}"),
+    }
+    drop(block_fetcher_handle);
+    assert!(fetcher_task.await.unwrap().is_ok());
+}
+
+/// A share that answers a block request with a Bitcoin Cash header failing
+/// its check is not taken. Its sender stays connected, so the running block
+/// fetcher must hear of it here to ask the other share-chain peer at once.
+#[tokio::test]
+async fn test_a_bad_carried_header_sends_the_block_request_to_another() {
+    let asked = libp2p::PeerId::random();
+    let other = libp2p::PeerId::random();
+    let share_block = TestShareBlockBuilder::new().build();
+    let block_hash = share_block.block_hash();
+    let (block_fetcher_handle, block_fetcher_rx) = create_block_fetcher_channel();
+    let (fetcher_swarm_tx, mut fetcher_swarm_rx) = mpsc::channel(32);
+    let fetcher_task = tokio::spawn(BlockFetcher::new(block_fetcher_rx, fetcher_swarm_tx).run());
+    block_fetcher_handle
+        .send(BlockFetcherEvent::PeersUpdated(vec![asked, other]))
+        .await
+        .unwrap();
+    block_fetcher_handle
+        .send(BlockFetcherEvent::FetchBlocks {
+            blockhashes: vec![block_hash],
+            peer_id: asked,
+            use_peer: true,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        fetcher_swarm_rx.recv().await,
+        Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(_)))) if peer == asked
+    ));
+
+    let known = KnownBchHeader {
+        height: MAINNET_PAIRS[0].0,
+        header: header(MAINNET_PAIRS[0].1),
+        ticks: i64::from(MAINNET_PAIRS[0].0) * 600,
+        next_interval: 600,
+    };
+    let mut forged = header(MAINNET_PAIRS[1].1);
+    forged.nonce = forged.nonce.wrapping_add(1);
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle
+        .expect_get_bch_header()
+        .returning(move |hash| Ok((known.block_hash() == *hash).then_some(known)));
+    chain_store_handle.expect_add_bch_headers().never();
+    chain_store_handle.expect_share_block_exists().never();
+    let mut share_validator = MockDefaultShareValidator::default();
+    share_validator
+        .expect_bch_header_rules()
+        .return_const(Some(BchHeaderRules::for_network(
+            BitcoinCashNetwork::Mainnet,
+        )));
+    let (swarm_tx, _swarm_rx) = mpsc::channel::<SwarmSend<oneshot::Sender<Message>>>(32);
+    let (_, validation_tx, block_receiver_handle) = test_handles();
+    let refused = handle_response(
+        asked,
+        Message::ShareBlock(share_block, vec![forged]),
+        chain_store_handle,
+        swarm_tx,
+        block_fetcher_handle.clone(),
+        validation_tx,
+        &create_candidate_changed_signal(),
+        block_receiver_handle,
+        Arc::new(share_validator),
+    )
+    .await;
+    assert!(refused.unwrap_err().to_string().contains("fails its check"));
+
+    let retry = tokio::time::timeout(Duration::from_secs(2), fetcher_swarm_rx.recv())
+        .await
+        .expect("the block must be asked of another peer, not left to its timeout");
+    match retry {
+        Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(hash)))) => {
+            assert_eq!(peer, other);
+            assert_eq!(hash, block_hash);
+        }
+        other => panic!("Expected GetData::Block to the other peer, got: {other:?}"),
+    }
+    drop(block_fetcher_handle);
+    assert!(fetcher_task.await.unwrap().is_ok());
+}
+
+/// A copy with its weak shares pruned, of a share inside this node's payout
+/// depth, passes the arrival gates and is dropped by the running block
+/// receiver. Its sender is kept, and the running block fetcher asks the
+/// other share-chain peer, which may have the share whole.
+#[tokio::test]
+async fn test_a_pruned_copy_inside_the_payout_depth_sends_the_block_request_to_another() {
+    let asked = libp2p::PeerId::random();
+    let other = libp2p::PeerId::random();
+    let mut share_block = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .weak_shares(vec![test_weak_share_on(BlockHash::all_zeros(), 1)])
+        .build();
+    share_block.pruned_weak_shares = Some(PrunedWeakShares::of(&share_block.weak_shares));
+    share_block.weak_shares.clear();
+    let block_hash = share_block.block_hash();
+    let (block_fetcher_handle, block_fetcher_rx) = create_block_fetcher_channel();
+    let (fetcher_swarm_tx, mut fetcher_swarm_rx) = mpsc::channel(32);
+    let fetcher_task = tokio::spawn(BlockFetcher::new(block_fetcher_rx, fetcher_swarm_tx).run());
+    block_fetcher_handle
+        .send(BlockFetcherEvent::PeersUpdated(vec![asked, other]))
+        .await
+        .unwrap();
+    block_fetcher_handle
+        .send(BlockFetcherEvent::FetchBlocks {
+            blockhashes: vec![block_hash],
+            peer_id: asked,
+            use_peer: true,
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        fetcher_swarm_rx.recv().await,
+        Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(_)))) if peer == asked
+    ));
+
+    let mut receiver_store = ChainStoreHandle::default();
+    receiver_store
+        .expect_get_candidate_tip_height()
+        .returning(|| Ok(Some(100)));
+    receiver_store.expect_get_block_metadata().returning(|_| {
+        Ok(BlockMetadata {
+            expected_height: Some(90),
+            chain_work: bitcoin::Work::from_be_bytes([0u8; 32]),
+            status: Status::HeaderValid,
+            chain: ChainMembership::Candidate,
+        })
+    });
+    let (validation_tx, _validation_rx) = create_validation_channel();
+    let (block_receiver_handle, block_receiver_rx) = create_block_receiver_channel();
+    let block_receiver = tokio::spawn(
+        BlockReceiver::new(
+            block_receiver_rx,
+            Arc::new(MockDefaultShareValidator::default()),
+            receiver_store,
+            block_fetcher_handle.clone(),
+            validation_tx.clone(),
+        )
+        .run(),
+    );
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle
+        .expect_share_block_exists()
+        .returning(|_| false);
+    let mut share_validator = MockDefaultShareValidator::default();
+    share_validator
+        .expect_validate_header_on_arrival()
+        .returning(|_| Ok(()));
+    share_validator
+        .expect_validate_coinbase_proof()
+        .returning(|_, _| Ok(()));
+    share_validator
+        .expect_validate_block_size()
+        .returning(|_| Ok(()));
+    share_validator
+        .expect_validate_body_matches_header()
+        .returning(|_| Ok(()));
+    let (swarm_tx, _swarm_rx) = mpsc::channel::<SwarmSend<oneshot::Sender<Message>>>(32);
+    let dropped = handle_response(
+        asked,
+        Message::ShareBlock(share_block, Vec::new()),
+        chain_store_handle,
+        swarm_tx,
+        block_fetcher_handle.clone(),
+        validation_tx,
+        &create_candidate_changed_signal(),
+        block_receiver_handle,
+        Arc::new(share_validator),
+    )
+    .await;
+    assert!(dropped.is_ok(), "{}", dropped.unwrap_err());
+
+    let retry = tokio::time::timeout(Duration::from_secs(2), fetcher_swarm_rx.recv())
+        .await
+        .expect("a whole copy must be asked of another peer");
+    match retry {
+        Some(SwarmSend::Request(peer, Message::GetData(GetData::Block(hash)))) => {
+            assert_eq!(peer, other);
+            assert_eq!(hash, block_hash);
+        }
+        other => panic!("Expected GetData::Block to the other peer, got: {other:?}"),
+    }
+    block_receiver.await.unwrap();
+    drop(block_fetcher_handle);
+    assert!(fetcher_task.await.unwrap().is_ok());
+}
+
 #[tokio::test]
 async fn test_handle_response_inventory() {
     let peer_id = libp2p::PeerId::random();
@@ -1155,4 +1531,63 @@ async fn test_handle_response_unexpected_message() {
     .await;
 
     assert!(result.is_ok());
+}
+
+/// Every out-of-band request has an answer, with the service and without
+/// it: a request left without one would time out at the peer.
+#[tokio::test]
+async fn test_handle_request_out_of_band_always_answers() {
+    use crate::node::messages::out_of_band::OutOfBandMessage;
+
+    let peer_id = libp2p::PeerId::random();
+    let (network, _news, _commands) = crate::out_of_band::test_support::notes_network(None);
+    let mut task = network.task;
+    let id = Txid::from_byte_array([7; 32]);
+    let told = OutOfBandMessage::Inventory(vec![id]);
+    for (request, answer, is_told) in [
+        (
+            OutOfBandMessage::GetNotes,
+            Message::OutOfBand(OutOfBandMessage::Notes(Vec::new())),
+            false,
+        ),
+        (
+            OutOfBandMessage::GetPayload { id, offset: 0 },
+            Message::OutOfBand(OutOfBandMessage::NotFound(id)),
+            false,
+        ),
+        (told.clone(), Message::Ack, true),
+    ] {
+        for notes in [None, Some(network.handle.clone())] {
+            let has_service = notes.is_some();
+            let (swarm_tx, mut swarm_rx) = mpsc::channel(32);
+            let (block_fetcher_handle, validation_tx, block_receiver_handle) = test_handles();
+            let ctx = RequestContext {
+                peer: peer_id,
+                request: Message::OutOfBand(request.clone()),
+                chain_store_handle: ChainStoreHandle::default(),
+                response_channel: 1u32,
+                swarm_tx,
+                time_provider: TestTimeProvider::new(SystemTime::now()),
+                block_fetcher_handle,
+                validation_tx,
+                block_receiver_handle,
+                share_validator: Arc::new(MockDefaultShareValidator::default()),
+                share_transaction_pool: None,
+                weak_share_tx: None,
+                coinbase_rebuilder: None,
+                notes,
+            };
+            handle_request(ctx).await.unwrap();
+            match swarm_rx.try_recv() {
+                Ok(SwarmSend::Response(1, response)) => assert_eq!(response, answer),
+                other => panic!("{other:?}"),
+            }
+            let expected = if is_told && has_service {
+                vec![(peer_id, told.clone())]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(task.messages(), expected);
+        }
+    }
 }

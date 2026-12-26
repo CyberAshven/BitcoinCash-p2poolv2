@@ -10,7 +10,7 @@ use crate::node::messages::{GetData, Message};
 use crate::node::organise_worker::CandidateChangedSignal;
 use crate::node::p2p_message_handlers::receivers::bch_headers::learn_carried_bch_headers;
 use crate::node::p2p_message_handlers::receivers::block_receiver::BlockReceiverHandle;
-use crate::node::request_response_handler::block_fetcher::{BlockFetcherEvent, BlockFetcherHandle};
+use crate::node::request_response_handler::block_fetcher::BlockFetcherHandle;
 use crate::node::validation_worker::ValidationSender;
 use crate::node::weak_share_worker::{WeakShareEvent, WeakShareEventSender};
 use crate::service::p2p_service::RequestContext;
@@ -31,7 +31,7 @@ use receivers::getheaders::handle_getheaders;
 use receivers::handshake::handle_handshake;
 use receivers::inventory::handle_inventory;
 use receivers::request_missing_blocks::request_headers_for_missing_blocks;
-use receivers::share_blocks::handle_share_block;
+use receivers::share_blocks::{handle_share_block, report_block_not_delivered};
 use receivers::share_headers::handle_share_headers;
 use receivers::share_with_weak_hashes::{
     handle_get_carried_weak_shares, handle_share_with_weak_hashes,
@@ -179,6 +179,7 @@ pub async fn handle_request<C: Send + Sync + 'static, T: TimeProvider + Send + S
                     .collect();
             handle_share_block(
                 share_block,
+                ctx.peer,
                 &ctx.chain_store_handle,
                 ctx.validation_tx,
                 &ctx.block_receiver_handle,
@@ -289,6 +290,24 @@ pub async fn handle_request<C: Send + Sync + 'static, T: TimeProvider + Send + S
             )
             .await
         }
+        Message::OutOfBand(message) => {
+            let response = match &ctx.notes {
+                Some(notes) => notes.answer(ctx.peer, message),
+                None => message.answer_without_service(),
+            };
+            if let Err(error) = ctx
+                .swarm_tx
+                .send(SwarmSend::Response(ctx.response_channel, response))
+                .await
+            {
+                error!(
+                    "Failed to answer out-of-band message of {}: {error}",
+                    ctx.peer
+                );
+                return Err(format!("Failed to answer out-of-band message: {error}").into());
+            }
+            Ok(())
+        }
         other => {
             debug!("Unexpected request type {other}");
             Ok(())
@@ -395,6 +414,11 @@ async fn handle_weak_share<C: Send + Sync>(
 /// The swarm_tx channel is provided so that individual response handlers can
 /// send follow-up messages (e.g. GetShareBlocks after receiving ShareHeaders)
 /// back to the peer.
+///
+/// An error is only logged, and the peer stays connected. A share that came
+/// with a carried header failing its check is therefore reported to the
+/// block fetcher before the error is returned, or the fetch of that share
+/// would wait for its timeout.
 #[allow(clippy::too_many_arguments)] // wiring constructor: each parameter is a distinct collaborator, a params struct would only move the list
 pub async fn handle_response<C: Send + Sync>(
     peer: libp2p::PeerId,
@@ -424,10 +448,20 @@ pub async fn handle_response<C: Send + Sync>(
             e
         }),
         Message::ShareBlock(share_block, bch_headers) => {
-            learn_carried_bch_headers(&bch_headers, &chain_store_handle, share_validator.as_ref())
-                .await?;
+            if let Err(error) = learn_carried_bch_headers(
+                &bch_headers,
+                &chain_store_handle,
+                share_validator.as_ref(),
+            )
+            .await
+            {
+                report_block_not_delivered(&block_fetcher_handle, share_block.block_hash(), peer)
+                    .await;
+                return Err(error);
+            }
             handle_share_block(
                 share_block,
+                peer,
                 &chain_store_handle,
                 validation_tx,
                 &block_receiver_handle,
@@ -444,12 +478,7 @@ pub async fn handle_response<C: Send + Sync>(
             debug!("Received not found response from peer: {}", peer);
             match get_data {
                 GetData::Block(block_hash) => {
-                    let _ = block_fetcher_handle
-                        .send(BlockFetcherEvent::BlockNotFound {
-                            blockhash: block_hash,
-                            peer_id: peer,
-                        })
-                        .await;
+                    report_block_not_delivered(&block_fetcher_handle, block_hash, peer).await;
                 }
                 GetData::Txid(_) => {}
                 // Peeled off before the response worker once weak-share fetches

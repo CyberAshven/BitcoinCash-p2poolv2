@@ -219,6 +219,7 @@ pub async fn handle_share_without_payouts<C: Send + Sync + 'static>(
     {
         return handle_share_block(
             share.into_share_block(),
+            peer,
             chain_store_handle,
             validation_tx,
             block_receiver_handle,

@@ -557,7 +557,7 @@ async fn a_dial_looks_up_the_peer_and_carries_the_stream() {
 fn the_service_follows_the_config() {
     let mut config = Config::load("../config.sample.toml").unwrap();
     config.store.path = "/srv/p2pool/store.db".to_string();
-    config.network.listen_address = "/ip4/0.0.0.0/tcp/6884".to_string();
+    config.network.listen_address = vec!["/ip4/0.0.0.0/tcp/6884".to_string()];
     assert!(I2pService::from_config(&config).is_none(), "no i2p_sam");
 
     config.network.i2p_sam = Some("127.0.0.1:7656".to_string());
@@ -590,6 +590,7 @@ fn the_service_follows_the_config() {
 async fn an_i2p_only_node_dials_i2p_through_the_session_alone() {
     use super::super::base_transport;
     use super::super::connection_tracker::BlockedIps;
+    use super::super::yggdrasil::Yggdrasil;
     use libp2p::tcp::Config as TcpConfig;
 
     let peer_destination = i2p_base64().encode(&private_key_binary(4)[..394]);
@@ -616,6 +617,8 @@ async fn an_i2p_only_node_dials_i2p_through_the_session_alone() {
         BlockedIps::default(),
         None,
         Some(session),
+        Yggdrasil::new(false),
+        false,
     );
     let opts = DialOpts {
         role: libp2p::core::Endpoint::Dialer,

@@ -4,9 +4,10 @@
 
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
+use crate::api::store_read::run_store_read_json;
 use axum::{
-    Json,
     extract::{Query, State},
+    response::Response,
 };
 use bitcoin::{BlockHash, Network};
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
@@ -303,53 +304,77 @@ pub(crate) fn build_share_output(
     })
 }
 
+/// Which shares a /share request asks for.
+enum ShareLookup {
+    Hash(BlockHash),
+    Height(u32),
+}
+
 /// Look up shares by hash or height.
 ///
 /// Returns a JSON array of share details. Hash lookup returns a single-element
 /// array. Height lookup returns all shares (confirmed and uncles) at that height.
+///
+/// The request is validated before any store access. Reads the store on a
+/// blocking thread and answers 503 when the API is at its store read limit.
 pub(crate) async fn share(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ShareLookupQuery>,
-) -> Result<Json<Vec<ShareLookupOutput>>, ApiError> {
-    let chain_store_handle = &state.chain_store_handle;
+) -> Result<Response, ApiError> {
     let full = query.full.unwrap_or(false);
-    let prune_height = chain_store_handle
-        .store_handle()
-        .store()
-        .prune_height()
-        .map_err(|error| ApiError::ServerError(format!("Failed to read prune height: {error}")))?;
-
-    match (query.hash, query.height) {
+    let lookup = match (query.hash, query.height) {
         (Some(hash_string), None) => {
             let blockhash = BlockHash::from_str(&hash_string).map_err(|error| {
                 ApiError::BadRequest(format!("Invalid blockhash '{hash_string}': {error}"))
             })?;
-            let output = build_share_output(
-                chain_store_handle,
-                &blockhash,
-                full,
-                state.app_config.network,
-                state.app_config.cash_network,
-                prune_height,
-            )?;
-            Ok(Json(vec![output]))
+            ShareLookup::Hash(blockhash)
         }
-        (None, Some(height)) => lookup_by_height(
-            chain_store_handle,
-            height,
-            full,
-            state.app_config.network,
-            state.app_config.cash_network,
-            prune_height,
-        ),
-        _ => Err(ApiError::BadRequest(
-            "Exactly one of hash or height must be provided".to_string(),
-        )),
-    }
+        (None, Some(height)) => ShareLookup::Height(height),
+        _ => {
+            return Err(ApiError::BadRequest(
+                "Exactly one of hash or height must be provided".to_string(),
+            ));
+        }
+    };
+
+    let chain_store_handle = state.chain_store_handle.clone();
+    let network = state.app_config.network;
+    let cash_network = state.app_config.cash_network;
+    run_store_read_json(&state.store_reads, move || {
+        let prune_height = chain_store_handle
+            .store_handle()
+            .store()
+            .prune_height()
+            .map_err(|error| {
+                ApiError::ServerError(format!("Failed to read prune height: {error}"))
+            })?;
+        match lookup {
+            ShareLookup::Hash(blockhash) => {
+                let output = build_share_output(
+                    &chain_store_handle,
+                    &blockhash,
+                    full,
+                    network,
+                    cash_network,
+                    prune_height,
+                )?;
+                Ok(vec![output])
+            }
+            ShareLookup::Height(height) => lookup_by_height(
+                &chain_store_handle,
+                height,
+                full,
+                network,
+                cash_network,
+                prune_height,
+            ),
+        }
+    })
+    .await
 }
 
 /// Look up the confirmed share at a given height and any uncles at that
-/// height, then return as a JSON array.
+/// height.
 fn lookup_by_height(
     chain_store_handle: &ChainStoreHandle,
     height: u32,
@@ -357,7 +382,7 @@ fn lookup_by_height(
     network: Network,
     cash_network: Option<BchShareNetwork>,
     prune_height: u32,
-) -> Result<Json<Vec<ShareLookupOutput>>, ApiError> {
+) -> Result<Vec<ShareLookupOutput>, ApiError> {
     let store = chain_store_handle.store_handle().store();
     let mut blockhashes = Vec::with_capacity(4);
 
@@ -411,13 +436,15 @@ fn lookup_by_height(
             prune_height,
         )?);
     }
-    Ok(Json(outputs))
+    Ok(outputs)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::api::server::{AppConfig, AppState};
+    use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
+    use crate::api::test_utils::response_json;
     use axum::extract::{Query, State};
     use bitcoin::hashes::Hash;
     use p2poolv2_lib::accounting::stats::metrics;
@@ -460,6 +487,8 @@ mod tests {
             node_fee_bp: 0,
             donation_bp: 0,
             pplns_window: None,
+            out_of_band: None,
+            store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
         });
         (state, temp_dir)
     }
@@ -550,9 +579,9 @@ mod tests {
         let result = share(State(state), query).await;
         assert!(result.is_ok());
 
-        let output = &result.unwrap().0;
-        assert_eq!(output.len(), 1);
-        assert_eq!(output[0].blockhash, genesis_hash);
+        let output = response_json(result.unwrap()).await;
+        assert_eq!(output.as_array().unwrap().len(), 1);
+        assert_eq!(output[0]["blockhash"], genesis_hash);
     }
 
     #[tokio::test]
@@ -589,27 +618,27 @@ mod tests {
         .await
         .unwrap();
 
-        let output = &result.0[0];
-        assert_eq!(output.weak_count, 1);
-        assert_eq!(output.weak_asking, 1);
-        assert_eq!(output.weak_ratio, WEAK_RATIO_MAX);
+        let output = &response_json(result).await[0];
+        assert_eq!(output["weak_count"], 1);
+        assert_eq!(output["weak_asking"], 1);
+        assert_eq!(output["weak_ratio"], WEAK_RATIO_MAX);
         assert_eq!(
-            output.weak_root,
+            output["weak_root"],
             weak_root(std::slice::from_ref(&weak_share)).to_string()
         );
-        assert_eq!(output.weak_shares.len(), 1);
-        let weak_output = &output.weak_shares[0];
-        assert_eq!(weak_output.pow_hash, weak_share.pow_hash().to_string());
+        assert_eq!(output["weak_shares"].as_array().unwrap().len(), 1);
+        let weak_output = &output["weak_shares"][0];
+        assert_eq!(weak_output["pow_hash"], weak_share.pow_hash().to_string());
         assert_eq!(
-            weak_output.miner_bitcoin_address,
+            weak_output["miner_bitcoin_address"],
             payout_address_string(&weak_share.header.miner_bitcoin_address, None)
         );
         assert_eq!(
-            weak_output.time,
+            weak_output["time"],
             format_timestamp(weak_share.header.time as u64)
         );
         assert_eq!(
-            weak_output.bits,
+            weak_output["bits"],
             format!("{:#x}", weak_share.header.bits.to_consensus())
         );
     }
@@ -645,11 +674,11 @@ mod tests {
         .await
         .unwrap();
 
-        let output = &result.0[0];
-        assert_eq!(output.weak_count, 0);
-        assert_eq!(output.weak_asking, 0);
-        assert_eq!(output.weak_root, empty_weak_root().to_string());
-        assert!(output.weak_shares.is_empty());
+        let output = &response_json(result).await[0];
+        assert_eq!(output["weak_count"], 0);
+        assert_eq!(output["weak_asking"], 0);
+        assert_eq!(output["weak_root"], empty_weak_root().to_string());
+        assert!(output["weak_shares"].as_array().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -681,7 +710,8 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(result.0[0].miner_bitcoin_address, cashaddr);
+        let output = response_json(result).await;
+        assert_eq!(output[0]["miner_bitcoin_address"], cashaddr);
     }
 
     #[tokio::test]
@@ -706,9 +736,9 @@ mod tests {
         let result = share(State(state), query).await;
         assert!(result.is_ok());
 
-        let output = &result.unwrap().0;
-        assert_eq!(output.len(), 1);
-        assert_eq!(output[0].blockhash, genesis_hash);
+        let output = response_json(result.unwrap()).await;
+        assert_eq!(output.as_array().unwrap().len(), 1);
+        assert_eq!(output[0]["blockhash"], genesis_hash);
     }
 
     #[tokio::test]

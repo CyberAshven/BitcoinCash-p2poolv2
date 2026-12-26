@@ -1237,6 +1237,322 @@ fn a_weak_share_an_ancestor_carries_is_refused_under_another_encoding() {
     );
 }
 
+//* Remembered check tests. A weak share is checked when it arrives and the
+//* share that carries it is checked with it, so a pass is remembered. The
+//* second check then reads neither the store nor the window for it, and
+//* what depends on the carrier is checked all the same.
+
+/// The clock at [`WEAK_TIME`], where a relayed weak share is not early.
+fn at_weak_time() -> Arc<TestTimeProvider> {
+    let now = UNIX_EPOCH + Duration::from_secs(u64::from(WEAK_TIME));
+    Arc::new(TestTimeProvider::new(now))
+}
+
+/// The weights the fixtures' weak shares pay: all of them to one payee.
+fn fixture_weights() -> PplnsWeights {
+    PplnsWeights::without_levels(HashMap::from([(
+        PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x55; 20]),
+            Network::Regtest,
+        )),
+        1u128,
+    )]))
+}
+
+/// Weights the fixtures' weak shares do not pay: all of them to another
+/// payee.
+fn other_weights() -> PplnsWeights {
+    PplnsWeights::without_levels(HashMap::from([(
+        PayoutAddress::from(Address::p2pkh(
+            PubkeyHash::from_byte_array([0x56; 20]),
+            Network::Regtest,
+        )),
+        1u128,
+    )]))
+}
+
+/// The window is walked for a weak share when it arrives, and not again
+/// inside the share that carries it.
+#[test]
+fn a_weak_share_checked_on_arrival_walks_no_window_when_carried() {
+    let (weak_share, store, pool_difficulty) = header_rule_fixture();
+    let carrier = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .weak_shares(vec![weak_share.clone()])
+        .build();
+    let mut window = MockPplnsWindow::default();
+    window.expect_network().return_const(Network::Regtest);
+    window
+        .expect_get_weights_from_start_hash()
+        .times(1)
+        .returning(|_, _, _| Ok(fixture_weights()));
+    let window = Arc::new(RwLock::new(window));
+    let validator = DefaultShareValidator::with_time_provider(pool_difficulty, at_weak_time())
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(EASY));
+
+    let relayed = validator.validate_relayed_weak_share(
+        &weak_share,
+        &store,
+        &window,
+        &mut WeakPayoutCache::new(),
+    );
+    let carried = validator.validate_carried_weak_coinbases(&carrier, &store, &window);
+
+    assert!(relayed.is_ok(), "{}", relayed.unwrap_err());
+    assert!(carried.is_ok(), "{}", carried.unwrap_err());
+}
+
+/// The header rules of a weak share read its parent's ancestry when it
+/// arrives, and not again inside the share that carries it: the store the
+/// carried check reads answers only for where the weak share is carried.
+#[test]
+fn a_weak_share_checked_on_arrival_reads_no_ancestry_when_carried() {
+    let (weak_share, store, pool_difficulty) = header_rule_fixture();
+    let parent_hash = weak_share.header.prev_share_blockhash;
+    let parent = store.get_share_header(&parent_hash).unwrap();
+    let carrier = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .prev_share_blockhash(parent_hash.to_string())
+        .time(WEAK_TIME)
+        .weak_shares(vec![weak_share.clone()])
+        .build();
+    let mut window = MockPplnsWindow::default();
+    window.expect_network().return_const(Network::Regtest);
+    window
+        .expect_get_weights_from_start_hash()
+        .returning(|_, _, _| Ok(fixture_weights()));
+    let mut placing_store = MockChainStoreHandle::default();
+    placing_store
+        .expect_get_share_header()
+        .times(1)
+        .returning(move |_| Ok(parent.clone()));
+    placing_store
+        .expect_get_block_metadata_batch()
+        .times(1)
+        .returning(move |_| {
+            Ok(vec![(
+                parent_hash,
+                BlockMetadata {
+                    expected_height: Some(0),
+                    chain_work: Work::from_le_bytes([0u8; 32]),
+                    status: Status::BlockValid,
+                    chain: ChainMembership::Confirmed,
+                },
+            )])
+        });
+    let validator = DefaultShareValidator::with_time_provider(pool_difficulty, at_weak_time())
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(EASY));
+
+    let relayed = validator.validate_relayed_weak_share(
+        &weak_share,
+        &store,
+        &RwLock::new(window),
+        &mut WeakPayoutCache::new(),
+    );
+    let carried = validator.validate_carried_weak_headers(&carrier, &placing_store);
+
+    assert!(relayed.is_ok(), "{}", relayed.unwrap_err());
+    assert!(carried.is_ok(), "{}", carried.unwrap_err());
+}
+
+/// Two shares of a fork often carry the same weak shares. The second share
+/// walks no window for one the first already checked.
+#[test]
+fn two_shares_carrying_one_weak_share_walk_its_window_once() {
+    let (weak_share, store, pool_difficulty) = header_rule_fixture();
+    let first = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .weak_shares(vec![weak_share.clone()])
+        .build();
+    let second = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+        .weak_shares(vec![weak_share])
+        .build();
+    let mut window = MockPplnsWindow::default();
+    window.expect_network().return_const(Network::Regtest);
+    window
+        .expect_get_weights_from_start_hash()
+        .times(1)
+        .returning(|_, _, _| Ok(fixture_weights()));
+    let window = Arc::new(RwLock::new(window));
+    let validator = DefaultShareValidator::new(pool_difficulty)
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(EASY));
+
+    let first_result = validator.validate_carried_weak_coinbases(&first, &store, &window);
+    let second_result = validator.validate_carried_weak_coinbases(&second, &store, &window);
+
+    assert!(first_result.is_ok(), "{}", first_result.unwrap_err());
+    assert!(second_result.is_ok(), "{}", second_result.unwrap_err());
+}
+
+/// The time limit of a carried weak share is measured from its carrier, so
+/// a weak share that passed on arrival is still refused inside a share more
+/// than two minutes older.
+#[test]
+fn a_weak_share_checked_on_arrival_is_still_held_to_its_carriers_time() {
+    let (weak_share, store, pool_difficulty) = header_rule_fixture();
+    let carrier = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .prev_share_blockhash(weak_share.header.prev_share_blockhash.to_string())
+        .time(WEAK_TIME - 121)
+        .weak_shares(vec![weak_share.clone()])
+        .build();
+    let mut window = MockPplnsWindow::default();
+    window.expect_network().return_const(Network::Regtest);
+    window
+        .expect_get_weights_from_start_hash()
+        .returning(|_, _, _| Ok(fixture_weights()));
+    let validator = DefaultShareValidator::with_time_provider(pool_difficulty, at_weak_time())
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(EASY));
+
+    let relayed = validator.validate_relayed_weak_share(
+        &weak_share,
+        &store,
+        &RwLock::new(window),
+        &mut WeakPayoutCache::new(),
+    );
+    let error = validator
+        .validate_carried_weak_headers(&carrier, &store)
+        .unwrap_err();
+
+    assert!(relayed.is_ok(), "{}", relayed.unwrap_err());
+    assert_eq!(error.kind, FailureKind::Consensus);
+    assert!(error.message.contains("after its carrier's"), "{error}");
+}
+
+/// Whether a weak share asks is remembered with its pass, so the second
+/// share that carries it is held to its count of asking weak shares too.
+#[test]
+fn a_share_miscounting_the_asks_of_checked_weak_shares_is_refused() {
+    let (asking, silent, store, pool_difficulty) = asking_fixture();
+    let parent_hash = asking.header.prev_share_blockhash.to_string();
+    let counting = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .prev_share_blockhash(parent_hash.clone())
+        .weak_shares(vec![asking.clone(), silent.clone()])
+        .weak_asking(1)
+        .build();
+    let miscounting = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+        .prev_share_blockhash(parent_hash)
+        .weak_shares(vec![asking, silent])
+        .weak_asking(0)
+        .build();
+    let validator = DefaultShareValidator::new(pool_difficulty)
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(EASY));
+
+    let first = validator.validate_carried_weak_headers(&counting, &store);
+    let recounted = validator.validate_carried_weak_headers(&counting, &store);
+    let error = validator
+        .validate_carried_weak_headers(&miscounting, &store)
+        .unwrap_err();
+
+    assert!(first.is_ok(), "{}", first.unwrap_err());
+    assert!(recounted.is_ok(), "{}", recounted.unwrap_err());
+    assert_eq!(error.kind, FailureKind::Consensus);
+}
+
+/// A pass covers the bytes that were checked. The same proof of work with
+/// another coinbase value is checked, and does not pay its window.
+#[test]
+fn another_encoding_of_a_checked_weak_share_is_checked() {
+    let (weak_share, store, pool_difficulty) = header_rule_fixture();
+    let mut altered = weak_share.clone();
+    altered.coinbase_value += 1;
+    let first = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .weak_shares(vec![weak_share.clone()])
+        .build();
+    let second = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x33; 20]))
+        .weak_shares(vec![altered.clone()])
+        .build();
+    let mut window = MockPplnsWindow::default();
+    window.expect_network().return_const(Network::Regtest);
+    window
+        .expect_get_weights_from_start_hash()
+        .returning(|_, _, _| Ok(fixture_weights()));
+    let window = Arc::new(RwLock::new(window));
+    let validator = DefaultShareValidator::new(pool_difficulty)
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(EASY));
+
+    let first_result = validator.validate_carried_weak_coinbases(&first, &store, &window);
+    let error = validator
+        .validate_carried_weak_coinbases(&second, &store, &window)
+        .unwrap_err();
+
+    assert_eq!(altered.pow_hash(), weak_share.pow_hash());
+    assert!(first_result.is_ok(), "{}", first_result.unwrap_err());
+    assert_eq!(error.kind, FailureKind::Consensus);
+}
+
+/// A weak share that does not pay its window is refused every time.
+#[test]
+fn a_weak_share_that_failed_is_refused_again() {
+    let (weak_share, store, pool_difficulty) = header_rule_fixture();
+    let carrier = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .weak_shares(vec![weak_share])
+        .build();
+    let mut window = MockPplnsWindow::default();
+    window.expect_network().return_const(Network::Regtest);
+    window
+        .expect_get_weights_from_start_hash()
+        .times(2)
+        .returning(|_, _, _| Ok(other_weights()));
+    let window = Arc::new(RwLock::new(window));
+    let validator = DefaultShareValidator::new(pool_difficulty)
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(EASY));
+
+    let first = validator
+        .validate_carried_weak_coinbases(&carrier, &store, &window)
+        .unwrap_err();
+    let second = validator
+        .validate_carried_weak_coinbases(&carrier, &store, &window)
+        .unwrap_err();
+
+    assert_eq!(first.kind, FailureKind::Consensus);
+    assert_eq!(second.kind, FailureKind::Consensus);
+}
+
+/// The two halves of the check run in two workers, and one half passing
+/// says nothing about the other: a weak share whose header rules passed is
+/// still refused when its coinbase does not pay its window.
+#[test]
+fn a_weak_share_that_passed_its_header_rules_still_has_its_coinbase_checked() {
+    let (asking, silent, store, pool_difficulty) = asking_fixture();
+    let carrier = TestShareBlockBuilder::new()
+        .share_owner(ShareOwner::CashP2pkh([0x22; 20]))
+        .prev_share_blockhash(asking.header.prev_share_blockhash.to_string())
+        .weak_shares(vec![asking, silent])
+        .weak_asking(1)
+        .build();
+    let mut window = MockPplnsWindow::default();
+    window.expect_network().return_const(Network::Regtest);
+    window
+        .expect_get_weights_from_start_hash()
+        .returning(|_, _, _| Ok(other_weights()));
+    let window = Arc::new(RwLock::new(window));
+    let validator = DefaultShareValidator::new(pool_difficulty)
+        .for_chain(Chain::BitcoinCash)
+        .with_target_ceiling(CompactTarget::from_consensus(EASY));
+
+    let headers = validator.validate_carried_weak_headers(&carrier, &store);
+    let error = validator
+        .validate_carried_weak_coinbases(&carrier, &store, &window)
+        .unwrap_err();
+
+    assert!(headers.is_ok(), "{}", headers.unwrap_err());
+    assert_eq!(error.kind, FailureKind::Consensus);
+}
+
 //* Parallel check tests. A share's weak shares are checked on several
 //* threads, and the verdict must be the one checking them one by one gives:
 //* the first failing weak share's, in carried order.
@@ -1317,6 +1633,7 @@ fn carried_weak_headers_give_the_first_failure_in_carried_order() {
 
     assert_eq!(error.kind, FailureKind::Recoverable, "{error}");
     assert!(error.message.contains("parent"), "{error}");
+    assert_eq!(error.into_missing_shares(), [missing_parent]);
 }
 
 /// Bitcoin Cash block X lost an orphan race. Node A learned X while it was

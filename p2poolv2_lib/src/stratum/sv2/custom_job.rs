@@ -308,7 +308,7 @@ pub(crate) fn validate_custom_job(
             block_available,
             blocktemplate: Arc::new(template),
             coinbase1: hex::encode(prefix),
-            coinbase2: hex::encode(suffix).into(),
+            coinbase2: suffix.into(),
             generation_timestamp: now,
             share_commitment: Some(commitment),
             coinbase_nsecs: 0,
@@ -319,7 +319,7 @@ pub(crate) fn validate_custom_job(
             merge_tokens: None,
             payout_tree: distribution.tree.map(Arc::new),
             weak_shares: Arc::from([]),
-            weak_target: None,
+            weak_target: declared.prepared.weak_target(),
         },
         proposal,
     ))

@@ -8,7 +8,7 @@ mod weak_shares;
 use crate::shares::weak::WeakShare;
 pub use weak_shares::WeakPayoutCache;
 pub(crate) use weak_shares::check_weak_shares_match_header;
-use weak_shares::check_weak_shares_size;
+use weak_shares::{PassedWeakShares, check_weak_shares_size};
 
 use super::share_block::{MAX_POOL_TARGET, ShareHeader};
 use crate::accounting::CoinbasePayouts;
@@ -56,6 +56,7 @@ use crate::shares::share_version::{
 use crate::shares::transactions::coinbase::{
     build_sharechain_coinbase_for_witness_root, compute_witness_root,
 };
+use crate::shares::weak_pool::MAX_POOL_WEAK_SHARES;
 use crate::sim_overrides;
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
 use crate::store::dag_store::MAX_UNCLES_DEPTH;
@@ -123,6 +124,9 @@ pub enum FailureKind {
 pub struct ValidationError {
     message: String,
     kind: FailureKind,
+    /// The shares the check could not read because this node has not stored
+    /// them, as far as it names them.
+    missing_shares: Vec<BlockHash>,
 }
 
 impl ValidationError {
@@ -131,6 +135,7 @@ impl ValidationError {
         Self {
             message: message.into(),
             kind: FailureKind::Consensus,
+            missing_shares: Vec::new(),
         }
     }
 
@@ -142,6 +147,7 @@ impl ValidationError {
         Self {
             message: message.into(),
             kind: FailureKind::StoreAccess,
+            missing_shares: Vec::new(),
         }
     }
 
@@ -153,6 +159,7 @@ impl ValidationError {
         Self {
             message: message.into(),
             kind: FailureKind::Recoverable,
+            missing_shares: Vec::new(),
         }
     }
 
@@ -163,6 +170,7 @@ impl ValidationError {
         Self {
             message: message.into(),
             kind: FailureKind::Unresolvable,
+            missing_shares: Vec::new(),
         }
     }
 
@@ -172,12 +180,27 @@ impl ValidationError {
         self.kind
     }
 
+    /// The same failure, naming the shares the check could not read because
+    /// this node has not stored them, so that the node can ask for them.
+    pub fn with_missing_shares(self, missing_shares: Vec<BlockHash>) -> Self {
+        Self {
+            missing_shares,
+            ..self
+        }
+    }
+
+    /// The shares the check could not read because this node has not stored
+    /// them, as far as the failure names them.
+    pub fn into_missing_shares(self) -> Vec<BlockHash> {
+        self.missing_shares
+    }
+
     /// The same failure, of the same kind, with `context` before its
     /// message: a share failing a check another share it names failed.
     pub fn with_context(self, context: impl fmt::Display) -> Self {
         Self {
             message: format!("{context}: {}", self.message),
-            kind: self.kind,
+            ..self
         }
     }
 }
@@ -479,11 +502,12 @@ fn window_error_verdict(error: WindowError) -> ValidationError {
         // A store read failed, the ancestry is not stored yet, or a
         // BCH header the window places work with has not arrived;
         // each may resolve later.
-        WindowError::ReadFailure(_) | WindowError::UnknownBchPrev { .. } => {
-            ValidationError::recoverable(format!(
-                "Failed to resolve PPLNS window from prev_share_blockhash: {error}"
-            ))
-        }
+        WindowError::ReadFailure(_)
+        | WindowError::UnknownBchPrev { .. }
+        | WindowError::MissingShares { .. } => ValidationError::recoverable(format!(
+            "Failed to resolve PPLNS window from prev_share_blockhash: {error}"
+        ))
+        .with_missing_shares(error.into_missing_shares()),
         // Fallback arm if a caller outside coinbase reconstruction forwards
         // `WindowError::PaysNoEntry` without building alone weights; coinbase
         // reconstruction handles `PaysNoEntry` directly by paying the paying
@@ -895,6 +919,10 @@ pub struct DefaultShareValidator {
     /// goes, to be kept and executed (`node::payout_tree_executor`). `None`
     /// keeps no trees, as in tests and on Bitcoin.
     payout_tree_sink: Option<PayoutTreeSender>,
+    /// The weak shares this validator has checked, so that a share carrying
+    /// them does not pay for the same checks again. The node's workers share
+    /// one validator, and with it this memory.
+    passed_weak_shares: PassedWeakShares,
 }
 
 impl DefaultShareValidator {
@@ -924,6 +952,7 @@ impl DefaultShareValidator {
             bch_asert: None,
             bch_header_rules: None,
             payout_tree_sink: None,
+            passed_weak_shares: PassedWeakShares::with_capacity(MAX_POOL_WEAK_SHARES),
         }
     }
 
@@ -7292,6 +7321,28 @@ mod tests {
             FailureKind::Recoverable,
             "an unread anchor may still resolve, so the block is retried"
         );
+    }
+
+    /// A window that reads shares this node has not stored can be worked out
+    /// later. The failure names them, also when it is reported for the share
+    /// that names the checked one, and any other failure names none.
+    #[test]
+    fn test_shares_missing_from_the_window_are_named_by_a_recoverable_failure() {
+        let missing_shares = vec![
+            BlockHash::from_byte_array([0x91; 32]),
+            BlockHash::from_byte_array([0x92; 32]),
+        ];
+
+        let missing = window_error_verdict(WindowError::MissingShares {
+            shares: missing_shares.clone(),
+        })
+        .with_context("Uncle check failed");
+        let failed_read = window_error_verdict(WindowError::ReadFailure("cannot read".into()));
+
+        assert_eq!(missing.kind(), FailureKind::Recoverable);
+        assert_eq!(missing.into_missing_shares(), missing_shares);
+        assert_eq!(failed_read.kind(), FailureKind::Recoverable);
+        assert!(failed_read.into_missing_shares().is_empty());
     }
 
     /// An anchor the window can no longer cover is dropped, not retried: the

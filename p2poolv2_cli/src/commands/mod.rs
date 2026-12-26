@@ -14,6 +14,7 @@ pub mod dag;
 pub mod db;
 pub mod db_query;
 pub mod gen_auth;
+pub mod out_of_band;
 pub mod peers;
 pub mod peers_info;
 pub mod pplns_shares;
@@ -33,7 +34,7 @@ use std::path::Path;
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about = None)]
 pub struct Cli {
-    /// Path to p2poolv2 config file (not required for address, bch-share-address, bch-auxpow, bch-trade, gen-auth or --db-path commands)
+    /// Path to p2poolv2 config file (not required for address, bch-share-address, bch-auxpow, bch-trade, out-of-band, gen-auth or --db-path commands)
     #[arg(short, long, env("P2POOL_CONFIG"), global = true)]
     pub config: Option<String>,
 
@@ -171,6 +172,15 @@ pub enum Commands {
         #[command(subcommand)]
         command: bch_trade::TradeCommand,
     },
+    /// Get a transaction that default relay refuses mined by the pool: sign
+    /// the note that announces it, write its envelope, bring it to pool nodes
+    ///
+    /// See docs/out-of-band/ for the design. The share key is read from a WIF
+    /// file or a hidden prompt and never generated.
+    OutOfBand {
+        #[command(subcommand)]
+        command: out_of_band::OutOfBandCommand,
+    },
     /// Generate API authentication credentials (salt, password, HMAC)
     GenAuth {
         /// Username for API authentication
@@ -236,10 +246,26 @@ pub enum PeersCommands {
     },
 }
 
+/// Reject argument combinations clap cannot express. DOT output reads
+/// the local database, so --dot requires --db-path. A clap `requires`
+/// does not see a global --db-path given before the subcommand.
+fn validate(cli: &Cli) -> Result<(), &'static str> {
+    match &cli.command {
+        Some(
+            Commands::Shares { dot: true, .. }
+            | Commands::Candidates { dot: true, .. }
+            | Commands::Dag { dot: true, .. },
+        ) if cli.db_path.is_none() => Err("--dot requires --db-path"),
+        _ => Ok(()),
+    }
+}
+
+/// Run the selected command after validating its arguments.
 pub async fn run() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt::init();
 
     let cli = Cli::parse();
+    validate(&cli)?;
 
     match &cli.command {
         Some(Commands::Address {
@@ -272,6 +298,9 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
         }
         Some(Commands::BchTrade { command }) => {
             commands::bch_trade::execute(command)?;
+        }
+        Some(Commands::OutOfBand { command }) => {
+            commands::out_of_band::execute(command).await?;
         }
         Some(Commands::Db { command }) => {
             let db_path = cli
@@ -443,4 +472,49 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
 
 fn cash_share_network(network: BitcoinCashNetwork) -> BchShareNetwork {
     network.share_network()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shares_dot_without_db_path_is_rejected() {
+        let cli = Cli::try_parse_from(["p2poolv2_cli", "shares", "--dot"]).unwrap();
+        assert_eq!(validate(&cli), Err("--dot requires --db-path"));
+    }
+
+    #[test]
+    fn candidates_dot_without_db_path_is_rejected() {
+        let cli = Cli::try_parse_from(["p2poolv2_cli", "candidates", "--dot"]).unwrap();
+        assert_eq!(validate(&cli), Err("--dot requires --db-path"));
+    }
+
+    #[test]
+    fn dag_dot_without_db_path_is_rejected() {
+        let cli = Cli::try_parse_from(["p2poolv2_cli", "dag", "--dot"]).unwrap();
+        assert_eq!(validate(&cli), Err("--dot requires --db-path"));
+    }
+
+    #[test]
+    fn shares_without_dot_or_db_path_is_accepted() {
+        let cli = Cli::try_parse_from(["p2poolv2_cli", "shares"]).unwrap();
+        assert_eq!(validate(&cli), Ok(()));
+    }
+
+    #[test]
+    fn dot_accepts_db_path_before_subcommand() {
+        let cli = Cli::try_parse_from(["p2poolv2_cli", "--db-path", "/store", "shares", "--dot"])
+            .unwrap();
+        assert_eq!(cli.db_path.as_deref(), Some("/store"));
+        assert_eq!(validate(&cli), Ok(()));
+    }
+
+    #[test]
+    fn dot_accepts_db_path_after_subcommand() {
+        let cli = Cli::try_parse_from(["p2poolv2_cli", "shares", "--dot", "--db-path", "/store"])
+            .unwrap();
+        assert_eq!(cli.db_path.as_deref(), Some("/store"));
+        assert_eq!(validate(&cli), Ok(()));
+    }
 }

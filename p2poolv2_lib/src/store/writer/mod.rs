@@ -21,6 +21,7 @@ use crate::shares::share_block::{ShareBlock, ShareHeader};
 use crate::store::Store;
 use crate::store::found_block::{EffortSnapshot, FoundBlock};
 use crate::store::hashrate_samples::HashrateSample;
+use crate::store::mined_payload::MinedPayload;
 use crate::store::payout_tree::StoredPayoutTree;
 use crate::store::prune_blocks::PruneStats;
 use bitcoin::{BlockHash, TxMerkleNode, Txid};
@@ -199,6 +200,12 @@ pub enum WriteCommand {
     SetAcceptedFoundBlockEffort {
         bitcoin_blockhash: BlockHash,
         snapshot: EffortSnapshot,
+        reply: oneshot::Sender<Result<(), StoreError>>,
+    },
+
+    /// Keep that a block on the active chain mined an out-of-band payload.
+    RecordMinedPayload {
+        mined: MinedPayload,
         reply: oneshot::Sender<Result<(), StoreError>>,
     },
 
@@ -429,6 +436,11 @@ impl StoreWriter {
                 let result = self
                     .store
                     .set_accepted_found_block_effort(&bitcoin_blockhash, snapshot);
+                let _ = reply.send(result);
+            }
+
+            WriteCommand::RecordMinedPayload { mined, reply } => {
+                let result = self.store.record_mined_payload(&mined);
                 let _ = reply.send(result);
             }
 

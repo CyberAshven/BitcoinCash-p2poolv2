@@ -18,6 +18,10 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt::Display;
 
+pub mod out_of_band;
+
+use out_of_band::OutOfBandMessage;
+
 /// Largest P2P message payload this node will decode, in bytes.
 ///
 /// The codec rejects a larger advertised length before allocating, so this
@@ -79,24 +83,33 @@ mod message_discriminants {
     /// ([`super::BCH_MESSAGE_VERSION`]). A Bitcoin Cash node sends it; a
     /// Bitcoin node keeps upstream's `HANDSHAKE`.
     pub const HANDSHAKE_WITH_MESSAGE_VERSION: u8 = 17;
+    /// Message version 2: out-of-band payloads (`messages::out_of_band`).
+    pub const OUT_OF_BAND: u8 = 18;
 }
 
 /// The version of the P2P messages this Bitcoin Cash node reads and sends,
 /// carried in its handshake (`HANDSHAKE_WITH_MESSAGE_VERSION`).
 ///
-/// Version 1 is every message this file defines: shares relayed with their
-/// weak shares by hash (`ShareWithWeakHashes`, `GetCarriedWeakShares`,
-/// `CarriedWeakShares`), without their payouts (`ShareWithoutPayouts`), and
-/// upstream's request-response protocol 1.1.0 (`headers-resume`). Before it
-/// the same set was named by a message tag in the protocol string, so
-/// changing a message was a flag day.
+/// Version 1 is every message this file defines but `OutOfBand`: shares
+/// relayed with their weak shares by hash (`ShareWithWeakHashes`,
+/// `GetCarriedWeakShares`, `CarriedWeakShares`), without their payouts
+/// (`ShareWithoutPayouts`), and upstream's request-response protocol 1.1.0
+/// (`headers-resume`). Before it the same set was named by a message tag in
+/// the protocol string, so changing a message was a flag day.
+///
+/// Version 2 adds `OutOfBand` ([`OUT_OF_BAND_MESSAGE_VERSION`]): notes and
+/// the payloads they and envelopes name.
 ///
 /// A later message change raises this version instead, and nodes on both
 /// keep peering: the new node sends the new message only to a peer whose
 /// handshake gave a version at least as high, and treats a peer as
 /// [`BCH_MIN_MESSAGE_VERSION`] until its handshake arrives. Every node keeps
 /// reading the messages of every version from the minimum up.
-pub const BCH_MESSAGE_VERSION: u32 = 1;
+pub const BCH_MESSAGE_VERSION: u32 = 2;
+
+/// The first message version with `Message::OutOfBand`. It is sent only to
+/// a peer whose handshake gave this version or a later one.
+pub const OUT_OF_BAND_MESSAGE_VERSION: u32 = 2;
 
 /// The oldest message version this node still talks to. A peer whose
 /// handshake gives an older one is disconnected. Raising it retires the old
@@ -159,6 +172,10 @@ pub enum Message {
     /// shares asked for that it carries, none when the sender does not have
     /// the share's body.
     CarriedWeakShares(BlockHash, Vec<WeakShare>),
+    /// Out-of-band payloads and the notes that announce them
+    /// (`crate::out_of_band`). Only between peers of message version
+    /// [`OUT_OF_BAND_MESSAGE_VERSION`] or later.
+    OutOfBand(OutOfBandMessage),
     /// Acknowledgment response for request-response messages that
     /// sometimes do not need to send a meaningful return payload
     /// (e.g. Handshake, Inventory). This is a stop gap solution to
@@ -361,6 +378,7 @@ impl Message {
             Message::ShareWithoutPayouts(..) => "ShareWithoutPayouts",
             Message::GetCarriedWeakShares(..) => "GetCarriedWeakShares",
             Message::CarriedWeakShares(..) => "CarriedWeakShares",
+            Message::OutOfBand(message) => message.message_type(),
             Message::Ack => "Ack",
         }
     }
@@ -996,6 +1014,11 @@ impl Message {
                 }
                 Ok(len)
             }
+            Message::OutOfBand(message) => {
+                let mut len = OUT_OF_BAND.consensus_encode(w)?;
+                len += message.consensus_encode(w)?;
+                Ok(len)
+            }
             Message::Ack => {
                 let len = ACK.consensus_encode(w)?;
                 Ok(len)
@@ -1078,6 +1101,7 @@ impl Message {
                 BlockHash::consensus_decode(r)?,
                 decode_whole_weak_shares(r)?,
             )),
+            OUT_OF_BAND => Ok(Message::OutOfBand(OutOfBandMessage::consensus_decode(r)?)),
             ACK => Ok(Message::Ack),
             _ => Err(encode::Error::ParseFailed("Invalid Message discriminant")),
         }

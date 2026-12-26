@@ -78,6 +78,7 @@ pub async fn handle_share_with_weak_hashes<C: Send + Sync + 'static>(
     {
         return handle_share_block(
             share.into_unfilled(),
+            peer,
             chain_store_handle,
             validation_tx,
             block_receiver_handle,
@@ -120,6 +121,7 @@ pub async fn handle_share_with_weak_hashes<C: Send + Sync + 'static>(
         return complete_share(
             share,
             slots,
+            peer,
             peer,
             chain_store_handle,
             validation_tx,
@@ -191,6 +193,7 @@ pub async fn handle_share_with_weak_hashes<C: Send + Sync + 'static>(
         if let Err(error) = complete_share(
             share,
             slots,
+            peer,
             whole_from,
             &chain_store_handle,
             validation_tx,
@@ -204,6 +207,11 @@ pub async fn handle_share_with_weak_hashes<C: Send + Sync + 'static>(
             // As for a share handed on in the request handler: the peer
             // whose body fails is disconnected.
             warn!("Share {block_hash} relayed by {peer} with weak hashes refused: {error}");
+            //* A relay of the share that arrived while this one waited was
+            //* dropped for it, so its sender is asked for the share now
+            if let Some(other) = others.first() {
+                fetch_share_whole(block_hash, *other, &block_fetcher_handle, None).await;
+            }
             let _ = swarm_tx.send(SwarmSend::Disconnect(peer)).await;
         }
     });
@@ -346,11 +354,12 @@ fn check_as_relayed(
 /// `handle_share_block` as a share sent whole. One still missing a weak
 /// share, or whose weak shares do not rebuild its header's weak root, is
 /// not complete: it is asked for whole from `whole_from` instead, and never
-/// checked, so never marked invalid.
+/// checked, so never marked invalid. `peer` relayed it.
 #[allow(clippy::too_many_arguments)] // handler wiring: each parameter is a distinct collaborator, as for handle_share_block, a params struct would only move the list
 async fn complete_share(
     share: ShareWithWeakHashes,
     slots: Vec<Option<WeakShare>>,
+    peer: PeerId,
     whole_from: PeerId,
     chain_store_handle: &ChainStoreHandle,
     validation_tx: ValidationSender,
@@ -375,6 +384,7 @@ async fn complete_share(
     }
     handle_share_block(
         share_block,
+        peer,
         chain_store_handle,
         validation_tx,
         block_receiver_handle,

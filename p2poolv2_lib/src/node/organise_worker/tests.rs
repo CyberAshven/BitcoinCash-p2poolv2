@@ -1,6 +1,9 @@
 use super::*;
-use crate::accounting::payout::sharechain_pplns::pplns_window::PAYOUT_DEPTH;
+use crate::accounting::payout::sharechain_pplns::pplns_window::{PAYOUT_DEPTH, WindowError};
 use crate::monitoring_events::create_monitoring_event_channel;
+use crate::node::p2p_message_handlers::receivers::block_receiver::{
+    BlockReceiverEvent, create_block_receiver_channel,
+};
 use crate::node::validation_worker::create_validation_channel;
 use crate::shares::chain::chain_store_handle::{MiningBase, MockChainStoreHandle};
 use crate::shares::validation::MockDefaultShareValidator;
@@ -2763,6 +2766,70 @@ async fn test_below_zone_block_back_in_zone_runs_the_skipped_content_checks() {
     // content_validated = false: stage 1 ran validate_below_pplns_depth.
     let outcome = worker.process_share_block(share, false).await.unwrap();
     assert!(matches!(outcome, ProcessOutcome::Advanced(_)));
+}
+
+/// The shares a payout check could not read are reported to the block receiver,
+/// which asks peers for them, and the checked share is kept for a retry.
+#[tokio::test]
+async fn test_the_shares_a_payout_check_lacks_are_reported_to_the_block_receiver() {
+    let missing_hash = BlockHash::from_byte_array([0x95; 32]);
+    let mut mock_validator = MockDefaultShareValidator::new();
+    mock_validator
+        .expect_validate_with_chain_context()
+        .returning(move |_, _, _| {
+            Err(ValidationError::recoverable("branch share not stored")
+                .with_missing_shares(vec![missing_hash]))
+        });
+    let (block_receiver_tx, mut block_receiver_rx) = create_block_receiver_channel();
+    let mut worker =
+        worker_in_pplns_zone(Arc::new(mock_validator)).with_block_receiver(block_receiver_tx);
+    let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+
+    let outcome = worker.process_share_block(share, true).await.unwrap();
+
+    assert!(matches!(outcome, ProcessOutcome::NotAdvanced));
+    assert_eq!(worker.pending_blocks.len(), 1);
+    assert!(matches!(
+        block_receiver_rx.try_recv(),
+        Ok(BlockReceiverEvent::SharesMissing(shares)) if shares == [missing_hash]
+    ));
+}
+
+/// The payout window cannot load while a share it reads is not stored. The
+/// worker reports that share when its own update of the window fails, and again
+/// when a payout check ends undecided, which it does without a window.
+#[tokio::test]
+async fn test_the_shares_the_window_lacks_are_reported_until_it_loads() {
+    let missing_hash = BlockHash::from_byte_array([0x95; 32]);
+    let mut mock_validator = MockDefaultShareValidator::new();
+    mock_validator
+        .expect_validate_with_chain_context()
+        .returning(|_, _, _| Err(ValidationError::recoverable("no window")));
+    let mut mock_window = PplnsWindow::default();
+    mock_window.expect_update().times(2).returning(move |_| {
+        Err(WindowError::MissingShares {
+            shares: vec![missing_hash],
+        }
+        .into())
+    });
+    let (block_receiver_tx, mut block_receiver_rx) = create_block_receiver_channel();
+    let mut worker =
+        worker_in_pplns_zone(Arc::new(mock_validator)).with_block_receiver(block_receiver_tx);
+    worker.pplns_window = Arc::new(RwLock::new(mock_window));
+    let share = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+
+    worker.update_pplns_window();
+    assert!(matches!(
+        block_receiver_rx.try_recv(),
+        Ok(BlockReceiverEvent::SharesMissing(shares)) if shares == [missing_hash]
+    ));
+
+    worker.process_share_block(share, true).await.unwrap();
+    assert!(matches!(
+        block_receiver_rx.try_recv(),
+        Ok(BlockReceiverEvent::SharesMissing(shares)) if shares == [missing_hash]
+    ));
+    assert!(block_receiver_rx.try_recv().is_err());
 }
 
 /// A block stage 1 already content-validated is not validated twice.

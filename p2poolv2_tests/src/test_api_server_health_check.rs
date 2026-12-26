@@ -54,6 +54,7 @@ async fn test_api_server_without_authentication() -> Result<(), ApiError> {
         None,
         0,
         0,
+        None,
     )
     .await
     .map_err(|e| ApiError::ServerError(e.to_string()))?;
@@ -132,6 +133,7 @@ async fn test_api_server_accepts_hostname() -> Result<(), ApiError> {
         None,
         0,
         0,
+        None,
     )
     .await
     .map_err(|error| ApiError::ServerError(error.to_string()))?;
@@ -204,6 +206,7 @@ async fn test_api_server_with_authentication() -> Result<(), ApiError> {
         None,
         0,
         0,
+        None,
     )
     .await
     .map_err(|e| ApiError::ServerError(e.to_string()))?;
@@ -329,6 +332,7 @@ async fn test_pplns_shares_endpoint_get_all() -> Result<(), ApiError> {
         None,
         0,
         0,
+        None,
     )
     .await
     .map_err(|e| ApiError::ServerError(e.to_string()))?;
@@ -442,6 +446,7 @@ async fn test_pplns_shares_endpoint_limit() -> Result<(), ApiError> {
         None,
         0,
         0,
+        None,
     )
     .await
     .map_err(|e| ApiError::ServerError(e.to_string()))?;
@@ -550,6 +555,7 @@ async fn test_pplns_shares_endpoint_time_filter() -> Result<(), ApiError> {
         None,
         0,
         0,
+        None,
     )
     .await
     .map_err(|e| ApiError::ServerError(e.to_string()))?;

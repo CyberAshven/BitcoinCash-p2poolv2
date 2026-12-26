@@ -101,7 +101,10 @@ jobs:
         with:
           toolchain: 1.99.0
 
+      # The network tests (*-e2e.yml) read this cache too.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: sim
 
       # BCHN, the Bitcoin Cash node the swarm mines against, from its official
       # release tarball. The version and the per-architecture SHA-256 come
@@ -181,10 +184,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The out-of-band service checks payloads by block proposal, which
+          # Knuth does not answer yet (k-nuth/kth#1169).
           - node: knuth
             label: Knuth
+            node_tests: test(node_regtest) - test(out_of_band)
           - node: bchn
             label: BCHN
+            node_tests: test(node_regtest)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -296,7 +303,9 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/bchn-regtest"
-          bitcoind -regtest -daemon -server=1 -listen=0 -disablewallet=1 \
+          # P2P on localhost only, for the double-spend proof test.
+          bitcoind -regtest -daemon -server=1 -listen=1 -bind=127.0.0.1:18444 \
+            -disablewallet=1 \
             -datadir="$RUNNER_TEMP/bchn-regtest" -rpcport=18443 \
             -acceptnonstdtxn=0 \
             -rpcuser=p2pool -rpcpassword=p2pool
@@ -315,8 +324,51 @@ jobs:
         run: |
           set -euo pipefail
           cargo nextest run --locked -p p2poolv2_tests --no-default-features \
-            --run-ignored only -E 'test(node_regtest)' -j 1 --no-fail-fast \
+            --run-ignored only -E '${{ matrix.node_tests }}' -j 1 --no-fail-fast \
             2>&1 | tee "$RUNNER_TEMP/payout-tree-${{ matrix.node }}.log"
+
+      # BCHN only: the out-of-band service sends a double-spend proof to the
+      # node as a peer, and getdsproof must return it.
+      - name: Run the double-spend proof test against BCHN
+        if: matrix.node == 'bchn'
+        env:
+          P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18443
+          P2POOL_TEST_NODE_RPC_USER: p2pool
+          P2POOL_TEST_NODE_RPC_PASSWORD: p2pool
+          P2POOL_TEST_NODE_P2P_ADDRESS: 127.0.0.1:18444
+          RUST_BACKTRACE: '1'
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked -p p2poolv2_tests --no-default-features \
+            --run-ignored only -E 'test(dsproof_regtest)' -j 1 --no-fail-fast \
+            2>&1 | tee "$RUNNER_TEMP/dsproof-${{ matrix.node }}.log"
+
+      # Optimised: a debug build is too slow for the ten seconds a check of a
+      # block this large may take, so there the test is not compiled.
+      - name: Run the full 32 MB block test against BCHN
+        if: matrix.node == 'bchn'
+        env:
+          P2POOL_TEST_NODE_RPC_URL: http://127.0.0.1:18443
+          P2POOL_TEST_NODE_RPC_USER: p2pool
+          P2POOL_TEST_NODE_RPC_PASSWORD: p2pool
+          RUST_BACKTRACE: '1'
+        run: |
+          set -euo pipefail
+          cargo nextest run --locked --release -p p2poolv2_tests --no-default-features \
+            --run-ignored only -E 'test(full_32_mb_block)' -j 1 --no-fail-fast \
+            2>&1 | tee "$RUNNER_TEMP/full-block-${{ matrix.node }}.log"
+
+      # Its own three throwaway nodes on random ports, so the node above is
+      # not touched.
+      - name: Run the out-of-band lab against BCHN
+        if: matrix.node == 'bchn'
+        env:
+          RUST_BACKTRACE: '1'
+        run: |
+          set -euo pipefail
+          cargo run --locked -p p2poolv2_tools --features out-of-band-lab \
+            --bin out_of_band_lab -- run --output "$RUNNER_TEMP/out-of-band-lab.json" \
+            2>&1 | tee "$RUNNER_TEMP/out-of-band-lab-${{ matrix.node }}.log"
 
       # Last, as it reorganises the node. BCHN only: Knuth e48d8496 keeps only
       # the header of a block submitted at the same work as its tip, so when
@@ -359,9 +411,12 @@ jobs:
           name: payout-tree-${{ matrix.node }}-logs
           path: |
             ${{ runner.temp }}/bchn-regtest/regtest/debug.log
+            ${{ runner.temp }}/out-of-band-lab.json
             ${{ runner.temp }}/kth-regtest.log
             ${{ runner.temp }}/kth-debug.log
             ${{ runner.temp }}/kth-error.log
             ${{ runner.temp }}/payout-tree-${{ matrix.node }}.log
+            ${{ runner.temp }}/dsproof-${{ matrix.node }}.log
+            ${{ runner.temp }}/full-block-${{ matrix.node }}.log
           if-no-files-found: ignore
           retention-days: 7

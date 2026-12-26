@@ -69,6 +69,7 @@ pub(crate) fn clearnet_target(address: &Multiaddr) -> Option<(String, u16)> {
     let mut protocols = address.iter();
     let host = match protocols.next()? {
         Protocol::Ip4(ip) => ip.to_string(),
+        Protocol::Ip6(ip) if super::yggdrasil::is_yggdrasil_ip(&ip) => return None,
         Protocol::Ip6(ip) => format!("[{ip}]"),
         Protocol::Dns(name) | Protocol::Dns4(name) | Protocol::Dns6(name) => name.to_string(),
         _ => return None,

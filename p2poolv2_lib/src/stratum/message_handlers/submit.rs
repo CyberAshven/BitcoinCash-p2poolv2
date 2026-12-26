@@ -195,7 +195,7 @@ pub(crate) async fn handle_submit<'a, D: DifficultyAdjusterTrait>(
             job: &job,
             header: validation_result.header,
             block_hash,
-            coinbase: &validation_result.coinbase,
+            coinbase: Some(&validation_result.coinbase),
             share: stratum_share.clone(),
             meets_credited_difficulty: hash_meets_session_difficulty,
         },
@@ -209,6 +209,9 @@ pub(crate) async fn handle_submit<'a, D: DifficultyAdjusterTrait>(
         stratum_context.ignore_difficulty || hash_meets_session_difficulty;
 
     if meets_session_difficulty {
+        session
+            .first_accepted_share
+            .get_or_insert_with(SystemTime::now);
         let _ = stratum_context
             .metrics
             .record_share_accepted(stratum_share, truediff as u64)

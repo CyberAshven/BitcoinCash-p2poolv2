@@ -11,8 +11,8 @@ use crate::stratum::work::coinbase::{EXTRANONCE_SEPARATOR, parse_bitcoin_coinbas
 use crate::stratum::work::difficulty::validate::build_coinbase_from_components;
 use crate::stratum::work::tracker::start_tracker_actor;
 use crate::test_utils::{
-    test_bch_prepared, test_bch_prepared_for_template, test_bch_prepared_with_cuts,
-    test_share_chain_id,
+    bch_template_transaction, test_bch_prepared, test_bch_prepared_for_template,
+    test_bch_prepared_with_cuts, test_share_chain_id, test_weak_share_on,
 };
 use bitcoin::Address;
 use bitcoin::block::Header;
@@ -323,11 +323,14 @@ fn params_without_miner_donations_refuse_a_choice() {
     );
 }
 
+/// A node whose window paid no entry, on a template of two transactions, with
+/// one weak share, which asks, to carry.
 fn node_paying_share_alone(base_payout: &PayoutAddress) -> Arc<PreparedNotifyParams> {
-    let template: BlockTemplate = serde_json::from_str(include_str!(
+    let mut template: BlockTemplate = serde_json::from_str(include_str!(
         "../../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
     ))
     .unwrap();
+    template.transactions = vec![bch_template_transaction(1), bch_template_transaction(2)];
     let donation_address = example_donation_address(BitcoinCashNetwork::Regtest);
     let fee = fee_address();
     let weights = paying_share_alone_weights(
@@ -362,9 +365,46 @@ fn node_paying_share_alone(base_payout: &PayoutAddress) -> Arc<PreparedNotifyPar
             .include_merge_mining(true)
             .miner_donations(Some(donation_address))
             .paying_share_alone(Some(base_payout.clone()))
+            .weak_shares(
+                256_000,
+                vec![test_weak_share_on(BlockHash::all_zeros(), 7)],
+                1,
+            )
             .build()
             .unwrap(),
     )
+}
+
+/// A miner paid alone mines the job a node paying them from the start would
+/// give them, though its rebuild takes over the merkle branches and the weak
+/// shares of the node's own params in place of computing them again.
+#[test]
+fn a_rebuild_is_the_job_a_fresh_build_gives() {
+    let node_payout = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x10; 20]),
+        Network::Regtest,
+    ));
+    let miner = PayoutAddress::from(Address::p2pkh(
+        PubkeyHash::from_byte_array([0x21; 20]),
+        Network::Regtest,
+    ));
+    let prepared = node_paying_share_alone(&node_payout);
+    let fresh = node_paying_share_alone(&miner);
+
+    let rebuilt = prepared.for_miner(None, Some(&miner)).unwrap().unwrap();
+
+    assert!(Arc::ptr_eq(&rebuilt.weak_shares, &prepared.weak_shares));
+    assert_eq!(rebuilt.merkle_branches.len(), 2);
+    assert_eq!(rebuilt.merkle_branches, fresh.merkle_branches);
+    assert_eq!(rebuilt.weak_shares, fresh.weak_shares);
+    assert_eq!(rebuilt.weak_ratio, 256_000);
+    assert_eq!(rebuilt.weak_asking, 1);
+    assert_eq!(rebuilt.weak_root, fresh.weak_root);
+    assert_eq!(rebuilt.commitment_prefix, fresh.commitment_prefix);
+    assert_eq!(rebuilt.commitment_suffix, fresh.commitment_suffix);
+    assert_eq!(rebuilt.coinbase1, fresh.coinbase1);
+    assert_eq!(rebuilt.coinbase2_middle, fresh.coinbase2_middle);
+    assert_ne!(rebuilt.coinbase2_middle, prepared.coinbase2_middle);
 }
 
 #[tokio::test]
@@ -583,10 +623,15 @@ fn a_window_paying_no_entry_needs_128_bytes_past_the_nodes_coinbase() {
     // The header, the count of the one transaction and the coinbase.
     let node_block_bytes = (Header::SIZE + 1 + coinbase.total_size()) as u64;
 
-    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes + 128;
-    assert_eq!(builder.bch_block_excess().unwrap(), None);
-    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes + 127;
-    assert_eq!(builder.bch_block_excess().unwrap(), Some(1));
+    let size = coinbase.total_size() as u64 + 128;
+    for (sizelimit, excess) in [
+        (node_block_bytes + 128, None),
+        (node_block_bytes + 127, Some(1)),
+    ] {
+        Arc::make_mut(&mut builder.template).sizelimit = sizelimit;
+        let fit = builder.bch_coinbase_fit().unwrap();
+        assert_eq!(fit, Some(CoinbaseFit { size, excess }));
+    }
 }
 
 /// In a window that pays entries every miner's coinbase is the size of the
@@ -608,10 +653,12 @@ fn a_window_paying_entries_needs_no_room_past_the_nodes_coinbase() {
     // The header, the count of the one transaction and the coinbase.
     let node_block_bytes = (Header::SIZE + 1 + coinbase.total_size()) as u64;
 
-    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes;
-    assert_eq!(builder.bch_block_excess().unwrap(), None);
-    Arc::make_mut(&mut builder.template).sizelimit = node_block_bytes - 1;
-    assert_eq!(builder.bch_block_excess().unwrap(), Some(1));
+    let size = coinbase.total_size() as u64;
+    for (sizelimit, excess) in [(node_block_bytes, None), (node_block_bytes - 1, Some(1))] {
+        Arc::make_mut(&mut builder.template).sizelimit = sizelimit;
+        let fit = builder.bch_coinbase_fit().unwrap();
+        assert_eq!(fit, Some(CoinbaseFit { size, excess }));
+    }
 }
 
 /// A template the node's coinbase fills to the byte still carries the job of
