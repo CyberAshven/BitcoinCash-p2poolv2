@@ -733,6 +733,14 @@ pub trait ShareValidator {
     fn validate_header_on_arrival(&self, share_header: &ShareHeader)
     -> Result<(), ValidationError>;
 
+    /// The rules of `validate_header_on_arrival` other than the future-time
+    /// limit. None reads the local clock, so a share refused on arrival only
+    /// for its time passes them: `handle_share_block` keeps its sender.
+    fn validate_header_on_arrival_ignoring_clock(
+        &self,
+        share_header: &ShareHeader,
+    ) -> Result<(), ValidationError>;
+
     /// Validate that the header's share commitment ends the coinbase of its
     /// bitcoin block, using the header's `CoinbaseProof` and `branch`, the
     /// coinbase merkle branch.
@@ -2161,6 +2169,13 @@ impl ShareValidator for DefaultShareValidator {
         share_header: &ShareHeader,
     ) -> Result<(), ValidationError> {
         check_not_too_far_in_future(share_header.time, self.time_provider.as_ref())?;
+        self.validate_header_on_arrival_ignoring_clock(share_header)
+    }
+
+    fn validate_header_on_arrival_ignoring_clock(
+        &self,
+        share_header: &ShareHeader,
+    ) -> Result<(), ValidationError> {
         self.validate_miner_address(share_header)?;
         self.validate_payout_cuts(share_header)?;
         self.validate_payout_scripts(share_header)?;
@@ -2475,6 +2490,11 @@ mockall::mock! {
         ) -> Result<(), ValidationError>;
 
         fn validate_header_on_arrival(
+            &self,
+            share_header: &ShareHeader,
+        ) -> Result<(), ValidationError>;
+
+        fn validate_header_on_arrival_ignoring_clock(
             &self,
             share_header: &ShareHeader,
         ) -> Result<(), ValidationError>;

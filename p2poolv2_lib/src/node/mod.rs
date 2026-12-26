@@ -402,7 +402,7 @@ impl Node {
         )
         .upgrade(libp2p::core::upgrade::Version::V1)
         .authenticate(noise_config)
-        .multiplex(libp2p::yamux::Config::default())
+        .multiplex(behaviour::yamux_config())
         .timeout(Duration::from_secs(dial_timeout_secs))
         .boxed();
 

@@ -919,7 +919,14 @@ inside `validate_header_on_arrival`:
 The refusal is `Recoverable`, never a reason to mark the share Invalid. The
 verdict depends on the local clock, so nodes whose clocks differ must not
 record different permanent verdicts, and the share is accepted when it is
-offered again once its time has come. Checking on arrival rather than only at
+offered again once its time has come. At the admission gate the share is dropped and
+its sender kept (`drop_share_ahead_of_clock`): an honest peer whose clock
+runs a little fast relays such shares. The sender is kept only when the
+share passes every other arrival header rule
+(`ShareValidator::validate_header_on_arrival_ignoring_clock`) and its
+coinbase proof; otherwise it is refused, and a pushing peer disconnected,
+as for any other bad share, so a time ahead never spares a share without
+proof of work. The body checks are skipped, since the body is not kept. Checking on arrival rather than only at
 organise matters because ASERT takes a child's target from its parent's time:
 a stored far-future share would let its descendants be mined at the easiest
 pool target. `validate_timestamp` still applies the bound at organise, also as

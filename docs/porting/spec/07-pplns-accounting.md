@@ -22,7 +22,7 @@ means overflow is an error. Divisions round down unless stated.
 
 A window is computed for one paying share S, the share whose coinbase it
 pays. Its inputs (`validate_bitcoin_payout`,
-`lib/shares/validation/mod.rs:1729`; `PayingBlock`,
+`lib/shares/validation/mod.rs:1737`; `PayingBlock`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:112`):
 
 | Input | Source |
@@ -242,7 +242,7 @@ credit and gives no nephew bonus (`resolve_uncle_entries`,
 `lib/accounting/payout/sharechain_pplns/pplns_window.rs:3075-3077`). On a
 validated chain this does not happen, because validation requires every
 uncle's metadata to be stored before it accepts the nephew
-(`validate_uncle_positions`, `lib/shares/validation/mod.rs:1222-1229`,
+(`validate_uncle_positions`, `lib/shares/validation/mod.rs:1230-1229`,
 a recoverable error otherwise).
 
 ### 5.2 Weak shares
@@ -342,7 +342,7 @@ if fee cut exists:      W[fee address]      += w * f * (10000 - d)
 The three parts sum to `w × 10^8`, so nothing is rounded before the
 coinbase split. The fee comes off what the donation leaves. d and f MUST
 each be at most 1,000 (`validate_payout_cuts`,
-`lib/shares/validation/mod.rs:1641`; there is no combined cap), and a
+`lib/shares/validation/mod.rs:1649`; there is no combined cap), and a
 Bitcoin Cash donation with d > 0 MUST pay
 `BITCOIN_CASH_DONATION_PUBKEY_HASH` (`p2poolv2_config/src/lib.rs:52`).
 

@@ -345,6 +345,14 @@ format and genesis re-pin.
 
 ### Changed
 
+- The libp2p timeouts and limits a compatible peer must match are set in
+  code, with a test pinning each: the request-response timeout (10 s) and
+  concurrent streams per connection (100), the Ping timeout (20 s), the
+  Identify interval (5 minutes) and cache (100 peers), and Yamux's 512
+  streams per connection. The Yamux receive window, read-after-close and
+  frame size, which libp2p-yamux cannot set, are pinned by the same test.
+  All equal the libp2p 0.57.1 defaults they replace, so nothing changes on
+  the wire; a libp2p upgrade can no longer move them silently (#264).
 - The Docker stack can build BCHN from the BCHN team's chipnet-only 29.2.1
   preview (`BCHN_VERSION`, `BCHN_DOWNLOAD` and both checksums, commented in
   `docker/.env.sample`). BCHN 29.2.0 cannot follow chipnet's one-minute
@@ -597,6 +605,13 @@ format and genesis re-pin.
 
 ### Fixed
 
+- A peer that pushes a share dated more than 120 seconds ahead of this
+  node's clock is no longer disconnected. The share is dropped, as before,
+  and accepted when offered again once its time has come; an honest peer
+  whose clock runs a little fast keeps its connection. A share that is
+  ahead and also fails another header check, its proof of work or its
+  coinbase proof still disconnects its sender. No share-chain rule change:
+  the share's verdict stays `Recoverable` (#265).
 - The share-trade guide's chipnet example set the buyer's BCH refund at the
   block height plus 72. Since one-minute blocks a lock height counts
   ten-minute units, so that refund opened months later, and the seller could
