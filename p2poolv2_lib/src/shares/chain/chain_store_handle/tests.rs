@@ -1,6 +1,7 @@
 use crate::config::{BitcoinCashNetwork, PoolMode};
 use crate::pool_difficulty::AsertParent;
 use crate::shares::bch_asert::BchAsert;
+use crate::shares::bch_asert::tests::{MAINNET_PAIRS, header};
 use crate::shares::bch_headers::KnownBchHeader;
 use crate::store::Store;
 use crate::store::found_block::{EffortSnapshot, FoundBlock};
@@ -1537,6 +1538,252 @@ async fn test_mining_base_counts_unvalidated_blocks_above_confirmed_tip() {
     let mining_base = chain_store_handle.get_mining_base().unwrap();
     assert_eq!(mining_base.blockhash, blocks[2].block_hash());
     assert_eq!(mining_base.unvalidated_above, 1);
+}
+
+/// The chain difficulty for a template parent is the ASERT requirement
+/// from that parent's header, not the minimum-difficulty allowance a
+/// template's own nBits can carry.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_reads_the_asert_requirement() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let prev = KnownBchHeader {
+        height: 20_000,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_605_451_779 + 1_893_600,
+            bits: CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 0,
+        },
+        ticks: 12_000_000,
+        next_interval: 600,
+    };
+    let prev_hash = prev.block_hash();
+    chain_store_handle
+        .add_bch_headers(vec![prev])
+        .await
+        .unwrap();
+
+    let required = BchAsert::CHIPNET
+        .next_bits(prev.tick_info(), prev.header.time)
+        .expect("ASERT governs chipnet above its anchor");
+    let expected = Target::from_compact(required).difficulty_float();
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&prev_hash),
+        Some(expected)
+    );
+    assert!(
+        expected > 1.0,
+        "the fixture must sit above difficulty 1, got {expected}"
+    );
+}
+
+/// An unknown parent header leaves the chain difficulty unresolved.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_with_unknown_prev_returns_none() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&BlockHash::all_zeros()),
+        None
+    );
+}
+
+/// A Bitcoin node has no Bitcoin Cash rules, so no parent header gives a
+/// chain difficulty.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_on_a_bitcoin_node_returns_none() {
+    let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    let prev = KnownBchHeader {
+        height: 100,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_605_451_779 + 1_893_600,
+            bits: CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 0,
+        },
+        ticks: 12_000_000,
+        next_interval: 600,
+    };
+    let prev_hash = prev.block_hash();
+    chain_store_handle
+        .add_bch_headers(vec![prev])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&prev_hash),
+        None
+    );
+}
+
+/// Scalenet does not check nBits, so a known parent header still leaves
+/// the chain difficulty unresolved.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_on_scalenet_returns_none() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Scalenet).await;
+    let prev = KnownBchHeader {
+        height: 100,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_605_451_779 + 1_893_600,
+            bits: CompactTarget::from_consensus(0x1d00ffff),
+            nonce: 0,
+        },
+        ticks: 12_000_000,
+        next_interval: 600,
+    };
+    let prev_hash = prev.block_hash();
+    chain_store_handle
+        .add_bch_headers(vec![prev])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&prev_hash),
+        None
+    );
+}
+
+/// On mainnet above the ASERT anchor, the chain difficulty for a known
+/// parent matches the child's required nBits.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_on_mainnet_matches_required_bits() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Mainnet).await;
+    let (parent_height, parent_hex, child_hex) = MAINNET_PAIRS[2];
+    let parent = KnownBchHeader {
+        height: parent_height,
+        header: header(parent_hex),
+        ticks: i64::from(parent_height) * 600,
+        next_interval: 600,
+    };
+    let child = header(child_hex);
+    let parent_hash = parent.block_hash();
+    chain_store_handle
+        .add_bch_headers(vec![parent])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&parent_hash),
+        Some(Target::from_compact(child.bits).difficulty_float())
+    );
+}
+
+/// Below the mainnet ASERT anchor, no chain difficulty is defined, so the
+/// caller falls back to the template's bits.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_below_mainnet_anchor_returns_none() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Mainnet).await;
+    let parent = KnownBchHeader {
+        height: 100,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_231_006_505,
+            bits: CompactTarget::from_consensus(0x1d00_ffff),
+            nonce: 0,
+        },
+        ticks: 60_000,
+        next_interval: 600,
+    };
+    let parent_hash = parent.block_hash();
+    chain_store_handle
+        .add_bch_headers(vec![parent])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&parent_hash),
+        None
+    );
+}
+
+/// On chipnet after the switch to one-minute blocks, the chain difficulty
+/// follows ASERT with the 60-tick next interval rather than dropping to 1.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_on_chipnet_one_minute_blocks() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Chipnet).await;
+    let parent_height = 340_000;
+    let parent_ticks = 332_450 * 600 + (i64::from(parent_height) - 332_450) * 60;
+    let tick_delta = parent_ticks - i64::from(BchAsert::CHIPNET.anchor_height) * 600;
+    let parent_time = u32::try_from(BchAsert::CHIPNET.anchor_parent_time + tick_delta - 36_000)
+        .expect("chipnet parent time fits u32");
+    let parent = KnownBchHeader {
+        height: parent_height,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: parent_time,
+            bits: CompactTarget::from_consensus(0x1d00_ffff),
+            nonce: 0,
+        },
+        ticks: parent_ticks,
+        next_interval: 60,
+    };
+    let parent_hash = parent.block_hash();
+    chain_store_handle
+        .add_bch_headers(vec![parent])
+        .await
+        .unwrap();
+
+    let required = BchAsert::CHIPNET
+        .next_bits(parent.tick_info(), parent.header.time)
+        .expect("ASERT governs chipnet above its anchor");
+    let expected = Target::from_compact(required).difficulty_float();
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&parent_hash),
+        Some(expected)
+    );
+    assert!(
+        expected > 1.0,
+        "one-minute chipnet fixture must sit above difficulty 1, got {expected}"
+    );
+}
+
+/// On regtest, the chain difficulty comes from the parent's nBits.
+#[tokio::test]
+async fn test_chain_difficulty_for_prev_on_regtest_uses_parent_bits() {
+    let (chain_store_handle, _temp_dir) =
+        setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Regtest).await;
+    let parent = KnownBchHeader {
+        height: 100,
+        header: Header {
+            version: bitcoin::block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: bitcoin::TxMerkleNode::all_zeros(),
+            time: 1_700_000_000,
+            bits: CompactTarget::from_consensus(0x207f_ffff),
+            nonce: 0,
+        },
+        ticks: 60_000,
+        next_interval: 600,
+    };
+    let parent_hash = parent.block_hash();
+    chain_store_handle
+        .add_bch_headers(vec![parent])
+        .await
+        .unwrap();
+
+    assert_eq!(
+        chain_store_handle.chain_difficulty_for_prev(&parent_hash),
+        Some(Target::from_compact(parent.header.bits).difficulty_float())
+    );
 }
 
 /// The chain difficulty in force at a found block's height comes from its

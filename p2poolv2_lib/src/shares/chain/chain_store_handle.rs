@@ -656,16 +656,29 @@ impl ChainStoreHandle {
         }
     }
 
+    /// The difficulty the chain required of a block whose bitcoin prev
+    /// is `prev`, `None` when it cannot be determined: no known header
+    /// with that hash, no Bitcoin Cash rules on this node (Bitcoin), or
+    /// rules that do not check nBits (scalenet).
+    ///
+    /// Derived from the prev header's nBits under
+    /// [`BchHeaderRules::sizing_bits`], which leaves out the test
+    /// networks' minimum-difficulty allowance, so a minimum-difficulty
+    /// template on chipnet does not read as difficulty 1.
+    pub fn chain_difficulty_for_prev(&self, prev: &BlockHash) -> Option<f64> {
+        let network = self.bitcoin_cash_network()?;
+        let known_prev = self.get_bch_header(prev).ok()??;
+        let required = BchHeaderRules::for_network(network).sizing_bits(&known_prev)?;
+        Some(bitcoin::Target::from_compact(required).difficulty_float())
+    }
+
     /// The difficulty the chain required of `block`'s height, `None`
     /// when it cannot be determined: no header to name the bitcoin
     /// prev, no known prev header, no Bitcoin Cash rules on this node
     /// (Bitcoin), or rules that do not check nBits (scalenet).
     fn chain_difficulty(&self, block: &FoundBlock) -> Option<f64> {
-        let network = self.bitcoin_cash_network()?;
         let prev = self.effort_prev_blockhash(block)?;
-        let known_prev = self.get_bch_header(&prev).ok()??;
-        let required = BchHeaderRules::for_network(network).sizing_bits(&known_prev)?;
-        Some(bitcoin::Target::from_compact(required).difficulty_float())
+        self.chain_difficulty_for_prev(&prev)
     }
 
     /// The bitcoin prev whose required nBits size `block`'s effort
@@ -1692,6 +1705,7 @@ mockall::mock! {
         pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_accepted_and_orphaned_found_blocks(&self, limit: usize) -> Result<Vec<(FoundBlock, FoundBlockStatus)>, StoreError>;
         pub fn get_bch_header(&self, block_hash: &BlockHash) -> Result<Option<KnownBchHeader>, StoreError>;
+        pub fn chain_difficulty_for_prev(&self, prev: &BlockHash) -> Option<f64>;
         pub async fn add_bch_headers(&self, headers: Vec<KnownBchHeader>) -> Result<(), StoreError>;
         pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError>;
         pub fn carried_bch_headers(&self, shares: &[ShareHeader], weak_shares: &[WeakShare], room: usize) -> Vec<bitcoin::block::Header>;

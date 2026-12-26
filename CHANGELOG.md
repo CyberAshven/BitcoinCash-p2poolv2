@@ -1043,6 +1043,13 @@ genesis re-pin.
 
 ### Fixed
 
+- Live block effort on chipnet no longer reports millions of percent when a
+  template carries minimum-difficulty `bits`. The live network difficulty
+  now uses the chain difficulty in force from the template parent's header
+  (the same ASERT requirement `/found_blocks` already uses), falling back to
+  template `bits` when it cannot be resolved. Dashboard, `/hashrate` and
+  `/metrics` all read the corrected value. No share-chain rule or wire
+  change.
 - A miner on a job at the minimum is paid for all of its work. Such a job
   credits a full share with no more than a weak share, and a device keeps to
   itself every hash below its own difficulty. The node allowed that
