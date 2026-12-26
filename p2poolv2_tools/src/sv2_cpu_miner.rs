@@ -116,14 +116,14 @@ pub(crate) fn submit_interval(max_submits_per_minute: u32) -> Option<Duration> {
     (max_submits_per_minute > 0).then(|| Duration::from_secs(60) / max_submits_per_minute)
 }
 
-/// `SetupConnection` for the mining protocol, then one standard channel.
-/// Returns the channel id and its first target.
-pub(crate) async fn open_channel(
-    options: &MinerOptions,
+/// Set up a connection to `pool` for the mining protocol, as `device_id`.
+pub(crate) async fn set_up_connection(
+    pool: &str,
+    device_id: &str,
     reader: &mut Reader,
     writer: &mut Writer,
-) -> ToolResult<(u32, [u8; 32])> {
-    let (host, port) = split_host_port(&options.pool);
+) -> ToolResult<()> {
+    let (host, port) = split_host_port(pool);
     writer
         .send(wire::encode(
             SetupConnection {
@@ -136,7 +136,7 @@ pub(crate) async fn open_channel(
                 vendor: string_field("p2poolv2")?,
                 hardware_version: string_field("cpu")?,
                 firmware: string_field(env!("CARGO_PKG_VERSION"))?,
-                device_id: string_field("sv2_cpu_miner")?,
+                device_id: string_field(device_id)?,
             },
             MESSAGE_TYPE_SETUP_CONNECTION,
             false,
@@ -145,7 +145,7 @@ pub(crate) async fn open_channel(
     loop {
         let mut frame = reader.next().await?;
         match (frame.extension_type, frame.message_type) {
-            (0, MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS) => break,
+            (0, MESSAGE_TYPE_SETUP_CONNECTION_SUCCESS) => return Ok(()),
             (0, MESSAGE_TYPE_SETUP_CONNECTION_ERROR) => {
                 let error = SetupConnectionError::from_bytes(&mut frame.payload).map_err(bad)?;
                 return Err(ToolError::message(format!(
@@ -156,6 +156,16 @@ pub(crate) async fn open_channel(
             _ => {}
         }
     }
+}
+
+/// `SetupConnection` for the mining protocol, then one standard channel.
+/// Returns the channel id and its first target.
+pub(crate) async fn open_channel(
+    options: &MinerOptions,
+    reader: &mut Reader,
+    writer: &mut Writer,
+) -> ToolResult<(u32, [u8; 32])> {
+    set_up_connection(&options.pool, "sv2_cpu_miner", reader, writer).await?;
     writer
         .send(wire::encode(
             OpenStandardMiningChannel {
@@ -177,15 +187,20 @@ pub(crate) async fn open_channel(
                 return Ok((success.channel_id, success.target.to_array()));
             }
             (0, MESSAGE_TYPE_OPEN_MINING_CHANNEL_ERROR) => {
-                let error = OpenMiningChannelError::from_bytes(&mut frame.payload).map_err(bad)?;
-                return Err(ToolError::message(format!(
-                    "the pool refused the channel: {}",
-                    error.error_code.as_utf8_or_hex()
-                )));
+                return Err(refused_channel(&mut frame.payload)?);
             }
             _ => {}
         }
     }
+}
+
+/// The error an `OpenMiningChannel.Error` in `payload` tells.
+pub(crate) fn refused_channel(payload: &mut [u8]) -> ToolResult<ToolError> {
+    let error = OpenMiningChannelError::from_bytes(payload).map_err(bad)?;
+    Ok(ToolError::message(format!(
+        "the pool refused the channel: {}",
+        error.error_code.as_utf8_or_hex()
+    )))
 }
 
 /// Take the pool's messages and send the hashers' candidates until the
@@ -248,33 +263,50 @@ async fn run_channel(
 
 /// What one message from the pool changes.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Event {
+pub(crate) enum Event<Root = [u8; 32]> {
     /// The work to grind changed; `None` idles the hashers.
-    Work(Option<Work>),
+    Work(Option<Work<Root>>),
     Accepted(u32),
     Rejected(String),
     None,
 }
 
-/// Apply one message from the pool to `book`.
+impl<Root> Event<Root> {
+    /// What a message that made `work`, if any, changes. One that made none
+    /// leaves the hashers at the work they have.
+    pub(crate) fn from_new_work(work: Option<Work<Root>>) -> Self {
+        match work {
+            Some(work) => Event::Work(Some(work)),
+            None => Event::None,
+        }
+    }
+}
+
+/// Apply one message from the pool to the `book` of a standard channel.
 pub(crate) fn handle(mut frame: Frame, book: &mut JobBook) -> ToolResult<Event> {
+    if (frame.extension_type, frame.message_type) != (0, MESSAGE_TYPE_NEW_MINING_JOB) {
+        return handle_on_any_channel(frame, book);
+    }
+    let job = NewMiningJob::from_bytes(&mut frame.payload).map_err(bad)?;
+    Ok(Event::from_new_work(book.new_job(Job {
+        job_id: job.job_id,
+        version: job.version,
+        merkle_root: job.merkle_root.to_array(),
+        ntime_start: job.ntime_start.into_inner(),
+    })))
+}
+
+/// Apply one message from the pool that standard and extended channels get
+/// alike: every one but a job.
+pub(crate) fn handle_on_any_channel<Root: Clone>(
+    mut frame: Frame,
+    book: &mut JobBook<Root>,
+) -> ToolResult<Event<Root>> {
     if frame.extension_type != 0 {
         return Ok(Event::None);
     }
     let payload = &mut frame.payload;
     Ok(match frame.message_type {
-        MESSAGE_TYPE_NEW_MINING_JOB => {
-            let job = NewMiningJob::from_bytes(payload).map_err(bad)?;
-            match book.new_job(Job {
-                job_id: job.job_id,
-                version: job.version,
-                merkle_root: job.merkle_root.to_array(),
-                ntime_start: job.ntime_start.into_inner(),
-            }) {
-                Some(work) => Event::Work(Some(work)),
-                None => Event::None,
-            }
-        }
         MESSAGE_TYPE_MINING_SET_NEW_PREV_HASH => {
             let tip = SetNewPrevHash::from_bytes(payload).map_err(bad)?;
             Event::Work(book.new_tip(Tip {
@@ -286,10 +318,7 @@ pub(crate) fn handle(mut frame: Frame, book: &mut JobBook) -> ToolResult<Event> 
         }
         MESSAGE_TYPE_SET_TARGET => {
             let target = SetTarget::from_bytes(payload).map_err(bad)?;
-            match book.set_target(target.target.to_array()) {
-                Some(work) => Event::Work(Some(work)),
-                None => Event::None,
-            }
+            Event::from_new_work(book.set_target(target.target.to_array()))
         }
         MESSAGE_TYPE_SUBMIT_SHARES_SUCCESS => {
             let success = SubmitSharesSuccess::from_bytes(payload).map_err(bad)?;
@@ -337,13 +366,13 @@ fn split_host_port(address: &str) -> (&str, u16) {
     }
 }
 
-fn string_field(text: &str) -> ToolResult<Str0255<'_>> {
+pub(crate) fn string_field(text: &str) -> ToolResult<Str0255<'_>> {
     Str0255::try_from(text).map_err(|error| {
         ToolError::message(format!("'{text}' does not fit in 255 bytes: {error:?}"))
     })
 }
 
-fn bad(error: binary_sv2::Error) -> ToolError {
+pub(crate) fn bad(error: binary_sv2::Error) -> ToolError {
     ToolError::message(format!("bad message from the pool: {error:?}"))
 }
 

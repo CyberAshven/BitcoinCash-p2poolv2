@@ -13,6 +13,7 @@ are binaries of the `p2poolv2_tools` crate, run through cargo aliases in
 | `cargo share-latency <log or glob>...` | `share_latency` | Share propagation and confirmation latencies across node logs |
 | `cargo sv2-cpu-miner` | `sv2_cpu_miner` | Stratum V2 CPU miner for regtest and test networks; the Docker regtest stack's miner |
 | `cargo stratum-load` | `stratum_load` | Load of many Stratum V2 miners on a regtest node: its CPU, memory and reply times |
+| `cargo asic-split` | `asic_split` | One Stratum V1 ASIC that mines for many miners in turn, each with a connection and addresses of its own |
 | `cargo tcp-monitor` | `tcp_monitor` | TCP connection monitor for a pool's Stratum V2 port |
 | `cargo nostr-relay` | `nostr_relay` | In-memory Nostr relay (NIP-01) for tests; CI's `nostr-e2e.yml` points nodes at it |
 | `cargo pool-diagnose` | `pool_diagnose` | System and process diagnostics for a pool under load |
@@ -165,6 +166,33 @@ fill first. To measure full blocks, give the BCH node transactions.
 cargo stratum-load --pool 127.0.0.1:3336 --pool-pid "$(pidof p2poolv2_sim)" \
   --connections 1000 --submits-per-minute 18 --duration-secs 30
 ```
+
+`asic-split` tests a share chain with many miners that really mine, with one
+ASIC. It takes the ASIC's Stratum V1 connection and opens one Stratum V2
+extended channel for each miner of its list, on one or more nodes. Each miner
+has a payout address and a share address of its own. The ASIC mines the jobs
+of the miners in turn, half a second each, and a miner's part of the turns is
+its part of the hashrate. The nodes see miners of the sizes you give:
+
+```sh
+cargo asic-split --listen 0.0.0.0:3338 \
+  --pool '127.0.0.1:3336' --pool '127.0.0.1:3346' \
+  --miners 8x3,40x0.7,120x0.2 --hashrate 4e12 \
+  --payout-key-hash 0123456789abcdef0123456789abcdef01234567 \
+  --log split.jsonl
+```
+
+Here eight miners have 3% each, forty 0.7% and a hundred and twenty 0.2%.
+Point the ASIC at the address of `--listen`, under any worker name. The
+addresses are for chipnet, or for regtest with `--network regtest`. With
+`--payout-key-hash` every miner is paid at a P2SH address of its own that one
+key spends (`cargo asic-split --help` gives the script). `--device-difficulty`
+is the difficulty of what the ASIC sends. Set it below that of a weak share,
+or weak shares are missed. The log has a line for each miner, each turn and
+each hash the ASIC found, to compare with what the share chain paid.
+
+A device that cannot take a long coinbase stops finding work when the block
+pays many miners, so begin with few.
 
 The JMeter stratum load test (`load-tests/jmeter-testing/`, its
 `jmeter-bench` driver and `stratum.jmx`) is gone: it drove Stratum V1, which
