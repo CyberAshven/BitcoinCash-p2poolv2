@@ -48,16 +48,47 @@ table are far from this optimum.
 
 **Rewriting the share chain from a private fork:** a fork mined in private
 that outgrows the public chain replaces it above the fork point, down to the
-deepest reorg a node makes (121,063 shares, about 14 days). **Mitigated on
+deepest reorg a node makes (121,063 shares, about 14 days). **Partial on
 Bitcoin Cash:** a share's chain work counts its own work only (#234), so the
-fork has to do the work itself and needs half the hashrate. Upstream, since
-commit 604fe3ce, a share's chain work also counts the work of the uncles it
-names, and a fork's share may name public shares one to three heights below
-it, whatever their difficulty. The share chain's ASERT gives a miner mining
-alone easier shares, one every 10 seconds, and each still adds a whole
-public share's work by naming one, so the fork gains at every height
-whatever its own hashrate: 0.39% of the hashrate is enough within the reorg
-limit at 10-second shares. Reported to upstream privately.
+fork has to do the work itself and needs more than half the pool's hashrate.
+While the pool is a small share of Bitcoin Cash's hashrate, that is cheap:
+with 1 PH/s in the pool, a miner with 1% of Bitcoin Cash's hashrate needs
+about 8 hours to redo 14 days of pool work. What is at risk is unpaid work
+worth about three blocks, 0.94 BCH at one-minute blocks; coins already paid
+are safe. Upstream, since commit 604fe3ce, a share's chain work also counts
+the work of the uncles it names, and a fork's share may name public shares
+one to three heights below it, whatever its difficulty. The share chain's
+ASERT gives a miner mining alone easier shares, one every 10 seconds, and
+each still adds a whole public share's work by naming one, so the fork gains
+at every height whatever its own hashrate: 0.39% of the hashrate is enough
+within the reorg limit at 10-second shares. Reported to upstream privately.
+
+A running node refuses a heavier branch that forks more than 121,063 shares
+below its confirmed tip and raises the `Refused` banner. That limit alone
+does not protect a new node syncing from genesis, a node switched off for
+more than 14 days, or any node while the share chain is younger than 14 days
+(where `reorg_floor_for_tip` is 0); on proof of work alone, all three follow
+the hidden branch. Three defenses address this (#374):
+
+- **Unknown pool block alarm (#377):** watches the local Bitcoin Cash node
+  for pool blocks whose share this node does not hold, and alarms from two
+  unknown blocks within 14 days.
+- **Trusted share checkpoints (#378):** chipnet releases carry a built-in
+  share hash (mainnet will add one after launch; scalenet and regtest have
+  `None`; the release workflow refuses a built-in hash older than 7 days),
+  and operators on any network can set `[network] trusted_share = "HEIGHT:HASH"`
+  from a node they trust. It protects new nodes, old-tip nodes, and young
+  chains without skipping validation.
+- **Deep-split stop (#379):** a node that is behind (`!is_current()`), sees
+  two valid branches splitting more than `max_reorg_depth` below the better
+  tip where the weaker branch has at least half the work since the split,
+  and has no configured `trusted_share` above the split resolving it stops
+  instead of choosing. It withdraws mining work, returns HTTP 503 on
+  `/jd_prepare`, stops paging headers and fetching blocks from refused peers
+  until disconnect, shows height, work, work since split, and time of both
+  tips, and asks for `trusted_share`. The stop needs at least one honest
+  peer and does not cover chains younger than 14 days; eclipsed nodes and
+  young chains rely on `trusted_share`.
 
 **Share withholding and timestamp games** (Chang, SecureComm 2020): timing
 submissions, or skewing timestamps to lower the share difficulty.
@@ -151,6 +182,12 @@ coinbase root instead of stalling a syncing node
 - List several `dial_peers`, and watch the peer count and the share chain
   tip in Grafana.
 - Keep the clock in sync.
+- Ensure the active trusted share is younger than 14 days when starting a
+  new node or bringing back a node that was offline longer than 14 days:
+  check `GET /trusted_share`, use a release younger than 7 days on networks
+  that carry a built-in hash (a release may ship a hash up to 7 days old),
+  or set `[network] trusted_share` from a node you trust. Watch the
+  unknown-pool-block and deep-split banners on the dashboard.
 - Put a rate-limiting reverse proxy in front of a public API
   (`public_dashboard = true`); the Ansible nginx role does this. It also holds a
   slow upload until it is complete, so nobody can keep the 16 places for
