@@ -4,6 +4,7 @@ use crate::store::organise::TopResult;
 use crate::store::prune_blocks::MAX_REORG_DEPTH;
 use crate::test_utils::TestShareBlockBuilder;
 use bitcoin::Work;
+use p2poolv2_config::{TrustedShare, TrustedShareSource};
 use tempfile::tempdir;
 
 #[test]
@@ -2524,4 +2525,969 @@ fn test_invalidating_shorter_fork_keeps_confirmed_tip_as_top_candidate() {
     assert_eq!(top.height, 3);
     assert_eq!(top.hash, share_c3.block_hash());
     assert!(store.is_confirmed(&share_c3.block_hash()));
+}
+
+#[test]
+fn test_trusted_share_new_node_refuses_conflicting_branch_without_marking_invalid() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6001)
+        .build();
+    let honest_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_6002)
+        .build();
+    let trusted_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(honest_2.block_hash().to_string())
+        .work(5)
+        .nonce(0xe969_6003)
+        .build();
+    let alt_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .work(2)
+        .nonce(0xe969_6012)
+        .build();
+    let alt_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(alt_2.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6013)
+        .build();
+    let alt_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(alt_3.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6014)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 3,
+            hash: trusted_3.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&share_1.header, &mut batch).unwrap(),
+        Some(1)
+    );
+    store.commit_batch(batch).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&alt_2.header, &mut batch).unwrap(),
+        Some(2)
+    );
+    store.commit_batch(batch).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&alt_3.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let alt_3_meta = store.get_block_metadata(&alt_3.block_hash()).unwrap();
+    assert_eq!(alt_3_meta.status, Status::HeaderValid);
+    assert_eq!(alt_3_meta.chain, ChainMembership::None);
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&alt_4.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let alt_4_meta = store.get_block_metadata(&alt_4.block_hash()).unwrap();
+    assert_eq!(alt_4_meta.status, Status::HeaderValid);
+    assert_eq!(alt_4_meta.chain, ChainMembership::None);
+    assert_eq!(store.get_top_candidate().unwrap().hash, alt_2.block_hash());
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&honest_2.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&trusted_3.header, &mut batch)
+            .unwrap(),
+        Some(3)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        trusted_3.block_hash()
+    );
+}
+
+#[test]
+fn test_trusted_share_old_tip_refuses_conflicting_fork_and_accepts_honest_branch() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6101)
+        .build();
+    let share_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_6102)
+        .build();
+    let honest_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_2.block_hash().to_string())
+        .nonce(0xe969_6103)
+        .build();
+    let honest_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(honest_3.block_hash().to_string())
+        .nonce(0xe969_6104)
+        .build();
+    let trusted_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(honest_4.block_hash().to_string())
+        .work(8)
+        .nonce(0xe969_6105)
+        .build();
+    let alt_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_2.block_hash().to_string())
+        .work(2)
+        .nonce(0xe969_6113)
+        .build();
+    let alt_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(alt_3.block_hash().to_string())
+        .work(2)
+        .nonce(0xe969_6114)
+        .build();
+    let alt_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(alt_4.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6115)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 5,
+            hash: trusted_5.block_hash(),
+            source: TrustedShareSource::Config,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_confirmed_chain(&share_1).unwrap();
+    store.push_to_confirmed_chain(&share_2).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&alt_3.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&alt_4.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&alt_5.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(store.get_top_candidate().unwrap().hash, alt_4.block_hash());
+
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&honest_3.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&honest_4.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&trusted_5.header, &mut batch)
+            .unwrap(),
+        Some(5)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        trusted_5.block_hash()
+    );
+}
+
+#[test]
+fn test_trusted_share_young_chain_refuses_longer_and_shorter_heavier_forks() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6201)
+        .build();
+    let share_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_6202)
+        .build();
+    let share_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_2.block_hash().to_string())
+        .nonce(0xe969_6203)
+        .build();
+    let share_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_3.block_hash().to_string())
+        .nonce(0xe969_6204)
+        .build();
+    let trusted_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_4.block_hash().to_string())
+        .nonce(0xe969_6205)
+        .build();
+    let share_6 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(trusted_5.block_hash().to_string())
+        .nonce(0xe969_6206)
+        .build();
+    let alt_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_2.block_hash().to_string())
+        .nonce(0xe969_6213)
+        .build();
+    let short_heavy_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(alt_3.block_hash().to_string())
+        .work(8)
+        .nonce(0xe969_6214)
+        .build();
+    let alt_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(short_heavy_4.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6215)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 5,
+            hash: trusted_5.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_confirmed_chain(&share_1).unwrap();
+    store.push_to_confirmed_chain(&share_2).unwrap();
+    store.push_to_confirmed_chain(&share_3).unwrap();
+    store.push_to_confirmed_chain(&share_4).unwrap();
+    store.push_to_confirmed_chain(&trusted_5).unwrap();
+    store.push_to_confirmed_chain(&share_6).unwrap();
+    assert_eq!(store.reorg_floor().unwrap(), 0);
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&alt_3.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&short_heavy_4.header, &mut batch)
+            .unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&alt_5.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        share_6.block_hash()
+    );
+}
+
+#[test]
+fn test_trusted_share_allows_fork_at_trusted_height() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6301)
+        .build();
+    let share_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_6302)
+        .build();
+    let share_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_2.block_hash().to_string())
+        .nonce(0xe969_6303)
+        .build();
+    let share_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_3.block_hash().to_string())
+        .nonce(0xe969_6304)
+        .build();
+    let trusted_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_4.block_hash().to_string())
+        .nonce(0xe969_6305)
+        .build();
+    let share_6 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(trusted_5.block_hash().to_string())
+        .nonce(0xe969_6306)
+        .build();
+    let fork_6 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(trusted_5.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6316)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 5,
+            hash: trusted_5.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_confirmed_chain(&share_1).unwrap();
+    store.push_to_confirmed_chain(&share_2).unwrap();
+    store.push_to_confirmed_chain(&share_3).unwrap();
+    store.push_to_confirmed_chain(&share_4).unwrap();
+    store.push_to_confirmed_chain(&trusted_5).unwrap();
+    store.push_to_confirmed_chain(&share_6).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&fork_6.header, &mut batch).unwrap(),
+        Some(6)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(store.get_top_candidate().unwrap().hash, fork_6.block_hash());
+}
+
+#[test]
+fn test_trusted_share_refuses_fork_one_below_trusted_height() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6401)
+        .build();
+    let share_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_6402)
+        .build();
+    let share_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_2.block_hash().to_string())
+        .nonce(0xe969_6403)
+        .build();
+    let share_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_3.block_hash().to_string())
+        .nonce(0xe969_6404)
+        .build();
+    let trusted_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_4.block_hash().to_string())
+        .nonce(0xe969_6405)
+        .build();
+    let alt_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_4.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6415)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 5,
+            hash: trusted_5.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_confirmed_chain(&share_1).unwrap();
+    store.push_to_confirmed_chain(&share_2).unwrap();
+    store.push_to_confirmed_chain(&share_3).unwrap();
+    store.push_to_confirmed_chain(&share_4).unwrap();
+    store.push_to_confirmed_chain(&trusted_5).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&alt_5.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        trusted_5.block_hash()
+    );
+}
+
+#[test]
+fn test_trusted_share_allows_fork_one_above_trusted_height() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6501)
+        .build();
+    let share_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_6502)
+        .build();
+    let share_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_2.block_hash().to_string())
+        .nonce(0xe969_6503)
+        .build();
+    let share_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_3.block_hash().to_string())
+        .nonce(0xe969_6504)
+        .build();
+    let trusted_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_4.block_hash().to_string())
+        .nonce(0xe969_6505)
+        .build();
+    let share_6 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(trusted_5.block_hash().to_string())
+        .nonce(0xe969_6506)
+        .build();
+    let share_7 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_6.block_hash().to_string())
+        .nonce(0xe969_6507)
+        .build();
+    let fork_7 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_6.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6517)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 5,
+            hash: trusted_5.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_confirmed_chain(&share_1).unwrap();
+    store.push_to_confirmed_chain(&share_2).unwrap();
+    store.push_to_confirmed_chain(&share_3).unwrap();
+    store.push_to_confirmed_chain(&share_4).unwrap();
+    store.push_to_confirmed_chain(&trusted_5).unwrap();
+    store.push_to_confirmed_chain(&share_6).unwrap();
+    store.push_to_confirmed_chain(&share_7).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&fork_7.header, &mut batch).unwrap(),
+        Some(7)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(store.get_top_candidate().unwrap().hash, fork_7.block_hash());
+}
+
+#[test]
+fn test_multiple_trusted_shares_both_apply() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6601)
+        .build();
+    let share_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_6602)
+        .build();
+    let trusted_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_2.block_hash().to_string())
+        .nonce(0xe969_6603)
+        .build();
+    let share_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(trusted_3.block_hash().to_string())
+        .nonce(0xe969_6604)
+        .build();
+    let trusted_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_4.block_hash().to_string())
+        .nonce(0xe969_6605)
+        .build();
+    let alt_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_4.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6615)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![
+            TrustedShare {
+                height: 3,
+                hash: trusted_3.block_hash(),
+                source: TrustedShareSource::BuiltIn,
+                time: None,
+            },
+            TrustedShare {
+                height: 5,
+                hash: trusted_5.block_hash(),
+                source: TrustedShareSource::Config,
+                time: None,
+            },
+        ]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_confirmed_chain(&share_1).unwrap();
+    store.push_to_confirmed_chain(&share_2).unwrap();
+    store.push_to_confirmed_chain(&trusted_3).unwrap();
+    store.push_to_confirmed_chain(&share_4).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&alt_5.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&trusted_5.header, &mut batch)
+            .unwrap(),
+        Some(5)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        trusted_5.block_hash()
+    );
+}
+
+#[test]
+fn test_forward_walk_skips_prestored_conflicting_child_at_trusted_height() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6701)
+        .build();
+    let trusted_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6702)
+        .build();
+    let conflicting_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6712)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 2,
+            hash: trusted_2.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+
+    // Store share_1 and conflicting child before organising share_1.
+    store.store_with_valid_metadata(&share_1);
+    store.store_with_valid_metadata(&conflicting_2);
+
+    let mut batch = Store::get_write_batch();
+    store
+        .update_block_index(
+            &share_1.block_hash(),
+            &conflicting_2.block_hash(),
+            &mut batch,
+        )
+        .unwrap();
+    store.commit_batch(batch).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&share_1.header, &mut batch).unwrap(),
+        Some(1)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        share_1.block_hash()
+    );
+}
+
+#[test]
+fn test_trusted_share_regossiping_honest_candidate_below_checkpoint_does_not_poison_chain() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6801)
+        .build();
+    let share_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_6802)
+        .build();
+    let trusted_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_2.block_hash().to_string())
+        .nonce(0xe969_6803)
+        .build();
+    let share_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(trusted_3.block_hash().to_string())
+        .nonce(0xe969_6804)
+        .build();
+    let share_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_4.block_hash().to_string())
+        .nonce(0xe969_6805)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 3,
+            hash: trusted_3.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&share_1.header, &mut batch).unwrap(),
+        Some(1)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&share_2.header, &mut batch).unwrap(),
+        Some(2)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&trusted_3.header, &mut batch)
+            .unwrap(),
+        Some(3)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&share_4.header, &mut batch).unwrap(),
+        Some(4)
+    );
+    store.commit_batch(batch).unwrap();
+
+    // Re-deliver honest candidates at, below, and above the trusted height.
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&share_2.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&trusted_3.header, &mut batch)
+            .unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&share_4.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&share_5.header, &mut batch).unwrap(),
+        Some(5)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        share_5.block_hash()
+    );
+}
+
+#[test]
+fn test_trusted_share_honest_branch_beats_heavier_shorter_attacker_fork() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let alt_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6911)
+        .build();
+    let alt_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(alt_1.block_hash().to_string())
+        .work(8)
+        .nonce(0xe969_6912)
+        .build();
+    let honest_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6901)
+        .build();
+    let honest_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(honest_1.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6902)
+        .build();
+    let trusted_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(honest_2.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6903)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 3,
+            hash: trusted_3.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&alt_1.header, &mut batch).unwrap(),
+        Some(1)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&alt_2.header, &mut batch).unwrap(),
+        Some(2)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(store.get_top_candidate().unwrap().hash, alt_2.block_hash());
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&honest_1.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&honest_2.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&trusted_3.header, &mut batch)
+            .unwrap(),
+        Some(3)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        trusted_3.block_hash()
+    );
+}
+
+#[test]
+fn test_trusted_share_honest_branch_reorgs_confirmed_heavier_shorter_attacker_fork() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let alt_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6a11)
+        .build();
+    let alt_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(alt_1.block_hash().to_string())
+        .work(8)
+        .nonce(0xe969_6a12)
+        .build();
+    let honest_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6a01)
+        .build();
+    let honest_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(honest_1.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6a02)
+        .build();
+    let trusted_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(honest_2.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6a03)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 3,
+            hash: trusted_3.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_confirmed_chain(&alt_1).unwrap();
+    store.push_to_confirmed_chain(&alt_2).unwrap();
+    assert_eq!(store.get_top_confirmed().unwrap().hash, alt_2.block_hash());
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&honest_1.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&honest_2.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store
+            .organise_header(&trusted_3.header, &mut batch)
+            .unwrap(),
+        Some(3)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        trusted_3.block_hash()
+    );
+
+    let mut batch = Store::get_write_batch();
+    store.add_share_block(&honest_1, &mut batch).unwrap();
+    store.add_share_block(&honest_2, &mut batch).unwrap();
+    store.add_share_block(&trusted_3, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.mark_candidate_chain_block_valid();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(store.organise_block(&mut batch).unwrap(), Some(3));
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_confirmed().unwrap().hash,
+        trusted_3.block_hash()
+    );
+}
+
+#[test]
+fn test_trusted_share_low_work_matching_fork_and_heavier_matching_reorg_above_checkpoint() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6b01)
+        .build();
+    let trusted_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_6b02)
+        .build();
+    let honest_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(trusted_2.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6b03)
+        .build();
+    let honest_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(honest_3.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6b04)
+        .build();
+    let fork_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(trusted_2.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6b13)
+        .build();
+    let fork_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(fork_3.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6b14)
+        .build();
+    let fork_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(fork_4.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6b15)
+        .build();
+    let fork_6 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(fork_5.block_hash().to_string())
+        .work(8)
+        .nonce(0xe969_6b16)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 2,
+            hash: trusted_2.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_confirmed_chain(&share_1).unwrap();
+    store.push_to_confirmed_chain(&trusted_2).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&honest_3.header, &mut batch).unwrap(),
+        Some(3)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&honest_4.header, &mut batch).unwrap(),
+        Some(4)
+    );
+    store.commit_batch(batch).unwrap();
+
+    // Lower-work matching side fork leaves the candidate tip untouched.
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&fork_3.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&fork_4.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&fork_5.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        honest_4.block_hash()
+    );
+
+    // Once the matching fork outweighs honest_4, it reorgs in cleanly.
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&fork_6.header, &mut batch).unwrap(),
+        Some(6)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(store.get_top_candidate().unwrap().hash, fork_6.block_hash());
 }

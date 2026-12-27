@@ -23,6 +23,17 @@ genesis re-pin.
 
 ### Added
 
+- Trusted share checkpoints on Bitcoin Cash (part of #374): each release can
+  pin a recent confirmed share (`BUILTIN_TRUSTED_SHARE_CHIPNET` is set to
+  chipnet height 73,044), operators can set `[network] trusted_share =
+  "HEIGHT:HASH"`, and both apply during header organisation without skipping
+  validation or marking conflicting shares invalid. Startup stops if an
+  existing store disagrees with a trusted share, logs and banners warn a
+  syncing node when its newest trusted share is older than 14 days,
+  `GET /trusted_share` plus the dashboard overview and help page show a
+  confirmed share at least 8,640 shares below the tip to copy, and the
+  release workflow refuses a built-in share older than 7 days. No
+  share-chain rule, P2P message, or store format change.
 - Unknown pool block watch on Bitcoin Cash (part of #374): inspects recent
   best-chain blocks (two blocks below the tip, skipping minimum-difficulty
   blocks on chipnet and scalenet) for the two mandatory pool coinbase outputs

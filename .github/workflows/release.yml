@@ -80,6 +80,62 @@ jobs:
         with:
           name: cargo-dist-cache
           path: ~/.cargo/bin/dist
+      # Refuse a release whose built-in trusted share checkpoint is older than
+      # 7 days or more than 2 hours ahead of UTC.
+      - name: Check built-in trusted share freshness
+        if: ${{ !github.event.pull_request }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          now_secs="${RELEASE_NOW_SECS:-$(date -u +%s)}"
+          max_age_secs=604800
+          max_future_secs=7200
+          found=0
+          entries="$(awk '
+            /^pub const BUILTIN_TRUSTED_SHARE_[A-Z0-9_]+:/ {
+              name=$3
+              sub(/:$/, "", name)
+              block=$0
+              if (index($0, ";") == 0) {
+                while (getline line > 0) {
+                  block=block " " line
+                  if (index(line, ";") > 0) break
+                }
+              }
+              if (block ~ /Some\(BuiltInTrustedShare/) {
+                if (match(block, /time:[[:space:]]*[0-9_]+/)) {
+                  timestamp=substr(block, RSTART, RLENGTH)
+                  sub(/time:[[:space:]]*/, "", timestamp)
+                  gsub(/_/, "", timestamp)
+                  print name " " timestamp
+                } else {
+                  print name " MISSING_TIME"
+                }
+              }
+            }
+          ' p2poolv2_config/src/lib.rs)"
+          if [ -z "$entries" ]; then
+            echo "::error::No built-in trusted share is configured in p2poolv2_config/src/lib.rs."
+            exit 1
+          fi
+          while read -r name share_time; do
+            if [ "$share_time" = "MISSING_TIME" ]; then
+              echo "::error::$name is missing a timestamp in p2poolv2_config/src/lib.rs."
+              exit 1
+            fi
+            found=$((found + 1))
+            age=$((now_secs - share_time))
+            if [ "$age" -gt "$max_age_secs" ]; then
+              echo "::error::$name is $age seconds old (limit is $max_age_secs seconds, 7 days). Refresh it before cutting a release."
+              exit 1
+            fi
+            if [ "$((share_time - now_secs))" -gt "$max_future_secs" ]; then
+              echo "::error::$name timestamp $share_time is more than $max_future_secs seconds ahead of UTC now ($now_secs)."
+              exit 1
+            fi
+            echo "$name timestamp $share_time is fresh ($age seconds old)."
+          done <<< "$entries"
+          echo "Checked $found built-in trusted share(s)."
       # A pushed tag creates the release; a pull request only plans one. The
       # tag reaches the shell through env, never through ${{ }} inside run.
       - id: plan

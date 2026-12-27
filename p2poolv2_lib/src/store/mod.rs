@@ -13,11 +13,12 @@ use crate::store::script_history::script_history_cf_options;
 use bitcoin::consensus::Encodable;
 use bitcoin::consensus::encode;
 use bitcoin::{BlockHash, Work};
+use p2poolv2_config::TrustedShare;
 use rocksdb::{
     BlockBasedOptions, ColumnFamilyDescriptor, DB, DEFAULT_COLUMN_FAMILY_NAME,
     Options as RocksDbOptions,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -96,6 +97,12 @@ pub struct Store {
     /// Blocks whose candidate reorg was refused for forking below the reorg
     /// floor, each with the height its branch forks from. In memory only.
     refused_reorgs: Mutex<HashMap<BlockHash, u32>>,
+    /// Trusted share checkpoints this store enforces during header organisation
+    /// (release built-in plus any operator-configured `[network] trusted_share`).
+    trusted_shares: Vec<TrustedShare>,
+    /// Blocks refused for conflicting with a trusted share checkpoint. In memory
+    /// only; leaf lock, never held across RocksDB I/O or another lock.
+    refused_trusted_share_blocks: Mutex<HashSet<BlockHash>>,
     /// Script history rows below this height are dropped by the
     /// `ScriptHistory` compaction filter. Shared with that filter.
     script_history_gc_threshold: Arc<AtomicU32>,
@@ -218,6 +225,8 @@ impl Store {
             depths: ChainDepths::BITCOIN,
             chain_work_rule: ChainWorkRule::WithUncles,
             refused_reorgs: Mutex::new(HashMap::new()),
+            trusted_shares: Vec::new(),
+            refused_trusted_share_blocks: Mutex::new(HashSet::new()),
             script_history_gc_threshold,
             script_history_from: AtomicU32::new(0),
             keep_whole_weak_shares: false,
@@ -504,6 +513,19 @@ impl Store {
     /// The share-chain depths this store prunes and reorgs by.
     pub fn depths(&self) -> ChainDepths {
         self.depths
+    }
+
+    /// Configure the trusted share checkpoints enforced by `organise_header`.
+    pub fn with_trusted_shares(mut self, mut trusted_shares: Vec<TrustedShare>) -> Self {
+        trusted_shares.sort_by_key(|share| share.height);
+        self.trusted_shares = trusted_shares;
+        self
+    }
+
+    /// Return the trusted share checkpoints configured on this store, sorted
+    /// by ascending height.
+    pub fn trusted_shares(&self) -> &[TrustedShare] {
+        &self.trusted_shares
     }
 
     /// Keep whole weak shares until their share's body is pruned, two payout

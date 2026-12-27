@@ -20,6 +20,7 @@ pub mod share_version;
 pub mod sharechain;
 pub mod shares;
 pub mod transaction;
+pub mod trusted_share;
 pub mod unknown_pool_blocks;
 
 /// Maximum number of candidates and shares that can be requested in a single query.

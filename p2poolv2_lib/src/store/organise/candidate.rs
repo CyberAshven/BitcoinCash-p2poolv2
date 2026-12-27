@@ -514,20 +514,40 @@ impl Store {
         }
     }
 
-    /// Returns true if the share being organised has more cumulative
-    /// work than the top candidate. This identifies the case where
-    /// share is not building on the current top_candidate, but is a
-    /// different branch that needs to be reorged in.
+    /// Returns true if the share being organised should trigger a candidate
+    /// reorg onto its branch.
+    ///
+    /// Branches are compared by `(matched_trusted_share_count, chain_work)` so
+    /// a branch that reaches more configured trusted shares beats a heavier,
+    /// shorter fork that does not reach them.
     pub(super) fn should_reorg_candidate(
         &self,
         share_blockhash: &BlockHash,
         metadata: &BlockMetadata,
         top_candidate: Option<&TopResult>,
     ) -> bool {
-        match top_candidate {
-            Some(top) => metadata.chain_work > top.work && top.hash != *share_blockhash,
-            None => false,
+        let Some(top) = top_candidate else {
+            return false;
+        };
+        if top.hash == *share_blockhash {
+            return false;
         }
+        let incoming_matched = metadata
+            .expected_height
+            .map_or(0, |height| self.matched_trusted_share_count(height));
+        let top_matched = self.matched_trusted_share_count(top.height);
+        if incoming_matched != top_matched {
+            return incoming_matched > top_matched;
+        }
+        metadata.chain_work > top.work
+    }
+
+    /// Count how many configured trusted shares lie at or below `height`.
+    pub(crate) fn matched_trusted_share_count(&self, height: Height) -> usize {
+        self.trusted_shares
+            .iter()
+            .filter(|trusted| trusted.height <= height)
+            .count()
     }
 
     /// Whether the reorg branch ending at `blockhash` passes through an
@@ -653,6 +673,202 @@ impl Store {
     /// the chain below it is unchanged, so every candidate reorg forgets them.
     fn forget_refused_reorgs(&self) {
         self.refused_reorgs.lock().unwrap().clear();
+    }
+
+    fn remember_refused_trusted_share_block(&self, blockhash: BlockHash) {
+        let mut refused = self
+            .refused_trusted_share_blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if refused.len() >= MAX_REFUSED_REORGS && !refused.contains(&blockhash) {
+            refused.clear();
+        }
+        refused.insert(blockhash);
+    }
+
+    fn remember_refused_trusted_share_branch(&self, branch: &VecDeque<BlockHash>) {
+        let mut refused = self
+            .refused_trusted_share_blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let to_insert = branch.len().saturating_sub(1);
+        if refused.len().saturating_add(to_insert) > MAX_REFUSED_REORGS {
+            refused.clear();
+        }
+        for hash in branch.iter().skip(1) {
+            if refused.len() >= MAX_REFUSED_REORGS && !refused.contains(hash) {
+                refused.clear();
+            }
+            refused.insert(*hash);
+        }
+    }
+
+    fn is_refused_trusted_share_block(
+        &self,
+        blockhash: &BlockHash,
+        prev_blockhash: &BlockHash,
+    ) -> bool {
+        let mut refused = self
+            .refused_trusted_share_blocks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if refused.contains(blockhash) {
+            return true;
+        }
+        if refused.contains(prev_blockhash) {
+            if refused.len() >= MAX_REFUSED_REORGS {
+                refused.clear();
+            }
+            refused.insert(*blockhash);
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn conflicts_with_trusted_share_at_height(
+        &self,
+        height: Height,
+        blockhash: &BlockHash,
+    ) -> bool {
+        self.trusted_shares
+            .iter()
+            .any(|trusted| trusted.height == height && trusted.hash != *blockhash)
+    }
+
+    /// Constant-time trusted-share refusal check without walking ancestry.
+    ///
+    /// Returns `Ok(true)` when `blockhash` is already cached as refused, its
+    /// parent is cached as refused, or `blockhash` itself sits at a trusted
+    /// height with a mismatched hash. Already-candidate blocks return
+    /// `Ok(false)` so re-gossip cannot poison the refusal cache.
+    pub(super) fn block_conflicts_with_trusted_shares_fast(
+        &self,
+        blockhash: &BlockHash,
+        prev_blockhash: &BlockHash,
+        metadata: &BlockMetadata,
+    ) -> Result<bool, StoreError> {
+        if self.trusted_shares.is_empty() || metadata.chain == ChainMembership::Candidate {
+            return Ok(false);
+        }
+        let block_height = metadata.expected_height.ok_or_else(|| {
+            StoreError::NotFound(format!("Block {blockhash} missing expected_height"))
+        })?;
+        if self.is_refused_trusted_share_block(blockhash, prev_blockhash) {
+            return Ok(true);
+        }
+        if self.conflicts_with_trusted_share_at_height(block_height, blockhash) {
+            self.remember_refused_trusted_share_block(*blockhash);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    fn chain_hash_at_height(
+        &self,
+        height: Height,
+        prefer_confirmed_only: bool,
+    ) -> Result<Option<BlockHash>, StoreError> {
+        if prefer_confirmed_only {
+            return match self.get_confirmed_at_height(height) {
+                Ok(hash) => Ok(Some(hash)),
+                Err(StoreError::NotFound(_)) => Ok(None),
+                Err(error) => Err(error),
+            };
+        }
+        match self.get_candidate_at_height(height) {
+            Ok(hash) => Ok(Some(hash)),
+            Err(StoreError::NotFound(_)) => match self.get_confirmed_at_height(height) {
+                Ok(hash) => Ok(Some(hash)),
+                Err(StoreError::NotFound(_)) => Ok(None),
+                Err(error) => Err(error),
+            },
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether adopting `blockhash` as a candidate extension or reorg would
+    /// conflict with any configured trusted share checkpoint.
+    ///
+    /// A conflicting block is refused without marking it `Invalid`, so it stays
+    /// `HeaderValid` and `ChainMembership::None`.
+    pub(super) fn branch_conflicts_with_trusted_shares(
+        &self,
+        blockhash: &BlockHash,
+        prev_blockhash: &BlockHash,
+        metadata: &BlockMetadata,
+        top_candidate: Option<&TopResult>,
+        top_confirmed: &TopResult,
+    ) -> Result<bool, StoreError> {
+        if self.block_conflicts_with_trusted_shares_fast(blockhash, prev_blockhash, metadata)? {
+            return Ok(true);
+        }
+        let block_height = metadata.expected_height.ok_or_else(|| {
+            StoreError::NotFound(format!("Block {blockhash} missing expected_height"))
+        })?;
+        if top_candidate.is_some_and(|top| {
+            top.hash == *prev_blockhash
+                && block_height == top.height + 1
+                && top_confirmed.height <= top.height
+        }) {
+            return Ok(false);
+        }
+        let current_top_height = top_candidate.map_or(top_confirmed.height, |top| {
+            top.height.max(top_confirmed.height)
+        });
+        let needs_walk = self.trusted_shares.iter().any(|trusted| {
+            trusted.height < block_height
+                || (trusted.height > block_height && current_top_height >= trusted.height)
+        });
+        if !needs_walk {
+            return Ok(false);
+        }
+        let Some(branch) = self.get_branch_to_chain(blockhash, |hash| {
+            self.is_candidate(hash) || self.is_confirmed(hash)
+        })?
+        else {
+            return Ok(true);
+        };
+        let Some(branch_point) = branch.front() else {
+            return Ok(true);
+        };
+        if branch.len() <= 1 {
+            return Ok(false);
+        }
+        let branch_point_height = self
+            .get_block_metadata(branch_point)?
+            .expected_height
+            .ok_or_else(|| {
+                StoreError::NotFound(format!(
+                    "Branch point {branch_point} missing expected_height"
+                ))
+            })?;
+        let branch_point_is_confirmed = self.is_confirmed(branch_point);
+        for trusted in &self.trusted_shares {
+            if trusted.height < block_height {
+                let matches = if trusted.height > branch_point_height {
+                    let offset = (trusted.height - branch_point_height) as usize;
+                    branch.get(offset) == Some(&trusted.hash)
+                } else if trusted.height == branch_point_height {
+                    *branch_point == trusted.hash
+                } else {
+                    self.chain_hash_at_height(trusted.height, branch_point_is_confirmed)?
+                        == Some(trusted.hash)
+                };
+                if !matches {
+                    self.remember_refused_trusted_share_branch(&branch);
+                    return Ok(true);
+                }
+            } else if trusted.height > block_height
+                && current_top_height >= trusted.height
+                && branch_point_height < trusted.height
+                && self.chain_hash_at_height(trusted.height, top_candidate.is_none())?
+                    == Some(trusted.hash)
+            {
+                self.remember_refused_trusted_share_branch(&branch);
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Reorgs the candidate chain to the branch ending at `blockhash`.
@@ -981,6 +1197,9 @@ impl Store {
                 .get_block_metadata(child_hash)
                 .ok()
                 .filter(|_| excluded != Some(child_hash))
+                .filter(|_| {
+                    !self.conflicts_with_trusted_share_at_height(expected_height, child_hash)
+                })
                 .filter(|m| matches!(m.status, Status::HeaderValid | Status::BlockValid))
                 .filter(|m| m.expected_height == Some(expected_height))
                 .and_then(|m| {

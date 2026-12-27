@@ -240,6 +240,10 @@ pub(crate) fn build_router_with_history(
             get(endpoints::share_version::share_version),
         )
         .route(
+            "/trusted_share",
+            get(endpoints::trusted_share::trusted_share),
+        )
+        .route(
             "/unknown_pool_blocks",
             get(endpoints::unknown_pool_blocks::unknown_pool_blocks),
         )

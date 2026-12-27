@@ -2374,3 +2374,152 @@ fn freedom_names_dns_is_not_asked_with_proxy_clearnet() {
     network.proxy_clearnet = true;
     assert_eq!(network.freedom_names_server(), None);
 }
+
+#[test]
+fn network_trusted_share_matches_release_constants() {
+    assert_eq!(BitcoinCashNetwork::Mainnet.trusted_share().unwrap(), None);
+    let chipnet = BitcoinCashNetwork::Chipnet
+        .trusted_share()
+        .unwrap()
+        .unwrap();
+    assert_eq!(chipnet.height, 73_044);
+    assert_eq!(
+        chipnet.hash.to_string(),
+        "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff"
+    );
+    assert_eq!(chipnet.source, TrustedShareSource::BuiltIn);
+    assert_eq!(chipnet.time, Some(1_798_284_596));
+    assert_eq!(BitcoinCashNetwork::Scalenet.trusted_share().unwrap(), None);
+    assert_eq!(BitcoinCashNetwork::Regtest.trusted_share().unwrap(), None);
+
+    let zero_height = BuiltInTrustedShare {
+        height: 0,
+        hash: "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff",
+        time: 1_798_284_596,
+    };
+    assert!(zero_height.try_to_trusted_share().is_err());
+
+    let bad_hash = BuiltInTrustedShare {
+        height: 10,
+        hash: "nothex",
+        time: 1_798_284_596,
+    };
+    assert!(bad_hash.try_to_trusted_share().is_err());
+}
+
+#[test]
+fn trusted_share_parse_accepts_valid_and_rejects_malformed() {
+    let hash = "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff";
+    let parsed = TrustedShare::parse(&format!("123456:{hash}")).unwrap();
+    assert_eq!(parsed.height, 123_456);
+    assert_eq!(parsed.hash.to_string(), hash);
+    assert_eq!(parsed.source, TrustedShareSource::Config);
+    assert_eq!(parsed.time, None);
+    assert_eq!(parsed.to_string(), format!("123456:{hash}"));
+
+    assert!(TrustedShare::parse(&format!("0:{hash}")).is_err());
+    assert!(TrustedShare::parse(&format!("+10:{hash}")).is_err());
+    assert!(TrustedShare::parse(&format!("-1:{hash}")).is_err());
+    assert!(TrustedShare::parse(&format!(" 10:{hash}")).is_err());
+    assert!(TrustedShare::parse(hash).is_err());
+    assert!(TrustedShare::parse("10:nothex").is_err());
+    assert!(TrustedShare::parse("10:abcd").is_err());
+    assert!(TrustedShare::parse(&format!("10:{hash}:extra")).is_err());
+}
+
+#[test]
+fn resolve_trusted_shares_merges_deduplicates_and_rejects_conflicts() {
+    let other_hash = "00000000000000000000000000000000000000000000000000000000000000aa";
+    let chipnet_hash = "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff";
+
+    let built_in_only =
+        resolve_trusted_shares(Chain::BitcoinCash, Some(BitcoinCashNetwork::Chipnet), None)
+            .unwrap();
+    assert_eq!(built_in_only.len(), 1);
+    assert_eq!(built_in_only[0].height, 73_044);
+
+    let config_only = resolve_trusted_shares(
+        Chain::BitcoinCash,
+        Some(BitcoinCashNetwork::Regtest),
+        Some(&format!("500:{other_hash}")),
+    )
+    .unwrap();
+    assert_eq!(config_only.len(), 1);
+    assert_eq!(config_only[0].height, 500);
+    assert_eq!(config_only[0].source, TrustedShareSource::Config);
+
+    let both = resolve_trusted_shares(
+        Chain::BitcoinCash,
+        Some(BitcoinCashNetwork::Chipnet),
+        Some(&format!("500:{other_hash}")),
+    )
+    .unwrap();
+    assert_eq!(both.len(), 2);
+    assert_eq!(both[0].height, 500);
+    assert_eq!(both[1].height, 73_044);
+
+    let same = resolve_trusted_shares(
+        Chain::BitcoinCash,
+        Some(BitcoinCashNetwork::Chipnet),
+        Some(&format!("73044:{chipnet_hash}")),
+    )
+    .unwrap();
+    assert_eq!(same.len(), 1);
+    assert_eq!(same[0].source, TrustedShareSource::BuiltIn);
+    assert_eq!(same[0].time, Some(1_798_284_596));
+
+    let conflict = resolve_trusted_shares(
+        Chain::BitcoinCash,
+        Some(BitcoinCashNetwork::Chipnet),
+        Some(&format!("73044:{other_hash}")),
+    );
+    assert!(conflict.is_err());
+    assert!(conflict.unwrap_err().message.contains("73044"));
+
+    let bitcoin_config =
+        resolve_trusted_shares(Chain::Bitcoin, None, Some(&format!("500:{other_hash}"))).unwrap();
+    assert_eq!(bitcoin_config.len(), 1);
+    assert_eq!(bitcoin_config[0].height, 500);
+}
+
+#[test]
+fn release_trusted_share_freshness_respects_boundaries() {
+    let now = 1_800_000_000u64;
+    assert!(is_trusted_share_fresh_for_release(
+        now - RELEASE_TRUSTED_SHARE_MAX_AGE_SECS,
+        now
+    ));
+    assert!(!is_trusted_share_fresh_for_release(
+        now - RELEASE_TRUSTED_SHARE_MAX_AGE_SECS - 1,
+        now
+    ));
+    assert!(is_trusted_share_fresh_for_release(now + 7_200, now));
+    assert!(!is_trusted_share_fresh_for_release(now + 7_201, now));
+}
+
+#[test]
+fn config_load_validates_trusted_share() {
+    let valid = "123456:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff";
+    let loaded = with_var("P2POOL_NETWORK__TRUSTED_SHARE", Some(valid), || {
+        Config::load("../config.sample.toml")
+    })
+    .unwrap();
+    assert_eq!(loaded.trusted_shares().unwrap().len(), 2);
+
+    let bad_zero = with_var(
+        "P2POOL_NETWORK__TRUSTED_SHARE",
+        Some("0:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff"),
+        || Config::load("../config.sample.toml"),
+    );
+    assert!(bad_zero.unwrap_err().to_string().contains("trusted_share"));
+
+    let bad_syntax = with_var("P2POOL_NETWORK__TRUSTED_SHARE", Some("not-a-share"), || {
+        Config::load("../config.sample.toml")
+    });
+    assert!(
+        bad_syntax
+            .unwrap_err()
+            .to_string()
+            .contains("trusted_share")
+    );
+}
