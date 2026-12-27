@@ -168,7 +168,7 @@ A decoder accepts up to `MAX_HEADERS_IN_RESPONSE + MAX_BLOCKS_PER_HEIGHT`,
 620, headers and as many distinct branches (`lib/node/messages.rs:44`,
 `MAX_SHARE_HEADER_BATCH_LENGTH`; `lib/store/dag_store.rs:45`,
 `MAX_BLOCKS_PER_HEIGHT`), the slack a protocol 1.0.0 server may overshoot
-by. Bitcoin Cash peers speak 1.1.0 only (`lib/node/behaviour/request_response.rs:182`)
+by. Bitcoin Cash peers speak 1.1.0 only (`lib/node/behaviour/request_response.rs:162`)
 and a 1.1.0 server never overshoots.
 
 ### 4.3 Serving `GetShareHeaders` (protocol 1.1.0)
@@ -533,7 +533,7 @@ the share carries none. A message that carries a share's body
 the same way for each weak share in that body, from the weak share's BCH
 prev and the BCH prev of its own parent, once for each distinct pair of
 parent and BCH prev (`ChainStoreHandle::carried_bch_headers`,
-`lib/shares/chain/chain_store_handle.rs:639`). A receiver checks each
+`lib/shares/chain/chain_store_handle.rs:753`). A receiver checks each
 carried weak share's BCH prev (V14 and section 7.2.1 of
 [05](05-validation.md)), and a block that lost an orphan race with weak
 shares but no share mined on it reaches a node that never had it in no
@@ -733,10 +733,10 @@ Sender S                                   Receiver R
 A share whose coinbase outputs take at least 50,000 bytes (about 1,400
 P2PKH payees) is relayed as `ShareWithoutPayouts`: a `ShareWithWeakHashes`
 whose Bitcoin Cash coinbase has no outputs, plus the outputs' total in
-satoshis, the sum saturating at `2^64 - 1` (`lib/node/messages.rs:696`;
-`:683`, `ShareWithoutPayouts::new`). Decoding refuses one whose share
+satoshis, the sum saturating at `2^64 - 1` (`lib/node/messages.rs:745`;
+`:739`, `ShareWithoutPayouts::new`). Decoding refuses one whose share
 header is not a Bitcoin Cash header carrying band fields, or whose
-coinbase has any output (`messages.rs:772`, `:777`).
+coinbase has any output (`messages.rs:800`, `:805`).
 
 Every node rebuilds a share's coinbase from its own PPLNS window to
 validate it ([06-coinbase-and-commitments.md](06-coinbase-and-commitments.md),
@@ -1210,18 +1210,18 @@ timers of this section:
 
 | Timer | Value | Source | Kind |
 |---|---|---|---|
-| Current if confirmed tip is at most | 300 s old | `chain_store_handle.rs:54` | Policy |
-| Sync retry while not current | 60 s | `actor.rs:963` | Policy |
+| Current if confirmed tip is at most | 300 s old | `chain_store_handle.rs:57` | Policy |
+| Sync retry while not current | 60 s | `actor.rs:1027` | Policy |
 | Block request timeout | 10 s (equal to the libp2p request timeout, `REQUEST_TIMEOUT_SECS` in `lib/node/behaviour/mod.rs`) | `block_fetcher/mod.rs:34` | Policy |
 | Parked block retry | 60 s, checked every 5 s | `block_fetcher/mod.rs:53` | Policy |
 | Share that a check lacks, asked for again | 60 s after the last time, when a check or the payout window names it | `block_receiver/needed_shares.rs:39` | Policy |
 | Weak share fetch timeout | 10 s | `weak_share_fetch.rs:47` | Policy |
 | Weak share fill wait | 10 s | `weak_share_fill.rs:30` | Policy |
-| Weak share announce interval | 200 ms | `actor.rs:467` | Policy |
+| Weak share announce interval | 200 ms | `actor.rs:472` | Policy |
 | Prefill window | 400 ms | `share_block.rs:43` | Policy |
-| Pending body age | 600 s | `block_receiver.rs:57` | Policy |
+| Pending body age | 600 s | `block_receiver.rs:58` | Policy |
 | Held weak share age | 480 s | `weak_pool.rs:97` | Policy |
-| Stratum sync check | 1 s | `server.rs:389` | Policy |
+| Stratum sync check | 1 s | `server.rs:385` | Policy |
 | Out-of-band notes asked for | 10 min, one peer at a time | `ASK_EVERY`, `lib/out_of_band/notes/book.rs` | Policy |
 | Out-of-band payload timeout | 15 s a request; 60 s and 1 s for each 32 KiB in all | `CHUNK_DEADLINE`, `FETCH_DEADLINE`, same file | Policy |
 | Out-of-band messages of a peer at fault ignored | 24 h | `SHUN_SPAN`, same file | Policy |
@@ -1253,7 +1253,7 @@ What a compatible peer MUST do to interoperate:
 ### Settled
 
 - A server MUST serve headers up to its confirmed tip, as the reference
-  does (`lib/store/mod.rs:631`). Serving candidate headers above it is not
+  does (`lib/store/mod.rs:939`). Serving candidate headers above it is not
   defined, and a server SHOULD NOT; a peer whose bodies lag its headers
   therefore serves fewer headers than it holds.
 - A `ShareHeaders` page that fails a non-retryable check, or a fetched body

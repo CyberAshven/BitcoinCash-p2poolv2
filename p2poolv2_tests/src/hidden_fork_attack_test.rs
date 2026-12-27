@@ -5,8 +5,9 @@
 //! Before-and-after tests for the hidden private fork attack described in #374.
 //!
 //! Each test constructs an honest share chain and a heavier hidden branch
-//! splitting at height 1, then checks new nodes, nodes offline past the reorg
-//! limit, running nodes, and young chains:
+//! splitting at height 1 (new and young nodes) or height 7 (offline node),
+//! then checks new nodes, nodes offline past the reorg limit, running nodes,
+//! and young chains:
 //!
 //! - Without trusted shares or deep-split stop (pre-Step-2/3 behaviour), all
 //!   three vulnerable node states follow the hidden heavier branch.
@@ -180,7 +181,7 @@ async fn hidden_fork_without_protections_fools_new_node_offline_node_and_young_c
     assert!(new_node.store.deep_split().is_none());
     new_node.close().await;
 
-    //* Offline node: stale confirmed tip at h8 (height 8 > max_reorg_depth = 6),
+    //* Offline node: stale confirmed tip at h8 (default BCH depths, reorg_floor == 0),
     //* splits at h7, receives honest h9..h14 then heavier hidden a8..a15.
     let offline_prefix = build_branch(base_time, &genesis, 1, 7, 0x3000);
     let offline_split = offline_prefix.last().unwrap();
@@ -278,7 +279,7 @@ async fn trusted_share_step2_protects_new_node_offline_node_and_young_chain() {
     );
     new_node.close().await;
 
-    //* Offline node: stale confirmed tip at h8 (height 8 > max_reorg_depth = 6),
+    //* Offline node: stale confirmed tip at h8 (default BCH depths, reorg_floor == 0),
     //* checkpoint at h11, attacker a8..a15 arrives then honest h9..h14.
     let offline_prefix = build_branch(base_time, &genesis, 1, 7, 0x3000);
     let offline_split = offline_prefix.last().unwrap();
