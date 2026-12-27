@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
+use crate::node::trusted_share::{self, DeepSplitStage, DeepSplitStatus};
+use crate::shares::chain::chain_store_handle::is_tip_current;
 use crate::shares::share_block::ShareBlock;
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::store::column_families::ColumnFamily;
@@ -18,7 +20,7 @@ use rocksdb::{
     BlockBasedOptions, ColumnFamilyDescriptor, DB, DEFAULT_COLUMN_FAMILY_NAME,
     Options as RocksDbOptions,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -74,6 +76,110 @@ pub mod transaction_store;
 pub mod user;
 pub mod writer;
 
+/// Outcome of checking whether a received header batch hit a branch refusal
+/// or a deep share-chain split stop during `organise_header`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderSyncRefusal {
+    /// None of the batch's headers were refused by trusted shares, the reorg
+    /// floor, or a deep-split stop.
+    None,
+    /// At least one header in the batch was refused for conflicting with a
+    /// trusted share or forking below the reorg floor, and the batch did not
+    /// move past it onto an accepted tip.
+    BranchRefused,
+    /// The node is behind and stopped choosing after seeing a deep split.
+    DeepSplitStopped,
+}
+
+/// Bounded cache of off-chain fork anchor points combining a FIFO recent map
+/// with height-stride anchors (`block_height % stride == 0`) so siblings on
+/// evicted deep branches still resolve in at most `stride` parent hops.
+pub(crate) struct OffchainForkCache {
+    recent: HashMap<BlockHash, (BlockHash, u32)>,
+    recent_order: VecDeque<BlockHash>,
+    recent_cap: usize,
+    stride_anchors: HashMap<BlockHash, (BlockHash, u32)>,
+    stride_order: VecDeque<BlockHash>,
+    stride_cap: usize,
+    stride: u32,
+}
+
+impl OffchainForkCache {
+    pub(crate) const DEFAULT_RECENT_CAP: usize = 65_536;
+    pub(crate) const DEFAULT_STRIDE_CAP: usize = 16_384;
+    pub(crate) const DEFAULT_STRIDE: u32 = 64;
+
+    pub(crate) fn new(recent_cap: usize, stride_cap: usize, stride: u32) -> Self {
+        Self {
+            recent: HashMap::with_capacity(64),
+            recent_order: VecDeque::with_capacity(64),
+            recent_cap,
+            stride_anchors: HashMap::with_capacity(64),
+            stride_order: VecDeque::with_capacity(64),
+            stride_cap,
+            stride,
+        }
+    }
+
+    pub(crate) fn get(&self, hash: &BlockHash) -> Option<(BlockHash, u32)> {
+        self.recent
+            .get(hash)
+            .or_else(|| self.stride_anchors.get(hash))
+            .copied()
+    }
+
+    pub(crate) fn insert(&mut self, hash: BlockHash, block_height: u32, pair: (BlockHash, u32)) {
+        if self.recent_cap > 0 && !self.recent.contains_key(&hash) {
+            while self.recent.len() >= self.recent_cap {
+                if let Some(evicted) = self.recent_order.pop_front() {
+                    self.recent.remove(&evicted);
+                }
+            }
+            self.recent.insert(hash, pair);
+            self.recent_order.push_back(hash);
+        }
+        if self.stride > 0
+            && self.stride_cap > 0
+            && block_height.is_multiple_of(self.stride)
+            && !self.stride_anchors.contains_key(&hash)
+        {
+            while self.stride_anchors.len() >= self.stride_cap {
+                if let Some(evicted) = self.stride_order.pop_front() {
+                    self.stride_anchors.remove(&evicted);
+                }
+            }
+            self.stride_anchors.insert(hash, pair);
+            self.stride_order.push_back(hash);
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.recent.clear();
+        self.recent_order.clear();
+        self.stride_anchors.clear();
+        self.stride_order.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recent_contains(&self, hash: &BlockHash) -> bool {
+        self.recent.contains_key(hash)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stride_contains(&self, hash: &BlockHash) -> bool {
+        self.stride_anchors.contains_key(hash)
+    }
+}
+
+/// Highest-work off-chain fork tip remembered while behind so that extending
+/// the better branch past `max_reorg_depth` stops before committing the step.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OffchainForkTip {
+    pub hash: BlockHash,
+    pub prev_hash: BlockHash,
+    pub work: Work,
+}
+
 /// A store for share blocks.
 /// RocksDB as is used as the underlying database.
 /// We use column families to store different types of data, so that compactions are independent for each type.
@@ -95,14 +201,31 @@ pub struct Store {
     /// Bitcoin, only its own on Bitcoin Cash.
     chain_work_rule: ChainWorkRule,
     /// Blocks whose candidate reorg was refused for forking below the reorg
-    /// floor, each with the height its branch forks from. In memory only.
-    refused_reorgs: Mutex<HashMap<BlockHash, u32>>,
+    /// floor, each with the fork point hash and height. In memory only.
+    refused_reorgs: Mutex<HashMap<BlockHash, (BlockHash, u32)>>,
     /// Trusted share checkpoints this store enforces during header organisation
     /// (release built-in plus any operator-configured `[network] trusted_share`).
     trusted_shares: Vec<TrustedShare>,
     /// Blocks refused for conflicting with a trusted share checkpoint. In memory
     /// only; leaf lock, never held across RocksDB I/O or another lock.
     refused_trusted_share_blocks: Mutex<HashSet<BlockHash>>,
+    /// Cached common-ancestor `(split_hash, split_height)` for off-chain fork
+    /// blocks while evaluating deep splits. In memory only; leaf lock.
+    offchain_fork_points: Mutex<OffchainForkCache>,
+    /// Heaviest off-chain fork tip seen while behind within `max_reorg_depth`.
+    /// In memory only; leaf lock.
+    best_offchain_fork: Mutex<Option<OffchainForkTip>>,
+    /// Blocks whose ancestry passes through an `Invalid` block. In memory only;
+    /// leaf lock.
+    invalid_ancestor_blocks: Mutex<HashSet<BlockHash>>,
+    /// Current deep share-chain split status, if one has stopped mining or
+    /// been refused. In memory only; leaf lock.
+    deep_split: RwLock<Option<DeepSplitStatus>>,
+    /// Whether updates to `deep_split` are mirrored into the process-global
+    /// state read by dashboard banners and mining gates.
+    publish_deep_split_global: bool,
+    /// Optional clock override in Unix seconds for deterministic tests.
+    now_secs_override: Option<u64>,
     /// Script history rows below this height are dropped by the
     /// `ScriptHistory` compaction filter. Shared with that filter.
     script_history_gc_threshold: Arc<AtomicU32>,
@@ -227,6 +350,16 @@ impl Store {
             refused_reorgs: Mutex::new(HashMap::new()),
             trusted_shares: Vec::new(),
             refused_trusted_share_blocks: Mutex::new(HashSet::new()),
+            offchain_fork_points: Mutex::new(OffchainForkCache::new(
+                OffchainForkCache::DEFAULT_RECENT_CAP,
+                OffchainForkCache::DEFAULT_STRIDE_CAP,
+                OffchainForkCache::DEFAULT_STRIDE,
+            )),
+            best_offchain_fork: Mutex::new(None),
+            invalid_ancestor_blocks: Mutex::new(HashSet::with_capacity(16)),
+            deep_split: RwLock::new(None),
+            publish_deep_split_global: false,
+            now_secs_override: None,
             script_history_gc_threshold,
             script_history_from: AtomicU32::new(0),
             keep_whole_weak_shares: false,
@@ -508,6 +641,159 @@ impl Store {
         self.depths = ChainDepths::for_chain(chain);
         self.chain_work_rule = ChainWorkRule::for_chain(chain);
         self
+    }
+
+    /// Override the share-chain depths this store prunes and reorgs by.
+    pub fn with_depths(mut self, depths: ChainDepths) -> Self {
+        self.depths = depths;
+        self
+    }
+
+    /// Mirror deep-split status updates into the process-global state read by
+    /// dashboard banners and mining work gates.
+    pub fn with_publish_deep_split_global(mut self, publish: bool) -> Self {
+        self.publish_deep_split_global = publish;
+        self
+    }
+
+    /// Override the current Unix time in seconds used by
+    /// [`Store::is_confirmed_tip_current`] (for deterministic tests).
+    pub fn with_now_secs(mut self, now_secs: u64) -> Self {
+        self.now_secs_override = Some(now_secs);
+        self
+    }
+
+    /// Override `OffchainForkCache` caps and stride (for deterministic tests).
+    #[cfg(test)]
+    pub(crate) fn with_offchain_fork_cache_limits(
+        self,
+        recent_cap: usize,
+        stride_cap: usize,
+        stride: u32,
+    ) -> Self {
+        *self
+            .offchain_fork_points
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            OffchainForkCache::new(recent_cap, stride_cap, stride);
+        self
+    }
+
+    /// Return the current deep share-chain split status recorded on this store.
+    pub fn deep_split(&self) -> Option<DeepSplitStatus> {
+        self.deep_split
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Return true when a deep share-chain split has stopped this node from
+    /// choosing between branches.
+    pub fn is_deep_split_stopped(&self) -> bool {
+        self.deep_split
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .is_some_and(|status| status.stage == DeepSplitStage::Stopped)
+    }
+
+    /// Return true when the confirmed tip header is within `MAX_TIP_AGE_SECS`
+    /// of the current time (or `now_secs_override`). Returns false when the
+    /// tip or its header cannot be read.
+    pub fn is_confirmed_tip_current(&self) -> bool {
+        let Ok(top_confirmed) = self.get_top_confirmed() else {
+            return false;
+        };
+        let Ok(Some(tip_header)) = self.get_share_header(&top_confirmed.hash) else {
+            return false;
+        };
+        let now_secs = self.now_secs_override.unwrap_or_else(|| {
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs()
+        });
+        is_tip_current(tip_header.time, now_secs)
+    }
+
+    /// Classify whether organising `blockhashes` hit a trusted-share refusal,
+    /// a reorg-floor refusal, or a deep-split stop.
+    ///
+    /// Leaf locks are acquired separately so no two locks are ever held at the
+    /// same time.
+    pub fn header_sync_refusal(
+        &self,
+        blockhashes: &[BlockHash],
+        candidate_changed: bool,
+    ) -> HeaderSyncRefusal {
+        if self.is_deep_split_stopped() {
+            return HeaderSyncRefusal::DeepSplitStopped;
+        }
+        let last = blockhashes.last();
+        let (trusted_any, trusted_last) = {
+            let refused = self
+                .refused_trusted_share_blocks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let any = blockhashes.iter().any(|hash| refused.contains(hash));
+            let is_last = last.is_some_and(|hash| refused.contains(hash));
+            (any, is_last)
+        };
+        let (reorg_any, reorg_last) = {
+            let refused = self
+                .refused_reorgs
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let any = blockhashes.iter().any(|hash| refused.contains_key(hash));
+            let is_last = last.is_some_and(|hash| refused.contains_key(hash));
+            (any, is_last)
+        };
+        let any_refused = trusted_any || reorg_any;
+        let last_refused = trusted_last || reorg_last;
+        if any_refused && (!candidate_changed || last_refused) {
+            HeaderSyncRefusal::BranchRefused
+        } else {
+            HeaderSyncRefusal::None
+        }
+    }
+
+    /// Publish `status` to the store's deep-split state and, when enabled, the
+    /// process-global mirror.
+    pub(crate) fn store_deep_split(&self, status: DeepSplitStatus) {
+        let publish = {
+            let mut slot = self
+                .deep_split
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *slot = Some(status.clone());
+            self.publish_deep_split_global
+        };
+        if publish {
+            trusted_share::set_current_deep_split(Some(status));
+        }
+    }
+
+    /// Clear a `Refused` deep-split status once the floor moves past it or the
+    /// chain reorgs. Never clears `Stopped`.
+    pub(crate) fn clear_refused_deep_split(&self) {
+        let cleared = {
+            let mut slot = self
+                .deep_split
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|status| status.stage == DeepSplitStage::Refused)
+            {
+                *slot = None;
+                self.publish_deep_split_global
+            } else {
+                false
+            }
+        };
+        if cleared {
+            trusted_share::set_current_deep_split(None);
+        }
     }
 
     /// The share-chain depths this store prunes and reorgs by.

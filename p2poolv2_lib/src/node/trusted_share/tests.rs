@@ -256,3 +256,60 @@ fn status_from_store_suppresses_stale_builtin_until_higher_config_header_arrives
     refresh_warning_from_store(&store, true, now);
     assert_eq!(current_warning(), None);
 }
+
+#[test]
+fn has_at_least_half_work_since_split_boundaries() {
+    let w = |val: u128| {
+        Work::from_be_bytes(
+            [0u8; 16]
+                .into_iter()
+                .chain(val.to_be_bytes())
+                .collect::<Vec<u8>>()
+                .try_into()
+                .unwrap(),
+        )
+    };
+
+    // Even split work: 50/100 is half, 49/100 is strictly below.
+    assert!(has_at_least_half_work_since_split(w(100), w(50), w(0)));
+    assert!(!has_at_least_half_work_since_split(w(100), w(49), w(0)));
+
+    // Odd split work: 51/101 >= half, 50/101 < half.
+    assert!(has_at_least_half_work_since_split(w(101), w(51), w(0)));
+    assert!(!has_at_least_half_work_since_split(w(101), w(50), w(0)));
+
+    // Subtracting split work: total 600/900 >= 50%, but since split 200/500 < 50%.
+    assert!(!has_at_least_half_work_since_split(w(900), w(600), w(400)));
+    assert!(has_at_least_half_work_since_split(w(900), w(650), w(400)));
+    assert!(!has_at_least_half_work_since_split(w(900), w(649), w(400)));
+
+    // Equal tips at least above split pass; weaker <= split or better <= split fail.
+    assert!(has_at_least_half_work_since_split(w(10), w(10), w(5)));
+    assert!(!has_at_least_half_work_since_split(w(10), w(5), w(5)));
+    assert!(!has_at_least_half_work_since_split(w(5), w(5), w(5)));
+    assert!(!has_at_least_half_work_since_split(w(10), w(11), w(5)));
+
+    // Near U256::MAX without overflow.
+    let split = Work::from_be_bytes({
+        let mut bytes = [0u8; 32];
+        bytes[0] = 0x80;
+        bytes
+    });
+    let better = Work::from_be_bytes([0xff; 32]);
+    let exact_half = Work::from_be_bytes({
+        let mut bytes = [0u8; 32];
+        bytes[0] = 0xc0;
+        bytes
+    });
+    assert!(has_at_least_half_work_since_split(
+        better, exact_half, split
+    ));
+    let one_below = Work::from_be_bytes({
+        let mut bytes = [0xff; 32];
+        bytes[0] = 0xbf;
+        bytes
+    });
+    assert!(!has_at_least_half_work_since_split(
+        better, one_below, split
+    ));
+}

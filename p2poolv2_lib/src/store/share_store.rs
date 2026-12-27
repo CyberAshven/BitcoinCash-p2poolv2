@@ -703,6 +703,10 @@ impl Store {
         pending_confirmed_top: Option<u32>,
         batch: &mut rocksdb::WriteBatch,
     ) -> Result<(), StoreError> {
+        if self.is_deep_split_stopped() {
+            debug!("Skipping mark_invalid for {blockhash}: paused on deep share-chain split");
+            return Ok(());
+        }
         let mut metadata = self.get_block_metadata(blockhash)?;
         // Confired blocks can't be marked invalid
         if metadata.chain == ChainMembership::Confirmed {

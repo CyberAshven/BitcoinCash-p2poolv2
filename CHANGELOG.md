@@ -23,6 +23,20 @@ genesis re-pin.
 
 ### Added
 
+- Deep share-chain split stop and refused-fork alerts (part of #374): a node
+  that is behind and sees two valid branches splitting more than
+  `max_reorg_depth` below the better tip, where the weaker branch has at least
+  half of the exact 256-bit work accumulated since the split (in either
+  arrival order, unless a configured trusted share sits above the split), stops
+  choosing, withdraws mining work (including `503 Service Unavailable` from
+  `/jd_prepare`), pauses sync retries, and shows height, work, work since the
+  split, and time of both tips in `GET /trusted_share` and an urgent dashboard
+  banner asking for `[network] trusted_share`. A running node refusing a
+  heavier fork below the reorg floor reports the fork in the same banner and
+  JSON field without pausing mining. Header sync stops paging a peer whose
+  branch was refused and asks other connected peers instead, clearing the
+  refusal when that peer disconnects. No share-chain rule, P2P message, or
+  store format change.
 - Trusted share checkpoints on Bitcoin Cash (part of #374): each release can
   pin a recent confirmed share (`BUILTIN_TRUSTED_SHARE_CHIPNET` is set to
   chipnet height 73,044), operators can set `[network] trusted_share =

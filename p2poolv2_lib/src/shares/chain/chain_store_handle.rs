@@ -22,6 +22,7 @@ use crate::shares::share_version::{
 };
 use crate::shares::validation::tally_share_version_votes_between;
 use crate::shares::weak::{WeakShare, WeakSummary};
+use crate::store::HeaderSyncRefusal;
 use crate::store::block_tx_metadata::{BlockMetadata, Status};
 use crate::store::dag_store::{BlockValidSearch, MAX_UNCLES_DEPTH, ShareDag, UncleInfo};
 use crate::store::found_block::{
@@ -53,7 +54,7 @@ pub(crate) const COMMON_ANCESTOR_DEPTH: usize = 2160; // 6 shares per minute * 6
 
 /// Maximum age in seconds for the confirmed chain tip to be considered
 /// current. Used to suppress block fetching during initial header sync.
-const MAX_TIP_AGE_SECS: u64 = 300;
+pub(crate) const MAX_TIP_AGE_SECS: u64 = 300;
 
 /// Counts of the share version vote a handle keeps
 /// ([`ChainStoreHandle::tally_share_version_votes`]): one for each parent the
@@ -65,7 +66,7 @@ const VERSION_TALLIES_KEPT: usize = 128;
 ///
 /// Split out of `is_current` so the boundary is decidable without reading a
 /// clock: `is_current` fetches the tip and the time, this decides.
-fn is_tip_current(tip_time: u32, now_secs: u64) -> bool {
+pub(crate) fn is_tip_current(tip_time: u32, now_secs: u64) -> bool {
     now_secs.saturating_sub(tip_time as u64) <= MAX_TIP_AGE_SECS
 }
 
@@ -539,6 +540,24 @@ impl ChainStoreHandle {
             .unwrap_or_default()
             .as_secs();
         is_tip_current(tip_header.time, now_secs)
+    }
+
+    /// Return true when a deep share-chain split has stopped this node from
+    /// choosing a chain or handing out mining work.
+    pub fn is_deep_split_stopped(&self) -> bool {
+        self.store_handle.store().is_deep_split_stopped()
+    }
+
+    /// Classify whether organising a header batch hit a refused branch or a
+    /// deep share-chain split stop.
+    pub fn header_sync_refusal(
+        &self,
+        blockhashes: &[BlockHash],
+        candidate_changed: bool,
+    ) -> HeaderSyncRefusal {
+        self.store_handle
+            .store()
+            .header_sync_refusal(blockhashes, candidate_changed)
     }
 
     /// Read what ASERT needs from `share_hash` as the parent of the next
@@ -1630,15 +1649,21 @@ impl ChainStoreHandle {
     /// Returns the new chain height, which can be higher than the
     /// height of the `header`
     pub async fn promote_block(&self, header: ShareHeader) -> Result<Option<u32>, StoreError> {
+        if self.is_deep_split_stopped() {
+            return Ok(None);
+        }
         let blockhash = header.block_hash();
         let uncle_count = header.uncles.len();
         let difficulty = header.get_difficulty(self.network);
         self.organise_header(header).await?;
         let height = self.organise_block().await?;
-        let log_height = height.map(|h| h as i64).unwrap_or(-1);
-        info!("Promoted block {blockhash} to confirmed height {log_height}: diff={difficulty}");
-        if uncle_count > 0 {
-            info!("Confirmed block {blockhash} references {uncle_count} uncle(s)");
+        if let Some(confirmed_height) = height {
+            info!(
+                "Promoted block {blockhash} to confirmed height {confirmed_height}: diff={difficulty}"
+            );
+            if uncle_count > 0 {
+                info!("Confirmed block {blockhash} references {uncle_count} uncle(s)");
+            }
         }
         Ok(height)
     }
@@ -1741,6 +1766,8 @@ mockall::mock! {
         pub fn get_chain_tip_header(&self) -> Result<ShareHeader, StoreError>;
         pub fn get_candidate_tip_header(&self) -> Result<ShareHeader, StoreError>;
         pub fn is_current(&self) -> bool;
+        pub fn is_deep_split_stopped(&self) -> bool;
+        pub fn header_sync_refusal(&self, blockhashes: &[BlockHash], candidate_changed: bool) -> HeaderSyncRefusal;
         pub fn get_mining_base(&self) -> Result<MiningBase, StoreError>;
         pub fn is_share_recent(&self, share_hash: &BlockHash) -> bool;
         pub fn is_beyond_uncle_depth_of_mining_base(&self, parent: &BlockHash) -> Result<bool, StoreError>;

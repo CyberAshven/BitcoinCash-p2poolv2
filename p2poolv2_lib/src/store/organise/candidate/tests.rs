@@ -1,9 +1,12 @@
 use super::*;
-use crate::accounting::payout::sharechain_pplns::pplns_window::{PRUNE_DEPTH, PRUNE_INTERVAL};
+use crate::accounting::payout::sharechain_pplns::pplns_window::{
+    ChainDepths, PRUNE_DEPTH, PRUNE_INTERVAL,
+};
+use crate::store::HeaderSyncRefusal;
 use crate::store::organise::TopResult;
 use crate::store::prune_blocks::MAX_REORG_DEPTH;
 use crate::test_utils::TestShareBlockBuilder;
-use bitcoin::Work;
+use bitcoin::{CompactTarget, Work};
 use p2poolv2_config::{TrustedShare, TrustedShareSource};
 use tempfile::tempdir;
 
@@ -3490,4 +3493,893 @@ fn test_trusted_share_low_work_matching_fork_and_heavier_matching_reorg_above_ch
     );
     store.commit_batch(batch).unwrap();
     assert_eq!(store.get_top_candidate().unwrap().hash, fork_6.block_hash());
+}
+
+#[test]
+fn test_deep_split_behind_stops_past_depth_and_blocks_organise_block() {
+    let base_time = 1_700_000_000u32;
+    let depths = ChainDepths {
+        coinbase_maturity: 1,
+        payout_depth: 3,
+        weak_anchor_depth: 0,
+    };
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_depths(depths)
+        .with_now_secs(u64::from(base_time) + 1_000);
+    let genesis = TestShareBlockBuilder::new()
+        .time(base_time)
+        .bits(CompactTarget::from_consensus(0x1e04_0000))
+        .nonce(0xd501_0000)
+        .build();
+    let a1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .time(base_time + 10)
+        .bits(CompactTarget::from_consensus(0x1e04_0000))
+        .nonce(0xd501_0001)
+        .build();
+    let a2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a1.block_hash().to_string())
+        .time(base_time + 20)
+        .bits(CompactTarget::from_consensus(0x1e04_0000))
+        .nonce(0xd501_0002)
+        .build();
+    let a3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a2.block_hash().to_string())
+        .time(base_time + 30)
+        .bits(CompactTarget::from_consensus(0x1e04_0000))
+        .nonce(0xd501_0003)
+        .build();
+    let a4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a3.block_hash().to_string())
+        .time(base_time + 40)
+        .bits(CompactTarget::from_consensus(0x1e04_0000))
+        .nonce(0xd501_0004)
+        .build();
+    let b1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .time(base_time + 11)
+        .bits(CompactTarget::from_consensus(0x1e04_0000))
+        .nonce(0xd501_0101)
+        .build();
+    let b2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(b1.block_hash().to_string())
+        .time(base_time + 21)
+        .bits(CompactTarget::from_consensus(0x1e04_0000))
+        .nonce(0xd501_0102)
+        .build();
+    let b3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(b2.block_hash().to_string())
+        .time(base_time + 31)
+        .bits(CompactTarget::from_consensus(0x1e04_0000))
+        .nonce(0xd501_0103)
+        .build();
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&a1.header, &mut batch).unwrap(),
+        Some(1)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&a2.header, &mut batch).unwrap(),
+        Some(2)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&a3.header, &mut batch).unwrap(),
+        Some(3)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(store.organise_header(&b1.header, &mut batch).unwrap(), None);
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(store.organise_header(&b2.header, &mut batch).unwrap(), None);
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(store.organise_header(&b3.header, &mut batch).unwrap(), None);
+    store.commit_batch(batch).unwrap();
+    // Depth is exactly max_reorg_depth (3): must not stop yet.
+    assert!(!store.is_deep_split_stopped());
+    assert!(store.deep_split().is_none());
+
+    // Extending a to height 4 crosses max_reorg_depth + 1 against saved b3 (3/4 >= 50%).
+    let mut batch = Store::get_write_batch();
+    assert_eq!(store.organise_header(&a4.header, &mut batch).unwrap(), None);
+    store.commit_batch(batch).unwrap();
+    assert!(store.is_deep_split_stopped());
+    let split = store.deep_split().unwrap();
+    assert_eq!(split.stage, DeepSplitStage::Stopped);
+    assert_eq!(split.split_height, 0);
+    assert_eq!(split.split_hash, genesis.block_hash().to_string());
+    assert_eq!(split.branches[0].height, 4);
+    assert_eq!(split.branches[0].time, Some(u64::from(base_time + 40)));
+    assert!(!split.branches[0].on_this_node);
+    assert!(split.message.contains("Branch 1:"));
+    assert!(split.message.contains("Branch 2:"));
+    assert_eq!(split.branches[1].height, 3);
+    assert_eq!(split.branches[1].time, Some(u64::from(base_time + 31)));
+    assert!(!split.branches[1].on_this_node);
+    assert_eq!(store.get_top_candidate().unwrap().hash, a3.block_hash());
+
+    // Candidate and confirmed chains stop advancing once Stopped, including mark_invalid.
+    let mut batch = Store::get_write_batch();
+    store.add_share_block(&a1, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store
+        .mark_block_valid(&a1.block_hash(), &mut batch)
+        .unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(store.organise_block(&mut batch).unwrap(), None);
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store
+        .mark_invalid(&a3.block_hash(), None, &mut batch)
+        .unwrap();
+    store.commit_batch(batch).unwrap();
+    assert_eq!(store.get_top_confirmed_height().unwrap(), 0);
+    assert_eq!(store.get_top_candidate().unwrap().hash, a3.block_hash());
+    assert_eq!(
+        store.get_block_metadata(&a3.block_hash()).unwrap().status,
+        Status::HeaderValid
+    );
+    assert_eq!(
+        store.header_sync_refusal(&[a4.block_hash()], false),
+        HeaderSyncRefusal::DeepSplitStopped
+    );
+}
+
+#[test]
+fn test_deep_split_behind_both_arrival_orders_and_work_threshold() {
+    let base_time = 1_700_000_000u32;
+    let depths = ChainDepths {
+        coinbase_maturity: 1,
+        payout_depth: 3,
+        weak_anchor_depth: 0,
+    };
+    let unit = CompactTarget::from_consensus(0x1e04_0000);
+    let double = CompactTarget::from_consensus(0x1e02_0000);
+
+    // Order A: weaker branch arrives second against an already-heavier chain (with split_work > 0).
+    let dir_a = tempdir().unwrap();
+    let store_a = Store::new(dir_a.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_depths(depths)
+        .with_now_secs(u64::from(base_time) + 1_000);
+    let g = TestShareBlockBuilder::new()
+        .time(base_time)
+        .bits(unit)
+        .nonce(0xd502_0000)
+        .build();
+    let s1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(g.block_hash().to_string())
+        .time(base_time + 5)
+        .bits(double)
+        .nonce(0xd502_0001)
+        .build();
+    let a2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(s1.block_hash().to_string())
+        .time(base_time + 10)
+        .bits(unit)
+        .nonce(0xd502_0012)
+        .build();
+    let a3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a2.block_hash().to_string())
+        .time(base_time + 20)
+        .bits(unit)
+        .nonce(0xd502_0013)
+        .build();
+    let a4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a3.block_hash().to_string())
+        .time(base_time + 30)
+        .bits(unit)
+        .nonce(0xd502_0014)
+        .build();
+    let a5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a4.block_hash().to_string())
+        .time(base_time + 40)
+        .bits(double)
+        .nonce(0xd502_0015)
+        .build();
+    let b2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(s1.block_hash().to_string())
+        .time(base_time + 11)
+        .bits(unit)
+        .nonce(0xd502_0022)
+        .build();
+    let b3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(b2.block_hash().to_string())
+        .time(base_time + 21)
+        .bits(unit)
+        .nonce(0xd502_0023)
+        .build();
+    let b4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(b3.block_hash().to_string())
+        .time(base_time + 31)
+        .bits(unit)
+        .nonce(0xd502_0024)
+        .build();
+    let mut batch = Store::get_write_batch();
+    store_a.setup_genesis(&g, &mut batch).unwrap();
+    store_a.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_a.organise_header(&s1.header, &mut batch).unwrap();
+    store_a.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_a.organise_header(&a2.header, &mut batch).unwrap();
+    store_a.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_a.organise_header(&a3.header, &mut batch).unwrap();
+    store_a.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_a.organise_header(&a4.header, &mut batch).unwrap();
+    store_a.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_a.organise_header(&a5.header, &mut batch).unwrap();
+    store_a.commit_batch(batch).unwrap();
+    // Since s1: a has 5 units, b2 has 1 and b3 has 2 (strictly below half of 5).
+    let mut batch = Store::get_write_batch();
+    store_a.organise_header(&b2.header, &mut batch).unwrap();
+    store_a.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_a.organise_header(&b3.header, &mut batch).unwrap();
+    store_a.commit_batch(batch).unwrap();
+    assert!(!store_a.is_deep_split_stopped());
+    // b4 brings b to 3 units since s1 (>= half of 5) -> stops.
+    let mut batch = Store::get_write_batch();
+    store_a.organise_header(&b4.header, &mut batch).unwrap();
+    store_a.commit_batch(batch).unwrap();
+    assert!(store_a.is_deep_split_stopped());
+    assert_eq!(store_a.deep_split().unwrap().split_height, 1);
+
+    // Order B: heavier branch arrives second against an already-stored weaker chain.
+    let dir_b = tempdir().unwrap();
+    let store_b = Store::new(dir_b.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_depths(depths)
+        .with_now_secs(u64::from(base_time) + 1_000);
+    let mut batch = Store::get_write_batch();
+    store_b.setup_genesis(&g, &mut batch).unwrap();
+    store_b.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_b.organise_header(&s1.header, &mut batch).unwrap();
+    store_b.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_b.organise_header(&b2.header, &mut batch).unwrap();
+    store_b.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_b.organise_header(&b3.header, &mut batch).unwrap();
+    store_b.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_b.organise_header(&b4.header, &mut batch).unwrap();
+    store_b.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_b.organise_header(&a2.header, &mut batch).unwrap();
+    store_b.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_b.organise_header(&a3.header, &mut batch).unwrap();
+    store_b.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_b.organise_header(&a4.header, &mut batch).unwrap();
+    store_b.commit_batch(batch).unwrap();
+    assert!(!store_b.is_deep_split_stopped());
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store_b.organise_header(&a5.header, &mut batch).unwrap(),
+        None
+    );
+    store_b.commit_batch(batch).unwrap();
+    assert!(store_b.is_deep_split_stopped());
+    assert_eq!(store_b.get_top_candidate().unwrap().hash, b4.block_hash());
+}
+
+#[test]
+fn test_deep_split_respects_trusted_share_and_invalid_branches() {
+    let base_time = 1_700_000_000u32;
+    let depths = ChainDepths {
+        coinbase_maturity: 1,
+        payout_depth: 3,
+        weak_anchor_depth: 0,
+    };
+    let unit = CompactTarget::from_consensus(0x1e04_0000);
+    let g = TestShareBlockBuilder::new()
+        .time(base_time)
+        .bits(unit)
+        .nonce(0xd503_0000)
+        .build();
+    let s1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(g.block_hash().to_string())
+        .time(base_time + 5)
+        .bits(unit)
+        .nonce(0xd503_0001)
+        .build();
+    let a2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(s1.block_hash().to_string())
+        .time(base_time + 10)
+        .bits(unit)
+        .nonce(0xd503_0012)
+        .build();
+    let a3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a2.block_hash().to_string())
+        .time(base_time + 20)
+        .bits(unit)
+        .nonce(0xd503_0013)
+        .build();
+    let a4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a3.block_hash().to_string())
+        .time(base_time + 30)
+        .bits(unit)
+        .nonce(0xd503_0014)
+        .build();
+    let a5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a4.block_hash().to_string())
+        .time(base_time + 40)
+        .bits(unit)
+        .nonce(0xd503_0015)
+        .build();
+    let b2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(s1.block_hash().to_string())
+        .time(base_time + 11)
+        .bits(unit)
+        .nonce(0xd503_0022)
+        .build();
+    let b3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(b2.block_hash().to_string())
+        .time(base_time + 21)
+        .bits(unit)
+        .nonce(0xd503_0023)
+        .build();
+    let b4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(b3.block_hash().to_string())
+        .time(base_time + 31)
+        .bits(unit)
+        .nonce(0xd503_0024)
+        .build();
+
+    // Trusted share above the split (height 2) suppresses the stop.
+    let dir_above = tempdir().unwrap();
+    let store_above = Store::new(dir_above.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_depths(depths)
+        .with_now_secs(u64::from(base_time) + 1_000)
+        .with_trusted_shares(vec![TrustedShare {
+            height: 2,
+            hash: a2.block_hash(),
+            source: TrustedShareSource::Config,
+            time: Some(u64::from(base_time + 10)),
+        }]);
+    let mut batch = Store::get_write_batch();
+    store_above.setup_genesis(&g, &mut batch).unwrap();
+    store_above.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_above.organise_header(&s1.header, &mut batch).unwrap();
+    store_above.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_above.organise_header(&a2.header, &mut batch).unwrap();
+    store_above.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_above.organise_header(&a3.header, &mut batch).unwrap();
+    store_above.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_above.organise_header(&a4.header, &mut batch).unwrap();
+    store_above.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_above.organise_header(&a5.header, &mut batch).unwrap();
+    store_above.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_above.organise_header(&b2.header, &mut batch).unwrap();
+    store_above.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_above.organise_header(&b3.header, &mut batch).unwrap();
+    store_above.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_above.organise_header(&b4.header, &mut batch).unwrap();
+    store_above.commit_batch(batch).unwrap();
+    assert!(!store_above.is_deep_split_stopped());
+
+    // Trusted share at the split (height 1) still stops.
+    let dir_at = tempdir().unwrap();
+    let store_at = Store::new(dir_at.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_depths(depths)
+        .with_now_secs(u64::from(base_time) + 1_000)
+        .with_trusted_shares(vec![TrustedShare {
+            height: 1,
+            hash: s1.block_hash(),
+            source: TrustedShareSource::Config,
+            time: Some(u64::from(base_time + 5)),
+        }]);
+    let mut batch = Store::get_write_batch();
+    store_at.setup_genesis(&g, &mut batch).unwrap();
+    store_at.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_at.organise_header(&s1.header, &mut batch).unwrap();
+    store_at.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_at.organise_header(&a2.header, &mut batch).unwrap();
+    store_at.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_at.organise_header(&a3.header, &mut batch).unwrap();
+    store_at.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_at.organise_header(&a4.header, &mut batch).unwrap();
+    store_at.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_at.organise_header(&a5.header, &mut batch).unwrap();
+    store_at.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_at.organise_header(&b2.header, &mut batch).unwrap();
+    store_at.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_at.organise_header(&b3.header, &mut batch).unwrap();
+    store_at.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_at.organise_header(&b4.header, &mut batch).unwrap();
+    store_at.commit_batch(batch).unwrap();
+    assert!(store_at.is_deep_split_stopped());
+
+    // An off-chain branch passing through an Invalid block does not stop.
+    let dir_invalid = tempdir().unwrap();
+    let store_invalid = Store::new(dir_invalid.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_depths(depths)
+        .with_now_secs(u64::from(base_time) + 1_000);
+    let mut batch = Store::get_write_batch();
+    store_invalid.setup_genesis(&g, &mut batch).unwrap();
+    store_invalid.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_invalid
+        .organise_header(&s1.header, &mut batch)
+        .unwrap();
+    store_invalid.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_invalid
+        .organise_header(&a2.header, &mut batch)
+        .unwrap();
+    store_invalid.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_invalid
+        .organise_header(&a3.header, &mut batch)
+        .unwrap();
+    store_invalid.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_invalid
+        .organise_header(&a4.header, &mut batch)
+        .unwrap();
+    store_invalid.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_invalid
+        .organise_header(&a5.header, &mut batch)
+        .unwrap();
+    store_invalid.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_invalid
+        .organise_header(&b2.header, &mut batch)
+        .unwrap();
+    store_invalid.commit_batch(batch).unwrap();
+    let mut b2_meta = store_invalid.get_block_metadata(&b2.block_hash()).unwrap();
+    b2_meta.status = Status::Invalid;
+    let mut batch = Store::get_write_batch();
+    store_invalid
+        .update_block_metadata(&b2.block_hash(), &b2_meta, &mut batch)
+        .unwrap();
+    store_invalid.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_invalid
+        .organise_header(&b3.header, &mut batch)
+        .unwrap();
+    store_invalid.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store_invalid
+        .organise_header(&b4.header, &mut batch)
+        .unwrap();
+    store_invalid.commit_batch(batch).unwrap();
+    assert!(!store_invalid.is_deep_split_stopped());
+}
+
+#[test]
+fn test_running_node_records_refused_reorg_without_stopping_and_classifies_sync_refusal() {
+    let base_time = 1_700_000_000u32;
+    let depths = ChainDepths {
+        coinbase_maturity: 1,
+        payout_depth: 3,
+        weak_anchor_depth: 0,
+    };
+    let unit = CompactTarget::from_consensus(0x1e04_0000);
+    let double = CompactTarget::from_consensus(0x1e02_0000);
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_depths(depths)
+        .with_now_secs(u64::from(base_time) + 60);
+    let g = TestShareBlockBuilder::new()
+        .time(base_time)
+        .bits(unit)
+        .nonce(0xd504_0000)
+        .build();
+    let s1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(g.block_hash().to_string())
+        .time(base_time + 5)
+        .bits(unit)
+        .nonce(0xd504_0001)
+        .build();
+    let a2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(s1.block_hash().to_string())
+        .time(base_time + 10)
+        .bits(unit)
+        .nonce(0xd504_0012)
+        .build();
+    let a3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a2.block_hash().to_string())
+        .time(base_time + 20)
+        .bits(unit)
+        .nonce(0xd504_0013)
+        .build();
+    let a4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a3.block_hash().to_string())
+        .time(base_time + 30)
+        .bits(unit)
+        .nonce(0xd504_0014)
+        .build();
+    let a5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a4.block_hash().to_string())
+        .time(base_time + 40)
+        .bits(unit)
+        .nonce(0xd504_0015)
+        .build();
+    let a6 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a5.block_hash().to_string())
+        .time(base_time + 50)
+        .bits(unit)
+        .nonce(0xd504_0016)
+        .build();
+    let f2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(s1.block_hash().to_string())
+        .time(base_time + 11)
+        .bits(double)
+        .nonce(0xd504_0022)
+        .build();
+    let f3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(f2.block_hash().to_string())
+        .time(base_time + 21)
+        .bits(double)
+        .nonce(0xd504_0023)
+        .build();
+    let f4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(f3.block_hash().to_string())
+        .time(base_time + 31)
+        .bits(double)
+        .nonce(0xd504_0024)
+        .build();
+    let f5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(f4.block_hash().to_string())
+        .time(base_time + 41)
+        .bits(double)
+        .nonce(0xd504_0025)
+        .build();
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&g, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_confirmed_chain(&s1).unwrap();
+    store.push_to_confirmed_chain(&a2).unwrap();
+    store.push_to_confirmed_chain(&a3).unwrap();
+    store.push_to_confirmed_chain(&a4).unwrap();
+    store.push_to_confirmed_chain(&a5).unwrap();
+    // Candidate tip equals confirmed tip a5 (height 5); reorg floor = 2.
+    let mut batch = Store::get_write_batch();
+    store.set_top_candidate_height(5, &mut batch);
+    store.put_candidate_entry(5, &a5.block_hash(), &mut batch);
+    store.commit_batch(batch).unwrap();
+    assert!(store.is_confirmed_tip_current());
+
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&f2.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&f3.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&f4.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    assert!(!store.is_deep_split_stopped());
+    let refused = store.deep_split().unwrap();
+    assert_eq!(refused.stage, DeepSplitStage::Refused);
+    assert_eq!(refused.split_height, 1);
+    assert_eq!(refused.branches[1].height, 4);
+
+    // Heavier child on refused fork updates the banner tip without walking or stopping.
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&f5.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    assert!(!store.is_deep_split_stopped());
+    assert_eq!(store.deep_split().unwrap().branches[1].height, 5);
+
+    // Refusal classification handles trailing known headers and accepted progress.
+    assert_eq!(
+        store.header_sync_refusal(&[f5.block_hash(), a5.block_hash()], false),
+        HeaderSyncRefusal::BranchRefused
+    );
+    assert_eq!(
+        store.header_sync_refusal(&[f5.block_hash(), a6.block_hash()], true),
+        HeaderSyncRefusal::None
+    );
+    assert_eq!(
+        store.header_sync_refusal(&[a6.block_hash()], true),
+        HeaderSyncRefusal::None
+    );
+
+    // Node keeps accepting extensions on its own chain and refreshes the Refused local tip.
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&a6.header, &mut batch).unwrap(),
+        Some(6)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(store.get_top_candidate().unwrap().hash, a6.block_hash());
+    let refreshed = store.deep_split().unwrap();
+    assert_eq!(refreshed.stage, DeepSplitStage::Refused);
+    assert_eq!(refreshed.branches[0].height, 6);
+    assert_eq!(refreshed.branches[0].hash, a6.block_hash().to_string());
+    assert!(refreshed.branches[0].on_this_node);
+
+    // Forgetting refused reorgs clears the Refused status.
+    store.forget_refused_reorgs();
+    assert!(store.deep_split().is_none());
+}
+
+#[test]
+fn test_deep_split_trusted_share_strictly_below_split_still_stops() {
+    let base_time = 1_700_000_000u32;
+    let depths = ChainDepths {
+        coinbase_maturity: 1,
+        payout_depth: 3,
+        weak_anchor_depth: 0,
+    };
+    let unit = CompactTarget::from_consensus(0x1e04_0000);
+    let g = TestShareBlockBuilder::new()
+        .time(base_time)
+        .bits(unit)
+        .nonce(0xd505_0000)
+        .build();
+    let s1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(g.block_hash().to_string())
+        .time(base_time + 5)
+        .bits(unit)
+        .nonce(0xd505_0001)
+        .build();
+    let s2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(s1.block_hash().to_string())
+        .time(base_time + 10)
+        .bits(unit)
+        .nonce(0xd505_0002)
+        .build();
+    let a3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(s2.block_hash().to_string())
+        .time(base_time + 15)
+        .bits(unit)
+        .nonce(0xd505_0013)
+        .build();
+    let a4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a3.block_hash().to_string())
+        .time(base_time + 20)
+        .bits(unit)
+        .nonce(0xd505_0014)
+        .build();
+    let a5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a4.block_hash().to_string())
+        .time(base_time + 25)
+        .bits(unit)
+        .nonce(0xd505_0015)
+        .build();
+    let a6 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(a5.block_hash().to_string())
+        .time(base_time + 30)
+        .bits(unit)
+        .nonce(0xd505_0016)
+        .build();
+    let b3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(s2.block_hash().to_string())
+        .time(base_time + 16)
+        .bits(unit)
+        .nonce(0xd505_0023)
+        .build();
+    let b4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(b3.block_hash().to_string())
+        .time(base_time + 21)
+        .bits(unit)
+        .nonce(0xd505_0024)
+        .build();
+    let b5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(b4.block_hash().to_string())
+        .time(base_time + 26)
+        .bits(unit)
+        .nonce(0xd505_0025)
+        .build();
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_depths(depths)
+        .with_now_secs(u64::from(base_time) + 1_000)
+        .with_trusted_shares(vec![TrustedShare {
+            height: 1,
+            hash: s1.block_hash(),
+            source: TrustedShareSource::Config,
+            time: Some(u64::from(base_time + 5)),
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&g, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&s1.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&s2.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&a3.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&a4.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&a5.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&a6.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&b3.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&b4.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    store.organise_header(&b5.header, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+
+    assert!(store.is_deep_split_stopped());
+    assert_eq!(store.deep_split().unwrap().split_height, 2);
+}
+
+#[test]
+fn test_offchain_fork_cache_keeps_stride_anchor_after_recent_eviction() {
+    let base_time = 1_700_000_000u32;
+    let unit = CompactTarget::from_consensus(0x1e04_0000);
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_offchain_fork_cache_limits(2, 8, 2);
+    let g = TestShareBlockBuilder::new()
+        .time(base_time)
+        .bits(unit)
+        .nonce(0xd506_0000)
+        .build();
+    let f1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(g.block_hash().to_string())
+        .time(base_time + 10)
+        .bits(unit)
+        .nonce(0xd506_0001)
+        .build();
+    let f2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(f1.block_hash().to_string())
+        .time(base_time + 20)
+        .bits(unit)
+        .nonce(0xd506_0002)
+        .build();
+    let f3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(f2.block_hash().to_string())
+        .time(base_time + 30)
+        .bits(unit)
+        .nonce(0xd506_0003)
+        .build();
+    let f4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(f3.block_hash().to_string())
+        .time(base_time + 40)
+        .bits(unit)
+        .nonce(0xd506_0004)
+        .build();
+    let sibling_on_f2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(f2.block_hash().to_string())
+        .time(base_time + 31)
+        .bits(unit)
+        .nonce(0xd506_0103)
+        .build();
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&g, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.store_with_valid_metadata(&f1);
+    store.store_with_valid_metadata(&f2);
+    store.store_with_valid_metadata(&f3);
+    store.store_with_valid_metadata(&f4);
+    store.store_with_valid_metadata(&sibling_on_f2);
+
+    assert_eq!(
+        store
+            .offchain_fork_point(&f4.block_hash(), &f3.block_hash())
+            .unwrap(),
+        Some((g.block_hash(), 0))
+    );
+    {
+        let cache = store.offchain_fork_points.lock().unwrap();
+        assert!(!cache.recent_contains(&f2.block_hash()));
+        assert!(cache.stride_contains(&f2.block_hash()));
+    }
+    assert_eq!(
+        store
+            .offchain_fork_point(&sibling_on_f2.block_hash(), &f2.block_hash())
+            .unwrap(),
+        Some((g.block_hash(), 0))
+    );
+}
+
+#[test]
+fn test_missing_ancestry_trusted_share_refusal_marks_header_sync_refused() {
+    let base_time = 1_700_000_000u32;
+    let unit = CompactTarget::from_consensus(0x1e04_0000);
+    let temp_dir = tempdir().unwrap();
+    let g = TestShareBlockBuilder::new()
+        .time(base_time)
+        .bits(unit)
+        .nonce(0xd507_0000)
+        .build();
+    let missing_parent = TestShareBlockBuilder::new()
+        .prev_share_blockhash(g.block_hash().to_string())
+        .time(base_time + 10)
+        .bits(unit)
+        .nonce(0xd507_0001)
+        .build();
+    let orphan = TestShareBlockBuilder::new()
+        .prev_share_blockhash(missing_parent.block_hash().to_string())
+        .time(base_time + 20)
+        .bits(unit)
+        .nonce(0xd507_0002)
+        .build();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 1,
+            hash: g.block_hash(),
+            source: TrustedShareSource::Config,
+            time: Some(u64::from(base_time)),
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&g, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    let meta = BlockMetadata {
+        expected_height: Some(2),
+        chain_work: orphan.header.get_work(),
+        status: Status::HeaderValid,
+        chain: ChainMembership::None,
+    };
+    let mut batch = Store::get_write_batch();
+    store.add_share_header(&orphan.header, &mut batch).unwrap();
+    store
+        .update_block_metadata(&orphan.block_hash(), &meta, &mut batch)
+        .unwrap();
+    store.commit_batch(batch).unwrap();
+    let top_confirmed = store.get_top_confirmed().unwrap();
+
+    assert!(
+        store
+            .branch_conflicts_with_trusted_shares(
+                &orphan.block_hash(),
+                &missing_parent.block_hash(),
+                &meta,
+                None,
+                &top_confirmed,
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        store.header_sync_refusal(&[orphan.block_hash()], false),
+        HeaderSyncRefusal::BranchRefused
+    );
 }

@@ -102,6 +102,12 @@ pub enum BlockFetcherEvent {
     PeersUpdated(Vec<PeerId>),
     /// A peer disconnected and should be removed from the selector.
     PeerRemoved(PeerId),
+    /// A peer sent a header batch whose branch was refused (trusted share or
+    /// reorg floor). Remove it from block fetching until it disconnects.
+    PeerRefused(PeerId),
+    /// A deep share-chain split stopped this node: cancel pending and
+    /// in-flight block fetches until restart.
+    DeepSplitStopped,
 }
 
 impl fmt::Display for BlockFetcherEvent {
@@ -132,6 +138,12 @@ impl fmt::Display for BlockFetcherEvent {
             }
             BlockFetcherEvent::PeerRemoved(peer_id) => {
                 write!(formatter, "PeerRemoved({peer_id})")
+            }
+            BlockFetcherEvent::PeerRefused(peer_id) => {
+                write!(formatter, "PeerRefused({peer_id})")
+            }
+            BlockFetcherEvent::DeepSplitStopped => {
+                write!(formatter, "DeepSplitStopped")
             }
         }
     }
@@ -211,6 +223,11 @@ pub struct BlockFetcher {
     parked: HashMap<BlockHash, Instant>,
     /// Peer selection with round-robin distribution and capacity tracking.
     peer_selector: PeerSelector,
+    /// Peers whose branch was refused, excluded from block fetching until
+    /// disconnect (`PeerRemoved`).
+    refused_peers: HashSet<PeerId>,
+    /// True once a deep share-chain split has stopped this node.
+    stopped: bool,
 }
 
 impl BlockFetcher {
@@ -229,6 +246,8 @@ impl BlockFetcher {
             failed_peers: HashMap::new(),
             parked: HashMap::new(),
             peer_selector: PeerSelector::new(),
+            refused_peers: HashSet::with_capacity(16),
+            stopped: false,
         }
     }
 
@@ -261,9 +280,18 @@ impl BlockFetcher {
                             self.handle_peers_updated(peers).await;
                         }
                         Some(BlockFetcherEvent::PeerRemoved(peer_id)) => {
+                            self.refused_peers.remove(&peer_id);
                             self.remove_peer_and_retry_its_blocks(peer_id);
                             self.dispatch_pending_requests().await;
                             self.refill_pending_from_backlog().await;
+                        }
+                        Some(BlockFetcherEvent::PeerRefused(peer_id)) => {
+                            self.handle_peer_refused(peer_id);
+                            self.dispatch_pending_requests().await;
+                            self.refill_pending_from_backlog().await;
+                        }
+                        Some(BlockFetcherEvent::DeepSplitStopped) => {
+                            self.handle_deep_split_stopped();
                         }
                         None => {
                             info!("Block fetcher stopped -- channel closed");
@@ -272,10 +300,12 @@ impl BlockFetcher {
                     }
                 }
                 _ = tick_interval.tick() => {
-                    self.retry_timed_out_requests().await;
-                    self.requeue_parked_blocks(Instant::now());
-                    self.dispatch_pending_requests().await;
-                    self.refill_pending_from_backlog().await;
+                    if !self.stopped {
+                        self.retry_timed_out_requests().await;
+                        self.requeue_parked_blocks(Instant::now());
+                        self.dispatch_pending_requests().await;
+                        self.refill_pending_from_backlog().await;
+                    }
                 }
             }
         }
@@ -290,12 +320,48 @@ impl BlockFetcher {
     }
 
     /// Replace the peers used for round robin with `peers`, the share-chain
-    /// peers, and send them the blocks that were waiting for a peer.
+    /// peers, excluding refused peers, and send them the blocks that were
+    /// waiting for a peer.
     async fn handle_peers_updated(&mut self, peers: Vec<PeerId>) {
-        debug!("Peers list updated in block fetcher: {} peers", peers.len());
-        self.peer_selector.update_peers(peers);
+        let mut eligible = Vec::with_capacity(peers.len());
+        eligible.extend(
+            peers
+                .into_iter()
+                .filter(|peer| !self.refused_peers.contains(peer)),
+        );
+        debug!(
+            "Peers list updated in block fetcher: {} peers",
+            eligible.len()
+        );
+        self.peer_selector.update_peers(eligible);
         self.dispatch_pending_requests().await;
         self.refill_pending_from_backlog().await;
+    }
+
+    /// Exclude a peer whose branch was refused from block fetching until it
+    /// disconnects, retrying any in-flight blocks it held on other peers.
+    fn handle_peer_refused(&mut self, peer_id: PeerId) {
+        self.refused_peers.insert(peer_id);
+        self.remove_peer_and_retry_its_blocks(peer_id);
+    }
+
+    /// Stop block fetching after a deep share-chain split, clearing queued and
+    /// in-flight work.
+    fn handle_deep_split_stopped(&mut self) {
+        self.stopped = true;
+        let in_flight_peers: Vec<PeerId> = self
+            .in_flight
+            .drain()
+            .map(|(_, request)| request.peer_id)
+            .collect();
+        for peer_id in in_flight_peers {
+            self.peer_selector.record_completion(peer_id);
+        }
+        self.pending.clear();
+        self.backlog.clear();
+        self.queued.clear();
+        self.parked.clear();
+        self.failed_peers.clear();
     }
 
     /// Handle a FetchBlocks event by adding new blockhashes to the
@@ -306,6 +372,9 @@ impl BlockFetcher {
         peer_id: PeerId,
         use_peer: bool,
     ) {
+        if self.stopped {
+            return;
+        }
         debug!(
             "Block fetcher received {} blockhashes to fetch from peer {}, use_peer: {}",
             blockhashes.len(),
@@ -313,9 +382,16 @@ impl BlockFetcher {
             use_peer
         );
 
-        self.peer_selector.add_peer(peer_id);
+        let refused = self.refused_peers.contains(&peer_id);
+        if !refused {
+            self.peer_selector.add_peer(peer_id);
+        }
 
-        let preferred_peer = if use_peer { Some(peer_id) } else { None };
+        let preferred_peer = if use_peer && !refused {
+            Some(peer_id)
+        } else {
+            None
+        };
         self.queue_blocks(blockhashes, preferred_peer).await;
     }
 
@@ -324,6 +400,9 @@ impl BlockFetcher {
     /// pending if the current batch is done. A parked blockhash is queued
     /// again at once: whoever named it may have its body now.
     async fn queue_blocks(&mut self, blockhashes: Vec<BlockHash>, preferred_peer: Option<PeerId>) {
+        if self.stopped {
+            return;
+        }
         for blockhash in blockhashes {
             if !self.is_known(&blockhash) {
                 self.parked.remove(&blockhash);
@@ -521,7 +600,7 @@ impl BlockFetcher {
     /// (steady-state inv handling), dispatch to that peer.  Otherwise
     /// use round-robin (initial sync / retry).
     async fn dispatch_pending_requests(&mut self) {
-        if !self.peer_selector.has_peers() || self.pending.is_empty() {
+        if self.stopped || !self.peer_selector.has_peers() || self.pending.is_empty() {
             return;
         }
 
@@ -1597,5 +1676,140 @@ mod tests {
             other => panic!("Expected SwarmSend::Request with GetData::Block, got: {other:?}"),
         }
         assert!(fetcher_handle.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_block_fetcher_refused_peer_is_excluded_until_disconnect() {
+        let (block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(32);
+        let fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_a = PeerId::random();
+        let peer_b = PeerId::random();
+        let block_1 = random_blockhash();
+        let block_2 = random_blockhash();
+
+        let fetcher_handle = tokio::spawn(fetcher.run());
+        block_fetcher_tx
+            .send(BlockFetcherEvent::PeersUpdated(vec![peer_a, peer_b]))
+            .await
+            .unwrap();
+        block_fetcher_tx
+            .send(BlockFetcherEvent::FetchBlocks {
+                blockhashes: vec![block_1],
+                peer_id: peer_a,
+                use_peer: true,
+            })
+            .await
+            .unwrap();
+        match swarm_rx.recv().await.unwrap() {
+            SwarmSend::Request(sent_peer, Message::GetData(GetData::Block(hash))) => {
+                assert_eq!(sent_peer, peer_a);
+                assert_eq!(hash, block_1);
+            }
+            other => panic!("expected request to peer_a, got: {other:?}"),
+        }
+
+        // Refuse peer_a: in-flight block_1 must retry on peer_b.
+        block_fetcher_tx
+            .send(BlockFetcherEvent::PeerRefused(peer_a))
+            .await
+            .unwrap();
+        match swarm_rx.recv().await.unwrap() {
+            SwarmSend::Request(sent_peer, Message::GetData(GetData::Block(hash))) => {
+                assert_eq!(sent_peer, peer_b);
+                assert_eq!(hash, block_1);
+            }
+            other => panic!("expected retry on peer_b, got: {other:?}"),
+        }
+
+        // Complete block_1 so the next backlog batch can dispatch.
+        block_fetcher_tx
+            .send(BlockFetcherEvent::BlockRequestCompleted(block_1))
+            .await
+            .unwrap();
+
+        // PeersUpdated and FetchBlocks naming peer_a keep it excluded.
+        block_fetcher_tx
+            .send(BlockFetcherEvent::PeersUpdated(vec![peer_a, peer_b]))
+            .await
+            .unwrap();
+        block_fetcher_tx
+            .send(BlockFetcherEvent::FetchBlocks {
+                blockhashes: vec![block_2],
+                peer_id: peer_a,
+                use_peer: true,
+            })
+            .await
+            .unwrap();
+        match swarm_rx.recv().await.unwrap() {
+            SwarmSend::Request(sent_peer, Message::GetData(GetData::Block(hash))) => {
+                assert_eq!(sent_peer, peer_b);
+                assert_eq!(hash, block_2);
+            }
+            other => panic!("expected peer_b while peer_a refused, got: {other:?}"),
+        }
+        block_fetcher_tx
+            .send(BlockFetcherEvent::BlockRequestCompleted(block_2))
+            .await
+            .unwrap();
+
+        // Disconnect clears refusal, restoring eligibility when peer_a rejoins.
+        block_fetcher_tx
+            .send(BlockFetcherEvent::PeerRemoved(peer_a))
+            .await
+            .unwrap();
+        block_fetcher_tx
+            .send(BlockFetcherEvent::PeersUpdated(vec![peer_a]))
+            .await
+            .unwrap();
+        let block_3 = random_blockhash();
+        block_fetcher_tx
+            .send(BlockFetcherEvent::FetchBlocks {
+                blockhashes: vec![block_3],
+                peer_id: peer_a,
+                use_peer: true,
+            })
+            .await
+            .unwrap();
+        match swarm_rx.recv().await.unwrap() {
+            SwarmSend::Request(sent_peer, Message::GetData(GetData::Block(hash))) => {
+                assert_eq!(sent_peer, peer_a);
+                assert_eq!(hash, block_3);
+            }
+            other => panic!("expected peer_a after disconnect reset, got: {other:?}"),
+        }
+
+        drop(block_fetcher_tx);
+        assert!(fetcher_handle.await.unwrap().is_ok());
+    }
+
+    #[tokio::test]
+    async fn test_block_fetcher_deep_split_stopped_clears_and_stops_dispatch() {
+        let (block_fetcher_tx, block_fetcher_rx) = create_block_fetcher_channel();
+        let (swarm_tx, mut swarm_rx) = mpsc::channel(32);
+        let fetcher = BlockFetcher::new(block_fetcher_rx, swarm_tx);
+        let peer_a = PeerId::random();
+        let block_1 = random_blockhash();
+
+        let fetcher_handle = tokio::spawn(fetcher.run());
+        block_fetcher_tx
+            .send(BlockFetcherEvent::PeersUpdated(vec![peer_a]))
+            .await
+            .unwrap();
+        block_fetcher_tx
+            .send(BlockFetcherEvent::DeepSplitStopped)
+            .await
+            .unwrap();
+        block_fetcher_tx
+            .send(BlockFetcherEvent::FetchBlocks {
+                blockhashes: vec![block_1],
+                peer_id: peer_a,
+                use_peer: true,
+            })
+            .await
+            .unwrap();
+        drop(block_fetcher_tx);
+        assert!(fetcher_handle.await.unwrap().is_ok());
+        assert!(swarm_rx.try_recv().is_err());
     }
 }

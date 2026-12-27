@@ -134,6 +134,13 @@ impl PendingBuffer {
         BufferOutcome::Buffered { evicted }
     }
 
+    /// Drop every buffered block.
+    pub(super) fn clear(&mut self) {
+        self.by_parent_height.clear();
+        self.arrival_order.clear();
+        self.bytes = 0;
+    }
+
     /// Take every block buffered under `parent_height`, in arrival order.
     pub(super) fn remove(&mut self, parent_height: &u32) -> Option<Vec<BufferedBlock>> {
         let blocks = self.by_parent_height.remove(parent_height)?;

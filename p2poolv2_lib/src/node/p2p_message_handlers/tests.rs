@@ -22,6 +22,7 @@ use crate::shares::validation::{
     DefaultShareValidator, MAX_FUTURE_TIME_SECS, MockDefaultShareValidator, ValidationError,
 };
 use crate::shares::weak::PrunedWeakShares;
+use crate::store::HeaderSyncRefusal;
 use crate::store::block_tx_metadata::{BlockMetadata, ChainMembership, Status};
 use crate::test_utils::setup_header_chain_validation_mocks;
 use crate::test_utils::share_header_batch_with_empty_branches;
@@ -982,6 +983,9 @@ async fn test_handle_response_share_headers() {
     chain_store_handle
         .expect_organise_header()
         .returning(|_| Ok(None));
+    chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| HeaderSyncRefusal::None);
 
     chain_store_handle
         .expect_add_header_template_merkle_branches()

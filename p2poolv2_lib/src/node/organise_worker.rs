@@ -22,7 +22,6 @@ use crate::monitoring_events::{MonitoringEvent, MonitoringEventSender};
 use crate::node::p2p_message_handlers::receivers::block_receiver::{
     BlockReceiverHandle, report_missing_shares,
 };
-#[cfg(not(test))]
 use crate::node::trusted_share;
 use crate::node::validation_worker::{ValidationEvent, ValidationSender};
 #[cfg(test)]
@@ -235,6 +234,8 @@ pub struct OrganiseWorker {
     /// The block receiver, told which shares a payout check or the payout
     /// window lacks. `None` tells nobody.
     block_receiver: Option<BlockReceiverHandle>,
+    /// Whether `NotifyCmd::Withdraw` has already been sent for a deep split.
+    deep_split_withdrawn: bool,
 }
 
 /// Validation state of a block's parent, deciding how the block is handled.
@@ -310,6 +311,7 @@ impl OrganiseWorker {
             pending_blocks: PendingBuffer::new(BufferLimits::default()),
             depths: ChainDepths::BITCOIN,
             block_receiver: None,
+            deep_split_withdrawn: false,
         }
     }
 
@@ -357,19 +359,23 @@ impl OrganiseWorker {
         self.notify_if_mining_base_moved().await;
 
         while let Some(wakeup) = self.next_wakeup().await {
-            match wakeup {
-                OrganiseWakeup::Event(OrganiseEvent::Block {
-                    share_block,
-                    content_validated,
-                }) => {
-                    self.handle_organise_block_event(share_block, content_validated)
-                        .await?;
-                }
-                OrganiseWakeup::Event(OrganiseEvent::InvalidBlock(blockhash)) => {
-                    self.handle_invalid_block_event(blockhash).await?;
-                }
-                OrganiseWakeup::CandidateChanged => {
-                    self.advance_confirmed_and_drain().await?;
+            if trusted_share::is_deep_split_stopped() {
+                self.pending_blocks.clear();
+            } else {
+                match wakeup {
+                    OrganiseWakeup::Event(OrganiseEvent::Block {
+                        share_block,
+                        content_validated,
+                    }) => {
+                        self.handle_organise_block_event(share_block, content_validated)
+                            .await?;
+                    }
+                    OrganiseWakeup::Event(OrganiseEvent::InvalidBlock(blockhash)) => {
+                        self.handle_invalid_block_event(blockhash).await?;
+                    }
+                    OrganiseWakeup::CandidateChanged => {
+                        self.advance_confirmed_and_drain().await?;
+                    }
                 }
             }
             self.notify_if_mining_base_moved().await;
@@ -411,6 +417,9 @@ impl OrganiseWorker {
         share_block: ShareBlock,
         content_validated: bool,
     ) -> Result<(), OrganiseError> {
+        if trusted_share::is_deep_split_stopped() {
+            return Ok(());
+        }
         let blockhash = share_block.block_hash();
         if self
             .chain_store_handle
@@ -459,6 +468,9 @@ impl OrganiseWorker {
         &mut self,
         blockhash: BlockHash,
     ) -> Result<(), OrganiseError> {
+        if trusted_share::is_deep_split_stopped() {
+            return Ok(());
+        }
         if let Err(mark_error) = self.chain_store_handle.mark_invalid(blockhash).await {
             if matches!(mark_error, StoreError::ChannelClosed) {
                 return Err(OrganiseError {
@@ -479,6 +491,9 @@ impl OrganiseWorker {
     /// Reads the confirmed tip first so the drain covers every height the call
     /// confirms, not just the last one.
     async fn advance_confirmed_and_drain(&mut self) -> Result<(), OrganiseError> {
+        if trusted_share::is_deep_split_stopped() {
+            return Ok(());
+        }
         let previous_tip = match self.chain_store_handle.get_tip_height() {
             Ok(tip) => tip,
             Err(error) => {
@@ -524,6 +539,9 @@ impl OrganiseWorker {
         share_block: ShareBlock,
         content_validated: bool,
     ) -> Result<ProcessOutcome, OrganiseError> {
+        if trusted_share::is_deep_split_stopped() {
+            return Ok(ProcessOutcome::Dropped);
+        }
         let blockhash = share_block.block_hash();
         match self.parent_state(&share_block.header.prev_share_blockhash) {
             ParentState::Invalid => {
@@ -1118,6 +1136,15 @@ impl OrganiseWorker {
     /// Run after each organise event. A failed mining base read is logged and
     /// skipped; the next event retries.
     async fn notify_if_mining_base_moved(&mut self) {
+        if trusted_share::is_deep_split_stopped() {
+            if !self.deep_split_withdrawn {
+                self.deep_split_withdrawn = true;
+                if self.notify_tx.send(NotifyCmd::Withdraw).await.is_err() {
+                    error!("Notify channel closed. Cannot withdraw mining work on deep split.");
+                }
+            }
+            return;
+        }
         let mining_base = match self.chain_store_handle.get_mining_base() {
             Ok(mining_base) => mining_base.blockhash,
             Err(error) => {
