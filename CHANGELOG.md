@@ -1043,6 +1043,14 @@ genesis re-pin.
 
 ### Fixed
 
+- `start_gbt` no longer waits up to the full 10 second poll interval after the
+  node briefly refuses `getblocktemplate` on a new block (for example Knuth
+  answering `-32603` while its connected chain catches up with its headers).
+  Transient template refusals now retry with doubling waits from 500 ms
+  (500 ms, 1 s, 2 s, 4 s) within a 10 second window before falling back to
+  the regular poll interval so a busy or unreachable node is not flooded;
+  work withdrawal after 60 seconds without a template is unchanged. No
+  share-chain rule, message or store change.
 - One failed `getblockheader` call for a new template's parent no longer takes
   mining work away from every miner (#370). The Bitcoin Cash template relay
   now retries learning the parent header up to four times with doubling waits
