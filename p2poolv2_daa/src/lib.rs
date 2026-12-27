@@ -30,6 +30,8 @@
 //! seed gives the same numbers on the same platform. The analysis is in
 //! `docs/difficulty_adjustment/bch-daa-analysis.md`.
 
+#![warn(clippy::unwrap_used)]
+
 pub mod chart;
 pub mod difficulty;
 pub mod metrics;
