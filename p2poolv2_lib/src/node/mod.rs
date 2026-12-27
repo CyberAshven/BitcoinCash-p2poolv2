@@ -32,6 +32,9 @@ pub mod request_sender;
 pub mod response_worker;
 mod running_lock;
 mod tor_control;
+pub mod unknown_pool_blocks;
+#[cfg(feature = "test-utils")]
+pub use unknown_pool_blocks::TestUnknownPoolBlockWatcher;
 pub mod upgrade_watch;
 pub mod validation_worker;
 mod weak_share_fetch;

@@ -482,6 +482,31 @@ impl Store {
         Ok(self.db.get_pinned_cf(&column_family, key)?.is_some())
     }
 
+    /// Whether a block at `bitcoin_height` is known to this store as a
+    /// confirmed-share candidate, an accepted pool block, or an orphaned pool
+    /// block. A store opened without one of those column families treats it
+    /// as absent.
+    pub fn has_found_block(
+        &self,
+        bitcoin_height: u64,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<bool, StoreError> {
+        let key = found_block_key(bitcoin_height, bitcoin_blockhash);
+        let column_families = [
+            ColumnFamily::FoundBlocks,
+            ColumnFamily::AcceptedFoundBlocks,
+            ColumnFamily::OrphanedFoundBlocks,
+        ];
+        for column_family in column_families {
+            if let Some(handle) = self.db.cf_handle(&column_family)
+                && self.db.get_pinned_cf(&handle, &key)?.is_some()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// How many BCHN-accepted pool blocks lie from height `first` to `last`,
     /// both counted. Only the keys in between are read.
     pub(super) fn count_accepted_found_blocks(

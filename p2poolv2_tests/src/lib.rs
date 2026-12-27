@@ -51,6 +51,8 @@ mod sync_scenarios_test;
 #[cfg(test)]
 mod test_api_server_health_check;
 #[cfg(test)]
+mod unknown_pool_blocks_regtest_test;
+#[cfg(test)]
 mod weak_anchor_prune_depth_test;
 #[cfg(test)]
 mod weak_share_pruning_test;

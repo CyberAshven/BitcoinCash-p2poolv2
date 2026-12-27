@@ -211,6 +211,17 @@ impl StoreHandle {
             .get_latest_accepted_and_orphaned_found_blocks(limit)
     }
 
+    /// Whether a block at `bitcoin_height` is known to this store as a
+    /// candidate, accepted, or orphaned pool block.
+    pub fn has_found_block(
+        &self,
+        bitcoin_height: u64,
+        bitcoin_blockhash: &BlockHash,
+    ) -> Result<bool, StoreError> {
+        self.store
+            .has_found_block(bitcoin_height, bitcoin_blockhash)
+    }
+
     /// The known Bitcoin Cash header with hash `block_hash`, if any.
     pub fn get_bch_header(
         &self,
@@ -711,6 +722,7 @@ mockall::mock! {
         pub fn get_candidate_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_orphaned_found_blocks(&self) -> Result<Vec<FoundBlock>, StoreError>;
         pub fn get_latest_accepted_and_orphaned_found_blocks(&self, limit: usize) -> Result<Vec<(FoundBlock, FoundBlockStatus)>, StoreError>;
+        pub fn has_found_block(&self, bitcoin_height: u64, bitcoin_blockhash: &BlockHash) -> Result<bool, StoreError>;
         pub fn get_bch_header(&self, block_hash: &BlockHash) -> Result<Option<KnownBchHeader>, StoreError>;
         pub async fn add_bch_headers(&self, headers: Vec<KnownBchHeader>) -> Result<(), StoreError>;
         pub fn get_bch_best_hash(&self, height: u32) -> Result<Option<BlockHash>, StoreError>;

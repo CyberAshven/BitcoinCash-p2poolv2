@@ -25,6 +25,7 @@ use maud::{DOCTYPE, Html, html};
 use out_of_band::ExtraFees;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
+use p2poolv2_lib::node::unknown_pool_blocks::{UnknownPoolBlockStage, UnknownPoolBlockStatus};
 use p2poolv2_lib::node::upgrade_watch::{UpgradeStage, UpgradeStatus};
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
 use p2poolv2_lib::store::found_block::EffortSnapshot;
@@ -1207,6 +1208,9 @@ pub(crate) fn layout(
                     @if let Some(banner) = upgrade_banner(&p2poolv2_lib::node::upgrade_watch::current()) {
                         (banner)
                     }
+                    @if let Some(banner) = unknown_pool_blocks_banner(&p2poolv2_lib::node::unknown_pool_blocks::current()) {
+                        (banner)
+                    }
                     @if !trail.is_empty() {
                         nav aria-label="breadcrumb" {
                             ul {
@@ -1248,6 +1252,27 @@ pub(crate) fn upgrade_banner(status: &UpgradeStatus) -> Option<Html> {
             (message)
             " "
             a href="/share_version" { "Details" }
+        }
+    })
+}
+
+/// The unknown pool blocks notice at the top of every page when two or more
+/// pool blocks within 14 days lack a share on this node
+/// (`p2poolv2_lib::node::unknown_pool_blocks`); `None` for `none` and `listed`.
+pub(crate) fn unknown_pool_blocks_banner(status: &UnknownPoolBlockStatus) -> Option<Html> {
+    let message = status.message.as_deref()?;
+    let urgent = status.stage >= UnknownPoolBlockStage::UnseenShareChain;
+    let heading = if urgent {
+        "Unknown pool blocks detected. "
+    } else {
+        "Other pool rules detected. "
+    };
+    Some(html! {
+        div.upgrade-banner.urgent[urgent].notice[!urgent] role=(if urgent { "alert" } else { "status" }) {
+            strong { (heading) }
+            (message)
+            " "
+            a href="/unknown_pool_blocks" { "Details" }
         }
     })
 }
@@ -3389,6 +3414,55 @@ mod tests {
             assert!(banner.contains(r#"role="alert""#), "{stage:?}");
             assert!(banner.contains("Upgrade needed."), "{stage:?}");
         }
+    }
+
+    #[test]
+    fn no_unknown_pool_blocks_banner_when_none_or_listed() {
+        assert!(unknown_pool_blocks_banner(&UnknownPoolBlockStatus::default()).is_none());
+        let listed = UnknownPoolBlockStatus {
+            stage: UnknownPoolBlockStage::Listed,
+            message: None,
+            ..UnknownPoolBlockStatus::default()
+        };
+        assert!(unknown_pool_blocks_banner(&listed).is_none());
+    }
+
+    #[test]
+    fn other_chain_line_alarm_renders_notice_banner() {
+        let status = UnknownPoolBlockStatus {
+            stage: UnknownPoolBlockStage::OtherChainLine,
+            message: Some(
+                "2 pool blocks in the last 14 days carry another chain line (a0w7dk) and have no \
+                 share on this node. Others are mining with other rules; check your node version."
+                    .to_string(),
+            ),
+            ..UnknownPoolBlockStatus::default()
+        };
+        let banner = unknown_pool_blocks_banner(&status).unwrap().into_string();
+        assert!(banner.contains("upgrade-banner notice"));
+        assert!(banner.contains(r#"role="status""#));
+        assert!(banner.contains("Other pool rules detected."));
+        assert!(banner.contains("a0w7dk"));
+        assert!(banner.contains(r#"href="/unknown_pool_blocks""#));
+    }
+
+    #[test]
+    fn unseen_share_chain_alarm_renders_urgent_banner() {
+        let status = UnknownPoolBlockStatus {
+            stage: UnknownPoolBlockStage::UnseenShareChain,
+            message: Some(
+                "2 pool blocks in the last 14 days have no share on this node (2 on this chain \
+                 line). Somebody may be mining a share chain this node does not see."
+                    .to_string(),
+            ),
+            ..UnknownPoolBlockStatus::default()
+        };
+        let banner = unknown_pool_blocks_banner(&status).unwrap().into_string();
+        assert!(banner.contains("upgrade-banner urgent"));
+        assert!(banner.contains(r#"role="alert""#));
+        assert!(banner.contains("Unknown pool blocks detected."));
+        assert!(banner.contains("share chain this node does not see"));
+        assert!(banner.contains(r#"href="/unknown_pool_blocks""#));
     }
 
     #[test]

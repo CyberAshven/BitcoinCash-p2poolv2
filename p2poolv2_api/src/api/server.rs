@@ -27,6 +27,7 @@ use p2poolv2_lib::accounting::stats::prom::escape_label_value;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::monitoring_events::MonitoringEventSender;
 use p2poolv2_lib::node::actor::NodeHandle;
+use p2poolv2_lib::node::unknown_pool_blocks;
 use p2poolv2_lib::out_of_band::OutOfBandHandles;
 use p2poolv2_lib::shares::band::BAND_CAP_UNIT;
 use p2poolv2_lib::shares::share_block::ShareHeader;
@@ -237,6 +238,10 @@ pub(crate) fn build_router_with_history(
         .route(
             "/share_version",
             get(endpoints::share_version::share_version),
+        )
+        .route(
+            "/unknown_pool_blocks",
+            get(endpoints::unknown_pool_blocks::unknown_pool_blocks),
         )
         .route("/peers", get(peers))
         .merge(endpoints::hashrate::router(
@@ -648,6 +653,12 @@ async fn metrics(State(state): State<Arc<AppState>>) -> String {
 
     if let Some(weak_pool_stats) = state.node_handle.weak_pool_stats() {
         exposition.push_str(&weak_pool_stats.exposition());
+    }
+
+    if state.app_config.cash_network.is_some() {
+        exposition.push_str(&unknown_pool_blocks::format_exposition(
+            &unknown_pool_blocks::current(),
+        ));
     }
 
     exposition
