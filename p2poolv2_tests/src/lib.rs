@@ -15,6 +15,10 @@ mod found_block_rule_regtest_test;
 #[cfg(test)]
 mod found_block_verifier_regtest_test;
 #[cfg(test)]
+mod hidden_fork_attack_regtest_test;
+#[cfg(test)]
+mod hidden_fork_attack_test;
+#[cfg(test)]
 mod missing_input_test;
 #[cfg(test)]
 mod node_swarm_test;

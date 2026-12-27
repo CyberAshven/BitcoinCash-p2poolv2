@@ -17,7 +17,7 @@ window in [07-pplns-accounting.md](07-pplns-accounting.md), message flows in
 [08-sync-and-relay.md](08-sync-and-relay.md), and buffer and rate limits in
 [09-limits-and-anti-spam.md](09-limits-and-anti-spam.md).
 
-Source of truth: commit `1c4d225c` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
+Source of truth: commit `744f0182` (branch `alpha`). All paths are relative to the repository root; `lib/` stands for `p2poolv2_lib/src/`.
 
 ## 1. Outcomes and states
 
@@ -39,10 +39,10 @@ what it stores, relays, builds on and pays.
 | Fatal | A local store fault. The reference node stops. Never caused by peer data. |
 
 "Disconnect" applies only to pushed messages. A request that fails is
-answered by closing the connection (`lib/service/mod.rs:134`,
+answered by closing the connection (`lib/service/mod.rs:120`,
 `run_peer_service`). A share that arrives as the response to this node's own
 `GetData` request goes through the same checks, but a failure is only logged
-(`lib/node/response_worker.rs:106`, `ResponseWorker::run`), and a message
+(`lib/node/response_worker.rs:104`, `ResponseWorker::run`), and a message
 that does not decode is logged as an inbound failure
 (`lib/node/request_response_handler/mod.rs:223`). A compatible peer MUST NOT
 disconnect for a failure this section marks Drop, Retry, No verdict or
@@ -208,7 +208,7 @@ the outcome above. Their own preconditions (section 08 has the flows):
 
 ## 5. Once the parent and uncles are known
 
-The block receiver (`lib/node/p2p_message_handlers/receivers/block_receiver.rs:877`,
+The block receiver (`lib/node/p2p_message_handlers/receivers/block_receiver.rs:886`,
 `process_share_block_at`) holds a share until its named ancestors are
 available, checks its header against them, then stores it. None of these
 failures disconnects the sender or marks the share Invalid: a peer may
@@ -265,7 +265,7 @@ naming an uncle this node holds as `Invalid` is not refused for it.
 ## 6. Header sync batches
 
 Headers in a `ShareHeaders` response
-(`lib/node/p2p_message_handlers/receivers/share_headers.rs:215`,
+(`lib/node/p2p_message_handlers/receivers/share_headers.rs:216`,
 `handle_share_headers`) are checked without their bodies, so the candidate
 chain can move before any body arrives. Carried BCH headers are learned
 first (rule A1). Then every parent and uncle the batch names that is not
@@ -426,7 +426,7 @@ carrying such a weak share is judged by section 7.2.1 alone.
 ### 7.3 Parent gate
 
 The organise worker validates a share in chain context only once its parent
-is validated (`lib/node/organise_worker.rs:520`, `process_share_block`;
+is validated (`lib/node/organise_worker.rs:537`, `process_share_block`;
 `:888`, `parent_state`):
 
 | Parent | Outcome |
@@ -501,8 +501,8 @@ builds (`lib/store/transaction_store.rs:1340`,
 Shares are checked in confirmation order. The leading run that passes is
 confirmed and nothing above the first failure is confirmed. The first that
 fails is marked Invalid, except on the reorganisation path when the passing
-prefix does not outweigh the confirmed tip (section 9.2) (`lib/store/organise/confirmed.rs:605`, `extend_confirmed`;
-`:197`, `reorg_confirmed`).
+prefix does not outweigh the confirmed tip (section 9.2) (`lib/store/organise/confirmed.rs:629`, `extend_confirmed`;
+`:218`, `reorg_confirmed`).
 
 ## 8. Fork choice
 
@@ -510,9 +510,9 @@ prefix does not outweigh the confirmed tip (section 9.2) (`lib/store/organise/co
 
 When a header is organised, its chain work is fixed as
 `parent.chain_work + work(Target(bits))`
-(`lib/store/organise/organise_header.rs:233`, `initialise_new_header`,
-`:259`; `lib/shares/share_block/mod.rs:264`, `get_work`). On Bitcoin Cash
-the uncles a share names add nothing (`organise_header.rs:281`,
+(`lib/store/organise/organise_header.rs:346`, `initialise_new_header`,
+`:371`; `lib/shares/share_block/mod.rs:264`, `get_work`). On Bitcoin Cash
+the uncles a share names add nothing (`organise_header.rs:394`,
 `uncle_chain_work`; `ChainWorkRule::OwnWork`, protocol tag `own-work`,
 `:21`). Weak shares add nothing. `bits` is the share's own target, so a
 share mined harder within its band adds more work than its minimum.
@@ -524,59 +524,86 @@ The candidate chain is the best chain of headers, with or without bodies.
 Each organised header (`lib/store/organise/organise_header.rs:60`,
 `Store::organise_header`):
 
-1. Is ignored if it is `Confirmed` or `Invalid` (`:93`).
+1. Is ignored if the node is paused on a deep split (node-local policy
+   below; `:71`), or if the header is `Confirmed` or `Invalid` (`:98`).
 2. Extends the candidate chain if there is no candidate tip yet, or if its
    parent is the candidate tip, its height is the tip's + 1, and
    `chain_work > tip.chain_work`
-   (`lib/store/organise/candidate.rs:495`, `should_extend_candidates`).
-3. Otherwise replaces the candidate chain if `chain_work > tip.chain_work`
-   and it is not the tip (`candidate.rs:521`, `should_reorg_candidate`),
-   unless:
+   (`lib/store/organise/candidate.rs:501`, `should_extend_candidates`).
+3. Otherwise replaces the candidate chain if it reaches more configured
+   trusted shares than the candidate tip, or at equal count if
+   `chain_work > tip.chain_work` and it is not the tip
+   (`candidate.rs:529`, `should_reorg_candidate`), unless:
    - its branch, walked back to the first candidate or confirmed ancestor,
-     contains an `Invalid` share (`organise_header.rs:122`;
-     `candidate.rs:542`);
+     contains an `Invalid` share (`organise_header.rs:206`;
+     `candidate.rs:567`);
+   - it conflicts with a configured trusted share (`organise_header.rs:193`;
+     `candidate.rs:1302`, `branch_conflicts_with_trusted_shares`);
    - that branch point is below the reorg floor,
-     `confirmed_tip_height - 121063`, when the floor is above 0
-     (`organise_header.rs:131`; `candidate.rs:578`;
+     `confirmed_tip_height - 121063`, when the floor is above 0 and the
+     branch does not reach more configured trusted shares than the
+     confirmed chain (`organise_header.rs:218`; `candidate.rs:616`;
      `lib/store/prune_blocks.rs:117`);
    - the reorg, or one to its parent, was refused before for the floor
-     (`organise_header.rs:117`; `candidate.rs:619`).
+     (`organise_header.rs:180`; `candidate.rs:668`).
 4. Otherwise changes nothing.
 
 After an extension or reorganisation the tip walks forward through stored
 children: at each height it takes the child whose parent pointer is the tip,
-whose status is `HeaderValid` or `BlockValid`, and whose chain work is the
-greatest (`candidate.rs:919`, `extend_candidates_with_children`; `:970`,
+whose status is `HeaderValid` or `BlockValid`, whose hash does not conflict
+with a configured trusted share at that height, and whose chain work is the
+greatest (`candidate.rs:1648`, `extend_candidates_with_children`; `:1699`,
 `pick_best_child`).
 
 All comparisons are strict. With equal work the header organised first stays
 the tip, and in the forward walk the first child in the stored child list
-wins (`candidate.rs:998`). See Open questions.
+wins (`candidate.rs:1726`). See Open questions.
+
+**Node-local policy (not a share-chain, wire, or store rule).** Operators
+may enforce optional trusted share checkpoints (a recent built-in constant
+per network plus `[network] trusted_share = "HEIGHT:HASH"`). A branch that
+disagrees with a checkpoint is refused without being marked `Invalid`, and
+a node whose confirmed store disagrees refuses to start. When a node is
+behind (`!is_current()`) and sees two valid branches splitting more than
+`max_reorg_depth` below the better tip where the weaker branch has at least
+half of the work since the split (with no configured trusted share above
+the split resolving it), it enters `DeepSplitStage::Stopped`
+(`candidate.rs:1101`, `detect_and_stop_deep_split`): `organise_header`,
+`organise_block`, `promote_block`, and `mark_invalid` return early, queued
+organise work is cleared, Stratum work is withdrawn, and `/jd_prepare`
+returns HTTP 503 until the operator configures `trusted_share`. On a
+running node refusing a heavier fork below the reorg floor, the store
+records `DeepSplitStage::Refused` without pausing mining or progression.
 
 ### 8.3 Confirmed chain
 
 The confirmed chain follows the candidate chain and never leads it
-(`lib/store/organise/organise_block.rs:21`, `Store::organise_block`). From
-confirmed tip + 1 it takes the contiguous run of candidates where each share
-at or above the prune height is a candidate, `BlockValid` and has its body
-stored, and each share below it is a candidate (`organise_block.rs:93`,
+(`lib/store/organise/organise_block.rs:21`, `Store::organise_block`; returns
+early while stopped on a deep split, `:25`). From confirmed tip + 1 it takes
+the contiguous run of candidates where each share at or above the prune
+height is a candidate, `BlockValid` and has its body stored, and each share
+below it is a candidate (`organise_block.rs:98`,
 `contiguous_candidates_with_block_data`). Then:
 
 - Extend, when the first of them is a child of the confirmed tip at the next
   height and every share in the run at or above the prune height, and its
-  uncles there, have bodies (`confirmed.rs:556`).
+  uncles there, have bodies (`confirmed.rs:580`).
 - Reorganise, when the last of them has `chain_work > confirmed_tip.chain_work`
-  and they do not extend the tip (`confirmed.rs:141`, `:155`), subject to
-  section 9.2.
+  (or reaches more configured trusted shares than the confirmed tip, local
+  policy) and they do not extend the tip (`confirmed.rs:156`, `:173`),
+  subject to section 9.2.
 
 ### 8.4 Mining base
 
 A node builds its next share on the `BlockValid` descendant of the confirmed
-tip with the greatest chain work, ties to the smallest hash compared as 32 bytes in
-internal order, byte 0 first (the derived `Ord` of `BlockHash`,
-`lib/store/dag_store.rs:665`; not the display order), or on the confirmed tip when none exists
-(`lib/shares/chain/chain_store_handle.rs:1134`, `get_mining_base`;
-`lib/store/dag_store.rs:631`, `find_best_block_valid_descendant`, `:665`).
+tip with the greatest matched trusted share count (local policy) and then
+chain work, ties to the smallest hash compared as 32 bytes in internal order,
+byte 0 first (the derived `Ord` of `BlockHash`,
+`lib/store/dag_store.rs:680`; not the display order), skipping any block
+and subtree that conflicts with a configured trusted share at its height,
+or on the confirmed tip when none exists
+(`lib/shares/chain/chain_store_handle.rs:1177`, `get_mining_base`;
+`lib/store/dag_store.rs:638`, `find_best_block_valid_descendant`, `:680`).
 This can differ from the candidate tip while a header-only branch leads.
 It is local policy for producers (M2); every node validates the result the
 same way.
@@ -588,24 +615,27 @@ same way.
 The old candidates from the branch point up lose their candidate membership;
 the new branch is written as candidates; the tip is set once at the end;
 statuses are not touched, so a reorganised-out `BlockValid` share stays
-`BlockValid` (`lib/store/organise/candidate.rs:664`, `reorg_candidate`;
-`:865`, `:888`). Any stored refused-reorg memory is cleared (`:670`).
-Header sync tells the organise worker when a batch moved the candidate
-chain, so a branch already validated can be confirmed without a new block
-event (`share_headers.rs:281` to `:293`).
+`BlockValid` (`lib/store/organise/candidate.rs:1393`, `reorg_candidate`;
+`:1542`, `:1563`). Any stored refused-reorg memory and any `Refused`
+deep-split status are cleared (`:1399`, `:687`; `Stopped` is never
+cleared). Header sync tells the organise worker when a batch moved the
+candidate chain (unless paused on a deep split), so a branch already
+validated can be confirmed without a new block event
+(`share_headers.rs:286` to `:290`).
 
 ### 9.2 Confirmed reorganisation
 
-`lib/store/organise/confirmed.rs:197`, `reorg_confirmed`, walks from the
+`lib/store/organise/confirmed.rs:218`, `reorg_confirmed`, walks from the
 candidate tip back to the first confirmed share (the fork point). It skips
 the reorganisation, leaving the confirmed chain unchanged, when:
 
 1. a share on the branch at or above the prune height, or one of its uncles
-   there, lacks a body (`:222`);
+   there, lacks a body (`:243`);
 2. a share the reorganisation would newly confirm, at or above the prune
-   height, is not `BlockValid` (`:228`, `:104`);
+   height, is not `BlockValid` (`:249`, `:104`);
 3. after the confirmation re-check (section 7.5), the last share that passes
-   has `chain_work <= confirmed_tip.chain_work` (`:251`).
+   has `chain_work <= confirmed_tip.chain_work` and does not reach more
+   configured trusted shares than the confirmed tip (`:275`).
 
 Otherwise it removes the old confirmed shares above the fork point (their
 spends with them), confirms the passing run, and marks the first failing
@@ -616,7 +646,9 @@ share Invalid.
 No reorganisation forks more than `BCH_PAYOUT_DEPTH` (121,063) shares below
 the confirmed tip (section 8.2). A compatible peer MUST apply the same
 limit: a deeper fork could need outputs a pruned node no longer has, and
-nodes would split on it.
+nodes would split on it. A node whose local `trusted_share` policy accepts
+a branch reaching more configured trusted shares than its confirmed chain
+bypasses the floor only for that branch (section 8.2).
 
 ## 10. Confirmation and maturity
 
@@ -632,35 +664,38 @@ nodes would split on it.
   the full-validation zone (section 7.1) and the reorg floor (section 9.3).
   Protocol tag `depths-m100` (`:221`).
 - A confirmed share is final: `mark_invalid` does nothing to a share on the
-  confirmed chain (`lib/store/share_store.rs:700`, `:708`). Confirmation can
+  confirmed chain (`lib/store/share_store.rs:700`, `:712`). Confirmation can
   still be reorganised under section 9.2.
 - Coinbase outputs on Bitcoin Cash itself mature after BCHN's 100 blocks;
   the share chain adds no wait to them.
 
 ## 11. How invalidity propagates
 
-Marking a share Invalid (`lib/store/share_store.rs:700`, `mark_invalid`)
-sets its status to `Invalid` and its membership to `None`. If it was a
-candidate, it and every candidate above it leave the candidate chain, which
-is rebuilt from its parent through the best remaining child, never the
-invalid share (`lib/store/organise/candidate.rs:701`,
+Marking a share Invalid (`lib/store/share_store.rs:700`, `mark_invalid`;
+returns early while stopped on a deep split, `:706`) sets its status to
+`Invalid` and its membership to `None`. If it was a candidate, it and every
+candidate above it leave the candidate chain, which is rebuilt from its
+parent through the best remaining child, never the invalid share
+(`lib/store/organise/candidate.rs:1430`,
 `reorg_candidate_after_invalidation`). The confirmed chain is then advanced
-onto the rebuilt chain (`lib/node/organise_worker.rs:456`).
+onto the rebuilt chain (`lib/node/organise_worker.rs:467`).
 
 Effect on other shares:
 
 | Share | Effect | Source |
 |---|---|---|
-| The invalid share, delivered again | Dropped by R1 and by the validation worker's verdict check. | `block_receiver.rs:896`; `validation_worker.rs:432` |
-| Its descendants | Not marked Invalid. Never validated to `BlockValid` (parent gate drops them), never candidates (a reorg through an Invalid share is refused, and the forward walk cannot pass it), never relayed by this node. They stay `HeaderValid`. | `organise_worker.rs:527`; `organise_header.rs:122`; `block_receiver.rs:665` `should_relay` |
+| The invalid share, delivered again | Dropped by R1 and by the validation worker's verdict check. | `block_receiver.rs:886`; `validation_worker.rs:432` |
+| Its descendants | Not marked Invalid. Never validated to `BlockValid` (parent gate drops them), never candidates (a reorg through an Invalid share is refused, and the forward walk cannot pass it), never relayed by this node. They stay `HeaderValid`. | `organise_worker.rs:537`; `organise_header.rs:206`; `block_receiver.rs:666` `should_relay` |
 | Shares naming it as an uncle | Unaffected. The uncle rules never read the uncle's status, and the window credits it. | `mod.rs:1176`; [share-processing-pipeline.md](../../architecture/share-processing-pipeline.md), "Uncle selection vs uncle acceptance" |
-| Weak shares mined on it, and shares carrying them | Unaffected: the weak share rules never read the parent's status (section 7.2.1). The reference node neither pools nor carries such a weak share (node policy), and fetches the share by hash when it holds a carrier of one and lacks its body. | `weak_share_worker.rs:387` `parent_height`; `weak_pool.rs:986` `select_for_share`; `block_receiver.rs:689` `request_missing_weak_parents` |
-| Confirmed shares | Never marked Invalid. | `share_store.rs:708` |
+| Weak shares mined on it, and shares carrying them | Unaffected: the weak share rules never read the parent's status (section 7.2.1). The reference node neither pools nor carries such a weak share (node policy), and fetches the share by hash when it holds a carrier of one and lacks its body. | `weak_share_worker.rs:387` `parent_height`; `weak_pool.rs:986` `select_for_share`; `block_receiver.rs:690` `request_missing_weak_parents` |
+| Confirmed shares | Never marked Invalid. | `share_store.rs:712` |
 
 A compatible peer MUST NOT build on, select as an uncle, or confirm a share
 that is `Invalid` or descends from one, and MUST NOT let a branch through an
 `Invalid` share become its candidate chain. The reference node only selects
-`BlockValid` shares as uncles (`lib/store/dag_store.rs:539`, `find_uncles`), which is local policy.
+`BlockValid` shares as uncles and skips any block conflicting with a
+configured trusted share at its height (`lib/store/dag_store.rs:539`,
+`find_uncles`), which is local policy.
 
 ## Open questions
 
