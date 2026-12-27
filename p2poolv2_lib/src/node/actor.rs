@@ -39,7 +39,7 @@ use crate::node::payout_tree_executor::{
 use crate::node::payout_tree_folder::PayoutTreeFolder;
 use crate::node::peer_book;
 use crate::node::request_response_handler::block_fetcher::{
-    BlockFetcher, create_block_fetcher_channel,
+    BlockFetcher, BlockFetcherEvent, BlockFetcherHandle, create_block_fetcher_channel,
 };
 use crate::node::request_sender::RequestSender;
 use crate::node::response_worker::{ResponseWorker, create_response_worker_channel};
@@ -624,6 +624,9 @@ struct NodeActor {
     refused_branch_peers: HashSet<PeerId>,
     /// Whether `NotifyCmd::Withdraw` has already been sent for a deep split.
     deep_split_withdrawn: bool,
+    /// Block fetcher handle used to exclude refused peers and stop fetches on
+    /// deep share-chain splits.
+    block_fetcher_handle: BlockFetcherHandle,
 }
 
 /// The next weak share to relay, or never when there is no relay.
@@ -711,6 +714,7 @@ impl NodeActor {
         let validation_tx_for_response = validation_tx.clone();
         let block_fetcher_tx_for_receiver = block_fetcher_tx.clone();
         let block_fetcher_tx_for_response = block_fetcher_tx.clone();
+        let block_fetcher_tx_for_actor = block_fetcher_tx.clone();
         let block_receiver_tx_for_response = block_receiver_tx.clone();
         let block_receiver_tx_for_validation = block_receiver_tx.clone();
         let block_receiver_tx_for_organise = block_receiver_tx.clone();
@@ -1002,6 +1006,7 @@ impl NodeActor {
                 notify_tx,
                 refused_branch_peers: HashSet::with_capacity(16),
                 deep_split_withdrawn: false,
+                block_fetcher_handle: block_fetcher_tx_for_actor,
             },
             stopping_rx,
         ))
@@ -1081,6 +1086,9 @@ impl NodeActor {
                     match buf {
                         Some(SwarmSend::PeerBranchRefused(peer_id)) => {
                             self.refused_branch_peers.insert(peer_id);
+                            let _ = self
+                                .block_fetcher_handle
+                                .try_send(BlockFetcherEvent::PeerRefused(peer_id));
                             if !self.chain_store_handle.is_current()
                                 && !self.chain_store_handle.is_deep_split_stopped()
                             {
@@ -1088,6 +1096,9 @@ impl NodeActor {
                             }
                         }
                         Some(SwarmSend::DeepSplitStopped) => {
+                            let _ = self
+                                .block_fetcher_handle
+                                .try_send(BlockFetcherEvent::DeepSplitStopped);
                             if !self.deep_split_withdrawn {
                                 self.deep_split_withdrawn = true;
                                 let _ = self.notify_tx.send(NotifyCmd::Withdraw).await;
@@ -1096,8 +1107,11 @@ impl NodeActor {
                         Some(
                             SwarmSend::Request(peer_id, Message::GetShareHeaders(_))
                             | SwarmSend::RequestConnected(peer_id, Message::GetShareHeaders(_)),
-                        ) if self.chain_store_handle.is_deep_split_stopped()
-                            || self.refused_branch_peers.contains(&peer_id) =>
+                        ) if should_drop_getheaders_request(
+                            &peer_id,
+                            &self.refused_branch_peers,
+                            self.chain_store_handle.is_deep_split_stopped(),
+                        ) =>
                         {
                             debug!(
                                 "Skipping getheaders to peer {peer_id}: branch refused or deep split stopped"
@@ -1566,6 +1580,17 @@ fn next_sync_retry_peer(peers: &[PeerId], last: PeerId) -> Option<PeerId> {
         .copied()
 }
 
+/// Return true when an outbound `GetShareHeaders` request to `peer_id` must
+/// be dropped because the peer's branch was refused or this node paused on a
+/// deep share-chain split.
+fn should_drop_getheaders_request(
+    peer_id: &PeerId,
+    refused_branch_peers: &HashSet<PeerId>,
+    deep_split_stopped: bool,
+) -> bool {
+    deep_split_stopped || refused_branch_peers.contains(peer_id)
+}
+
 /// Select the next connected peer for header sync while skipping peers whose
 /// branch was refused.
 fn next_sync_retry_peer_excluding(
@@ -1573,11 +1598,13 @@ fn next_sync_retry_peer_excluding(
     refused: &HashSet<PeerId>,
     last: PeerId,
 ) -> Option<PeerId> {
-    let eligible: Vec<PeerId> = peers
-        .iter()
-        .filter(|peer| !refused.contains(*peer))
-        .copied()
-        .collect();
+    let mut eligible = Vec::with_capacity(peers.len());
+    eligible.extend(
+        peers
+            .iter()
+            .filter(|peer| !refused.contains(*peer))
+            .copied(),
+    );
     next_sync_retry_peer(&eligible, last)
 }
 

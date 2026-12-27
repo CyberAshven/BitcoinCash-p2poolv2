@@ -1649,15 +1649,21 @@ impl ChainStoreHandle {
     /// Returns the new chain height, which can be higher than the
     /// height of the `header`
     pub async fn promote_block(&self, header: ShareHeader) -> Result<Option<u32>, StoreError> {
+        if self.is_deep_split_stopped() {
+            return Ok(None);
+        }
         let blockhash = header.block_hash();
         let uncle_count = header.uncles.len();
         let difficulty = header.get_difficulty(self.network);
         self.organise_header(header).await?;
         let height = self.organise_block().await?;
-        let log_height = height.map(|h| h as i64).unwrap_or(-1);
-        info!("Promoted block {blockhash} to confirmed height {log_height}: diff={difficulty}");
-        if uncle_count > 0 {
-            info!("Confirmed block {blockhash} references {uncle_count} uncle(s)");
+        if let Some(confirmed_height) = height {
+            info!(
+                "Promoted block {blockhash} to confirmed height {confirmed_height}: diff={difficulty}"
+            );
+            if uncle_count > 0 {
+                info!("Confirmed block {blockhash} references {uncle_count} uncle(s)");
+            }
         }
         Ok(height)
     }

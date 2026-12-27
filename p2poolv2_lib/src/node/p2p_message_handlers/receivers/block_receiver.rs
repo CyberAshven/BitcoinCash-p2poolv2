@@ -9,6 +9,7 @@ use crate::node::SwarmSend;
 use crate::node::messages::Message;
 use crate::node::p2p_message_handlers::senders::share_block::queue_share_block_broadcast;
 use crate::node::request_response_handler::block_fetcher::{BlockFetcherEvent, BlockFetcherHandle};
+use crate::node::trusted_share;
 use crate::node::validation_worker::{ValidationEvent, ValidationSender};
 use crate::shares::band::check_share_band;
 #[cfg(test)]
@@ -819,7 +820,7 @@ impl BlockReceiver {
             }
         }
 
-        if crate::node::trusted_share::is_deep_split_stopped() {
+        if trusted_share::is_deep_split_stopped() {
             if let Some(relay_tx) = &self.relay_tx {
                 let _ = relay_tx.send(SwarmSend::DeepSplitStopped).await;
             }

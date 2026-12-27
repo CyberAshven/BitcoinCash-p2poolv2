@@ -8,6 +8,7 @@ use crate::{
         format_work_decimal, format_work_since_split, has_at_least_half_work_since_split,
         work_to_u256,
     },
+    shares::bch_asert::U256,
     shares::share_block::ShareHeader,
     store::{
         ColumnFamily, OffchainForkTip, Store,
@@ -708,9 +709,9 @@ impl Store {
         refused_reorgs.insert(blockhash, (split_hash, branch_point_height));
     }
 
-    /// Forget every refused reorg and cached off-chain fork state. A
-    /// remembered fork point holds only while the chain below it is unchanged,
-    /// so every candidate reorg forgets them.
+    /// Forget every refused reorg, cached off-chain fork state, and any
+    /// `Refused` deep-split status. A remembered fork point holds only while
+    /// the chain below it is unchanged, so every candidate reorg forgets them.
     fn forget_refused_reorgs(&self) {
         self.refused_reorgs
             .lock()
@@ -724,6 +725,7 @@ impl Store {
             .best_offchain_fork
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        self.clear_refused_deep_split();
     }
 
     pub(super) fn remember_invalid_ancestor_block(&self, blockhash: BlockHash) {
@@ -770,60 +772,56 @@ impl Store {
             };
             return Ok(Some((*prev_blockhash, prev_height)));
         }
-        let cached = {
-            let points = self
-                .offchain_fork_points
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            points
-                .get(blockhash)
-                .or_else(|| points.get(prev_blockhash))
-                .copied()
+        let mut walked: Vec<(BlockHash, Height)> = Vec::with_capacity(64);
+        let mut resolved: Option<(BlockHash, Height)> = None;
+        let mut next_hash = Some(*blockhash);
+        while let Some(current) = next_hash {
+            let cached = {
+                self.offchain_fork_points
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .get(&current)
+            };
+            if let Some(pair) = cached {
+                resolved = Some(pair);
+                next_hash = None;
+            } else if current != *blockhash
+                && (self.is_candidate(&current) || self.is_confirmed(&current))
+            {
+                resolved = self
+                    .get_block_metadata(&current)
+                    .ok()
+                    .and_then(|meta| meta.expected_height)
+                    .map(|height| (current, height));
+                next_hash = None;
+            } else if let Some(header) = self.get_share_header(&current)? {
+                if let Some(height) = self
+                    .get_block_metadata(&current)
+                    .ok()
+                    .and_then(|meta| meta.expected_height)
+                {
+                    walked.push((current, height));
+                    next_hash = Some(header.prev_share_blockhash);
+                } else {
+                    next_hash = None;
+                }
+            } else {
+                next_hash = None;
+            }
+        }
+        let Some(pair) = resolved else {
+            return Ok(None);
         };
-        if let Some(pair) = cached {
+        if !walked.is_empty() {
             let mut points = self
                 .offchain_fork_points
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if points.len() >= MAX_REFUSED_REORGS && !points.contains_key(blockhash) {
-                points.clear();
+            for (hash, height) in walked.into_iter().rev() {
+                points.insert(hash, height, pair);
             }
-            points.insert(*blockhash, pair);
-            return Ok(Some(pair));
         }
-        let Some(branch) =
-            self.get_branch_to_chain(blockhash, |h| self.is_candidate(h) || self.is_confirmed(h))?
-        else {
-            return Ok(None);
-        };
-        let Some(split_hash) = branch.front().copied() else {
-            return Ok(None);
-        };
-        if branch.len() <= 1 {
-            return Ok(None);
-        }
-        let Some(split_height) = self
-            .get_block_metadata(&split_hash)
-            .ok()
-            .and_then(|meta| meta.expected_height)
-        else {
-            return Ok(None);
-        };
-        let mut points = self
-            .offchain_fork_points
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let to_insert = branch.len().saturating_sub(1);
-        if points.len().saturating_add(to_insert) > MAX_REFUSED_REORGS {
-            points.clear();
-        }
-        for hash in branch.iter().skip(1) {
-            if points.len() >= MAX_REFUSED_REORGS && !points.contains_key(hash) {
-                points.clear();
-            }
-            points.insert(*hash, (split_hash, split_height));
-        }
-        Ok(Some((split_hash, split_height)))
+        Ok(Some(pair))
     }
 
     fn record_deep_split(&self, status: DeepSplitStatus, competing_work: Work) -> bool {
@@ -834,12 +832,11 @@ impl Store {
             Some(existing) => {
                 existing.split_height != status.split_height
                     || existing.split_hash != status.split_hash
+                    || existing.branches[0].hash != status.branches[0].hash
                     || existing
                         .branches
                         .get(1)
-                        .and_then(|tip| {
-                            crate::shares::bch_asert::U256::from_dec_str(&tip.work).ok()
-                        })
+                        .and_then(|tip| U256::from_dec_str(&tip.work).ok())
                         .is_none_or(|prev_work| work_to_u256(competing_work) > prev_work)
             }
         };
@@ -849,7 +846,54 @@ impl Store {
         should_store
     }
 
-    fn tip_time(&self, hash: &BlockHash) -> Option<u64> {
+    /// Refresh the local tip shown in an active `Refused` deep-split status
+    /// when the running node extends its candidate chain.
+    pub(super) fn refresh_refused_deep_split_local_tip(
+        &self,
+        new_hash: &BlockHash,
+        new_height: Height,
+        new_work: Work,
+        new_time: Option<u64>,
+    ) {
+        let existing = {
+            let slot = self
+                .deep_split
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match slot.as_ref() {
+                Some(status) if status.stage == DeepSplitStage::Refused => status.clone(),
+                _ => return,
+            }
+        };
+        if existing.branches[0].hash == new_hash.to_string() {
+            return;
+        }
+        let Ok(split_hash) = existing.split_hash.parse::<BlockHash>() else {
+            return;
+        };
+        let Ok(split_meta) = self.get_block_metadata(&split_hash) else {
+            return;
+        };
+        let local_tip = SplitBranchTip {
+            hash: new_hash.to_string(),
+            height: new_height,
+            work: format_work_decimal(new_work),
+            work_since_split: format_work_since_split(new_work, split_meta.chain_work),
+            time: new_time,
+            on_this_node: true,
+        };
+        let competing_tip = existing.branches[1].clone();
+        let updated = build_deep_split_status(
+            DeepSplitStage::Refused,
+            existing.split_height,
+            split_hash,
+            local_tip,
+            competing_tip,
+        );
+        self.store_deep_split(updated);
+    }
+
+    pub(super) fn tip_time(&self, hash: &BlockHash) -> Option<u64> {
         self.get_share_header(hash)
             .ok()
             .flatten()
@@ -942,6 +986,7 @@ impl Store {
         local_height: Height,
         local_work: Work,
         local_time: Option<u64>,
+        local_is_committed: bool,
         offchain_hash: &BlockHash,
         offchain_prev: &BlockHash,
         offchain_meta: &BlockMetadata,
@@ -1028,7 +1073,7 @@ impl Store {
             work: format_work_decimal(local_work),
             work_since_split: format_work_since_split(local_work, split_work),
             time: local_time,
-            on_this_node: true,
+            on_this_node: local_is_committed,
         };
         let competing_tip = SplitBranchTip {
             hash: offchain_hash.to_string(),
@@ -1073,6 +1118,7 @@ impl Store {
             local.height,
             local.work,
             self.tip_time(&local.hash),
+            true,
             blockhash,
             prev_blockhash,
             metadata,
@@ -1127,6 +1173,7 @@ impl Store {
             new_tip_height,
             new_tip_work,
             Some(new_tip_time),
+            false,
             &saved.hash,
             &saved.prev_hash,
             &saved_meta,
@@ -1290,9 +1337,11 @@ impl Store {
             self.is_candidate(hash) || self.is_confirmed(hash)
         })?
         else {
+            self.remember_refused_trusted_share_block(*blockhash);
             return Ok(true);
         };
         let Some(branch_point) = branch.front() else {
+            self.remember_refused_trusted_share_block(*blockhash);
             return Ok(true);
         };
         if branch.len() <= 1 {

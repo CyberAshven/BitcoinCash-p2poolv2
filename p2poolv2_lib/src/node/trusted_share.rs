@@ -174,13 +174,23 @@ pub fn build_deep_split_status(
     let competing_time = competing_tip
         .time
         .map_or_else(|| "unknown time".to_string(), |ts| format!("unix {ts}"));
+    let local_label = if local_tip.on_this_node {
+        "This node"
+    } else {
+        "Branch 1"
+    };
+    let competing_label = if local_tip.on_this_node {
+        "Competing branch"
+    } else {
+        "Branch 2"
+    };
     let message = match stage {
         DeepSplitStage::Stopped => format!(
             "This node is behind and saw two share-chain branches that split at height \
              {split_height} (more than the reorg limit below the better tip), where the weaker \
              branch has at least half of the work since the split. Mining work is paused and this \
-             node will not choose between them. This node: height {}, work {} ({} since split), \
-             {local_time}. Competing branch: height {}, work {} ({} since split), \
+             node will not choose between them. {local_label}: height {}, work {} ({} since \
+             split), {local_time}. {competing_label}: height {}, work {} ({} since split), \
              {competing_time}. Set trusted_share = \"HEIGHT:HASH\" under [network] using a share \
              from a node run by somebody you trust, then restart.",
             local_tip.height,
@@ -192,8 +202,8 @@ pub fn build_deep_split_status(
         ),
         DeepSplitStage::Refused => format!(
             "This node kept its own chain and refused a deeper fork that split at height \
-             {split_height} (more than the reorg limit below the confirmed tip). This node: \
-             height {}, work {} ({} since split), {local_time}. Competing branch: height {}, \
+             {split_height} (more than the reorg limit below the confirmed tip). {local_label}: \
+             height {}, work {} ({} since split), {local_time}. {competing_label}: height {}, \
              work {} ({} since split), {competing_time}. If you know the other branch is the \
              right one, set trusted_share = \"HEIGHT:HASH\" under [network] using a share from a \
              node run by somebody you trust, then restart.",
@@ -383,21 +393,27 @@ pub fn status_from_store(store: &Store, is_current: bool, now_secs: u64) -> Trus
 /// Publish the cached deep share-chain split status read by dashboard banners
 /// and mining gates.
 pub fn set_current_deep_split(status: Option<DeepSplitStatus>) {
-    if let Ok(mut stored) = DEEP_SPLIT.write() {
-        *stored = status;
-    }
+    let mut stored = DEEP_SPLIT
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *stored = status;
 }
 
 /// Read the cached deep share-chain split status without touching RocksDB.
 pub fn current_deep_split() -> Option<DeepSplitStatus> {
-    DEEP_SPLIT.read().ok().and_then(|stored| stored.clone())
+    DEEP_SPLIT
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
 }
 
 /// Return true when a deep share-chain split has paused mining on this node.
 pub fn is_deep_split_stopped() -> bool {
-    DEEP_SPLIT.read().ok().is_some_and(
-        |stored| matches!(stored.as_ref(), Some(s) if s.stage == DeepSplitStage::Stopped),
-    )
+    DEEP_SPLIT
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .is_some_and(|status| status.stage == DeepSplitStage::Stopped)
 }
 
 /// Publish the cached stale trusted share warning read by dashboard banners.

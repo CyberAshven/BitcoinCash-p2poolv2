@@ -256,6 +256,23 @@ impl Store {
             batch,
             None,
         )?;
+        if let Some((tip_height, tip_hash)) = new_entries.last().copied() {
+            let tip_work = if tip_hash == *blockhash {
+                Some(metadata.chain_work)
+            } else {
+                self.get_block_metadata(&tip_hash)
+                    .ok()
+                    .map(|meta| meta.chain_work)
+            };
+            if let Some(work) = tip_work {
+                self.refresh_refused_deep_split_local_tip(
+                    &tip_hash,
+                    tip_height,
+                    work,
+                    self.tip_time(&tip_hash),
+                );
+            }
+        }
         debug!("new candidate height after extending candidates {final_height}");
         Ok(Some(final_height))
     }

@@ -13,6 +13,7 @@ use crate::accounting::payout::sharechain_pplns::pplns_window::{
     PayingBlock, bitcoin_block_difficulty,
 };
 use crate::config::StratumConfig;
+use crate::node::trusted_share;
 use crate::pool_difficulty;
 use crate::shares::band::{BAND_CAP_UNIT, ParentBand, next_band_cap};
 use crate::shares::bch_asert::BchAsert;
@@ -571,7 +572,7 @@ fn publish_prepared_notify(
         clean_jobs,
         context,
         template_tx,
-        crate::node::trusted_share::is_deep_split_stopped(),
+        trusted_share::is_deep_split_stopped(),
     )
 }
 
@@ -754,7 +755,7 @@ pub async fn start_notify(
                 }
             }
             NotifyCmd::Withdraw => {
-                let deep_split_stopped = crate::node::trusted_share::is_deep_split_stopped();
+                let deep_split_stopped = trusted_share::is_deep_split_stopped();
                 let had_template = latest_template.take().is_some();
                 if deep_split_stopped && (work_available || had_template) {
                     warn!(

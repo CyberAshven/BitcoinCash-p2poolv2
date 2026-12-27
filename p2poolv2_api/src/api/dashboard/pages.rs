@@ -1318,10 +1318,18 @@ pub(crate) fn trusted_share_banner(
                 "Split at height " (fmt_count(u64::from(split.split_height))) " ("
                 code { (split.split_hash) } "). "
                 (action)
-                @for branch in &split.branches {
+                @for (index, branch) in split.branches.iter().enumerate() {
                     br;
                     strong {
-                        (if branch.on_this_node { "This node: " } else { "Competing branch: " })
+                        (if branch.on_this_node {
+                            "This node: "
+                        } else if index == 1 && split.branches[0].on_this_node {
+                            "Competing branch: "
+                        } else if index == 0 {
+                            "Branch 1: "
+                        } else {
+                            "Branch 2: "
+                        })
                     }
                     "height " (fmt_count(u64::from(branch.height)))
                     ", work " (branch.work)
@@ -3646,6 +3654,37 @@ mod tests {
         assert!(refused_html.contains("Deep share-chain fork refused."));
         assert!(refused_html.contains("trusted_share"));
         assert!(refused_html.contains(r#"href="/trusted_share""#));
+
+        let uncommitted = DeepSplitStatus {
+            stage: DeepSplitStage::Stopped,
+            split_height: 100,
+            split_hash: "aa".repeat(32),
+            branches: [
+                p2poolv2_lib::node::trusted_share::SplitBranchTip {
+                    hash: "bb".repeat(32),
+                    height: 201,
+                    work: "1100".to_string(),
+                    work_since_split: "700".to_string(),
+                    time: Some(1_798_284_600),
+                    on_this_node: false,
+                },
+                p2poolv2_lib::node::trusted_share::SplitBranchTip {
+                    hash: "cc".repeat(32),
+                    height: 200,
+                    work: "1000".to_string(),
+                    work_since_split: "600".to_string(),
+                    time: Some(1_798_284_500),
+                    on_this_node: false,
+                },
+            ],
+            message: "Deep split paused mining.".to_string(),
+        };
+        let uncommitted_html = trusted_share_banner(None, Some(&uncommitted))
+            .unwrap()
+            .into_string();
+        assert!(uncommitted_html.contains("Branch 1:"));
+        assert!(uncommitted_html.contains("Branch 2:"));
+        assert!(!uncommitted_html.contains("This node:"));
     }
 
     #[test]

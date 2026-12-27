@@ -44,11 +44,18 @@ mod tests {
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use crate::api::test_utils::response_json;
     use axum::extract::State;
+    use bitcoin::{CompactTarget, Network};
+    use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
     use p2poolv2_lib::accounting::stats::metrics;
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::node::actor::NodeHandle;
+    use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
+    use p2poolv2_lib::store::Store;
+    use p2poolv2_lib::store::writer::{StoreHandle, StoreWriter, write_channel};
     use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
-    use p2poolv2_lib::test_utils::{genesis_for_tests, setup_test_chain_store_handle};
+    use p2poolv2_lib::test_utils::{
+        TestShareBlockBuilder, genesis_for_tests, setup_test_chain_store_handle,
+    };
 
     #[tokio::test]
     async fn empty_chain_reports_no_share_to_copy_and_no_warning() {
@@ -64,7 +71,7 @@ mod tests {
                 .unwrap();
         let state = Arc::new(AppState {
             app_config: AppConfig {
-                network: bitcoin::Network::Signet,
+                network: Network::Signet,
                 cash_network: None,
                 cors_allowed: false,
             },
@@ -95,32 +102,26 @@ mod tests {
 
     #[tokio::test]
     async fn reports_deep_split_status_from_store() {
-        use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
-        use p2poolv2_lib::test_utils::TestShareBlockBuilder;
         let base_time = 1_700_000_000u32;
-        let unit = bitcoin::CompactTarget::from_consensus(0x1e04_0000);
+        let unit = CompactTarget::from_consensus(0x1e04_0000);
         let depths = ChainDepths {
             coinbase_maturity: 1,
             payout_depth: 3,
             weak_anchor_depth: 0,
         };
         let temp_dir = tempfile::tempdir().unwrap();
-        let store =
-            p2poolv2_lib::store::Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
-                .unwrap()
-                .with_depths(depths)
-                .with_now_secs(u64::from(base_time) + 1_000);
-        let (write_tx, write_rx) = p2poolv2_lib::store::writer::write_channel();
+        let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+            .unwrap()
+            .with_depths(depths)
+            .with_now_secs(u64::from(base_time) + 1_000);
+        let (write_tx, write_rx) = write_channel();
         let store_arc = Arc::new(store);
         let store_for_writer = store_arc.clone();
         std::thread::spawn(move || {
-            p2poolv2_lib::store::writer::StoreWriter::new(store_for_writer, write_rx).run();
+            StoreWriter::new(store_for_writer, write_rx).run();
         });
         let chain_store_handle =
-            p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle::new(
-                p2poolv2_lib::store::writer::StoreHandle::new(store_arc, write_tx),
-                bitcoin::Network::Signet,
-            );
+            ChainStoreHandle::new(StoreHandle::new(store_arc, write_tx), Network::Signet);
         let g = TestShareBlockBuilder::new()
             .time(base_time)
             .bits(unit)
@@ -183,7 +184,7 @@ mod tests {
                 .unwrap();
         let state = Arc::new(AppState {
             app_config: AppConfig {
-                network: bitcoin::Network::Signet,
+                network: Network::Signet,
                 cash_network: None,
                 cors_allowed: false,
             },
@@ -207,7 +208,7 @@ mod tests {
         assert_eq!(json["deep_split"]["stage"], "stopped");
         assert_eq!(json["deep_split"]["split_height"], 0);
         assert_eq!(json["deep_split"]["branches"][0]["height"], 4);
-        assert_eq!(json["deep_split"]["branches"][0]["on_this_node"], true);
+        assert_eq!(json["deep_split"]["branches"][0]["on_this_node"], false);
         assert_eq!(json["deep_split"]["branches"][1]["height"], 3);
         assert_eq!(json["deep_split"]["branches"][1]["on_this_node"], false);
     }

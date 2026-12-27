@@ -365,3 +365,30 @@ fn test_sync_retry_excluding_skips_refused_peers_until_cleared() {
         Some(peers[0])
     );
 }
+
+#[test]
+fn test_should_drop_getheaders_request_for_refused_and_stopped_states() {
+    let refused_peer = PeerId::random();
+    let other_peer = PeerId::random();
+    let mut refused = HashSet::with_capacity(2);
+    refused.insert(refused_peer);
+
+    assert!(should_drop_getheaders_request(
+        &refused_peer,
+        &refused,
+        false
+    ));
+    assert!(!should_drop_getheaders_request(
+        &other_peer,
+        &refused,
+        false
+    ));
+    assert!(should_drop_getheaders_request(&other_peer, &refused, true));
+
+    refused.remove(&refused_peer);
+    assert!(!should_drop_getheaders_request(
+        &refused_peer,
+        &refused,
+        false
+    ));
+}

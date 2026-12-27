@@ -32,7 +32,7 @@ use p2poolv2_lib::node::actor::NodeHandle;
 use p2poolv2_lib::node::bch_header_feeder::relay_templates_learning_prevs;
 use p2poolv2_lib::node::operator_name::operator_signature;
 use p2poolv2_lib::node::trusted_share::{
-    set_current_warning, status_from_store, verify_store_trusted_shares,
+    set_current_deep_split, set_current_warning, status_from_store, verify_store_trusted_shares,
 };
 use p2poolv2_lib::node::weak_share_worker::{WeakShareEventSender, WeakShareNetwork};
 use p2poolv2_lib::pool_difficulty::PoolDifficulty;
@@ -322,7 +322,7 @@ pub async fn build_node(config: Config) -> Result<(NodeHandles, NodeRunner), Exi
         warn!("Trusted share warning: {warning}");
     }
     set_current_warning(trusted_status.warning_message);
-    p2poolv2_lib::node::trusted_share::set_current_deep_split(None);
+    set_current_deep_split(None);
 
     let Ok(tip) = chain_store_handle.get_chain_tip() else {
         error!("No chain tip found. Exiting.");

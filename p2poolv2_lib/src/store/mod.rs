@@ -20,7 +20,7 @@ use rocksdb::{
     BlockBasedOptions, ColumnFamilyDescriptor, DB, DEFAULT_COLUMN_FAMILY_NAME,
     Options as RocksDbOptions,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::AtomicU32;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -91,6 +91,86 @@ pub enum HeaderSyncRefusal {
     DeepSplitStopped,
 }
 
+/// Bounded cache of off-chain fork anchor points combining a FIFO recent map
+/// with height-stride anchors (`block_height % stride == 0`) so siblings on
+/// evicted deep branches still resolve in at most `stride` parent hops.
+pub(crate) struct OffchainForkCache {
+    recent: HashMap<BlockHash, (BlockHash, u32)>,
+    recent_order: VecDeque<BlockHash>,
+    recent_cap: usize,
+    stride_anchors: HashMap<BlockHash, (BlockHash, u32)>,
+    stride_order: VecDeque<BlockHash>,
+    stride_cap: usize,
+    stride: u32,
+}
+
+impl OffchainForkCache {
+    pub(crate) const DEFAULT_RECENT_CAP: usize = 65_536;
+    pub(crate) const DEFAULT_STRIDE_CAP: usize = 16_384;
+    pub(crate) const DEFAULT_STRIDE: u32 = 64;
+
+    pub(crate) fn new(recent_cap: usize, stride_cap: usize, stride: u32) -> Self {
+        Self {
+            recent: HashMap::with_capacity(64),
+            recent_order: VecDeque::with_capacity(64),
+            recent_cap,
+            stride_anchors: HashMap::with_capacity(64),
+            stride_order: VecDeque::with_capacity(64),
+            stride_cap,
+            stride,
+        }
+    }
+
+    pub(crate) fn get(&self, hash: &BlockHash) -> Option<(BlockHash, u32)> {
+        self.recent
+            .get(hash)
+            .or_else(|| self.stride_anchors.get(hash))
+            .copied()
+    }
+
+    pub(crate) fn insert(&mut self, hash: BlockHash, block_height: u32, pair: (BlockHash, u32)) {
+        if self.recent_cap > 0 && !self.recent.contains_key(&hash) {
+            while self.recent.len() >= self.recent_cap {
+                if let Some(evicted) = self.recent_order.pop_front() {
+                    self.recent.remove(&evicted);
+                }
+            }
+            self.recent.insert(hash, pair);
+            self.recent_order.push_back(hash);
+        }
+        if self.stride > 0
+            && self.stride_cap > 0
+            && block_height.is_multiple_of(self.stride)
+            && !self.stride_anchors.contains_key(&hash)
+        {
+            while self.stride_anchors.len() >= self.stride_cap {
+                if let Some(evicted) = self.stride_order.pop_front() {
+                    self.stride_anchors.remove(&evicted);
+                }
+            }
+            self.stride_anchors.insert(hash, pair);
+            self.stride_order.push_back(hash);
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.recent.clear();
+        self.recent_order.clear();
+        self.stride_anchors.clear();
+        self.stride_order.clear();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn recent_contains(&self, hash: &BlockHash) -> bool {
+        self.recent.contains_key(hash)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stride_contains(&self, hash: &BlockHash) -> bool {
+        self.stride_anchors.contains_key(hash)
+    }
+}
+
 /// Highest-work off-chain fork tip remembered while behind so that extending
 /// the better branch past `max_reorg_depth` stops before committing the step.
 #[derive(Debug, Clone, Copy)]
@@ -131,7 +211,7 @@ pub struct Store {
     refused_trusted_share_blocks: Mutex<HashSet<BlockHash>>,
     /// Cached common-ancestor `(split_hash, split_height)` for off-chain fork
     /// blocks while evaluating deep splits. In memory only; leaf lock.
-    offchain_fork_points: Mutex<HashMap<BlockHash, (BlockHash, u32)>>,
+    offchain_fork_points: Mutex<OffchainForkCache>,
     /// Heaviest off-chain fork tip seen while behind within `max_reorg_depth`.
     /// In memory only; leaf lock.
     best_offchain_fork: Mutex<Option<OffchainForkTip>>,
@@ -270,9 +350,13 @@ impl Store {
             refused_reorgs: Mutex::new(HashMap::new()),
             trusted_shares: Vec::new(),
             refused_trusted_share_blocks: Mutex::new(HashSet::new()),
-            offchain_fork_points: Mutex::new(HashMap::new()),
+            offchain_fork_points: Mutex::new(OffchainForkCache::new(
+                OffchainForkCache::DEFAULT_RECENT_CAP,
+                OffchainForkCache::DEFAULT_STRIDE_CAP,
+                OffchainForkCache::DEFAULT_STRIDE,
+            )),
             best_offchain_fork: Mutex::new(None),
-            invalid_ancestor_blocks: Mutex::new(HashSet::new()),
+            invalid_ancestor_blocks: Mutex::new(HashSet::with_capacity(16)),
             deep_split: RwLock::new(None),
             publish_deep_split_global: false,
             now_secs_override: None,
@@ -579,6 +663,22 @@ impl Store {
         self
     }
 
+    /// Override `OffchainForkCache` caps and stride (for deterministic tests).
+    #[cfg(test)]
+    pub(crate) fn with_offchain_fork_cache_limits(
+        self,
+        recent_cap: usize,
+        stride_cap: usize,
+        stride: u32,
+    ) -> Self {
+        *self
+            .offchain_fork_points
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            OffchainForkCache::new(recent_cap, stride_cap, stride);
+        self
+    }
+
     /// Return the current deep share-chain split status recorded on this store.
     pub fn deep_split(&self) -> Option<DeepSplitStatus> {
         self.deep_split
@@ -670,6 +770,29 @@ impl Store {
         };
         if publish {
             trusted_share::set_current_deep_split(Some(status));
+        }
+    }
+
+    /// Clear a `Refused` deep-split status once the floor moves past it or the
+    /// chain reorgs. Never clears `Stopped`.
+    pub(crate) fn clear_refused_deep_split(&self) {
+        let cleared = {
+            let mut slot = self
+                .deep_split
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if slot
+                .as_ref()
+                .is_some_and(|status| status.stage == DeepSplitStage::Refused)
+            {
+                *slot = None;
+                self.publish_deep_split_global
+            } else {
+                false
+            }
+        };
+        if cleared {
+            trusted_share::set_current_deep_split(None);
         }
     }
 
