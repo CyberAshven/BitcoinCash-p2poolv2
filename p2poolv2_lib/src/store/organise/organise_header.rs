@@ -104,6 +104,19 @@ impl Store {
         debug!("top candidate {:?}", top_candidate);
         debug!("top confirmed {:?}", top_confirmed);
 
+        if self.branch_conflicts_with_trusted_shares(
+            &blockhash,
+            &header.prev_share_blockhash,
+            &metadata,
+            top_candidate.as_ref(),
+            &top_confirmed,
+        )? {
+            info!(
+                "Refusing candidate update to {blockhash}: branch does not match a trusted share"
+            );
+            return Ok(None);
+        }
+
         if let Some(extended_height) =
             self.should_extend_candidates(header, &metadata, top_candidate.as_ref())?
         {
@@ -111,10 +124,17 @@ impl Store {
         }
 
         if self.should_reorg_candidate(&blockhash, &metadata, top_candidate.as_ref()) {
+            let incoming_outmatches_confirmed = metadata.expected_height.is_some_and(|height| {
+                self.matched_trusted_share_count(height)
+                    > self.matched_trusted_share_count(top_confirmed.height)
+            });
             // Refuse, without walking the branch again, a reorg refused before
             // for forking below the reorg floor, or one to a child of such a
-            // refused block.
-            if self.reorg_refused_before(&blockhash, &header.prev_share_blockhash)? {
+            // refused block. A branch reaching more trusted shares than the
+            // confirmed chain is never blocked by the reorg floor.
+            if !incoming_outmatches_confirmed
+                && self.reorg_refused_before(&blockhash, &header.prev_share_blockhash)?
+            {
                 debug!("Refusing candidate reorg to {blockhash}: its branch was refused before");
                 return Ok(None);
             }
@@ -128,7 +148,9 @@ impl Store {
             // Refuse a reorg forking more than MAX_REORG_DEPTH below the
             // confirmed tip: its blocks may spend outputs this node never
             // fetched or stamped with an unknown coinbase root.
-            if self.reorg_branch_forks_below_reorg_floor(&blockhash)? {
+            if !incoming_outmatches_confirmed
+                && self.reorg_branch_forks_below_reorg_floor(&blockhash)?
+            {
                 info!(
                     "Refusing candidate reorg to {blockhash}: branch forks more than MAX_REORG_DEPTH below the confirmed tip"
                 );

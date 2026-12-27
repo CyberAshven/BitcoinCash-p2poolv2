@@ -49,6 +49,7 @@ pub fn default_test_config() -> Config {
             nostr_relays: vec![],
             nostr_announce: false,
             target_outgoing_peers: 16,
+            trusted_share: None,
         },
         bitcoinrpc: BitcoinRpcConfig {
             url: "http://localhost:8332".to_string(),

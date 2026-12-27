@@ -22,6 +22,8 @@ use crate::monitoring_events::{MonitoringEvent, MonitoringEventSender};
 use crate::node::p2p_message_handlers::receivers::block_receiver::{
     BlockReceiverHandle, report_missing_shares,
 };
+#[cfg(not(test))]
+use crate::node::trusted_share;
 use crate::node::validation_worker::{ValidationEvent, ValidationSender};
 #[cfg(test)]
 #[mockall_double::double]
@@ -930,6 +932,8 @@ impl OrganiseWorker {
     /// prefix, and every block in it did real work.
     async fn confirmed_advanced(&self, previous_tip: Option<u32>, new_tip: u32) {
         self.update_pplns_window();
+        #[cfg(not(test))]
+        trusted_share::refresh_warning_if_active(&self.chain_store_handle);
 
         let from = previous_tip.map_or(new_tip, |tip| (tip + 1).min(new_tip));
         for height in from..=new_tip {

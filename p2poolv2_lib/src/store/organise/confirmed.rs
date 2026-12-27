@@ -133,11 +133,26 @@ impl Store {
         Ok(true)
     }
 
+    /// Whether the candidate tip reaches more configured trusted shares than
+    /// the confirmed tip at `confirmed_height`.
+    fn candidate_outmatches_confirmed_trusted_shares(&self, confirmed_height: Height) -> bool {
+        if self.trusted_shares.is_empty() {
+            return false;
+        }
+        self.get_top_candidate_height()
+            .ok()
+            .is_some_and(|candidate_tip| {
+                self.matched_trusted_share_count(candidate_tip)
+                    > self.matched_trusted_share_count(confirmed_height)
+            })
+    }
+
     /// Check if the candidate chain should reorg the confirmed chain.
     ///
-    /// Returns true when the last candidate has more cumulative work
-    /// than the current top confirmed AND the candidates are not a
-    /// simple extension of the confirmed chain.
+    /// Returns true when the candidates are not a simple extension of the
+    /// confirmed chain and either the last candidate has more cumulative work
+    /// than the current top confirmed or the candidate tip reaches more
+    /// configured trusted shares than the confirmed tip.
     pub(super) fn should_reorg_confirmed(
         &self,
         top_confirmed: &TopResult,
@@ -151,8 +166,11 @@ impl Store {
             return false;
         };
 
-        // Last candidate must have more work than top confirmed
-        if last_metadata.chain_work <= top_confirmed.work {
+        // Last candidate must have more work than top confirmed unless the
+        // candidate chain reaches more trusted shares.
+        let trusted_reorg =
+            self.candidate_outmatches_confirmed_trusted_shares(top_confirmed.height);
+        if !trusted_reorg && last_metadata.chain_work <= top_confirmed.work {
             debug!(
                 "Candidate chain work {:?} <= confirmed work {:?}, no reorg",
                 last_metadata.chain_work, top_confirmed.work
@@ -194,6 +212,9 @@ impl Store {
     /// re-check and the work comparison run before any rewind, so a fork whose
     /// surviving prefix no longer outweighs the confirmed chain leaves it
     /// untouched rather than regressing it.
+    /// Reorg only if the surviving fork prefix outweighs the confirmed chain,
+    /// or passes all validation checks and reaches more configured trusted
+    /// shares than the confirmed tip.
     pub(super) fn reorg_confirmed(
         &self,
         top_confirmed: &TopResult,
@@ -246,9 +267,12 @@ impl Store {
         let confirmable = &new_blocks_with_heights[..prefix_len];
 
         // Reorg only if the fork blocks that survive the re-check still outweigh
-        // the confirmed chain, so a truncated fork never regresses the tip.
+        // the confirmed chain (or cleanly pass validation and reach more
+        // configured trusted shares), so a truncated fork never regresses the tip.
         let (_, prefix_tip) = confirmable.last().unwrap_or(fork_block_and_height);
-        if self.get_block_metadata(prefix_tip)?.chain_work <= top_confirmed.work {
+        let trusted_reorg = first_invalid.is_none()
+            && self.candidate_outmatches_confirmed_trusted_shares(top_confirmed.height);
+        if !trusted_reorg && self.get_block_metadata(prefix_tip)?.chain_work <= top_confirmed.work {
             debug!("Reorg skipped: validated fork prefix does not outweigh confirmed chain");
             return Ok(None);
         }

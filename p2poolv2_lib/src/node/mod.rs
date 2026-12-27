@@ -32,6 +32,7 @@ pub mod request_sender;
 pub mod response_worker;
 mod running_lock;
 mod tor_control;
+pub mod trusted_share;
 pub mod unknown_pool_blocks;
 #[cfg(feature = "test-utils")]
 pub use unknown_pool_blocks::TestUnknownPoolBlockWatcher;
@@ -1850,6 +1851,7 @@ mod tests {
             nostr_relays: vec![],
             nostr_announce: false,
             target_outgoing_peers: 16,
+            trusted_share: None,
         };
         network_config.dial_peers = vec![unreachable_peer];
         network_config.dial_timeout_secs = 2;
@@ -2043,6 +2045,7 @@ mod tests {
                 nostr_relays: vec![],
                 nostr_announce: false,
                 target_outgoing_peers: 16,
+                trusted_share: None,
             },
             bitcoinrpc: BitcoinRpcConfig {
                 url: "http://localhost:8332".to_string(),

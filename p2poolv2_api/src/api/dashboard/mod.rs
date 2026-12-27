@@ -45,6 +45,7 @@ use p2poolv2_lib::accounting::stats::metrics::{PoolMetrics, SUBMISSION_WINDOW_SE
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::address_display::ShareInfoDisplay;
 use p2poolv2_lib::address_display::payout_address_string;
+use p2poolv2_lib::node::trusted_share::{set_current_warning, status_from_store};
 use pages::{
     BlockView, BlocksView, FoundBlockRow, MinerRow, MinerView, MinersView, Overview, PAGE_SIZE,
     Paging, PeersView, ShareRow, ShareView, SharesView, Site, WorkerRow, range_sample_count,
@@ -636,14 +637,21 @@ async fn overview(
     let is_operator = is_operator(state, &web, &headers);
     let extra_fees = out_of_band::extra_fees(state, is_operator).await;
     let chain = read_store(state, move |state| {
+        let trusted = status_from_store(
+            state.chain_store_handle.store_handle().store(),
+            state.chain_store_handle.is_current(),
+            now,
+        );
+        set_current_warning(trusted.warning_message);
         (
             share_page(state, None, OVERVIEW_SHARES, Some(OVERVIEW_ROWS)),
             pool_hashrate(state, now),
             found_blocks(state),
+            trusted.share_to_copy,
         )
     })
     .await;
-    let ((tip_height, _, shares), pool_hashrate, blocks) = match chain {
+    let ((tip_height, _, shares), pool_hashrate, blocks, share_to_copy) = match chain {
         Ok(chain) => chain,
         Err(error) => return reloading_error_page(state, error, auto.refresh_seconds()),
     };
@@ -768,6 +776,7 @@ async fn overview(
         miners_on,
         workers_on,
         share_series,
+        share_to_copy,
     }))
 }
 
@@ -963,7 +972,25 @@ async fn share(State(dashboard): State<Arc<DashboardState>>, Path(hash): Path<St
 }
 
 async fn help(State(dashboard): State<Arc<DashboardState>>, headers: HeaderMap) -> Response {
-    html(pages::help(&site(&dashboard.app), &request_host(&headers)))
+    let state = &dashboard.app;
+    let now = unix_now();
+    let share_to_copy = read_store(state, move |state| {
+        let trusted = status_from_store(
+            state.chain_store_handle.store_handle().store(),
+            state.chain_store_handle.is_current(),
+            now,
+        );
+        set_current_warning(trusted.warning_message);
+        trusted.share_to_copy
+    })
+    .await
+    .ok()
+    .flatten();
+    html(pages::help(
+        &site(state),
+        &request_host(&headers),
+        share_to_copy.as_ref(),
+    ))
 }
 
 /// The hostname the request's `Host` header names, without its port: the

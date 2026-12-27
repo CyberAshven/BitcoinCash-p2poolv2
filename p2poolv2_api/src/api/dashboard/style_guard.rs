@@ -44,6 +44,7 @@ use crate::api::endpoints::share::{BitcoinHeaderOutput, ShareLookupOutput, WeakS
 use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
+use p2poolv2_lib::node::trusted_share::ShareToCopy;
 use p2poolv2_lib::store::found_block::EffortSnapshot;
 use std::collections::BTreeSet;
 use std::fs;
@@ -485,6 +486,17 @@ fn overview(samples: Vec<Sample>, shares: Vec<ShareRow>, blocks: Vec<FoundBlockR
         miners_on: false,
         workers_on: false,
         share_series: Vec::new(),
+        share_to_copy: Some(ShareToCopy {
+            height: 73_044,
+            hash: "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff".to_string(),
+            time: Some(1_798_284_596),
+            depth_below_tip: 8_640,
+            value: "73044:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff"
+                .to_string(),
+            config_line:
+                "trusted_share = \"73044:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff\""
+                    .to_string(),
+        }),
     })
     .into_string()
 }
@@ -739,7 +751,7 @@ fn every_page() -> String {
         })
         .into_string(),
         transaction_pages().concat(),
-        pages::help(&site(), "pool.example.org").into_string(),
+        pages::help(&site(), "pool.example.org", None).into_string(),
         pages::signin(&site()).into_string(),
         pages::error(&site(), "Not here", None).into_string(),
     ]
@@ -918,7 +930,7 @@ fn the_wasm_views_load_only_bundled_images() {
 
 #[test]
 fn the_node_links_the_same_stylesheets() {
-    let page = pages::help(&site(), "pool.example.org").into_string();
+    let page = pages::help(&site(), "pool.example.org", None).into_string();
     assert!(page.contains(&assets::href("pico.min.css")));
     assert!(page.contains(&assets::href("dashboard.css")));
 }
