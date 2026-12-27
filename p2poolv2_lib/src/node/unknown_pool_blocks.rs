@@ -49,8 +49,17 @@ use tracing::{debug, error, info, warn};
 /// How often the worker checks the Bitcoin Cash best chain for new blocks.
 pub const SCAN_INTERVAL: Duration = Duration::from_secs(5);
 
-/// How long one RPC check may wait for the node.
+/// How long one lightweight RPC check may wait for the node.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long one raw block read (`getblock <hash> 0`) may wait for the node.
+/// Large ABLA blocks (32 MB, or up to 256 MB on scalenet) serialize to 64 MB
+/// to 512 MB of hex and can exceed [`SCAN_TIMEOUT`].
+const RAW_BLOCK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Consecutive transient or timeout failures allowed on one raw block read
+/// before skipping that height with a warning so later blocks keep advancing.
+const MAX_RAW_BLOCK_RETRIES: u8 = 3;
 
 /// Maximum number of Bitcoin Cash blocks inspected per round.
 const BLOCKS_PER_ROUND: usize = 32;
@@ -67,7 +76,7 @@ pub const WINDOW_SECS: u64 = 14 * 24 * 60 * 60;
 pub const ALARM_THRESHOLD: usize = 2;
 
 /// Maximum unknown pool blocks kept in memory.
-const MAX_TRACKED_UNKNOWN_BLOCKS: usize = 1_024;
+const MAX_TRACKED_UNKNOWN_BLOCKS: usize = 4_096;
 
 /// Maximum unknown pool blocks included in API responses.
 const MAX_REPORTED_BLOCKS: usize = 100;
@@ -198,7 +207,7 @@ pub struct UnknownPoolBlockStatus {
     pub stage: UnknownPoolBlockStage,
     /// This node's share chain line, once the worker starts.
     pub chain_line: Option<String>,
-    /// Counts within the trailing 14 days of chain time.
+    /// Counts within the trailing 14 days of latest observed chain header time.
     pub counts: UnknownPoolBlockCounts,
     /// Total unknown blocks detected since process start.
     pub total_detected: UnknownPoolBlockTotals,
@@ -206,7 +215,7 @@ pub struct UnknownPoolBlockStatus {
     pub other_chain_lines: Vec<String>,
     /// Recent unknown blocks, highest Bitcoin Cash height first.
     pub blocks: Vec<UnknownPoolBlock>,
-    /// Highest Bitcoin Cash height inspected so far.
+    /// Latest Bitcoin Cash height inspected (can move back on a reorg).
     pub last_checked_height: Option<u64>,
     /// Unix time of the latest completed round.
     pub checked_at: Option<u64>,
@@ -356,7 +365,11 @@ pub fn decode_block_header_and_coinbase(
     if transaction_count.0 == 0 {
         return Err(format!("block {expected_hash} carries no transactions"));
     }
-    let coinbase = Transaction::consensus_decode(&mut reader)
+    // `HexReader` is bounded by the in-memory raw block hex string, so
+    // decoding from a finite reader avoids the `bitcoin` crate's 4 MB
+    // `MAX_VEC_SIZE` cap (BCH consensus currently caps transactions at 1 MB
+    // while ABLA blocks can exceed 32 MB).
+    let coinbase = Transaction::consensus_decode_from_finite_reader(&mut reader)
         .map_err(|error| format!("block {expected_hash} coinbase does not decode: {error}"))?;
     Ok((header, coinbase))
 }
@@ -483,6 +496,8 @@ enum BlockFetchOutcome {
     Decoded(Header, Transaction),
     SkippedMinDifficulty,
     SkippedPruned,
+    SkippedDecodeError,
+    SkippedAfterRetries,
     RetryLater,
 }
 
@@ -501,8 +516,11 @@ pub(crate) struct UnknownPoolBlockWatcher {
     skip_min_difficulty: bool,
     publish_global: bool,
     check_timeout: Duration,
+    raw_block_timeout: Duration,
+    raw_block_failures: Option<(u64, BlockHash, u8)>,
     scan_lag: u64,
     node_silent: bool,
+    rpc_error_warned: bool,
     pruned_warned: bool,
     last_tip_hash: Option<BlockHash>,
     last_safe_tip: Option<u64>,
@@ -512,6 +530,7 @@ pub(crate) struct UnknownPoolBlockWatcher {
     latest_chain_time: u64,
     unknown_blocks: Vec<UnknownPoolBlock>,
     seen_unknown_hashes: HashSet<BlockHash>,
+    seen_unknown_order: VecDeque<BlockHash>,
     total_detected: UnknownPoolBlockTotals,
     last_stage: UnknownPoolBlockStage,
     checked_at: Option<u64>,
@@ -531,8 +550,11 @@ impl UnknownPoolBlockWatcher {
             skip_min_difficulty,
             publish_global: false,
             check_timeout: SCAN_TIMEOUT,
+            raw_block_timeout: RAW_BLOCK_TIMEOUT,
+            raw_block_failures: None,
             scan_lag: SCAN_LAG_BLOCKS,
             node_silent: false,
+            rpc_error_warned: false,
             pruned_warned: false,
             last_tip_hash: None,
             last_safe_tip: None,
@@ -542,6 +564,7 @@ impl UnknownPoolBlockWatcher {
             latest_chain_time: 0,
             unknown_blocks: Vec::new(),
             seen_unknown_hashes: HashSet::new(),
+            seen_unknown_order: VecDeque::new(),
             total_detected: UnknownPoolBlockTotals::default(),
             last_stage: UnknownPoolBlockStage::None,
             checked_at: None,
@@ -558,6 +581,12 @@ impl UnknownPoolBlockWatcher {
     #[cfg(test)]
     fn with_check_timeout(mut self, check_timeout: Duration) -> Self {
         self.check_timeout = check_timeout;
+        self
+    }
+
+    #[cfg(test)]
+    fn with_raw_block_timeout(mut self, raw_block_timeout: Duration) -> Self {
+        self.raw_block_timeout = raw_block_timeout;
         self
     }
 
@@ -589,10 +618,23 @@ impl UnknownPoolBlockWatcher {
         }
     }
 
+    fn node_rpc_failed(&mut self, check: std::fmt::Arguments<'_>, error: &BitcoindRpcError) {
+        if self.rpc_error_warned {
+            debug!("The node returned an error {check}: {error}");
+        } else {
+            warn!(
+                "The node returned an error {check} ({error}); unknown pool block checks keep \
+                 retrying every {SCAN_INTERVAL:?} and log further errors at debug level"
+            );
+            self.rpc_error_warned = true;
+        }
+    }
+
     fn node_answered(&mut self) {
-        if self.node_silent {
+        if self.node_silent || self.rpc_error_warned {
             info!("The node answers unknown pool block checks again");
             self.node_silent = false;
+            self.rpc_error_warned = false;
         }
     }
 
@@ -605,9 +647,10 @@ impl UnknownPoolBlockWatcher {
         self.checked_history.push_back((height, block_hash));
     }
 
-    fn reconcile_late_shares(&mut self) {
+    fn reconcile_late_shares(&mut self) -> bool {
         let mut kept = Vec::with_capacity(self.unknown_blocks.len());
         let mut existing = Vec::new();
+        let mut changed = false;
         std::mem::swap(&mut existing, &mut self.unknown_blocks);
         for entry in existing {
             match self
@@ -615,6 +658,7 @@ impl UnknownPoolBlockWatcher {
                 .has_found_block(entry.bitcoin_height, &entry.bitcoin_blockhash)
             {
                 Ok(true) => {
+                    changed = true;
                     info!(
                         "Unknown pool block {} at height {} is now known from a share",
                         entry.bitcoin_blockhash, entry.bitcoin_height
@@ -631,6 +675,7 @@ impl UnknownPoolBlockWatcher {
             }
         }
         self.unknown_blocks = kept;
+        changed
     }
 
     async fn fetch_best_block_hash(&mut self) -> Option<BlockHash> {
@@ -646,7 +691,7 @@ impl UnknownPoolBlockWatcher {
                 }
             }
             Ok(Err(error)) => {
-                debug!("The node cannot report its best block for pool block watch: {error}");
+                self.node_rpc_failed(format_args!("reporting its best block"), &error);
                 None
             }
             Err(_) => {
@@ -663,7 +708,7 @@ impl UnknownPoolBlockWatcher {
                 info.blocks
             }
             Ok(Err(error)) => {
-                debug!("The node cannot report its block height for pool block watch: {error}");
+                self.node_rpc_failed(format_args!("reporting its chain height"), &error);
                 None
             }
             Err(_) => {
@@ -723,6 +768,33 @@ impl UnknownPoolBlockWatcher {
         }
     }
 
+    fn record_raw_block_failure(
+        &mut self,
+        height: u64,
+        block_hash: BlockHash,
+        reason: &str,
+    ) -> BlockFetchOutcome {
+        let attempts = match self.raw_block_failures {
+            Some((prev_height, prev_hash, count))
+                if prev_height == height && prev_hash == block_hash =>
+            {
+                count.saturating_add(1)
+            }
+            _ => 1,
+        };
+        if attempts >= MAX_RAW_BLOCK_RETRIES {
+            self.raw_block_failures = None;
+            warn!(
+                "Skipping block {block_hash} at height {height} after {attempts} failed \
+                 raw block reads ({reason}); later blocks will still be checked"
+            );
+            BlockFetchOutcome::SkippedAfterRetries
+        } else {
+            self.raw_block_failures = Some((height, block_hash, attempts));
+            BlockFetchOutcome::RetryLater
+        }
+    }
+
     async fn fetch_and_decode_block(
         &mut self,
         height: u64,
@@ -739,26 +811,28 @@ impl UnknownPoolBlockWatcher {
         }
         let hash_text = block_hash.to_string();
         let raw_hex = match timeout(
-            self.check_timeout,
+            self.raw_block_timeout,
             self.client.get_raw_block_hex(&hash_text),
         )
         .await
         {
             Ok(Ok(raw_hex)) => {
+                self.raw_block_failures = None;
                 self.node_answered();
                 raw_hex
             }
             Ok(Err(error)) if error.is_transient() => {
                 debug!("Transient error reading block {block_hash} at height {height}: {error}");
-                return BlockFetchOutcome::RetryLater;
+                return self.record_raw_block_failure(height, block_hash, &error.to_string());
             }
             Ok(Err(error)) => {
+                self.raw_block_failures = None;
                 self.warn_unavailable_block(height, block_hash, &error);
                 return BlockFetchOutcome::SkippedPruned;
             }
             Err(_) => {
                 self.node_timed_out(format_args!("reading block {block_hash}"));
-                return BlockFetchOutcome::RetryLater;
+                return self.record_raw_block_failure(height, block_hash, "timed out");
             }
         };
         match decode_block_header_and_coinbase(block_hash, &raw_hex) {
@@ -772,7 +846,7 @@ impl UnknownPoolBlockWatcher {
             }
             Err(error) => {
                 warn!("Cannot decode block {block_hash} at height {height}: {error}");
-                BlockFetchOutcome::SkippedPruned
+                BlockFetchOutcome::SkippedDecodeError
             }
         }
     }
@@ -794,31 +868,98 @@ impl UnknownPoolBlockWatcher {
         }
     }
 
+    async fn verify_unknown_blocks_on_chain(&mut self, max_height: u64) -> bool {
+        let mut candidates = Vec::with_capacity(self.unknown_blocks.len());
+        for entry in &self.unknown_blocks {
+            if entry.bitcoin_height <= max_height {
+                candidates.push((entry.bitcoin_height, entry.bitcoin_blockhash));
+            }
+        }
+        let mut verified = HashSet::with_capacity(candidates.len());
+        for (height, block_hash) in candidates {
+            match self.fetch_block_hash(height).await {
+                HeightFetchOutcome::Hash(actual_hash) if actual_hash == block_hash => {
+                    verified.insert((height, block_hash));
+                }
+                HeightFetchOutcome::Hash(_) => {}
+                HeightFetchOutcome::RetryLater | HeightFetchOutcome::StopRound => {
+                    return false;
+                }
+            }
+        }
+        self.unknown_blocks
+            .retain(|entry| verified.contains(&(entry.bitcoin_height, entry.bitcoin_blockhash)));
+        true
+    }
+
     async fn rewind_if_reorged(&mut self, safe_tip: u64) -> bool {
         let Some(last_checked) = self.last_checked else {
             return true;
         };
-        if last_checked > safe_tip {
-            self.last_checked = Some(safe_tip);
-            self.last_checked_hash = None;
-            self.checked_history.clear();
-            self.unknown_blocks
-                .retain(|entry| entry.bitcoin_height <= safe_tip);
-            return true;
-        }
-        let Some(expected_hash) = self.last_checked_hash else {
+        let check_height = last_checked.min(safe_tip);
+        let expected_hash = if check_height == last_checked {
+            self.last_checked_hash.or_else(|| {
+                self.checked_history
+                    .iter()
+                    .rev()
+                    .find(|(height, _)| *height == check_height)
+                    .map(|(_, hash)| *hash)
+            })
+        } else {
+            self.checked_history
+                .iter()
+                .rev()
+                .find(|(height, _)| *height == check_height)
+                .map(|(_, hash)| *hash)
+        };
+        let Some(expected_hash) = expected_hash else {
+            if !self.unknown_blocks.is_empty()
+                && !self.verify_unknown_blocks_on_chain(check_height).await
+            {
+                return false;
+            }
+            if check_height < last_checked {
+                info!(
+                    "Unknown pool block watch detected a shorter Bitcoin Cash chain; rewinding \
+                     from height {last_checked} to {check_height}"
+                );
+                self.last_checked = Some(check_height);
+                self.last_checked_hash = None;
+                self.checked_history.clear();
+                self.raw_block_failures = None;
+            }
             return true;
         };
-        let tip_check = match self.fetch_block_hash(last_checked).await {
+        let tip_check = match self.fetch_block_hash(check_height).await {
             HeightFetchOutcome::Hash(actual_hash) => actual_hash,
             HeightFetchOutcome::RetryLater | HeightFetchOutcome::StopRound => return false,
         };
         if tip_check == expected_hash {
+            if check_height < last_checked {
+                info!(
+                    "Unknown pool block watch detected a shorter Bitcoin Cash chain; rewinding \
+                     from height {last_checked} to {check_height}"
+                );
+                self.last_checked = Some(check_height);
+                self.last_checked_hash = Some(expected_hash);
+                self.checked_history
+                    .retain(|(height, _)| *height <= check_height);
+                self.unknown_blocks
+                    .retain(|entry| entry.bitcoin_height <= check_height);
+                self.raw_block_failures = None;
+            } else {
+                self.last_checked_hash = Some(expected_hash);
+            }
             return true;
         }
-        let mut new_last_checked = last_checked.saturating_sub(1);
+        let mut candidate_height = check_height.saturating_sub(1);
+        let mut matched_height = candidate_height;
         let mut new_last_hash = None;
-        let mut steps = 0u64;
+        let mut steps = if check_height == 0 {
+            MAX_REORG_REWIND
+        } else {
+            0u64
+        };
         let mut matched = false;
         let mut failed = false;
         while steps < MAX_REORG_REWIND && !matched && !failed {
@@ -826,20 +967,25 @@ impl UnknownPoolBlockWatcher {
                 .checked_history
                 .iter()
                 .rev()
-                .find(|(height, _)| *height == new_last_checked)
+                .find(|(height, _)| *height == candidate_height)
                 .map(|(_, hash)| *hash);
             match candidate {
                 None => {
                     steps = MAX_REORG_REWIND;
                 }
-                Some(saved_hash) => match self.fetch_block_hash(new_last_checked).await {
+                Some(saved_hash) => match self.fetch_block_hash(candidate_height).await {
                     HeightFetchOutcome::Hash(actual_hash) if actual_hash == saved_hash => {
+                        matched_height = candidate_height;
                         new_last_hash = Some(saved_hash);
                         matched = true;
                     }
                     HeightFetchOutcome::Hash(_) => {
-                        new_last_checked = new_last_checked.saturating_sub(1);
-                        steps = steps.saturating_add(1);
+                        if candidate_height == 0 {
+                            steps = MAX_REORG_REWIND;
+                        } else {
+                            candidate_height = candidate_height.saturating_sub(1);
+                            steps = steps.saturating_add(1);
+                        }
                     }
                     HeightFetchOutcome::RetryLater | HeightFetchOutcome::StopRound => {
                         failed = true;
@@ -850,16 +996,42 @@ impl UnknownPoolBlockWatcher {
         if failed {
             return false;
         }
-        info!(
-            "Unknown pool block watch detected a Bitcoin Cash reorg; rewinding from height \
-             {last_checked} to {new_last_checked}"
-        );
-        self.last_checked = Some(new_last_checked);
-        self.last_checked_hash = new_last_hash;
-        self.checked_history
-            .retain(|(height, _)| *height <= new_last_checked);
-        self.unknown_blocks
-            .retain(|entry| entry.bitcoin_height <= new_last_checked);
+        if matched {
+            info!(
+                "Unknown pool block watch detected a Bitcoin Cash reorg; rewinding from height \
+                 {last_checked} to {matched_height}"
+            );
+            self.last_checked = Some(matched_height);
+            self.last_checked_hash = new_last_hash;
+            self.checked_history
+                .retain(|(height, _)| *height <= matched_height);
+            self.unknown_blocks
+                .retain(|entry| entry.bitcoin_height <= matched_height);
+        } else {
+            warn!(
+                "Unknown pool block watch detected a Bitcoin Cash reorg past verified history; \
+                 clearing unverified unknown blocks and rewinding from height {last_checked} to \
+                 {candidate_height}"
+            );
+            self.last_checked = Some(candidate_height);
+            self.last_checked_hash = None;
+            self.checked_history.clear();
+            self.unknown_blocks.clear();
+        }
+        self.raw_block_failures = None;
+        true
+    }
+
+    fn insert_seen_unknown_hash(&mut self, block_hash: BlockHash, max_entries: usize) -> bool {
+        if !self.seen_unknown_hashes.insert(block_hash) {
+            return false;
+        }
+        self.seen_unknown_order.push_back(block_hash);
+        while self.seen_unknown_order.len() > max_entries {
+            if let Some(oldest) = self.seen_unknown_order.pop_front() {
+                self.seen_unknown_hashes.remove(&oldest);
+            }
+        }
         true
     }
 
@@ -883,7 +1055,7 @@ impl UnknownPoolBlockWatcher {
                 chain_line: classification.chain_line.clone(),
             });
         }
-        if self.seen_unknown_hashes.insert(block_hash) {
+        if self.insert_seen_unknown_hash(block_hash, MAX_SEEN_UNKNOWN_HASHES) {
             self.total_detected.increment(classification.group);
             let line_note = classification.chain_line.as_deref().unwrap_or("none");
             warn!(
@@ -910,14 +1082,6 @@ impl UnknownPoolBlockWatcher {
         });
         if self.unknown_blocks.len() > MAX_TRACKED_UNKNOWN_BLOCKS {
             self.unknown_blocks.truncate(MAX_TRACKED_UNKNOWN_BLOCKS);
-        }
-        if self.seen_unknown_hashes.len() > MAX_SEEN_UNKNOWN_HASHES {
-            let active_hashes: HashSet<BlockHash> = self
-                .unknown_blocks
-                .iter()
-                .map(|entry| entry.bitcoin_blockhash)
-                .collect();
-            self.seen_unknown_hashes = active_hashes;
         }
     }
 
@@ -975,9 +1139,8 @@ impl UnknownPoolBlockWatcher {
         }
     }
 
-    fn finish_round(&mut self) {
+    fn publish_status(&mut self) {
         self.prune_and_cap();
-        self.checked_at = Some(now_secs());
         let status = self.status();
         if self.publish_global
             && let Ok(mut stored) = STATUS.write()
@@ -987,11 +1150,18 @@ impl UnknownPoolBlockWatcher {
         self.log_stage_change(&status);
     }
 
+    fn finish_round(&mut self) {
+        self.checked_at = Some(now_secs());
+        self.publish_status();
+    }
+
     async fn scan_round(&mut self) {
         if !self.store.is_current() {
             return;
         }
-        self.reconcile_late_shares();
+        if self.reconcile_late_shares() {
+            self.publish_status();
+        }
         let Some(best_hash) = self.fetch_best_block_hash().await else {
             return;
         };
@@ -1035,6 +1205,8 @@ impl UnknownPoolBlockWatcher {
             self.last_checked = Some(clamped);
             self.last_checked_hash = None;
             self.checked_history.clear();
+            self.unknown_blocks.clear();
+            self.raw_block_failures = None;
         }
         let mut checked_this_round = 0usize;
         let mut stopped_early = false;
@@ -1069,7 +1241,9 @@ impl UnknownPoolBlockWatcher {
                                         self.record_checked_height(next_height, block_hash);
                                     }
                                     BlockFetchOutcome::SkippedMinDifficulty
-                                    | BlockFetchOutcome::SkippedPruned => {
+                                    | BlockFetchOutcome::SkippedPruned
+                                    | BlockFetchOutcome::SkippedDecodeError
+                                    | BlockFetchOutcome::SkippedAfterRetries => {
                                         self.record_checked_height(next_height, block_hash);
                                     }
                                     BlockFetchOutcome::RetryLater => {

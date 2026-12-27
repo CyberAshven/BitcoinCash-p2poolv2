@@ -118,24 +118,6 @@ fn ordinary_tx(value_sat: u64) -> Transaction {
     }
 }
 
-async fn mount_rpc(
-    server: &MockServer,
-    request: serde_json::Value,
-    result: serde_json::Value,
-    expected: u64,
-) {
-    Mock::given(method("POST"))
-        .and(body_partial_json(request))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "result": result,
-            "error": null,
-            "id": 0
-        })))
-        .expect(expected)
-        .mount(server)
-        .await;
-}
-
 fn pool_block_hex(chain_line: &[u8], time: u32, bits: u32) -> (BlockHash, String) {
     let tag = coinbase_tag("Tester", "BCHN 29.2.0", chain_line);
     let coinbase = build_coinbase_with_outputs(
@@ -704,55 +686,93 @@ async fn watcher_skips_min_difficulty_blocks_without_fetching_raw_block() {
     let tip_hash = BlockHash::from_byte_array([0x99; 32]);
     let tip_header = build_block(ordinary_tx(100), 1_798_000_030, 0x1a01_2345, None).header;
 
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getbestblockhash" }),
-        serde_json::json!(tip_hash.to_string()),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockchaininfo" }),
-        serde_json::json!({ "blocks": 103 }),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockheader", "params": [tip_hash.to_string(), false] }),
-        serde_json::json!(serialize_hex(&tip_header)),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockhash", "params": [100] }),
-        serde_json::json!(easy_hash.to_string()),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockhash", "params": [101] }),
-        serde_json::json!(full_hash.to_string()),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblock", "params": [easy_hash.to_string(), 0] }),
-        serde_json::json!(serialize_hex(&easy_block)),
-        0,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblock", "params": [full_hash.to_string(), 0] }),
-        serde_json::json!(full_hex),
-        1,
-    )
-    .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": tip_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockchaininfo" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": { "blocks": 103 },
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblockheader",
+            "params": [tip_hash.to_string(), false]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&tip_header),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [100] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": easy_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [101] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": full_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblock",
+            "params": [easy_hash.to_string(), 0]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&easy_block),
+            "error": null,
+            "id": 0
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblock",
+            "params": [full_hash.to_string(), 0]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": full_hex,
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
 
     let mut store = ChainStoreHandle::default();
     store.expect_is_current().return_const(true);
@@ -802,48 +822,79 @@ async fn late_share_is_ignored_while_within_lag_and_reconciled_after_flagged() {
     let tip_hash_two = BlockHash::from_byte_array([0x22; 32]);
     let tip_header = build_block(ordinary_tx(100), 1_798_000_030, 0x1a01_2345, None).header;
 
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockhash", "params": [100] }),
-        serde_json::json!(pool_hash.to_string()),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblock", "params": [pool_hash.to_string(), 0] }),
-        serde_json::json!(pool_hex),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockhash", "params": [101] }),
-        serde_json::json!(lag_hash.to_string()),
-        0,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getbestblockhash" }),
-        serde_json::json!(tip_hash_one.to_string()),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockchaininfo" }),
-        serde_json::json!({ "blocks": 102 }),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockheader" }),
-        serde_json::json!(serialize_hex(&tip_header)),
-        1,
-    )
-    .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [100] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": pool_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblock",
+            "params": [pool_hash.to_string(), 0]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": pool_hex,
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [101] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": lag_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(0)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": tip_hash_one.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockchaininfo" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": { "blocks": 102 },
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockheader" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&tip_header),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
 
     let mut store = ChainStoreHandle::default();
     store.expect_is_current().return_const(true);
@@ -862,34 +913,54 @@ async fn late_share_is_ignored_while_within_lag_and_reconciled_after_flagged() {
     assert_eq!(watcher.status().last_checked_height, Some(100));
 
     let server_two = MockServer::start().await;
-    mount_rpc(
-        &server_two,
-        serde_json::json!({ "method": "getbestblockhash" }),
-        serde_json::json!(tip_hash_two.to_string()),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server_two,
-        serde_json::json!({ "method": "getblockchaininfo" }),
-        serde_json::json!({ "blocks": 102 }),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server_two,
-        serde_json::json!({ "method": "getblockheader" }),
-        serde_json::json!(serialize_hex(&tip_header)),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server_two,
-        serde_json::json!({ "method": "getblockhash", "params": [100] }),
-        serde_json::json!(pool_hash.to_string()),
-        1,
-    )
-    .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": tip_hash_two.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server_two)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockchaininfo" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": { "blocks": 102 },
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server_two)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockheader" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&tip_header),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server_two)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [100] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": pool_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server_two)
+        .await;
 
     let mut store_two = ChainStoreHandle::default();
     store_two.expect_is_current().return_const(true);
@@ -914,34 +985,54 @@ async fn timeout_ends_round_and_transient_error_defers_height() {
     let tip_header = build_block(ordinary_tx(100), 1_798_000_030, 0x1a01_2345, None).header;
     let (pool_hash, _) = pool_block_hex(b"a0w7f4", 1_798_000_010, 0x1a01_2345);
 
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getbestblockhash" }),
-        serde_json::json!(tip_hash.to_string()),
-        2,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockchaininfo" }),
-        serde_json::json!({ "blocks": 102 }),
-        2,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockheader" }),
-        serde_json::json!(serialize_hex(&tip_header)),
-        2,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockhash", "params": [100] }),
-        serde_json::json!(pool_hash.to_string()),
-        2,
-    )
-    .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": tip_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockchaininfo" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": { "blocks": 102 },
+            "error": null,
+            "id": 0
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockheader" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&tip_header),
+            "error": null,
+            "id": 0
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [100] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": pool_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .and(body_partial_json(
             serde_json::json!({ "method": "getblock" }),
@@ -976,7 +1067,8 @@ async fn timeout_ends_round_and_transient_error_defers_height() {
     let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
     let mut watcher = UnknownPoolBlockWatcher::new(client, store, chipnet_current_line(), false)
         .with_start_height(99)
-        .with_check_timeout(Duration::from_millis(50));
+        .with_check_timeout(Duration::from_millis(50))
+        .with_raw_block_timeout(Duration::from_millis(50));
 
     watcher.scan_round().await;
     assert_eq!(watcher.status().last_checked_height, Some(99));
@@ -993,34 +1085,54 @@ async fn permanent_rpc_error_skips_pruned_block_without_wedging() {
     let tip_header = build_block(ordinary_tx(100), 1_798_000_030, 0x1a01_2345, None).header;
     let (pruned_hash, _) = pool_block_hex(b"a0w7f4", 1_798_000_010, 0x1a01_2345);
 
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getbestblockhash" }),
-        serde_json::json!(tip_hash.to_string()),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockchaininfo" }),
-        serde_json::json!({ "blocks": 102 }),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockheader" }),
-        serde_json::json!(serialize_hex(&tip_header)),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockhash", "params": [100] }),
-        serde_json::json!(pruned_hash.to_string()),
-        1,
-    )
-    .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": tip_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockchaininfo" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": { "blocks": 102 },
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockheader" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&tip_header),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [100] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": pruned_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
     Mock::given(method("POST"))
         .and(body_partial_json(
             serde_json::json!({ "method": "getblock" }),
@@ -1059,48 +1171,79 @@ async fn shallow_bch_reorg_drops_orphaned_unknown_block() {
     let old_hash = BlockHash::from_byte_array([0xbb; 32]);
     let (new_hash, new_hex) = non_pool_block_hex(1_798_000_020, 0x1a01_2345);
 
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getbestblockhash" }),
-        serde_json::json!(tip_hash.to_string()),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockchaininfo" }),
-        serde_json::json!({ "blocks": 102 }),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockheader" }),
-        serde_json::json!(serialize_hex(&tip_header)),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockhash", "params": [99] }),
-        serde_json::json!(common_hash.to_string()),
-        1,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblockhash", "params": [100] }),
-        serde_json::json!(new_hash.to_string()),
-        2,
-    )
-    .await;
-    mount_rpc(
-        &server,
-        serde_json::json!({ "method": "getblock", "params": [new_hash.to_string(), 0] }),
-        serde_json::json!(new_hex),
-        1,
-    )
-    .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": tip_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockchaininfo" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": { "blocks": 102 },
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockheader" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&tip_header),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [99] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": common_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [100] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": new_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblock",
+            "params": [new_hash.to_string(), 0]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": new_hex,
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
 
     let mut store = ChainStoreHandle::default();
     store.expect_is_current().return_const(true);
@@ -1161,4 +1304,619 @@ fn format_exposition_emits_expected_metrics_and_alarm_gauge() {
     assert!(alarm_text.contains("unknown_pool_blocks_total{group=\"other_line\"} 5"));
     assert!(alarm_text.contains("unknown_pool_blocks_total{group=\"no_tag\"} 6"));
     assert!(alarm_text.contains("unknown_pool_blocks_alarm 1"));
+}
+
+#[tokio::test]
+async fn shorter_chain_reorg_drops_orphaned_unknown_block_below_new_safe_tip() {
+    let server = MockServer::start().await;
+    let tip_hash = BlockHash::from_byte_array([0x55; 32]);
+    let tip_header = build_block(ordinary_tx(100), 1_798_000_030, 0x1a01_2345, None).header;
+    let common_98 = BlockHash::from_byte_array([0x98; 32]);
+    let old_99 = BlockHash::from_byte_array([0x99; 32]);
+    let old_100 = BlockHash::from_byte_array([0xa0; 32]);
+    let old_101 = BlockHash::from_byte_array([0xa1; 32]);
+    let (new_99_hash, new_99_hex) = non_pool_block_hex(1_798_000_015, 0x1a01_2345);
+    let (new_100_hash, new_100_hex) = non_pool_block_hex(1_798_000_025, 0x1a01_2345);
+
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": tip_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockchaininfo" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": { "blocks": 102 },
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockheader" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&tip_header),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [98] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": common_98.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [99] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": new_99_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [100] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": new_100_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblock",
+            "params": [new_99_hash.to_string(), 0]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": new_99_hex,
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblock",
+            "params": [new_100_hash.to_string(), 0]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": new_100_hex,
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut store = ChainStoreHandle::default();
+    store.expect_is_current().return_const(true);
+    store.expect_get_bch_header().returning(|_| Ok(None));
+    store.expect_has_found_block().returning(|_, _| Ok(false));
+
+    let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
+    let mut watcher = UnknownPoolBlockWatcher::new(client, store, chipnet_current_line(), false);
+    watcher.record_checked_height(98, common_98);
+    watcher.record_checked_height(99, old_99);
+    watcher.record_checked_height(100, old_100);
+    watcher.record_checked_height(101, old_101);
+    watcher.record_unknown_block(
+        99,
+        old_99,
+        1_798_000_010,
+        PoolBlockClassification {
+            group: PoolBlockGroup::SameLine,
+            chain_line: Some("a0w7f4".to_string()),
+        },
+    );
+    watcher.record_unknown_block(
+        101,
+        old_101,
+        1_798_000_020,
+        PoolBlockClassification {
+            group: PoolBlockGroup::SameLine,
+            chain_line: Some("a0w7f4".to_string()),
+        },
+    );
+    watcher.last_tip_hash = Some(BlockHash::from_byte_array([0x66; 32]));
+
+    watcher.scan_round().await;
+
+    assert_eq!(watcher.status().stage, UnknownPoolBlockStage::None);
+    assert_eq!(watcher.status().counts.total(), 0);
+    assert_eq!(watcher.status().last_checked_height, Some(100));
+    assert_eq!(watcher.last_checked_hash, Some(new_100_hash));
+}
+
+#[tokio::test]
+async fn reorg_with_no_anchor_hash_verifies_existing_unknown_blocks() {
+    let server = MockServer::start().await;
+    let tip_hash = BlockHash::from_byte_array([0x55; 32]);
+    let tip_header = build_block(ordinary_tx(100), 1_798_000_030, 0x1a01_2345, None).header;
+    let kept_98 = BlockHash::from_byte_array([0x98; 32]);
+    let orphaned_99 = BlockHash::from_byte_array([0x99; 32]);
+    let replacement_99 = BlockHash::from_byte_array([0x79; 32]);
+
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": tip_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockchaininfo" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": { "blocks": 102 },
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockheader" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&tip_header),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [98] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": kept_98.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [99] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": replacement_99.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut store = ChainStoreHandle::default();
+    store.expect_is_current().return_const(true);
+    store.expect_get_bch_header().returning(|_| Ok(None));
+    store.expect_has_found_block().returning(|_, _| Ok(false));
+
+    let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
+    let mut watcher = UnknownPoolBlockWatcher::new(client, store, chipnet_current_line(), false)
+        .with_start_height(100);
+    watcher.record_unknown_block(
+        98,
+        kept_98,
+        1_798_000_010,
+        PoolBlockClassification {
+            group: PoolBlockGroup::SameLine,
+            chain_line: Some("a0w7f4".to_string()),
+        },
+    );
+    watcher.record_unknown_block(
+        99,
+        orphaned_99,
+        1_798_000_020,
+        PoolBlockClassification {
+            group: PoolBlockGroup::SameLine,
+            chain_line: Some("a0w7f4".to_string()),
+        },
+    );
+    watcher.last_tip_hash = Some(BlockHash::from_byte_array([0x66; 32]));
+
+    watcher.scan_round().await;
+
+    assert_eq!(watcher.status().stage, UnknownPoolBlockStage::Listed);
+    assert_eq!(watcher.status().counts.same_line, 1);
+    assert_eq!(watcher.status().blocks[0].bitcoin_blockhash, kept_98);
+}
+
+#[tokio::test]
+async fn reorg_beyond_checked_history_clears_unverified_unknown_blocks() {
+    let server = MockServer::start().await;
+    let tip_hash = BlockHash::from_byte_array([0x55; 32]);
+    let tip_header = build_block(ordinary_tx(100), 1_798_000_030, 0x1a01_2345, None).header;
+    let old_95 = BlockHash::from_byte_array([0x95; 32]);
+    let old_99 = BlockHash::from_byte_array([0x99; 32]);
+    let old_100 = BlockHash::from_byte_array([0xa0; 32]);
+    let (new_99_hash, new_99_hex) = non_pool_block_hex(1_798_000_015, 0x1a01_2345);
+    let (new_100_hash, new_100_hex) = non_pool_block_hex(1_798_000_025, 0x1a01_2345);
+
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": tip_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockchaininfo" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": { "blocks": 102 },
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockheader" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&tip_header),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [99] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": new_99_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [100] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": new_100_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblock",
+            "params": [new_99_hash.to_string(), 0]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": new_99_hex,
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblock",
+            "params": [new_100_hash.to_string(), 0]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": new_100_hex,
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut store = ChainStoreHandle::default();
+    store.expect_is_current().return_const(true);
+    store.expect_get_bch_header().returning(|_| Ok(None));
+    store.expect_has_found_block().returning(|_, _| Ok(false));
+
+    let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
+    let mut watcher = UnknownPoolBlockWatcher::new(client, store, chipnet_current_line(), false);
+    watcher.record_checked_height(99, old_99);
+    watcher.record_checked_height(100, old_100);
+    watcher.record_unknown_block(
+        95,
+        old_95,
+        1_798_000_005,
+        PoolBlockClassification {
+            group: PoolBlockGroup::SameLine,
+            chain_line: Some("a0w7f4".to_string()),
+        },
+    );
+    watcher.record_unknown_block(
+        99,
+        old_99,
+        1_798_000_010,
+        PoolBlockClassification {
+            group: PoolBlockGroup::SameLine,
+            chain_line: Some("a0w7f4".to_string()),
+        },
+    );
+    watcher.last_tip_hash = Some(BlockHash::from_byte_array([0x66; 32]));
+
+    watcher.scan_round().await;
+
+    assert_eq!(watcher.status().stage, UnknownPoolBlockStage::None);
+    assert_eq!(watcher.status().counts.total(), 0);
+    assert_eq!(watcher.status().last_checked_height, Some(100));
+}
+
+#[test]
+fn decode_block_header_and_coinbase_accepts_coinbase_over_four_megabytes() {
+    let payout = TxOut {
+        value: Amount::from_sat(1),
+        script_pubkey: ScriptBuf::from_bytes(
+            hex::decode("76a914a6e1fe66c85e40fce708c231c7a481e533fc43e388ac").unwrap(),
+        ),
+    };
+    let outputs: Vec<TxOut> = std::iter::once(empty_mm_output())
+        .chain(std::iter::repeat_n(payout, 125_000))
+        .chain(std::iter::once(share_commitment_output(0x42)))
+        .collect();
+    let tag = coinbase_tag("Tester", "BCHN 29.2.0", b"a0w7f4");
+    let coinbase = build_coinbase_with_outputs(outputs, Some(&tag));
+    assert!(serialize_hex(&coinbase).len() / 2 > 4_000_000);
+    let block = build_block(coinbase, 1_798_000_000, 0x1a01_2345, None);
+    let raw_hex = serialize_hex(&block);
+
+    let (_, decoded_coinbase) =
+        decode_block_header_and_coinbase(block.block_hash(), &raw_hex).unwrap();
+    assert_eq!(decoded_coinbase.output.len(), 125_002);
+    assert_eq!(
+        classify_pool_coinbase(&decoded_coinbase, chipnet_current_line()),
+        Some(PoolBlockClassification {
+            group: PoolBlockGroup::SameLine,
+            chain_line: Some("a0w7f4".to_string()),
+        })
+    );
+}
+
+#[tokio::test]
+async fn repeated_raw_block_timeout_skips_wedged_height_after_retry_limit() {
+    let server = MockServer::start().await;
+    let tip_hash = BlockHash::from_byte_array([0x77; 32]);
+    let tip_header = build_block(ordinary_tx(100), 1_798_000_030, 0x1a01_2345, None).header;
+    let (wedged_hash, _) = non_pool_block_hex(1_798_000_010, 0x1a01_2345);
+    let (pool_101_hash, pool_101_hex) = pool_block_hex(b"a0w7f4", 1_798_000_020, 0x1a01_2345);
+
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": tip_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockchaininfo" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": { "blocks": 103 },
+            "error": null,
+            "id": 0
+        })))
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockheader" }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": serialize_hex(&tip_header),
+            "error": null,
+            "id": 0
+        })))
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [100] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": wedged_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblock",
+            "params": [wedged_hash.to_string(), 0]
+        })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({
+                    "result": "",
+                    "error": null,
+                    "id": 0
+                }))
+                .set_delay(Duration::from_millis(100)),
+        )
+        .up_to_n_times(3)
+        .expect(3)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getblockhash", "params": [101] }),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": pool_101_hash.to_string(),
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(serde_json::json!({
+            "method": "getblock",
+            "params": [pool_101_hash.to_string(), 0]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": pool_101_hex,
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut store = ChainStoreHandle::default();
+    store.expect_is_current().return_const(true);
+    store.expect_get_bch_header().returning(|_| Ok(None));
+    store.expect_has_found_block().returning(|_, _| Ok(false));
+
+    let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
+    let mut watcher = UnknownPoolBlockWatcher::new(client, store, chipnet_current_line(), false)
+        .with_start_height(99)
+        .with_raw_block_timeout(Duration::from_millis(30));
+
+    watcher.scan_round().await;
+    assert_eq!(watcher.status().last_checked_height, Some(99));
+
+    watcher.scan_round().await;
+    assert_eq!(watcher.status().last_checked_height, Some(99));
+
+    watcher.scan_round().await;
+    assert_eq!(watcher.status().last_checked_height, Some(101));
+    assert_eq!(watcher.status().counts.same_line, 1);
+    assert_eq!(watcher.status().blocks[0].bitcoin_blockhash, pool_101_hash);
+}
+
+#[tokio::test]
+async fn late_share_reconciliation_publishes_even_when_rpc_fails() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(body_partial_json(
+            serde_json::json!({ "method": "getbestblockhash" }),
+        ))
+        .respond_with(ResponseTemplate::new(500).set_body_json(serde_json::json!({
+            "result": null,
+            "error": { "code": -32603, "message": "internal error" },
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut store = ChainStoreHandle::default();
+    store.expect_is_current().return_const(true);
+    store
+        .expect_has_found_block()
+        .times(2)
+        .returning(|_, _| Ok(true));
+
+    let client = BitcoindRpcClient::new(&server.uri(), "user", "pass").unwrap();
+    let mut watcher = UnknownPoolBlockWatcher::new(client, store, chipnet_current_line(), false)
+        .with_publish_global(true);
+    watcher.record_unknown_block(
+        100,
+        BlockHash::from_byte_array([0x10; 32]),
+        1_798_000_010,
+        PoolBlockClassification {
+            group: PoolBlockGroup::SameLine,
+            chain_line: Some("a0w7f4".to_string()),
+        },
+    );
+    watcher.record_unknown_block(
+        101,
+        BlockHash::from_byte_array([0x11; 32]),
+        1_798_000_020,
+        PoolBlockClassification {
+            group: PoolBlockGroup::SameLine,
+            chain_line: Some("a0w7f4".to_string()),
+        },
+    );
+    watcher.finish_round();
+    assert_eq!(current().stage, UnknownPoolBlockStage::UnseenShareChain);
+    assert_eq!(current().counts.total(), 2);
+
+    watcher.scan_round().await;
+
+    assert_eq!(current().stage, UnknownPoolBlockStage::None);
+    assert_eq!(current().counts.total(), 0);
+    assert_eq!(watcher.last_stage, UnknownPoolBlockStage::None);
+    assert!(watcher.rpc_error_warned);
+}
+
+#[test]
+fn seen_unknown_hashes_evicts_oldest_fifo_without_forgetting_recent_blocks() {
+    let client = BitcoindRpcClient::new("http://127.0.0.1:1", "user", "pass").unwrap();
+    let store = ChainStoreHandle::default();
+    let mut watcher = UnknownPoolBlockWatcher::new(client, store, chipnet_current_line(), false);
+    let hash_a = BlockHash::from_byte_array([0x0a; 32]);
+    let hash_b = BlockHash::from_byte_array([0x0b; 32]);
+    let hash_c = BlockHash::from_byte_array([0x0c; 32]);
+
+    assert!(watcher.insert_seen_unknown_hash(hash_a, 2));
+    assert!(watcher.insert_seen_unknown_hash(hash_b, 2));
+    assert!(!watcher.insert_seen_unknown_hash(hash_a, 2));
+    assert!(watcher.insert_seen_unknown_hash(hash_c, 2));
+    assert!(!watcher.insert_seen_unknown_hash(hash_b, 2));
+    assert!(!watcher.insert_seen_unknown_hash(hash_c, 2));
+    assert!(watcher.insert_seen_unknown_hash(hash_a, 2));
 }
