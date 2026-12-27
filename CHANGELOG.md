@@ -21,6 +21,19 @@ consensus is unchanged: the pool's blocks are ordinary Bitcoin Cash blocks.
 `docs/sharechain/rule-history.md` lists every segment, store format and
 genesis re-pin.
 
+### Added
+
+- Unknown pool block watch on Bitcoin Cash (part of #374): inspects recent
+  best-chain blocks (two blocks below the tip, skipping minimum-difficulty
+  blocks on chipnet and scalenet) for the two mandatory pool coinbase outputs
+  (merge-mining v2 commitment in output 0 and 32-byte share commitment in the
+  last output), grouping unknown blocks by their optional coinbase chain line
+  tag (`same_line`, `other_line`, `no_tag`). One unknown block within 14 days
+  of chain time is listed; two or more raise an alarm through logs,
+  `GET /unknown_pool_blocks`, Prometheus metrics (`unknown_pool_blocks_recent`,
+  `unknown_pool_blocks_total`, `unknown_pool_blocks_alarm`), and a dashboard
+  banner. No share-chain rule, P2P message, or store format change.
+
 ### Breaking
 
 - Bitcoin Cash reorg-safe payouts and uncle coinbase verification (flag day,

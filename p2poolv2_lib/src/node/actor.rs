@@ -11,7 +11,7 @@ use crate::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
 use crate::accounting::payout::simple_pplns::SimplePplnsShare;
 use crate::accounting::stats::metrics::MetricsHandle;
 use crate::command::Command;
-use crate::config::{Chain, Config, PoolMode};
+use crate::config::{BitcoinCashNetwork, Chain, Config, PoolMode};
 use crate::monitoring_events::MonitoringEventSender;
 use crate::node::Node;
 use crate::node::SwarmSend;
@@ -43,6 +43,7 @@ use crate::node::request_response_handler::block_fetcher::{
 };
 use crate::node::request_sender::RequestSender;
 use crate::node::response_worker::{ResponseWorker, create_response_worker_channel};
+use crate::node::unknown_pool_blocks::UnknownPoolBlockWatcher;
 use crate::node::upgrade_watch::UpgradeWatcher;
 use crate::node::validation_worker::{ValidationWorker, create_validation_channel};
 use crate::node::weak_share_worker::{WeakShareNetwork, WeakShareWorker};
@@ -68,6 +69,7 @@ use crate::shares::weak_pool::{
     MAX_POOL_WEAK_SHARES, RelayWeakShare, WeakPool, WeakPoolStats, WeakRelayReceiver, now_millis,
 };
 use crate::stratum::emission::EmissionReceiver;
+use crate::stratum::work::coinbase_tag::ShareChainId;
 use crate::stratum::work::notify::NotifySender;
 use bitcoin::BlockHash;
 use bitcoindrpc::BitcoindRpcClient;
@@ -705,12 +707,10 @@ impl NodeActor {
         let block_receiver_tx_for_organise = block_receiver_tx.clone();
         let chain = config.stratum.chain;
         let bitcoin_cash_network = config.stratum.bitcoin_cash_network;
-        let target_ceiling = crate::shares::bch_genesis::target_ceiling(
-            crate::shares::bch_genesis::genesis_for_stratum(&config.stratum)
-                .map_err(|error| -> Box<dyn Error> { error })?
-                .header
-                .bits,
-        );
+        let genesis = crate::shares::bch_genesis::genesis_for_stratum(&config.stratum)
+            .map_err(|error| -> Box<dyn Error> { error })?;
+        let target_ceiling = crate::shares::bch_genesis::target_ceiling(genesis.header.bits);
+        let share_chain_id = ShareChainId::new(config.stratum.network, chain, genesis.block_hash());
 
         let pool_difficulty = PoolDifficulty::build(&chain_store_handle, chain)
             .map_err(|error| -> Box<dyn Error> { Box::new(error) })?;
@@ -730,31 +730,46 @@ impl NodeActor {
 
         // Accounting verification is separate from share validation and the
         // serial organisation path. A slow BCHN never holds up either one.
-        let (found_block_verifier, bch_header_feeder) = if chain == Chain::BitcoinCash {
-            let client = BitcoindRpcClient::new(
-                &config.bitcoinrpc.url,
-                &config.bitcoinrpc.username,
-                &config.bitcoinrpc.password,
-            )?;
-            (
-                Some(
-                    FoundBlockVerifier::new(
+        let (found_block_verifier, bch_header_feeder, unknown_pool_block_watcher) =
+            if chain == Chain::BitcoinCash {
+                let client = BitcoindRpcClient::new(
+                    &config.bitcoinrpc.url,
+                    &config.bitcoinrpc.username,
+                    &config.bitcoinrpc.password,
+                )?;
+                let skip_min_difficulty = matches!(
+                    bitcoin_cash_network,
+                    Some(BitcoinCashNetwork::Chipnet | BitcoinCashNetwork::Scalenet)
+                );
+                (
+                    Some(
+                        FoundBlockVerifier::new(
+                            client.clone(),
+                            chain_store_handle.clone(),
+                            metrics.clone(),
+                        )
+                        .with_tick_schedule(bitcoin_cash_tick_schedule(&config)),
+                    ),
+                    // Follows BCHN's headers for mining on the current chain.
+                    Some(BchHeaderFeeder::new(
                         client.clone(),
                         chain_store_handle.clone(),
-                        metrics.clone(),
-                    )
-                    .with_tick_schedule(bitcoin_cash_tick_schedule(&config)),
-                ),
-                // Follows BCHN's headers for mining on the current chain.
-                Some(BchHeaderFeeder::new(
-                    client,
-                    chain_store_handle.clone(),
-                    config.stratum.bitcoin_cash_network,
-                )),
-            )
-        } else {
-            (None, None)
-        };
+                        config.stratum.bitcoin_cash_network,
+                    )),
+                    //* Watches the best chain for pool blocks whose share this node lacks.
+                    Some(
+                        UnknownPoolBlockWatcher::new(
+                            client,
+                            chain_store_handle.clone(),
+                            share_chain_id,
+                            skip_min_difficulty,
+                        )
+                        .with_publish_global(true),
+                    ),
+                )
+            } else {
+                (None, None, None)
+            };
 
         let node = Node::new(
             config,
@@ -783,7 +798,7 @@ impl NodeActor {
         .with_depths(ChainDepths::for_chain(chain))
         .with_block_receiver(block_receiver_tx_for_organise);
         let mut workers: JoinSet<Result<(), String>> = JoinSet::new();
-        let mut worker_names: HashMap<tokio::task::Id, &'static str> = HashMap::with_capacity(6);
+        let mut worker_names: HashMap<tokio::task::Id, &'static str> = HashMap::with_capacity(7);
 
         if let Some(verifier) = found_block_verifier {
             let verifier_id = workers
@@ -803,6 +818,16 @@ impl NodeActor {
                 })
                 .id();
             worker_names.insert(feeder_id, "BCH header feeder");
+        }
+
+        if let Some(watcher) = unknown_pool_block_watcher {
+            let watcher_id = workers
+                .spawn(async move {
+                    watcher.run().await;
+                    Ok(())
+                })
+                .id();
+            worker_names.insert(watcher_id, "Unknown pool block watch");
         }
 
         //* The upgrade watch tells the operator when the pool moves to a
