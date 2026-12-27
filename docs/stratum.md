@@ -52,7 +52,11 @@ Share validator -----------blocks--------------> BCHN or Template Provider
 (without Bitcoin's SegWit rules) when BCHN announces a block over ZMQ
 (`zmqpubhashblock`), right after this node submits a block, and otherwise
 every 10 seconds (`GBT_POLL_INTERVAL` in `p2poolv2_node/src/lib.rs`), so new
-transactions make it into the work.
+transactions make it into the work. When the node refuses a template (for
+example while its connected chain catches up with a newly received block),
+the fetcher retries with doubling waits from 500 ms (500 ms, 1 s, 2 s, 4 s)
+within a 10 second window before returning to the regular 10 second poll
+interval, so a busy or unreachable node is not flooded.
 
 - With `node_p2p_address` it also fetches one when BCHN announces a block on
   its P2P port, as jtoomim's p2pool did (`stratum/node_p2p_listener.rs`):
