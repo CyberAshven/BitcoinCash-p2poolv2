@@ -12,9 +12,10 @@ spendability, and deleting old block bodies.
 - Implemented: header sync, body fetch, two-zone validation, output
   spendability, the confirmation pipeline, block body deletion, the
   missing-input marker ("Missing Input at Write Time"), the reorg depth
-  limit at `PAYOUT_DEPTH` below the confirmed tip ("Reorg Depth Limit"),
-  trusted share checkpoints (`trusted_share` plus a recent built-in release
-  checkpoint), and the behind-node deep-split stop.
+  limit at `PAYOUT_DEPTH` (`BCH_PAYOUT_DEPTH` on Bitcoin Cash) below the
+  confirmed tip ("Reorg Depth Limit"), trusted share checkpoints
+  (`trusted_share` plus a built-in chipnet release checkpoint), and the
+  behind-node deep-split stop.
 - Bitcoin Cash: whole weak shares are pruned one payout depth below the
   confirmed tip, their leaf root and summary kept with the body ("Weak
   Shares").
@@ -162,11 +163,12 @@ surface.
 ### Checkpoint-based sync (future)
 
 Trusted share checkpoints are now implemented for chain enforcement (#378):
-a built-in constant per network in `p2poolv2_config/src/lib.rs` (none on
-regtest) plus optional `[network] trusted_share = "HEIGHT:HASH"`. Headers
-still sync from genesis with full ASERT checks and no validation is skipped;
-any branch that disagrees with a configured trusted share is refused (not
-marked invalid).
+`p2poolv2_config/src/lib.rs` defines the built-in constants (currently
+populated for chipnet only; mainnet has not started, and scalenet and regtest
+have `None`), alongside optional `[network] trusted_share = "HEIGHT:HASH"` on
+any network. Headers still sync from genesis with full ASERT checks and no
+validation is skipped; any branch that disagrees with a configured trusted
+share is refused (not marked invalid).
 
 Skipping header sync below a checkpoint is still future work. For faster
 initial sync, hard-coded checkpoints in the source (like genesis) can serve
@@ -623,9 +625,10 @@ Pruning makes the prune target an implicit checkpoint. A heavier branch
 forking below it needs the fork point's body, which every node has deleted,
 so following it would stall confirmation for as long as the attacker keeps
 the work lead. Share transactions tighten the limit to
-`MAX_REORG_DEPTH = PAYOUT_DEPTH` (127,008 shares, ~14.7 days) below the
-confirmed tip (`store/prune_blocks.rs`). A block on a branch forking at `f`
-may spend outputs rooted above `f - PAYOUT_DEPTH`; with `f` at least
+`MAX_REORG_DEPTH = PAYOUT_DEPTH` (`127,008` shares, about 14.7 days on
+Bitcoin; `BCH_PAYOUT_DEPTH = 121,063` shares, about 14 days on Bitcoin Cash)
+below the confirmed tip (`store/prune_blocks.rs`). A block on a branch forking
+at `f` may spend outputs rooted above `f - PAYOUT_DEPTH`; with `f` at least
 `tip - PAYOUT_DEPTH` each is above the tip's `prune_height`, so its body was
 fetched and its root is never `Unknown`. A deeper fork onto a heavier but
 lower branch (a majority slowing its timestamps so ASERT raises its
@@ -655,7 +658,7 @@ What different attacks achieve:
 |---|---|
 | A lower tip by itself (a lighter fork, a withheld chain) | Harmless: lighter branches are never followed, and the 360-height gap absorbs honest tip drops |
 | A heavier branch forking at most `MAX_REORG_DEPTH` below the confirmed tip | Followed normally; every body it needs is still held, and every root it reads is known |
-| A heavier branch forking deeper | Refused. Building one means out-working about 14.7 days of the whole pool. Honest nodes keep confirming and mining their own chain |
+| A heavier branch forking deeper | Refused. Building one means out-working about 14 days of the whole pool on Bitcoin Cash (about 14.7 days on Bitcoin). Honest nodes keep confirming and mining their own chain |
 | Spending an output this node never fetched | A block that does so is stored with `Unknown` outputs (see "Missing Input at Write Time"); the limit keeps every fully validated spender above such outputs |
 | A fake tall tip to move the floor or the prune target up | Blocked: headers are PoW-bound, the floor follows the confirmed tip, and pruning only runs while `is_current()` |
 
@@ -675,12 +678,13 @@ Three defenses now cover those cases:
    monitors the local Bitcoin Cash node for pool blocks (merge-mining
    commitment plus share commitment) whose share this node does not hold,
    and alarms from two unknown blocks within 14 days.
-2. **Trusted share checkpoints** (`node/trusted_share.rs`, #378): a recent
-   built-in share hash per network (the release workflow refuses one older
-   than 7 days) plus optional `[network] trusted_share = "HEIGHT:HASH"` from
-   a trusted operator. It protects new nodes, old-tip nodes, and young
-   chains alike without skipping validation, and refuses startup if the
-   existing store disagrees.
+2. **Trusted share checkpoints** (`node/trusted_share.rs`, #378): a
+   built-in share hash on chipnet (mainnet will add one after launch;
+   scalenet and regtest have `None`; the release workflow refuses a built-in
+   hash older than 7 days) plus optional `[network] trusted_share = "HEIGHT:HASH"`
+   from a trusted operator on any network. It protects new nodes, old-tip
+   nodes, and young chains alike without skipping validation, and refuses
+   startup if the existing store's confirmed or candidate chain disagrees.
 3. **Deep-split stop** (`store/organise/candidate.rs`,
    `node/trusted_share.rs`, #379): when a node is behind (`!is_current()`),
    sees two valid branches splitting more than `max_reorg_depth` below the
@@ -694,12 +698,13 @@ Three defenses now cover those cases:
    and does not cover chains younger than `max_reorg_depth`, where
    `trusted_share` is required.
 
-Two running nodes could still diverge over a majority fork more than 14.7
-days deep, depending on which branch each saw first. That is accepted, as is
+Two running nodes could still diverge over a majority fork deeper than
+`max_reorg_depth` (about 14 days on Bitcoin Cash, 14.7 days on Bitcoin),
+depending on which branch each saw first. That is accepted, as is
 the remaining corner: two successive heavier-but-lower majority reorgs, each
 within the limit, can still drop the tip far enough to reach an `Unknown`
-root. A node partitioned from the pool for more than 14.7 days cannot rejoin
-by itself and needs a fresh store or `trusted_share`.
+root. A node partitioned from the pool longer than `max_reorg_depth` cannot
+rejoin by itself and needs a fresh store or `trusted_share`.
 
 **The refusal is remembered.** Without memory the node redid the refusal,
 with a walk to the fork point, for every header of the refused branch on

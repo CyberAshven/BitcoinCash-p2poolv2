@@ -216,25 +216,25 @@ forward a share before it can check it.
 
 | # | Check | Exact comparison | Source | Outcome |
 |---|---|---|---|---|
-| R1 | Already decided | Stored status is `BlockValid` or `Invalid`. | `block_receiver.rs:890` to `:903` | Drop |
-| R2 | Below the prune height | Known height `< candidate_tip - prune_depth`, with `prune_depth = 2 * 121063 + 48 = 242174`. | `block_receiver.rs:906`, `:924`; `lib/store/prune_blocks.rs:52` `prune_height_for_tip`; `lib/accounting/payout/sharechain_pplns/pplns_window.rs:272` | Drop |
-| R3 | Pruned weak shares in the payout zone | A body in pruned form is stored only for a share at least one payout depth below the candidate tip (`!(height > tip - 121063)`); otherwise, or when height or tip is unknown, it is dropped. | `block_receiver.rs:907`, `:456` `below_payout_depth` | Drop this copy; a whole one is still fetched ([08](08-sync-and-relay.md) section 5.3) |
-| R4 | Ancestry ready | For the parent (unless the share is genesis) and every uncle: if at or above the prune height, its body is stored, and so is the body of each uncle it names that is at or above the prune height. | `block_receiver.rs:929`, `:476` `ancestry_ready`; `lib/store/organise/confirmed.rs:46` `all_block_and_uncle_data_available` | Not ready, and every named ancestor has a stored header or is itself buffered, or this node asked for the share because a stored share needs it ([08](08-sync-and-relay.md) section 8): Buffer (bounds in section 09). Otherwise: Drop. |
-| R5 | ASERT minimum | `minimum_bits == calculate_target_clamped(parent)`: on Bitcoin Cash `asert_bits` must equal the share ASERT target computed from the stored parent (section 04), exactly, as compact bits. | `block_receiver.rs:548` `validate_asert` (`:555`) | Drop |
-| R6 | Difficulty band | Against the parent's header: from share version 2 on `bits` and `wanted_bits` are canonical ([04](04-difficulty.md) section 1.5); `weak_ratio == next_weak_ratio(parent)`; `band_cap == next_band_cap(parent)`; `T <= T_asert`; `T * band_cap >= T_asert * 1024`, all as exact integers (`T = Target(bits)`, `T_asert = Target(asert_bits)`). | `block_receiver.rs:564`; `lib/shares/band.rs:250` `check_share_band` (`:257`, `:262`, `:267`, `:272`) | Drop |
-| R7 | Timestamp | `time > now + 120` fails (kind `Recoverable`). Median time past: take the times of up to `MTP_WINDOW` (11) ancestors, starting at the parent and following parent pointers, stopping at genesis; sort ascending; `median = sorted[n / 2]` (integer division, so the upper middle value when `n` is even); require `time > median`. | `block_receiver.rs:643` `validate_timestamp`; `mod.rs:2530` `validate_header_timestamp`, `:380` `check_median_time_past` (`:388`, `:389`), `:414` `stored_ancestor_times` | Drop |
-| R8 | Uncles | Section 5.1. | `block_receiver.rs:603`; `mod.rs:2455` `validate_uncles` | Drop |
-| R9 | Known BCH prev | The BCH header's previous block hash is not all zeros and is a known BCH header (section 08). | `block_receiver.rs:617` `validate_bch_prev_known` | Drop (a later copy carrying the header is accepted) |
-| R10 | Version vote | V7 on the share's header, for a share of version 2 or newer (Bitcoin Cash only). A version 1 peer disconnects a node that pushes it a share of a version it does not implement, so a share the vote refuses MUST NOT be stored, relayed or served. A share of version 1 or 0 MUST NOT be dropped here: nodes that implement version 1 alone store it, and V7 refuses it at validation. | `block_receiver.rs:608`; `mod.rs:2463` `validate_share_version` | Drop |
+| R1 | Already decided | Stored status is `BlockValid` or `Invalid`. | `block_receiver.rs:899` to `:908` | Drop |
+| R2 | Below the prune height | Known height `< candidate_tip - prune_depth`, with `prune_depth = 2 * 121063 + 48 = 242174`. | `block_receiver.rs:915`, `:933`; `lib/store/prune_blocks.rs:52` `prune_height_for_tip`; `lib/accounting/payout/sharechain_pplns/pplns_window.rs:272` | Drop |
+| R3 | Pruned weak shares in the payout zone | A body in pruned form is stored only for a share at least one payout depth below the candidate tip (`!(height > tip - 121063)`); otherwise, or when height or tip is unknown, it is dropped. | `block_receiver.rs:916`, `:457` `below_payout_depth` | Drop this copy; a whole one is still fetched ([08](08-sync-and-relay.md) section 5.3) |
+| R4 | Ancestry ready | For the parent (unless the share is genesis) and every uncle: if at or above the prune height, its body is stored, and so is the body of each uncle it names that is at or above the prune height. | `block_receiver.rs:938`, `:477` `ancestry_ready`; `lib/store/organise/confirmed.rs:46` `all_block_and_uncle_data_available` | Not ready, and every named ancestor has a stored header or is itself buffered, or this node asked for the share because a stored share needs it ([08](08-sync-and-relay.md) section 8): Buffer (bounds in section 09). Otherwise: Drop. |
+| R5 | ASERT minimum | `minimum_bits == calculate_target_clamped(parent)`: on Bitcoin Cash `asert_bits` must equal the share ASERT target computed from the stored parent (section 04), exactly, as compact bits. | `block_receiver.rs:549` `validate_asert` (`:556`) | Drop |
+| R6 | Difficulty band | Against the parent's header: from share version 2 on `bits` and `wanted_bits` are canonical ([04](04-difficulty.md) section 1.5); `weak_ratio == next_weak_ratio(parent)`; `band_cap == next_band_cap(parent)`; `T <= T_asert`; `T * band_cap >= T_asert * 1024`, all as exact integers (`T = Target(bits)`, `T_asert = Target(asert_bits)`). | `block_receiver.rs:565`; `lib/shares/band.rs:250` `check_share_band` (`:257`, `:262`, `:267`, `:272`) | Drop |
+| R7 | Timestamp | `time > now + 120` fails (kind `Recoverable`). Median time past: take the times of up to `MTP_WINDOW` (11) ancestors, starting at the parent and following parent pointers, stopping at genesis; sort ascending; `median = sorted[n / 2]` (integer division, so the upper middle value when `n` is even); require `time > median`. | `block_receiver.rs:644` `validate_timestamp`; `mod.rs:2530` `validate_header_timestamp`, `:380` `check_median_time_past` (`:388`, `:389`), `:414` `stored_ancestor_times` | Drop |
+| R8 | Uncles | Section 5.1. | `block_receiver.rs:604`; `mod.rs:2455` `validate_uncles` | Drop |
+| R9 | Known BCH prev | The BCH header's previous block hash is not all zeros and is a known BCH header (section 08). | `block_receiver.rs:618` `validate_bch_prev_known` | Drop (a later copy carrying the header is accepted) |
+| R10 | Version vote | V7 on the share's header, for a share of version 2 or newer (Bitcoin Cash only). A version 1 peer disconnects a node that pushes it a share of a version it does not implement, so a share the vote refuses MUST NOT be stored, relayed or served. A share of version 1 or 0 MUST NOT be dropped here: nodes that implement version 1 alone store it, and V7 refuses it at validation. | `block_receiver.rs:607`; `mod.rs:2463` `validate_share_version` | Drop |
 
-R5 to R10 run in that order (`block_receiver.rs:597`,
+R5 to R10 run in that order (`block_receiver.rs:598`,
 `validate_header_before_storing`). A share that passes is stored and its
 header organised in one atomic write (section 8), relayed when section 08's
 relay rule allows, and queued for full validation
-(`block_receiver.rs:796`, `store_and_emit_validation`); the parents
+(`block_receiver.rs:797`, `store_and_emit_validation`); the parents
 of its carried weak shares that the node has no header of are asked for by
 hash ([08](08-sync-and-relay.md) section 8). Buffered descendants are then
-re-checked (`block_receiver.rs:966`,
+re-checked (`block_receiver.rs:975`,
 `drive_descendants`).
 
 ### 5.1 Uncle rules
@@ -270,21 +270,21 @@ Headers in a `ShareHeaders` response
 chain can move before any body arrives. Carried BCH headers are learned
 first (rule A1). Then every parent and uncle the batch names that is not
 in the batch itself MUST be stored (`find_chain_anchors`,
-`share_headers.rs:640`); if one is missing the headers are re-requested as
+`share_headers.rs:676`); if one is missing the headers are re-requested as
 in H3 before any header is checked. Then each header, in batch order
-(`share_headers.rs:471`, `validate_dag_connectivity_and_difficulty`):
+(`share_headers.rs:507`, `validate_dag_connectivity_and_difficulty`):
 
 | # | Check | Source | Outcome |
 |---|---|---|---|
-| H1 | Rules A3 to A11 | `share_headers.rs:493` | Batch refused |
-| H2 | Coinbase proof against the batch's branch for the header | `:494` | Batch refused |
-| H3 | Parent earlier in the batch or stored | `:497` | Re-request headers from 100 heights below the lowest anchor (`:110`, `DEEP_LOCATOR_DEPTH`) |
-| H4 | Timestamp, as R7, ancestors from the batch and the store | `:509` | Batch refused |
-| H5 | ASERT minimum, as R5 | `:520` | Batch refused |
-| H6 | Band, as R6 | `:527` | Batch refused |
-| H7 | Every uncle earlier in the batch or stored | `:539`, `:613` `check_uncles_known` | Re-request, as H3 |
-| H8 | The best anchor's chain work plus the batch's work `>=` one share at the ceiling's work | `:405`, `:688` `validate_cumulative_work` | Batch refused |
-| H9 | Uncle rules (section 5.1), then for a header of version 2 or newer the version vote (V7), header by header just before it is organised | `share_headers.rs:333`, `:336` | Stop; earlier headers stay organised |
+| H1 | Rules A3 to A11 | `share_headers.rs:529` | Batch refused |
+| H2 | Coinbase proof against the batch's branch for the header | `:530` | Batch refused |
+| H3 | Parent earlier in the batch or stored | `:533` | Re-request headers from 100 heights below the lowest anchor (`:111`, `DEEP_LOCATOR_DEPTH`) |
+| H4 | Timestamp, as R7, ancestors from the batch and the store | `:545` | Batch refused |
+| H5 | ASERT minimum, as R5 | `:556` | Batch refused |
+| H6 | Band, as R6 | `:563` | Batch refused |
+| H7 | Every uncle earlier in the batch or stored | `:575`, `:649` `check_uncles_known` | Re-request, as H3 |
+| H8 | The best anchor's chain work plus the batch's work `>=` one share at the ceiling's work | `:441`, `:724` `validate_cumulative_work` | Batch refused |
+| H9 | Uncle rules (section 5.1), then for a header of version 2 or newer the version vote (V7), header by header just before it is organised | `share_headers.rs:369`, `:372` | Stop; earlier headers stay organised |
 
 Header sync does not require the BCH prev to be known (R9): share headers,
 and so fork choice, never wait on BCH headers. A refused batch is a response,
@@ -320,7 +320,7 @@ in order:
 | V4 | Body matches header | As A14. | `mod.rs:2407` | `Consensus` |
 | V5 | One coinbase | As A15. | `mod.rs:2408` | `Consensus` |
 | V6 | Difficulty | A4 to A6 again; the stored parent (missing: `Recoverable`); R5; R6; the header hash meets `Target(bits)`. | `mod.rs:2409`, `:2270` `validate_with_pool_difficulty` (`:2280`, `:2293`, `:2300`, `:2312`) | `Consensus` |
-| V7 | Version vote | Rule A10, then `version == parent.version`, or `version == parent.version + 1` and `parent_height >= 25920` and the work desiring `version` or newer in the vote span is at least 60% of the span's work: `(supporting >> k) * 100 >= (total >> k) * 60` with `k = max(0, bits(total) - 248)` so neither product overflows 256 bits (`k` is 0 for any real span), and an empty span supporting nothing. The span is the 2592 shares from 23328 below the parent downward (stopping at genesis); each share counts the work of its own `bits` for its `desired_version`. | `mod.rs:2410`, `:2463` `validate_share_version`; `lib/shares/share_version.rs:283` `check_share_version`, `:181` `supports`; `lib/shares/chain/chain_store_handle.rs:948` `tally_share_version_votes` | `Consensus` (missing ancestry: `Recoverable`) |
+| V7 | Version vote | Rule A10, then `version == parent.version`, or `version == parent.version + 1` and `parent_height >= 25920` and the work desiring `version` or newer in the vote span is at least 60% of the span's work: `(supporting >> k) * 100 >= (total >> k) * 60` with `k = max(0, bits(total) - 248)` so neither product overflows 256 bits (`k` is 0 for any real span), and an empty span supporting nothing. The span is the 2592 shares from 23328 below the parent downward (stopping at genesis); each share counts the work of its own `bits` for its `desired_version`. | `mod.rs:2410`, `:2463` `validate_share_version`; `lib/shares/share_version.rs:283` `check_share_version`, `:181` `supports`; `lib/shares/chain/chain_store_handle.rs:991` `tally_share_version_votes` | `Consensus` (missing ancestry: `Recoverable`) |
 | V8 | Known BCH prev | All-zero BCH prev: valid only when `prev_share_blockhash` is all zeros too (genesis), else `Consensus`. Unknown BCH prev: `Recoverable`. | `mod.rs:2413`, `:1027` `validate_bch_prev_known` | see comparison |
 | V9 | Token share ASERT format | As A11 for a share of any version, with the known BCH prev's ticks and interval instead of the pins. For version 2 and newer it is the only check. | `mod.rs:2414` | `Consensus` |
 | V10 | Uncles | Section 5.1. | `mod.rs:2415` | `Consensus` / `Recoverable` |
@@ -343,8 +343,8 @@ reports the share to the organise worker, which marks it Invalid (section
 11). `Recoverable` and `Unresolvable` leave it `HeaderValid`. It is checked
 again when a peer delivers it again (rule A2), when a child arrives on top
 of it while its body is stored (`redrive_stranded_parent`,
-`lib/node/organise_worker.rs:536`), or at start-up for the stranded run on
-the candidate chain (`seed_revalidation`, `organise_worker.rs:573`). The
+`lib/node/organise_worker.rs:673`), or at start-up for the stranded run on
+the candidate chain (`seed_revalidation`, `organise_worker.rs:593`). The
 node does not ask peers for it, but it does for the shares the check could
 not read ([08](08-sync-and-relay.md) section 8). On success the share goes
 to the organise worker (section 7.3).
@@ -427,7 +427,7 @@ carrying such a weak share is judged by section 7.2.1 alone.
 
 The organise worker validates a share in chain context only once its parent
 is validated (`lib/node/organise_worker.rs:537`, `process_share_block`;
-`:888`, `parent_state`):
+`:908`, `parent_state`):
 
 | Parent | Outcome |
 |---|---|
@@ -440,9 +440,9 @@ is validated (`lib/node/organise_worker.rs:537`, `process_share_block`;
 ### 7.4 Chain-context checks
 
 In the zone only. Below the zone the share is marked `BlockValid` without
-them (`lib/node/organise_worker.rs:736`). If the candidate tip shortened so
+them (`lib/node/organise_worker.rs:756`). If the candidate tip shortened so
 that a share content-checked below the zone is now inside it, section 7.2
-runs first (`:744` to `:756`). Order
+runs first (`:763` to `:775`). Order
 (`lib/shares/validation/mod.rs:2545`, `validate_with_chain_context`):
 
 | # | Check | Exact comparison | Source | Kind on failure |
@@ -536,13 +536,13 @@ Each organised header (`lib/store/organise/organise_header.rs:60`,
    (`candidate.rs:529`, `should_reorg_candidate`), unless:
    - its branch, walked back to the first candidate or confirmed ancestor,
      contains an `Invalid` share (`organise_header.rs:206`;
-     `candidate.rs:567`);
+     `candidate.rs:568`);
    - it conflicts with a configured trusted share (`organise_header.rs:193`;
      `candidate.rs:1302`, `branch_conflicts_with_trusted_shares`);
    - that branch point is below the reorg floor,
      `confirmed_tip_height - 121063`, when the floor is above 0 and the
      branch does not reach more configured trusted shares than the
-     confirmed chain (`organise_header.rs:218`; `candidate.rs:616`;
+     confirmed chain (`organise_header.rs:218`; `candidate.rs:615`;
      `lib/store/prune_blocks.rs:117`);
    - the reorg, or one to its parent, was refused before for the floor
      (`organise_header.rs:180`; `candidate.rs:668`).
@@ -557,13 +557,16 @@ greatest (`candidate.rs:1648`, `extend_candidates_with_children`; `:1699`,
 
 All comparisons are strict. With equal work the header organised first stays
 the tip, and in the forward walk the first child in the stored child list
-wins (`candidate.rs:1726`). See Open questions.
+wins (`candidate.rs:1730`). See Open questions.
 
 **Node-local policy (not a share-chain, wire, or store rule).** Operators
-may enforce optional trusted share checkpoints (a recent built-in constant
-per network plus `[network] trusted_share = "HEIGHT:HASH"`). A branch that
-disagrees with a checkpoint is refused without being marked `Invalid`, and
-a node whose confirmed store disagrees refuses to start. When a node is
+may enforce optional trusted share checkpoints (currently built in for
+chipnet only, with mainnet to follow after launch and `None` on scalenet
+and regtest, plus optional `[network] trusted_share = "HEIGHT:HASH"` on any
+network). A branch that disagrees with a checkpoint is refused without being
+marked `Invalid`, and startup refuses when either the confirmed or
+candidate chain disagrees (`lib/node/trusted_share.rs:297`, `:315`,
+`verify_store_trusted_shares`). When a node is
 behind (`!is_current()`) and sees two valid branches splitting more than
 `max_reorg_depth` below the better tip where the weaker branch has at least
 half of the work since the split (with no configured trusted share above

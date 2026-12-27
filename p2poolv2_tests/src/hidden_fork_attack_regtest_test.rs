@@ -5,8 +5,10 @@
 //! End-to-end regtest verification of the hidden private fork attack and all
 //! three defenses from #374 against a real Bitcoin Cash node (BCHN or Knuth).
 //!
-//! Uses only node-agnostic RPC calls (`getblockchaininfo`, `getblocktemplate`,
-//! `submitblock`, and `TestUnknownPoolBlockWatcher`'s scans).
+//! Uses only node-agnostic RPC calls (`getbestblockhash`, `getblockheader`,
+//! `submitblock`, and `TestUnknownPoolBlockWatcher`'s scans:
+//! `getbestblockhash`, `getblockchaininfo`, `getblockhash`, `getblockheader`,
+//! and `getblock <hash> 0`).
 //!
 //! Run against a local regtest node with:
 //!
@@ -17,28 +19,20 @@
 //!     --no-capture -E 'test(node_regtest_hidden_fork_attack)' -j 1
 //! ```
 
-use crate::payout_tree_regtest_test::{burn_script, next_block, regtest_node, submit_block};
-use bitcoin::absolute::LockTime;
+use crate::payout_tree_regtest_test::regtest_node;
+use crate::unknown_pool_blocks_regtest_test::{found_entry, mine_ordinary_block, mine_pool_block};
 use bitcoin::hashes::Hash;
-use bitcoin::opcodes::all::OP_RETURN;
-use bitcoin::script::{Builder, PushBytes};
-use bitcoin::transaction::Version;
-use bitcoin::{
-    Amount, Block, BlockHash, Network, OutPoint, Sequence, Transaction, TxIn, TxOut, Witness,
-};
-use bitcoindrpc::BitcoindRpcClient;
+use bitcoin::{Block, BlockHash, Network};
 use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::ChainDepths;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
-use p2poolv2_lib::config::coinbase_tag::coinbase_tag;
 use p2poolv2_lib::config::{Chain, TrustedShare, TrustedShareSource};
 use p2poolv2_lib::node::TestUnknownPoolBlockWatcher;
 use p2poolv2_lib::node::trusted_share::DeepSplitStage;
 use p2poolv2_lib::node::unknown_pool_blocks::UnknownPoolBlockStage;
 use p2poolv2_lib::shares::bch_genesis;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
-use p2poolv2_lib::shares::merge_mining::MergeMiningCommitment;
 use p2poolv2_lib::shares::share_block::ShareBlock;
-use p2poolv2_lib::store::found_block::FoundBlock;
+use p2poolv2_lib::store::block_tx_metadata::Status;
 use p2poolv2_lib::store::writer::{StoreHandle, StoreWriter, write_channel};
 use p2poolv2_lib::store::{HeaderSyncRefusal, Store};
 use p2poolv2_lib::stratum::work::coinbase_tag::ShareChainId;
@@ -107,82 +101,6 @@ impl RegtestShareNode {
         drop(self.handle);
         drop(self.store);
         self.writer.await.unwrap();
-    }
-}
-
-async fn mine_pool_block(
-    node: &BitcoindRpcClient,
-    operator: &str,
-    chain_line: ShareChainId,
-    commitment_fill: u8,
-) -> (Block, u64) {
-    let next = next_block(node).await;
-    let tag = coinbase_tag(operator, "Regtest 1.0", chain_line.as_bytes());
-    let tag_push: &PushBytes = tag.as_slice().try_into().unwrap();
-    let commitment_output = TxOut {
-        value: Amount::ZERO,
-        script_pubkey: Builder::new()
-            .push_opcode(OP_RETURN)
-            .push_slice([commitment_fill; 32])
-            .into_script(),
-    };
-    let coinbase = Transaction {
-        version: Version::TWO,
-        lock_time: LockTime::ZERO,
-        input: vec![TxIn {
-            previous_output: OutPoint::null(),
-            script_sig: Builder::new()
-                .push_int(next.height as i64)
-                .push_slice(tag_push)
-                .into_script(),
-            sequence: Sequence::MAX,
-            witness: Witness::new(),
-        }],
-        output: vec![
-            MergeMiningCommitment::empty().output(),
-            TxOut {
-                value: Amount::from_sat(next.coinbase_value),
-                script_pubkey: burn_script(),
-            },
-            commitment_output,
-        ],
-    };
-    let block = submit_block(node, &next, coinbase, Vec::new()).await;
-    (block, next.height)
-}
-
-async fn mine_ordinary_block(node: &BitcoindRpcClient, label: &[u8]) -> (Block, u64) {
-    let next = next_block(node).await;
-    let label_push: &PushBytes = label.try_into().unwrap();
-    let coinbase = Transaction {
-        version: Version::TWO,
-        lock_time: LockTime::ZERO,
-        input: vec![TxIn {
-            previous_output: OutPoint::null(),
-            script_sig: Builder::new()
-                .push_int(next.height as i64)
-                .push_slice(label_push)
-                .into_script(),
-            sequence: Sequence::MAX,
-            witness: Witness::new(),
-        }],
-        output: vec![TxOut {
-            value: Amount::from_sat(next.coinbase_value),
-            script_pubkey: burn_script(),
-        }],
-    };
-    let block = submit_block(node, &next, coinbase, Vec::new()).await;
-    (block, next.height)
-}
-
-fn found_entry(block: &Block, height: u64, share_fill: u8) -> FoundBlock {
-    FoundBlock {
-        bitcoin_height: height,
-        bitcoin_blockhash: block.block_hash(),
-        share_blockhash: BlockHash::from_byte_array([share_fill; 32]),
-        bitcoin_time: block.header.time,
-        miner_bitcoin_address: "bchreg:hidden-fork-attack-test".to_string(),
-        effort: None,
     }
 }
 
@@ -303,23 +221,14 @@ async fn node_regtest_hidden_fork_attack_before_and_after_defenses() {
     );
     assert_eq!(alarm_status.stage, UnknownPoolBlockStage::UnseenShareChain);
     assert_eq!(alarm_status.counts.same_line, 2);
-    assert!(
-        alarm_status
-            .blocks
-            .iter()
-            .any(|entry| entry.bitcoin_blockhash == attacker_bch_one.block_hash())
+    assert_eq!(alarm_status.blocks.len(), 2);
+    assert_eq!(
+        alarm_status.blocks[0].bitcoin_blockhash,
+        attacker_bch_two.block_hash()
     );
-    assert!(
-        alarm_status
-            .blocks
-            .iter()
-            .any(|entry| entry.bitcoin_blockhash == attacker_bch_two.block_hash())
-    );
-    assert!(
-        !alarm_status
-            .blocks
-            .iter()
-            .any(|entry| entry.bitcoin_blockhash == honest_bch_one.block_hash())
+    assert_eq!(
+        alarm_status.blocks[1].bitcoin_blockhash,
+        attacker_bch_one.block_hash()
     );
     drop(watcher);
     watch_node.close().await;
@@ -363,14 +272,34 @@ async fn node_regtest_hidden_fork_attack_before_and_after_defenses() {
     );
     unprotected_new.close().await;
 
+    let offline_prefix = build_regtest_branch(base_time, &genesis, 1, 7, 0x7000, &honest_blocks);
+    let offline_split = offline_prefix.last().unwrap();
+    let offline_h8 = build_regtest_share(offline_split, &honest_blocks[2], 0x7008, base_time + 80);
+    let offline_honest_tail =
+        build_regtest_branch(base_time, &offline_h8, 9, 14, 0x7000, &honest_blocks);
+    let offline_attacker =
+        build_regtest_branch(base_time, offline_split, 8, 15, 0x8000, &attacker_blocks);
+    let offline_honest_tip = offline_honest_tail.last().unwrap().block_hash();
+    let offline_attacker_tip = offline_attacker.last().unwrap().block_hash();
+    let offline_attacker_hashes: Vec<_> = offline_attacker
+        .iter()
+        .map(ShareBlock::block_hash)
+        .collect();
+
     let unprotected_offline =
         RegtestShareNode::open(&genesis, None, Vec::new(), Some(behind_now)).await;
-    confirm_shares(&unprotected_offline.handle, slice::from_ref(&split)).await;
-    confirm_shares(&unprotected_offline.handle, honest_h8).await;
-    confirm_shares(&unprotected_offline.handle, &attacker).await;
+    confirm_shares(&unprotected_offline.handle, &offline_prefix).await;
+    confirm_shares(&unprotected_offline.handle, slice::from_ref(&offline_h8)).await;
+    assert!(!unprotected_offline.store.is_confirmed_tip_current());
+    assert_eq!(
+        unprotected_offline.handle.get_tip_height().unwrap(),
+        Some(8)
+    );
+    confirm_shares(&unprotected_offline.handle, &offline_honest_tail).await;
+    confirm_shares(&unprotected_offline.handle, &offline_attacker).await;
     assert_eq!(
         unprotected_offline.handle.get_chain_tip().unwrap(),
-        attacker_tip
+        offline_attacker_tip
     );
     unprotected_offline.close().await;
 
@@ -406,6 +335,22 @@ async fn node_regtest_hidden_fork_attack_before_and_after_defenses() {
             .header_sync_refusal(&attacker_hashes, false),
         HeaderSyncRefusal::BranchRefused
     );
+    assert_ne!(
+        trusted_new
+            .handle
+            .get_block_metadata(&attacker[2].block_hash())
+            .unwrap()
+            .status,
+        Status::Invalid
+    );
+    assert_ne!(
+        trusted_new
+            .handle
+            .get_block_metadata(&attacker[7].block_hash())
+            .unwrap()
+            .status,
+        Status::Invalid
+    );
     confirm_shares(&trusted_new.handle, honest_h8).await;
     assert_eq!(trusted_new.handle.get_chain_tip().unwrap(), honest_h8_hash);
     assert_eq!(
@@ -414,20 +359,47 @@ async fn node_regtest_hidden_fork_attack_before_and_after_defenses() {
     );
     trusted_new.close().await;
 
+    let offline_checkpoint = &offline_honest_tail[2]; // height 11
+    let offline_trusted = vec![TrustedShare {
+        height: 11,
+        hash: offline_checkpoint.block_hash(),
+        source: TrustedShareSource::Config,
+        time: Some(u64::from(offline_checkpoint.header.time)),
+    }];
+
     let trusted_offline =
-        RegtestShareNode::open(&genesis, None, trusted.clone(), Some(behind_now)).await;
-    confirm_shares(&trusted_offline.handle, slice::from_ref(&split)).await;
-    confirm_shares(&trusted_offline.handle, &attacker).await;
+        RegtestShareNode::open(&genesis, None, offline_trusted, Some(behind_now)).await;
+    confirm_shares(&trusted_offline.handle, &offline_prefix).await;
+    confirm_shares(&trusted_offline.handle, slice::from_ref(&offline_h8)).await;
+    assert!(!trusted_offline.store.is_confirmed_tip_current());
+    assert_eq!(trusted_offline.handle.get_tip_height().unwrap(), Some(8));
+    confirm_shares(&trusted_offline.handle, &offline_attacker).await;
     assert_eq!(
         trusted_offline
             .handle
-            .header_sync_refusal(&attacker_hashes, false),
+            .header_sync_refusal(&offline_attacker_hashes, false),
         HeaderSyncRefusal::BranchRefused
     );
-    confirm_shares(&trusted_offline.handle, honest_h8).await;
+    assert_ne!(
+        trusted_offline
+            .handle
+            .get_block_metadata(&offline_attacker[3].block_hash())
+            .unwrap()
+            .status,
+        Status::Invalid
+    );
+    assert_ne!(
+        trusted_offline
+            .handle
+            .get_block_metadata(&offline_attacker[7].block_hash())
+            .unwrap()
+            .status,
+        Status::Invalid
+    );
+    confirm_shares(&trusted_offline.handle, &offline_honest_tail).await;
     assert_eq!(
         trusted_offline.handle.get_chain_tip().unwrap(),
-        honest_h8_hash
+        offline_honest_tip
     );
     trusted_offline.close().await;
 
@@ -440,6 +412,22 @@ async fn node_regtest_hidden_fork_attack_before_and_after_defenses() {
             .handle
             .header_sync_refusal(&attacker_hashes, false),
         HeaderSyncRefusal::BranchRefused
+    );
+    assert_ne!(
+        trusted_young
+            .handle
+            .get_block_metadata(&attacker[2].block_hash())
+            .unwrap()
+            .status,
+        Status::Invalid
+    );
+    assert_ne!(
+        trusted_young
+            .handle
+            .get_block_metadata(&attacker[7].block_hash())
+            .unwrap()
+            .status,
+        Status::Invalid
     );
     assert_eq!(
         trusted_young.handle.get_chain_tip().unwrap(),
@@ -483,14 +471,18 @@ async fn node_regtest_hidden_fork_attack_before_and_after_defenses() {
 
     let stopped_offline =
         RegtestShareNode::open(&genesis, Some(ATTACK_DEPTHS), Vec::new(), Some(behind_now)).await;
-    confirm_shares(&stopped_offline.handle, slice::from_ref(&split)).await;
-    confirm_shares(&stopped_offline.handle, honest_h8).await;
-    send_headers(&stopped_offline.handle, &attacker).await;
+    confirm_shares(&stopped_offline.handle, &offline_prefix).await;
+    confirm_shares(&stopped_offline.handle, slice::from_ref(&offline_h8)).await;
+    assert!(!stopped_offline.store.is_confirmed_tip_current());
+    assert_eq!(stopped_offline.store.reorg_floor().unwrap(), 2);
+    send_headers(&stopped_offline.handle, &offline_honest_tail).await;
+    send_headers(&stopped_offline.handle, &offline_attacker).await;
     assert!(stopped_offline.handle.is_deep_split_stopped());
+    assert_eq!(stopped_offline.store.deep_split().unwrap().split_height, 7);
     assert_eq!(stopped_offline.handle.organise_block().await.unwrap(), None);
     assert_eq!(
         stopped_offline.handle.get_chain_tip().unwrap(),
-        honest_h8_hash
+        offline_h8.block_hash()
     );
     stopped_offline.close().await;
 

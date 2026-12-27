@@ -73,9 +73,10 @@ the hidden branch. Three defenses address this (#374):
 - **Unknown pool block alarm (#377):** watches the local Bitcoin Cash node
   for pool blocks whose share this node does not hold, and alarms from two
   unknown blocks within 14 days.
-- **Trusted share checkpoints (#378):** each release carries a recent
-  built-in share hash per network (the release workflow refuses one older
-  than 7 days), and operators can set `[network] trusted_share = "HEIGHT:HASH"`
+- **Trusted share checkpoints (#378):** chipnet releases carry a built-in
+  share hash (mainnet will add one after launch; scalenet and regtest have
+  `None`; the release workflow refuses a built-in hash older than 7 days),
+  and operators on any network can set `[network] trusted_share = "HEIGHT:HASH"`
   from a node they trust. It protects new nodes, old-tip nodes, and young
   chains without skipping validation.
 - **Deep-split stop (#379):** a node that is behind (`!is_current()`), sees
@@ -181,9 +182,11 @@ coinbase root instead of stalling a syncing node
 - List several `dial_peers`, and watch the peer count and the share chain
   tip in Grafana.
 - Keep the clock in sync.
-- Run a release younger than 14 days, or set `[network] trusted_share` from
-  a node you trust (`GET /trusted_share`), when starting a new node or
-  bringing back a node that was offline longer than 14 days. Watch the
+- Ensure the active trusted share is younger than 14 days when starting a
+  new node or bringing back a node that was offline longer than 14 days:
+  check `GET /trusted_share`, use a release younger than 7 days on networks
+  that carry a built-in hash (a release may ship a hash up to 7 days old),
+  or set `[network] trusted_share` from a node you trust. Watch the
   unknown-pool-block and deep-split banners on the dashboard.
 - Put a rate-limiting reverse proxy in front of a public API
   (`public_dashboard = true`); the Ansible nginx role does this. It also holds a

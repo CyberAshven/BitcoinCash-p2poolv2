@@ -75,7 +75,7 @@ fn open_current_store(path: &Path, nonce: u32) -> (ChainStoreHandle, Arc<Store>,
     (handle, store, writer)
 }
 
-async fn mine_pool_block(
+pub(crate) async fn mine_pool_block(
     node: &BitcoindRpcClient,
     operator: &str,
     chain_line: ShareChainId,
@@ -116,7 +116,7 @@ async fn mine_pool_block(
     (block, next.height)
 }
 
-async fn mine_ordinary_block(node: &BitcoindRpcClient, label: &[u8]) -> (Block, u64) {
+pub(crate) async fn mine_ordinary_block(node: &BitcoindRpcClient, label: &[u8]) -> (Block, u64) {
     let next = next_block(node).await;
     let label_push: &PushBytes = label.try_into().unwrap();
     let coinbase = Transaction {
@@ -140,7 +140,7 @@ async fn mine_ordinary_block(node: &BitcoindRpcClient, label: &[u8]) -> (Block, 
     (block, next.height)
 }
 
-fn found_entry(block: &Block, height: u64, share_fill: u8) -> FoundBlock {
+pub(crate) fn found_entry(block: &Block, height: u64, share_fill: u8) -> FoundBlock {
     FoundBlock {
         bitcoin_height: height,
         bitcoin_blockhash: block.block_hash(),

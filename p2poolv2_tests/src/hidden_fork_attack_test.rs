@@ -136,9 +136,9 @@ async fn send_headers(handle: &ChainStoreHandle, shares: &[ShareBlock]) {
     }
 }
 
-fn assert_stopped_status(status: &DeepSplitStatus) {
+fn assert_stopped_status(status: &DeepSplitStatus, expected_split_height: u32) {
     assert_eq!(status.stage, DeepSplitStage::Stopped);
-    assert_eq!(status.split_height, 1);
+    assert_eq!(status.split_height, expected_split_height);
     assert!(status.message.contains("trusted_share"));
     assert!(status.branches[0].height > 0);
     assert!(status.branches[1].height > 0);
@@ -180,17 +180,30 @@ async fn hidden_fork_without_protections_fools_new_node_offline_node_and_young_c
     assert!(new_node.store.deep_split().is_none());
     new_node.close().await;
 
-    //* Offline node: stale confirmed tip at h1, sees honest h2..h8 then a2..a9.
+    //* Offline node: stale confirmed tip at h8 (height 8 > max_reorg_depth = 6),
+    //* splits at h7, receives honest h9..h14 then heavier hidden a8..a15.
+    let offline_prefix = build_branch(base_time, &genesis, 1, 7, 0x3000);
+    let offline_split = offline_prefix.last().unwrap();
+    let offline_h8 = build_child(offline_split, 0x3008, base_time + 80);
+    let offline_honest_tail = build_branch(base_time, &offline_h8, 9, 14, 0x3000);
+    let offline_attacker = build_branch(base_time, offline_split, 8, 15, 0x4000);
+    let offline_honest_tip = offline_honest_tail.last().unwrap().block_hash();
+    let offline_attacker_tip = offline_attacker.last().unwrap().block_hash();
     let offline = TestNode::open(&genesis, None, Vec::new(), behind_now).await;
-    confirm_shares(&offline.handle, slice::from_ref(&split)).await;
+    confirm_shares(&offline.handle, &offline_prefix).await;
+    confirm_shares(&offline.handle, slice::from_ref(&offline_h8)).await;
     assert!(!offline.store.is_confirmed_tip_current());
-    confirm_shares(&offline.handle, &honest).await;
-    assert_eq!(offline.handle.get_chain_tip().unwrap(), honest_tip);
-    confirm_shares(&offline.handle, &attacker).await;
-    assert_eq!(offline.handle.get_chain_tip().unwrap(), attacker_tip);
+    assert_eq!(offline.handle.get_tip_height().unwrap(), Some(8));
+    confirm_shares(&offline.handle, &offline_honest_tail).await;
+    assert_eq!(offline.handle.get_chain_tip().unwrap(), offline_honest_tip);
+    confirm_shares(&offline.handle, &offline_attacker).await;
+    assert_eq!(
+        offline.handle.get_chain_tip().unwrap(),
+        offline_attacker_tip
+    );
     assert_eq!(
         offline.handle.get_mining_base().unwrap().blockhash,
-        attacker_tip
+        offline_attacker_tip
     );
     assert!(offline.store.deep_split().is_none());
     offline.close().await;
@@ -265,20 +278,58 @@ async fn trusted_share_step2_protects_new_node_offline_node_and_young_chain() {
     );
     new_node.close().await;
 
-    //* Offline node: stale confirmed tip at h1, attacker arrives then honest.
-    let offline = TestNode::open(&genesis, None, trusted.clone(), behind_now).await;
-    confirm_shares(&offline.handle, slice::from_ref(&split)).await;
+    //* Offline node: stale confirmed tip at h8 (height 8 > max_reorg_depth = 6),
+    //* checkpoint at h11, attacker a8..a15 arrives then honest h9..h14.
+    let offline_prefix = build_branch(base_time, &genesis, 1, 7, 0x3000);
+    let offline_split = offline_prefix.last().unwrap();
+    let offline_h8 = build_child(offline_split, 0x3008, base_time + 80);
+    let offline_honest_tail = build_branch(base_time, &offline_h8, 9, 14, 0x3000);
+    let offline_attacker = build_branch(base_time, offline_split, 8, 15, 0x4000);
+    let offline_checkpoint = &offline_honest_tail[2]; // height 11
+    let offline_honest_tip = offline_honest_tail.last().unwrap().block_hash();
+    let offline_attacker_hashes: Vec<_> = offline_attacker
+        .iter()
+        .map(ShareBlock::block_hash)
+        .collect();
+    let offline_trusted = vec![TrustedShare {
+        height: 11,
+        hash: offline_checkpoint.block_hash(),
+        source: TrustedShareSource::Config,
+        time: Some(u64::from(offline_checkpoint.header.time)),
+    }];
+    let offline = TestNode::open(&genesis, None, offline_trusted, behind_now).await;
+    confirm_shares(&offline.handle, &offline_prefix).await;
+    confirm_shares(&offline.handle, slice::from_ref(&offline_h8)).await;
     assert!(!offline.store.is_confirmed_tip_current());
-    confirm_shares(&offline.handle, &attacker).await;
+    assert_eq!(offline.handle.get_tip_height().unwrap(), Some(8));
+    confirm_shares(&offline.handle, &offline_attacker).await;
     assert_eq!(
-        offline.handle.header_sync_refusal(&attacker_hashes, false),
+        offline
+            .handle
+            .header_sync_refusal(&offline_attacker_hashes, false),
         HeaderSyncRefusal::BranchRefused
     );
-    confirm_shares(&offline.handle, &honest).await;
-    assert_eq!(offline.handle.get_chain_tip().unwrap(), honest_tip);
+    assert_ne!(
+        offline
+            .handle
+            .get_block_metadata(&offline_attacker[3].block_hash())
+            .unwrap()
+            .status,
+        Status::Invalid
+    );
+    assert_ne!(
+        offline
+            .handle
+            .get_block_metadata(&offline_attacker[7].block_hash())
+            .unwrap()
+            .status,
+        Status::Invalid
+    );
+    confirm_shares(&offline.handle, &offline_honest_tail).await;
+    assert_eq!(offline.handle.get_chain_tip().unwrap(), offline_honest_tip);
     assert_eq!(
         offline.handle.get_mining_base().unwrap().blockhash,
-        honest_tip
+        offline_honest_tip
     );
     offline.close().await;
 
@@ -292,6 +343,22 @@ async fn trusted_share_step2_protects_new_node_offline_node_and_young_chain() {
     assert_eq!(
         young.handle.header_sync_refusal(&attacker_hashes, false),
         HeaderSyncRefusal::BranchRefused
+    );
+    assert_ne!(
+        young
+            .handle
+            .get_block_metadata(&attacker[2].block_hash())
+            .unwrap()
+            .status,
+        Status::Invalid
+    );
+    assert_ne!(
+        young
+            .handle
+            .get_block_metadata(&attacker[7].block_hash())
+            .unwrap()
+            .status,
+        Status::Invalid
     );
     assert_eq!(young.handle.get_chain_tip().unwrap(), honest_tip);
     assert_eq!(
@@ -329,7 +396,7 @@ async fn deep_split_stop_step3_stops_new_and_offline_nodes_and_protects_running_
     send_headers(&new_honest_first.handle, &attacker).await;
     assert!(new_honest_first.handle.is_deep_split_stopped());
     let status = new_honest_first.store.deep_split().unwrap();
-    assert_stopped_status(&status);
+    assert_stopped_status(&status, 1);
     assert_eq!(status.split_hash, split.block_hash().to_string());
     assert_eq!(
         new_honest_first
@@ -360,7 +427,7 @@ async fn deep_split_stop_step3_stops_new_and_offline_nodes_and_protects_running_
     send_headers(&new_attacker_first.handle, honest_h8).await;
     assert!(new_attacker_first.handle.is_deep_split_stopped());
     let status = new_attacker_first.store.deep_split().unwrap();
-    assert_stopped_status(&status);
+    assert_stopped_status(&status, 1);
     assert_eq!(
         new_attacker_first
             .handle
@@ -369,16 +436,32 @@ async fn deep_split_stop_step3_stops_new_and_offline_nodes_and_protects_running_
     );
     new_attacker_first.close().await;
 
-    //* Offline node: stale confirmed tip at h1, sees honest h2..h8 then a2..a9.
+    //* Offline node: stale confirmed tip at h8 (`reorg_floor == 2 <= split 7`),
+    //* sees honest h9..h14 headers then competing heavier a8..a15 headers.
+    let offline_prefix = build_branch(base_time, &genesis, 1, 7, 0x3000);
+    let offline_split = offline_prefix.last().unwrap();
+    let offline_h8 = build_child(offline_split, 0x3008, base_time + 80);
+    let offline_honest_tail = build_branch(base_time, &offline_h8, 9, 14, 0x3000);
+    let offline_attacker = build_branch(base_time, offline_split, 8, 15, 0x4000);
     let offline = TestNode::open(&genesis, Some(ATTACK_DEPTHS), Vec::new(), behind_now).await;
-    confirm_shares(&offline.handle, slice::from_ref(&split)).await;
+    confirm_shares(&offline.handle, &offline_prefix).await;
+    confirm_shares(&offline.handle, slice::from_ref(&offline_h8)).await;
     assert!(!offline.store.is_confirmed_tip_current());
-    confirm_shares(&offline.handle, honest_h8).await;
-    send_headers(&offline.handle, &attacker).await;
+    assert_eq!(offline.store.reorg_floor().unwrap(), 2);
+    send_headers(&offline.handle, &offline_honest_tail).await;
+    send_headers(&offline.handle, &offline_attacker).await;
     assert!(offline.handle.is_deep_split_stopped());
-    assert_stopped_status(&offline.store.deep_split().unwrap());
+    let offline_status = offline.store.deep_split().unwrap();
+    assert_stopped_status(&offline_status, 7);
+    assert_eq!(
+        offline_status.split_hash,
+        offline_split.block_hash().to_string()
+    );
     assert_eq!(offline.handle.organise_block().await.unwrap(), None);
-    assert_eq!(offline.handle.get_chain_tip().unwrap(), honest_h8_hash);
+    assert_eq!(
+        offline.handle.get_chain_tip().unwrap(),
+        offline_h8.block_hash()
+    );
     offline.close().await;
 
     //* Running node: current confirmed tip at h8 (`reorg_floor == 2 > 1`).
