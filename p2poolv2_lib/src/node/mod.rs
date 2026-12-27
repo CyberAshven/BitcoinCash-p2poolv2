@@ -151,6 +151,12 @@ pub enum SwarmSend<C> {
     I2pServiceUp(Multiaddr),
     /// The session at this address closed: stop advertising it.
     I2pServiceDown(Multiaddr),
+    /// A peer sent a header batch whose branch was refused (trusted share or
+    /// reorg floor): stop paging it and ask another peer when behind.
+    PeerBranchRefused(PeerId),
+    /// A deep share-chain split stopped this node from choosing a chain:
+    /// withdraw mining work immediately and pause sync retries.
+    DeepSplitStopped,
 }
 
 use connection_tracker::{BlockedIps, ConnectionAction, ConnectionTracker, PING_FAILURE_THRESHOLD};

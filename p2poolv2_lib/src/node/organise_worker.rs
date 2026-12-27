@@ -235,6 +235,8 @@ pub struct OrganiseWorker {
     /// The block receiver, told which shares a payout check or the payout
     /// window lacks. `None` tells nobody.
     block_receiver: Option<BlockReceiverHandle>,
+    /// Whether `NotifyCmd::Withdraw` has already been sent for a deep split.
+    deep_split_withdrawn: bool,
 }
 
 /// Validation state of a block's parent, deciding how the block is handled.
@@ -310,6 +312,7 @@ impl OrganiseWorker {
             pending_blocks: PendingBuffer::new(BufferLimits::default()),
             depths: ChainDepths::BITCOIN,
             block_receiver: None,
+            deep_split_withdrawn: false,
         }
     }
 
@@ -1118,6 +1121,15 @@ impl OrganiseWorker {
     /// Run after each organise event. A failed mining base read is logged and
     /// skipped; the next event retries.
     async fn notify_if_mining_base_moved(&mut self) {
+        if crate::node::trusted_share::is_deep_split_stopped() {
+            if !self.deep_split_withdrawn {
+                self.deep_split_withdrawn = true;
+                if self.notify_tx.send(NotifyCmd::Withdraw).await.is_err() {
+                    error!("Notify channel closed. Cannot withdraw mining work on deep split.");
+                }
+            }
+            return;
+        }
         let mining_base = match self.chain_store_handle.get_mining_base() {
             Ok(mining_base) => mining_base.blockhash,
             Err(error) => {

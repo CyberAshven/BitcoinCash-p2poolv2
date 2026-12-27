@@ -22,6 +22,11 @@ impl Store {
         &self,
         batch: &mut rocksdb::WriteBatch,
     ) -> Result<Option<Height>, StoreError> {
+        if self.is_deep_split_stopped() {
+            debug!("Stopping organise_block: node is paused on a deep share-chain split");
+            return Ok(None);
+        }
+
         let top_confirmed = self.get_top_confirmed().map_err(|_| {
             StoreError::Database("organise_block called without a genesis block".into())
         })?;

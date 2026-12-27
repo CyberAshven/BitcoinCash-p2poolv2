@@ -70,12 +70,13 @@ use crate::shares::weak_pool::{
 };
 use crate::stratum::emission::EmissionReceiver;
 use crate::stratum::work::coinbase_tag::ShareChainId;
-use crate::stratum::work::notify::NotifySender;
+use crate::stratum::work::notify::{NotifyCmd, NotifySender};
 use bitcoin::BlockHash;
 use bitcoindrpc::BitcoindRpcClient;
 use libp2p::PeerId;
 use libp2p::futures::StreamExt;
 use libp2p::request_response::ResponseChannel;
+use libp2p::swarm::SwarmEvent;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::ops::ControlFlow;
@@ -615,6 +616,14 @@ struct NodeActor {
     /// different peer. Starts at the local peer id, so nodes sharing the same
     /// peers begin their rotation at different peers.
     last_sync_retry_peer: PeerId,
+    /// Notifier channel used to withdraw mining work at once when a deep
+    /// share-chain split stops this node.
+    notify_tx: NotifySender,
+    /// Peers whose header batch was refused (trusted share or reorg floor),
+    /// cleared when the peer disconnects.
+    refused_branch_peers: HashSet<PeerId>,
+    /// Whether `NotifyCmd::Withdraw` has already been sent for a deep split.
+    deep_split_withdrawn: bool,
 }
 
 /// The next weak share to relay, or never when there is no relay.
@@ -789,7 +798,7 @@ impl NodeActor {
             validation_tx_for_organise,
             chain_store_handle.clone(),
             monitoring_event_sender,
-            notify_tx,
+            notify_tx.clone(),
             metrics.clone(),
             pplns_window.clone(),
             share_validator.clone(),
@@ -990,6 +999,9 @@ impl NodeActor {
                 weak_share_relay,
                 pending_weak_announcements: PendingWeakAnnouncements::new(),
                 last_sync_retry_peer: local_peer_id,
+                notify_tx,
+                refused_branch_peers: HashSet::with_capacity(16),
+                deep_split_withdrawn: false,
             },
             stopping_rx,
         ))
@@ -1067,6 +1079,30 @@ impl NodeActor {
             tokio::select! {
                 buf = self.node.swarm_rx.recv() => {
                     match buf {
+                        Some(SwarmSend::PeerBranchRefused(peer_id)) => {
+                            self.refused_branch_peers.insert(peer_id);
+                            if !self.chain_store_handle.is_current()
+                                && !self.chain_store_handle.is_deep_split_stopped()
+                            {
+                                self.request_headers_from_next_peer(&mut sync_retry_interval);
+                            }
+                        }
+                        Some(SwarmSend::DeepSplitStopped) => {
+                            if !self.deep_split_withdrawn {
+                                self.deep_split_withdrawn = true;
+                                let _ = self.notify_tx.send(NotifyCmd::Withdraw).await;
+                            }
+                        }
+                        Some(
+                            SwarmSend::Request(peer_id, Message::GetShareHeaders(_))
+                            | SwarmSend::RequestConnected(peer_id, Message::GetShareHeaders(_)),
+                        ) if self.chain_store_handle.is_deep_split_stopped()
+                            || self.refused_branch_peers.contains(&peer_id) =>
+                        {
+                            debug!(
+                                "Skipping getheaders to peer {peer_id}: branch refused or deep split stopped"
+                            );
+                        }
                         Some(msg) => {
                             // The sync-retry interval lives in this scope, so the
                             // reset stays here rather than in the handler.
@@ -1082,6 +1118,14 @@ impl NodeActor {
                     }
                 },
                 event = self.node.swarm.select_next_some() => {
+                    if let SwarmEvent::ConnectionClosed {
+                        peer_id,
+                        num_established: 0,
+                        ..
+                    } = &event
+                    {
+                        self.refused_branch_peers.remove(peer_id);
+                    }
                     if let Err(e) = self.node.handle_swarm_event(event) {
                         error!("Error handling swarm event: {e}");
                     }
@@ -1111,7 +1155,9 @@ impl NodeActor {
                     self.node.close_finished_lookups();
                     self.node.dial_toward_outgoing_target();
                 }
-                _ = sync_retry_interval.tick(), if !self.chain_store_handle.is_current() => {
+                _ = sync_retry_interval.tick(),
+                    if !self.chain_store_handle.is_current()
+                        && !self.chain_store_handle.is_deep_split_stopped() => {
                     self.on_sync_retry_tick();
                 }
                 _ = kademlia_bootstrap_interval.tick() => {
@@ -1314,6 +1360,7 @@ impl NodeActor {
             SwarmSend::OnionServiceDown(address) => self.node.onion_service_down(&address),
             SwarmSend::I2pServiceUp(address) => self.node.i2p_service_up(address),
             SwarmSend::I2pServiceDown(address) => self.node.i2p_service_down(&address),
+            SwarmSend::PeerBranchRefused(_) | SwarmSend::DeepSplitStopped => {}
         }
     }
 
@@ -1448,7 +1495,11 @@ impl NodeActor {
         }
 
         let peers = self.node.share_chain_peers();
-        if let Some(peer_id) = next_sync_retry_peer(&peers, self.last_sync_retry_peer) {
+        if let Some(peer_id) = next_sync_retry_peer_excluding(
+            &peers,
+            &self.refused_branch_peers,
+            self.last_sync_retry_peer,
+        ) {
             info!("Chain tip stale, sending getheaders to peer {peer_id}");
             match build_getheaders_message(&self.chain_store_handle, 0) {
                 Ok(getheaders_request) => {
@@ -1457,6 +1508,28 @@ impl NodeActor {
                 }
                 Err(error) => error!("Sync retry: failed to build getheaders: {error}"),
             }
+        }
+    }
+
+    /// Ask the next non-refused peer for headers immediately after another
+    /// peer's branch was refused, resetting the retry timer when sent.
+    fn request_headers_from_next_peer(&mut self, sync_retry_interval: &mut tokio::time::Interval) {
+        let peers = self.node.share_chain_peers();
+        let Some(peer_id) = next_sync_retry_peer_excluding(
+            &peers,
+            &self.refused_branch_peers,
+            self.last_sync_retry_peer,
+        ) else {
+            return;
+        };
+        match build_getheaders_message(&self.chain_store_handle, 0) {
+            Ok(getheaders_request) => {
+                info!("Peer branch refused, sending getheaders to peer {peer_id}");
+                self.node.swarm.send_request(&peer_id, getheaders_request);
+                self.last_sync_retry_peer = peer_id;
+                sync_retry_interval.reset();
+            }
+            Err(error) => error!("Peer switch after refusal: failed to build getheaders: {error}"),
         }
     }
 }
@@ -1491,6 +1564,21 @@ fn next_sync_retry_peer(peers: &[PeerId], last: PeerId) -> Option<PeerId> {
         .min()
         .or_else(|| peers.iter().min())
         .copied()
+}
+
+/// Select the next connected peer for header sync while skipping peers whose
+/// branch was refused.
+fn next_sync_retry_peer_excluding(
+    peers: &[PeerId],
+    refused: &HashSet<PeerId>,
+    last: PeerId,
+) -> Option<PeerId> {
+    let eligible: Vec<PeerId> = peers
+        .iter()
+        .filter(|peer| !refused.contains(*peer))
+        .copied()
+        .collect();
+    next_sync_retry_peer(&eligible, last)
 }
 
 #[cfg(test)]

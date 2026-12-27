@@ -566,6 +566,33 @@ fn publish_prepared_notify(
     context: &mut NotifyContext,
     template_tx: &watch::Sender<Option<Arc<PreparedNotifyParams>>>,
 ) -> Result<bool, WorkError> {
+    publish_prepared_notify_checked(
+        template,
+        clean_jobs,
+        context,
+        template_tx,
+        crate::node::trusted_share::is_deep_split_stopped(),
+    )
+}
+
+fn publish_prepared_notify_checked(
+    template: &Arc<BlockTemplate>,
+    clean_jobs: bool,
+    context: &mut NotifyContext,
+    template_tx: &watch::Sender<Option<Arc<PreparedNotifyParams>>>,
+    deep_split_stopped: bool,
+) -> Result<bool, WorkError> {
+    if deep_split_stopped {
+        warn!(
+            "Withdrawing mining work at height {}: paused after a deep share-chain split; set [network] trusted_share and restart",
+            template.height
+        );
+        context.pool_transactions.clear_prepared();
+        template_tx.send(None).map_err(|_| WorkError {
+            message: "All template receivers dropped".to_string(),
+        })?;
+        return Ok(false);
+    }
     let prepared = match build_prepared_notify(template, clean_jobs, context) {
         Ok(prepared) => {
             let prepared = Arc::new(prepared);
@@ -727,7 +754,21 @@ pub async fn start_notify(
                 }
             }
             NotifyCmd::Withdraw => {
-                if latest_template.take().is_some() {
+                let deep_split_stopped = crate::node::trusted_share::is_deep_split_stopped();
+                let had_template = latest_template.take().is_some();
+                if deep_split_stopped && (work_available || had_template) {
+                    warn!(
+                        "Withdrawing mining work: paused after a deep share-chain split; set [network] trusted_share and restart"
+                    );
+                    notify_context.pool_transactions.clear_prepared();
+                    if template_tx.send(None).is_err() {
+                        error!(
+                            "Failed to withdraw work, shutting down: all template receivers dropped"
+                        );
+                        return;
+                    }
+                    work_available = false;
+                } else if had_template {
                     warn!(
                         "Withdrawing mining work: no template for {} seconds; waiting for one",
                         LOST_CONTACT_AFTER.as_secs()
@@ -766,6 +807,7 @@ mod tests {
     use crate::stratum::work::prepared_notify::build_notify_from_prepared;
     use crate::stratum::work::prepared_notify::insert_miner_job;
     use crate::stratum::work::tracker::start_tracker_actor;
+    use crate::test_utils::TestShareBlockBuilder;
     use crate::test_utils::genesis_for_tests;
     use crate::test_utils::make_test_share_address;
     use crate::test_utils::test_share_chain_id;
@@ -2393,5 +2435,46 @@ mod tests {
                 desired_version: 2,
             }
         );
+    }
+
+    #[tokio::test]
+    async fn publish_prepared_notify_withdraws_when_deep_split_stopped() {
+        let genesis = TestShareBlockBuilder::new().build();
+        let config = StratumConfig::new_for_test_default().parse().unwrap();
+        let tracker = start_tracker_actor();
+        let pool_transactions = PoolTransactionCache::new();
+        let mut context = NotifyContext {
+            chain_store_handle: ChainStoreHandle::default(),
+            config,
+            coinbase_tag: NodeCoinbaseTag::new("", "", test_share_chain_id()),
+            pool_difficulty: pool_difficulty::PoolDifficulty::new(
+                genesis.header.bits,
+                genesis.header.time,
+                0,
+            ),
+            payout: Box::new(MockPayoutDistribution::default()),
+            pool_transactions,
+            share_transaction_pool: None,
+            tracker,
+            merge_tokens: None,
+            weak_pool: None,
+        };
+        let template: BlockTemplate = serde_json::from_str(include_str!(
+            "../../../../bitcoindrpc/test_data/bchn-regtest-template.json"
+        ))
+        .unwrap();
+        let (template_tx, template_rx) = watch::channel(None);
+
+        let published = publish_prepared_notify_checked(
+            &Arc::new(template),
+            true,
+            &mut context,
+            &template_tx,
+            true,
+        )
+        .unwrap();
+
+        assert!(!published);
+        assert!(template_rx.borrow().is_none());
     }
 }

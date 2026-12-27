@@ -25,7 +25,7 @@ use maud::{DOCTYPE, Html, html};
 use out_of_band::ExtraFees;
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
-use p2poolv2_lib::node::trusted_share::{self, ShareToCopy};
+use p2poolv2_lib::node::trusted_share::{self, DeepSplitStage, DeepSplitStatus, ShareToCopy};
 use p2poolv2_lib::node::unknown_pool_blocks::{UnknownPoolBlockStage, UnknownPoolBlockStatus};
 use p2poolv2_lib::node::upgrade_watch::{UpgradeStage, UpgradeStatus};
 use p2poolv2_lib::shares::weak::WEAK_RATIO_UNIT;
@@ -1214,7 +1214,10 @@ pub(crate) fn layout(
                     @if let Some(banner) = unknown_pool_blocks_banner(&p2poolv2_lib::node::unknown_pool_blocks::current()) {
                         (banner)
                     }
-                    @if let Some(banner) = trusted_share_banner(trusted_share::current_warning().as_deref()) {
+                    @if let Some(banner) = trusted_share_banner(
+                        trusted_share::current_warning().as_deref(),
+                        trusted_share::current_deep_split().as_ref(),
+                    ) {
                         (banner)
                     }
                     @if !trail.is_empty() {
@@ -1283,10 +1286,55 @@ pub(crate) fn unknown_pool_blocks_banner(status: &UnknownPoolBlockStatus) -> Opt
     })
 }
 
-/// The stale trusted share notice at the top of every page when the node is
-/// behind and its newest trusted share is older than 14 days
-/// (`p2poolv2_lib::node::trusted_share`); `None` otherwise.
-pub(crate) fn trusted_share_banner(warning: Option<&str>) -> Option<Html> {
+/// The trusted share banner at the top of every page.
+///
+/// A deep share-chain split (paused while behind, or refused on a running
+/// node) takes precedence and renders as an urgent alert with height, work,
+/// work since the split, and time of both tips. Otherwise, a stale trusted
+/// share while behind renders as a quiet notice.
+pub(crate) fn trusted_share_banner(
+    warning: Option<&str>,
+    deep_split: Option<&DeepSplitStatus>,
+) -> Option<Html> {
+    if let Some(split) = deep_split {
+        let heading = match split.stage {
+            DeepSplitStage::Stopped => "Share-chain split: mining paused. ",
+            DeepSplitStage::Refused => "Deep share-chain fork refused. ",
+        };
+        let action = match split.stage {
+            DeepSplitStage::Stopped => {
+                "Mining work is paused until you set trusted_share = \"HEIGHT:HASH\" under \
+                 [network] using a share from a node run by somebody you trust, then restart."
+            }
+            DeepSplitStage::Refused => {
+                "This node kept its own chain. If you know the other branch is right, set \
+                 trusted_share = \"HEIGHT:HASH\" under [network] using a share from a node run \
+                 by somebody you trust, then restart."
+            }
+        };
+        return Some(html! {
+            div.upgrade-banner.urgent role="alert" {
+                strong { (heading) }
+                "Split at height " (fmt_count(u64::from(split.split_height))) " ("
+                code { (split.split_hash) } "). "
+                (action)
+                @for branch in &split.branches {
+                    br;
+                    strong {
+                        (if branch.on_this_node { "This node: " } else { "Competing branch: " })
+                    }
+                    "height " (fmt_count(u64::from(branch.height)))
+                    ", work " (branch.work)
+                    " (" (branch.work_since_split) " since split), "
+                    (branch.time.map(fmt_utc).unwrap_or_else(|| "unknown time".to_string()))
+                    ", "
+                    code { (branch.hash) }
+                }
+                " "
+                a href="/trusted_share" { "Details" }
+            }
+        });
+    }
     let message = warning?;
     Some(html! {
         div.upgrade-banner.notice role="status" {
@@ -3529,10 +3577,11 @@ mod tests {
 
     #[test]
     fn trusted_share_banner_renders_notice_only_when_warning_present() {
-        assert!(trusted_share_banner(None).is_none());
-        let banner = trusted_share_banner(Some(
-            "This node is behind and its newest trusted share (height 100) is 20 days old.",
-        ))
+        assert!(trusted_share_banner(None, None).is_none());
+        let banner = trusted_share_banner(
+            Some("This node is behind and its newest trusted share (height 100) is 20 days old."),
+            None,
+        )
         .unwrap()
         .into_string();
         assert!(banner.contains("upgrade-banner notice"));
@@ -3540,6 +3589,63 @@ mod tests {
         assert!(banner.contains("Trusted share is older than 14 days."));
         assert!(banner.contains("height 100"));
         assert!(banner.contains(r#"href="/trusted_share""#));
+    }
+
+    #[test]
+    fn trusted_share_banner_renders_urgent_deep_split_variants() {
+        let stopped = DeepSplitStatus {
+            stage: DeepSplitStage::Stopped,
+            split_height: 100,
+            split_hash: "aa".repeat(32),
+            branches: [
+                p2poolv2_lib::node::trusted_share::SplitBranchTip {
+                    hash: "bb".repeat(32),
+                    height: 200,
+                    work: "1000".to_string(),
+                    work_since_split: "600".to_string(),
+                    time: Some(1_798_284_596),
+                    on_this_node: true,
+                },
+                p2poolv2_lib::node::trusted_share::SplitBranchTip {
+                    hash: "cc".repeat(32),
+                    height: 195,
+                    work: "900".to_string(),
+                    work_since_split: "500".to_string(),
+                    time: Some(1_798_284_500),
+                    on_this_node: false,
+                },
+            ],
+            message: "Deep split paused mining.".to_string(),
+        };
+        let stopped_html = trusted_share_banner(Some("stale"), Some(&stopped))
+            .unwrap()
+            .into_string();
+        assert!(stopped_html.contains("upgrade-banner urgent"));
+        assert!(stopped_html.contains(r#"role="alert""#));
+        assert!(stopped_html.contains("Share-chain split: mining paused."));
+        assert!(stopped_html.contains("This node:"));
+        assert!(stopped_html.contains("Competing branch:"));
+        assert!(stopped_html.contains("200"));
+        assert!(stopped_html.contains("1,000") || stopped_html.contains("1000"));
+        assert!(stopped_html.contains("600"));
+        assert!(stopped_html.contains("195"));
+        assert!(stopped_html.contains("900"));
+        assert!(stopped_html.contains("500"));
+        assert!(stopped_html.contains("trusted_share"));
+        assert!(stopped_html.contains(r#"href="/trusted_share""#));
+
+        let refused = DeepSplitStatus {
+            stage: DeepSplitStage::Refused,
+            ..stopped
+        };
+        let refused_html = trusted_share_banner(None, Some(&refused))
+            .unwrap()
+            .into_string();
+        assert!(refused_html.contains("upgrade-banner urgent"));
+        assert!(refused_html.contains(r#"role="alert""#));
+        assert!(refused_html.contains("Deep share-chain fork refused."));
+        assert!(refused_html.contains("trusted_share"));
+        assert!(refused_html.contains(r#"href="/trusted_share""#));
     }
 
     #[test]

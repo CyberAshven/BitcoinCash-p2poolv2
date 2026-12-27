@@ -25,6 +25,7 @@ use crate::shares::share_block::{
     MIN_CUMULATIVE_CHAIN_WORK_MULTIPLIER, ShareHeader, is_terminal_blockhash,
 };
 use crate::shares::validation::{MTP_WINDOW, ShareValidator, ValidationError, stored_parent_band};
+use crate::store::HeaderSyncRefusal;
 use crate::store::block_tx_metadata::BlockMetadata;
 use crate::store::writer::StoreError;
 use bitcoin::hashes::Hash;
@@ -280,8 +281,24 @@ pub async fn handle_share_headers<C: Send + Sync>(
         .await?;
     match organise_headers(peer_id, share_headers, &chain_store_handle, share_validator).await {
         Ok(candidate_changed) => {
-            if candidate_changed {
+            let mut batch_hashes = Vec::with_capacity(share_headers.len());
+            batch_hashes.extend(share_headers.iter().map(ShareHeader::block_hash));
+            let refusal = chain_store_handle.header_sync_refusal(&batch_hashes, candidate_changed);
+            if candidate_changed && refusal != HeaderSyncRefusal::DeepSplitStopped {
                 candidate_changed_signal.notify_one();
+            }
+            match refusal {
+                HeaderSyncRefusal::DeepSplitStopped => {
+                    warn!("Stopping header sync from peer {peer_id}: deep share-chain split");
+                    let _ = swarm_tx.send(SwarmSend::DeepSplitStopped).await;
+                    return Ok(());
+                }
+                HeaderSyncRefusal::BranchRefused => {
+                    debug!("Stopping header paging from peer {peer_id}: its branch was refused");
+                    let _ = swarm_tx.send(SwarmSend::PeerBranchRefused(peer_id)).await;
+                    return Ok(());
+                }
+                HeaderSyncRefusal::None => {}
             }
         }
         Err(stopped) => {

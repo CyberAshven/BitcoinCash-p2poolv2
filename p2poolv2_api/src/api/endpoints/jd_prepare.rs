@@ -56,6 +56,18 @@ pub(crate) async fn prepare(
     State(state): State<Arc<AppState>>,
     Json(request): Json<PrepareRequest>,
 ) -> Result<Json<PrepareResponse>, ApiError> {
+    if state
+        .chain_store_handle
+        .store_handle()
+        .store()
+        .is_deep_split_stopped()
+        || p2poolv2_lib::node::trusted_share::is_deep_split_stopped()
+    {
+        return Err(ApiError::ServiceUnavailable(
+            "mining paused after a deep share-chain split; set [network] trusted_share and restart"
+                .into(),
+        ));
+    }
     if request.version != 2
         || request.token.len() > 510
         || request.payout.len() > 120
@@ -177,4 +189,101 @@ pub(crate) async fn prepare(
         coinbase_suffix: hex::encode(prepared.suffix),
         extranonce_size: 12,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::server::AppConfig;
+    use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+    use p2poolv2_lib::accounting::stats::metrics;
+    use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
+    use p2poolv2_lib::node::actor::NodeHandle;
+    use p2poolv2_lib::node::trusted_share::{
+        DeepSplitStage, DeepSplitStatus, SplitBranchTip, set_current_deep_split,
+    };
+    use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
+    use p2poolv2_lib::test_utils::{genesis_for_tests, setup_test_chain_store_handle};
+
+    #[tokio::test]
+    async fn prepare_returns_503_when_deep_split_stopped() {
+        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+        chain_store_handle
+            .init_or_setup_genesis(genesis_for_tests())
+            .await
+            .unwrap();
+        let metrics_temp = tempfile::tempdir().unwrap();
+        let metrics_handle =
+            metrics::start_metrics(metrics_temp.path().to_str().unwrap().to_string())
+                .await
+                .unwrap();
+        let state = Arc::new(AppState {
+            app_config: AppConfig {
+                network: bitcoin::Network::Testnet,
+                cash_network: Some(p2poolv2_lib::address::bch_share::BchShareNetwork::Chipnet),
+                cors_allowed: false,
+            },
+            chain_store_handle,
+            metrics_handle,
+            tracker_handle: start_tracker_actor(),
+            node_handle: NodeHandle::new_for_test(),
+            monitoring_event_sender: create_monitoring_event_channel(),
+            auth_user: None,
+            auth_token: None,
+            sv2_port: None,
+            sv2_pubkey: None,
+            node_fee_bp: 0,
+            donation_bp: 0,
+            pplns_window: None,
+            out_of_band: None,
+            store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
+        });
+        let request = PrepareRequest {
+            version: 2,
+            token: String::new(),
+            payout: String::new(),
+            share_owner: String::new(),
+            height: 1,
+            nbits: 0,
+            previous_hash: String::new(),
+            coinbase_value: 0,
+            script_head: String::new(),
+            operator_name: String::new(),
+            node_subversion: String::new(),
+            auxiliary: MergeMiningCommitment::EMPTY,
+        };
+        set_current_deep_split(Some(DeepSplitStatus {
+            stage: DeepSplitStage::Stopped,
+            split_height: 100,
+            split_hash: "aa".repeat(32),
+            branches: [
+                SplitBranchTip {
+                    hash: "bb".repeat(32),
+                    height: 200,
+                    work: "1000".to_string(),
+                    work_since_split: "600".to_string(),
+                    time: Some(1_798_284_596),
+                    on_this_node: true,
+                },
+                SplitBranchTip {
+                    hash: "cc".repeat(32),
+                    height: 195,
+                    work: "900".to_string(),
+                    work_since_split: "500".to_string(),
+                    time: Some(1_798_284_500),
+                    on_this_node: false,
+                },
+            ],
+            message: "Deep split paused mining.".to_string(),
+        }));
+        let result = prepare(State(state), Json(request)).await;
+        set_current_deep_split(None);
+        let Err(error) = result else {
+            panic!("expected ServiceUnavailable error");
+        };
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
 }

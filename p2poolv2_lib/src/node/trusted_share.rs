@@ -6,10 +6,12 @@
 //! store, selecting a recent confirmed share for operators to copy, and
 //! warning when a syncing node only knows a checkpoint older than 14 days.
 
+use crate::shares::bch_asert::U256;
 #[cfg(not(test))]
 use crate::shares::chain::chain_store_handle::ChainStoreHandle;
 use crate::store::Store;
 use crate::store::writer::StoreError;
+use bitcoin::{BlockHash, Work};
 use p2poolv2_config::TrustedShareSource;
 use serde::Serialize;
 use std::sync::RwLock;
@@ -58,6 +60,53 @@ pub struct ActiveTrustedShare {
     pub time: Option<u64>,
 }
 
+/// Severity of a deep share-chain split observed by this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeepSplitStage {
+    /// A running node kept its own chain and refused a heavier fork below the
+    /// reorg floor. Mining continues.
+    Refused,
+    /// A node that is behind saw two branches splitting more than
+    /// `max_reorg_depth` below the better tip, where the weaker branch has at
+    /// least half of the work since the split. Mining work is paused until
+    /// `[network] trusted_share` is configured.
+    Stopped,
+}
+
+/// Summary of one tip involved in a deep share-chain split.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SplitBranchTip {
+    /// Share block hash in standard display hex order.
+    pub hash: String,
+    /// Share chain height of this tip.
+    pub height: u32,
+    /// Cumulative chain work as an exact decimal integer.
+    pub work: String,
+    /// Chain work accumulated strictly after the split point, as decimal.
+    pub work_since_split: String,
+    /// Share header timestamp in Unix seconds, if readable.
+    pub time: Option<u64>,
+    /// Whether this tip is the branch currently held by this node.
+    pub on_this_node: bool,
+}
+
+/// Deep share-chain split status exposed by `GET /trusted_share` and the
+/// urgent dashboard banner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeepSplitStatus {
+    /// Whether mining is paused (`stopped`) or only a deep fork was refused (`refused`).
+    pub stage: DeepSplitStage,
+    /// Height of the common ancestor where the two branches diverged.
+    pub split_height: u32,
+    /// Hash of the common ancestor where the two branches diverged.
+    pub split_hash: String,
+    /// The two competing branch tips (this node's tip first, competing second).
+    pub branches: [SplitBranchTip; 2],
+    /// Plain-words operator explanation asking for `[network] trusted_share`.
+    pub message: String,
+}
+
 /// Snapshot exposed by `GET /trusted_share`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct TrustedShareStatus {
@@ -70,9 +119,100 @@ pub struct TrustedShareStatus {
     pub stale_warning: bool,
     /// Plain-words operator warning when `stale_warning` is true.
     pub warning_message: Option<String>,
+    /// Deep share-chain split status, if one has stopped mining or been refused.
+    pub deep_split: Option<DeepSplitStatus>,
 }
 
 static STALE_WARNING: RwLock<Option<String>> = RwLock::new(None);
+static DEEP_SPLIT: RwLock<Option<DeepSplitStatus>> = RwLock::new(None);
+
+/// Convert cumulative `bitcoin::Work` to an exact unsigned 256-bit integer.
+pub fn work_to_u256(work: Work) -> U256 {
+    U256::from_big_endian(&work.to_be_bytes())
+}
+
+/// Return true when `weaker` has at least half of `better`'s work accumulated
+/// strictly after `split`, using exact 256-bit arithmetic without overflow.
+///
+/// Checking `weaker_since >= better_since - weaker_since` is equivalent to
+/// `2 * weaker_since >= better_since` for both even and odd integer values.
+pub fn has_at_least_half_work_since_split(better: Work, weaker: Work, split: Work) -> bool {
+    let better = work_to_u256(better);
+    let weaker = work_to_u256(weaker);
+    let split = work_to_u256(split);
+    if better <= split || weaker <= split || weaker > better {
+        return false;
+    }
+    let better_since = better - split;
+    let weaker_since = weaker - split;
+    weaker_since >= better_since - weaker_since
+}
+
+/// Format cumulative `bitcoin::Work` as an exact base-10 integer string.
+pub fn format_work_decimal(work: Work) -> String {
+    work_to_u256(work).to_string()
+}
+
+/// Format work accumulated after `split` as an exact base-10 integer string.
+pub fn format_work_since_split(tip: Work, split: Work) -> String {
+    let tip = work_to_u256(tip);
+    let split = work_to_u256(split);
+    tip.saturating_sub(split).to_string()
+}
+
+/// Build a plain-words operator message for a deep share-chain split.
+pub fn build_deep_split_status(
+    stage: DeepSplitStage,
+    split_height: u32,
+    split_hash: BlockHash,
+    local_tip: SplitBranchTip,
+    competing_tip: SplitBranchTip,
+) -> DeepSplitStatus {
+    let local_time = local_tip
+        .time
+        .map_or_else(|| "unknown time".to_string(), |ts| format!("unix {ts}"));
+    let competing_time = competing_tip
+        .time
+        .map_or_else(|| "unknown time".to_string(), |ts| format!("unix {ts}"));
+    let message = match stage {
+        DeepSplitStage::Stopped => format!(
+            "This node is behind and saw two share-chain branches that split at height \
+             {split_height} (more than the reorg limit below the better tip), where the weaker \
+             branch has at least half of the work since the split. Mining work is paused and this \
+             node will not choose between them. This node: height {}, work {} ({} since split), \
+             {local_time}. Competing branch: height {}, work {} ({} since split), \
+             {competing_time}. Set trusted_share = \"HEIGHT:HASH\" under [network] using a share \
+             from a node run by somebody you trust, then restart.",
+            local_tip.height,
+            local_tip.work,
+            local_tip.work_since_split,
+            competing_tip.height,
+            competing_tip.work,
+            competing_tip.work_since_split,
+        ),
+        DeepSplitStage::Refused => format!(
+            "This node kept its own chain and refused a deeper fork that split at height \
+             {split_height} (more than the reorg limit below the confirmed tip). This node: \
+             height {}, work {} ({} since split), {local_time}. Competing branch: height {}, \
+             work {} ({} since split), {competing_time}. If you know the other branch is the \
+             right one, set trusted_share = \"HEIGHT:HASH\" under [network] using a share from a \
+             node run by somebody you trust, then restart.",
+            local_tip.height,
+            local_tip.work,
+            local_tip.work_since_split,
+            competing_tip.height,
+            competing_tip.work,
+            competing_tip.work_since_split,
+        ),
+    };
+    DeepSplitStatus {
+        stage,
+        split_height,
+        split_hash: split_hash.to_string(),
+        branches: [local_tip, competing_tip],
+        message,
+    }
+}
 
 /// Select the height of the share to recommend copying for a confirmed tip.
 /// Returns `None` until at least `TRUSTED_SHARE_COPY_DEPTH` shares sit above
@@ -236,7 +376,28 @@ pub fn status_from_store(store: &Store, is_current: bool, now_secs: u64) -> Trus
         active,
         stale_warning,
         warning_message,
+        deep_split: store.deep_split(),
     }
+}
+
+/// Publish the cached deep share-chain split status read by dashboard banners
+/// and mining gates.
+pub fn set_current_deep_split(status: Option<DeepSplitStatus>) {
+    if let Ok(mut stored) = DEEP_SPLIT.write() {
+        *stored = status;
+    }
+}
+
+/// Read the cached deep share-chain split status without touching RocksDB.
+pub fn current_deep_split() -> Option<DeepSplitStatus> {
+    DEEP_SPLIT.read().ok().and_then(|stored| stored.clone())
+}
+
+/// Return true when a deep share-chain split has paused mining on this node.
+pub fn is_deep_split_stopped() -> bool {
+    DEEP_SPLIT.read().ok().is_some_and(
+        |stored| matches!(stored.as_ref(), Some(s) if s.stage == DeepSplitStage::Stopped),
+    )
 }
 
 /// Publish the cached stale trusted share warning read by dashboard banners.

@@ -68,6 +68,11 @@ impl Store {
             header.prev_share_blockhash
         );
 
+        if self.is_deep_split_stopped() {
+            debug!("Skipping organise_header for {blockhash}: paused on deep share-chain split");
+            return Ok(None);
+        }
+
         let mut metadata = match self.get_block_metadata(&blockhash) {
             Ok(existing) => {
                 debug!("Block {blockhash} already has metadata, skipping header setup");
@@ -134,7 +139,31 @@ impl Store {
                 );
                 return Ok(None);
             }
+            if self.detect_deep_split_before_candidate_extension(
+                &blockhash,
+                extended_height,
+                metadata.chain_work,
+                u64::from(header.time),
+                top_candidate.as_ref(),
+                &top_confirmed,
+            )? {
+                return Ok(None);
+            }
             return self.extend_candidate_chain(&blockhash, extended_height, &mut metadata, batch);
+        }
+
+        // Check both arrival orders (heavier-second and weaker-second) when
+        // behind, skipping blocks already on the candidate chain.
+        if metadata.chain != ChainMembership::Candidate
+            && self.detect_and_stop_deep_split(
+                &blockhash,
+                &header.prev_share_blockhash,
+                &metadata,
+                top_candidate.as_ref(),
+                &top_confirmed,
+            )?
+        {
+            return Ok(None);
         }
 
         if self.should_reorg_candidate(&blockhash, &metadata, top_candidate.as_ref()) {
@@ -147,8 +176,17 @@ impl Store {
             // refused block. A branch reaching more trusted shares than the
             // confirmed chain is never blocked by the reorg floor.
             if !incoming_outmatches_confirmed
-                && self.reorg_refused_before(&blockhash, &header.prev_share_blockhash)?
+                && let Some((split_hash, split_height)) =
+                    self.reorg_refused_before_details(&blockhash, &header.prev_share_blockhash)?
             {
+                self.record_refused_reorg_split(
+                    &blockhash,
+                    &metadata,
+                    top_candidate.as_ref(),
+                    &top_confirmed,
+                    split_hash,
+                    split_height,
+                );
                 debug!("Refusing candidate reorg to {blockhash}: its branch was refused before");
                 return Ok(None);
             }
@@ -166,6 +204,7 @@ impl Store {
             }
             // Refuse a reorg whose branch descends through an Invalid block.
             if self.reorg_branch_has_invalid(&blockhash)? {
+                self.remember_invalid_ancestor_block(blockhash);
                 debug!(
                     "Refusing candidate reorg to {blockhash}: branch passes through an Invalid block"
                 );
@@ -175,8 +214,17 @@ impl Store {
             // confirmed tip: its blocks may spend outputs this node never
             // fetched or stamped with an unknown coinbase root.
             if !incoming_outmatches_confirmed
-                && self.reorg_branch_forks_below_reorg_floor(&blockhash)?
+                && let Some((split_hash, split_height)) =
+                    self.reorg_branch_below_reorg_floor(&blockhash)?
             {
+                self.record_refused_reorg_split(
+                    &blockhash,
+                    &metadata,
+                    top_candidate.as_ref(),
+                    &top_confirmed,
+                    split_hash,
+                    split_height,
+                );
                 info!(
                     "Refusing candidate reorg to {blockhash}: branch forks more than MAX_REORG_DEPTH below the confirmed tip"
                 );

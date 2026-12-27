@@ -44,7 +44,9 @@ use crate::api::endpoints::share::{BitcoinHeaderOutput, ShareLookupOutput, WeakS
 use bitcoin::BlockHash;
 use bitcoin::hashes::Hash;
 use p2poolv2_lib::node::connection_tracker::{ConnectionDirection, PeerInfoResponse};
-use p2poolv2_lib::node::trusted_share::ShareToCopy;
+use p2poolv2_lib::node::trusted_share::{
+    DeepSplitStage, DeepSplitStatus, ShareToCopy, SplitBranchTip,
+};
 use p2poolv2_lib::store::found_block::EffortSnapshot;
 use std::collections::BTreeSet;
 use std::fs;
@@ -752,6 +754,64 @@ fn every_page() -> String {
         .into_string(),
         transaction_pages().concat(),
         pages::help(&site(), "pool.example.org", None).into_string(),
+        pages::trusted_share_banner(
+            None,
+            Some(&DeepSplitStatus {
+                stage: DeepSplitStage::Stopped,
+                split_height: 100,
+                split_hash: "aa".repeat(32),
+                branches: [
+                    SplitBranchTip {
+                        hash: "bb".repeat(32),
+                        height: 200,
+                        work: "1000".to_string(),
+                        work_since_split: "600".to_string(),
+                        time: Some(1_798_284_596),
+                        on_this_node: true,
+                    },
+                    SplitBranchTip {
+                        hash: "cc".repeat(32),
+                        height: 195,
+                        work: "900".to_string(),
+                        work_since_split: "500".to_string(),
+                        time: Some(1_798_284_500),
+                        on_this_node: false,
+                    },
+                ],
+                message: "Deep split stopped mining.".to_string(),
+            }),
+        )
+        .unwrap()
+        .into_string(),
+        pages::trusted_share_banner(
+            None,
+            Some(&DeepSplitStatus {
+                stage: DeepSplitStage::Refused,
+                split_height: 100,
+                split_hash: "aa".repeat(32),
+                branches: [
+                    SplitBranchTip {
+                        hash: "bb".repeat(32),
+                        height: 200,
+                        work: "1000".to_string(),
+                        work_since_split: "600".to_string(),
+                        time: Some(1_798_284_596),
+                        on_this_node: true,
+                    },
+                    SplitBranchTip {
+                        hash: "cc".repeat(32),
+                        height: 210,
+                        work: "1100".to_string(),
+                        work_since_split: "700".to_string(),
+                        time: Some(1_798_284_650),
+                        on_this_node: false,
+                    },
+                ],
+                message: "Deep fork refused.".to_string(),
+            }),
+        )
+        .unwrap()
+        .into_string(),
         pages::signin(&site()).into_string(),
         pages::error(&site(), "Not here", None).into_string(),
     ]

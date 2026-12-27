@@ -335,3 +335,33 @@ fn test_sync_retry_single_peer() {
     assert_eq!(next_sync_retry_peer(&[peer], PeerId::random()), Some(peer));
     assert_eq!(next_sync_retry_peer(&[peer], peer), Some(peer));
 }
+
+#[test]
+fn test_sync_retry_excluding_skips_refused_peers_until_cleared() {
+    let mut peers = vec![PeerId::random(), PeerId::random(), PeerId::random()];
+    peers.sort_unstable();
+    let mut refused = HashSet::with_capacity(3);
+    refused.insert(peers[0]);
+
+    assert_eq!(
+        next_sync_retry_peer_excluding(&peers, &refused, peers[2]),
+        Some(peers[1])
+    );
+    assert_eq!(
+        next_sync_retry_peer_excluding(&peers, &refused, peers[1]),
+        Some(peers[2])
+    );
+
+    refused.insert(peers[1]);
+    refused.insert(peers[2]);
+    assert_eq!(
+        next_sync_retry_peer_excluding(&peers, &refused, peers[0]),
+        None
+    );
+
+    refused.remove(&peers[0]);
+    assert_eq!(
+        next_sync_retry_peer_excluding(&peers, &refused, peers[2]),
+        Some(peers[0])
+    );
+}

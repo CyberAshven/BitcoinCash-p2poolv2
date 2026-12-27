@@ -819,6 +819,14 @@ impl BlockReceiver {
             }
         }
 
+        if crate::node::trusted_share::is_deep_split_stopped() {
+            if let Some(relay_tx) = &self.relay_tx {
+                let _ = relay_tx.send(SwarmSend::DeepSplitStopped).await;
+            }
+            debug!("Skipping relay and validation for {block_hash}: deep share-chain split");
+            return Ok(());
+        }
+
         if let (Some(share_block), Some(relay_tx)) = (relay_copy, &self.relay_tx) {
             debug!(
                 "Relaying block {block_hash} after its header check, before validating its body"

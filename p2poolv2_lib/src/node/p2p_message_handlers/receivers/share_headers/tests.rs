@@ -106,6 +106,9 @@ async fn test_fewer_than_max_headers_does_not_send_getheaders() {
         .expect_organise_header()
         .returning(|_| Ok(None));
     chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| HeaderSyncRefusal::None);
+    chain_store_handle
         .expect_add_header_template_merkle_branches()
         .returning(|_| Ok(()));
     chain_store_handle
@@ -159,6 +162,9 @@ async fn test_header_batch_changing_candidate_raises_signal_once() {
         .expect_organise_header()
         .times(2)
         .returning(|_| Ok(Some(1)));
+    chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| HeaderSyncRefusal::None);
     chain_store_handle
         .expect_add_header_template_merkle_branches()
         .returning(|_| Ok(()));
@@ -231,6 +237,9 @@ async fn test_header_batch_without_candidate_change_raises_no_signal() {
     chain_store_handle
         .expect_organise_header()
         .returning(|_| Ok(None));
+    chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| HeaderSyncRefusal::None);
     chain_store_handle
         .expect_add_header_template_merkle_branches()
         .returning(|_| Ok(()));
@@ -406,6 +415,9 @@ async fn test_handle_share_headers_keeps_a_version_zero_header_as_older_nodes_do
         .times(1)
         .returning(|_| Ok(None));
     chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| HeaderSyncRefusal::None);
+    chain_store_handle
         .expect_get_candidate_blocks_missing_data()
         .returning(|_| Ok(Vec::new()));
     chain_store_handle
@@ -510,6 +522,9 @@ async fn test_handle_share_headers_stores_branches_of_validated_headers() {
     chain_store_handle
         .expect_organise_header()
         .returning(|_| Ok(None));
+    chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| HeaderSyncRefusal::None);
     chain_store_handle
         .expect_find_fork_point_height()
         .returning(|_| Ok(Some(0)));
@@ -630,6 +645,9 @@ async fn test_share_headers_sends_getheaders_to_same_peer() {
         .expect_organise_header()
         .returning(|_| Ok(None));
     chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| HeaderSyncRefusal::None);
+    chain_store_handle
         .expect_add_header_template_merkle_branches()
         .returning(|_| Ok(()));
     setup_chain_validation_mocks(&mut chain_store_handle);
@@ -705,6 +723,9 @@ async fn test_fewer_than_max_headers_sends_fetch_blocks_event() {
     chain_store_handle
         .expect_organise_header()
         .returning(|_| Ok(None));
+    chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| HeaderSyncRefusal::None);
     chain_store_handle
         .expect_add_header_template_merkle_branches()
         .returning(|_| Ok(()));
@@ -2378,4 +2399,132 @@ fn test_validate_dag_accepts_wanted_bits_easier_than_bits() {
     );
 
     assert!(result.is_ok(), "Expected Ok, got: {}", result.unwrap_err());
+}
+
+#[tokio::test]
+async fn test_refused_full_batch_stops_paging_and_notifies_peer_switch() {
+    let peer_id = libp2p::PeerId::random();
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle
+        .expect_organise_header()
+        .returning(|_| Ok(None));
+    chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| HeaderSyncRefusal::BranchRefused);
+    chain_store_handle
+        .expect_add_header_template_merkle_branches()
+        .returning(|_| Ok(()));
+    chain_store_handle.expect_find_fork_point_height().never();
+    chain_store_handle
+        .expect_get_candidate_blocks_missing_data()
+        .never();
+    setup_chain_validation_mocks(&mut chain_store_handle);
+
+    let (swarm_tx, mut swarm_rx) = mpsc::channel::<SwarmSend<oneshot::Sender<Message>>>(32);
+    let (block_fetcher_handle, mut block_fetcher_rx) =
+        block_fetcher::create_block_fetcher_channel();
+    let candidate_changed_signal = create_candidate_changed_signal();
+
+    let mut mock_validator = MockDefaultShareValidator::default();
+    mock_validator
+        .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
+    setup_minimum_difficulty_mock(&mut mock_validator);
+
+    let first = build_valid_test_header();
+    let mut parent_hash = first.prev_share_blockhash;
+    let mut share_headers = Vec::with_capacity(MAX_HEADERS_IN_RESPONSE);
+    for nonce in 0..MAX_HEADERS_IN_RESPONSE as u32 {
+        let mut header = TestShareBlockBuilder::new()
+            .prev_share_blockhash(parent_hash.to_string())
+            .nonce(nonce)
+            .build()
+            .header;
+        header.bits = CompactTarget::from_consensus(MAX_POOL_TARGET);
+        parent_hash = header.block_hash();
+        share_headers.push(header);
+    }
+
+    let result = handle_share_headers(
+        peer_id,
+        share_header_batch_with_empty_branches(share_headers),
+        chain_store_handle,
+        swarm_tx,
+        block_fetcher_handle,
+        &candidate_changed_signal,
+        &mock_validator,
+    )
+    .await;
+
+    assert!(result.is_ok(), "Expected Ok, got: {}", result.unwrap_err());
+    assert!(matches!(
+        swarm_rx.try_recv(),
+        Ok(SwarmSend::PeerBranchRefused(refused)) if refused == peer_id
+    ));
+    assert!(swarm_rx.try_recv().is_err());
+    assert!(block_fetcher_rx.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn test_deep_split_stopped_batch_stops_paging_signal_and_fetches() {
+    let peer_id = libp2p::PeerId::random();
+    let mut chain_store_handle = ChainStoreHandle::default();
+    chain_store_handle
+        .expect_organise_header()
+        .returning(|_| Ok(Some(1)));
+    chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| HeaderSyncRefusal::DeepSplitStopped);
+    chain_store_handle
+        .expect_add_header_template_merkle_branches()
+        .returning(|_| Ok(()));
+    chain_store_handle.expect_find_fork_point_height().never();
+    chain_store_handle
+        .expect_get_candidate_blocks_missing_data()
+        .never();
+    setup_chain_validation_mocks(&mut chain_store_handle);
+
+    let (swarm_tx, mut swarm_rx) = mpsc::channel::<SwarmSend<oneshot::Sender<Message>>>(32);
+    let (block_fetcher_handle, mut block_fetcher_rx) =
+        block_fetcher::create_block_fetcher_channel();
+    let candidate_changed_signal = create_candidate_changed_signal();
+
+    let mut mock_validator = MockDefaultShareValidator::default();
+    mock_validator
+        .expect_validate_uncles()
+        .returning(|_, _| Ok(()));
+    mock_validator
+        .expect_validate_share_version()
+        .returning(|_, _| Ok(()));
+    setup_minimum_difficulty_mock(&mut mock_validator);
+
+    let result = handle_share_headers(
+        peer_id,
+        share_header_batch_with_empty_branches(vec![build_valid_test_header()]),
+        chain_store_handle,
+        swarm_tx,
+        block_fetcher_handle,
+        &candidate_changed_signal,
+        &mock_validator,
+    )
+    .await;
+
+    assert!(result.is_ok(), "Expected Ok, got: {}", result.unwrap_err());
+    assert!(matches!(
+        swarm_rx.try_recv(),
+        Ok(SwarmSend::DeepSplitStopped)
+    ));
+    assert!(swarm_rx.try_recv().is_err());
+    assert!(block_fetcher_rx.try_recv().is_err());
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(50),
+            candidate_changed_signal.notified()
+        )
+        .await
+        .is_err()
+    );
 }

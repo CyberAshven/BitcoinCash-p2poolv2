@@ -982,6 +982,9 @@ async fn test_handle_response_share_headers() {
     chain_store_handle
         .expect_organise_header()
         .returning(|_| Ok(None));
+    chain_store_handle
+        .expect_header_sync_refusal()
+        .returning(|_, _| crate::store::HeaderSyncRefusal::None);
 
     chain_store_handle
         .expect_add_header_template_merkle_branches()
