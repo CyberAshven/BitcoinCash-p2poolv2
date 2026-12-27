@@ -104,12 +104,10 @@ impl Store {
         debug!("top candidate {:?}", top_candidate);
         debug!("top confirmed {:?}", top_confirmed);
 
-        if self.branch_conflicts_with_trusted_shares(
+        if self.block_conflicts_with_trusted_shares_fast(
             &blockhash,
             &header.prev_share_blockhash,
             &metadata,
-            top_candidate.as_ref(),
-            &top_confirmed,
         )? {
             info!(
                 "Refusing candidate update to {blockhash}: branch does not match a trusted share"
@@ -120,6 +118,22 @@ impl Store {
         if let Some(extended_height) =
             self.should_extend_candidates(header, &metadata, top_candidate.as_ref())?
         {
+            if top_candidate
+                .as_ref()
+                .is_none_or(|top| top_confirmed.height > top.height)
+                && self.branch_conflicts_with_trusted_shares(
+                    &blockhash,
+                    &header.prev_share_blockhash,
+                    &metadata,
+                    top_candidate.as_ref(),
+                    &top_confirmed,
+                )?
+            {
+                info!(
+                    "Refusing candidate update to {blockhash}: branch does not match a trusted share"
+                );
+                return Ok(None);
+            }
             return self.extend_candidate_chain(&blockhash, extended_height, &mut metadata, batch);
         }
 
@@ -136,6 +150,18 @@ impl Store {
                 && self.reorg_refused_before(&blockhash, &header.prev_share_blockhash)?
             {
                 debug!("Refusing candidate reorg to {blockhash}: its branch was refused before");
+                return Ok(None);
+            }
+            if self.branch_conflicts_with_trusted_shares(
+                &blockhash,
+                &header.prev_share_blockhash,
+                &metadata,
+                top_candidate.as_ref(),
+                &top_confirmed,
+            )? {
+                info!(
+                    "Refusing candidate update to {blockhash}: branch does not match a trusted share"
+                );
                 return Ok(None);
             }
             // Refuse a reorg whose branch descends through an Invalid block.

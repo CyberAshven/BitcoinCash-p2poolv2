@@ -15,6 +15,7 @@ use serde::Serialize;
 use std::sync::RwLock;
 #[cfg(not(test))]
 use std::time::{SystemTime, UNIX_EPOCH};
+use tracing::warn;
 
 /// Minimum confirmed shares stacked on top of the share recommended to copy
 /// (about one day at 10 seconds per share).
@@ -84,6 +85,10 @@ pub fn share_to_copy_height(confirmed_tip_height: u32) -> Option<u32> {
 
 /// Build the stale-checkpoint warning when the node is behind and the newest
 /// known trusted share is older than [`REORG_LIMIT_AGE_SECS`].
+///
+/// When a higher operator-configured checkpoint is present whose header has
+/// not arrived yet (`time: None`), this returns `None` until that header is
+/// stored and its timestamp can be evaluated.
 pub fn stale_warning_message(
     is_current: bool,
     newest_trusted: Option<&ActiveTrustedShare>,
@@ -139,7 +144,8 @@ pub fn verify_store_trusted_shares(store: &Store) -> Result<(), String> {
         }
     };
     for trusted in trusted_shares {
-        if confirmed_tip.is_some_and(|tip| tip >= trusted.height) {
+        let confirmed_checked = confirmed_tip.is_some_and(|tip| tip >= trusted.height);
+        if confirmed_checked {
             let actual = store
                 .get_confirmed_at_height(trusted.height)
                 .map_err(|error| {
@@ -165,7 +171,11 @@ pub fn verify_store_trusted_shares(store: &Store) -> Result<(), String> {
                         trusted.height, trusted.hash
                     ));
                 }
-                Ok(_) | Err(StoreError::NotFound(_)) => {}
+                Ok(_) => {}
+                // Pruning deletes `:c` index entries below the confirmed tip, so a
+                // missing candidate entry is only allowed when the confirmed chain
+                // already verified this trusted height.
+                Err(StoreError::NotFound(_)) if confirmed_checked => {}
                 Err(error) => {
                     return Err(format!(
                         "Cannot read candidate share at trusted height {}: {error}",
@@ -241,26 +251,40 @@ pub fn current_warning() -> Option<String> {
     STALE_WARNING.read().ok().and_then(|stored| stored.clone())
 }
 
-/// Refresh the cached warning when one is currently displayed so the banner
-/// clears as soon as the node catches up.
-#[cfg(not(test))]
-pub(crate) fn refresh_warning_if_active(chain_store_handle: &ChainStoreHandle) {
+/// Refresh the cached stale-checkpoint warning from `store`.
+///
+/// Clears any active warning once the node catches up or has no checkpoints.
+/// While behind with checkpoints configured, recomputes status so a warning
+/// that becomes evaluable after a header arrives is published and logged once.
+pub fn refresh_warning_from_store(store: &Store, is_current: bool, now_secs: u64) {
     let has_warning = STALE_WARNING
         .read()
         .ok()
         .is_some_and(|stored| stored.is_some());
-    if !has_warning {
+    if store.trusted_shares().is_empty() || is_current {
+        if has_warning {
+            set_current_warning(None);
+        }
         return;
     }
+    let status = status_from_store(store, false, now_secs);
+    if !has_warning && let Some(warning) = &status.warning_message {
+        warn!("Trusted share warning: {warning}");
+    }
+    set_current_warning(status.warning_message);
+}
+
+/// Refresh the cached stale-checkpoint warning as the confirmed chain advances.
+#[cfg(not(test))]
+pub(crate) fn refresh_warning(chain_store_handle: &ChainStoreHandle) {
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
-    let status = status_from_store(
+    refresh_warning_from_store(
         chain_store_handle.store_handle().store(),
         chain_store_handle.is_current(),
         now_secs,
     );
-    set_current_warning(status.warning_message);
 }
 
 #[cfg(test)]

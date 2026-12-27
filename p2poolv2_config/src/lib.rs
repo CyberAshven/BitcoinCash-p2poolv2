@@ -390,14 +390,16 @@ impl BitcoinCashNetwork {
     ///
     /// Returns `None` on regtest, whose share chains are local, and on
     /// networks that do not yet have a pinned share.
-    pub fn trusted_share(self) -> Option<TrustedShare> {
+    pub fn trusted_share(self) -> Result<Option<TrustedShare>, ConfigError> {
         let entry = match self {
             BitcoinCashNetwork::Mainnet => BUILTIN_TRUSTED_SHARE_MAINNET,
             BitcoinCashNetwork::Chipnet => BUILTIN_TRUSTED_SHARE_CHIPNET,
             BitcoinCashNetwork::Scalenet => BUILTIN_TRUSTED_SHARE_SCALENET,
             BitcoinCashNetwork::Regtest => None,
         };
-        entry.map(BuiltInTrustedShare::to_trusted_share)
+        entry
+            .map(BuiltInTrustedShare::try_to_trusted_share)
+            .transpose()
     }
 }
 
@@ -431,15 +433,25 @@ pub struct BuiltInTrustedShare {
 
 impl BuiltInTrustedShare {
     /// Convert this compile-time constant into a validated [`TrustedShare`].
-    pub fn to_trusted_share(self) -> TrustedShare {
-        let hash = BlockHash::from_str(self.hash)
-            .expect("built-in trusted share hash must be a valid block hash");
-        TrustedShare {
+    pub fn try_to_trusted_share(self) -> Result<TrustedShare, ConfigError> {
+        if self.height == 0 {
+            return Err(ConfigError {
+                message: "built-in trusted share height must be at least 1 (height 0 is genesis)"
+                    .to_string(),
+            });
+        }
+        let hash = BlockHash::from_str(self.hash).map_err(|error| ConfigError {
+            message: format!(
+                "invalid built-in trusted share hash \"{}\": {error}",
+                self.hash
+            ),
+        })?;
+        Ok(TrustedShare {
             height: self.height,
             hash,
             source: TrustedShareSource::BuiltIn,
             time: Some(self.time),
-        }
+        })
     }
 }
 
@@ -530,7 +542,10 @@ pub fn resolve_trusted_shares(
     configured: Option<&str>,
 ) -> Result<Vec<TrustedShare>, ConfigError> {
     let built_in = if chain == Chain::BitcoinCash {
-        bitcoin_cash_network.and_then(BitcoinCashNetwork::trusted_share)
+        bitcoin_cash_network
+            .map(BitcoinCashNetwork::trusted_share)
+            .transpose()?
+            .flatten()
     } else {
         None
     };

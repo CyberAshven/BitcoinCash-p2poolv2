@@ -153,3 +153,106 @@ fn status_from_store_reports_active_entry_and_stale_warning() {
     assert!(status.stale_warning);
     assert!(status.warning_message.is_some());
 }
+
+#[test]
+fn verify_store_trusted_shares_allows_pruned_confirmed_and_refuses_missing_unconfirmed_candidate() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_7301)
+        .build();
+    let trusted = TrustedShare {
+        height: 1,
+        hash: share_1.block_hash(),
+        source: TrustedShareSource::Config,
+        time: None,
+    };
+
+    // Confirmed height 1 matches, so a pruned `:c` index entry is accepted.
+    let confirmed_dir = tempdir().unwrap();
+    let confirmed_store = Store::new(confirmed_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![trusted]);
+    let mut batch = Store::get_write_batch();
+    confirmed_store.setup_genesis(&genesis, &mut batch).unwrap();
+    confirmed_store.commit_batch(batch).unwrap();
+    confirmed_store.push_to_confirmed_chain(&share_1).unwrap();
+    let mut batch = Store::get_write_batch();
+    confirmed_store.delete_candidate_entry(1, &mut batch);
+    confirmed_store.commit_batch(batch).unwrap();
+    assert!(verify_store_trusted_shares(&confirmed_store).is_ok());
+
+    // Unconfirmed candidate height 1 missing its `:c` entry refuses startup.
+    let candidate_dir = tempdir().unwrap();
+    let candidate_store = Store::new(candidate_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![trusted]);
+    let mut batch = Store::get_write_batch();
+    candidate_store.setup_genesis(&genesis, &mut batch).unwrap();
+    candidate_store.commit_batch(batch).unwrap();
+    candidate_store.push_to_candidate_chain(&share_1).unwrap();
+    let mut batch = Store::get_write_batch();
+    candidate_store.delete_candidate_entry(1, &mut batch);
+    candidate_store.commit_batch(batch).unwrap();
+    let error = verify_store_trusted_shares(&candidate_store).unwrap_err();
+    assert!(error.contains("candidate share at trusted height 1"));
+}
+
+#[test]
+fn status_from_store_suppresses_stale_builtin_until_higher_config_header_arrives() {
+    let now = 1_800_000_000u64;
+    let temp_dir = tempdir().unwrap();
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .time((now - 20 * SECONDS_PER_DAY) as u32)
+        .nonce(0xe969_7401)
+        .build();
+    let share_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .time((now - 15 * SECONDS_PER_DAY) as u32)
+        .nonce(0xe969_7402)
+        .build();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![
+            TrustedShare {
+                height: 1,
+                hash: share_1.block_hash(),
+                source: TrustedShareSource::BuiltIn,
+                time: Some(now - 20 * SECONDS_PER_DAY),
+            },
+            TrustedShare {
+                height: 2,
+                hash: share_2.block_hash(),
+                source: TrustedShareSource::Config,
+                time: None,
+            },
+        ]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_candidate_chain(&share_1).unwrap();
+
+    // Higher operator checkpoint lacks a header timestamp, so warning waits.
+    let before_header = status_from_store(&store, false, now);
+    assert!(!before_header.stale_warning);
+    assert_eq!(before_header.warning_message, None);
+
+    // Once its header arrives and is still over 14 days old, warning turns on.
+    store.push_to_candidate_chain(&share_2).unwrap();
+    let after_header = status_from_store(&store, false, now);
+    assert!(after_header.stale_warning);
+    assert!(
+        after_header
+            .warning_message
+            .as_deref()
+            .is_some_and(|message| message.contains("height 2"))
+    );
+
+    // Refresh clears the cached warning once the node catches up.
+    refresh_warning_from_store(&store, false, now);
+    assert!(current_warning().is_some());
+    refresh_warning_from_store(&store, true, now);
+    assert_eq!(current_warning(), None);
+}

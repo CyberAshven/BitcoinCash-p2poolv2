@@ -933,7 +933,7 @@ impl OrganiseWorker {
     async fn confirmed_advanced(&self, previous_tip: Option<u32>, new_tip: u32) {
         self.update_pplns_window();
         #[cfg(not(test))]
-        trusted_share::refresh_warning_if_active(&self.chain_store_handle);
+        trusted_share::refresh_warning(&self.chain_store_handle);
 
         let from = previous_tip.map_or(new_tip, |tip| (tip + 1).min(new_tip));
         for height in from..=new_tip {

@@ -3387,3 +3387,107 @@ fn test_trusted_share_honest_branch_reorgs_confirmed_heavier_shorter_attacker_fo
         trusted_3.block_hash()
     );
 }
+
+#[test]
+fn test_trusted_share_low_work_matching_fork_and_heavier_matching_reorg_above_checkpoint() {
+    let genesis = TestShareBlockBuilder::new().nonce(0xe969_5791).build();
+    let share_1 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(genesis.block_hash().to_string())
+        .nonce(0xe969_6b01)
+        .build();
+    let trusted_2 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(share_1.block_hash().to_string())
+        .nonce(0xe969_6b02)
+        .build();
+    let honest_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(trusted_2.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6b03)
+        .build();
+    let honest_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(honest_3.block_hash().to_string())
+        .work(4)
+        .nonce(0xe969_6b04)
+        .build();
+    let fork_3 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(trusted_2.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6b13)
+        .build();
+    let fork_4 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(fork_3.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6b14)
+        .build();
+    let fork_5 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(fork_4.block_hash().to_string())
+        .work(1)
+        .nonce(0xe969_6b15)
+        .build();
+    let fork_6 = TestShareBlockBuilder::new()
+        .prev_share_blockhash(fork_5.block_hash().to_string())
+        .work(8)
+        .nonce(0xe969_6b16)
+        .build();
+
+    let temp_dir = tempdir().unwrap();
+    let store = Store::new(temp_dir.path().to_str().unwrap().to_string(), false)
+        .unwrap()
+        .with_trusted_shares(vec![TrustedShare {
+            height: 2,
+            hash: trusted_2.block_hash(),
+            source: TrustedShareSource::BuiltIn,
+            time: None,
+        }]);
+    let mut batch = Store::get_write_batch();
+    store.setup_genesis(&genesis, &mut batch).unwrap();
+    store.commit_batch(batch).unwrap();
+    store.push_to_confirmed_chain(&share_1).unwrap();
+    store.push_to_confirmed_chain(&trusted_2).unwrap();
+
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&honest_3.header, &mut batch).unwrap(),
+        Some(3)
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&honest_4.header, &mut batch).unwrap(),
+        Some(4)
+    );
+    store.commit_batch(batch).unwrap();
+
+    // Lower-work matching side fork leaves the candidate tip untouched.
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&fork_3.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&fork_4.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&fork_5.header, &mut batch).unwrap(),
+        None
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(
+        store.get_top_candidate().unwrap().hash,
+        honest_4.block_hash()
+    );
+
+    // Once the matching fork outweighs honest_4, it reorgs in cleanly.
+    let mut batch = Store::get_write_batch();
+    assert_eq!(
+        store.organise_header(&fork_6.header, &mut batch).unwrap(),
+        Some(6)
+    );
+    store.commit_batch(batch).unwrap();
+    assert_eq!(store.get_top_candidate().unwrap().hash, fork_6.block_hash());
+}

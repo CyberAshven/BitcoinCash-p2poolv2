@@ -2377,8 +2377,11 @@ fn freedom_names_dns_is_not_asked_with_proxy_clearnet() {
 
 #[test]
 fn network_trusted_share_matches_release_constants() {
-    assert_eq!(BitcoinCashNetwork::Mainnet.trusted_share(), None);
-    let chipnet = BitcoinCashNetwork::Chipnet.trusted_share().unwrap();
+    assert_eq!(BitcoinCashNetwork::Mainnet.trusted_share().unwrap(), None);
+    let chipnet = BitcoinCashNetwork::Chipnet
+        .trusted_share()
+        .unwrap()
+        .unwrap();
     assert_eq!(chipnet.height, 73_044);
     assert_eq!(
         chipnet.hash.to_string(),
@@ -2386,8 +2389,22 @@ fn network_trusted_share_matches_release_constants() {
     );
     assert_eq!(chipnet.source, TrustedShareSource::BuiltIn);
     assert_eq!(chipnet.time, Some(1_798_284_596));
-    assert_eq!(BitcoinCashNetwork::Scalenet.trusted_share(), None);
-    assert_eq!(BitcoinCashNetwork::Regtest.trusted_share(), None);
+    assert_eq!(BitcoinCashNetwork::Scalenet.trusted_share().unwrap(), None);
+    assert_eq!(BitcoinCashNetwork::Regtest.trusted_share().unwrap(), None);
+
+    let zero_height = BuiltInTrustedShare {
+        height: 0,
+        hash: "5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff",
+        time: 1_798_284_596,
+    };
+    assert!(zero_height.try_to_trusted_share().is_err());
+
+    let bad_hash = BuiltInTrustedShare {
+        height: 10,
+        hash: "nothex",
+        time: 1_798_284_596,
+    };
+    assert!(bad_hash.try_to_trusted_share().is_err());
 }
 
 #[test]
