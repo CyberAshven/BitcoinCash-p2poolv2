@@ -278,14 +278,14 @@ announce a node there. To go to one you know, name it:
 
 **A note, where the key is kept.** A miner's own node sends with a wallet
 signature and holds no key; a node that announces for other miners uses its own
-dedicated `[out_of_band] relayer_key_path` key, which is not a WIF. `sign-note`
-is for an owner who keeps a share key offline.
-`p2poolv2_cli out-of-band sign-note --private` signs a share-key request for
-another miner to announce instead.
+dedicated `[out_of_band] relayer_key_path` key, a 32-byte file the node makes
+itself on first start. `sign-note` is for an owner who keeps a share key
+offline. `p2poolv2_cli out-of-band sign-note --private` signs a share-key
+request for another miner to announce instead.
 
 ```sh
 p2poolv2_cli out-of-band sign-note --network chipnet --fee 5000 --expiry 332600 \
-  --wif-file share-key.wif <transaction hex>
+  --key-file share.key <transaction hex>
 ```
 
 It prints the payload's `id`, `size`, `fee` and `expiry`, the
@@ -303,14 +303,14 @@ mined at, at most 1,000 blocks ahead. Give a package parent first; without a
 transaction argument they are read from stdin, one a line. With `--private` it
 signs a request instead: the node hands it to another miner, who announces the
 transaction with a note of their own. `send --note` takes either to pool nodes
-without a node of your own. The key is a WIF
-export of the share address your shares are owned by, read from `--wif-file`
-or a hidden prompt and never taken on the command line, and it counts once it
-found shares in the last week. That is a hot key: it can spend those shares, so
-use a share address made from its own key, never your payout address key or a
-wallet seed, and keep the file readable only by you. The WIF stays on the
-machine you run the command on; a note or request carries only the share key's
-public key and a signature.
+without a node of your own. The key is the 32 raw bytes of the share key that
+belongs to the share address your shares are owned by, read from `--key-file`
+or from a hidden prompt as 64 hex characters, and never taken on the command
+line. It counts once it found shares in the last week. That is a hot key: it
+can spend those shares, so use a share address made from its own key, never
+your payout address key or a wallet seed, and keep the file readable only by
+you. The key stays on the machine you run the command on; a note or request
+carries only the share key public key and a signature.
 
 ### gen-auth
 

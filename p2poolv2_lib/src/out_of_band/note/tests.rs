@@ -280,7 +280,7 @@ fn claim_vector_must_fail_one_byte_long() {
 }
 
 /// A wallet signs the claim's text with the key that owns its shares, and
-/// the ticket recovers that key without the node ever seeing a WIF.
+/// the ticket recovers that key without the node ever holding a wallet key.
 #[test]
 fn a_wallet_signed_ticket_names_its_claim_and_key() {
     for (compressed, expected_length) in [(true, 135), (false, 135)] {

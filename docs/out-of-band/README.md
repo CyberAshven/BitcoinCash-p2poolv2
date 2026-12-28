@@ -169,8 +169,8 @@ transactions from visitors of its public page, only when its operator sets
 path the node makes a new 32-byte secret key in the file (`chmod 600`) and logs
 its share address; point a miner's `p2p=` at that share address so the key owns
 shares in the last week. An existing file must hold exactly 32 raw bytes, never
-a WIF or text. That key is not the miner's wallet key, never your payout key or
-a wallet seed: it can spend the shares of its own share address and signs as
+a wallet key export or other text. That key is not the miner's wallet key, never
+your payout key or a wallet seed: it can spend the shares of its own share address and signs as
 that mining identity, so let only the node read the file and keep it out of
 backups and repositories. The node never sends the key; offers and notes carry
 only a public key or recovered key hash and a signature. A node without

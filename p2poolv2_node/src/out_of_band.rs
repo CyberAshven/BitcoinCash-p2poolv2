@@ -245,7 +245,7 @@ fn network_kind(network: BitcoinCashNetwork) -> NetworkKind {
 /// The dedicated relayer key in the file at `path`, for a node that
 /// announces for others. A missing file gets a new 32-byte secret key made
 /// there with mode 600; an existing file must hold exactly 32 raw bytes.
-/// The key is the node's own, never a wallet key or a WIF export.
+/// The key is the node's own, never a wallet key or an exported wallet string.
 fn load_or_create_relayer_key(path: &str, network: BitcoinCashNetwork) -> Result<TradeKey, String> {
     let path_ref = Path::new(path);
     let bytes = match fs::read(path_ref) {
@@ -287,7 +287,7 @@ fn load_or_create_relayer_key(path: &str, network: BitcoinCashNetwork) -> Result
     };
     if bytes.len() != 32 {
         return Err(format!(
-            "relayer_key_path {path} must hold a 32-byte secret key, not a WIF or text"
+            "relayer_key_path {path} must hold a 32-byte secret key, not a wallet key export or other text"
         ));
     }
     let secret = PrivateKey::from_slice(&bytes, network_kind(network))

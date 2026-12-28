@@ -2579,7 +2579,7 @@ pub struct OutOfBandConfig {
     /// earns the relaying room those roles get. The node makes a new 32-byte
     /// secret key in this file on the first start with this path set, mode
     /// 600, and logs the share address that goes with it; an existing file
-    /// must hold exactly 32 raw bytes, never a WIF or text. That share
+    /// must hold exactly 32 raw bytes, never a wallet key export or other text. That share
     /// address is where the key's work comes from: point a miner's `p2p=` at
     /// it so the key owns shares in the last week. It is never the miner's
     /// wallet key: sending from the node's own page signs a ticket in the

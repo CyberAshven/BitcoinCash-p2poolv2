@@ -308,8 +308,8 @@ genesis re-pin.
   proving a share key that found shares in the last week (60,480 share
   heights, 100 deep, weak shares and uncles included). A miner's own page
   signs a version 2 ticket line in the wallet that owns their shares: the node
-  holds no miner key and asks for no WIF export. Version 1 claims signed by a
-  share key kept elsewhere still verify, as `p2poolv2_cli out-of-band
+  holds no miner key and asks for no wallet key export. Version 1 claims signed
+  by a share key kept elsewhere still verify, as `p2poolv2_cli out-of-band
   sign-note` prints them for `"note"`. An envelope needs no note: its commit in
   the newest block speaks for the bytes until the next one. A node offers its
   peers only what it checked itself, and they fetch it in parts on the
@@ -331,8 +331,8 @@ genesis re-pin.
   miners learn of it at most, and what the request costs falls on the key
   that asked. Announcing for others is an opt-in relayer role with a dedicated
   key (`[out_of_band] relayer_key_path`, a node-made 32-byte secret key file
-  with mode 600, never a WIF or the miner's wallet key; free swaps need
-  `relay_swap` and use at most half of the relayer key's allowance). With
+  with mode 600, never a wallet key export or the miner's wallet key; free swaps
+  need `relay_swap` and use at most half of the relayer key's allowance). With
   `relay_price` and `relay_address` a node also announces
   anyone's transaction that pays that price in one of its outputs
   (`"announce": "paid"`). `GET /out_of_band` shows who announces for others,
