@@ -193,6 +193,9 @@ need neither a node nor a login:
    wallet shows the address with `bitcoincash:` in front and another ending;
    what is between is the same. Electron Cash signs under "Tools",
    "Sign/verify message".
+   Or press "Sign with WizardConnect": the page shows a pairing link and QR
+   for a WizardConnect wallet, which returns the signature of the same line.
+   Copying the signature by hand stays as the fallback.
 3. Paste the signature and press "Send it with the signature".
 4. The page says when the pool has it. Keep its link "Look again": for about 990
    blocks it tells whether the transaction is mined.
@@ -435,6 +438,10 @@ node holds no transactions and the service is off.
 - On the dashboard: "Get a transaction mined" (`/dashboard/transaction`) checks
   a pasted transaction, says what it has to pay, shows the lines for Fast and
   Private to sign in the miner's wallet, and sends it by the button pressed.
+  The Fast, Private and public visitor forms also have a "Sign with
+  WizardConnect" button that pairs a WizardConnect wallet over its relay,
+  finds an address with share work from the wallet's xpubs, asks it to sign
+  the same line, and sends it; manual signing stays as the fallback.
   On a public node (`public_dashboard`) anyone sends from it without a login:
   a miner with a line signed in the wallet, someone else with the node's price
   or an envelope. A link on it tells later what became of a transaction. The

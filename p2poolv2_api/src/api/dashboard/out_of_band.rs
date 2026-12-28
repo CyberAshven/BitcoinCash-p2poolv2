@@ -49,6 +49,7 @@ use tower_http::csrf::{CsrfLayer, ProtectionError};
 use tracing::warn;
 
 pub(crate) mod visit;
+pub(crate) mod wizard;
 
 /// The page.
 pub(crate) const PAGE: &str = "/dashboard/transaction";
@@ -108,6 +109,9 @@ struct Pasted {
     /// The wallet signature of the line for [`Way::Private`].
     #[serde(default)]
     signature_private: String,
+    /// Ask for a WizardConnect wallet signature: `fast` or `private`.
+    #[serde(default)]
+    wizard: Option<String>,
 }
 
 /// What came of the last button pressed.
@@ -239,6 +243,26 @@ async fn send(
         .app_config
         .cash_network
         .map(BitcoinCashNetwork::from_share_network);
+    if let Some(choice) = pasted.wizard.as_deref() {
+        let Some(out_of_band) = &state.out_of_band else {
+            return error_page(
+                state,
+                ApiError::BadRequest("The out-of-band service is off on this node.".to_string()),
+            );
+        };
+        let Some(network) = network else {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        };
+        return match wizard::start_operator(out_of_band, &pasted.transactions, choice, network)
+            .await
+        {
+            Ok(token) => crate::api::dashboard::wizard_redirect(&token),
+            Err(reason) => error_page(state, ApiError::BadRequest(reason)),
+        };
+    }
     let outcome = match (&state.out_of_band, network) {
         (Some(out_of_band), Some(network)) => Some(
             outcome(out_of_band, &pasted, network)

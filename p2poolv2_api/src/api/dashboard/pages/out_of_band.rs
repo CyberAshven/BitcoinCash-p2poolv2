@@ -395,6 +395,9 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
                 label for="signature_private" { "The signature" }
                 input #signature_private type="text" name="signature_private" autocomplete="off"
                     autocapitalize="off" spellcheck="false" value=(view.filled.private_signature);
+                button.outline type="submit" name="wizard" value="private" disabled[!can_sign || !swaps] {
+                    "Sign with WizardConnect"
+                }
             }
         }))
         (way(Way::Fast, "Send it fast", can_sign, html! {
@@ -405,6 +408,9 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
                 label for="signature_fast" { "The signature" }
                 input #signature_fast type="text" name="signature_fast" autocomplete="off"
                     autocapitalize="off" spellcheck="false" value=(view.filled.fast_signature);
+                button.outline type="submit" name="wizard" value="fast" disabled[!can_sign] {
+                    "Sign with WizardConnect"
+                }
             }
         }))
         @if claim.is_none() {
