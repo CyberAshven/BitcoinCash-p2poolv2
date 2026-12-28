@@ -344,8 +344,11 @@ no routing of our own.
   ticket. The node never picks Fast by itself. A sender who pays a relayer instead may
   show it to up to three more.
 - **Which nodes relay.** Only a node whose operator opts in with a dedicated
-  relayer key in `relayer_key_path`, unless it turns `relay_swap` off. That key
-  is never the miner's wallet key. A node tells its peers by a signed offer.
+  relayer key in `relayer_key_path`, unless it turns `relay_swap` off. The node
+  makes a new 32-byte secret key in that file on the first opt-in (mode 600)
+  and logs its share address; it never reads a WIF or asks for a wallet key.
+  That key is never the miner's wallet key. A node tells its peers by a signed
+  offer.
   The offer names the relayer key, so a peer learns which key a node relays
   with; a node without `relayer_key_path` sends none and announces nothing for
   others.
@@ -718,14 +721,16 @@ order of a node's checks are in the porting specification
   them.
 - **Nodes ask for what they missed.** A node asks a peer for its notes when the
   peer joins, and one peer every ten minutes after that.
-- **The relayer key is a dedicated key its operator gives the node**
-  (`relayer_key_path`) and the node never makes one. Sending from the node's
-  own page uses the miner's wallet signature, not this key; a node without
-  `relayer_key_path` still takes the pool's payloads and passes them on, and
-  still sends for its operator with a wallet ticket. A note the node signs as
-  a relayer ends 990 blocks ahead, ten short of the limit since other nodes may
-  be behind it. While the transaction is still held, the note is signed again,
-  but not one signed for another miner.
+- **The relayer key is a dedicated key the node makes for itself**
+  (`relayer_key_path`), a 32-byte secret key in a file only its owner can read;
+  the node logs the share address that goes with it. It never reads a WIF or
+  asks for a wallet key. Sending from the node's own page uses the miner's
+  wallet signature, not this key; a node without `relayer_key_path` still takes
+  the pool's payloads and passes them on, and still sends for its operator with
+  a wallet ticket. A note the node signs as a relayer ends 990 blocks ahead,
+  ten short of the limit since other nodes may be behind it. While the
+  transaction is still held, the note is signed again, but not one signed for
+  another miner.
 - **A node remembers for about 990 blocks why it gave a payload up,** so it can
   answer whoever asks again without another check.
 
@@ -1101,5 +1106,6 @@ speak in money.
 | 24 Dec 2026 | Build, PR #297 | A Template Provider names neither the fees nor the SigChecks of its transactions. The check of a transaction alone took those fees for subsidy, so a node on a provider would have called every transaction invalid once a public one paid a fee. The check claims the transaction's own fee alone now. None of the provider's transactions makes way, their SigChecks are counted at the most their bytes allow, and the room it leaves to the coinbase stays free |
 | 24 Dec 2026 | Build, PR #297 | From the third run on chipnet, which mined all five: a node that follows the live feed is told each transaction of a new block, so every pool block with a held transaction in it looked like a public spend of that one's coin, and the jobs that held it were thrown away. The jobs stay now when the public transaction is the held one itself |
 | 28 Dec 2026 | Own-node sending | Own-node sending uses a wallet signature over the ticket, as the public page does: version 2 of the signed claim carries the wallet's message signature and recovered key hash, with the purpose, fee, size and expiry in the signed line. The node holds no miner key and asks for no WIF export. A node signs and relays for other miners only as an opt-in relayer role with a dedicated key (`relayer_key_path`), never the miner's wallet key |
+| 28 Dec 2026 | Relayer key | The relayer key is a node-owned 32-byte secret key file (`relayer_key_path`, mode 600), made on the first opt-in and logged with its share address. The node never reads a WIF for it. It is a dedicated hot key for announcing for others, never a wallet or payout key |
 | 25 Dec 2026 | Build, PR #297 | After the last review, so that no block is lost over a held transaction: each transaction of a package is listed with its own fee, since a job that the coinbase does not fit gives up its cheapest ones; a template leaves room for the pool's coinbase, and no held transaction pays for what that pushes out; on a Template Provider's template one that went over the SigChecks left is checked each time; one whose coin a reorg put back into the mempool waits for the block that holds it again; after a new block the plain template goes out before the node is asked anything |
 | 25 Dec 2026 | Build, PR #297 | From the check of those changes: a transaction that the node cannot check in 10 seconds is refused, where it was checked again with each template and held up the node and the others every time; a node that gives no answer is left alone for three times as long; clean jobs are always on the newest block, and go out before the node is asked anything; a package's jobs stay only once all of it is public; transactions that lost a coin take no room from those that wait; a payment's proof goes out however the node learned of the payment; and one that spends a coin of another held one waits when a reorg undoes that one's block |

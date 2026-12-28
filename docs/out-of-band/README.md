@@ -165,13 +165,17 @@ and both are for miners only, and neither needs a key on the node.
 
 **Relaying for other miners is opt-in.** A node announces Private requests, or
 transactions from visitors of its public page, only when its operator sets
-`relayer_key_path` to a file holding a dedicated relayer key and leaves
-`relay_swap` on. That key is not the miner's wallet key, never your payout key
-or a wallet seed: it can spend the shares of its own share address and signs as
-that mining identity, so let only the node read the file (`chmod 600`) and keep
-it out of backups and repositories. A node without `relayer_key_path` still
-sends from its own page with wallet signatures and still takes and passes on
-the pool's transactions.
+`relayer_key_path` and leaves `relay_swap` on. On the first start with that
+path the node makes a new 32-byte secret key in the file (`chmod 600`) and logs
+its share address; point a miner's `p2p=` at that share address so the key owns
+shares in the last week. An existing file must hold exactly 32 raw bytes, never
+a WIF or text. That key is not the miner's wallet key, never your payout key or
+a wallet seed: it can spend the shares of its own share address and signs as
+that mining identity, so let only the node read the file and keep it out of
+backups and repositories. The node never sends the key; offers and notes carry
+only a public key or recovered key hash and a signature. A node without
+`relayer_key_path` still sends from its own page with wallet signatures and
+still takes and passes on the pool's transactions.
 
 Private needs no Tor: the pool gets the transaction from the other miner, not
 from you.

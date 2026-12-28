@@ -468,15 +468,18 @@ port = 46884
 # in the last week. Sending from this node's own page signs the ticket line in
 # the miner's wallet, so the node holds no miner key and needs no WIF export.
 # Optional. A node operator who chooses to announce for other miners sets this
-# to a file holding a dedicated relayer key in WIF (Wallet Import Format):
-# never the miner's wallet key, payout key or wallet seed. That key can spend
-# the shares of its own share address and signs as that mining identity, so
-# let only the node read the file (mode 600). The node never sends the WIF
-# itself: offers and notes carry only a public key or recovered key hash and a
-# signature. Without it the node announces nothing for other miners; it still
-# takes and passes on the pool's transactions and sends for its operator with
-# a wallet signature.
-# relayer_key_path = "/etc/p2poolv2/relayer.key.wif"
+# to a file for a dedicated relayer key. On the first start with this path the
+# node makes a new 32-byte secret key there (mode 600) and logs its share
+# address; point a miner's p2p= at that share address so the key owns shares
+# in the last week. An existing file must hold exactly 32 raw bytes, never a
+# WIF or text. It is never the miner's wallet key, payout key or wallet seed;
+# that key can spend the shares of its own share address and signs as that
+# mining identity, so let only the node read the file. The node never sends
+# the key: offers and notes carry only a public key or recovered key hash and
+# a signature. Without it the node announces nothing for other miners; it
+# still takes and passes on the pool's transactions and sends for its operator
+# with a wallet signature.
+# relayer_key_path = "/etc/p2poolv2/relayer.key"
 # With a relayer key, this node announces transactions for other miners, so
 # that the pool does not learn who sent them (a wallet-signed request from
 # their node, or a line signed in their wallet on this node's page when it is

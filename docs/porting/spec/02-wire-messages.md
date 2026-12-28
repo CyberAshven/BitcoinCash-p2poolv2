@@ -607,8 +607,8 @@ HASH160 as the key's identity, and compare it with the version 2 key hash.
 A signature of another line recovers another key, with no work in the share
 chain. A wallet-signed claim carries no share key or key of its own; its
 signer is the key the signature recovers, which must have work in the last
-week like any other. The node signs with a key its operator gives it only
-for the opt-in relayer role, never with the miner's wallet key.
+week like any other. The node signs for the opt-in relayer role with
+its own dedicated relayer key, never with the miner's wallet key.
 
 The purpose is inside the signed bytes or line, so a request is never a
 note. A receiver MUST take a claim in `Notes` only with purpose 0 and one in

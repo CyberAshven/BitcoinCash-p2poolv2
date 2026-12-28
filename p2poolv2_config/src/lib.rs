@@ -2573,16 +2573,20 @@ pub struct OutOfBandConfig {
     /// setting for when it drops `-beta`.
     #[serde(default = "default_out_of_band_double_spend_proof_message")]
     pub double_spend_proof_message: String,
-    /// Optional file with a dedicated relayer key in WIF (Wallet Import
-    /// Format), for a node that chooses to announce transactions for other
-    /// miners. This is the opt-in relayer role: it signs the node's offers and
-    /// the notes for other miners, and earns the relaying room those roles
-    /// get. It is never the miner's wallet key: sending from the node's own
-    /// page signs a ticket in the miner's wallet and needs no key here. The
-    /// relayer key can spend shares of its own share address, so make that
-    /// address from its own key, never a payout key or wallet seed, and let
-    /// only the node read the file (mode 600). Without it the node announces
-    /// nothing for others and carries no offers.
+    /// Optional file for a dedicated relayer key, for a node that chooses to
+    /// announce transactions for other miners. This is the opt-in relayer
+    /// role: it signs the node's offers and the notes for other miners, and
+    /// earns the relaying room those roles get. The node makes a new 32-byte
+    /// secret key in this file on the first start with this path set, mode
+    /// 600, and logs the share address that goes with it; an existing file
+    /// must hold exactly 32 raw bytes, never a WIF or text. That share
+    /// address is where the key's work comes from: point a miner's `p2p=` at
+    /// it so the key owns shares in the last week. It is never the miner's
+    /// wallet key: sending from the node's own page signs a ticket in the
+    /// miner's wallet and needs no key here. The key can spend shares of its
+    /// own share address, so let only the node read the file (mode 600).
+    /// Without it the node announces nothing for others and carries no
+    /// offers.
     #[serde(default)]
     pub relayer_key_path: Option<String>,
     /// Announce another miner's payload with the relayer key, for free, when

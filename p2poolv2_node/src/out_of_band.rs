@@ -4,6 +4,7 @@
 
 //! Starts the out-of-band service (`[out_of_band]`, `docs/out-of-band/`).
 
+use bitcoin::{NetworkKind, PrivateKey};
 use p2poolv2_lib::address::bch_share::BchShareAddress;
 use p2poolv2_lib::config::{
     BitcoinCashNetwork, Chain, Config, OutOfBandConfig, OutOfBandPreset, Parsed, PoolMode,
@@ -27,6 +28,9 @@ use p2poolv2_lib::shares::share_block::ShareHeader;
 use p2poolv2_lib::stratum::node_p2p_listener::network_magic;
 use p2poolv2_lib::stratum::work::notify::NotifyCmd;
 use p2poolv2_lib::stratum::work::tracker::CoinbaseSize;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -98,7 +102,7 @@ pub(crate) fn start(
         coinbase_size,
     };
     let relayer_key = match settings.relayer_key_path.as_deref() {
-        Some(path) => Some(read_relayer_key(path, network)?),
+        Some(path) => Some(load_or_create_relayer_key(path, network)?),
         None => None,
     };
     let offer = read_offer(settings, network)?;
@@ -228,13 +232,67 @@ fn read_offer(settings: &OutOfBandConfig, network: BitcoinCashNetwork) -> Result
     })
 }
 
+/// How the Bitcoin Cash network chooses a Bitcoin private key encoding.
+fn network_kind(network: BitcoinCashNetwork) -> NetworkKind {
+    match network {
+        BitcoinCashNetwork::Mainnet => NetworkKind::Main,
+        BitcoinCashNetwork::Chipnet
+        | BitcoinCashNetwork::Regtest
+        | BitcoinCashNetwork::Scalenet => NetworkKind::Test,
+    }
+}
+
 /// The dedicated relayer key in the file at `path`, for a node that
-/// announces for others. It is never the miner's wallet key.
-fn read_relayer_key(path: &str, network: BitcoinCashNetwork) -> Result<TradeKey, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("cannot read relayer_key_path {path}: {error}"))?;
-    let key = TradeKey::from_wif(&text, network)
-        .map_err(|error| format!("relayer_key_path {path}: {error}"))?;
+/// announces for others. A missing file gets a new 32-byte secret key made
+/// there with mode 600; an existing file must hold exactly 32 raw bytes.
+/// The key is the node's own, never a wallet key or a WIF export.
+fn load_or_create_relayer_key(path: &str, network: BitcoinCashNetwork) -> Result<TradeKey, String> {
+    let path_ref = Path::new(path);
+    let bytes = match fs::read(path_ref) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = path_ref
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            {
+                fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+            }
+            let secret = PrivateKey::generate(network_kind(network));
+            let secret_bytes = secret.inner.secret_bytes();
+            let mut options = OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            let mut file = options
+                .open(path_ref)
+                .map_err(|error| format!("cannot create relayer_key_path {path}: {error}"))?;
+            file.write_all(&secret_bytes)
+                .map_err(|error| format!("cannot write relayer_key_path {path}: {error}"))?;
+            file.sync_all()
+                .map_err(|error| format!("cannot sync relayer_key_path {path}: {error}"))?;
+            let key = TradeKey::new(secret);
+            info!(
+                "Made a new relayer key in {path} (mode 600) with share address {}. Point a miner's p2p= at that share address so the key owns shares in the last week; the key never leaves this node.",
+                BchShareAddress::new(network.share_network(), key.pubkey_hash()).encode()
+            );
+            return Ok(key);
+        }
+        Err(error) => {
+            return Err(format!("cannot read relayer_key_path {path}: {error}"));
+        }
+    };
+    if bytes.len() != 32 {
+        return Err(format!(
+            "relayer_key_path {path} must hold a 32-byte secret key, not a WIF or text"
+        ));
+    }
+    let secret = PrivateKey::from_slice(&bytes, network_kind(network))
+        .map_err(|_| format!("relayer_key_path {path} does not hold a valid 32-byte secret key"))?;
+    let key = TradeKey::new(secret);
     info!(
         "Relaying for other miners is signed with the relayer key of {}: offers and notes count once it owns shares of the last week",
         BchShareAddress::new(network.share_network(), key.pubkey_hash()).encode()
@@ -249,24 +307,53 @@ mod tests {
     use p2poolv2_lib::test_utils::TRADE_SELLER_SECRET_KEY;
 
     #[test]
-    fn the_relayer_key_is_read_from_its_file() {
+    fn the_relayer_key_is_made_once_and_read_from_its_file() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("relayer.key");
+        let path_text = path.to_str().unwrap();
+
+        let first = load_or_create_relayer_key(path_text, BitcoinCashNetwork::Chipnet).unwrap();
+        assert_eq!(fs::read(&path).unwrap().len(), 32);
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let second = load_or_create_relayer_key(path_text, BitcoinCashNetwork::Chipnet).unwrap();
+        assert_eq!(first.pubkey_hash(), second.pubkey_hash());
+
+        // An existing file is read as it is, and a bad one is refused by
+        // name without repeating what it holds.
         let key = PrivateKey::from_slice(&TRADE_SELLER_SECRET_KEY, NetworkKind::Test).unwrap();
-        let wif = key.to_wif();
-        let file = tempfile::NamedTempFile::new().unwrap();
-        std::fs::write(file.path(), format!("{wif}\n")).unwrap();
-        let path = file.path().to_str().unwrap();
-        let read = read_relayer_key(path, BitcoinCashNetwork::Chipnet).unwrap();
+        let raw_path = dir.path().join("supplied.key");
+        fs::write(&raw_path, TRADE_SELLER_SECRET_KEY).unwrap();
+        let read =
+            load_or_create_relayer_key(raw_path.to_str().unwrap(), BitcoinCashNetwork::Chipnet)
+                .unwrap();
         assert_eq!(read.pubkey_hash(), TradeKey::new(key).pubkey_hash());
 
-        // An error names the file and never what is in it.
-        for (path, network, reason) in [
-            (path, BitcoinCashNetwork::Mainnet, "another network"),
-            ("no/such/file", BitcoinCashNetwork::Chipnet, "cannot read"),
-        ] {
-            let error = read_relayer_key(path, network).err().unwrap();
-            assert!(error.contains(reason) && error.contains(path), "{error}");
-            assert!(!error.contains(&wif), "{error}");
-        }
+        let bad_path = dir.path().join("not-a-key.wif");
+        let wif = key.to_wif();
+        fs::write(&bad_path, format!("{wif}\n")).unwrap();
+        let error =
+            load_or_create_relayer_key(bad_path.to_str().unwrap(), BitcoinCashNetwork::Chipnet)
+                .err()
+                .unwrap();
+        assert!(error.contains("must hold a 32-byte secret key"), "{error}");
+        assert!(error.contains(bad_path.to_str().unwrap()), "{error}");
+        assert!(!error.contains(&wif), "{error}");
+
+        // A missing path whose parent is a file is refused with its name.
+        let no_dir = dir.path().join("not-a-directory");
+        fs::write(&no_dir, b"x").unwrap();
+        let blocked = no_dir.join("relayer.key");
+        let error =
+            load_or_create_relayer_key(blocked.to_str().unwrap(), BitcoinCashNetwork::Chipnet)
+                .err()
+                .unwrap();
+        assert!(error.contains(blocked.to_str().unwrap()), "{error}");
     }
 
     /// A quote names the bar of a node with the default settings

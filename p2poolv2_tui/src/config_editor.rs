@@ -348,7 +348,7 @@ pub const FIELDS: [FieldSpec; 49] = [
     optional(
         "out_of_band",
         "relayer_key_path",
-        "Optional file with a dedicated relayer key WIF (hot key: can spend shares; never payout key or seed) for announcing for other miners; own-node sending signs in your wallet",
+        "Optional file for a dedicated node-generated relayer key (32 raw bytes, made mode 600 on first start; hot key: can spend its shares; never a wallet key) to announce for other miners; own-node sending signs in your wallet",
         ValueKind::Text,
         None,
     ),

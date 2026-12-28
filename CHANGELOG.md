@@ -330,9 +330,10 @@ genesis re-pin.
   node checks it too and announces it with its dedicated relayer key. Three
   miners learn of it at most, and what the request costs falls on the key
   that asked. Announcing for others is an opt-in relayer role with a dedicated
-  key (`[out_of_band] relayer_key_path`, never the miner's wallet key; free
-  swaps need `relay_swap` and use at most half of the relayer key's
-  allowance). With `relay_price` and `relay_address` a node also announces
+  key (`[out_of_band] relayer_key_path`, a node-made 32-byte secret key file
+  with mode 600, never a WIF or the miner's wallet key; free swaps need
+  `relay_swap` and use at most half of the relayer key's allowance). With
+  `relay_price` and `relay_address` a node also announces
   anyone's transaction that pays that price in one of its outputs
   (`"announce": "paid"`). `GET /out_of_band` shows who announces for others,
   what was sent out and what this node relays and earned.

@@ -443,7 +443,7 @@ fn out_of_band_section_values_are_parsed() {
              ordinary_fee_per_kb = 2000\nround_trip_ms = 50\nbandwidth_mbit = 1000\nhops = 3\n\
              margin = 1.5\nenvelope_surcharge_percent = 50\nenvelope_price_per_kb = 3000\n\
              envelope_max_claimed_bytes_per_block = 4000\ndouble_spend_proof_message = \"dsproof\"\n\
-             relayer_key_path = \"/etc/p2poolv2/relayer.key.wif\"\n\
+             relayer_key_path = \"/etc/p2poolv2/relayer.key\"\n\
              relay_swap = false\nrelay_price = 20000\nrelay_address = \"bchtest:qq\"\n",
         )
         .unwrap();
@@ -468,7 +468,7 @@ fn out_of_band_section_values_are_parsed() {
             envelope_price_per_kb: 3_000,
             envelope_max_claimed_bytes_per_block: 4_000,
             double_spend_proof_message: "dsproof".to_string(),
-            relayer_key_path: Some("/etc/p2poolv2/relayer.key.wif".to_string()),
+            relayer_key_path: Some("/etc/p2poolv2/relayer.key".to_string()),
             relay_swap: false,
             relay_price: 20_000,
             relay_address: Some("bchtest:qq".to_string()),

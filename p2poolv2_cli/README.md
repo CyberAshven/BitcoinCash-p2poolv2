@@ -277,10 +277,11 @@ announce a node there. To go to one you know, name it:
 `--node /onion3/<56 characters>:6884`.
 
 **A note, where the key is kept.** A miner's own node sends with a wallet
-signature and holds no key; `sign-note` is for an owner who keeps a share key
-offline, or for a node with a dedicated `[out_of_band] relayer_key_path` that
-announces for others. `p2poolv2_cli out-of-band sign-note --private` signs a
-share-key request for another miner to announce instead.
+signature and holds no key; a node that announces for other miners uses its own
+dedicated `[out_of_band] relayer_key_path` key, which is not a WIF. `sign-note`
+is for an owner who keeps a share key offline.
+`p2poolv2_cli out-of-band sign-note --private` signs a share-key request for
+another miner to announce instead.
 
 ```sh
 p2poolv2_cli out-of-band sign-note --network chipnet --fee 5000 --expiry 332600 \
