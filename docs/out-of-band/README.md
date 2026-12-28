@@ -141,15 +141,21 @@ signing a line in their wallet at a public node. A sender who does not mine
 has no ticket: they pay a relayer (a miner, or the public node operator) or
 use an envelope.
 
+Your share key is the private key of your share address (the `p2pool:`
+address that owns your pool shares). WIF (Wallet Import Format) is how a
+wallet exports a private key as one string. The share key is the miner's
+key, not the key of the wallet that holds the coins being sent: the
+transaction is already signed by that wallet, and the node never asks for
+its key.
+
 A miner with a P2Pool node of their own gets two buttons there, once the page
 has checked the transaction and found that it pays enough. Both are free, and
 both are for miners only: what goes out is signed with a mining key that found
-shares in the last week. Both buttons need that key on your node first: put
-the key of your share address, as a wallet exports it (WIF), in a file only
-the node can read, name the file in `share_key_path` under `[out_of_band]`,
-and start the node again. `share_key_path` is optional: without it both
-buttons stay off, and the node still takes and passes on the pool's
-transactions.
+shares in the last week. Both buttons need your share key on your node first:
+put that key, exported from your wallet as WIF, in a file only the node can
+read, name the file in `share_key_path` under `[out_of_band]`, and start the
+node again. `share_key_path` is optional: without it both buttons stay off,
+and the node still takes and passes on the pool's transactions.
 
 That WIF is a hot key. Make the share address from its own key, never your
 payout address key or a wallet seed: the share key can spend your shares, and

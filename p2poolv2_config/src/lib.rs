@@ -2574,8 +2574,10 @@ pub struct OutOfBandConfig {
     #[serde(default = "default_out_of_band_double_spend_proof_message")]
     pub double_spend_proof_message: String,
     /// Optional file with the share key this node signs its own notes with,
-    /// in WIF: the key of the share address (`p2pool:`) its miner's shares
-    /// are owned by. That is a hot key: it can spend those shares and signs
+    /// in WIF (Wallet Import Format): the private key of the share address
+    /// (`p2pool:`) its miner's shares are owned by. It is the miner's key,
+    /// not the key of the wallet sending the transaction, which is already
+    /// signed. That is a hot key: it can spend those shares and signs
     /// as the mining identity, so make the share address from its own key,
     /// never a payout address key or wallet seed, and let only the node read
     /// the file (mode 600). The node never sends the WIF itself: notes and

@@ -466,8 +466,10 @@ port = 46884
 # The pool's nodes pass these transactions on to each other when a note
 # announces them, signed with a share key that found shares in the last week.
 # Optional. This node signs its own notes ("announce": "fast" on the API) with
-# the key in this file, in WIF: the key of the share address your shares are
-# owned by. That is a hot key: it can spend those shares and signs as your
+# the key in this file, in WIF (Wallet Import Format): the private key of the
+# share address your shares are owned by. It is the miner's key, not the key
+# of the wallet sending the transaction, which is already signed. That is a
+# hot key: it can spend those shares and signs as your
 # mining identity, so make the share address from its own key, never your
 # payout address key or a wallet seed, and let only the node read the file
 # (mode 600). The node never sends the WIF itself: notes and requests carry
