@@ -190,7 +190,7 @@ pub(crate) async fn start_operator(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let (line, finish) = wizard::prepare_operator(out_of_band, transactions, way, network).await?;
-    spawn_session(out_of_band, token(), line, finish, FORM, true).await
+    spawn_session(out_of_band, token(), line, finish, FORM, true, relay_url()).await
 }
 
 /// Start a public visitor's CashConnect session.
@@ -200,7 +200,31 @@ pub(crate) async fn start_visitor(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let (line, finish) = wizard::prepare_visitor(out_of_band, transactions, network).await?;
-    spawn_session(out_of_band, token(), line, finish, PAGE, false).await
+    spawn_session(out_of_band, token(), line, finish, PAGE, false, relay_url()).await
+}
+
+/// Start a visitor session against an unreachable local relay, for tests that
+/// exercise the session setup without network access.
+#[cfg(test)]
+pub(crate) async fn start_visitor_for_test(
+    out_of_band: &OutOfBand,
+    network: BitcoinCashNetwork,
+) -> Result<String, String> {
+    let finish = wizard::Finish::Voucher {
+        until: 123_456,
+        network,
+        raw: vec![vec![0xaa]],
+    };
+    spawn_session(
+        out_of_band,
+        token(),
+        "P2Pool chipnet: test".to_string(),
+        finish,
+        PAGE,
+        false,
+        "ws://127.0.0.1:1".to_string(),
+    )
+    .await
 }
 
 fn relay_url() -> String {
@@ -238,6 +262,7 @@ async fn spawn_session(
     finish: wizard::Finish,
     back: &'static str,
     reuse: bool,
+    relay: String,
 ) -> Result<String, String> {
     let secret_hex = if reuse {
         out_of_band.cashconnect.dapp_secret().await
@@ -250,7 +275,6 @@ async fn spawn_session(
     } else {
         None
     };
-    let relay = relay_url();
     let initial = match &saved {
         Some(_) => JobStatus::Connecting {
             wallet: "CashConnect wallet".to_string(),
@@ -1284,6 +1308,8 @@ mod tests {
     #[derive(Clone, Copy)]
     enum WalletMode {
         Normal,
+        PingThenNormal,
+        Cancel,
         BadSignature,
         SessionDelete,
         Refuse(&'static str),
@@ -1307,6 +1333,22 @@ mod tests {
     ) {
         let key = derive_shared_key(wallet_secret, dapp_hex).unwrap();
         if pair {
+            if matches!(mode, WalletMode::PingThenNormal) {
+                wallet_publish(
+                    ws,
+                    keys,
+                    dapp_hex,
+                    wallet_secret,
+                    &json!({
+                        "type": "request",
+                        "method": "__rpcPing",
+                        "rpcId": "pair-ping",
+                        "payload": {},
+                    }),
+                    None,
+                )
+                .await;
+            }
             let response = wallet_request(
                 ws,
                 keys,
@@ -1390,8 +1432,40 @@ mod tests {
             let message = ext_to_bytes(&envelope["payload"]["params"]["message"]).unwrap();
             assert_eq!(message, ticket.line.as_bytes());
             actions.fetch_add(1, Ordering::Relaxed);
+            if matches!(mode, WalletMode::PingThenNormal) {
+                wallet_publish(
+                    ws,
+                    keys,
+                    dapp_hex,
+                    wallet_secret,
+                    &json!({
+                        "type": "request",
+                        "method": "__rpcPing",
+                        "rpcId": "action-ping",
+                        "payload": {},
+                    }),
+                    None,
+                )
+                .await;
+            }
+            if matches!(mode, WalletMode::Cancel) {
+                wallet_publish(
+                    ws,
+                    keys,
+                    dapp_hex,
+                    wallet_secret,
+                    &json!({
+                        "type": "notification",
+                        "method": "__rpcCancel",
+                        "payload": {"requestId": rpc},
+                    }),
+                    None,
+                )
+                .await;
+                return;
+            }
             match mode {
-                WalletMode::Normal => {
+                WalletMode::Normal | WalletMode::PingThenNormal => {
                     let digest = sha256::Hash::hash(&message).to_byte_array();
                     let signature =
                         p2poolv2_lib::shares::bch_schnorr::sign(&sandbox_secret, &digest).unwrap();
@@ -1443,6 +1517,7 @@ mod tests {
                     )
                     .await;
                 }
+                WalletMode::Cancel => unreachable!("handled above"),
                 WalletMode::SessionDelete => {
                     wallet_publish(
                         ws,
@@ -2085,5 +2160,43 @@ mod tests {
         assert_eq!(actions.load(Ordering::Relaxed), 1);
         assert_eq!(sessions.saved().await.unwrap().wallet, wallet_hex);
         assert!(sessions.cursor().await.unwrap() > old_time);
+    }
+    #[tokio::test]
+    async fn answers_wallet_pings_while_pairing_and_signing() {
+        let (result, sessions, actions) =
+            run_against_wallet(WalletMode::PingThenNormal, false, false).await;
+        assert_eq!(result.unwrap_err(), SHARE_KEY_BLOCKER);
+        assert_eq!(actions, 1);
+        assert!(sessions.saved().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn reports_a_wallet_cancel_and_clears_the_session() {
+        let (result, _sessions, actions) = run_against_wallet(WalletMode::Cancel, true, true).await;
+        let error = result.unwrap_err();
+        assert!(error.contains("cancelled"), "{error}");
+        assert_eq!(actions, 1);
+    }
+
+    #[tokio::test]
+    async fn sessions_keep_one_identity_and_reject_bad_envelopes() {
+        let sessions = Sessions::default();
+        let first = sessions.dapp_secret().await;
+        let second = sessions.dapp_secret().await;
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 64);
+        let mut expired = SavedSession::new("ab".repeat(32), vec![]);
+        expired.expires = unix_now();
+        sessions.save(expired).await;
+        assert!(sessions.saved().await.is_none());
+        sessions.record_cursor(Some(10)).await;
+        sessions.record_cursor(Some(5)).await;
+        sessions.record_cursor(None).await;
+        assert_eq!(sessions.cursor().await, Some(10));
+
+        let key = random_bytes::<32>();
+        assert!(open_envelope(&key, "not base64!").is_err());
+        assert!(open_envelope(&key, "AAAA").is_err());
+        assert!(open_envelope(&key, &"a".repeat(MAX_ENVELOPE_CONTENT + 1)).is_err());
     }
 }

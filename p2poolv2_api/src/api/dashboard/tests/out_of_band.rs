@@ -491,6 +491,37 @@ fn form_value(text: &str) -> String {
         .collect()
 }
 
+#[tokio::test]
+async fn the_operator_wallet_connection_waits_for_the_share_count() {
+    for field in ["walletconnect=fast", "cashconnect=fast"] {
+        let (state, _requests, _folders) = build_state_with_service(None).await;
+        let body = format!("transactions={TRANSACTION}&{field}");
+        let (status, page, headers) = post_form(&state, WebOptions::default(), &[], body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(page.contains("counting the shares"), "{page}");
+        assert!(!headers.contains_key(header::LOCATION));
+        let out_of_band = state.out_of_band.as_ref().unwrap();
+        let start = if field.starts_with("walletconnect") {
+            crate::api::dashboard::out_of_band::walletconnect::start_operator(
+                out_of_band,
+                TRANSACTION,
+                "fast",
+                BitcoinCashNetwork::Chipnet,
+            )
+            .await
+        } else {
+            crate::api::dashboard::out_of_band::cashconnect::start_operator(
+                out_of_band,
+                TRANSACTION,
+                "fast",
+                BitcoinCashNetwork::Chipnet,
+            )
+            .await
+        };
+        assert!(start.unwrap_err().contains("counting the shares"));
+    }
+}
+
 /// The operator's own page signs the ticket in the miner's wallet; the node
 /// sends that signature to the pool with no key of its own.
 #[tokio::test]

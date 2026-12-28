@@ -293,3 +293,32 @@ pub(super) async fn status_page_for(
         ),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chains_cover_every_network() {
+        assert_eq!(chain_id(BitcoinCashNetwork::Mainnet), "bch:bitcoincash");
+        assert_eq!(chain_id(BitcoinCashNetwork::Regtest), "bch:bchreg");
+        assert_eq!(chain_id(BitcoinCashNetwork::Chipnet), "bch:bchtest");
+        assert_eq!(chain_id(BitcoinCashNetwork::Scalenet), "bch:bchtest");
+        assert_eq!(
+            wanted_network_class(BitcoinCashNetwork::Mainnet),
+            bitcoin::Network::Bitcoin
+        );
+        assert_eq!(
+            wanted_network_class(BitcoinCashNetwork::Regtest),
+            bitcoin::Network::Regtest
+        );
+        assert_eq!(
+            wanted_network_class(BitcoinCashNetwork::Chipnet),
+            bitcoin::Network::Testnet
+        );
+        assert_eq!(
+            wanted_network_class(BitcoinCashNetwork::Scalenet),
+            bitcoin::Network::Testnet
+        );
+    }
+}

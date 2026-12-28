@@ -134,6 +134,30 @@ struct PairingMaterial {
     uri: String,
 }
 
+/// The relay settings for one WalletConnect session.
+struct RelayConfig {
+    base: String,
+    audience: String,
+    project_id: String,
+}
+
+impl RelayConfig {
+    fn from_env() -> Self {
+        let project_id = std::env::var("P2POOL_WALLETCONNECT_PROJECT_ID")
+            .ok()
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or_else(|| PROJECT_ID.to_string());
+        let base = std::env::var("P2POOL_WALLETCONNECT_RELAY_URL")
+            .unwrap_or_else(|_| RELAY_URL.to_string());
+        let audience = base.trim_end_matches('/').to_string();
+        Self {
+            base,
+            audience,
+            project_id,
+        }
+    }
+}
+
 /// Start an operator's WalletConnect session for `way` (`fast` or
 /// `private`). Returns the status page token.
 pub(crate) async fn start_operator(
@@ -143,7 +167,16 @@ pub(crate) async fn start_operator(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let (line, finish) = wizard::prepare_operator(out_of_band, transactions, way, network).await?;
-    spawn_session(out_of_band, token(), line, finish, FORM, true).await
+    spawn_session(
+        out_of_band,
+        token(),
+        line,
+        finish,
+        FORM,
+        true,
+        RelayConfig::from_env(),
+    )
+    .await
 }
 
 /// Start a public visitor's WalletConnect session. Returns the status page
@@ -154,7 +187,44 @@ pub(crate) async fn start_visitor(
     network: BitcoinCashNetwork,
 ) -> Result<String, String> {
     let (line, finish) = wizard::prepare_visitor(out_of_band, transactions, network).await?;
-    spawn_session(out_of_band, token(), line, finish, PAGE, false).await
+    spawn_session(
+        out_of_band,
+        token(),
+        line,
+        finish,
+        PAGE,
+        false,
+        RelayConfig::from_env(),
+    )
+    .await
+}
+
+/// Start a visitor session against an unreachable local relay, for tests that
+/// exercise the session setup without network access.
+#[cfg(test)]
+pub(crate) async fn start_visitor_for_test(
+    out_of_band: &OutOfBand,
+    network: BitcoinCashNetwork,
+) -> Result<String, String> {
+    let finish = wizard::Finish::Voucher {
+        until: 123_456,
+        network,
+        raw: vec![vec![0xaa]],
+    };
+    spawn_session(
+        out_of_band,
+        token(),
+        "P2Pool chipnet: test".to_string(),
+        finish,
+        PAGE,
+        false,
+        RelayConfig {
+            base: "ws://127.0.0.1:1/".to_string(),
+            audience: "ws://127.0.0.1:1".to_string(),
+            project_id: "test".to_string(),
+        },
+    )
+    .await
 }
 
 async fn spawn_session(
@@ -164,6 +234,7 @@ async fn spawn_session(
     finish: wizard::Finish,
     back: &'static str,
     reuse: bool,
+    relay: RelayConfig,
 ) -> Result<String, String> {
     let saved = if reuse {
         out_of_band.walletconnect.saved().await
@@ -207,8 +278,18 @@ async fn spawn_session(
     let notes = out_of_band.notes.clone();
     let sessions = out_of_band.walletconnect.clone();
     tokio::spawn(async move {
-        let outcome = run_session(
-            &job, saved, pairing, &line, finish, &notes, &sessions, reuse,
+        let outcome = run_session_on(
+            &job,
+            saved,
+            pairing,
+            &line,
+            finish,
+            &notes,
+            &sessions,
+            reuse,
+            &relay.base,
+            &relay.audience,
+            &relay.project_id,
         )
         .await;
         let mut state = job.lock().await;
@@ -990,40 +1071,6 @@ async fn find_share_address<P: wizard::Pool>(
     Ok(AddressWithWork { address, hash })
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_session<P: wizard::Pool>(
-    job: &Arc<Mutex<Job>>,
-    saved: Option<SavedSession>,
-    pairing: Option<PairingMaterial>,
-    line: &str,
-    finish: wizard::Finish,
-    notes: &P,
-    sessions: &Sessions,
-    reuse: bool,
-) -> Result<(Submitted, Option<&'static str>), String> {
-    let project_id = std::env::var("P2POOL_WALLETCONNECT_PROJECT_ID")
-        .ok()
-        .filter(|id| !id.trim().is_empty())
-        .unwrap_or_else(|| PROJECT_ID.to_string());
-    let base =
-        std::env::var("P2POOL_WALLETCONNECT_RELAY_URL").unwrap_or_else(|_| RELAY_URL.to_string());
-    let audience = base.trim_end_matches('/').to_string();
-    run_session_on(
-        job,
-        saved,
-        pairing,
-        line,
-        finish,
-        notes,
-        sessions,
-        reuse,
-        &base,
-        &audience,
-        &project_id,
-    )
-    .await
-}
-
 /// Whether an error means the saved session should be forgotten so the next
 /// attempt can pair with a wallet that works. Relay transport errors leave it
 /// alone, since the wallet may still have the session.
@@ -1443,6 +1490,20 @@ mod tests {
         }
     }
 
+    async fn read_wallet_request(
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        key: &[u8; 32],
+    ) -> Value {
+        loop {
+            let value = read_wallet_message(ws, key).await;
+            if value.get("method").and_then(Value::as_str) == Some("wc_sessionRequest") {
+                return value;
+            }
+        }
+    }
+
     async fn wallet_serve(
         ws: &mut tokio_tungstenite::WebSocketStream<
             tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
@@ -1536,6 +1597,18 @@ mod tests {
             let proposal = read_wallet_message(&mut ws, &pairing_key).await;
             let proposal_id = proposal["id"].as_u64().unwrap();
             assert_eq!(proposal["method"].as_str(), Some("wc_sessionPropose"));
+            wallet_publish(
+                &mut ws,
+                &pairing_topic,
+                &pairing_key,
+                json!({
+                    "id": 55,
+                    "jsonrpc": "2.0",
+                    "method": "wc_pairingPing",
+                    "params": {},
+                }),
+            )
+            .await;
             let proposer = proposal["params"]["proposer"]["publicKey"]
                 .as_str()
                 .unwrap();
@@ -1558,6 +1631,18 @@ mod tests {
                         "relay": {"protocol": "irn"},
                         "responderPublicKey": hex::encode(session_public),
                     },
+                }),
+            )
+            .await;
+            wallet_publish(
+                &mut ws,
+                &session_topic,
+                &session_key,
+                json!({
+                    "id": 56,
+                    "jsonrpc": "2.0",
+                    "method": "wc_sessionPing",
+                    "params": {},
                 }),
             )
             .await;
@@ -1965,6 +2050,19 @@ mod tests {
 
         let error = parse_settle(&json!({}), chain, BitcoinCashNetwork::Chipnet).unwrap_err();
         assert!(error.contains("no session namespaces"), "{error}");
+
+        let error = parse_settle(
+            &json!({"namespaces": {}}),
+            chain,
+            BitcoinCashNetwork::Chipnet,
+        )
+        .unwrap_err();
+        assert!(error.contains("no bch namespace"), "{error}");
+
+        let mut no_account = good.clone();
+        no_account["namespaces"]["bch"]["accounts"] = json!([]);
+        let error = parse_settle(&no_account, chain, BitcoinCashNetwork::Chipnet).unwrap_err();
+        assert!(error.contains("no account"), "{error}");
     }
 
     #[tokio::test]
@@ -2009,6 +2107,8 @@ mod tests {
         let sealed = seal(&key, b"hello");
         assert_eq!(open(&key, &sealed).unwrap(), b"hello");
         assert!(open(&random_bytes::<32>(), &sealed).is_err());
+        assert!(open(&key, &STANDARD.encode([1u8; 40])).is_err());
+        assert!(open(&key, "not base64!").is_err());
         let material = pairing_material();
         assert!(
             material
@@ -2016,6 +2116,121 @@ mod tests {
                 .starts_with(&format!("wc:{}@2?", material.topic))
         );
         assert!(material.uri.contains("relay-protocol=irn&symKey="));
+    }
+
+    #[tokio::test]
+    async fn handles_wallet_pings_and_session_updates() {
+        let ticket = ticket();
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let session_key = [0x48u8; 32];
+        let session_topic = hex::encode(sha256::Hash::hash(&session_key).to_byte_array());
+        let saved = saved_session(&session_topic, session_key);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay(listener));
+        let topic = session_topic.clone();
+        let address = ticket.address.clone();
+        let line = ticket.line.clone();
+        let signature = ticket.signature.clone();
+        let extended_expiry = unix_now() + 100_000;
+        let wallet = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+            for (id, method, params) in [
+                (501u64, "wc_sessionPing", json!({})),
+                (
+                    502,
+                    "wc_sessionUpdate",
+                    json!({"namespaces": {"bch": {"methods": [
+                        "bch_getAddresses", "bch_signMessage", "bch_extra"
+                    ]}}}),
+                ),
+                (503, "wc_sessionExtend", json!({"expiry": extended_expiry})),
+                (
+                    504,
+                    "wc_sessionEvent",
+                    json!({"event": {"name": "addressesChanged", "data": []}}),
+                ),
+            ] {
+                wallet_publish(
+                    &mut ws,
+                    &topic,
+                    &session_key,
+                    json!({"id": id, "jsonrpc": "2.0", "method": method, "params": params}),
+                )
+                .await;
+            }
+            let request = read_wallet_request(&mut ws, &session_key).await;
+            assert_eq!(
+                request["params"]["request"]["method"].as_str(),
+                Some("bch_getAddresses")
+            );
+            wallet_publish(
+                &mut ws,
+                &topic,
+                &session_key,
+                json!({"id": request["id"], "jsonrpc": "2.0", "result": [address]}),
+            )
+            .await;
+            let request = read_wallet_request(&mut ws, &session_key).await;
+            assert_eq!(
+                request["params"]["request"]["method"].as_str(),
+                Some("bch_signMessage")
+            );
+            wallet_publish(
+                &mut ws,
+                &topic,
+                &session_key,
+                json!({"id": request["id"], "jsonrpc": "2.0", "result": signature}),
+            )
+            .await;
+        });
+        let sessions = Sessions::default();
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_session_on(
+                &job(),
+                Some(saved),
+                None,
+                &line,
+                finish(&ticket),
+                &pool,
+                &sessions,
+                true,
+                &format!("ws://{addr}"),
+                "ws://127.0.0.1:0",
+                "test-project",
+            ),
+        )
+        .await
+        .expect("session finishes")
+        .expect("session succeeds");
+        wallet.await.unwrap();
+        relay.abort();
+        assert_eq!(result.1, None);
+        assert!(pool.submitted.lock().await.is_some());
+        let saved = sessions.saved().await.expect("session kept");
+        assert!(saved.methods.iter().any(|method| method == "bch_extra"));
+        assert_eq!(saved.expiry, extended_expiry);
+    }
+
+    #[tokio::test]
+    async fn expired_or_incomplete_saved_sessions_are_dropped() {
+        let key = [0x55u8; 32];
+        let topic = hex::encode(sha256::Hash::hash(&key).to_byte_array());
+        let sessions = Sessions::default();
+        let mut expired = saved_session(&topic, key);
+        expired.expiry = unix_now();
+        sessions.save(expired).await;
+        assert!(sessions.saved().await.is_none());
+        let mut incomplete = saved_session(&topic, key);
+        incomplete.methods = vec!["bch_getAddresses".to_string()];
+        sessions.save(incomplete).await;
+        assert!(sessions.saved().await.is_none());
     }
 
     #[test]
