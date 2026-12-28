@@ -375,14 +375,12 @@ mod tests {
     use p2poolv2_lib::store::mined_payload::MinedPayload;
     use p2poolv2_lib::test_utils::setup_test_chain_store_handle;
 
-    /// `chipnet_note_compressed_key` of
-    /// `docs/porting/vectors/out_of_band.json`.
+    /// `chipnet_note` of `docs/porting/vectors/out_of_band.json`.
     const NOTE: &str = concat!(
-        "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2",
-        "37101d000000000040dd0e0038130500",
-        "035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483",
-        "9e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afd",
-        "c1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+        "01004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237",
+        "101d000000000040dd0e00381305001f29d3a2d8366f5e07d2a3be7901c9953192679b",
+        "8305f0c6c48fa59565b06fb113485e99d9fa0b22f7de63b7af81f591235f09f30ae1d0",
+        "4aba2fd919b6c0085501d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
     );
 
     fn request(json: &str) -> Result<OutOfBandRequest, serde_json::Error> {

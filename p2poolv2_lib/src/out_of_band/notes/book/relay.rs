@@ -187,7 +187,7 @@ impl NoteBook {
             self.send(peer, OutOfBandMessage::Declined(claim.id));
             return;
         }
-        if !request.is_signed(self.settings.network, self.settings.genesis) {
+        if !request.is_signed(self.settings.network) {
             self.shun(peer, now, "it sent a request with a bad signature");
             return;
         }

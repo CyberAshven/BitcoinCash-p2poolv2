@@ -490,7 +490,7 @@ impl NoteBook {
         };
         let request = match (&errand.against, &self.key) {
             (Against::OwnKey, Some(key)) => claim
-                .sign(Purpose::Swap, key, self.settings.genesis)
+                .sign(Purpose::Swap, key, self.settings.network)
                 .map(OutOfBandMessage::Swap)
                 .map_err(|error| error.to_string()),
             (Against::OwnKey, None) => Err(NO_KEY.to_string()),

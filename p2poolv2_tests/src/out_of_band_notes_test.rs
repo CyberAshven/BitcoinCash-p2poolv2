@@ -395,8 +395,8 @@ async fn test_a_note_brings_its_payload_from_node_to_node() {
     }
 }
 
-/// A note signed as a version 2 ticket in the miner's wallet travels between
-/// nodes, with no wallet key on either node.
+/// A note signed in the miner's wallet travels between nodes, with no wallet
+/// key on either node.
 #[test_log::test(tokio::test)]
 async fn test_a_wallet_signed_note_brings_its_payload_from_node_to_node() {
     let ports = [7921, 7922, 7923];
@@ -423,7 +423,6 @@ async fn test_a_wallet_signed_note_brings_its_payload_from_node_to_node() {
         BitcoinCashNetwork::Regtest,
     )
     .unwrap();
-    assert!(note.is_wallet_signed());
 
     let mut first = PlayedNode::start(ports[0], &[], &chain, None, Vec::new()).await;
     let mut second = PlayedNode::start(ports[1], &ports[..1], &chain, None, Vec::new()).await;

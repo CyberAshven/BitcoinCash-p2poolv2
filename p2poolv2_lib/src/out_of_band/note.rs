@@ -1,9 +1,5 @@
-// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
-//
-// SPDX-License-Identifier: AGPL-3.0-or-later
-
-//! The bytes a share key or a miner's wallet signs to announce a payload to
-//! the pool, or to ask another miner to.
+//! The bytes a share key or wallet signs to announce a payload to the pool,
+//! or to ask another miner to.
 //!
 //! A claim says: this payload, paying this fee, of this size, until this
 //! height. The signature is the ticket: a listener takes the claim only if
@@ -21,37 +17,18 @@
 //! | 8 | the claimed fee, in satoshis |
 //! | 4 | the claimed size, in bytes |
 //! | 4 | the expiry: the last height the payload may be mined at |
-//! | 33 or 65 | the share key's public key, SEC1, the length its first byte gives |
-//! | 64 | the signature, Bitcoin Cash Schnorr (2019-05-15) |
+//! | 65 | the signer's message signature, Bitcoin's signed-message format |
+//! | 20 | HASH160 of the key the signature recovers |
 //!
-//! The key signs the SHA-256 of: SHA-256 of [`CLAIM_TAG`] twice, the share
-//! chain's genesis hash in internal byte order, and the first 50 bytes
-//! above. A Bitcoin Cash signature digest is a double SHA-256 of a
-//! transaction's parts, so no claim can be replayed as a spend of the key's
-//! share coins, nor a spend as a claim. The genesis hash keeps a chipnet
-//! claim from costing the same key its allowance on mainnet, and the purpose
-//! keeps the miner who was asked from passing the request on as a note of
-//! the key that asked.
+//! The first 48 of the 50 bytes of the claim, without its version and
+//! purpose, are also what a payer sends unsigned ([`Claim`]'s encoding).
 //!
-//! The last 48 of those 50 bytes, the claim without its version and purpose,
-//! are also what a payer sends unsigned ([`Claim`]'s encoding).
-//!
-//! A claim may also be signed in a wallet, version 2: the miner's own node
-//! has no key to sign a note with, so the wallet signs a line of text that
-//! names the claim, and the signature takes the place of the share key's.
-//! Its layout is the same 50 bytes with version 2, then:
-//!
-//! | Bytes | Field |
-//! |---|---|
-//! | 65 | the wallet's message signature, Bitcoin's signed-message format |
-//! | 20 | HASH160 of the key the signature recovers, the miner's share key hash |
-//!
-//! The text the wallet signs is [`crate::out_of_band::voucher::ticket_text`],
-//! which names the network, the purpose and every field of the claim, so a
-//! signature is good for one claim and one network only, and cannot be passed
-//! off as a request when it was a note, or the other way. The signed message
-//! digest uses Bitcoin's prefix, not the share chain's, so no wallet signature
-//! can be replayed as a spend of shares or the reverse.
+//! The signer signs [`crate::out_of_band::voucher::ticket_text`], which names
+//! the network, the purpose and every field of the claim, so a signature is
+//! good for one claim and one network only, and cannot be passed off as a
+//! request when it was a note, or the other way. The signed message digest
+//! uses Bitcoin's prefix, not the share chain's, so no message signature can
+//! be replayed as a spend of shares or the reverse.
 
 use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::voucher::{key_hash_of, signature_from_base64, ticket_text};
@@ -59,25 +36,19 @@ use crate::shares::bch_htlc::pubkey_hash;
 use crate::shares::bch_schnorr::SCHNORR_SIGNATURE_LENGTH;
 use crate::shares::bch_script::verify_schnorr;
 use crate::shares::bch_trade::{TradeError, TradeKey};
+use bitcoin::Txid;
 use bitcoin::consensus::encode::{self, Decodable, Encodable};
 use bitcoin::hashes::{Hash, HashEngine, sha256};
 use bitcoin::io::{Read, Write};
 use bitcoin::sign_message::MessageSignature;
-use bitcoin::{BlockHash, Txid};
 use std::fmt;
 
 /// The version of the signed bytes.
 pub const CLAIM_VERSION: u8 = 1;
 
-/// The version of a claim signed in a wallet rather than with a share key.
-pub const WALLET_CLAIM_VERSION: u8 = 2;
-
-/// How many bytes a wallet-signed ticket takes after the claim: a 65-byte
-/// message signature and the 20-byte key hash it recovers.
-const WALLET_TICKET_BYTES: usize = 65 + 20;
-
-/// What the digest of every claim is tagged with.
-pub const CLAIM_TAG: &[u8] = b"p2poolv2/out-of-band/claim";
+/// How many bytes a ticket takes after the claim: a 65-byte message signature
+/// and the 20-byte key hash it recovers.
+const TICKET_BYTES: usize = 65 + 20;
 
 /// The length of the bytes a key signs: everything before its public key.
 pub const CLAIM_BYTES: usize = 50;
@@ -171,32 +142,6 @@ impl Decodable for Ticket {
     }
 }
 
-/// The signature behind a claim: a share key's Schnorr ticket, or a wallet's
-/// message signature with the key hash it recovers.
-#[derive(Clone, PartialEq, Eq)]
-enum ClaimTicket {
-    /// Version 1: a share key's public key and Schnorr signature.
-    Share(Ticket),
-    /// Version 2: a wallet's message signature over the claim's text, and the
-    /// hash of the key it recovers.
-    Wallet {
-        signature: MessageSignature,
-        key_hash: KeyHash,
-    },
-}
-
-impl fmt::Debug for ClaimTicket {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Share(ticket) => f.debug_tuple("Share").field(ticket).finish(),
-            Self::Wallet { key_hash, .. } => f
-                .debug_struct("Wallet")
-                .field("key_hash", &hex::encode(key_hash))
-                .finish_non_exhaustive(),
-        }
-    }
-}
-
 /// What a signed claim is for. The signature covers it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -236,16 +181,10 @@ pub struct Claim {
 }
 
 impl Claim {
-    /// The bytes a key signs for `purpose`, before the tag and the genesis
-    /// hash.
+    /// The claim bytes for `purpose`, before the signature and key hash.
     pub fn signed_bytes(&self, purpose: Purpose) -> [u8; CLAIM_BYTES] {
-        self.signed_bytes_for(CLAIM_VERSION, purpose)
-    }
-
-    /// The same claim bytes with another version, for a wallet-signed ticket.
-    fn signed_bytes_for(&self, version: u8, purpose: Purpose) -> [u8; CLAIM_BYTES] {
         let mut bytes = [0u8; CLAIM_BYTES];
-        bytes[0] = version;
+        bytes[0] = CLAIM_VERSION;
         bytes[1] = purpose as u8;
         bytes[2..34].copy_from_slice(self.id.as_byte_array());
         bytes[34..42].copy_from_slice(&self.fee.to_le_bytes());
@@ -254,26 +193,20 @@ impl Claim {
         bytes
     }
 
-    /// The digest a key of the share chain with this `genesis` signs.
-    pub fn digest(&self, purpose: Purpose, genesis: BlockHash) -> [u8; 32] {
-        tagged_digest(
-            CLAIM_TAG,
-            &[genesis.as_byte_array(), &self.signed_bytes(purpose)],
-        )
-    }
-
-    /// This claim signed with `key` for `purpose`, on the share chain with
-    /// this `genesis`.
+    /// This claim signed with `key` for `purpose` on `network`.
     pub fn sign(
         self,
         purpose: Purpose,
         key: &TradeKey,
-        genesis: BlockHash,
+        network: BitcoinCashNetwork,
     ) -> Result<SignedClaim, TradeError> {
+        let text = ticket_text(network, purpose, &self);
+        let signature = key.sign_message(&text)?;
         Ok(SignedClaim {
             purpose,
             claim: self,
-            ticket: ClaimTicket::Share(Ticket::sign(key, &self.digest(purpose, genesis))?),
+            signature,
+            key_hash: key.pubkey_hash(),
         })
     }
 }
@@ -298,25 +231,26 @@ impl Decodable for Claim {
     }
 }
 
-/// A claim and the ticket behind it: the share key and its signature, or a
-/// wallet's message signature for the same claim.
+/// A claim and the ticket behind it: a message signature and the hash of
+/// the key it recovers.
 ///
-/// Its encoding is the table above. Another version, an unknown purpose or a
-/// public key of another kind does not decode, so each claim has one
-/// encoding.
+/// Its encoding is the table above. Another version or an unknown purpose
+/// does not decode, so each claim has one encoding.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedClaim {
     /// What the claim is for.
     pub purpose: Purpose,
     /// What it says.
     pub claim: Claim,
-    ticket: ClaimTicket,
+    signature: MessageSignature,
+    key_hash: KeyHash,
 }
 
 impl SignedClaim {
-    /// `claim` signed in a wallet on `network` with `signature`, base64 as a
-    /// wallet prints it. The key hash the signature recovers is kept with it,
-    /// so later checks need no wallet key, only the line that was signed.
+    /// `claim` signed in a wallet or with a node key on `network` with
+    /// `signature`, base64 as a wallet prints it. The key hash the signature
+    /// recovers is kept with it, so later checks need no key, only the line
+    /// that was signed.
     pub fn wallet(
         claim: Claim,
         purpose: Purpose,
@@ -330,40 +264,21 @@ impl SignedClaim {
         Ok(Self {
             purpose,
             claim,
-            ticket: ClaimTicket::Wallet {
-                signature,
-                key_hash,
-            },
+            signature,
+            key_hash,
         })
     }
 
     /// The key hash the signer's shares are found under.
     pub fn key_hash(&self) -> KeyHash {
-        match &self.ticket {
-            ClaimTicket::Share(ticket) => ticket.key_hash(),
-            ClaimTicket::Wallet { key_hash, .. } => *key_hash,
-        }
+        self.key_hash
     }
 
-    /// Whether the signature is the signer's, on the share chain with this
-    /// `genesis` and on `network`. Whether the key has work is a separate
-    /// question.
-    pub fn is_signed(&self, network: BitcoinCashNetwork, genesis: BlockHash) -> bool {
-        match &self.ticket {
-            ClaimTicket::Share(ticket) => ticket.signs(&self.claim.digest(self.purpose, genesis)),
-            ClaimTicket::Wallet {
-                signature,
-                key_hash,
-            } => {
-                let text = ticket_text(network, self.purpose, &self.claim);
-                key_hash_of(signature, &text) == Some(*key_hash)
-            }
-        }
-    }
-
-    /// Whether a wallet, rather than a share key, signed this claim.
-    pub fn is_wallet_signed(&self) -> bool {
-        matches!(self.ticket, ClaimTicket::Wallet { .. })
+    /// Whether the signature is the signer's on `network`. Whether the key
+    /// has work is a separate question.
+    pub fn is_signed(&self, network: BitcoinCashNetwork) -> bool {
+        let text = ticket_text(network, self.purpose, &self.claim);
+        key_hash_of(&self.signature, &text) == Some(self.key_hash)
     }
 
     /// The claim in hex, as the API and the CLI pass it.
@@ -380,58 +295,36 @@ impl SignedClaim {
 
 impl Encodable for SignedClaim {
     fn consensus_encode<W: Write + ?Sized>(&self, w: &mut W) -> Result<usize, bitcoin::io::Error> {
-        match &self.ticket {
-            ClaimTicket::Share(ticket) => {
-                w.write_all(&self.claim.signed_bytes_for(CLAIM_VERSION, self.purpose))?;
-                Ok(CLAIM_BYTES + ticket.consensus_encode(w)?)
-            }
-            ClaimTicket::Wallet {
-                signature,
-                key_hash,
-            } => {
-                w.write_all(
-                    &self
-                        .claim
-                        .signed_bytes_for(WALLET_CLAIM_VERSION, self.purpose),
-                )?;
-                w.write_all(&signature.serialize())?;
-                w.write_all(key_hash)?;
-                Ok(CLAIM_BYTES + WALLET_TICKET_BYTES)
-            }
-        }
+        w.write_all(&self.claim.signed_bytes(self.purpose))?;
+        w.write_all(&self.signature.serialize())?;
+        w.write_all(&self.key_hash)?;
+        Ok(CLAIM_BYTES + TICKET_BYTES)
     }
 }
 
 impl Decodable for SignedClaim {
     fn consensus_decode<R: Read + ?Sized>(r: &mut R) -> Result<Self, encode::Error> {
         let version = u8::consensus_decode(r)?;
-        if version != CLAIM_VERSION && version != WALLET_CLAIM_VERSION {
+        if version != CLAIM_VERSION {
             return Err(encode::Error::ParseFailed("Unknown claim version"));
         }
         let purpose = Purpose::from_byte(u8::consensus_decode(r)?)
             .ok_or(encode::Error::ParseFailed("Unknown claim purpose"))?;
         let claim = Claim::consensus_decode(r)?;
-        let ticket = if version == CLAIM_VERSION {
-            ClaimTicket::Share(Ticket::consensus_decode(r)?)
-        } else {
-            let mut bytes = [0u8; 65];
-            r.read_exact(&mut bytes)?;
-            if !(27..=34).contains(&bytes[0]) {
-                return Err(encode::Error::ParseFailed("Not a wallet signature"));
-            }
-            let signature = MessageSignature::from_slice(&bytes)
-                .map_err(|_| encode::Error::ParseFailed("Not a wallet signature"))?;
-            let mut key_hash = [0u8; 20];
-            r.read_exact(&mut key_hash)?;
-            ClaimTicket::Wallet {
-                signature,
-                key_hash,
-            }
-        };
+        let mut bytes = [0u8; 65];
+        r.read_exact(&mut bytes)?;
+        if !(27..=34).contains(&bytes[0]) {
+            return Err(encode::Error::ParseFailed("Not a message signature"));
+        }
+        let signature = MessageSignature::from_slice(&bytes)
+            .map_err(|_| encode::Error::ParseFailed("Not a message signature"))?;
+        let mut key_hash = [0u8; 20];
+        r.read_exact(&mut key_hash)?;
         Ok(Self {
             purpose,
             claim,
-            ticket,
+            signature,
+            key_hash,
         })
     }
 }

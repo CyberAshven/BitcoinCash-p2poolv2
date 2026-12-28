@@ -14,9 +14,9 @@
 //! a signature of [`text`], for the one public node it is handed to, which
 //! then announces the payload with a note of its own, as it does for a peer's
 //! swap request ([`crate::out_of_band::notes`]). A ticket for a miner's own
-//! node is a version 2 claim whose signature is a wallet's message signature
-//! of [`ticket_text`], with the fee and size in the line so the wallet answers
-//! for the whole claim.
+//! node is a claim whose signature is a message signature of [`ticket_text`],
+//! with the fee and size in the line so the signer answers for the whole
+//! claim.
 
 use crate::config::BitcoinCashNetwork;
 use crate::out_of_band::note::{Claim, KeyHash, Purpose};

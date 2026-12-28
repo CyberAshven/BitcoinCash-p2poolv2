@@ -409,8 +409,7 @@ node holds no transactions and the service is off.
   shares in the last week, 100 shares deep, weak shares and uncles included.
   A key may lose two notes for each weak share's worth of that work, and a
   false claim pauses it for a week. A note or request is signed by the miner's
-  wallet (a version 2 claim) or by a share key kept elsewhere; the node holds
-  no miner key. On BCHN regtest, a note's transaction and an envelope's each go
+  wallet or by a node's dedicated relayer key; the node holds no miner key. On BCHN regtest, a note's transaction and an envelope's each go
   from the pool node they were handed to into a block of another one's work.
   The bytes and the limits are in the porting specification
   ([02](../porting/spec/02-wire-messages.md) section 6.16,

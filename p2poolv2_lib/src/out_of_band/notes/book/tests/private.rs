@@ -195,7 +195,7 @@ fn a_payload_goes_to_one_other_miner() {
     };
     assert_eq!((request.claim, request.purpose), (expected, Purpose::Swap));
     assert_eq!(request.key_hash(), hash_of(9));
-    assert!(request.is_signed(settings().network, settings().genesis));
+    assert!(request.is_signed(settings().network));
     let submitted = answer.try_recv().unwrap().unwrap();
     assert_eq!(submitted.accepted.placed, Placed::WithRelayer);
     assert_eq!(
@@ -677,7 +677,7 @@ fn a_request_needs_a_key_with_something_left() {
 fn a_request_signed_elsewhere_is_sent_as_it_is() {
     let sign = |claim: Claim, signer: u8| {
         claim
-            .sign(Purpose::Swap, &key(signer), settings().genesis)
+            .sign(Purpose::Swap, &key(signer), settings().network)
             .unwrap()
     };
     let payload = payload(1);
@@ -961,8 +961,7 @@ fn a_wallet_signed_request_goes_to_another_miner() {
     assert_eq!(*relayer, relayers[0]);
     assert_eq!(sent.purpose, Purpose::Swap);
     assert_eq!(sent.key_hash(), hash_of(7));
-    assert!(sent.is_signed(settings().network, settings().genesis));
-    assert!(sent.is_wallet_signed());
+    assert!(sent.is_signed(settings().network));
     assert_eq!(sent.claim, expected);
     let submitted = answer.try_recv().unwrap().unwrap();
     assert_eq!(submitted.accepted.placed, Placed::WithRelayer);

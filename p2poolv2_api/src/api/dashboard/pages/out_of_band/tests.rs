@@ -243,8 +243,6 @@ fn a_node_without_a_relayer_key_still_offers_wallet_sending() {
     assert!(page.contains(r#"value="private">"#));
     assert!(page.contains(r#"value="fast">"#));
     assert!(!page.contains(r#"value="private" disabled>"#));
-    assert!(!page.contains("The WIF"));
-    assert!(!page.contains("share_key_path"));
     assert!(!page.contains("Your mining key"));
     // The lines the wallet signs name the whole claim.
     let claim = Claim {
@@ -308,7 +306,6 @@ fn a_relayer_key_is_only_for_relaying_for_others() {
     assert!(page.contains("Relayer key"));
     assert!(page.contains("Your relayer key announces what they send"));
     assert!(page.contains("relayer_key_path"));
-    assert!(!page.contains("share_key_path"));
     // The operator's own ways still show the signing lines.
     assert!(page.contains("name=\"signature_fast\""));
     assert!(page.contains("name=\"signature_private\""));

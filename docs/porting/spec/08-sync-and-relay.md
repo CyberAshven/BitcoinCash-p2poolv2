@@ -1129,12 +1129,10 @@ The node that wants a payload announced, the **asker**:
    no template and offers it to nobody.
 2. Picks one peer whose offer fits, whose key has allowance left (12a.4) and
    is not its own relayer key.
-3. Sends it `Swap` with the claim (purpose 1) signed in the miner's wallet as
-   a version 2 claim (or by its share key as a version 1 claim where the key is
-   kept offline), or `Relay` with the unsigned claim when the payload pays the
-   peer's price. From
-   then on it MUST serve the bytes to that peer, and answer every other peer
-   `NotFound`.
+3. Sends it `Swap` with the claim (purpose 1) signed by the miner's wallet
+   or by its node's relayer key, or `Relay` with the unsigned claim when the
+   payload pays the peer's price. From then on it MUST serve the bytes to that
+   peer, and answer every other peer `NotFound`.
 4. Counts the payload as announced once the peer's note came and the payload
    passed its own checks again, like any payload announced to it. It then
    offers it on like any other. One that only the asker's own bar or a payload
@@ -1142,7 +1140,7 @@ The node that wants a payload announced, the **asker**:
 
 The peer asked, the **relayer**, treats the request like a note (12a.2), with
 the purpose and the source the request gives, and against the key that signed
-the request (for a version 2 claim, the key its wallet signature recovers). When the payload passes, it signs a note with its own key, with
+the request (the key its message signature recovers). When the payload passes, it signs a note with its own key, with
 the expiry of the request at most, and announces it to its peers, the asker
 included. When that note expires it SHOULD NOT sign another, which would show
 that it was asked for. Otherwise it answers `Declined`. A relayer MUST NOT send the request

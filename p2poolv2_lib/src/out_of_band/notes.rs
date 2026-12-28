@@ -9,9 +9,9 @@
 //! A payload travels in two ways. A *note* ([`SignedClaim`]) announces one
 //! with a ticket that proves a share key: the key must have found shares in
 //! the last week ([`ShareWork`]), and what it costs this node for nothing is
-//! counted against that work. The ticket is a share key's Schnorr signature
-//! or a version 2 ticket the miner's wallet signed over a line naming the
-//! claim, so a node can send for its operator without holding a key. An
+//! counted against that work. The ticket is a message signature over a line
+//! naming the claim, by the miner's wallet or the node's dedicated relayer
+//! key, so a node can send without a miner key. An
 //! *envelope*'s commit in the newest block announces one by paying for it on
 //! chain. Either way a node offers its peers only what its own service took,
 //! so a payload that fails stops at the first node, and each peer answers for
@@ -86,8 +86,7 @@ pub enum Announce {
     /// with the miner's wallet-signed ticket instead.
     Fast,
     /// With a note signed elsewhere, or by another miner against a request
-    /// signed elsewhere, as the claim's purpose says. A version 2 claim is a
-    /// wallet-signed ticket for this node or a request for another miner.
+    /// signed elsewhere, as the claim's purpose says.
     With(SignedClaim),
     /// It came in an envelope, whose commit announces it.
     Envelope,

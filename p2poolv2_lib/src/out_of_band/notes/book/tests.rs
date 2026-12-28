@@ -104,7 +104,7 @@ fn claim(payload: &Payload, fee: u64) -> Claim {
 
 fn signed(claim: Claim, signer: u8) -> SignedClaim {
     claim
-        .sign(Purpose::Note, &key(signer), settings().genesis)
+        .sign(Purpose::Note, &key(signer), settings().network)
         .unwrap()
 }
 
@@ -523,11 +523,7 @@ fn a_peer_with_a_badly_signed_note_is_shunned_for_a_day() {
     let peers = pool.peers(2);
     let payload = payload(1);
     let elsewhere = claim(&payload, 5_000)
-        .sign(
-            Purpose::Note,
-            &key(1),
-            BlockHash::from_byte_array([0x12; 32]),
-        )
+        .sign(Purpose::Note, &key(1), BitcoinCashNetwork::Chipnet)
         .unwrap();
     assert_eq!(pool.note(peers[0], &elsewhere), Vec::new());
     let good = note(&payload, 1, 5_000);
@@ -2022,7 +2018,7 @@ fn the_operators_payload_is_announced_with_the_nodes_key() {
     assert_eq!(*to, peer);
     assert_eq!(notes[0].claim, own.claim);
     assert_eq!(notes[0].key_hash(), hash_of(9));
-    assert!(notes[0].is_signed(settings().network, settings().genesis));
+    assert!(notes[0].is_signed(settings().network));
     assert_eq!(
         answer.try_recv().unwrap(),
         Ok(Submitted {
@@ -2124,7 +2120,7 @@ fn a_payload_comes_with_a_note_signed_elsewhere() {
     let mut pool = Pool::new();
     let peer = pool.peers(1)[0];
     let elsewhere = claim(&payload, 5_000)
-        .sign(Purpose::Note, &key(3), BlockHash::all_zeros())
+        .sign(Purpose::Note, &key(3), BitcoinCashNetwork::Chipnet)
         .unwrap();
     for wrong in [note(&other, 3, 5_000), elsewhere] {
         let (actions, mut answer) = pool.submit(&payload, Announce::With(wrong));
@@ -2416,7 +2412,6 @@ fn the_operators_wallet_signed_note_is_announced_without_a_key_here() {
         ..claim(&payload, 5_000)
     };
     let wallet = wallet_ticket(claim, Purpose::Note, 1);
-    assert!(wallet.is_wallet_signed());
     let (actions, mut answer) = pool.submit(&payload, Announce::With(wallet.clone()));
     assert_eq!(
         actions,

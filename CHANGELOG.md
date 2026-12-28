@@ -307,10 +307,9 @@ genesis re-pin.
   transaction, its fee, its size and the last height it may be mined at,
   proving a share key that found shares in the last week (60,480 share
   heights, 100 deep, weak shares and uncles included). A miner's own page
-  signs a version 2 ticket line in the wallet that owns their shares: the node
-  holds no miner key and asks for no wallet key export. Version 1 claims signed
-  by a share key kept elsewhere still verify, as `p2poolv2_cli out-of-band
-  sign-note` prints them for `"note"`. An envelope needs no note: its commit in
+  signs a ticket line in the wallet that owns their shares, and a node signs
+  for the opt-in relayer role with its own dedicated key: the node holds no
+  miner key and asks for no wallet key export. An envelope needs no note: its commit in
   the newest block speaks for the bytes until the next one. A node offers its
   peers only what it checked itself, and they fetch it in parts on the
   connection they already have. A key may lose two notes for each weak share's

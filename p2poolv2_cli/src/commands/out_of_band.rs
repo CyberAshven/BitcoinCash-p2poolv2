@@ -280,7 +280,7 @@ fn sign_note(
         size: u32::try_from(payload.size())?,
         expiry,
     };
-    let note = claim.sign(purpose, key, genesis(network)?)?;
+    let note = claim.sign(purpose, key, network)?;
     let share_address = BchShareAddress::new(network.share_network(), key.pubkey_hash());
     Ok(json!({
         "id": claim.id.to_string(),
@@ -577,15 +577,8 @@ mod tests {
                 .unwrap()
                 .starts_with("tp2pool:q")
         );
-        let genesis = |network| genesis(network).unwrap();
-        assert!(note.is_signed(
-            BitcoinCashNetwork::Chipnet,
-            genesis(BitcoinCashNetwork::Chipnet)
-        ));
-        assert!(!note.is_signed(
-            BitcoinCashNetwork::Mainnet,
-            genesis(BitcoinCashNetwork::Mainnet)
-        ));
+        assert!(note.is_signed(BitcoinCashNetwork::Chipnet));
+        assert!(!note.is_signed(BitcoinCashNetwork::Mainnet));
         assert_eq!(note.purpose, Purpose::Note);
         assert_eq!(printed["private"], false);
 

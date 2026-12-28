@@ -1499,19 +1499,9 @@ fn out_of_band_vector<T: bitcoin::consensus::Decodable>(list: &str, name: &str) 
 
 #[test]
 fn wire_vector_out_of_band_notes_one() {
-    let note = out_of_band_vector("claims", "chipnet_note_compressed_key");
+    let note = out_of_band_vector("claims", "chipnet_note");
     check_frame(
         "out_of_band_notes_one",
-        Message::OutOfBand(OutOfBandMessage::Notes(vec![note])),
-    );
-}
-
-/// A version 2 note, signed in a miner's wallet.
-#[test]
-fn wire_vector_out_of_band_notes_wallet_one() {
-    let note = out_of_band_vector("wallet_claims", "chipnet_wallet_note");
-    check_frame(
-        "out_of_band_notes_wallet_one",
         Message::OutOfBand(OutOfBandMessage::Notes(vec![note])),
     );
 }
@@ -1525,11 +1515,11 @@ fn wire_vector_out_of_band_offer() {
     );
 }
 
-/// The request is the claim `chipnet_request_compressed_key`, and the paid
-/// one the same claim without its first two bytes, key and signature.
+/// The request is the claim `chipnet_request`, and the paid one the same
+/// claim without its first two bytes, signature and key hash.
 #[test]
 fn wire_vector_out_of_band_swap() {
-    let request: SignedClaim = out_of_band_vector("claims", "chipnet_request_compressed_key");
+    let request: SignedClaim = out_of_band_vector("claims", "chipnet_request");
     check_frame(
         "out_of_band_relay_t",
         Message::OutOfBand(OutOfBandMessage::Relay(request.claim)),

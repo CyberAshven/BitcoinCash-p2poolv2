@@ -320,7 +320,7 @@ impl Errand<'_> {
                     // The sender's own request comes back as no note.
                     note.purpose == Purpose::Note
                         && note.claim.id == parcel.id
-                        && note.is_signed(network, genesis)
+                        && note.is_signed(network)
                 })
                 .then_some(Ok(None)),
             (Self::Bring(parcel), OutOfBandMessage::Declined(id)) if parcel.is_request => {

@@ -1200,7 +1200,7 @@ impl NoteBook {
             debug!("Note for {} from {peer}: it sends too many", claim.id);
             return;
         }
-        if !note.is_signed(self.settings.network, self.settings.genesis) {
+        if !note.is_signed(self.settings.network) {
             self.shun(peer, now, "it sent a note with a bad signature");
             return;
         }
@@ -1381,7 +1381,7 @@ impl NoteBook {
             expiry: last_height.min(next_height - 1 + OWN_NOTE_BLOCKS),
         };
         let note = claim
-            .sign(Purpose::Note, key, self.settings.genesis)
+            .sign(Purpose::Note, key, self.settings.network)
             .map_err(|error| error.to_string())?;
         self.may_announce(&note.key_hash(), now)?;
         Ok(note)
@@ -1588,7 +1588,7 @@ impl NoteBook {
 
     /// Whether `note` is signed and names `payload`.
     fn note_names(&self, note: &SignedClaim, payload: &Payload) -> Result<(), String> {
-        if !note.is_signed(self.settings.network, self.settings.genesis) {
+        if !note.is_signed(self.settings.network) {
             return Err("the note is not signed for this share chain".to_string());
         }
         if note.claim.id != payload.id() {

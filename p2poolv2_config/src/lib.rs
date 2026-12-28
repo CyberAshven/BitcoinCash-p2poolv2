@@ -2846,9 +2846,7 @@ impl Config {
     /// `P2POOL_STRATUM__BCH_SHARE_CHAIN`, is refused: the main and mini
     /// Bitcoin Cash share chains merged into one (see
     /// [`REMOVED_BCH_SHARE_CHAIN_KEY`]), and neither value means what it
-    /// meant before. A config that still sets `[out_of_band] share_key_path`
-    /// is refused too: own-node sending used no node key, and relaying for
-    /// others uses `relayer_key_path`.
+    /// meant before.
     ///
     /// A config that still sets `sv2_backward_compatible` is not refused: the
     /// key is ignored and marked ([`Self::ignored_sv2_backward_compatible`])
@@ -2868,15 +2866,6 @@ impl Config {
             )
             .build()?;
         let network_given = built.get_string("stratum.network").is_ok();
-        if built
-            .get::<config::Value>("out_of_band.share_key_path")
-            .is_ok()
-        {
-            return Err(config::ConfigError::Message(
-                "[out_of_band] share_key_path is no longer a setting: sending from a node's own page signs a ticket in the miner's wallet and needs no key on the node. For a node that announces for other miners, set relayer_key_path to a dedicated relayer key instead. Remove share_key_path from the config (and P2POOL_OUT_OF_BAND__SHARE_KEY_PATH from the environment)."
-                    .to_string(),
-            ));
-        }
         if built
             .get::<config::Value>(&format!("stratum.{REMOVED_BCH_SHARE_CHAIN_KEY}"))
             .is_ok()
