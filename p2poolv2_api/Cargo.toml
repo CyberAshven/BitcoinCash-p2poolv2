@@ -34,6 +34,14 @@ futures = { workspace = true }
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 nostr = { version = "0.45.5", default-features = false, features = ["std", "nip44", "nip59", "os-rng"] }
 qrcodegen = "1.8.0"
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets", "zeroize", "precomputed-tables"] }
+hkdf = "0.13"
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "fast", "zeroize"] }
+bs58 = "0.5"
+getrandom = "0.4"
+aes-gcm = "0.11"
+flate2 = "1"
 
 [dev-dependencies]
 p2poolv2_lib = { workspace = true, features = ["test-utils"] }

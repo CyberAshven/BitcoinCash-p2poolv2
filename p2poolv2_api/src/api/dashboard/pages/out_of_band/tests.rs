@@ -265,7 +265,13 @@ fn a_node_without_a_relayer_key_still_offers_wallet_sending() {
     assert!(page.contains("name=\"signature_private\""));
     assert!(page.contains("name=\"wizard\" value=\"fast\""));
     assert!(page.contains("name=\"wizard\" value=\"private\""));
+    assert!(page.contains("name=\"walletconnect\" value=\"fast\""));
+    assert!(page.contains("name=\"walletconnect\" value=\"private\""));
+    assert!(page.contains("name=\"cashconnect\" value=\"fast\""));
+    assert!(page.contains("name=\"cashconnect\" value=\"private\""));
     assert!(page.contains("Sign with WizardConnect"));
+    assert!(page.contains("Sign with WalletConnect"));
+    assert!(page.contains("Sign with CashConnect"));
     assert!(!page.contains("<details open><summary>Other ways"));
 }
 

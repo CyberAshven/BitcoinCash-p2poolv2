@@ -150,7 +150,11 @@ async fn what_nothing_answers_for_gets_a_line_to_sign_and_no_check() {
     // It stays in the box, to be sent again with the signature.
     assert!(page.contains(&format!(">{TRANSACTION}</textarea>")));
     assert!(page.contains("name=\"wizard\" value=\"1\""));
+    assert!(page.contains("name=\"walletconnect\" value=\"1\""));
+    assert!(page.contains("name=\"cashconnect\" value=\"1\""));
     assert!(page.contains("Sign with WizardConnect"));
+    assert!(page.contains("Sign with WalletConnect"));
+    assert!(page.contains("Sign with CashConnect"));
     assert!(!page.contains("<script"));
     assert!(node.requests.try_recv().is_err());
 }
@@ -166,6 +170,64 @@ async fn an_unknown_wallet_connection_says_so() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert!(page.contains("This wallet connection expired or does not exist."));
+    assert!(!page.contains("<script"));
+}
+
+#[tokio::test]
+async fn a_walletconnect_connection_shows_its_state_without_script() {
+    let node = PublicNode::new(Vec::new()).await;
+    node.state
+        .out_of_band
+        .as_ref()
+        .unwrap()
+        .walletconnect
+        .insert_for_test(
+            "wcdead".to_string(),
+            crate::api::dashboard::out_of_band::connector::JobStatus::Failed {
+                reason: "no shares".to_string(),
+            },
+            PAGE,
+        )
+        .await;
+    let (status, page, headers) = get_with(
+        &node.state,
+        "/dashboard/transaction/walletconnect/wcdead",
+        public(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(page.contains("no shares"));
+    assert!(!page.contains("<script"));
+}
+
+#[tokio::test]
+async fn a_cashconnect_connection_shows_its_state_without_script() {
+    let node = PublicNode::new(Vec::new()).await;
+    node.state
+        .out_of_band
+        .as_ref()
+        .unwrap()
+        .cashconnect
+        .insert_for_test(
+            "ccdead".to_string(),
+            crate::api::dashboard::out_of_band::connector::JobStatus::Waiting {
+                wallet: "CashConnect wallet".to_string(),
+                note: "sandboxed key".to_string(),
+            },
+            PAGE,
+        )
+        .await;
+    let (status, page, headers) = get_with(
+        &node.state,
+        "/dashboard/transaction/cashconnect/ccdead",
+        public(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(page.contains("CashConnect wallet"));
+    assert!(page.contains("sandboxed key"));
     assert!(!page.contains("<script"));
 }
 

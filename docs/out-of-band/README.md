@@ -193,9 +193,14 @@ need neither a node nor a login:
    wallet shows the address with `bitcoincash:` in front and another ending;
    what is between is the same. Electron Cash signs under "Tools",
    "Sign/verify message".
-   Or press "Sign with WizardConnect": the page shows a pairing link and QR
-   for a WizardConnect wallet, which returns the signature of the same line.
-   Copying the signature by hand stays as the fallback.
+   Or press "Sign with WizardConnect" or "Sign with WalletConnect": the page
+   shows a pairing link and QR for a WizardConnect or WalletConnect HD wallet,
+   which returns the signature of the same line. A paired WalletConnect session
+   is kept for later tickets, and the relay holds a request while the wallet is
+   offline. "Sign with CashConnect" pairs a CashConnect wallet and checks its
+   template signature, but CashConnect v1 signs with a sandboxed CashConnect
+   key that does not own shares, so it cannot finish a ticket yet. Copying the
+   signature by hand stays as the fallback.
 3. Paste the signature and press "Send it with the signature".
 4. The page says when the pool has it. Keep its link "Look again": for about 990
    blocks it tells whether the transaction is mined.
@@ -438,13 +443,23 @@ node holds no transactions and the service is off.
 - On the dashboard: "Get a transaction mined" (`/dashboard/transaction`) checks
   a pasted transaction, says what it has to pay, shows the lines for Fast and
   Private to sign in the miner's wallet, and sends it by the button pressed.
-  The Fast, Private and public visitor forms also have a "Sign with
-  WizardConnect" button that pairs a WizardConnect wallet over its relay,
-  asks it to sign the same line, and sends it; manual signing stays as the
-  fallback. WizardConnect's `hdwalletv1` shares the chain-level receive and
+  The Fast, Private and public visitor forms also have "Sign with
+  WizardConnect" and "Sign with WalletConnect" buttons that pair a wallet over
+  its relay, ask it to sign the same line, and send it; manual signing stays as
+  the fallback. WizardConnect's `hdwalletv1` shares the chain-level receive and
   change xpubs (`m/44'/145'/0'/0` and `/1`), so the node derives normal child
   addresses 0-99 on each path, hashes their compressed public keys, and
-  matches one with share work in the last week.
+  matches one with share work in the last week. WalletConnect HD answers
+  `bch_getAddresses` and `bch_signMessage` over a pure-Rust WalletConnect v2
+  session; an operator's paired session is kept in memory for later tickets,
+  and the relay keeps a request while the wallet is offline. "Sign with
+  CashConnect" pairs a CashConnect v1 wallet over its Nostr kind 5001 channel
+  (`bch-cc-v1:`) and runs the P2Pool template's `signTicket` action, but
+  CashConnect signs template actions with a sandboxed CashConnect key derived
+  from its identity key and the dapp URL, not with the share-owning key, and
+  v1 has no share-key message-signing request. The node verifies that signature
+  and reports why it cannot claim share work; WalletConnect HD, WizardConnect
+  or the copy/paste line is still needed to finish a ticket.
   On a public node (`public_dashboard`) anyone sends from it without a login:
   a miner with a line signed in the wallet, someone else with the node's price
   or an envelope. A link on it tells later what became of a transaction. The
