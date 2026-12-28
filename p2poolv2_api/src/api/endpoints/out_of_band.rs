@@ -217,6 +217,7 @@ pub(crate) struct OutOfBand {
     pub(crate) service: OutOfBandHandle,
     pub(crate) notes: NotesHandle,
     pub(crate) income: Income,
+    pub(crate) wizard: crate::api::dashboard::out_of_band::wizard::Sessions,
 }
 
 impl From<OutOfBandHandles> for OutOfBand {
@@ -231,6 +232,7 @@ impl From<OutOfBandHandles> for OutOfBand {
             service,
             notes,
             income: Income::default(),
+            wizard: Default::default(),
         }
     }
 }

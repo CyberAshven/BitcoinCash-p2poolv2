@@ -343,6 +343,15 @@ genesis re-pin.
   miner, through a miner it pays, or as an envelope. The node holds no miner
   key. A link there tells later what became of it. A form sent from another
   web page is refused.
+- WizardConnect in Rust on "Get a transaction mined": a "Sign with WizardConnect"
+  button on the operator Fast and Private forms and on the public visitor form
+  starts a server-side WizardConnect session. The node renders the `wiz://`
+  pairing link and QR as Rust HTML with no script, pairs over the WizardConnect
+  Nostr relay, derives addresses from the wallet's `hdwalletv1` xpubs, finds
+  one with share work in the last week, asks the wallet to sign the ticket line
+  with `sign_message_request`, verifies the recovered key, and submits through
+  the existing out-of-band service. Manual copy/paste signing stays as the
+  fallback. WalletConnect HD and CashConnect are not part of this change.
 - On a public node (`public_dashboard`) visitors send from that page without a
   login. A miner without a P2Pool node signs a line in the wallet that owns
   their shares, and the node announces the transaction with its dedicated

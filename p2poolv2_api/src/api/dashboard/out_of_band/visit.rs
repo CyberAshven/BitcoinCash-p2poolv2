@@ -56,6 +56,9 @@ struct Visit {
     signature: String,
     /// The block that line ends with.
     until: Option<u32>,
+    /// Ask for a WizardConnect wallet signature instead of a pasted one.
+    #[serde(default)]
+    wizard: Option<String>,
 }
 
 /// What this node asks of its visitors.
@@ -79,6 +82,10 @@ pub(crate) struct Terms {
 pub(crate) fn page_route() -> Router<Arc<DashboardState>> {
     Router::new()
         .route(PAGE, get(page).post(visit))
+        .route(
+            "/dashboard/transaction/wizard/{token}",
+            get(super::wizard::status_page),
+        )
         .layer(DefaultBodyLimit::max(MAX_VISIT_BYTES))
         .layer(Extension(Visits(Arc::new(Semaphore::new(MAX_VISITS)))))
 }
@@ -108,6 +115,28 @@ async fn visit(
         Ok(visit) => visit,
         Err(message) => return error_page(state, ApiError::BadRequest(message)),
     };
+    if visit.wizard.is_some() {
+        let Some(out_of_band) = &state.out_of_band else {
+            return error_page(
+                state,
+                ApiError::BadRequest("The out-of-band service is off on this node.".to_string()),
+            );
+        };
+        let Some(network) = state
+            .app_config
+            .cash_network
+            .map(BitcoinCashNetwork::from_share_network)
+        else {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        };
+        return match super::wizard::start_visitor(out_of_band, &visit.transactions, network).await {
+            Ok(token) => crate::api::dashboard::wizard_redirect(&token),
+            Err(reason) => error_page(state, ApiError::BadRequest(reason)),
+        };
+    }
     let outcome = match &state.out_of_band {
         Some(out_of_band) => Some(visit.outcome(&out_of_band.notes).await),
         None => None,

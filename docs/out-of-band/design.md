@@ -975,7 +975,8 @@ speak in money.
   3. The ways in, each with what it costs and who learns what. A miner has two
      buttons: Private (the default: free, and only the miners it asks, at most
      three, learn who sent it) and Fast (their wallet-signed ticket, if they
-     pick it). Behind
+     pick it). Both forms also take a WizardConnect signature in place of a
+     pasted one. Behind
      them:
      pay a miner who announces for a price, with their prices and addresses;
      keep it on this node; and the envelope, with the script of its commit and

@@ -802,6 +802,12 @@ impl NoteBook {
         }
     }
 
+    /// The work each of `keys` did in the share chain's last week, in the
+    /// order asked.
+    pub fn worth(&self, keys: &[KeyHash]) -> Vec<u64> {
+        keys.iter().map(|key| self.work.worth(key)).collect()
+    }
+
     /// What this node can say of the payload `id` to whoever asks: that the
     /// pool has it, that it has no verdict yet, or why it was given up. `None`
     /// when it knows nothing of it, and nothing of one that another miner is to

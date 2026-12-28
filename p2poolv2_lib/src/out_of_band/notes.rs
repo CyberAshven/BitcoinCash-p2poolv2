@@ -33,7 +33,7 @@ use crate::node::SwarmSend;
 use crate::node::messages::Message;
 use crate::node::messages::out_of_band::OutOfBandMessage;
 use crate::out_of_band::bar::PoolBar;
-use crate::out_of_band::note::SignedClaim;
+use crate::out_of_band::note::{KeyHash, SignedClaim};
 use crate::out_of_band::notes::book::{Action, NoteBook, NotesSettings};
 use crate::out_of_band::offer::Price;
 use crate::out_of_band::payload::Payload;
@@ -280,6 +280,11 @@ enum NotesCmd {
         reply: oneshot::Sender<Option<Result<Submitted, Refused>>>,
     },
     Status(oneshot::Sender<NotesStatus>),
+    /// The weak shares' worth of work for each key asked of.
+    Worth {
+        keys: Vec<KeyHash>,
+        reply: oneshot::Sender<Vec<u64>>,
+    },
 }
 
 /// The way in for the peers' messages and the payloads handed to this node.
@@ -382,6 +387,20 @@ impl NotesHandle {
     pub async fn status(&self) -> Option<NotesStatus> {
         let (reply, answer) = oneshot::channel();
         self.commands.send(NotesCmd::Status(reply)).await.ok()?;
+        answer.await.ok()
+    }
+
+    /// The work each of `keys` did in the share chain's last week, in the
+    /// order asked; `None` once the task has stopped.
+    pub async fn worth(&self, keys: &[KeyHash]) -> Option<Vec<u64>> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(NotesCmd::Worth {
+                keys: keys.to_vec(),
+                reply,
+            })
+            .await
+            .ok()?;
         answer.await.ok()
     }
 }
@@ -545,6 +564,9 @@ impl NotesTask {
                 }
                 Event::Command(NotesCmd::Status(reply)) => {
                     let _ = reply.send(self.book.status(now));
+                }
+                Event::Command(NotesCmd::Worth { keys, reply }) => {
+                    let _ = reply.send(self.book.worth(&keys));
                 }
                 Event::Tick => {
                     if swarm.is_closed() {
