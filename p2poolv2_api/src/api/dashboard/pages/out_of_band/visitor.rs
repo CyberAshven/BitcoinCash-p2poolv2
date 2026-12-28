@@ -156,6 +156,8 @@ fn signing(terms: &Terms, payload: &Payload) -> Html {
         input type="hidden" name="until" value=(until);
         button.btn-primary type="submit" { "Send it with the signature" }
         button.outline type="submit" name="wizard" value="1" { "Sign with WizardConnect" }
+        button.outline type="submit" name="walletconnect" value="1" { "Sign with WalletConnect" }
+        button.outline type="submit" name="cashconnect" value="1" { "Sign with CashConnect" }
         p.form-note {
             "The signature moves no coins and is good for this transaction only. If the transaction fails its "
             "check, that is one of the misses your shares allow at this node in a week. Without " code { "p2p=" }

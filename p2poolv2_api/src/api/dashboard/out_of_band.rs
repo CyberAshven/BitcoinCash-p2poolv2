@@ -48,7 +48,10 @@ use tokio::time::timeout;
 use tower_http::csrf::{CsrfLayer, ProtectionError};
 use tracing::warn;
 
+pub(crate) mod cashconnect;
+pub(crate) mod connector;
 pub(crate) mod visit;
+pub(crate) mod walletconnect;
 pub(crate) mod wizard;
 
 /// The page.
@@ -112,6 +115,12 @@ struct Pasted {
     /// Ask for a WizardConnect wallet signature: `fast` or `private`.
     #[serde(default)]
     wizard: Option<String>,
+    /// Ask for a WalletConnect wallet signature: `fast` or `private`.
+    #[serde(default)]
+    walletconnect: Option<String>,
+    /// Ask for a CashConnect wallet signature: `fast` or `private`.
+    #[serde(default)]
+    cashconnect: Option<String>,
 }
 
 /// What came of the last button pressed.
@@ -243,6 +252,55 @@ async fn send(
         .app_config
         .cash_network
         .map(BitcoinCashNetwork::from_share_network);
+    if let Some(choice) = pasted.cashconnect.as_deref() {
+        let Some(out_of_band) = &state.out_of_band else {
+            return error_page(
+                state,
+                ApiError::BadRequest("The out-of-band service is off on this node.".to_string()),
+            );
+        };
+        let Some(network) = network else {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        };
+        return match cashconnect::start_operator(out_of_band, &pasted.transactions, choice, network)
+            .await
+        {
+            Ok(token) => crate::api::dashboard::connector_redirect(&format!(
+                "/dashboard/transaction/cashconnect/{token}"
+            )),
+            Err(reason) => error_page(state, ApiError::BadRequest(reason)),
+        };
+    }
+    if let Some(choice) = pasted.walletconnect.as_deref() {
+        let Some(out_of_band) = &state.out_of_band else {
+            return error_page(
+                state,
+                ApiError::BadRequest("The out-of-band service is off on this node.".to_string()),
+            );
+        };
+        let Some(network) = network else {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        };
+        return match walletconnect::start_operator(
+            out_of_band,
+            &pasted.transactions,
+            choice,
+            network,
+        )
+        .await
+        {
+            Ok(token) => crate::api::dashboard::connector_redirect(&format!(
+                "/dashboard/transaction/walletconnect/{token}"
+            )),
+            Err(reason) => error_page(state, ApiError::BadRequest(reason)),
+        };
+    }
     if let Some(choice) = pasted.wizard.as_deref() {
         let Some(out_of_band) = &state.out_of_band else {
             return error_page(

@@ -351,7 +351,29 @@ genesis re-pin.
   one with share work in the last week, asks the wallet to sign the ticket line
   with `sign_message_request`, verifies the recovered key, and submits through
   the existing out-of-band service. Manual copy/paste signing stays as the
-  fallback. WalletConnect HD and CashConnect are not part of this change.
+  fallback.
+- WalletConnect HD in Rust on "Get a transaction mined": "Sign with
+  WalletConnect" buttons on the operator Fast and Private forms and on the
+  public visitor form start a server-side WalletConnect v2 session. The node
+  renders the `wc:` pairing URI and QR as Rust HTML with no script, connects to
+  the WalletConnect relay directly (X25519/HKDF session keys,
+  ChaCha20-Poly1305 envelopes, EdDSA relay JWT), reads `bch_getAddresses`, asks
+  `bch_signMessage` for the ticket line, verifies the recovered share key, and
+  submits through the existing out-of-band service. Operator sessions keep the
+  paired session in memory for later tickets, so the QR is not needed again;
+  the relay keeps a request while the wallet is offline. Manual copy/paste
+  signing stays as the fallback.
+- CashConnect v1 (Nostr) in Rust on "Get a transaction mined": "Sign with
+  CashConnect" buttons and `bch-cc-v1:` pairing. The node speaks CashConnect's
+  kind 5001 channel with AES-256-GCM/gzip extended-JSON envelopes and the
+  `sessionProposal`/`sessionCreate` handshake, keeps a paired session in memory
+  for operator tickets, and asks the P2Pool template's `signTicket` action for
+  a BCH Schnorr signature over the ticket line. Ticket signing is not complete
+  on CashConnect v1: the wallet signs template actions with a sandboxed
+  CashConnect key derived from its identity key and the dapp URL, not with the
+  key that owns the P2Pool share address, and v1 has no share-key
+  message-signing request. The node verifies the signature and refuses the
+  ticket with that explanation instead of claiming it was accepted.
 - On a public node (`public_dashboard`) visitors send from that page without a
   login. A miner without a P2Pool node signs a line in the wallet that owns
   their shares, and the node announces the transaction with its dedicated

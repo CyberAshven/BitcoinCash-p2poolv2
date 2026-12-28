@@ -166,6 +166,11 @@ fn wizard_redirect(token: &str) -> Response {
     Redirect::to(&format!("/dashboard/transaction/wizard/{token}")).into_response()
 }
 
+/// Send the browser to a connector status page path.
+fn connector_redirect(path: &str) -> Response {
+    Redirect::to(path).into_response()
+}
+
 /// Run a synchronous store read on a blocking thread, in one of the read
 /// slots the dashboard shares with the REST API ([`run_store_read`]).
 async fn read_store<T: Send + 'static>(

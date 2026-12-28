@@ -975,8 +975,11 @@ speak in money.
   3. The ways in, each with what it costs and who learns what. A miner has two
      buttons: Private (the default: free, and only the miners it asks, at most
      three, learn who sent it) and Fast (their wallet-signed ticket, if they
-     pick it). Both forms also take a WizardConnect signature in place of a
-     pasted one. Behind
+     pick it). Both forms also take a WizardConnect or WalletConnect HD
+     signature in place of a pasted one; the WalletConnect session is kept in
+     memory between tickets. CashConnect pairing and its template action are
+     implemented too, but CashConnect v1 signs with a sandboxed key that cannot
+     answer for a share address. Behind
      them:
      pay a miner who announces for a price, with their prices and addresses;
      keep it on this node; and the envelope, with the script of its commit and

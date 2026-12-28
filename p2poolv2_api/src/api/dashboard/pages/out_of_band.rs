@@ -398,6 +398,12 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
                 button.outline type="submit" name="wizard" value="private" disabled[!can_sign || !swaps] {
                     "Sign with WizardConnect"
                 }
+                button.outline type="submit" name="walletconnect" value="private" disabled[!can_sign || !swaps] {
+                    "Sign with WalletConnect"
+                }
+                button.outline type="submit" name="cashconnect" value="private" disabled[!can_sign || !swaps] {
+                    "Sign with CashConnect"
+                }
             }
         }))
         (way(Way::Fast, "Send it fast", can_sign, html! {
@@ -410,6 +416,12 @@ fn ways(notes: &NotesStatus, checked: &Checked, view: &TransactionView) -> Html 
                     autocapitalize="off" spellcheck="false" value=(view.filled.fast_signature);
                 button.outline type="submit" name="wizard" value="fast" disabled[!can_sign] {
                     "Sign with WizardConnect"
+                }
+                button.outline type="submit" name="walletconnect" value="fast" disabled[!can_sign] {
+                    "Sign with WalletConnect"
+                }
+                button.outline type="submit" name="cashconnect" value="fast" disabled[!can_sign] {
+                    "Sign with CashConnect"
                 }
             }
         }))
