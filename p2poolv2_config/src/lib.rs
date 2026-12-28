@@ -694,8 +694,10 @@ pub struct StratumConfig<State = Raw> {
     /// every client, which then gets `SetupConnection.Error`
     /// `unsupported-feature-flags` naming the `DECLARE_TX_DATA` flag it must
     /// set. Full-Template declarations, whose blocks the node checks, are
-    /// always taken. A node without that rule, on Bitcoin or in Hydrapool
-    /// mode, refuses Coinbase-Only whatever this says.
+    /// always taken. Out-of-band transactions held by the node are not in
+    /// Coinbase-Only blocks; Full-Template clients need the out-of-band
+    /// service on their side. A node without that rule, on Bitcoin or in
+    /// Hydrapool mode, refuses Coinbase-Only whatever this says.
     #[serde(default = "default_sv2_coinbase_only")]
     pub sv2_coinbase_only: bool,
     /// Where block templates come from. `rpc`, the default and what every
@@ -2494,9 +2496,14 @@ impl OutOfBandPreset {
 ///
 /// On by default on a Bitcoin Cash P2Pool node whose templates hold their
 /// transactions (`template_source = "rpc"` or `"sv2"`); off with
-/// `"rpc_light"`, whose node keeps the transactions. The protections for
-/// 0-conf (the public mempool wins, no replacement, clean jobs) have no
-/// setting. Every other value has a default worked out in the lab.
+/// `"rpc_light"`, whose node keeps the transactions. The service inserts
+/// held transactions into this node's templates, so standard SV2 jobs carry
+/// them. Job Declaration clients build their own template: Coinbase-Only
+/// blocks never carry them, and Full-Template clients need the service on
+/// their side. A Template Provider's transactions do not make way for a held
+/// one. The protections for 0-conf (the public mempool wins, no replacement,
+/// clean jobs) have no setting. Every other value has a default worked out in
+/// the lab.
 #[derive(Debug, Deserialize, Clone, PartialEq)]
 pub struct OutOfBandConfig {
     /// "Earn extra fees from special transactions", and how eagerly.

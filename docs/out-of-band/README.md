@@ -45,8 +45,9 @@ is always the better side to be on. One Bitaxe is enough:
 
 In every row the sender also pays the transaction's own fee. That fee goes to
 the pool and is shared among its miners like any other fee. The transaction is
-mined in the next block that the pool finds. One that came in an envelope can
-be mined a block after it: about a minute once blocks are one minute.
+mined in the next pool block whose miner works on a template that holds it.
+One that came in an envelope can be mined a block after it: about a minute
+once blocks are one minute.
 
 Mining is the best way in, because the same small miner does four things at
 once: it earns BCH from the pool, it gives its owner the fast way in, it helps
@@ -59,20 +60,22 @@ customer of one.
 2. Connect your Bitaxe to your own P2Pool node.
 3. Your node sends a note to the pool, or with Private asks another miner to
    send theirs.
-4. Whoever finds the next block mines it: usually another pool miner, but it
-   may be your own Bitaxe too. Either way the pool shares the fee.
+4. A pool miner working on a template that holds it mines it if they find
+   the next block: usually another pool miner, but it may be your own Bitaxe
+   too. Either way the pool shares the fee. Miners that build their own
+   template are covered [below](#miners-that-build-their-own-templates).
 
 **A Bitaxe buys access, not luck.** You do not have to find the block
-yourself. The note reaches every node in the pool, and whichever pool miner
-finds the next block includes your transaction. So how soon it is mined
-depends on the size of the whole pool, not on your Bitaxe. Your Bitaxe can
-also find the block itself, rarely, like a lottery ticket. Connect it to your
-own P2Pool node: its template holds your transaction, from the start with Fast
-and with Private once another miner has announced it, so a block your Bitaxe
-finds carries it. Build your own transaction, mine your own transaction. The
-fee is still shared by the pool, as with any block. "The next block the pool
-finds" waits, counted in Bitcoin Cash blocks (from
-[Lab results](lab.md#who-includes)):
+yourself. The note reaches every node in the pool, and a pool miner working
+on a template that holds your transaction mines it if they find the next
+block. So how soon it is mined depends on the size of the whole pool, not on
+your Bitaxe. Your Bitaxe can also find the block itself, rarely, like a
+lottery ticket. Connect it to your own P2Pool node: its template holds your
+transaction, from the start with Fast and with Private once another miner has
+announced it, so a block your Bitaxe finds carries it. Build your own
+transaction, mine your own transaction. The fee is still shared by the pool,
+as with any block. "The next block the pool finds" waits, counted in Bitcoin
+Cash blocks (from [Lab results](lab.md#who-includes)):
 
 | Pool's share of all BCH hashrate | Half are mined within | 95% are mined within |
 |---|---|---|
@@ -127,6 +130,16 @@ the pool at 1%. Keys cost nothing to make, so a key with no work gets
 nothing; otherwise it would be free spam.
 
 #### Private and Fast
+
+The ticket is the miner's share key. It counts while it found shares in the
+last week, and it signs what the miner sends. Fast spends it on a note.
+Private spends it on a request to another miner, picked among the miners
+connected to this node, who checks the transaction and signs the note with
+their own key. Nodes with a share key relay for other miners by default
+(`relay_swap = true`). A miner on someone else's node uses the same ticket by
+signing a line in their wallet at a public node. A sender who does not mine
+has no ticket: they pay a relayer (a miner, or the public node operator) or
+use an envelope.
 
 A miner with a P2Pool node of their own gets two buttons there, once the page
 has checked the transaction and found that it pays enough. Both are free, and
@@ -275,9 +288,31 @@ transactions will grow (post-quantum signatures are often kilobytes each).
 | Checks every such transaction with its Bitcoin Cash node before using it | A transaction the network would reject never goes into a block, so the miner never loses a block over one |
 | Takes it only if the fee is worth the extra work and the slightly slower block | The fee has to pay for the risk; the node works out the price itself |
 | Does not refuse a valid transaction that pays for being slow (the check has 10 seconds), or for being big while a block can hold it | If a block is full, it waits for the next one; big contracts are customers |
-| Puts it in the blocks it works on | Whichever pool miner finds the block, the fee is shared across the pool |
+| Puts it in the node's template | A miner working on that template mines it if they find a block, and the fee is shared across the pool |
 | Never lets it replace a payment that is already public | Shops that accept payments before they confirm stay safe |
 | Lets the operator pick Balanced, Max earnings, Careful or Off | One switch, on by default; no need to understand the numbers |
+
+#### Miners that build their own templates
+
+The service inserts held transactions into the node's template. Standard
+miners take jobs from that template: Stratum V2 standard channels, and
+Stratum V1 devices through a translator. A block they find carries the
+transaction. A Stratum V2 Job Declaration miner builds its own block instead,
+so held transactions reach its blocks only if it puts them there:
+
+- **Coinbase-Only** (`sv2_coinbase_only = true`, the default): the miner
+  declares only its coinbase and keeps its transactions private. Its blocks
+  do not carry out-of-band transactions.
+- **Full-Template**: the miner declares the whole template and reveals its
+  transactions to the node. It needs the out-of-band service on its side to
+  include held transactions; the pool node does not add them to the declared
+  template.
+
+A P2Pool node that takes templates from an SV2 Template Provider
+(`template_source = "sv2"`) still adds held transactions to its template. The
+provider names neither the fees nor the SigChecks of its transactions, so
+they do not make way for a held one. With `template_source = "rpc_light"` the
+node holds no transactions and the service is off.
 
 ### When someone tries to cheat
 

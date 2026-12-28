@@ -278,7 +278,9 @@ sv2_port = 3336
 # Coinbase-Only Job Declaration: the declarator keeps its transactions and
 # broadcasts its own blocks. The share chain pays nothing for a share whose
 # found block never reaches the Bitcoin Cash chain, so every client may use
-# it. false refuses it from every client; Full-Template is always taken.
+# it. Out-of-band transactions held by the node are not in Coinbase-Only
+# blocks; Full-Template clients need the service on their side. false refuses
+# it from every client; Full-Template is always taken.
 # sv2_coinbase_only = true
 # Where block templates come from. Default "rpc": getblocktemplate from the
 # node in [bitcoinrpc]. "rpc_light" asks that node for light templates
@@ -405,9 +407,14 @@ port = 46884
 # Cash consensus allows them but default relay refuses them; this node mines
 # them in its templates for their own fee, which PPLNS splits like any other.
 # On by default on a Bitcoin Cash node with template_source "rpc" or "sv2"; off
-# with "rpc_light". Each is checked by a block proposal, must pay at least its
-# cost to the pool (the bar), and is dropped when the public mempool spends one
-# of its coins: at the next template, or at once with zmqpubrawtx (below). The
+# with "rpc_light". The service inserts held transactions into this node's
+# templates, so standard SV2 jobs carry them. Job Declaration clients build
+# their own template: Coinbase-Only blocks never carry them, and Full-Template
+# clients need the service on their side. A Template Provider's transactions
+# do not make way for a held one. Each is checked by a block proposal, must
+# pay at least its cost to the pool (the bar), and is dropped when the public
+# mempool spends one of its coins: at the next template, or at once with
+# zmqpubrawtx (below). The
 # dashboard takes them on its page "Get a transaction mined" and the API at
 # POST /out_of_band. See docs/out-of-band/. Every value has a default.
 # [out_of_band]

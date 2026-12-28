@@ -101,18 +101,20 @@ is large, it has become mining. The announcements still have to clear each
 listener's bar.
 
 The order: build your own transaction, connect your miner to your own node,
-your node sends the note, and whoever finds the next block mines it, usually
-another pool miner but possibly your own Bitaxe.
+your node sends the note, and a miner working on a template that holds it
+mines it if they find the next block, usually another pool miner but possibly
+your own Bitaxe.
 
 Build your own transaction, mine your own transaction: a miner connected to
 their own node works on a template that holds their transaction from the start,
-so any block they find carries it, even a Bitaxe's rare one. A miner on
-someone else's node gets it there only once that node accepts the note. The
-fee is still shared across the window. But being a miner alone is not
-enough to reach other miners' blocks: a share carries no template
-transactions, so a transaction in your own template is
-mined only in blocks you find. The announcement is what puts it in everyone
-else's.
+so any block they find carries it, even a Bitaxe's rare one. A Job Declaration
+miner that builds its own template puts it there itself (see
+[Template sources](#template-sources)). A miner on someone else's node gets
+it there only once that node accepts the note. The fee is still shared across
+the window. But being a miner alone is not enough to reach other miners'
+blocks: a share carries no template transactions, so a transaction in your own
+template is mined only in blocks you find. The announcement is what puts it in
+everyone else's.
 
 ### 2. Envelope: anyone, always paid
 
