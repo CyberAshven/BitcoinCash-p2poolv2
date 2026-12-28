@@ -320,7 +320,7 @@ async fn the_status_follows_peers_and_names_the_key() {
     let status = node.handle.status().await.unwrap();
     assert_eq!(status.peers, 1);
     assert_eq!(
-        status.own_key,
+        status.relayer_key,
         Some(KeyStatus {
             key_hash: hex::encode(key(1).pubkey_hash()),
             worth: 10,
@@ -427,7 +427,7 @@ async fn the_work_is_counted_once_the_share_chain_is_current() {
     handle.peer_joined(peer, false);
     tokio::time::sleep(2 * WORK_EVERY).await;
     assert!(swarm_rx.try_recv().is_err());
-    assert_eq!(handle.status().await.unwrap().own_key.unwrap().worth, 0);
+    assert_eq!(handle.status().await.unwrap().relayer_key.unwrap().worth, 0);
 
     is_current.store(true, Ordering::Relaxed);
     tokio::time::sleep(2 * WORK_EVERY).await;
@@ -438,7 +438,7 @@ async fn the_work_is_counted_once_the_share_chain_is_current() {
             Message::OutOfBand(OutOfBandMessage::GetNotes)
         )) if to == peer
     ));
-    assert_eq!(handle.status().await.unwrap().own_key.unwrap().worth, 1);
+    assert_eq!(handle.status().await.unwrap().relayer_key.unwrap().worth, 1);
 }
 
 /// The dashboard shows what the pool earned from the store.

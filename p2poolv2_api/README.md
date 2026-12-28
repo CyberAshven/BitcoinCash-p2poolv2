@@ -457,19 +457,23 @@ Bitcoin Cash: hand this node a transaction, or a package of them, that
 consensus allows but default relay refuses. The node's out-of-band service
 checks it, prices it and mines it in the node's templates for its own fee
 (`docs/out-of-band/`). Always behind the login, also on a node whose share
-chain pages are public: whoever has it sends with the node's own mining key.
+chain pages are public: sending signs a ticket line in the miner's wallet, so
+the node holds no miner key.
 
 **Request:**
 
 | Field          | Type       | Description                                         |
 |----------------|------------|-----------------------------------------------------|
 | `transactions` | `[string]` | Signed transactions, consensus serialized, in hex, parent first: one, or a package of up to 25 |
-| `announce`     | `string`   | `"fast"`: tell the pool with a note this node signs (`[out_of_band] share_key_path`). `"private"`: have another miner check it and announce it with their key, against this node's. `"paid"`: have the miner announce it whom it pays in one of its outputs |
-| `note`         | `string`   | Tell the pool with this note, in hex, as `p2poolv2_cli out-of-band sign-note` prints it, or have another miner do it against this request, as `sign-note --private` prints it |
+| `announce`     | `string`   | `"fast"`: announce at once with a ticket the miner's wallet signed (needs `signature` and `expiry`). `"private"`: have another miner check it and announce it with their relayer key, against a request the miner's wallet signed (needs `signature` and `expiry`). `"paid"`: have the miner announce it whom it pays in one of its outputs |
+| `signature`    | `string`   | With `fast` or `private`: the base64 wallet signature of the ticket line. The line names the network, the transaction id, the quoted fee and size, and `expiry`; sign the line for the quoted fee and size, as `/out_of_band/quote` returns them |
+| `expiry`       | `u32`      | With `fast` or `private`: the last height on the signed line |
+| `note`         | `string`   | Tell the pool with an externally signed claim, in hex, as `p2poolv2_cli out-of-band sign-note` prints it, or have another miner do it against this request, as `sign-note --private` prints it |
 | `envelope`     | `bool`     | It came in an envelope: a commit in the newest block names it |
 
-Give at most one of the last three. With none of them the transaction stays
-on this node.
+Give at most one of `announce`, `note` and `envelope`; `signature` and
+`expiry` go only with `fast` or `private`. With none of them the transaction
+stays on this node.
 
 **Response:** `id` (the txid, or the package's hash), `txids`, `size`, `fee`,
 `bar` (the least it had to pay for this node to take it), `pool_bar` (the least
@@ -513,7 +517,7 @@ Under `notes`, what the node trades with the pool:
 | `queued`, `under_way`, `live` | Transactions noted by others that wait, are being fetched or checked, and are offered to the pool |
 | `next_height` | The height of the next block |
 | `work_counted` | Whether the node has counted the shares of the last week. Until then, for some minutes after it starts, no note counts |
-| `own_key` | With a share key: its `key_hash`, the `worth` of its work in the last week in weak shares, the notes it `lost`, the `allowance_left`, and `paused_seconds` while a false claim pauses it |
+| `relayer_key` | With a dedicated relayer key (`relayer_key_path`): its `key_hash`, the `worth` of its work in the last week in weak shares, the notes it `lost`, the `allowance_left`, and `paused_seconds` while a false claim pauses it |
 | `relayers` | The connected miners who would announce for others now: `key_hash`, `worth`, `swaps` (for free, for a miner), and `price_sats` with the `address` to pay it to |
 | `sent_through_relayers` | The transactions other miners are to announce for this node: `id`, `size`, `fee`, `state`, and the key hashes of the miners `told` of it |
 | `relaying` | What this node announces for others: `swaps`, `price_sats`, `address`, the `room` left this week and the `paid_room` of it for those who pay, `under_way`, `lost`, and since the start the paid ones mined (`paid_mined`) and what they paid (`income_sats`) |

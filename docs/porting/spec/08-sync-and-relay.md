@@ -1113,8 +1113,9 @@ Node A (took payload p)        Node B                         Node C
 
 ### 12a.6 Announcing for others
 
-A node with a share key may announce another's payload with a note of its own,
-so that the pool does not learn where the payload came from. It tells its
+A node with a dedicated relayer key may announce another's payload with a note of
+its own, so that the pool does not learn where the payload came from. A node
+without a relayer key sends no offer and announces nothing for others. It tells its
 peers with an `Offer` ([02](02-wire-messages.md) section 6.16) whether it does
 that for miners (a **swap**), for anyone whose payload pays its price, or both.
 What a payload pays is the sum of all its outputs to the script in the offer. A
@@ -1127,9 +1128,11 @@ The node that wants a payload announced, the **asker**:
 1. Checks the payload with its own service, but does not hold it, puts it in
    no template and offers it to nobody.
 2. Picks one peer whose offer fits, whose key has allowance left (12a.4) and
-   is not its own key.
-3. Sends it `Swap` with the claim (purpose 1) signed by its share key, or
-   `Relay` with the unsigned claim when the payload pays the peer's price. From
+   is not its own relayer key.
+3. Sends it `Swap` with the claim (purpose 1) signed in the miner's wallet as
+   a version 2 claim (or by its share key as a version 1 claim where the key is
+   kept offline), or `Relay` with the unsigned claim when the payload pays the
+   peer's price. From
    then on it MUST serve the bytes to that peer, and answer every other peer
    `NotFound`.
 4. Counts the payload as announced once the peer's note came and the payload
@@ -1139,7 +1142,7 @@ The node that wants a payload announced, the **asker**:
 
 The peer asked, the **relayer**, treats the request like a note (12a.2), with
 the purpose and the source the request gives, and against the key that signed
-the request. When the payload passes, it signs a note with its own key, with
+the request (for a version 2 claim, the key its wallet signature recovers). When the payload passes, it signs a note with its own key, with
 the expiry of the request at most, and announces it to its peers, the asker
 included. When that note expires it SHOULD NOT sign another, which would show
 that it was asked for. Otherwise it answers `Declined`. A relayer MUST NOT send the request

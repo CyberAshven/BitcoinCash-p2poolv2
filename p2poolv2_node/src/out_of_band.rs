@@ -97,8 +97,8 @@ pub(crate) fn start(
         envelope,
         coinbase_size,
     };
-    let share_key = match settings.share_key_path.as_deref() {
-        Some(path) => Some(read_share_key(path, network)?),
+    let relayer_key = match settings.relayer_key_path.as_deref() {
+        Some(path) => Some(read_relayer_key(path, network)?),
         None => None,
     };
     let offer = read_offer(settings, network)?;
@@ -114,7 +114,7 @@ pub(crate) fn start(
             network,
         },
         target_ceiling(genesis.bits),
-        share_key,
+        relayer_key,
     );
     if let Some(address) = settings.zmqpubrawtx.as_deref() {
         start_mempool_feed(address, service.clone())?;
@@ -192,14 +192,15 @@ fn read_room(settings: &OutOfBandConfig) -> Room {
     }
 }
 
-/// What this node does for others with its share key: nothing without one.
+/// What this node does for others with its dedicated relayer key: nothing
+/// without one.
 fn read_offer(settings: &OutOfBandConfig, network: BitcoinCashNetwork) -> Result<Offer, String> {
     let sats = settings.relay_price;
-    let has_key = settings.share_key_path.is_some();
+    let has_key = settings.relayer_key_path.is_some();
     let price = if sats == 0 {
         None
     } else if !has_key {
-        return Err("relay_price needs a share key (share_key_path)".to_string());
+        return Err("relay_price needs a relayer key (relayer_key_path)".to_string());
     } else {
         let address = settings
             .relay_address
@@ -227,14 +228,15 @@ fn read_offer(settings: &OutOfBandConfig, network: BitcoinCashNetwork) -> Result
     })
 }
 
-/// The share key in the file at `path`, which signs this node's own notes.
-fn read_share_key(path: &str, network: BitcoinCashNetwork) -> Result<TradeKey, String> {
+/// The dedicated relayer key in the file at `path`, for a node that
+/// announces for others. It is never the miner's wallet key.
+fn read_relayer_key(path: &str, network: BitcoinCashNetwork) -> Result<TradeKey, String> {
     let text = std::fs::read_to_string(path)
-        .map_err(|error| format!("cannot read share_key_path {path}: {error}"))?;
+        .map_err(|error| format!("cannot read relayer_key_path {path}: {error}"))?;
     let key = TradeKey::from_wif(&text, network)
-        .map_err(|error| format!("share_key_path {path}: {error}"))?;
+        .map_err(|error| format!("relayer_key_path {path}: {error}"))?;
     info!(
-        "Notes of this node are signed with the key of {}: they count once it owns shares of the last week",
+        "Relaying for other miners is signed with the relayer key of {}: offers and notes count once it owns shares of the last week",
         BchShareAddress::new(network.share_network(), key.pubkey_hash()).encode()
     );
     Ok(key)
@@ -247,13 +249,13 @@ mod tests {
     use p2poolv2_lib::test_utils::TRADE_SELLER_SECRET_KEY;
 
     #[test]
-    fn the_share_key_is_read_from_its_file() {
+    fn the_relayer_key_is_read_from_its_file() {
         let key = PrivateKey::from_slice(&TRADE_SELLER_SECRET_KEY, NetworkKind::Test).unwrap();
         let wif = key.to_wif();
         let file = tempfile::NamedTempFile::new().unwrap();
         std::fs::write(file.path(), format!("{wif}\n")).unwrap();
         let path = file.path().to_str().unwrap();
-        let read = read_share_key(path, BitcoinCashNetwork::Chipnet).unwrap();
+        let read = read_relayer_key(path, BitcoinCashNetwork::Chipnet).unwrap();
         assert_eq!(read.pubkey_hash(), TradeKey::new(key).pubkey_hash());
 
         // An error names the file and never what is in it.
@@ -261,7 +263,7 @@ mod tests {
             (path, BitcoinCashNetwork::Mainnet, "another network"),
             ("no/such/file", BitcoinCashNetwork::Chipnet, "cannot read"),
         ] {
-            let error = read_share_key(path, network).err().unwrap();
+            let error = read_relayer_key(path, network).err().unwrap();
             assert!(error.contains(reason) && error.contains(path), "{error}");
             assert!(!error.contains(&wif), "{error}");
         }
@@ -299,14 +301,14 @@ mod tests {
         );
     }
 
-    /// What a node does for others needs a share key, and a price also an
+    /// What a node does for others needs a relayer key, and a price also an
     /// address and an amount that a node relays, to the satoshi.
     #[test]
     fn the_offer_is_read_from_the_settings() {
         const ADDRESS: &str = "bchtest:qpm2qsznhks23z7629mms6s4cwef74vcwvqcw003ap";
         let read = |has_key: bool, relay_swap: bool, relay_price: u64, address: Option<&str>| {
             let settings = OutOfBandConfig {
-                share_key_path: has_key.then(|| "share.key".to_string()),
+                relayer_key_path: has_key.then(|| "relayer.key".to_string()),
                 relay_swap,
                 relay_price,
                 relay_address: address.map(str::to_string),
@@ -323,7 +325,7 @@ mod tests {
         assert!(!offer.swaps && price.sats == 546 && price.script.is_p2pkh());
 
         for (has_key, price, address, reason) in [
-            (false, 546, Some(ADDRESS), "share_key_path"),
+            (false, 546, Some(ADDRESS), "relayer_key_path"),
             (true, 546, None, "relay_address"),
             (true, 545, Some(ADDRESS), "545"),
             (true, 546, Some("bitcoincash:qq"), "relay_address"),

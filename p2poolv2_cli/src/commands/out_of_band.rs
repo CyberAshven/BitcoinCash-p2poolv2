@@ -286,6 +286,7 @@ impl Way {
     fn route(&self) -> Result<PoolRoute, Box<dyn Error>> {
         Ok(PoolRoute {
             network: self.network.legacy_network(),
+            bitcoin_cash_network: self.network,
             chain: Chain::BitcoinCash,
             genesis_hash: genesis(self.network)?,
             proxy: self.proxy.clone(),
@@ -523,8 +524,14 @@ mod tests {
                 .starts_with("tp2pool:q")
         );
         let genesis = |network| genesis(network).unwrap();
-        assert!(note.is_signed(genesis(BitcoinCashNetwork::Chipnet)));
-        assert!(!note.is_signed(genesis(BitcoinCashNetwork::Mainnet)));
+        assert!(note.is_signed(
+            BitcoinCashNetwork::Chipnet,
+            genesis(BitcoinCashNetwork::Chipnet)
+        ));
+        assert!(!note.is_signed(
+            BitcoinCashNetwork::Mainnet,
+            genesis(BitcoinCashNetwork::Mainnet)
+        ));
         assert_eq!(note.purpose, Purpose::Note);
         assert_eq!(printed["private"], false);
 

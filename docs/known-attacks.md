@@ -197,8 +197,8 @@ coinbase root instead of stalling a syncing node
   name of its own at that address (DNS rebinding), and without a login the
   node cannot tell the page from its operator.
 - Never let a proxy add the API login to requests. It makes everyone who reaches
-  it the operator, who can block the node's peers (`/blocked_ips`) and send with
-  its mining key (`/out_of_band`). `public_dashboard = true` opens the dashboard
+  it the operator, who can block the node's peers (`/blocked_ips`) and use the
+  node's out-of-band service (`/out_of_band`). `public_dashboard = true` opens the dashboard
   to visitors without a login.
 - On a public node with no login the routes of its operator answer nobody, so
   strangers cannot use them and neither can you. Set a login to use them.

@@ -189,6 +189,7 @@ const GENESIS: [u8; 32] = [0x11; 32];
 fn route(proxy: Option<String>) -> PoolRoute {
     PoolRoute {
         network: bitcoin::Network::Regtest,
+        bitcoin_cash_network: BitcoinCashNetwork::Regtest,
         chain: Chain::BitcoinCash,
         genesis_hash: BlockHash::from_byte_array(GENESIS),
         proxy,

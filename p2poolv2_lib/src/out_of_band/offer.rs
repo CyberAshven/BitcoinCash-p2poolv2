@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What a node offers to do for others with its share key: announce their
+//! What a node offers to do for others with its dedicated relayer key: announce their
 //! payloads with notes of its own ([`crate::out_of_band::notes`]).
 //!
 //! A node tells each peer its offer, signed, so that a peer with a payload
@@ -76,7 +76,7 @@ impl Price {
     }
 }
 
-/// What a node does for others with its share key.
+/// What a node does for others with its dedicated relayer key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Offer {
     /// It announces another miner's payload for free, against a request

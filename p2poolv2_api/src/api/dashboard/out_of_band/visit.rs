@@ -188,6 +188,7 @@ impl Visit {
         Filled {
             transactions,
             voucher,
+            ..Filled::default()
         }
     }
 }

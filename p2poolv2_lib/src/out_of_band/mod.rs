@@ -34,7 +34,7 @@
 //!   held (waiting), and those the node gave no verdict on.
 //! - [`note`]: the bytes a share key signs to announce a payload to the
 //!   pool, and [`work`] the work that key must have done in the last week.
-//! - [`offer`]: what a node does for others with its share key: announce
+//! - [`offer`]: what a node does for others with its dedicated relayer key: announce
 //!   their payloads with notes of its own.
 //! - [`voucher`]: what a miner signs in a wallet to have a node that is not
 //!   its own do so.

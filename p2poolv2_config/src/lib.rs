@@ -2573,24 +2573,22 @@ pub struct OutOfBandConfig {
     /// setting for when it drops `-beta`.
     #[serde(default = "default_out_of_band_double_spend_proof_message")]
     pub double_spend_proof_message: String,
-    /// Optional file with the share key this node signs its own notes with,
-    /// in WIF (Wallet Import Format): the private key of the share address
-    /// (`p2pool:`) its miner's shares are owned by. It is the miner's key,
-    /// not the key of the wallet sending the transaction, which is already
-    /// signed. That is a hot key: it can spend those shares and signs
-    /// as the mining identity, so make the share address from its own key,
-    /// never a payout address key or wallet seed, and let only the node read
-    /// the file (mode 600). The node never sends the WIF itself: notes and
-    /// requests carry only the share key's public key and a signature.
-    /// Without it the node announces nothing with a note of its own
-    /// (`"announce": "fast"`); it still takes and passes on the pool's.
+    /// Optional file with a dedicated relayer key in WIF (Wallet Import
+    /// Format), for a node that chooses to announce transactions for other
+    /// miners. This is the opt-in relayer role: it signs the node's offers and
+    /// the notes for other miners, and earns the relaying room those roles
+    /// get. It is never the miner's wallet key: sending from the node's own
+    /// page signs a ticket in the miner's wallet and needs no key here. The
+    /// relayer key can spend shares of its own share address, so make that
+    /// address from its own key, never a payout key or wallet seed, and let
+    /// only the node read the file (mode 600). Without it the node announces
+    /// nothing for others and carries no offers.
     #[serde(default)]
-    pub share_key_path: Option<String>,
-    /// Announce another miner's payload with this node's share key, for free,
-    /// when a miner with work asks (`"announce": "private"` on that miner's
-    /// node, or a line signed in a wallet on a public node's page). That uses
-    /// at most half of what this key may lose in a week.
-    /// Off without `share_key_path`.
+    pub relayer_key_path: Option<String>,
+    /// Announce another miner's payload with the relayer key, for free, when
+    /// a miner with work asks, or when a public page visitor signs for it.
+    /// That uses at most half of what the relayer key may lose in a week.
+    /// Off without `relayer_key_path`.
     #[serde(default = "default_true")]
     pub relay_swap: bool,
     /// Announce anyone's payload that pays this many satoshis to
@@ -2682,7 +2680,7 @@ impl Default for OutOfBandConfig {
             envelope_price_per_kb: default_out_of_band_envelope_price_per_kb(),
             envelope_max_claimed_bytes_per_block: default_out_of_band_max_held_bytes(),
             double_spend_proof_message: default_out_of_band_double_spend_proof_message(),
-            share_key_path: None,
+            relayer_key_path: None,
             relay_swap: true,
             relay_price: 0,
             relay_address: None,
@@ -2844,7 +2842,9 @@ impl Config {
     /// `P2POOL_STRATUM__BCH_SHARE_CHAIN`, is refused: the main and mini
     /// Bitcoin Cash share chains merged into one (see
     /// [`REMOVED_BCH_SHARE_CHAIN_KEY`]), and neither value means what it
-    /// meant before.
+    /// meant before. A config that still sets `[out_of_band] share_key_path`
+    /// is refused too: own-node sending used no node key, and relaying for
+    /// others uses `relayer_key_path`.
     ///
     /// A config that still sets `sv2_backward_compatible` is not refused: the
     /// key is ignored and marked ([`Self::ignored_sv2_backward_compatible`])
@@ -2864,6 +2864,15 @@ impl Config {
             )
             .build()?;
         let network_given = built.get_string("stratum.network").is_ok();
+        if built
+            .get::<config::Value>("out_of_band.share_key_path")
+            .is_ok()
+        {
+            return Err(config::ConfigError::Message(
+                "[out_of_band] share_key_path is no longer a setting: sending from a node's own page signs a ticket in the miner's wallet and needs no key on the node. For a node that announces for other miners, set relayer_key_path to a dedicated relayer key instead. Remove share_key_path from the config (and P2POOL_OUT_OF_BAND__SHARE_KEY_PATH from the environment)."
+                    .to_string(),
+            ));
+        }
         if built
             .get::<config::Value>(&format!("stratum.{REMOVED_BCH_SHARE_CHAIN_KEY}"))
             .is_ok()

@@ -421,7 +421,7 @@ fn out_of_band_is_on_with_the_lab_defaults_when_the_section_is_absent() {
         config.out_of_band.double_spend_proof_message,
         "dsproof-beta"
     );
-    assert_eq!(config.out_of_band.share_key_path, None);
+    assert_eq!(config.out_of_band.relayer_key_path, None);
     assert!(config.out_of_band.relay_swap);
     assert_eq!(config.out_of_band.relay_price, 0);
     assert_eq!(config.out_of_band.relay_address, None);
@@ -443,7 +443,7 @@ fn out_of_band_section_values_are_parsed() {
              ordinary_fee_per_kb = 2000\nround_trip_ms = 50\nbandwidth_mbit = 1000\nhops = 3\n\
              margin = 1.5\nenvelope_surcharge_percent = 50\nenvelope_price_per_kb = 3000\n\
              envelope_max_claimed_bytes_per_block = 4000\ndouble_spend_proof_message = \"dsproof\"\n\
-             share_key_path = \"/etc/p2poolv2/share-key.wif\"\n\
+             relayer_key_path = \"/etc/p2poolv2/relayer.key.wif\"\n\
              relay_swap = false\nrelay_price = 20000\nrelay_address = \"bchtest:qq\"\n",
         )
         .unwrap();
@@ -468,7 +468,7 @@ fn out_of_band_section_values_are_parsed() {
             envelope_price_per_kb: 3_000,
             envelope_max_claimed_bytes_per_block: 4_000,
             double_spend_proof_message: "dsproof".to_string(),
-            share_key_path: Some("/etc/p2poolv2/share-key.wif".to_string()),
+            relayer_key_path: Some("/etc/p2poolv2/relayer.key.wif".to_string()),
             relay_swap: false,
             relay_price: 20_000,
             relay_address: Some("bchtest:qq".to_string()),
@@ -1004,6 +1004,47 @@ fn a_bch_share_chain_environment_override_is_refused() {
             "{error}"
         );
     });
+}
+
+/// A config that still sets the old `share_key_path` is refused: own-node
+/// sending signs in the wallet now, and relaying uses `relayer_key_path`.
+#[test]
+fn a_config_that_still_sets_share_key_path_is_refused() {
+    let sample = std::fs::read_to_string("../config.sample.toml")
+        .unwrap()
+        .replace("\r\n", "\n");
+    let with_key = sample.replace(
+        "# [out_of_band]",
+        "[out_of_band]\nshare_key_path = \"/etc/p2poolv2/share-key.wif\"",
+    );
+    assert_ne!(with_key, sample);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.toml");
+    std::fs::write(&path, with_key).unwrap();
+    let error = Config::load(path.to_str().unwrap()).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("share_key_path is no longer a setting"),
+        "{message}"
+    );
+    assert!(message.contains("relayer_key_path"), "{message}");
+}
+
+#[test]
+fn a_share_key_path_environment_override_is_refused() {
+    temp_env::with_var(
+        "P2POOL_OUT_OF_BAND__SHARE_KEY_PATH",
+        Some("/etc/p2poolv2/share-key.wif"),
+        || {
+            let error = Config::load("../config.sample.toml").unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("share_key_path is no longer a setting"),
+                "{error}"
+            );
+        },
+    );
 }
 
 /// The sample config sets no `sv2_backward_compatible`, so nothing is

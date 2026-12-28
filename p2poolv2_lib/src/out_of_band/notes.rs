@@ -7,20 +7,24 @@
 //! it took.
 //!
 //! A payload travels in two ways. A *note* ([`SignedClaim`]) announces one
-//! with a share key's signature: the key must have found shares in the last
-//! week ([`ShareWork`]), and what it costs this node for nothing is counted
-//! against that work. An *envelope*'s commit in the newest block announces
-//! one by paying for it on chain. Either way a node offers its peers only
-//! what its own service took, so a payload that fails stops at the first
-//! node, and each peer answers for what it announces.
+//! with a ticket that proves a share key: the key must have found shares in
+//! the last week ([`ShareWork`]), and what it costs this node for nothing is
+//! counted against that work. The ticket is a share key's Schnorr signature
+//! or a version 2 ticket the miner's wallet signed over a line naming the
+//! claim, so a node can send for its operator without holding a key. An
+//! *envelope*'s commit in the newest block announces one by paying for it on
+//! chain. Either way a node offers its peers only what its own service took,
+//! so a payload that fails stops at the first node, and each peer answers for
+//! what it announces.
 //!
 //! A note tells the pool which key sent a payload. An operator who would
-//! rather not tell has another miner announce it ([`Announce::Private`]), who
-//! signs a note with a key of its own. Anyone can do the same without a share
-//! key by paying that miner in the payload itself ([`Announce::Paid`]). Both
-//! work without a node too, on that miner's public page
-//! ([`Announce::Visitor`]): whoever mines signs a line of text in the wallet
-//! that holds the share key ([`Voucher`]).
+//! rather not tell has another miner announce it ([`Announce::Private`]),
+//! against a request the miner's wallet signed and with a note signed by the
+//! relayer's dedicated key ([`Announce::With`] carries either ticket). Anyone
+//! can do the same without a share key by paying that miner in the payload
+//! itself ([`Announce::Paid`]). Both work without a node too, on that miner's
+//! public page ([`Announce::Visitor`]): whoever mines signs a line of text in
+//! the wallet that holds the share key ([`Voucher`]).
 //!
 //! The rules are in [`book`], which does no I/O. This module is the way in
 //! ([`NotesHandle`]) and the loop around it ([`NotesTask`]).
@@ -77,16 +81,20 @@ const WORK_EVERY: Duration = Duration::from_secs(30);
 /// [`Announce::Visitor`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Announce {
-    /// With a note signed by this node's own share key.
+    /// With a note signed by this node's dedicated relayer key, for a node
+    /// configured to relay for others; the dashboard uses [`Announce::With`]
+    /// with the miner's wallet-signed ticket instead.
     Fast,
     /// With a note signed elsewhere, or by another miner against a request
-    /// signed elsewhere, as the claim's purpose says.
+    /// signed elsewhere, as the claim's purpose says. A version 2 claim is a
+    /// wallet-signed ticket for this node or a request for another miner.
     With(SignedClaim),
     /// It came in an envelope, whose commit announces it.
     Envelope,
-    /// By another miner, against a request signed by this node's own share
-    /// key. This node does not hold it, and the pool does not learn who sent
-    /// it.
+    /// By another miner, against a request signed by this node's dedicated
+    /// relayer key. This node does not hold it, and the pool does not learn
+    /// who sent it. The dashboard sends a wallet-signed request through
+    /// [`Announce::With`] instead.
     Private,
     /// By another miner that the payload pays.
     Paid,
@@ -135,9 +143,10 @@ pub struct NotesStatus {
     /// Whether this node has counted the shares of the last week. Until then
     /// no key has any work.
     pub work_counted: bool,
-    /// The share key this node signs its own notes with; none without one.
+    /// The dedicated relayer key this node announces for others with; none
+    /// without one.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub own_key: Option<KeyStatus>,
+    pub relayer_key: Option<KeyStatus>,
     /// The peers that would announce a payload for others now, most work
     /// first.
     pub relayers: Vec<RelayerStatus>,
@@ -152,7 +161,7 @@ pub struct NotesStatus {
     pub pool_bar: Option<PoolBar>,
 }
 
-/// A peer that announces payloads for others with its own share key.
+/// A peer that announces payloads for others with its dedicated relayer key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RelayerStatus {
     /// The key's hash, in hex.
@@ -206,7 +215,7 @@ pub enum ErrandState {
     Stopped { reason: String },
 }
 
-/// What this node announces for others with its share key.
+/// What this node announces for others with its dedicated relayer key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RelayingStatus {
     /// Whether it does so for free, for a miner with work.

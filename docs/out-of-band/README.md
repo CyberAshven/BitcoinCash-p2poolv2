@@ -14,8 +14,9 @@ The out-of-band service is built into the node: a transaction handed to it is
 checked, priced and mined, and so is one whose envelope commit is in the
 newest block. Pool nodes tell each other about both, by a note signed with a
 share key or by the envelope's commit, so what one node takes can be mined by
-all of them. The note is signed with the sender's own key (**Fast**, below)
-or with another miner's (**Private**, or paid relaying). Senders use the page
+all of them. The note is signed with a ticket from the sender's wallet
+(**Fast**, below) or with another miner's relayer key (**Private**, or paid
+relaying). Senders use the page
 "Get a transaction mined" on a node's dashboard: on their own node, or without
 a login on a public node of someone else. The command line does it too.
 Getting P2Pool running on mainnet stays first. Nothing here is a consensus
@@ -35,12 +36,12 @@ is always the better side to be on. One Bitaxe is enough:
 
 | Who you are | What you do | What it costs you |
 |---|---|---|
-| You mine on your own P2Pool node | Open the page on your node and press **Private** (the default) or **Fast** ([below](#private-and-fast)) | Nothing more: your miner earns pool payouts anyway |
+| You mine on your own P2Pool node | Open the page on your node, sign the line it shows in the wallet that owns your shares, and send it **Private** (the default) or **Fast** ([below](#private-and-fast)) | Nothing more: your miner earns pool payouts anyway |
 | You mine on someone else's P2Pool node, with or without a Bitcoin Cash node of your own | Open the page on a public node of the pool. It shows a line to sign in your wallet, with the address that owns your shares ([below](#mining-on-a-node-that-is-not-yours)) | Nothing more |
 | You do not mine | Open the page on a public node. Pay its operator through an output of your transaction, or use an **envelope**: a small transaction of your own that goes first and names this one | The operator's price, paid only if your transaction is mined. Or the envelope's price, which is burned, and twice the usual minimum fee |
 | You send these often: an oracle, a DEX, a liquidity service | Buy one Bitaxe (about $100), and you are in the first or the second row for years | About $100 once, then electricity |
 | You just bought a Bitaxe | Connect it. Until it finds its first weak share, do as someone who does not mine | Nothing more once it has found one: 18 hours on average with the pool at 10% of the hashrate, about an hour at 1% |
-| You run a public node | The first row, once you sign in. Visitors use the same page without a login | Nothing more |
+| You run a public node | The first row, once you sign in. Visitors use the same page without a login, signing their own lines in their wallets | Nothing more |
 | You find a block yourself | Nothing: your own node's blocks carry your transaction, from the start with **Fast**, and with **Private** once another miner has announced it | Nothing |
 
 In every row the sender also pays the transaction's own fee. That fee goes to
@@ -106,18 +107,19 @@ free for miners; and the envelope, for anyone, always paid.
 
 | | Your miner on your own P2Pool node | Your miner on someone else's | No miner |
 |---|---|---|---|
-| Sending is free | Yes: press a button | Yes: sign a line in your wallet | No |
+| Sending is free | Yes: sign a line in your wallet | Yes: sign a line in your wallet | No |
 | The pool does not learn who sent it | Yes, with Private | Yes; only the node you send it from does | Yes; only the node you send it from does |
 | Half the minimum fee of a transaction in an envelope | Yes | Yes | Only when you pay a node's operator |
 | Goes first when a block is full, at the same fee for each byte | Yes | Yes | Only when you pay a node's operator |
 | Pool payouts | Yes | Yes | No |
 | Can find a block themselves | Yes, rarely | Yes, rarely | No |
-| Income from announcing for others | Yes, if switched on | No | No |
+| Income from announcing for others | Yes, with a relayer key switched on | No | No |
 
-All of these are on by default but two: Fast and Private need your share key on
-your node ([below](#private-and-fast)), and relaying for others for money is a
-switch. Each node sets the envelope's higher minimum, twice the usual by
-default, and that extra goes to the pool.
+Fast and Private need only a wallet signature; no key is stored on your node
+([below](#private-and-fast)). Announcing for other miners is an opt-in relayer
+role with a dedicated relayer key, and a price for paid relaying is a switch.
+Each node sets the envelope's higher minimum, twice the usual by default, and
+that extra goes to the pool.
 Miners have the privilege: with a weak share in the last week you send as
 many transactions as you like, and every one that gets mined costs you
 nothing. Only failures count: a transaction that loses a race for a coin
@@ -131,58 +133,45 @@ nothing; otherwise it would be free spam.
 
 #### Private and Fast
 
-The ticket is the miner's share key. It counts while it found shares in the
-last week, and it signs what the miner sends. Fast spends it on a note.
-Private spends it on a request to another miner, picked among the miners
-connected to this node, who checks the transaction and signs the note with
-their own key. Nodes with a share key relay for other miners by default
-(`relay_swap = true`). A miner on someone else's node uses the same ticket by
-signing a line in their wallet at a public node. A sender who does not mine
-has no ticket: they pay a relayer (a miner, or the public node operator) or
-use an envelope.
+The ticket is the miner's share key: it counts while it found shares in the
+last week. Your wallet holds it, because your share address (`p2pool:`) is a
+receiving address of your wallet. The node never needs the private key and
+never asks you to export it. Instead the page shows a line that names the
+transaction, its fee and size, and the last block, and you sign that line in
+your wallet with the address your shares belong to. The signature moves no
+coins and is good for one transaction and one way only. The node reads the
+share address from the signature, checks that it found shares in the last
+week, and passes the wallet-signed ticket on.
 
-Your share key is the private key of your share address (the `p2pool:`
-address that owns your pool shares). WIF (Wallet Import Format) is how a
-wallet exports a private key as one string. The share key is the miner's
-key, not the key of the wallet that holds the coins being sent: the
-transaction is already signed by that wallet, and the node never asks for
-its key.
+A miner with a P2Pool node of their own gets two ways on its page, once the
+page has checked the transaction and found that it pays enough. Both are free
+and both are for miners only, and neither needs a key on the node.
 
-A miner with a P2Pool node of their own gets two buttons there, once the page
-has checked the transaction and found that it pays enough. Both are free, and
-both are for miners only: what goes out is signed with a mining key that found
-shares in the last week. Both buttons need your share key on your node first:
-put that key, exported from your wallet as WIF, in a file only the node can
-read, name the file in `share_key_path` under `[out_of_band]`, and start the
-node again. `share_key_path` is optional: without it both buttons stay off,
-and the node still takes and passes on the pool's transactions.
+- **Private** (the default): sign the private line in your wallet. Your node
+  asks another miner, picked at random among the miners connected to it. That
+  miner's node checks your transaction and announces it with its own relayer
+  key, so the pool sees that miner's note and not yours. The miner it asked knows that
+  it came from you, and sees the transaction before the rest of the pool. When
+  they decline or do not answer, your node asks another, three at most. Then it
+  says that no miner took it; try again later, or use the envelope. Your node
+  checks the transaction before it asks anyone. If you lie about the fee, or
+  the network would reject your transaction, nothing is announced, and that
+  miner takes nothing more from your key for a week. A lost race uses your
+  allowance, and so does a transaction that breaks a rule of their node or pays
+  less than its minimum.
+- **Fast**: sign the fast line in your wallet. Your node announces the
+  wallet-signed ticket at once, so every node of the pool sees which share key
+  sent it.
 
-That WIF is a hot key. Make the share address from its own key, never your
-payout address key or a wallet seed: the share key can spend your shares, and
-if the share address was made from your payout address, the same WIF is your
-payout key too. It signs as your mining identity, so whoever reads it can
-announce as you and use the key's allowance. The node never sends the WIF
-itself: notes and requests carry only the share key's public key and a
-signature. Let only the node user read the file (`chmod 600`), keep it out of
-backups and repositories, and never set `share_key_path` to a payout key or
-seed phrase. To keep the key off the node, sign the note with
-`p2poolv2_cli out-of-band sign-note`; on a public node, sign the line in the
-wallet that owns your shares. An envelope needs no key.
-
-- **Private** (the default): your node asks another miner, picked at random
-  among the miners it is connected to. That miner's node checks your
-  transaction and announces it with its own key, so the pool sees that
-  miner's note and not yours. Your node does the same for others in return.
-  The miner it asked knows that it came from you, and sees the transaction
-  before the rest of the pool. When they decline or do not answer, your node
-  asks another, three at most. Then it says that no miner took it; try again
-  later, or use the envelope. Your node checks the transaction before it asks
-  anyone. If you lie about the fee, or the network would reject your
-  transaction, nothing is announced, and that miner takes nothing more from
-  your key for a week. A lost race uses your allowance, and so does a
-  transaction that breaks a rule of their node or pays less than its minimum.
-- **Fast**: your node signs the note with your own mining key, if you choose
-  it, and announces it at once.
+**Relaying for other miners is opt-in.** A node announces Private requests, or
+transactions from visitors of its public page, only when its operator sets
+`relayer_key_path` to a file holding a dedicated relayer key and leaves
+`relay_swap` on. That key is not the miner's wallet key, never your payout key
+or a wallet seed: it can spend the shares of its own share address and signs as
+that mining identity, so let only the node read the file (`chmod 600`) and keep
+it out of backups and repositories. A node without `relayer_key_path` still
+sends from its own page with wallet signatures and still takes and passes on
+the pool's transactions.
 
 Private needs no Tor: the pool gets the transaction from the other miner, not
 from you.
@@ -205,9 +194,9 @@ need neither a node nor a login:
    blocks it tells whether the transaction is mined.
 
 This works as Private does. The node looks whether your key found shares in the
-last week, checks the transaction, and announces it with its own key. The pool
-does not learn who sent it. That node does: it sees the address you sign with
-and the one you connect from.
+last week, checks the transaction, and announces it with its dedicated relayer
+key. The pool does not learn who sent it. That node does: it sees the address
+you sign with and the one you connect from.
 
 The signature moves no coins. It is good for one look at one transaction, so
 nobody can do much with a copy of it. A transaction that fails its check costs
@@ -215,9 +204,10 @@ your shares one of the misses they allow at that node in a week, and nothing at
 any other.
 
 Two things to know. Without `p2p=` in your miner, your shares belong to the
-node it mines on, and only its operator sends for free. And a node announces
-for others only if its operator has a mining key there and leaves that switched
-on; the page says so when it does not.
+node it mines on, and only its operator sends for free with their signature
+there. And a node announces for others only if its operator sets a dedicated
+relayer key in `relayer_key_path` and leaves `relay_swap` on; the page says so
+when it does not.
 
 #### What it costs, and who sees it
 
@@ -267,13 +257,14 @@ package, and an input of an ordinary address (P2PKH) signed with
 **Privacy.** Mining keys carry no names. With Private, the default, another
 miner signs, and only the miners your node asked know that the transaction
 came from you: one, or up to three when the first ones decline or do not
-answer. A signature from your wallet is seen only by the node you hand it to,
-which then announces the transaction with its own key.
-Fast signs with your share key. Unless the share address was made from your
-payout address, that is not your payout key, but your shares carry both
-addresses anyway, so it ties the transaction to your payout address too. The
-envelope carries no mining key at all; its price is paid from coins that did
-not come from your mining payouts. Whatever the route,
+answer. A signature from your wallet on a public node is seen only by the node
+you hand it to, which then announces the transaction with its relayer key.
+Fast carries your wallet-signed ticket to every node of the pool, so they see
+which share key sent it. Unless the share address was made from your payout
+address, that is not your payout key, but your shares carry both addresses
+anyway, so it ties the transaction to your payout address too. The envelope
+carries no mining key at all; its price is paid from coins that did not come
+from your mining payouts. Whatever the route,
 the transaction's own inputs still show whose coins it spends, as with any
 transaction. And whatever the route, every pool node has your transaction
 while it waits for a pool block, and anyone can run one: a trade that must
@@ -413,23 +404,23 @@ node holds no transactions and the service is off.
   envelope bytes they took, and only those. A note counts while its key found
   shares in the last week, 100 shares deep, weak shares and uncles included.
   A key may lose two notes for each weak share's worth of that work, and a
-  false claim pauses it for a week. With `share_key_path` set the node signs
-  the note of a transaction handed to it with `"announce": "fast"`;
-  `p2poolv2_cli out-of-band sign-note` signs one where the key is kept, for
-  `"note"`. On BCHN regtest, a note's transaction and an envelope's each go
+  false claim pauses it for a week. A note or request is signed by the miner's
+  wallet (a version 2 claim) or by a share key kept elsewhere; the node holds
+  no miner key. On BCHN regtest, a note's transaction and an envelope's each go
   from the pool node they were handed to into a block of another one's work.
   The bytes and the limits are in the porting specification
   ([02](../porting/spec/02-wire-messages.md) section 6.16,
   [08](../porting/spec/08-sync-and-relay.md) section 12a).
-- Private: `"announce": "private"` hands the transaction to another miner, who
-  checks it and announces it with their own key. Nodes with a share key do this
-  for each other unless `relay_swap` is off. On BCHN regtest, a transaction
-  sent this way is mined in a block of another node's work, and only the
-  relayer saw who asked.
+- Private: `"announce": "private"` hands the transaction to another miner,
+  who checks it and announces it with their own relayer key, against a
+  wallet-signed request. Nodes with a dedicated relayer key (`relayer_key_path`)
+  do this for each other unless `relay_swap` is off. On BCHN regtest, a
+  transaction sent this way is mined in a block of another node's work, and
+  only the relayer saw who asked.
 - Relaying for others: with `relay_price`, `relay_address` and
-  `share_key_path` set, a node announces a stranger's transaction whose
+  `relayer_key_path` set, a node announces a stranger's transaction whose
   outputs to that address come to that price. With a price but no address or
-  no key the node does not start.
+  no relayer key the node does not start.
 - From the command line, without a node: `p2poolv2_cli out-of-band commit`
   prints the output script of an envelope's commit, `offers` lists the relayers
   and their prices, and `send` finds pool nodes and hands them a transaction,
@@ -439,11 +430,12 @@ node holds no transactions and the service is off.
   sends it all through Tor, names included, and also finds the nodes that
   announce an onion address on Nostr.
 - On the dashboard: "Get a transaction mined" (`/dashboard/transaction`) checks
-  a pasted transaction, says what it has to pay, and sends it by the button
-  pressed. On a public node (`public_dashboard`) anyone sends from it without a
-  login: a miner with a line signed in the wallet, someone else with the
-  node's price or an envelope. A link on it tells later what became of a
-  transaction. The overview, the web app and the terminal app
+  a pasted transaction, says what it has to pay, shows the lines for Fast and
+  Private to sign in the miner's wallet, and sends it by the button pressed.
+  On a public node (`public_dashboard`) anyone sends from it without a login:
+  a miner with a line signed in the wallet, someone else with the node's price
+  or an envelope. A link on it tells later what became of a transaction. The
+  overview, the web app and the terminal app
   show the extra fees the pool earned, and `GET /out_of_band/mined` answers
   that figure to anyone who can read the dashboard.
 - On chipnet, 24 December 2026: five transactions that BCHN refuses to relay,

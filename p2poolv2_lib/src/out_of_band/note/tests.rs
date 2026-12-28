@@ -4,6 +4,10 @@
 
 use super::*;
 use crate::out_of_band::test_support::signing_key;
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
+use bitcoin::secp256k1::{Message, PublicKey, SecretKey};
+use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
 use bitcoin::{NetworkKind, PrivateKey};
 
 fn genesis() -> BlockHash {
@@ -22,6 +26,8 @@ fn claim() -> Claim {
         expiry: 0x2122_2324,
     }
 }
+
+const REGTEST: BitcoinCashNetwork = BitcoinCashNetwork::Regtest;
 
 /// The key with an uncompressed public key.
 fn uncompressed_key() -> TradeKey {
@@ -61,12 +67,12 @@ fn a_request_is_no_note() {
 
     let signed = claim().sign(Purpose::Swap, &signing_key(), genesis());
     let signed = signed.unwrap();
-    assert!(signed.is_signed(genesis()));
+    assert!(signed.is_signed(REGTEST, genesis()));
     let posed = SignedClaim {
         purpose: Purpose::Note,
         ..signed
     };
-    assert!(!posed.is_signed(genesis()));
+    assert!(!posed.is_signed(REGTEST, genesis()));
 }
 
 /// The digest is the one the module describes, built here by hand.
@@ -89,13 +95,13 @@ fn the_digest_is_the_documented_one() {
 fn a_signed_claim_survives_its_encoding() {
     for (key, length) in [(signing_key(), 147), (uncompressed_key(), 179)] {
         let signed = claim().sign(Purpose::Note, &key, genesis()).unwrap();
-        assert!(signed.is_signed(genesis()));
+        assert!(signed.is_signed(REGTEST, genesis()));
         assert_eq!(signed.key_hash(), key.pubkey_hash());
         let hex = signed.to_hex();
         assert_eq!(hex.len(), 2 * length);
         let read = SignedClaim::from_hex(&hex).unwrap();
         assert_eq!(read, signed);
-        assert!(read.is_signed(genesis()));
+        assert!(read.is_signed(REGTEST, genesis()));
     }
 }
 
@@ -109,8 +115,9 @@ fn a_change_to_any_byte_breaks_the_claim() {
     for index in 0..bytes.len() {
         let mut changed = bytes.clone();
         changed[index] ^= 1;
-        let still_good = encode::deserialize::<SignedClaim>(&changed)
-            .is_ok_and(|read| read.is_signed(genesis()) && read.key_hash() == signed.key_hash());
+        let still_good = encode::deserialize::<SignedClaim>(&changed).is_ok_and(|read| {
+            read.is_signed(REGTEST, genesis()) && read.key_hash() == signed.key_hash()
+        });
         assert!(!still_good, "byte {index} does not count");
     }
 }
@@ -120,7 +127,7 @@ fn a_claim_is_for_one_share_chain() {
     let signed = claim()
         .sign(Purpose::Note, &signing_key(), genesis())
         .unwrap();
-    assert!(!signed.is_signed(BlockHash::from_byte_array([0x12; 32])));
+    assert!(!signed.is_signed(REGTEST, BlockHash::from_byte_array([0x12; 32])));
 }
 
 #[test]
@@ -205,21 +212,25 @@ fn check_claim(name: &str, compressed: bool) {
         hex::encode(claim.digest(purpose, genesis)),
         text(&vector["digest"])
     );
+    let network = match text(&vector["network"]) {
+        "chipnet" => BitcoinCashNetwork::Chipnet,
+        "mainnet" => BitcoinCashNetwork::Mainnet,
+        "regtest" => BitcoinCashNetwork::Regtest,
+        "scalenet" => BitcoinCashNetwork::Scalenet,
+        other => panic!("network {other}"),
+    };
     let signed = claim.sign(purpose, &key, genesis).unwrap();
-    assert_eq!(
-        hex::encode(&signed.ticket.public_key),
-        text(&vector["public_key"])
-    );
+    let ClaimTicket::Share(ticket) = &signed.ticket else {
+        panic!("a share key signed this claim");
+    };
+    assert_eq!(hex::encode(&ticket.public_key), text(&vector["public_key"]));
     assert_eq!(hex::encode(signed.key_hash()), text(&vector["key_hash"]));
-    assert_eq!(
-        hex::encode(signed.ticket.signature),
-        text(&vector["signature"])
-    );
+    assert_eq!(hex::encode(ticket.signature), text(&vector["signature"]));
     assert_eq!(signed.to_hex(), text(&vector["encoded"]));
 
     let read = SignedClaim::from_hex(text(&vector["encoded"])).unwrap();
     assert_eq!(read, signed);
-    assert!(read.is_signed(genesis));
+    assert!(read.is_signed(network, genesis));
 }
 
 fn check_refused_claim(name: &str, refusal: &str) {
@@ -266,4 +277,170 @@ fn claim_vector_must_fail_one_byte_short() {
 #[test]
 fn claim_vector_must_fail_one_byte_long() {
     check_refused_claim("one_byte_long", "not a signed claim");
+}
+
+/// A wallet signs the claim's text with the key that owns its shares, and
+/// the ticket recovers that key without the node ever seeing a WIF.
+#[test]
+fn a_wallet_signed_ticket_names_its_claim_and_key() {
+    for (compressed, expected_length) in [(true, 135), (false, 135)] {
+        let secret = SecretKey::from_slice(&[0x5e; 32]).unwrap();
+        let text = ticket_text(REGTEST, Purpose::Note, &claim());
+        let digest = signed_msg_hash(&text);
+        let message = Message::from_digest(digest.to_byte_array());
+        let signature =
+            bitcoin::secp256k1::Secp256k1::new().sign_ecdsa_recoverable(&message, &secret);
+        let signature =
+            BASE64_STANDARD.encode(MessageSignature::new(signature, compressed).serialize());
+        let signed = SignedClaim::wallet(claim(), Purpose::Note, &signature, REGTEST).unwrap();
+        assert!(signed.is_wallet_signed());
+        assert!(signed.is_signed(REGTEST, genesis()));
+        let public = PublicKey::from_secret_key(&bitcoin::secp256k1::Secp256k1::new(), &secret);
+        let public = if compressed {
+            bitcoin::PublicKey::new(public)
+        } else {
+            bitcoin::PublicKey::new_uncompressed(public)
+        };
+        assert_eq!(signed.key_hash(), public.pubkey_hash().to_byte_array());
+        assert_eq!(
+            encode::serialize(&signed).len(),
+            expected_length,
+            "compressed: {compressed}"
+        );
+        let hex = signed.to_hex();
+        assert_eq!(SignedClaim::from_hex(&hex).unwrap(), signed);
+        // The signature is for one network only.
+        assert!(!signed.is_signed(BitcoinCashNetwork::Chipnet, genesis()));
+    }
+}
+
+/// A wallet's note is no request, even though both carry the same signature
+/// format.
+#[test]
+fn a_wallet_ticket_keeps_its_purpose() {
+    let secret = SecretKey::from_slice(&[0x5e; 32]).unwrap();
+    let text = ticket_text(REGTEST, Purpose::Note, &claim());
+    let digest = signed_msg_hash(&text);
+    let message = Message::from_digest(digest.to_byte_array());
+    let signature = BASE64_STANDARD.encode(
+        MessageSignature::new(
+            bitcoin::secp256k1::Secp256k1::new().sign_ecdsa_recoverable(&message, &secret),
+            true,
+        )
+        .serialize(),
+    );
+    let signed = SignedClaim::wallet(claim(), Purpose::Note, &signature, REGTEST).unwrap();
+    let key_hash = signed.key_hash();
+    let posed = SignedClaim {
+        purpose: Purpose::Swap,
+        ..signed.clone()
+    };
+    assert!(!posed.is_signed(REGTEST, genesis()));
+    // Nor can the same signature be used for another claim.
+    let other = SignedClaim::wallet(
+        Claim {
+            fee: claim().fee + 1,
+            ..claim()
+        },
+        Purpose::Note,
+        &signature,
+        REGTEST,
+    )
+    .unwrap();
+    assert_ne!(other.key_hash(), key_hash);
+    // A wallet-signed ticket with a changed key hash does not verify.
+    let mut bytes = encode::serialize(&signed);
+    *bytes.last_mut().unwrap() ^= 1;
+    let changed = encode::deserialize::<SignedClaim>(&bytes).unwrap();
+    assert!(!changed.is_signed(REGTEST, genesis()));
+}
+
+#[test]
+fn a_signature_of_another_line_recovers_another_key() {
+    let secret = SecretKey::from_slice(&[0x5e; 32]).unwrap();
+    let signer = PublicKey::from_secret_key(&bitcoin::secp256k1::Secp256k1::new(), &secret);
+    let signer = bitcoin::PublicKey::new(signer)
+        .pubkey_hash()
+        .to_byte_array();
+    let text = signed_msg_hash("not the claim");
+    let message = Message::from_digest(text.to_byte_array());
+    let signature = BASE64_STANDARD.encode(
+        MessageSignature::new(
+            bitcoin::secp256k1::Secp256k1::new().sign_ecdsa_recoverable(&message, &secret),
+            true,
+        )
+        .serialize(),
+    );
+    let signed = SignedClaim::wallet(claim(), Purpose::Note, &signature, REGTEST).unwrap();
+    assert!(signed.is_signed(REGTEST, genesis()));
+    assert_ne!(signed.key_hash(), signer);
+    assert!(SignedClaim::wallet(claim(), Purpose::Note, "not base64", REGTEST).is_err());
+}
+
+#[test]
+fn a_wallet_ticket_of_another_version_or_bad_header_does_not_decode() {
+    let signed = claim()
+        .sign(Purpose::Note, &signing_key(), genesis())
+        .unwrap();
+    let bytes = encode::serialize(&signed);
+    // Version 3 is unknown.
+    let mut changed = bytes.clone();
+    changed[0] = 3;
+    assert!(encode::deserialize::<SignedClaim>(&changed).is_err());
+    // A version 2 claim with a signature header that stands for no Bitcoin
+    // Cash address.
+    let secret = SecretKey::from_slice(&[0x5e; 32]).unwrap();
+    let text = signed_msg_hash(&ticket_text(REGTEST, Purpose::Note, &claim()));
+    let message = Message::from_digest(text.to_byte_array());
+    let signature = BASE64_STANDARD.encode(
+        MessageSignature::new(
+            bitcoin::secp256k1::Secp256k1::new().sign_ecdsa_recoverable(&message, &secret),
+            true,
+        )
+        .serialize(),
+    );
+    let signed = SignedClaim::wallet(claim(), Purpose::Note, &signature, REGTEST).unwrap();
+    let mut changed = encode::serialize(&signed);
+    changed[CLAIM_BYTES] = 35;
+    assert!(encode::deserialize::<SignedClaim>(&changed).is_err());
+}
+
+/// A wallet ticket from the published vectors: the line, the signature and
+/// the key hash recover, and the encoded bytes carry version 2.
+fn check_wallet_ticket(name: &str, network: BitcoinCashNetwork) {
+    let vectors = claim_vectors();
+    let vector = &vectors["wallet_claims"][name];
+    let claim = Claim {
+        id: text(&vector["id"]).parse().unwrap(),
+        fee: vector["fee"].as_u64().unwrap(),
+        size: u32::try_from(vector["size"].as_u64().unwrap()).unwrap(),
+        expiry: u32::try_from(vector["expiry"].as_u64().unwrap()).unwrap(),
+    };
+    let purpose = match vector["purpose"].as_u64().unwrap() {
+        0 => Purpose::Note,
+        1 => Purpose::Swap,
+        other => panic!("purpose {other}"),
+    };
+    assert_eq!(ticket_text(network, purpose, &claim), text(&vector["text"]));
+    let signature = text(&vector["signature_base64"]);
+    let signed = SignedClaim::wallet(claim, purpose, signature, network).unwrap();
+    assert!(signed.is_wallet_signed());
+    assert!(signed.is_signed(network, genesis()));
+    assert_eq!(hex::encode(signed.key_hash()), text(&vector["key_hash"]));
+    assert_eq!(signed.to_hex(), text(&vector["encoded"]));
+    let read = SignedClaim::from_hex(text(&vector["encoded"])).unwrap();
+    assert_eq!(read, signed);
+    // The raw signature bytes are what the vectors call `signature`.
+    let decoded = BASE64_STANDARD.decode(signature).unwrap();
+    assert_eq!(hex::encode(decoded), text(&vector["signature"]));
+}
+
+#[test]
+fn wallet_ticket_vector_chipnet_wallet_note() {
+    check_wallet_ticket("chipnet_wallet_note", BitcoinCashNetwork::Chipnet);
+}
+
+#[test]
+fn wallet_ticket_vector_chipnet_wallet_request() {
+    check_wallet_ticket("chipnet_wallet_request", BitcoinCashNetwork::Chipnet);
 }

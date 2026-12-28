@@ -8,8 +8,13 @@ use crate::out_of_band::ledger::LEDGER_SPAN;
 use crate::out_of_band::payload::PayloadError;
 use crate::out_of_band::service::Placed;
 use crate::out_of_band::test_support::{coin, tx, tx_with};
+use crate::out_of_band::voucher::ticket_text;
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use bitcoin::consensus::encode::serialize;
 use bitcoin::hashes::Hash;
+use bitcoin::secp256k1::{Message, Secp256k1, SecretKey};
+use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
 use bitcoin::{CompactTarget, NetworkKind, PrivateKey, ScriptBuf};
 
 mod look;
@@ -106,6 +111,19 @@ fn signed(claim: Claim, signer: u8) -> SignedClaim {
 /// A note for `payload` by the key of `signer`, claiming `fee`.
 fn note(payload: &Payload, signer: u8, fee: u64) -> SignedClaim {
     signed(claim(payload, fee), signer)
+}
+
+/// `claim`, signed in the wallet of `signer` for `purpose` on the share
+/// chain's network: the ticket a node gets from its own miner's page.
+fn wallet_ticket(claim: Claim, purpose: Purpose, signer: u8) -> SignedClaim {
+    let network = settings().network;
+    let text = ticket_text(network, purpose, &claim);
+    let digest = signed_msg_hash(&text);
+    let message = Message::from_digest(digest.to_byte_array());
+    let secret = SecretKey::from_slice(&[signer; 32]).unwrap();
+    let signature = Secp256k1::new().sign_ecdsa_recoverable(&message, &secret);
+    let signature = BASE64_STANDARD.encode(MessageSignature::new(signature, true).serialize());
+    SignedClaim::wallet(claim, purpose, &signature, network).unwrap()
 }
 
 fn accepted(payload: &Payload, fee: u64) -> Accepted {
@@ -2004,7 +2022,7 @@ fn the_operators_payload_is_announced_with_the_nodes_key() {
     assert_eq!(*to, peer);
     assert_eq!(notes[0].claim, own.claim);
     assert_eq!(notes[0].key_hash(), hash_of(9));
-    assert!(notes[0].is_signed(settings().genesis));
+    assert!(notes[0].is_signed(settings().network, settings().genesis));
     assert_eq!(
         answer.try_recv().unwrap(),
         Ok(Submitted {
@@ -2059,7 +2077,7 @@ fn a_payload_that_cannot_be_announced_is_held_here() {
     // No key.
     let mut pool = Pool::new();
     pool.book.key = None;
-    assert!(submitted(&mut pool).contains("share_key_path"));
+    assert!(submitted(&mut pool).contains("relayer_key_path"));
     // Its allowance is used up.
     let mut pool = Pool::with_work(vec![(hash_of(9), 1)]);
     let now = pool.now;
@@ -2093,7 +2111,7 @@ fn a_lost_race_of_the_nodes_own_note_counts() {
     pool.settle(&payload, Fate::LostRace);
     assert_eq!(pool.left(9), 199);
     assert!(pool.book.shelf.is_empty());
-    let own = pool.book.status(pool.now).own_key.unwrap();
+    let own = pool.book.status(pool.now).relayer_key.unwrap();
     assert_eq!((own.worth, own.lost, own.allowance_left), (100, 1, 199));
 }
 
@@ -2342,7 +2360,10 @@ fn the_status_counts_what_the_book_holds() {
         (2, 1, 1, 1)
     );
     assert_eq!(status.next_height, NEXT);
-    assert_eq!(status.own_key.unwrap().key_hash, hex::encode(hash_of(9)));
+    assert_eq!(
+        status.relayer_key.unwrap().key_hash,
+        hex::encode(hash_of(9))
+    );
 }
 
 #[test]
@@ -2381,4 +2402,96 @@ fn a_package_is_fetched_whole() {
             .bytes,
         bytes
     );
+}
+
+/// The operator's own page signs a ticket in the miner's wallet, and this
+/// node announces it as the share-key ticket of that key, with no key here.
+#[test]
+fn the_operators_wallet_signed_note_is_announced_without_a_key_here() {
+    let mut pool = Pool::new();
+    let peers = pool.peers(2);
+    let payload = payload(1);
+    let claim = Claim {
+        expiry: NEXT - 1 + OWN_NOTE_BLOCKS,
+        ..claim(&payload, 5_000)
+    };
+    let wallet = wallet_ticket(claim, Purpose::Note, 1);
+    assert!(wallet.is_wallet_signed());
+    let (actions, mut answer) = pool.submit(&payload, Announce::With(wallet.clone()));
+    assert_eq!(
+        actions,
+        vec![check_for_pool(&payload, Route::Local, Some(claim))]
+    );
+    assert!(answer.try_recv().is_err());
+    let actions = pool.accept(&payload, 5_000);
+    let message = OutOfBandMessage::Notes(vec![wallet.clone()]);
+    assert_eq!(told(actions, &message), sorted(&peers));
+    assert_eq!(pool.book.shelf.notes(10), vec![wallet.clone()]);
+    let submitted = answer.try_recv().unwrap().unwrap();
+    assert_eq!(submitted.not_announced, None);
+    // A lost race is charged to the wallet's key, not this node's.
+    pool.settle(&payload, Fate::LostRace);
+    assert_eq!((pool.left(1), pool.left(9)), (199, 200));
+}
+
+/// A wallet-signed ticket travels to the peers like any note, and they hold
+/// the key it recovers to its work and allowance.
+#[test]
+fn a_peers_wallet_signed_note_is_taken_like_a_share_keys() {
+    let mut pool = Pool::new();
+    let peers = pool.peers(2);
+    let payload = payload(1);
+    let wallet = wallet_ticket(claim(&payload, 5_000), Purpose::Note, 1);
+    assert_eq!(
+        pool.note(peers[0], &wallet),
+        vec![ask(peers[0], &payload, 0)]
+    );
+    assert_eq!(
+        pool.serve(peers[0], &payload, 0),
+        vec![check(&payload, Route::Note, Some(wallet.claim))]
+    );
+    let actions = pool.accept(&payload, 5_000);
+    let message = OutOfBandMessage::Notes(vec![wallet.clone()]);
+    assert_eq!(told(actions, &message), sorted(&peers[1..]));
+    assert_eq!(pool.book.shelf.notes(10), vec![wallet]);
+    // A lost race is charged to the wallet's key, not this node's.
+    pool.settle(&payload, Fate::LostRace);
+    assert_eq!((pool.left(1), pool.left(9)), (199, 200));
+}
+
+/// The wallet's key must have work; a ticket with no share behind it is held
+/// here and the operator reads why it was not announced.
+#[test]
+fn a_wallet_signed_note_needs_work_behind_its_key() {
+    let mut pool = Pool::with_work(vec![(hash_of(9), 100)]);
+    let payload = payload(1);
+    let wallet = wallet_ticket(claim(&payload, 5_000), Purpose::Note, 1);
+    let (_, mut answer) = pool.submit(&payload, Announce::With(wallet));
+    let actions = pool.accept(&payload, 5_000);
+    assert!(pool.book.shelf.is_empty());
+    assert!(actions.is_empty());
+    let submitted = answer.try_recv().unwrap().unwrap();
+    assert!(
+        submitted
+            .not_announced
+            .unwrap()
+            .contains("no share in the last week")
+    );
+}
+
+/// A peer that sends a wallet-signed note with a broken signature is not
+/// listened to for a day, like a broken share-key note.
+#[test]
+fn a_peer_with_a_broken_wallet_note_is_shunned() {
+    let mut pool = Pool::new();
+    let peers = pool.peers(2);
+    let payload = payload(1);
+    let wallet = wallet_ticket(claim(&payload, 5_000), Purpose::Note, 1);
+    // One byte of the key hash no longer matches the signature.
+    let mut bytes = serialize(&wallet);
+    *bytes.last_mut().unwrap() ^= 1;
+    let broken = bitcoin::consensus::encode::deserialize::<SignedClaim>(&bytes).unwrap();
+    assert_eq!(pool.note(peers[0], &broken), Vec::new());
+    assert!(!pool.book.peers.contains_key(&peers[0]));
+    assert!(pool.book.peers.contains_key(&peers[1]));
 }

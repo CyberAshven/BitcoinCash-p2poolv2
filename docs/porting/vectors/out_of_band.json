@@ -1,5 +1,5 @@
 {
-  "description": "Vectors for the signed claims and offers of out-of-band messages (docs/porting/spec/02-wire-messages.md section 6.16). Every entry is asserted by a test named after the entry: claim_vector_<name> for claims and claim_vector_must_fail_<name> for must_fail in p2poolv2_lib/src/out_of_band/note/tests.rs, offer_vector_<name> for offers and offer_vector_must_fail_<name> for offers_must_fail in p2poolv2_lib/src/out_of_band/offer/tests.rs.",
+  "description": "Vectors for the signed claims, wallet tickets and offers of out-of-band messages (docs/porting/spec/02-wire-messages.md section 6.16). Every entry is asserted by a test named after the entry: claim_vector_<name> for claims, wallet_ticket_vector_<name> for wallet_claims, and claim_vector_must_fail_<name> for must_fail in p2poolv2_lib/src/out_of_band/note/tests.rs, offer_vector_<name> for offers and offer_vector_must_fail_<name> for offers_must_fail in p2poolv2_lib/src/out_of_band/offer/tests.rs.",
   "source_commit": "bbf040e3bb88e14fe884de41696c94817a6d2dfd",
   "fields": {
     "claims.<name>.network": "The network whose genesis share hash (genesis.json) goes into the digest.",
@@ -21,7 +21,17 @@
     "offers.<name>.offer_bytes": "The offer up to the public key: version, flags, price.",
     "offers.<name>.digest": "SHA-256 of: SHA-256 of the ASCII text p2poolv2/out-of-band/offer, twice, the genesis share hash in internal order, offer_bytes, peer_id.",
     "offers.<name>.encoded": "The whole offer: offer_bytes, public_key, signature.",
-    "offers_must_fail.<name>.encoded": "Bytes a decoder MUST refuse, for the reason given."
+    "offers_must_fail.<name>.encoded": "Bytes a decoder MUST refuse, for the reason given.",
+    "wallet_claims.<name>.network": "The network named on the signed line; cross-network signatures recover another key.",
+    "wallet_claims.<name>.secret_key": "The wallet key, 32 bytes big-endian. A test key: anyone can spend what it holds.",
+    "wallet_claims.<name>.purpose": "0 for a note, 1 for a request that another miner's node announces the payload.",
+    "wallet_claims.<name>.id, fee, size, expiry": "The claimed payload id, fee in satoshis, size in bytes and last height.",
+    "wallet_claims.<name>.text": "The exact UTF-8 text the wallet signs: P2Pool <network>: my shares <action> <id>, fee <fee> sat, size <size> bytes, until block <expiry>.",
+    "wallet_claims.<name>.signature": "The wallet's signed-message signature, 65 bytes with Bitcoin's header byte, in hex. Any recoverable signature is accepted.",
+    "wallet_claims.<name>.signature_base64": "The same signature as wallets print it and the API takes it.",
+    "wallet_claims.<name>.key_hash": "HASH160 of the key the signature recovers: the miner_address of the key's shares.",
+    "wallet_claims.<name>.public_key": "The SEC1 public key the signature recovers, compressed as the signature's header says.",
+    "wallet_claims.<name>.encoded": "The whole version 2 claim: the 50 claim bytes with version 2, the 65-byte message signature, the 20-byte key hash."
   },
   "claims": {
     "chipnet_note_compressed_key": {
@@ -70,10 +80,42 @@
       "encoded": "01014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d51977807248332729f6393b60018694f013bb36889d89d0a7cc74ea0171d9736845d9dfe9ffb620f1670d59400593fd6140328c6989ea94756bfc816ba5b016fbb1590d22e8b"
     }
   },
+  "wallet_claims": {
+    "chipnet_wallet_note": {
+      "network": "chipnet",
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "purpose": 0,
+      "id": "d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e",
+      "fee": 1904695,
+      "size": 974144,
+      "expiry": 332600,
+      "text": "P2Pool chipnet: my shares vouch for d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e, fee 1904695 sat, size 974144 bytes, until block 332600",
+      "signature": "1f29d3a2d8366f5e07d2a3be7901c9953192679b8305f0c6c48fa59565b06fb113485e99d9fa0b22f7de63b7af81f591235f09f30ae1d04aba2fd919b6c0085501",
+      "signature_base64": "HynTotg2b14H0qO+eQHJlTGSZ5uDBfDGxI+llWWwb7ETSF6Z2foLIvfeY7evgfWRI18J8wrh0Eq6L9kZtsAIVQE=",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
+      "public_key": "035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483",
+      "encoded": "02004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e00381305001f29d3a2d8366f5e07d2a3be7901c9953192679b8305f0c6c48fa59565b06fb113485e99d9fa0b22f7de63b7af81f591235f09f30ae1d04aba2fd919b6c0085501d6b6a5667f48a2f0d24f49651542dc0719bb01c9"
+    },
+    "chipnet_wallet_request": {
+      "network": "chipnet",
+      "secret_key": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+      "purpose": 1,
+      "id": "d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e",
+      "fee": 1904695,
+      "size": 974144,
+      "expiry": 332600,
+      "text": "P2Pool chipnet: my shares ask another miner to announce d2528fc2d7a4f95ace97860f157c895b6098667df0e43912b027cfe58edf304e, fee 1904695 sat, size 974144 bytes, until block 332600",
+      "signature": "1fb2a91cd151dbfaf8c601c1e14d31313ca165ae23fd19b57cde725c67665a83f212ce6dc860b6d0c07cca4d8ce5b69f48b747fec03a9c9fb97432b20cbdf87123",
+      "signature_base64": "H7KpHNFR2/r4xgHB4U0xMTyhZa4j/Rm1fN5yXGdmWoPyEs5tyGC20MB8yk2M5bafSLdH/sA6nJ+5dDKyDL34cSM=",
+      "key_hash": "d6b6a5667f48a2f0d24f49651542dc0719bb01c9",
+      "public_key": "035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d519778072483",
+      "encoded": "02014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e00381305001fb2a91cd151dbfaf8c601c1e14d31313ca165ae23fd19b57cde725c67665a83f212ce6dc860b6d0c07cca4d8ce5b69f48b747fec03a9c9fb97432b20cbdf87123d6b6a5667f48a2f0d24f49651542dc0719bb01c9"
+    }
+  },
   "must_fail": {
     "unknown_version": {
-      "encoded": "02004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
-      "reason": "claim version 2 does not exist"
+      "encoded": "03004e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",
+      "reason": "claim version 3 does not exist"
     },
     "unknown_purpose": {
       "encoded": "01ff4e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500035f64993ccb4044a005e82ba07e78b2815a6a17aa7d5ad62fd59d5197780724839e634773ea79ecabd07b570208003b55d53c5712d278dba37fb24d7fbfb66afdc1a3461e26a58cfa6e32b17ecdc3cbf3bf2d11ea9ee8ad90005c7f85f30b7b76",

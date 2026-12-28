@@ -464,26 +464,28 @@ port = 46884
 # proofs.
 # double_spend_proof_message = "dsproof-beta"
 # The pool's nodes pass these transactions on to each other when a note
-# announces them, signed with a share key that found shares in the last week.
-# Optional. This node signs its own notes ("announce": "fast" on the API) with
-# the key in this file, in WIF (Wallet Import Format): the private key of the
-# share address your shares are owned by. It is the miner's key, not the key
-# of the wallet sending the transaction, which is already signed. That is a
-# hot key: it can spend those shares and signs as your
-# mining identity, so make the share address from its own key, never your
-# payout address key or a wallet seed, and let only the node read the file
-# (mode 600). The node never sends the WIF itself: notes and requests carry
-# only the share key's public key and a signature. Without it the node still
-# takes and passes on the pool's transactions.
-# share_key_path = "/etc/p2poolv2/share-key.wif"
-# With a share key, this node also announces transactions for other miners, so
-# that the pool does not learn who sent them ("announce": "private" on their
-# node, or a line signed in their wallet on this node's page when it is public).
-# Only miners with shares can ask, this node checks a transaction before it
-# signs, and others use at most half of what your key may lose in a week.
+# announces them, signed with a wallet ticket or a share key that found shares
+# in the last week. Sending from this node's own page signs the ticket line in
+# the miner's wallet, so the node holds no miner key and needs no WIF export.
+# Optional. A node operator who chooses to announce for other miners sets this
+# to a file holding a dedicated relayer key in WIF (Wallet Import Format):
+# never the miner's wallet key, payout key or wallet seed. That key can spend
+# the shares of its own share address and signs as that mining identity, so
+# let only the node read the file (mode 600). The node never sends the WIF
+# itself: offers and notes carry only a public key or recovered key hash and a
+# signature. Without it the node announces nothing for other miners; it still
+# takes and passes on the pool's transactions and sends for its operator with
+# a wallet signature.
+# relayer_key_path = "/etc/p2poolv2/relayer.key.wif"
+# With a relayer key, this node announces transactions for other miners, so
+# that the pool does not learn who sent them (a wallet-signed request from
+# their node, or a line signed in their wallet on this node's page when it is
+# public). Only miners with shares can ask, this node checks a transaction
+# before it signs, and others use at most half of what the relayer key may
+# lose in a week.
 # relay_swap = true
 # Announce anyone's transactions that pay this many satoshis to relay_address in
-# their own outputs. 0 is off. A price needs share_key_path and relay_address,
+# their own outputs. 0 is off. A price needs relayer_key_path and relay_address,
 # and is at least the dust limit of that address (546 for most).
 # relay_price = 0
 # relay_address = "bitcoincash:qr..."

@@ -32,6 +32,7 @@ pub(super) fn form(view: &TransactionView, terms: Option<&Terms>) -> Html {
     let Filled {
         transactions,
         voucher,
+        ..
     } = &view.filled;
     let unpaid = match &view.outcome {
         Some(Outcome::Unpaid(unpaid)) => Some(&unpaid.payload),
@@ -101,7 +102,7 @@ fn if_closed(terms: &Terms, room: u64) -> Html {
         @if !terms.work_counted {
             p { (warning("Not right now: this node still counts the shares of the last week. Try again in a few minutes.")) }
         } @else if room == 0 {
-            p { (warning("Not right now: this node announces as much for others as its own mining key may. Try again later.")) }
+            p { (warning("Not right now: this node announces as much for others as its relayer key may. Try again later.")) }
         }
     }
 }
@@ -185,7 +186,7 @@ fn paying(terms: &Terms, is_known: bool) -> Html {
                     "Give the transaction an output of at least " (fmt_sats(sats)) " to this address before "
                     "you sign it, and send it from here."
                 }
-                " This node then announces it with its own mining key. The output comes on top of the fee, "
+                " This node then announces it with its relayer key. The output comes on top of the fee, "
                 "and is paid only if the transaction is mined."
             }
             p.form-note { span.mono { (address) } }
@@ -229,9 +230,9 @@ fn own_node() -> Html {
         details {
             summary { "You run a P2Pool node: send it from there" }
             p {
-                "Open this page on your own node. It is free there and needs no signature once the node has "
-                "the key your shares belong to. Another miner can announce it for you, so that the pool does "
-                "not learn who sent it. " a href=(GUIDE) { "The guide" } " says how."
+                "Open this page on your own node and sign the line it shows in the wallet that owns your "
+                "shares, as above. The node never holds your key. Another miner can announce it for you, so "
+                "that the pool does not learn who sent it. " a href=(GUIDE) { "The guide" } " says how."
             }
         }
     }
@@ -304,8 +305,9 @@ pub(super) fn questions() -> Html {
             "answers it for about " (OWN_NOTE_BLOCKS) " blocks."
         }))
         (question("I send these often. What is the best way?", html! {
-            "Mine. A Bitaxe or another small miner in this pool makes sending free, and with a P2Pool node of "
-            "your own you need no signature and send in private. " a href=(GUIDE) { "The numbers" } "."
+            "Mine. A Bitaxe or another small miner in this pool makes sending free. With a P2Pool node of your "
+            "own you sign the same line in your wallet there, with no key on the node, and can send in "
+            "private. " a href=(GUIDE) { "The numbers" } "."
         }))
     }
 }

@@ -8,7 +8,7 @@
 //! Such a payload is not held here, goes into no block template of this node
 //! and is offered to no one. The service works out what it pays
 //! ([`Action::Quote`]). Then one connected relayer is asked at a time, with a
-//! request signed by a share key, or with the payload alone when it pays the
+//! request signed by a wallet or share key, or with the payload alone when it pays the
 //! relayer's price. That relayer alone may fetch the bytes. It announces the
 //! payload with a note of its own, and from then on this node treats the
 //! payload like any other it hears of, so that nothing it does tells the pool
@@ -64,7 +64,7 @@ const WEEK: u64 = 7 * 24 * 60 * 60;
 /// What a relayer is asked with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Against {
-    /// A request this node's own share key signs.
+    /// A request this node's dedicated relayer key signs.
     OwnKey,
     /// A request signed elsewhere.
     Given(SignedClaim),
@@ -334,7 +334,7 @@ impl NoteBook {
         }
         match against {
             Against::OwnKey => {
-                let key = self.own_key().ok_or(NO_KEY)?;
+                let key = self.relayer_key().ok_or(NO_KEY)?;
                 self.may_announce(&key, now)
             }
             Against::Given(request) => {
@@ -562,7 +562,7 @@ impl NoteBook {
     /// key: other miners whose notes the pool listens to, and that have not
     /// just declined one or fallen silent.
     fn willing_relayers(&mut self, now: Instant) -> Vec<(KeyHash, PeerId)> {
-        let own = self.own_key();
+        let own = self.relayer_key();
         let mut willing: Vec<(KeyHash, PeerId)> = self
             .peers
             .iter()

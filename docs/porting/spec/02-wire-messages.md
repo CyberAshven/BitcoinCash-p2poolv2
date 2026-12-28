@@ -557,23 +557,27 @@ another length, or another `offset` than it asked for. A node answers
 `NotFound` for a payload it does not offer, and for an `offset` at or past
 the payload's end (`Shelf::chunk`, `lib/out_of_band/shelf.rs`).
 
-**Signed claim.** What a share key signs to announce a payload
-(`SignedClaim`, `lib/out_of_band/note.rs`):
+**Signed claim.** What a share key signs, or a miner's wallet signs as a
+ticket for the miner's own node, to announce a payload (`SignedClaim`,
+`lib/out_of_band/note.rs`):
 
 | Offset | Size | Type | Field |
 |---|---|---|---|
-| 0 | 1 | u8 | `version`, 1 |
+| 0 | 1 | u8 | `version`: 1, signed with a share key; 2, signed in a wallet |
 | 1 | 1 | u8 | `purpose`: 0, a note; 1, a request to another miner to announce the payload with a note of their own |
 | 2 | 32 | Hash | Payload id |
 | 34 | 8 | u64 LE | Claimed fee, in satoshis |
 | 42 | 4 | u32 LE | Claimed size, in bytes |
 | 46 | 4 | u32 LE | Expiry: the last height the payload may be mined at |
-| 50 | 33 or 65 | bytes | The share key's public key, SEC1: 33 bytes when the first is `0x02` or `0x03`, 65 when it is `0x04` |
-| 83 or 115 | 64 | bytes | Signature: Bitcoin Cash Schnorr (the May 2019 upgrade's) over the digest below, with no hash type byte |
+| 50 | 33 or 65 | bytes | Version 1 only: the share key's public key, SEC1: 33 bytes when the first is `0x02` or `0x03`, 65 when it is `0x04` |
+| 83 or 115 | 64 | bytes | Version 1 only: signature, Bitcoin Cash Schnorr (the May 2019 upgrade's) over the digest below, with no hash type byte |
+| 50 | 65 | bytes | Version 2 only: a wallet's message signature of the line below, in Bitcoin's signed-message format, header byte 27 to 34 |
+| 115 | 20 | bytes | Version 2 only: HASH160 of the key the signature recovers |
 
-147 or 179 bytes. Another version, an unknown purpose, or a public key that
-starts with another byte is a decoding error, so each claim has one
-encoding. The digest (`Claim::digest`) is a single SHA-256:
+Version 1 is 147 or 179 bytes and version 2 is 135 bytes. Another version,
+an unknown purpose, or a public key or wallet signature header that starts
+with another byte is a decoding error. The version 1 digest
+(`Claim::digest`) is a single SHA-256:
 
 ```text
 SHA-256( SHA-256(tag) || SHA-256(tag) || genesis || bytes 0 to 49 of the claim )
@@ -587,9 +591,28 @@ transaction. The signer is known by the HASH160 of the public key as
 written, which is the `miner_address` in the headers of the shares it found
 ([03](03-share-format.md)).
 
-The purpose is inside the signed bytes, so a request is never a note. A
-receiver MUST take a claim in `Notes` only with purpose 0 and one in `Swap`
-only with purpose 1.
+A version 2 claim is what a miner's wallet signs for their own node's page
+or API, so the node holds no key of the miner. The text is UTF-8, with the
+network's name, the purpose's words, and every field of the claim:
+
+```text
+P2Pool <network>: my shares vouch for <id>, fee <fee> sat, size <size> bytes, until block <expiry>
+P2Pool <network>: my shares ask another miner to announce <id>, fee <fee> sat, size <size> bytes, until block <expiry>
+```
+
+The first line is for purpose 0 and the second for purpose 1. The signature
+is over Bitcoin's signed-message hash of that line (`signed_msg_hash`). To
+check it, recover the public key from the signature and the line, take its
+HASH160 as the key's identity, and compare it with the version 2 key hash.
+A signature of another line recovers another key, with no work in the share
+chain. A wallet-signed claim carries no share key or key of its own; its
+signer is the key the signature recovers, which must have work in the last
+week like any other. The node signs with a key its operator gives it only
+for the opt-in relayer role, never with the miner's wallet key.
+
+The purpose is inside the signed bytes or line, so a request is never a
+note. A receiver MUST take a claim in `Notes` only with purpose 0 and one in
+`Swap` only with purpose 1.
 
 The decoder does not check the signature. The receiver does, and holds a bad
 one against the peer that sent it ([08](08-sync-and-relay.md) section 12a).
@@ -773,6 +796,7 @@ parentheses give the older round-trip test that uses the same inputs.
 | `out_of_band_get_notes` | `OutOfBand` `GetNotes` | `02000000` `a10d5233` `1200` |
 | `out_of_band_notes_none` | `OutOfBand` `Notes`, none | `03000000` `f7df2229` `120100` |
 | `out_of_band_notes_one` | `OutOfBand` `Notes`, one: the claim `chipnet_note_compressed_key`, below | `96000000` `b77dbcb5` `120101` + the 147 bytes of its `encoded` |
+| `out_of_band_notes_wallet_one` | `OutOfBand` `Notes`, one: the wallet-signed claim `chipnet_wallet_note`, below | `8a000000` `d082efbb` `120101` + the 135 bytes of its `encoded` |
 | `out_of_band_inventory_t` | `OutOfBand` `Inventory` `[T]` | `23000000` `e7b64618` `1202014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 | `out_of_band_get_payload_t_offset_262144` | `OutOfBand` `GetPayload` `T`, offset 262,144 | `26000000` `380f6381` `12034e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d200000400` |
 | `out_of_band_payload_t_offset_262144` | `OutOfBand` `Payload` `T`, size 262,149, offset 262,144, its last 5 bytes `0102030405` | `30000000` `c0fc87bb` `12044e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d20500040000000400050102030405` |

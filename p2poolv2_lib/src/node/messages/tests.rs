@@ -1506,6 +1506,16 @@ fn wire_vector_out_of_band_notes_one() {
     );
 }
 
+/// A version 2 note, signed in a miner's wallet.
+#[test]
+fn wire_vector_out_of_band_notes_wallet_one() {
+    let note = out_of_band_vector("wallet_claims", "chipnet_wallet_note");
+    check_frame(
+        "out_of_band_notes_wallet_one",
+        Message::OutOfBand(OutOfBandMessage::Notes(vec![note])),
+    );
+}
+
 #[test]
 fn wire_vector_out_of_band_offer() {
     let offer = out_of_band_vector("offers", "mainnet_offer_for_miners_and_for_pay");

@@ -276,8 +276,11 @@ refuse the ports pool nodes listen on (6884, on chipnet 6886). Anyone can
 announce a node there. To go to one you know, name it:
 `--node /onion3/<56 characters>:6884`.
 
-**A note, where the key is kept.** A node with `[out_of_band] share_key_path`
-signs its own notes; this is for an owner who keeps the key elsewhere.
+**A note, where the key is kept.** A miner's own node sends with a wallet
+signature and holds no key; `sign-note` is for an owner who keeps a share key
+offline, or for a node with a dedicated `[out_of_band] relayer_key_path` that
+announces for others. `p2poolv2_cli out-of-band sign-note --private` signs a
+share-key request for another miner to announce instead.
 
 ```sh
 p2poolv2_cli out-of-band sign-note --network chipnet --fee 5000 --expiry 332600 \
