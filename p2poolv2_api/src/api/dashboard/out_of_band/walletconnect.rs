@@ -47,8 +47,6 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
 /// The WalletConnect relay.
 const RELAY_URL: &str = "wss://relay.walletconnect.org/";
-/// The relay URL used as the JWT audience.
-const RELAY_AUDIENCE: &str = "wss://relay.walletconnect.org";
 /// The public WalletConnect project id shipped for the relay connection.
 /// Can be overridden with `P2POOL_WALLETCONNECT_PROJECT_ID`.
 const PROJECT_ID: &str = "f62aa2bb589104d059ca7b5bb64b18fb";
@@ -65,6 +63,8 @@ const PAIRING_WAIT: Duration = Duration::from_secs(10 * 60);
 const SIGNING_WAIT: Duration = Duration::from_secs(10 * 60);
 /// A saved WalletConnect session expires after this many seconds.
 const SESSION_TTL: u64 = 7 * 24 * 60 * 60;
+/// A session delete response stays in the relay for a day.
+const SESSION_DELETE_TTL: u64 = 24 * 60 * 60;
 
 /// The connected WalletConnect session kept between tickets.
 #[derive(Debug, Clone)]
@@ -531,10 +531,6 @@ fn rpc_error_message(value: &Value) -> String {
     format!("{message} ({code})")
 }
 
-fn is_session_gone(message: &str) -> bool {
-    message.ends_with("(6000)") || message.ends_with("(7000)") || message.ends_with("(8000)")
-}
-
 /// Establish a fresh pairing over the relay and return the session.
 async fn establish_session(
     relay: &mut RelayClient,
@@ -650,10 +646,18 @@ async fn establish_session(
                             &pairing.sym_key,
                             response(id, Value::Bool(true)).to_string().as_bytes(),
                         );
-                        let _ = relay
-                            .publish(&pairing.topic, reply, PAIRING_TTL, 1003, false)
-                            .await;
+                        let _ = relay.publish(&pairing.topic, reply, 30, 1003, false).await;
                     } else if method == "wc_pairingDelete" || method == "wc_sessionDelete" {
+                        let reply = seal(
+                            &pairing.sym_key,
+                            response(id, Value::Bool(true)).to_string().as_bytes(),
+                        );
+                        let (ttl, tag) = if method == "wc_sessionDelete" {
+                            (SESSION_DELETE_TTL, 1113)
+                        } else {
+                            (SESSION_DELETE_TTL, 1001)
+                        };
+                        let _ = relay.publish(&pairing.topic, reply, ttl, tag, false).await;
                         return Err("The wallet closed the pairing.".to_string());
                     }
                 }
@@ -692,8 +696,12 @@ async fn establish_session(
         {
             if method == "wc_sessionPing" {
                 let reply = seal(key, response(id, Value::Bool(true)).to_string().as_bytes());
-                let _ = relay.publish(topic, reply, PAIRING_TTL, 1115, false).await;
+                let _ = relay.publish(topic, reply, 30, 1115, false).await;
             } else if method == "wc_sessionDelete" {
+                let reply = seal(key, response(id, Value::Bool(true)).to_string().as_bytes());
+                let _ = relay
+                    .publish(topic, reply, SESSION_DELETE_TTL, 1113, false)
+                    .await;
                 return Err("The wallet closed the session.".to_string());
             }
         }
@@ -785,7 +793,7 @@ fn next_id() -> u64 {
 /// wallet's own protocol pings and reacting to session deletion.
 async fn wallet_request(
     relay: &mut RelayClient,
-    session: &SavedSession,
+    session: &mut SavedSession,
     chain: &str,
     method: &str,
     params: Value,
@@ -862,7 +870,12 @@ async fn wallet_request(
                         .to_string()
                         .as_bytes(),
                 );
-                let _ = relay.publish(&session.topic, reply, 30, 1116, false).await;
+                let (ttl, tag) = if method == "wc_sessionDelete" {
+                    (SESSION_DELETE_TTL, 1113)
+                } else {
+                    (SESSION_DELETE_TTL, 1001)
+                };
+                let _ = relay.publish(&session.topic, reply, ttl, tag, false).await;
                 return Err("The wallet disconnected the session. (6000)".to_string());
             }
             "wc_sessionPing" => {
@@ -874,7 +887,20 @@ async fn wallet_request(
                 );
                 let _ = relay.publish(&session.topic, reply, 30, 1115, false).await;
             }
-            "wc_sessionUpdate" | "wc_sessionExtend" | "wc_sessionEvent" => {
+            "wc_sessionUpdate" => {
+                if let Some(methods) = value["params"]["namespaces"]["bch"]["methods"]
+                    .as_array()
+                    .map(|methods| {
+                        methods
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .filter(|methods| !methods.is_empty())
+                {
+                    session.methods = methods;
+                }
                 let reply = seal(
                     &session.sym_key,
                     response(request_id, Value::Bool(true))
@@ -882,7 +908,32 @@ async fn wallet_request(
                         .as_bytes(),
                 );
                 let _ = relay
-                    .publish(&session.topic, reply, PAIRING_TTL, 0, false)
+                    .publish(&session.topic, reply, SESSION_DELETE_TTL, 1105, false)
+                    .await;
+            }
+            "wc_sessionExtend" => {
+                if let Some(expiry) = value["params"]["expiry"].as_u64() {
+                    session.expiry = expiry.min(unix_now() + SESSION_TTL);
+                }
+                let reply = seal(
+                    &session.sym_key,
+                    response(request_id, Value::Bool(true))
+                        .to_string()
+                        .as_bytes(),
+                );
+                let _ = relay
+                    .publish(&session.topic, reply, SESSION_DELETE_TTL, 1107, false)
+                    .await;
+            }
+            "wc_sessionEvent" => {
+                let reply = seal(
+                    &session.sym_key,
+                    response(request_id, Value::Bool(true))
+                        .to_string()
+                        .as_bytes(),
+                );
+                let _ = relay
+                    .publish(&session.topic, reply, PAIRING_TTL, 1111, false)
                     .await;
             }
             _ => {}
@@ -956,6 +1007,7 @@ async fn run_session<P: wizard::Pool>(
         .unwrap_or_else(|| PROJECT_ID.to_string());
     let base =
         std::env::var("P2POOL_WALLETCONNECT_RELAY_URL").unwrap_or_else(|_| RELAY_URL.to_string());
+    let audience = base.trim_end_matches('/').to_string();
     run_session_on(
         job,
         saved,
@@ -966,10 +1018,17 @@ async fn run_session<P: wizard::Pool>(
         sessions,
         reuse,
         &base,
-        RELAY_AUDIENCE,
+        &audience,
         &project_id,
     )
     .await
+}
+
+/// Whether an error means the saved session should be forgotten so the next
+/// attempt can pair with a wallet that works. Relay transport errors leave it
+/// alone, since the wallet may still have the session.
+fn saved_session_broken(reason: &str) -> bool {
+    !reason.contains("WalletConnect relay") && !reason.contains("out-of-band service has stopped")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -991,7 +1050,7 @@ async fn run_session_on<P: wizard::Pool>(
     let url = relay_url(base, audience, project_id, unix_now());
     let mut relay = RelayClient::connect(&url).await?;
 
-    let (session, already_subscribed) = match saved {
+    let (mut session, already_subscribed) = match saved {
         Some(session) => (session, false),
         None => {
             let pairing =
@@ -1014,16 +1073,29 @@ async fn run_session_on<P: wizard::Pool>(
         };
         state.changed = std::time::Instant::now();
     }
+    let result =
+        run_connected_session(&mut relay, &mut session, chain, line, finish, notes, job).await;
+    if reuse {
+        match &result {
+            Err(reason) if saved_session_broken(reason) => sessions.clear().await,
+            _ => sessions.save(session.clone()).await,
+        }
+    }
+    result
+}
+
+async fn run_connected_session<P: wizard::Pool>(
+    relay: &mut RelayClient,
+    session: &mut SavedSession,
+    chain: &str,
+    line: &str,
+    finish: wizard::Finish,
+    notes: &P,
+    job: &Arc<Mutex<Job>>,
+) -> Result<(Submitted, Option<&'static str>), String> {
+    let network = finish.network();
     let addresses_value =
-        match wallet_request(&mut relay, &session, chain, "bch_getAddresses", json!({})).await {
-            Ok(value) => value,
-            Err(reason) => {
-                if reuse && is_session_gone(&reason) {
-                    sessions.clear().await;
-                }
-                return Err(reason);
-            }
-        };
+        wallet_request(relay, session, chain, "bch_getAddresses", json!({})).await?;
     let addresses: Vec<String> = addresses_value
         .as_array()
         .ok_or_else(|| "The wallet sent no addresses.".to_string())?
@@ -1040,9 +1112,9 @@ async fn run_session_on<P: wizard::Pool>(
         };
         state.changed = std::time::Instant::now();
     }
-    let signature_value = match wallet_request(
-        &mut relay,
-        &session,
+    let signature_value = wallet_request(
+        relay,
+        session,
         chain,
         "bch_signMessage",
         json!({
@@ -1050,16 +1122,7 @@ async fn run_session_on<P: wizard::Pool>(
             "userPrompt": "Sign the P2Pool ticket for your transaction",
         }),
     )
-    .await
-    {
-        Ok(value) => value,
-        Err(reason) => {
-            if reuse && is_session_gone(&reason) {
-                sessions.clear().await;
-            }
-            return Err(reason);
-        }
-    };
+    .await?;
     let signature = signature_value
         .as_str()
         .ok_or_else(|| "The wallet sent no signature.".to_string())?;
@@ -1953,5 +2016,75 @@ mod tests {
                 .starts_with(&format!("wc:{}@2?", material.topic))
         );
         assert!(material.uri.contains("relay-protocol=irn&symKey="));
+    }
+
+    #[test]
+    fn relay_url_signs_a_jwt_for_the_configured_relay() {
+        let url = relay_url(
+            "wss://relay.example/",
+            "wss://relay.example",
+            "proj-1",
+            1_700_000_000,
+        );
+        assert!(url.starts_with("wss://relay.example/?auth="));
+        assert!(url.contains("projectId=proj-1"));
+        let token = url
+            .split("auth=")
+            .nth(1)
+            .unwrap()
+            .split('&')
+            .next()
+            .unwrap();
+        let parts: Vec<&str> = token.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let header: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+        let claims: Value =
+            serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+        assert_eq!(header["alg"], "EdDSA");
+        assert_eq!(claims["aud"], "wss://relay.example");
+        assert_eq!(claims["iat"], 1_700_000_000u64);
+        assert_eq!(claims["exp"], 1_700_000_000u64 + 86_400);
+        let issuer = claims["iss"].as_str().unwrap();
+        let decoded = bs58::decode(issuer.strip_prefix("did:key:z").unwrap())
+            .into_vec()
+            .unwrap();
+        assert_eq!(&decoded[..2], &[0xed, 0x01]);
+        let key: [u8; 32] = decoded[2..34].try_into().unwrap();
+        let key = ed25519_dalek::VerifyingKey::from_bytes(&key).unwrap();
+        let signature =
+            ed25519_dalek::Signature::from_slice(&URL_SAFE_NO_PAD.decode(parts[2]).unwrap())
+                .unwrap();
+        use ed25519_dalek::Verifier as _;
+        key.verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
+            .unwrap();
+    }
+
+    #[test]
+    fn saved_session_errors_clear_only_for_wallet_failures() {
+        assert!(saved_session_broken(
+            "The wallet did not answer in time. Open the WalletConnect wallet and try again."
+        ));
+        assert!(saved_session_broken(
+            "The wallet refused the request: User rejected (5000)"
+        ));
+        assert!(saved_session_broken(
+            "The wallet disconnected the session. (6000)"
+        ));
+        assert!(saved_session_broken(
+            "The wallet signed with a different address than one with share work."
+        ));
+        assert!(!saved_session_broken(
+            "The WalletConnect relay closed the connection."
+        ));
+        assert!(!saved_session_broken(
+            "Could not reach the WalletConnect relay: offline"
+        ));
+        assert!(!saved_session_broken(
+            "The WalletConnect relay did not answer the publish."
+        ));
+        assert!(!saved_session_broken(
+            "The out-of-band service has stopped."
+        ));
     }
 }

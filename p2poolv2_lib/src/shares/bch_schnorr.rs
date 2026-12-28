@@ -67,6 +67,9 @@ pub fn sign(secret_key: &[u8; 32], digest: &[u8; 32]) -> Option<[u8; SCHNORR_SIG
 /// Verify a 64-byte Bitcoin Cash Schnorr signature over the 32-byte `digest`
 /// against a compressed or uncompressed public key.
 pub fn verify(signature: &[u8], public_key: &[u8], digest: &[u8; 32]) -> bool {
+    if signature.len() != SCHNORR_SIGNATURE_LENGTH {
+        return false;
+    }
     crate::shares::bch_script::verify_schnorr(signature, public_key, digest, 0).is_ok()
 }
 
