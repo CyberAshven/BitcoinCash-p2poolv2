@@ -169,6 +169,34 @@ async fn an_unknown_wallet_connection_says_so() {
     assert!(!page.contains("<script"));
 }
 
+#[tokio::test]
+async fn a_wallet_connection_shows_its_state_without_script() {
+    let node = PublicNode::new(Vec::new()).await;
+    node.state
+        .out_of_band
+        .as_ref()
+        .unwrap()
+        .wizard
+        .insert_for_test(
+            "deadbeef".to_string(),
+            crate::api::dashboard::out_of_band::wizard::JobStatus::Failed {
+                reason: "no shares".to_string(),
+            },
+            PAGE,
+        )
+        .await;
+    let (status, page, headers) = get_with(
+        &node.state,
+        "/dashboard/transaction/wizard/deadbeef",
+        public(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert!(page.contains("no shares"));
+    assert!(!page.contains("<script"));
+}
+
 /// Nobody's shares count before that, on a node that has just started.
 #[tokio::test]
 async fn a_signature_waits_until_the_node_has_counted_the_shares() {

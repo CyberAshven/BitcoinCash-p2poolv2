@@ -440,8 +440,11 @@ node holds no transactions and the service is off.
   Private to sign in the miner's wallet, and sends it by the button pressed.
   The Fast, Private and public visitor forms also have a "Sign with
   WizardConnect" button that pairs a WizardConnect wallet over its relay,
-  finds an address with share work from the wallet's xpubs, asks it to sign
-  the same line, and sends it; manual signing stays as the fallback.
+  asks it to sign the same line, and sends it; manual signing stays as the
+  fallback. WizardConnect's `hdwalletv1` shares the chain-level receive and
+  change xpubs (`m/44'/145'/0'/0` and `/1`), so the node derives normal child
+  addresses 0-99 on each path, hashes their compressed public keys, and
+  matches one with share work in the last week.
   On a public node (`public_dashboard`) anyone sends from it without a login:
   a miner with a line signed in the wallet, someone else with the node's price
   or an envelope. A link on it tells later what became of a transaction. The

@@ -53,8 +53,10 @@ pub(crate) const RELAY_URL: &str = "wss://relay.riften.net:443";
 /// The protocol selected with an `hdwalletv1` wallet.
 const PROTOCOL: &str = "hdwalletv1";
 
-/// How many addresses to derive on each xpub path to look for share work.
-const ADDRESSES_PER_PATH: u32 = 20;
+/// How many addresses to derive on each chain-level xpub to look for share
+/// work. WizardConnect's `hdwalletv1` sends the receive/change chain xpub
+/// (`m/44'/145'/0'/0` and `/1`), so each normal child index is an address.
+const ADDRESSES_PER_PATH: u32 = 100;
 
 /// How long a pairing or signing request may wait for the wallet.
 const PAIRING_WAIT: Duration = Duration::from_secs(10 * 60);
@@ -71,6 +73,11 @@ const MAX_PATHS: usize = 16;
 
 /// How often to ping the wallet while waiting for it.
 const PING_INTERVAL: Duration = Duration::from_secs(20);
+
+/// How far behind the node's clock a wallet's envelope `time` may be. The
+/// pairing key is fresh for every session, so the cutoff only needs to drop
+/// stale messages from the same session, and must tolerate clock skew.
+const CLOCK_SKEW: u64 = 10 * 60;
 
 /// The sessions this node is running, by their unguessable token.
 #[derive(Clone, Default)]
@@ -131,7 +138,7 @@ impl Job {
 }
 
 impl Sessions {
-    /// Keep `job` under `token` unless too many sessions are already live.
+    /// Keep `job` under `token` unless too many live sessions are waiting.
     async fn add(&self, token: String, job: Arc<Mutex<Job>>) -> bool {
         let mut jobs = self.jobs.lock().await;
         let now = Instant::now();
@@ -141,6 +148,11 @@ impl Sessions {
             })
         });
         if jobs.len() >= MAX_SESSIONS {
+            // Finished status pages are kept for a while; drop them first
+            // instead of letting them block new wallet connections.
+            jobs.retain(|_, job| job.try_lock().map_or(true, |job| job.is_live()));
+        }
+        if jobs.len() >= MAX_SESSIONS {
             return false;
         }
         jobs.insert(token, job);
@@ -149,9 +161,26 @@ impl Sessions {
 
     /// The job under `token`, if it exists and is not stale.
     pub(crate) async fn get(&self, token: &str) -> Option<Job> {
-        let jobs = self.jobs.lock().await;
+        let mut jobs = self.jobs.lock().await;
+        let now = Instant::now();
+        jobs.retain(|_, job| {
+            job.try_lock().map_or(true, |job| {
+                now.duration_since(job.changed) < SESSION_LIFETIME
+            })
+        });
         let job = jobs.get(token)?.lock().await.clone();
         (Instant::now().duration_since(job.changed) < SESSION_LIFETIME).then_some(job)
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn insert_for_test(
+        &self,
+        token: String,
+        status: JobStatus,
+        back: &'static str,
+    ) {
+        let job = Arc::new(Mutex::new(Job::new(status, back)));
+        self.add(token, job).await;
     }
 }
 
@@ -201,6 +230,12 @@ pub(crate) async fn start_operator(
     }
     if status.next_height == 0 {
         return Err("This node has no template yet, so it cannot show a line to sign.".to_string());
+    }
+    if way == Way::Private && !status.relayers.iter().any(|relayer| relayer.swaps) {
+        return Err(
+            "No miner connected to this node announces private sends right now. Try again later, or use Fast."
+                .to_string(),
+        );
     }
     let quote = out_of_band
         .service
@@ -415,7 +450,9 @@ fn envelope_time(payload: &serde_json::Value) -> Option<u64> {
 
 /// The xpubs a `wallet_ready` carries for this node's network, at most
 /// [`MAX_PATHS`], skipping unreadable xpubs. An xpub of another network is an
-/// error.
+/// error. WizardConnect's `hdwalletv1` `paths[].xpub` is the chain-level xpub
+/// (`m/44'/145'/0'/0` receive, `/1` change), not the account xpub; see the
+/// protocol's xpub-sharing page.
 fn parse_paths(
     session: &serde_json::Value,
     network: BitcoinCashNetwork,
@@ -490,10 +527,10 @@ async fn run_session<P: Pool>(
         .map_err(|error| format!("Could not reach the WizardConnect relay: {error}"))?;
     let subscription = format!("p2pool-{}", token());
     let connected_at = unix_now();
-    let mut last_processed = connected_at.saturating_sub(2);
+    let mut last_processed = connected_at.saturating_sub(CLOCK_SKEW);
     // NIP-59 randomizes the gift wrap's created_at, so a relay-side `since`
     // filter would drop live messages. The envelope's own `time` is the
-    // replay cutoff.
+    // replay cutoff, with CLOCK_SKEW tolerance for the wallet's clock.
     let filter = serde_json::json!({
         "kinds": [1059],
         "#p": [keys.public_key().to_hex()],
@@ -640,7 +677,11 @@ async fn run_session<P: Pool>(
         if wallet.is_none() {
             // The pairing secret is checked only while unpaired, before the
             // wallet's relay key is pinned.
-            if payload.get("secret").and_then(|value| value.as_str()) != Some(secret_hex) {
+            if !payload
+                .get("secret")
+                .and_then(|value| value.as_str())
+                .is_some_and(|secret| secret.eq_ignore_ascii_case(secret_hex))
+            {
                 continue;
             }
             wallet = Some(gift.sender);
@@ -856,7 +897,9 @@ async fn run_session<P: Pool>(
 }
 
 /// Find a derived address with share work in the last week. Returns its key
-/// hash, xpub path name and child index.
+/// hash, xpub path name and child index. Each xpub is the chain-level node
+/// WizardConnect shares; children `0..ADDRESSES_PER_PATH` are the unhardened
+/// address indices, hashed as compressed public keys like `bch_htlc`.
 async fn find_share_address<P: Pool>(
     paths: &[(String, Xpub)],
     pool: &P,
@@ -1086,6 +1129,224 @@ pub(crate) async fn status_page(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::prelude::BASE64_STANDARD;
+    use bitcoin::Txid;
+    use bitcoin::bip32::{ChildNumber, Xpriv, Xpub};
+    use bitcoin::hashes::Hash;
+    use bitcoin::sign_message::MessageSignature;
+
+    fn fake_submitted(txid: Txid) -> Submitted {
+        Submitted {
+            accepted: p2poolv2_lib::out_of_band::service::Accepted {
+                id: txid,
+                txids: vec![],
+                size: 0,
+                fee: 0,
+                bar: 0,
+                pool_bar: 0,
+                check_ms: 0,
+                placed: p2poolv2_lib::out_of_band::service::Placed::Held,
+            },
+            not_announced: None,
+        }
+    }
+
+    fn branch_xpub(network: bitcoin::NetworkKind, seed: [u8; 32], chain: u32) -> String {
+        let secp = Secp256k1::new();
+        let master = Xpriv::new_master(network, &seed).unwrap();
+        let account = master
+            .derive_priv(
+                &secp,
+                &[
+                    ChildNumber::from_hardened_idx(44).unwrap(),
+                    ChildNumber::from_hardened_idx(145).unwrap(),
+                    ChildNumber::from_hardened_idx(0).unwrap(),
+                ],
+            )
+            .unwrap();
+        let branch = account
+            .derive_priv(&secp, &[ChildNumber::from_normal_idx(chain).unwrap()])
+            .unwrap();
+        Xpub::from_priv(&secp, &branch).to_string()
+    }
+
+    struct Fixture {
+        keys_hex: String,
+        secret_hex: String,
+        dapp_public: PublicKey,
+        line: String,
+        network: BitcoinCashNetwork,
+        until: u32,
+        txid: Txid,
+    }
+
+    fn fixture() -> Fixture {
+        let keys = Keys::generate();
+        let keys_hex = keys.secret_key().to_secret_hex();
+        let secret_hex = keys_hex[..16].to_string();
+        let network = BitcoinCashNetwork::Chipnet;
+        let until = 123_456u32;
+        let txid = Txid::from_byte_array([0x22; 32]);
+        let line = voucher::text(network, &txid, until);
+        Fixture {
+            keys_hex,
+            secret_hex,
+            dapp_public: keys.public_key(),
+            line,
+            network,
+            until,
+            txid,
+        }
+    }
+
+    fn voucher_finish(fixture: &Fixture) -> Finish {
+        Finish::Voucher {
+            until: fixture.until,
+            network: fixture.network,
+            raw: vec![vec![0xaa]],
+        }
+    }
+
+    fn fake_pool(key: Option<KeyHash>, txid: Txid) -> FakePool {
+        FakePool {
+            key,
+            txid,
+            submitted: Mutex::new(None),
+        }
+    }
+
+    fn wallet_ready(
+        wallet_keys: &Keys,
+        secret: Option<&str>,
+        protocols: serde_json::Value,
+        paths: serde_json::Value,
+        extensions: serde_json::Value,
+    ) -> serde_json::Value {
+        let mut message = serde_json::json!({
+            "action": "wallet_ready",
+            "time": unix_now(),
+            "wallet_name": "Test wallet",
+            "wallet_icon": "",
+            "dapp_discovered": false,
+            "supported_protocols": protocols,
+            "session": {
+                PROTOCOL: {
+                    "paths": paths,
+                    "extensions": extensions,
+                }
+            },
+            "public_key": wallet_keys.public_key().to_hex(),
+        });
+        if let Some(secret) = secret {
+            message["secret"] = serde_json::json!(secret);
+        }
+        message
+    }
+
+    fn full_ready(
+        wallet_keys: &Keys,
+        secret: &str,
+        receive: &str,
+        change: &str,
+    ) -> serde_json::Value {
+        wallet_ready(
+            wallet_keys,
+            Some(secret),
+            serde_json::json!([PROTOCOL]),
+            serde_json::json!([
+                {"name": "receive", "xpub": receive},
+                {"name": "change", "xpub": change},
+            ]),
+            serde_json::json!({"sign_message": {}}),
+        )
+    }
+
+    async fn run_against_wallet<F, Fut>(
+        fixture: &Fixture,
+        pool: &FakePool,
+        wallet: F,
+    ) -> Result<(Submitted, Option<&'static str>), String>
+    where
+        F: FnOnce(RelaySocket, Keys, PublicKey, String) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay(listener));
+        let dapp_public = fixture.dapp_public;
+        let secret = fixture.secret_hex.clone();
+        let wallet_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+            let wallet_keys = Keys::generate();
+            wallet(ws, wallet_keys, dapp_public, secret).await;
+        });
+        let job = Arc::new(Mutex::new(Job::new(
+            JobStatus::Pairing {
+                uri: "wiz://?p=q&s=q".to_string(),
+                qr: String::new(),
+            },
+            PAGE,
+        )));
+        let result = tokio::time::timeout(
+            Duration::from_secs(10),
+            run_session(
+                &job,
+                &fixture.keys_hex,
+                &fixture.secret_hex,
+                &fixture.line,
+                voucher_finish(fixture),
+                pool,
+                &format!("ws://{addr}"),
+            ),
+        )
+        .await
+        .expect("session finishes");
+        wallet_task.await.expect("wallet task");
+        relay.abort();
+        result
+    }
+
+    async fn reply_to_sign_request(
+        ws: &mut RelaySocket,
+        wallet_keys: &Keys,
+        dapp_public: PublicKey,
+        make_response: impl FnOnce(serde_json::Value) -> serde_json::Value,
+    ) {
+        loop {
+            let frame = ws.next().await.expect("frame").expect("ws");
+            let WsMessage::Text(text) = frame else {
+                continue;
+            };
+            let message: serde_json::Value = serde_json::from_str(&text).unwrap();
+            if message.get(0).and_then(|value| value.as_str()) != Some("EVENT") {
+                continue;
+            }
+            let event: Event = serde_json::from_value(message.get(2).cloned().unwrap()).unwrap();
+            let gift = UnwrappedGift::from_gift_wrap(wallet_keys, &event).unwrap();
+            let payload: serde_json::Value = serde_json::from_str(&gift.rumor.content).unwrap();
+            match payload.get("action").and_then(|value| value.as_str()) {
+                Some("sign_message_request") => {
+                    let response = make_response(payload);
+                    send_gift(ws, wallet_keys, dapp_public, &response)
+                        .await
+                        .unwrap();
+                    break;
+                }
+                Some("ping") => {
+                    send_gift(
+                        ws,
+                        wallet_keys,
+                        dapp_public,
+                        &serde_json::json!({"action": "pong", "time": unix_now()}),
+                    )
+                    .await
+                    .unwrap();
+                }
+                _ => {}
+            }
+        }
+    }
 
     #[test]
     fn the_padded_bech32_matches_libauth() {
@@ -1124,8 +1385,6 @@ mod tests {
 
     #[test]
     fn the_wallet_signature_must_recover_the_expected_share_key() {
-        use base64::prelude::BASE64_STANDARD;
-        use bitcoin::sign_message::MessageSignature;
         use bitcoin::{NetworkKind, PrivateKey};
         let key = PrivateKey::from_slice(&[0x5e; 32], NetworkKind::Test).unwrap();
         let line = "P2Pool chipnet: my shares vouch for abc until block 100";
@@ -1140,6 +1399,10 @@ mod tests {
         let other = [0x11; 20];
         assert!(verify_response(line, &signature, &public_key, &other).is_err());
         assert!(verify_response("another line", &signature, &public_key, &expected).is_err());
+        let unpadded = signature.trim_end_matches('=');
+        assert!(verify_response(line, unpadded, &public_key, &expected).is_err());
+        assert!(verify_response(line, &signature, "not-hex", &expected).is_err());
+        assert!(verify_response(line, &signature, &hex::encode([0u8; 33]), &expected).is_err());
     }
 
     #[test]
@@ -1180,7 +1443,7 @@ mod tests {
     }
 
     struct FakePool {
-        key: KeyHash,
+        key: Option<KeyHash>,
         txid: bitcoin::Txid,
         submitted: Mutex<Option<(Vec<Vec<u8>>, Announce)>>,
     }
@@ -1189,26 +1452,20 @@ mod tests {
         async fn worth(&self, keys: &[KeyHash]) -> Option<Vec<u64>> {
             Some(
                 keys.iter()
-                    .map(|key| if *key == self.key { 42 } else { 0 })
+                    .map(|key| {
+                        if self.key.is_none_or(|key_to_match| key_to_match == *key) {
+                            42
+                        } else {
+                            0
+                        }
+                    })
                     .collect(),
             )
         }
 
         async fn submit(&self, raw: Vec<Vec<u8>>, announce: Announce) -> Result<Submitted, String> {
             self.submitted.lock().await.replace((raw, announce));
-            Ok(Submitted {
-                accepted: p2poolv2_lib::out_of_band::service::Accepted {
-                    id: self.txid,
-                    txids: vec![],
-                    size: 0,
-                    fee: 0,
-                    bar: 0,
-                    pool_bar: 0,
-                    check_ms: 0,
-                    placed: p2poolv2_lib::out_of_band::service::Placed::Held,
-                },
-                not_announced: None,
-            })
+            Ok(fake_submitted(self.txid))
         }
     }
 
@@ -1277,11 +1534,6 @@ mod tests {
 
     #[tokio::test]
     async fn a_wallet_pairs_over_the_relay_and_signs_a_voucher() {
-        use base64::prelude::BASE64_STANDARD;
-        use bitcoin::Txid;
-        use bitcoin::bip32::{ChildNumber, Xpriv, Xpub};
-        use bitcoin::hashes::Hash;
-        use bitcoin::sign_message::MessageSignature;
         let secp = Secp256k1::new();
         let seed = [0x42; 32];
         let master = Xpriv::new_master(bitcoin::NetworkKind::Test, &seed).unwrap();
@@ -1303,7 +1555,7 @@ mod tests {
             .unwrap();
         let receive_xpub = Xpub::from_priv(&secp, &receive).to_string();
         let change_xpub = Xpub::from_priv(&secp, &change).to_string();
-        let child_index = 3u32;
+        let child_index = 37u32;
         let child = receive
             .derive_priv(&secp, &[ChildNumber::from_normal_idx(child_index).unwrap()])
             .unwrap();
@@ -1338,11 +1590,7 @@ mod tests {
             },
             PAGE,
         )));
-        let pool = FakePool {
-            key: key_hash,
-            txid,
-            submitted: Mutex::new(None),
-        };
+        let pool = fake_pool(Some(key_hash), txid);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let relay = tokio::spawn(test_relay(listener));
@@ -1353,7 +1601,7 @@ mod tests {
             let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
             let empty_ready = serde_json::json!({
                 "action": "wallet_ready",
-                "time": unix_now(),
+                "time": unix_now().saturating_sub(30),
                 "wallet_name": "Test wallet",
                 "wallet_icon": "",
                 "dapp_discovered": false,
@@ -1365,7 +1613,7 @@ mod tests {
                     }
                 },
                 "public_key": wallet_keys.public_key().to_hex(),
-                "secret": wallet_secret,
+                "secret": wallet_secret.to_uppercase(),
             });
             send_gift(&mut ws, &wallet_keys, dapp_public, &empty_ready)
                 .await
@@ -1488,6 +1736,359 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn finished_sessions_do_not_block_new_ones() {
+        let sessions = Sessions::default();
+        for index in 0..MAX_SESSIONS {
+            let job = Arc::new(Mutex::new(Job::new(
+                JobStatus::Failed {
+                    reason: "done".to_string(),
+                },
+                PAGE,
+            )));
+            assert!(sessions.add(format!("done-{index}"), job).await);
+        }
+        let job = Arc::new(Mutex::new(Job::new(
+            JobStatus::Pairing {
+                uri: "u".to_string(),
+                qr: String::new(),
+            },
+            PAGE,
+        )));
+        assert!(sessions.add("new".to_string(), job).await);
+        assert!(sessions.get("new").await.is_some());
+        assert!(sessions.get("done-0").await.is_none());
+
+        let live = Sessions::default();
+        for index in 0..MAX_SESSIONS {
+            let job = Arc::new(Mutex::new(Job::new(
+                JobStatus::Pairing {
+                    uri: "u".to_string(),
+                    qr: String::new(),
+                },
+                PAGE,
+            )));
+            assert!(live.add(format!("live-{index}"), job).await);
+        }
+        let over = Arc::new(Mutex::new(Job::new(
+            JobStatus::Pairing {
+                uri: "u".to_string(),
+                qr: String::new(),
+            },
+            PAGE,
+        )));
+        assert!(!live.add("over".to_string(), over).await);
+    }
+
+    #[tokio::test]
+    async fn stale_sessions_are_pruned() {
+        let sessions = Sessions::default();
+        let job = Arc::new(Mutex::new(Job::new(
+            JobStatus::Failed {
+                reason: "old".to_string(),
+            },
+            PAGE,
+        )));
+        job.lock().await.changed = Instant::now()
+            .checked_sub(SESSION_LIFETIME + Duration::from_secs(1))
+            .unwrap();
+        assert!(sessions.add("old".to_string(), job).await);
+        assert!(sessions.get("old").await.is_none());
+    }
+
+    #[test]
+    fn parse_paths_checks_network_and_bounds_list() {
+        let receive = branch_xpub(bitcoin::NetworkKind::Test, [7; 32], 0);
+        let main = branch_xpub(bitcoin::NetworkKind::Main, [8; 32], 0);
+        let paths = vec![
+            serde_json::json!({"name": "receive", "xpub": &receive}),
+            serde_json::json!({"name": "missing"}),
+            serde_json::json!({"name": "bad", "xpub": "nope"}),
+        ];
+        let parsed = parse_paths(
+            &serde_json::json!({"paths": paths}),
+            BitcoinCashNetwork::Chipnet,
+        )
+        .unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].0, "receive");
+        let many: Vec<_> = (0..MAX_PATHS + 4)
+            .map(|index| serde_json::json!({"name": format!("extra-{index}"), "xpub": &receive}))
+            .collect();
+        let parsed = parse_paths(
+            &serde_json::json!({"paths": many}),
+            BitcoinCashNetwork::Chipnet,
+        )
+        .unwrap();
+        assert_eq!(parsed.len(), MAX_PATHS);
+        let mainnet = serde_json::json!({"paths": [{"name": "receive", "xpub": &main}]});
+        assert!(parse_paths(&mainnet, BitcoinCashNetwork::Chipnet).is_err());
+        assert!(parse_paths(&mainnet, BitcoinCashNetwork::Mainnet).is_ok());
+        assert!(
+            parse_paths(&serde_json::json!({}), BitcoinCashNetwork::Chipnet)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claim_ticket_is_checked_and_submitted() {
+        let txid = Txid::from_byte_array([0x44; 32]);
+        let claim = Claim {
+            id: txid,
+            fee: 1_000,
+            size: 200,
+            expiry: 1_234,
+        };
+        let network = BitcoinCashNetwork::Chipnet;
+        let line = voucher::ticket_text(network, Purpose::Note, &claim);
+        let key = bitcoin::PrivateKey::from_slice(&[0x5e; 32], bitcoin::NetworkKind::Test).unwrap();
+        let digest = signed_msg_hash(&line);
+        let message = bitcoin::secp256k1::Message::from_digest(digest.to_byte_array());
+        let signature = BASE64_STANDARD.encode(
+            MessageSignature::new(
+                Secp256k1::new().sign_ecdsa_recoverable(&message, &key.inner),
+                true,
+            )
+            .serialize(),
+        );
+        let pool = fake_pool(None, txid);
+        let finish = Finish::Claim {
+            claim,
+            purpose: Purpose::Note,
+            network,
+            raw: vec![vec![0xbb]],
+            way: "fast",
+        };
+        let (submitted, way) = apply_finish(finish, &signature, &pool).await.unwrap();
+        assert_eq!(way, Some("fast"));
+        assert_eq!(submitted.accepted.id, txid);
+        let (raw, announce) = pool.submitted.lock().await.take().unwrap();
+        assert_eq!(raw, vec![vec![0xbb]]);
+        match announce {
+            Announce::With(note) => {
+                assert!(note.is_signed(network));
+                assert_eq!(note.purpose, Purpose::Note);
+            }
+            _ => panic!("expected a claim note"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wallet_without_hdwalletv1_is_refused() {
+        let fixture = fixture();
+        let pool = fake_pool(None, fixture.txid);
+        let result = run_against_wallet(
+            &fixture,
+            &pool,
+            |mut ws, wallet_keys, dapp_public, secret| async move {
+                let ready = wallet_ready(
+                    &wallet_keys,
+                    Some(&secret),
+                    serde_json::json!(["other"]),
+                    serde_json::json!([]),
+                    serde_json::json!({"sign_message": {}}),
+                );
+                send_gift(&mut ws, &wallet_keys, dapp_public, &ready)
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            },
+        )
+        .await;
+        assert!(
+            result
+                .unwrap_err()
+                .contains("does not offer the WizardConnect HD wallet protocol")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wallet_without_message_signing_is_refused() {
+        let fixture = fixture();
+        let pool = fake_pool(None, fixture.txid);
+        let result = run_against_wallet(
+            &fixture,
+            &pool,
+            |mut ws, wallet_keys, dapp_public, secret| async move {
+                let ready = wallet_ready(
+                    &wallet_keys,
+                    Some(&secret),
+                    serde_json::json!([PROTOCOL]),
+                    serde_json::json!([]),
+                    serde_json::json!({}),
+                );
+                send_gift(&mut ws, &wallet_keys, dapp_public, &ready)
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            },
+        )
+        .await;
+        assert!(
+            result
+                .unwrap_err()
+                .contains("does not offer WizardConnect message signing")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wallet_on_another_network_is_refused() {
+        let fixture = fixture();
+        let pool = fake_pool(None, fixture.txid);
+        let main = branch_xpub(bitcoin::NetworkKind::Main, [0x55; 32], 0);
+        let result = run_against_wallet(
+            &fixture,
+            &pool,
+            |mut ws, wallet_keys, dapp_public, secret| async move {
+                let ready = full_ready(&wallet_keys, &secret, &main, &main);
+                send_gift(&mut ws, &wallet_keys, dapp_public, &ready)
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().contains("another network"));
+    }
+
+    #[tokio::test]
+    async fn a_wallet_without_share_work_is_refused() {
+        let fixture = fixture();
+        let pool = fake_pool(Some([0x99; 20]), fixture.txid);
+        let receive = branch_xpub(bitcoin::NetworkKind::Test, [0x66; 32], 0);
+        let change = branch_xpub(bitcoin::NetworkKind::Test, [0x66; 32], 1);
+        let result = run_against_wallet(
+            &fixture,
+            &pool,
+            |mut ws, wallet_keys, dapp_public, secret| async move {
+                let ready = full_ready(&wallet_keys, &secret, &receive, &change);
+                send_gift(&mut ws, &wallet_keys, dapp_public, &ready)
+                    .await
+                    .unwrap();
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            },
+        )
+        .await;
+        assert!(result.unwrap_err().contains("No address with share work"));
+    }
+
+    #[tokio::test]
+    async fn a_wallet_signature_refusal_is_reported() {
+        let fixture = fixture();
+        let pool = fake_pool(None, fixture.txid);
+        let receive = branch_xpub(bitcoin::NetworkKind::Test, [0x67; 32], 0);
+        let change = branch_xpub(bitcoin::NetworkKind::Test, [0x67; 32], 1);
+        let result = run_against_wallet(
+            &fixture,
+            &pool,
+            |mut ws, wallet_keys, dapp_public, secret| async move {
+                let ready = full_ready(&wallet_keys, &secret, &receive, &change);
+                send_gift(&mut ws, &wallet_keys, dapp_public, &ready)
+                    .await
+                    .unwrap();
+                reply_to_sign_request(&mut ws, &wallet_keys, dapp_public, |request| {
+                    serde_json::json!({
+                        "action": "sign_message_response",
+                        "sequence": request["sequence"],
+                        "time": unix_now(),
+                        "error": "User rejected",
+                        "errorCode": "user_rejected",
+                    })
+                })
+                .await;
+            },
+        )
+        .await;
+        assert!(
+            result
+                .unwrap_err()
+                .contains("The wallet did not sign: User rejected")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_wallet_disconnect_is_reported() {
+        let fixture = fixture();
+        let pool = fake_pool(None, fixture.txid);
+        let receive = branch_xpub(bitcoin::NetworkKind::Test, [0x68; 32], 0);
+        let change = branch_xpub(bitcoin::NetworkKind::Test, [0x68; 32], 1);
+        let result = run_against_wallet(
+            &fixture,
+            &pool,
+            |mut ws, wallet_keys, dapp_public, secret| async move {
+                let ready = full_ready(&wallet_keys, &secret, &receive, &change);
+                send_gift(&mut ws, &wallet_keys, dapp_public, &ready)
+                    .await
+                    .unwrap();
+                reply_to_sign_request(&mut ws, &wallet_keys, dapp_public, |_| {
+                    serde_json::json!({
+                        "action": "disconnect",
+                        "reason": "user_disconnect",
+                        "message": "User closed the wallet",
+                        "time": unix_now(),
+                    })
+                })
+                .await;
+            },
+        )
+        .await;
+        assert!(
+            result
+                .unwrap_err()
+                .contains("The wallet disconnected (user_disconnect): User closed the wallet")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_relay_subscription_refusal_is_reported() {
+        let fixture = fixture();
+        let pool = fake_pool(None, fixture.txid);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            let frame = ws.next().await.unwrap().unwrap();
+            let WsMessage::Text(text) = frame else {
+                panic!("expected a text frame");
+            };
+            let message: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(message[0], "REQ");
+            let subscription = message[1].as_str().unwrap();
+            let closed = serde_json::json!(["CLOSED", subscription, "blocked"]).to_string();
+            ws.send(WsMessage::Text(closed.into())).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        });
+        let job = Arc::new(Mutex::new(Job::new(
+            JobStatus::Pairing {
+                uri: "wiz://?p=q&s=q".to_string(),
+                qr: String::new(),
+            },
+            PAGE,
+        )));
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_session(
+                &job,
+                &fixture.keys_hex,
+                &fixture.secret_hex,
+                &fixture.line,
+                voucher_finish(&fixture),
+                &pool,
+                &format!("ws://{addr}"),
+            ),
+        )
+        .await
+        .expect("session finishes");
+        relay.abort();
+        assert!(
+            result
+                .unwrap_err()
+                .contains("refused the subscription: blocked")
+        );
+    }
+
     #[test]
     fn a_status_page_has_no_script_and_refreshes_only_while_live() {
         let site = crate::api::dashboard::pages::Site {
@@ -1519,5 +2120,38 @@ mod tests {
         let page = job_page(&site, &done).into_string();
         assert!(!page.contains("http-equiv=\"refresh\""));
         assert!(page.contains("no shares"));
+        let connecting = Job::new(
+            JobStatus::Connecting {
+                wallet: "Test wallet".to_string(),
+            },
+            PAGE,
+        );
+        let page = job_page(&site, &connecting).into_string();
+        assert!(page.contains("Test wallet"));
+        assert!(page.contains("Waiting for the wallet"));
+        assert!(!page.contains("<script"));
+        let signing = Job::new(
+            JobStatus::Signing {
+                wallet: "Test wallet".to_string(),
+                address: "bchtest:qtest".to_string(),
+            },
+            PAGE,
+        );
+        let page = job_page(&site, &signing).into_string();
+        assert!(page.contains("bchtest:qtest"));
+        assert!(page.contains("Approve the signature request"));
+        assert!(!page.contains("<script"));
+        let sent = Job::new(
+            JobStatus::Done {
+                submitted: fake_submitted(Txid::from_byte_array([0x33; 32])),
+                way: Some("fast"),
+            },
+            PAGE,
+        );
+        let page = job_page(&site, &sent).into_string();
+        assert!(page.contains("Sent."));
+        assert!(page.contains("fast"));
+        assert!(!page.contains("http-equiv=\"refresh\""));
+        assert!(!page.contains("<script"));
     }
 }
