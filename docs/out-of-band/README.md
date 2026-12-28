@@ -131,10 +131,22 @@ nothing; otherwise it would be free spam.
 A miner with a P2Pool node of their own gets two buttons there, once the page
 has checked the transaction and found that it pays enough. Both are free, and
 both are for miners only: what goes out is signed with a mining key that found
-shares in the last week. Give your node that key first: put the key of your
-share address, as a wallet exports it (WIF), in a file that only the node can
-read, name the file in `share_key_path` under `[out_of_band]`, and start the
-node again. Without it both buttons stay off.
+shares in the last week. Both buttons need that key on your node first: put
+the key of your share address, as a wallet exports it (WIF), in a file only
+the node can read, name the file in `share_key_path` under `[out_of_band]`,
+and start the node again. `share_key_path` is optional: without it both
+buttons stay off, and the node still takes and passes on the pool's
+transactions.
+
+That WIF is a hot key. Make the share address from its own key, never your
+payout address key or a wallet seed: the share key can spend your shares, and
+if the share address was made from your payout address, the same WIF is your
+payout key too. It signs as your mining identity, so whoever reads it can
+announce as you and use the key's allowance. Let only the node user read the
+file (`chmod 600`), keep it out of backups and repositories, and never set
+`share_key_path` to a payout key or seed phrase. To keep the key off the node,
+sign the note with `p2poolv2_cli out-of-band sign-note`; on a public node, sign
+the line in the wallet that owns your shares. An envelope needs no key.
 
 - **Private** (the default): your node asks another miner, picked at random
   among the miners it is connected to. That miner's node checks your
@@ -236,10 +248,11 @@ miner signs, and only the miners your node asked know that the transaction
 came from you: one, or up to three when the first ones decline or do not
 answer. A signature from your wallet is seen only by the node you hand it to,
 which then announces the transaction with its own key.
-Fast signs with your share key. That is not your payout key, but your
-shares carry both addresses, so it ties the transaction to your payout
-address too. The envelope carries no mining key at all; its price is paid
-from coins that did not come from your mining payouts. Whatever the route,
+Fast signs with your share key. Unless the share address was made from your
+payout address, that is not your payout key, but your shares carry both
+addresses anyway, so it ties the transaction to your payout address too. The
+envelope carries no mining key at all; its price is paid from coins that did
+not come from your mining payouts. Whatever the route,
 the transaction's own inputs still show whose coins it spends, as with any
 transaction. And whatever the route, every pool node has your transaction
 while it waits for a pool block, and anyone can run one: a trade that must

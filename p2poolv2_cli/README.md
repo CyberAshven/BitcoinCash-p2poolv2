@@ -302,7 +302,9 @@ transaction with a note of their own. `send --note` takes either to pool nodes
 without a node of your own. The key is a WIF
 export of the share address your shares are owned by, read from `--wif-file`
 or a hidden prompt and never taken on the command line, and it counts once it
-found shares in the last week.
+found shares in the last week. That is a hot key: it can spend those shares, so
+use a share address made from its own key, never your payout address key or a
+wallet seed, and keep the file readable only by you.
 
 ### gen-auth
 

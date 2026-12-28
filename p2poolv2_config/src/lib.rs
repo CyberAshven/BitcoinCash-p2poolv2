@@ -2566,10 +2566,14 @@ pub struct OutOfBandConfig {
     /// setting for when it drops `-beta`.
     #[serde(default = "default_out_of_band_double_spend_proof_message")]
     pub double_spend_proof_message: String,
-    /// The file with the share key this node signs its own notes with, in
-    /// WIF: the key of the share address (`p2pool:`) its miner's shares are
-    /// owned by. Without it the node announces nothing with a note of its
-    /// own (`"announce": "fast"`); it still takes and passes on the pool's.
+    /// Optional file with the share key this node signs its own notes with,
+    /// in WIF: the key of the share address (`p2pool:`) its miner's shares
+    /// are owned by. That is a hot key: it can spend those shares and signs
+    /// as the mining identity, so make the share address from its own key,
+    /// never a payout address key or wallet seed, and let only the node read
+    /// the file (mode 600). Without it the node announces nothing with a note
+    /// of its own (`"announce": "fast"`); it still takes and passes on the
+    /// pool's.
     #[serde(default)]
     pub share_key_path: Option<String>,
     /// Announce another miner's payload with this node's share key, for free,

@@ -549,9 +549,10 @@ pay the pool.
 - The miner's node is online anyway and serves the bytes, so the miner path
   does not need the sender to stay reachable.
 - Privacy: Fast signs with the share key. It is not the payout address's key
-  (the code never derives one from the other), but every share header
-  carries both, so a share-key signature links the transaction to that mining
-  identity and its payout address. Private, the default (relay swap), has
+  unless the miner made the share address from it (the code never derives one
+  from the other), but every share header carries both, so a share-key
+  signature links the transaction to that mining identity and its payout
+  address. Private, the default (relay swap), has
   another miner sign instead, and only the miners it asks, at most three,
   learn who asked. A sender
   who wants no miner to know uses the envelope, which carries no mining key.

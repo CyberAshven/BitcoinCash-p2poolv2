@@ -458,10 +458,13 @@ port = 46884
 # double_spend_proof_message = "dsproof-beta"
 # The pool's nodes pass these transactions on to each other when a note
 # announces them, signed with a share key that found shares in the last week.
-# This node signs its own notes ("announce": "fast" on the API) with the key in
-# this file, in WIF: the key of the share address your shares are owned by. It
-# can also spend those shares, so let only the node read the file. Without it
-# the node still takes and passes on the pool's transactions.
+# Optional. This node signs its own notes ("announce": "fast" on the API) with
+# the key in this file, in WIF: the key of the share address your shares are
+# owned by. That is a hot key: it can spend those shares and signs as your
+# mining identity, so make the share address from its own key, never your
+# payout address key or a wallet seed, and let only the node read the file
+# (mode 600). Without it the node still takes and passes on the pool's
+# transactions.
 # share_key_path = "/etc/p2poolv2/share-key.wif"
 # With a share key, this node also announces transactions for other miners, so
 # that the pool does not learn who sent them ("announce": "private" on their

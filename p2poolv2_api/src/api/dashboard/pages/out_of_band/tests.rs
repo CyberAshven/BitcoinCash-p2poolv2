@@ -240,6 +240,8 @@ fn a_node_without_a_mining_key_offers_the_other_ways() {
     assert!(page.contains(r#"value="private" disabled>"#));
     assert!(page.contains(r#"value="fast" disabled>"#));
     assert!(page.contains("This node has none"));
+    assert!(page.contains("can spend your shares"));
+    assert!(page.contains("never your payout key or seed"));
     assert!(page.contains("<details open><summary>Other ways"));
 }
 

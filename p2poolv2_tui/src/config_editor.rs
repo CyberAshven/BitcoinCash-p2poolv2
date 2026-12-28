@@ -348,7 +348,7 @@ pub const FIELDS: [FieldSpec; 49] = [
     optional(
         "out_of_band",
         "share_key_path",
-        "File with the key your shares are owned by (WIF), to announce such transactions with",
+        "File with the share key WIF (hot key: can spend shares; never payout key or seed), to announce such transactions with",
         ValueKind::Text,
         None,
     ),
