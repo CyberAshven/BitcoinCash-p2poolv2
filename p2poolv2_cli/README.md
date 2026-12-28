@@ -304,7 +304,9 @@ export of the share address your shares are owned by, read from `--wif-file`
 or a hidden prompt and never taken on the command line, and it counts once it
 found shares in the last week. That is a hot key: it can spend those shares, so
 use a share address made from its own key, never your payout address key or a
-wallet seed, and keep the file readable only by you.
+wallet seed, and keep the file readable only by you. The WIF stays on the
+machine you run the command on; a note or request carries only the share key's
+public key and a signature.
 
 ### gen-auth
 

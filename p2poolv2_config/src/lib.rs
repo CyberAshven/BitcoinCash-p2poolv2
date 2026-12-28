@@ -2571,9 +2571,10 @@ pub struct OutOfBandConfig {
     /// are owned by. That is a hot key: it can spend those shares and signs
     /// as the mining identity, so make the share address from its own key,
     /// never a payout address key or wallet seed, and let only the node read
-    /// the file (mode 600). Without it the node announces nothing with a note
-    /// of its own (`"announce": "fast"`); it still takes and passes on the
-    /// pool's.
+    /// the file (mode 600). The node never sends the WIF itself: notes and
+    /// requests carry only the share key's public key and a signature.
+    /// Without it the node announces nothing with a note of its own
+    /// (`"announce": "fast"`); it still takes and passes on the pool's.
     #[serde(default)]
     pub share_key_path: Option<String>,
     /// Announce another miner's payload with this node's share key, for free,

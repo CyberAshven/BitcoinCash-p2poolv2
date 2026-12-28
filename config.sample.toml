@@ -463,8 +463,9 @@ port = 46884
 # owned by. That is a hot key: it can spend those shares and signs as your
 # mining identity, so make the share address from its own key, never your
 # payout address key or a wallet seed, and let only the node read the file
-# (mode 600). Without it the node still takes and passes on the pool's
-# transactions.
+# (mode 600). The node never sends the WIF itself: notes and requests carry
+# only the share key's public key and a signature. Without it the node still
+# takes and passes on the pool's transactions.
 # share_key_path = "/etc/p2poolv2/share-key.wif"
 # With a share key, this node also announces transactions for other miners, so
 # that the pool does not learn who sent them ("announce": "private" on their

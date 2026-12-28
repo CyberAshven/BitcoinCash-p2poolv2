@@ -142,11 +142,13 @@ That WIF is a hot key. Make the share address from its own key, never your
 payout address key or a wallet seed: the share key can spend your shares, and
 if the share address was made from your payout address, the same WIF is your
 payout key too. It signs as your mining identity, so whoever reads it can
-announce as you and use the key's allowance. Let only the node user read the
-file (`chmod 600`), keep it out of backups and repositories, and never set
-`share_key_path` to a payout key or seed phrase. To keep the key off the node,
-sign the note with `p2poolv2_cli out-of-band sign-note`; on a public node, sign
-the line in the wallet that owns your shares. An envelope needs no key.
+announce as you and use the key's allowance. The node never sends the WIF
+itself: notes and requests carry only the share key's public key and a
+signature. Let only the node user read the file (`chmod 600`), keep it out of
+backups and repositories, and never set `share_key_path` to a payout key or
+seed phrase. To keep the key off the node, sign the note with
+`p2poolv2_cli out-of-band sign-note`; on a public node, sign the line in the
+wallet that owns your shares. An envelope needs no key.
 
 - **Private** (the default): your node asks another miner, picked at random
   among the miners it is connected to. That miner's node checks your

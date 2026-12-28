@@ -410,7 +410,7 @@ fn way(way: Way, label: &str, is_open: bool, text: Html) -> Html {
 fn key_trouble(notes: &NotesStatus) -> Option<String> {
     let Some(key) = &notes.own_key else {
         return Some(
-            "This node has none. share_key_path is optional: to use these buttons, set it to a file readable only by the node with the WIF of a separate share address, never your payout key or seed. That key can spend your shares and signs as your mining identity. Without it both buttons stay off and the node still relays pool transactions."
+            "This node has none. share_key_path is optional: to use these buttons, set it to a file readable only by the node with the WIF of a separate share address, never your payout key or seed. That key can spend your shares and signs as your mining identity. The WIF stays on this node; notes and requests carry only the public key and a signature. Without it both buttons stay off and the node still relays pool transactions."
                 .to_string(),
         );
     };

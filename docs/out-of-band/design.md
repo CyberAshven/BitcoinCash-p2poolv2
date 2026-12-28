@@ -67,7 +67,8 @@ keeps finding shares. There is no limit on how many it sends, only on how
 many fail.
 
 - The announcement is signed with the sender's share key (the `p2pool:`
-  share-owner address).
+  share-owner address). The WIF stays on the node or machine where it is kept:
+  a note or request carries only the share key's public key and a signature.
 - The listener checks that the key found shares in the last week of the share
   chain (60,480 shares at 10 seconds). Every node keeps about 14 days of
   shares, weak shares included, so they agree without an extra lookup.
