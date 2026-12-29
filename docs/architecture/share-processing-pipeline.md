@@ -436,7 +436,9 @@ witness root bound, it follows from the header. See
     at or below the tip, and a shorter fork with more work lies wholly below
     it. The fork point walk (`find_fork_point_height`) starts from the
     candidate block at the lower of the two tips, so it ends at once when the
-    candidate chain extends the confirmed tip.
+    candidate chain extends the confirmed tip. It sends the lowest
+    `REVALIDATION_WINDOW` (512) blocks; the rest of a longer run follows in
+    further windows (below).
   - The `organise_block` pass confirms `BlockValid` candidates left behind by a
     restart between `mark_block_valid` and `promote_block`: validation and
     organise both skip `BlockValid` blocks, so no later event would retry them.
@@ -451,6 +453,22 @@ witness root bound, it follows from the header. See
 - Also waits on the candidate changed signal (taken before channel events):
   runs `organise_block` and drains the newly confirmed heights; no block is
   validated or promoted for it
+- After each event, while a stranded run longer than one window is being
+  re-validated, `continue_revalidation` runs `seed_revalidation` again for the
+  next window, once every block of the last one is validated, `Invalid` or off
+  the candidate chain and the validation channel has room for a whole window.
+  The first window that comes out short is the last.
+  - Until then a block that arrives above the window stays in the store, where
+    a later window finds it if it is on the candidate chain. It is not
+    buffered, which would push blocks of the window out of `pending_blocks`,
+    and its parent is not re-driven: that starts a walk down the run, one
+    validation per height. In a node that is still syncing every arrival would
+    start one, the walks would pile up in the validation queue, and none would
+    get down a long run to the confirmed tip. The block re-drives the window's
+    lowest block instead, which may have lacked something that has arrived since
+    it was checked.
+  - Blocks that arrive faster than they are checked would keep the validation
+    channel full. The next window would then wait for the end of the download.
 - After each event (and after the startup pass) sends miners new work
   (`NotifyCmd::NewNotify`) when the mining base has moved since the last
   work sent (`notify_if_mining_base_moved`), and either the new base is a
@@ -670,6 +688,8 @@ validation:
 - **Parent `Pending`** (stored but not yet `BlockValid`) -- buffer the block in
   `pending_blocks`, keyed by the parent's height. This is the only wait-and-retry
   state, and the decision is a cheap metadata read, not a validation attempt.
+  (A block above the window of a long re-validation is left in the store
+  instead, see "OrganiseWorker".)
 - **Parent `Valid`** (`BlockValid` or `Confirmed`) -- run `validate_mark_promote`.
   Because the parent is validated, every dependency the checks need is present, so
   a failure is classified by `FailureKind` and handled as above (Consensus ->

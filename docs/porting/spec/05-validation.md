@@ -343,11 +343,12 @@ reports the share to the organise worker, which marks it Invalid (section
 11). `Recoverable` and `Unresolvable` leave it `HeaderValid`. It is checked
 again when a peer delivers it again (rule A2), when a child arrives on top
 of it while its body is stored (`redrive_stranded_parent`,
-`lib/node/organise_worker.rs:673`), or at start-up for the stranded run on
-the candidate chain (`seed_revalidation`, `organise_worker.rs:593`). The
-node does not ask peers for it, but it does for the shares the check could
-not read ([08](08-sync-and-relay.md) section 8). On success the share goes
-to the organise worker (section 7.3).
+`lib/node/organise_worker.rs:755`), or at start-up for the stranded run on
+the candidate chain (`seed_revalidation`, `organise_worker.rs:621`), in
+windows of 512 shares from the lowest one up (`continue_revalidation`,
+`:673`). The node does not ask peers for it, but it does for the shares the
+check could not read ([08](08-sync-and-relay.md) section 8). On success the
+share goes to the organise worker (section 7.3).
 
 #### 7.2.1 Carried weak shares
 
@@ -426,8 +427,8 @@ carrying such a weak share is judged by section 7.2.1 alone.
 ### 7.3 Parent gate
 
 The organise worker validates a share in chain context only once its parent
-is validated (`lib/node/organise_worker.rs:537`, `process_share_block`;
-`:908`, `parent_state`):
+is validated (`lib/node/organise_worker.rs:555`, `process_share_block`;
+`:990`, `parent_state`):
 
 | Parent | Outcome |
 |---|---|
@@ -437,12 +438,16 @@ is validated (`lib/node/organise_worker.rs:537`, `process_share_block`;
 | Otherwise not yet valid | Buffer under the parent's height. |
 | `BlockValid`, or on the confirmed chain | Chain-context checks (section 7.4). |
 
+A share above the window of a longer re-validation (section 7.2) is not
+buffered behind its parent. It stays in the store, where a later window finds
+it if it is on the candidate chain.
+
 ### 7.4 Chain-context checks
 
 In the zone only. Below the zone the share is marked `BlockValid` without
-them (`lib/node/organise_worker.rs:756`). If the candidate tip shortened so
+them (`lib/node/organise_worker.rs:838`). If the candidate tip shortened so
 that a share content-checked below the zone is now inside it, section 7.2
-runs first (`:764` to `:776`). Order
+runs first (`:846` to `:858`). Order
 (`lib/shares/validation/mod.rs:2545`, `validate_with_chain_context`):
 
 | # | Check | Exact comparison | Source | Kind on failure |
@@ -458,13 +463,13 @@ runs first (`:764` to `:776`). Order
 | C8 | Weak share coinbases | Each carried weak share's coinbase, rebuilt from its scriptSig, value and header on the window at its own parent, folds to its header's merkle root, within its coinbase limit. | `mod.rs:2554`; `weak_shares.rs:932`, `:661` (`:679`), `:702` | as C2 to C7 |
 | C9 | Prevouts | Section 7.4.1. | `mod.rs:2555`, `:2587` `validate_prevouts` | `Consensus` |
 
-Outcomes (`lib/node/organise_worker.rs:780` to `:851`): `Consensus` marks
+Outcomes (`lib/node/organise_worker.rs:862` to `:933`): `Consensus` marks
 the share Invalid; `Recoverable` buffers it for another try when its
 parent's height drains, and the node asks peers for the shares the check
 could not read ([08](08-sync-and-relay.md) section 8); `Unresolvable` drops
 it with no verdict;
 `StoreAccess` is fatal. On success the share is marked `BlockValid`
-(`:855`) and promotion is attempted (`:871`, section 8.3).
+(`:937`) and promotion is attempted (`:953`, section 8.3).
 
 #### 7.4.1 Prevouts fixed by the share
 
@@ -681,14 +686,14 @@ candidate above it leave the candidate chain, which is rebuilt from its
 parent through the best remaining child, never the invalid share
 (`lib/store/organise/candidate.rs:1430`,
 `reorg_candidate_after_invalidation`). The confirmed chain is then advanced
-onto the rebuilt chain (`lib/node/organise_worker.rs:467`).
+onto the rebuilt chain (`lib/node/organise_worker.rs:479`).
 
 Effect on other shares:
 
 | Share | Effect | Source |
 |---|---|---|
 | The invalid share, delivered again | Dropped by R1 and by the validation worker's verdict check. | `block_receiver.rs:886`; `validation_worker.rs:432` |
-| Its descendants | Not marked Invalid. Never validated to `BlockValid` (parent gate drops them), never candidates (a reorg through an Invalid share is refused, and the forward walk cannot pass it), never relayed by this node. They stay `HeaderValid`. | `organise_worker.rs:537`; `organise_header.rs:206`; `block_receiver.rs:666` `should_relay` |
+| Its descendants | Not marked Invalid. Never validated to `BlockValid` (parent gate drops them), never candidates (a reorg through an Invalid share is refused, and the forward walk cannot pass it), never relayed by this node. They stay `HeaderValid`. | `organise_worker.rs:555`; `organise_header.rs:206`; `block_receiver.rs:666` `should_relay` |
 | Shares naming it as an uncle | Unaffected. The uncle rules never read the uncle's status, and the window credits it. | `mod.rs:1176`; [share-processing-pipeline.md](../../architecture/share-processing-pipeline.md), "Uncle selection vs uncle acceptance" |
 | Weak shares mined on it, and shares carrying them | Unaffected: the weak share rules never read the parent's status (section 7.2.1). The reference node neither pools nor carries such a weak share (node policy), and fetches the share by hash when it holds a carrier of one and lacks its body. | `weak_share_worker.rs:387` `parent_height`; `weak_pool.rs:986` `select_for_share`; `block_receiver.rs:690` `request_missing_weak_parents` |
 | Confirmed shares | Never marked Invalid. | `share_store.rs:712` |

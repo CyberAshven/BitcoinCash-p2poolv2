@@ -15,6 +15,7 @@ use crate::test_utils::{TestShareBlockBuilder, test_weak_share_on};
 use bitcoin::hashes::Hash;
 use p2poolv2_wallet::share_owner::ShareOwner;
 use std::collections::HashMap;
+use tokio::sync::mpsc;
 
 /// Create a notify channel for tests, returning the sender and receiver.
 fn create_test_notify_channel() -> (NotifySender, NotifyReceiver) {
@@ -3982,4 +3983,499 @@ async fn test_startup_runs_confirmation_pass() {
     //* No event is ever sent: the channel closes straight away.
     drop(organise_tx);
     worker.run().await.expect("run");
+}
+
+/// A stranded run longer than one window is seeded window by window: the next
+/// one follows once every block of the last is BlockValid. Seeded only at
+/// startup, a node restarted deep in a sync confirmed one window and stopped,
+/// as the re-drive from above never got down to the confirmed tip.
+#[tokio::test]
+async fn test_next_window_is_seeded_once_the_last_one_is_validated() {
+    let first_window: Vec<BlockHash> = (0..REVALIDATION_WINDOW)
+        .map(|index| BlockHash::hash(&index.to_le_bytes()))
+        .collect();
+    let above_window = BlockHash::hash(b"above the first window");
+    let duplicate = TestShareBlockBuilder::new().nonce(0xe9695791).build();
+
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    //* New work is not under test: no mining base, so no NewNotify.
+    mock_chain_handle
+        .expect_get_mining_base()
+        .returning(|| Err(StoreError::NotFound("not under test".to_string())));
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(None));
+    mock_chain_handle
+        .expect_organise_block()
+        .returning(|| Ok(None));
+    let mut scans = vec![vec![above_window], first_window.clone()];
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .returning(move |_, _| Ok(scans.pop().unwrap()));
+    //* The window is validated but not confirmed yet, as on a fork that does
+    //* not outweigh the confirmed chain. The event only wakes the worker.
+    mock_chain_handle.expect_has_status().returning(|_, _| true);
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .returning(|_| {
+            Ok(parent_metadata(
+                Status::BlockValid,
+                ChainMembership::Candidate,
+            ))
+        });
+
+    let (organise_tx, organise_rx) = create_organise_channel();
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let (validation_tx, mut validation_rx) = create_validation_channel();
+    let worker = OrganiseWorker::new(
+        organise_rx,
+        validation_tx,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+
+    organise_tx
+        .send(OrganiseEvent::Block {
+            share_block: duplicate,
+            content_validated: true,
+        })
+        .await
+        .unwrap();
+    drop(organise_tx);
+    worker.run().await.expect("run");
+
+    let mut seeded = Vec::with_capacity(REVALIDATION_WINDOW + 1);
+    while let Ok(ValidationEvent::ValidateBlockHash(blockhash)) = validation_rx.try_recv() {
+        seeded.push(blockhash);
+    }
+    assert_eq!(seeded[..REVALIDATION_WINDOW], first_window);
+    assert_eq!(
+        seeded[REVALIDATION_WINDOW..],
+        [above_window],
+        "the run above the first window must be seeded too"
+    );
+}
+
+/// A full window is remembered lowest block first: the next window waits for
+/// its front, and what arrives above its back stays in the store.
+#[tokio::test]
+async fn test_full_window_is_remembered_lowest_block_first() {
+    let full_window: Vec<BlockHash> = (0..REVALIDATION_WINDOW)
+        .map(|index| BlockHash::hash(&index.to_le_bytes()))
+        .collect();
+    let scanned = full_window.clone();
+
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(None));
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .returning(move |_, _| Ok(scanned.clone()));
+
+    let (_organise_tx, organise_rx) = create_organise_channel();
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let (validation_tx, _validation_rx) = create_validation_channel();
+    let mut worker = OrganiseWorker::new(
+        organise_rx,
+        validation_tx,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+
+    worker.seed_revalidation().unwrap();
+
+    assert_eq!(worker.revalidation_window, full_window);
+}
+
+/// While one block of the window has no verdict yet, further events neither
+/// scan the store again nor send a block twice.
+#[tokio::test]
+async fn test_waiting_block_holds_back_the_next_window() {
+    let validated = BlockHash::hash(b"validated");
+    let waiting = BlockHash::hash(b"waiting");
+
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .withf(move |blockhash| *blockhash == validated)
+        .returning(|_| {
+            Ok(parent_metadata(
+                Status::BlockValid,
+                ChainMembership::Confirmed,
+            ))
+        });
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .withf(move |blockhash| *blockhash == waiting)
+        .returning(|_| {
+            Ok(parent_metadata(
+                Status::HeaderValid,
+                ChainMembership::Candidate,
+            ))
+        });
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .never();
+
+    let (_organise_tx, organise_rx) = create_organise_channel();
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let (validation_tx, mut validation_rx) = create_validation_channel();
+    let mut worker = OrganiseWorker::new(
+        organise_rx,
+        validation_tx,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+    worker.revalidation_window.extend([validated, waiting]);
+
+    worker.continue_revalidation().unwrap();
+    worker.continue_revalidation().unwrap();
+
+    assert_eq!(worker.revalidation_window, [waiting]);
+    assert!(validation_rx.try_recv().is_err(), "nothing may be sent");
+}
+
+/// Blocks that left the candidate chain, by a reorg or because a block below
+/// them is Invalid, may never get a verdict, so the next window does not wait
+/// for them.
+#[tokio::test]
+async fn test_next_window_does_not_wait_for_blocks_off_the_candidate_chain() {
+    let reorged_out = BlockHash::hash(b"reorged out");
+    let on_new_branch = BlockHash::hash(b"on the new branch");
+
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .returning(|_| Ok(parent_metadata(Status::HeaderValid, ChainMembership::None)));
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(None));
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .times(1)
+        .returning(move |_, _| Ok(vec![on_new_branch]));
+
+    let (_organise_tx, organise_rx) = create_organise_channel();
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let (validation_tx, mut validation_rx) = create_validation_channel();
+    let mut worker = OrganiseWorker::new(
+        organise_rx,
+        validation_tx,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+    worker.revalidation_window.push_back(reorged_out);
+
+    worker.continue_revalidation().unwrap();
+
+    assert!(matches!(
+        validation_rx.try_recv(),
+        Ok(ValidationEvent::ValidateBlockHash(blockhash)) if blockhash == on_new_branch
+    ));
+}
+
+/// The next window waits until the validation channel has room for a whole one.
+#[tokio::test]
+async fn test_next_window_waits_for_room_in_the_validation_channel() {
+    let validated = BlockHash::hash(b"validated");
+    let queued = BlockHash::hash(b"queued");
+    let next = BlockHash::hash(b"next");
+
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .returning(|_| {
+            Ok(parent_metadata(
+                Status::BlockValid,
+                ChainMembership::Confirmed,
+            ))
+        });
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Ok(None));
+    mock_chain_handle
+        .expect_get_candidate_blocks_needing_validation()
+        .times(1)
+        .returning(move |_, _| Ok(vec![next]));
+
+    let (_organise_tx, organise_rx) = create_organise_channel();
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let (validation_tx, mut validation_rx) = mpsc::channel(REVALIDATION_WINDOW);
+    validation_tx
+        .try_send(ValidationEvent::ValidateBlockHash(queued))
+        .unwrap();
+    let mut worker = OrganiseWorker::new(
+        organise_rx,
+        validation_tx,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+    worker.revalidation_window.push_back(validated);
+
+    worker.continue_revalidation().unwrap();
+    assert!(matches!(
+        validation_rx.try_recv(),
+        Ok(ValidationEvent::ValidateBlockHash(blockhash)) if blockhash == queued
+    ));
+    assert!(validation_rx.try_recv().is_err(), "one place short");
+
+    worker.continue_revalidation().unwrap();
+    assert!(matches!(
+        validation_rx.try_recv(),
+        Ok(ValidationEvent::ValidateBlockHash(blockhash)) if blockhash == next
+    ));
+}
+
+/// A block whose metadata cannot be read does not hold back the next window:
+/// the scan reads the store again, and a store that is broken is fatal, as at
+/// startup.
+#[tokio::test]
+async fn test_store_read_error_between_windows_is_fatal() {
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .returning(|_| Err(StoreError::Database("simulated read failure".to_string())));
+    mock_chain_handle
+        .expect_get_tip_height()
+        .returning(|| Err(StoreError::Database("simulated read failure".to_string())));
+
+    let (_organise_tx, organise_rx) = create_organise_channel();
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let (validation_tx, _validation_rx) = create_validation_channel();
+    let mut worker = OrganiseWorker::new(
+        organise_rx,
+        validation_tx,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+    worker
+        .revalidation_window
+        .push_back(BlockHash::hash(b"unreadable"));
+
+    assert!(worker.continue_revalidation().is_err());
+}
+
+/// A block arriving above the window is neither buffered, where it would push
+/// out blocks of the window, nor does it re-drive its parent, which would
+/// start one more walk down the run per arrival. It re-drives the window's
+/// lowest block, which may have lacked something that has arrived since.
+#[tokio::test]
+async fn test_block_above_the_window_stays_in_the_store() {
+    let lowest_waiting = BlockHash::hash(b"lowest waiting");
+    let window_top = BlockHash::hash(b"window top");
+    let first_above = TestShareBlockBuilder::new()
+        .nonce(0xe9695791)
+        .prev_share_blockhash(window_top.to_string())
+        .build();
+
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .withf(move |blockhash| *blockhash == window_top)
+        .returning(|_| {
+            Ok(BlockMetadata {
+                expected_height: Some(20),
+                ..parent_metadata(Status::HeaderValid, ChainMembership::Candidate)
+            })
+        });
+    mock_chain_handle
+        .expect_share_block_exists()
+        .returning(|_| true);
+    mock_chain_handle.expect_is_current().returning(|| false);
+
+    let (_organise_tx, organise_rx) = create_organise_channel();
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let (validation_tx, mut validation_rx) = create_validation_channel();
+    let mut worker = OrganiseWorker::new(
+        organise_rx,
+        validation_tx,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+    worker
+        .revalidation_window
+        .extend([lowest_waiting, window_top]);
+
+    let outcome = worker.process_share_block(first_above, true).await.unwrap();
+
+    assert!(matches!(outcome, ProcessOutcome::Buffered));
+    assert_eq!(worker.pending_blocks.len(), 0);
+    assert!(matches!(
+        validation_rx.try_recv(),
+        Ok(ValidationEvent::ValidateBlockHash(blockhash)) if blockhash == lowest_waiting
+    ));
+    assert!(validation_rx.try_recv().is_err(), "one block is re-driven");
+}
+
+/// A block above the window whose parent has no body stored stays in the store
+/// too: nothing above the window takes room in the pending buffer.
+#[tokio::test]
+async fn test_block_above_the_window_without_its_parents_body_stays_in_the_store() {
+    let lowest_waiting = BlockHash::hash(b"lowest waiting");
+    let window_top = BlockHash::hash(b"window top");
+    let parent_without_body = BlockHash::hash(b"parent without a body");
+    let block = TestShareBlockBuilder::new()
+        .nonce(0xe9695791)
+        .prev_share_blockhash(parent_without_body.to_string())
+        .build();
+
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .withf(move |blockhash| *blockhash == window_top)
+        .returning(|_| {
+            Ok(BlockMetadata {
+                expected_height: Some(20),
+                ..parent_metadata(Status::HeaderValid, ChainMembership::Candidate)
+            })
+        });
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .withf(move |blockhash| *blockhash == parent_without_body)
+        .returning(|_| {
+            Ok(BlockMetadata {
+                expected_height: Some(30),
+                ..parent_metadata(Status::HeaderValid, ChainMembership::Candidate)
+            })
+        });
+    mock_chain_handle
+        .expect_share_block_exists()
+        .returning(|_| false);
+    mock_chain_handle.expect_is_current().returning(|| false);
+
+    let (_organise_tx, organise_rx) = create_organise_channel();
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let (validation_tx, mut validation_rx) = create_validation_channel();
+    let mut worker = OrganiseWorker::new(
+        organise_rx,
+        validation_tx,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+    worker
+        .revalidation_window
+        .extend([lowest_waiting, window_top]);
+
+    let outcome = worker.process_share_block(block, true).await.unwrap();
+
+    assert!(matches!(outcome, ProcessOutcome::Buffered));
+    assert_eq!(worker.pending_blocks.len(), 0);
+    assert!(matches!(
+        validation_rx.try_recv(),
+        Ok(ValidationEvent::ValidateBlockHash(blockhash)) if blockhash == lowest_waiting
+    ));
+}
+
+/// A block up to the window's top is still buffered behind its stranded parent,
+/// which is re-driven.
+#[tokio::test]
+async fn test_block_below_the_window_top_is_buffered_behind_its_parent() {
+    let lowest_waiting = BlockHash::hash(b"lowest waiting");
+    let window_top = BlockHash::hash(b"window top");
+    let stranded_parent = BlockHash::hash(b"stranded parent");
+    let block = TestShareBlockBuilder::new()
+        .nonce(0xe9695791)
+        .prev_share_blockhash(stranded_parent.to_string())
+        .build();
+
+    let mut mock_chain_handle = MockChainStoreHandle::new();
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .withf(move |blockhash| *blockhash == window_top)
+        .returning(|_| {
+            Ok(BlockMetadata {
+                expected_height: Some(20),
+                ..parent_metadata(Status::HeaderValid, ChainMembership::Candidate)
+            })
+        });
+    mock_chain_handle
+        .expect_get_block_metadata()
+        .withf(move |blockhash| *blockhash == stranded_parent)
+        .returning(|_| {
+            Ok(BlockMetadata {
+                expected_height: Some(19),
+                ..parent_metadata(Status::HeaderValid, ChainMembership::Candidate)
+            })
+        });
+    mock_chain_handle
+        .expect_share_block_exists()
+        .returning(|_| true);
+    mock_chain_handle.expect_is_current().returning(|| false);
+
+    let (_organise_tx, organise_rx) = create_organise_channel();
+    let monitoring_tx = create_monitoring_event_channel();
+    let (notify_tx, _notify_rx) = create_test_notify_channel();
+    let (validation_tx, mut validation_rx) = create_validation_channel();
+    let mut worker = OrganiseWorker::new(
+        organise_rx,
+        validation_tx,
+        mock_chain_handle,
+        monitoring_tx,
+        notify_tx,
+        create_test_metrics_handle(),
+        create_test_pplns_window(),
+        stub_share_validator_with_success(),
+        create_candidate_changed_signal(),
+    );
+    worker
+        .revalidation_window
+        .extend([lowest_waiting, window_top]);
+
+    let outcome = worker.process_share_block(block, true).await.unwrap();
+
+    assert!(matches!(outcome, ProcessOutcome::Buffered));
+    assert_eq!(worker.pending_blocks.get(&19).map(Vec::len), Some(1));
+    assert!(matches!(
+        validation_rx.try_recv(),
+        Ok(ValidationEvent::ValidateBlockHash(blockhash)) if blockhash == stranded_parent
+    ));
 }
