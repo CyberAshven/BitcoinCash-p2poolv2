@@ -28,7 +28,10 @@
 
 use crate::constants::FIXED_POINT_ONE;
 use crate::sampling::poisson;
-use crate::weak::{Carried, WaitingWeakShares, WeakQueueInputs, WeakQueueOutcome, next_weak_ratio};
+use crate::weak::{
+    Carried, ClassWeakAccum, ClassWeakStats, WaitingWeakShares, WeakClass, WeakQueueInputs,
+    WeakQueueOutcome, class_arrival_summary, next_weak_ratio,
+};
 use p2poolv2_netsim::random::SimulationRandom;
 
 /// What decides a race between two shares on the same parent.
@@ -120,21 +123,27 @@ pub struct RaceOutcome {
     pub replaced_per_share: f64,
 }
 
+/// Weak work carried by a share, in units of minimum-share work, given the
+/// mean work per weak share of carrying and non-carrying nodes.
+fn carried_weak_work(carried: Carried, weak_work: (f64, f64)) -> f64 {
+    carried.carrying as f64 * weak_work.0 + carried.non_carrying as f64 * weak_work.1
+}
+
 /// The winner of a race between two shares on the same parent: true when
 /// `first` wins. A share's chain work is its own work and, when the rule
-/// counts it, its carried weak shares' work at the weak ratio `ratio`
-/// (weak work over the minimum's is `1 / ratio`). Equal work is a coin
-/// toss.
+/// counts it, its carried weak shares' work (`weak_work` holds mean work per
+/// carrying and non-carrying weak share, in units of minimum-share work).
+/// Equal work is a coin toss.
 pub(crate) fn first_wins_race(
     first: (&Racer, Carried),
     second: (&Racer, Carried),
-    ratio: f64,
+    weak_work: (f64, f64),
     fork_choice: ForkChoice,
     random: &mut SimulationRandom,
 ) -> bool {
     let work = |racer: &Racer, carried: Carried| -> f64 {
         let weak = if fork_choice.counts_weak_work() {
-            carried.total() as f64 / ratio
+            carried_weak_work(carried, weak_work)
         } else {
             0.0
         };
@@ -152,9 +161,15 @@ pub(crate) fn first_wins_race(
 /// Whether a tip from a non-carrying node is light: a carrying node's share
 /// at the minimum on the same parent, carrying `honest` weak shares, would
 /// outweigh it.
-pub(crate) fn is_light_tip(tip: &Racer, carried: Carried, honest: Carried, ratio: f64) -> bool {
+pub(crate) fn is_light_tip(
+    tip: &Racer,
+    carried: Carried,
+    honest: Carried,
+    weak_work: (f64, f64),
+) -> bool {
     !tip.on_carrying_node
-        && tip.work_multiple + carried.total() as f64 / ratio < 1.0 + honest.total() as f64 / ratio
+        && tip.work_multiple + carried_weak_work(carried, weak_work)
+            < 1.0 + carried_weak_work(honest, weak_work)
 }
 
 /// A tip carrying nodes are mining a sibling of.
@@ -200,6 +215,8 @@ struct FoundWeak {
 /// The queue and the chain tip as the race queue runs.
 struct RaceQueue<'a> {
     inputs: &'a RaceQueueInputs,
+    classes: Option<&'a [WeakClass]>,
+    class_accum: Option<ClassWeakAccum>,
     cumulative_found: Vec<f64>,
     waiting: WaitingWeakShares,
     tip_ratio: u64,
@@ -210,7 +227,7 @@ struct RaceQueue<'a> {
 }
 
 impl<'a> RaceQueue<'a> {
-    fn new(inputs: &'a RaceQueueInputs) -> Self {
+    fn new(inputs: &'a RaceQueueInputs, classes: Option<&'a [WeakClass]>) -> Self {
         let mut running = 0.0;
         let cumulative_found = inputs
             .racers
@@ -223,6 +240,8 @@ impl<'a> RaceQueue<'a> {
         let racer_count = inputs.racers.len();
         Self {
             inputs,
+            classes,
+            class_accum: classes.map(|cs| ClassWeakAccum::new(cs.len())),
             cumulative_found,
             waiting: WaitingWeakShares::new(inputs.queue.weak_depth),
             tip_ratio: inputs.queue.ratio_max * FIXED_POINT_ONE,
@@ -254,20 +273,38 @@ impl<'a> RaceQueue<'a> {
     }
 
     /// Weak shares found in `interval` periods at weak ratio `ratio`, each
-    /// lost to a stale parent with the settings' chance.
-    fn find_weak(&self, interval: f64, ratio: f64, random: &mut SimulationRandom) -> FoundWeak {
+    /// lost to a stale parent with the settings' chance, plus the mean work per
+    /// weak share for carrying and non-carrying classes.
+    fn find_weak(
+        &self,
+        interval: f64,
+        ratio: f64,
+        random: &mut SimulationRandom,
+    ) -> (FoundWeak, (f64, f64)) {
         let queue = &self.inputs.queue;
         let loss = self.inputs.settings.stale_parent_loss;
-        let per_period = ratio - 1.0;
-        let carrying_mean = per_period * queue.carrying_minimum_shares_per_period * interval;
-        let non_carrying_mean =
-            per_period * queue.non_carrying_minimum_shares_per_period * interval;
-        FoundWeak {
+        let ((carrying_rate, non_carrying_rate), weak_work) = match self.classes {
+            Some(classes) => class_arrival_summary(classes, ratio),
+            None => {
+                let per_period = ratio - 1.0;
+                (
+                    (
+                        per_period * queue.carrying_minimum_shares_per_period,
+                        per_period * queue.non_carrying_minimum_shares_per_period,
+                    ),
+                    (1.0 / ratio, 1.0 / ratio),
+                )
+            }
+        };
+        let carrying_mean = carrying_rate * interval;
+        let non_carrying_mean = non_carrying_rate * interval;
+        let found = FoundWeak {
             carrying: poisson(random, carrying_mean * (1.0 - loss)),
             non_carrying: poisson(random, non_carrying_mean * (1.0 - loss)),
             lost_carrying: poisson(random, carrying_mean * loss),
             lost_non_carrying: poisson(random, non_carrying_mean * loss),
-        }
+        };
+        (found, weak_work)
     }
 
     /// Count the time and the weak shares found in a step.
@@ -279,6 +316,12 @@ impl<'a> RaceQueue<'a> {
             self.tally.found_non_carrying += found.non_carrying + found.lost_non_carrying;
             self.tally.lost_carrying += found.lost_carrying;
             self.tally.lost_non_carrying += found.lost_non_carrying;
+            if let (Some(classes), Some(accum)) = (self.classes, &mut self.class_accum) {
+                classes.iter().enumerate().for_each(|(index, class)| {
+                    let r_c = ratio.min(class.max_ratio).max(1.0);
+                    accum.record(index, interval, r_c);
+                });
+            }
         }
     }
 
@@ -323,7 +366,7 @@ impl<'a> RaceQueue<'a> {
     fn add_share(
         &mut self,
         first: usize,
-        ratio: f64,
+        weak_work: (f64, f64),
         random: &mut SimulationRandom,
     ) -> (usize, Carried) {
         let inputs = self.inputs;
@@ -340,7 +383,7 @@ impl<'a> RaceQueue<'a> {
             let first_won = first_wins_race(
                 (&racers[first], first_carried),
                 (&racers[second], second_carried),
-                ratio,
+                weak_work,
                 settings.fork_choice,
                 random,
             );
@@ -369,7 +412,7 @@ impl<'a> RaceQueue<'a> {
         if settings.fork_choice == ForkChoice::WeakWorkSiblings {
             let mut honest_queue = queue_before_carry.clone();
             let honest = honest_queue.carry_all(cap);
-            if is_light_tip(&racers[winner], carried, honest, ratio) {
+            if is_light_tip(&racers[winner], carried, honest, weak_work) {
                 self.light_tip = Some(LightTip {
                     racer: winner,
                     queue_before_carry,
@@ -386,7 +429,7 @@ impl<'a> RaceQueue<'a> {
     fn step_on_tip(&mut self, random: &mut SimulationRandom) {
         let interval = random.next_exponential(1.0);
         let ratio = self.effective_ratio();
-        let found = self.find_weak(interval, ratio, random);
+        let (found, weak_work) = self.find_weak(interval, ratio, random);
         let inputs = self.inputs;
         let queue = &inputs.queue;
         let child_ratio = next_weak_ratio(
@@ -399,7 +442,7 @@ impl<'a> RaceQueue<'a> {
         self.tally_step(interval, ratio, &found);
         self.tally_expired(expired.0, expired.1);
         let first = self.draw_racer(random);
-        let (_, carried) = self.add_share(first, ratio, random);
+        let (_, carried) = self.add_share(first, weak_work, random);
         self.tip_ratio = child_ratio;
         self.tip_carried = carried.total();
     }
@@ -410,7 +453,7 @@ impl<'a> RaceQueue<'a> {
     fn step_on_light_tip(&mut self, light_tip: LightTip, random: &mut SimulationRandom) {
         let interval = random.next_exponential(1.0);
         let ratio = self.effective_ratio();
-        let found = self.find_weak(interval, ratio, random);
+        let (found, weak_work) = self.find_weak(interval, ratio, random);
         self.tally_step(interval, ratio, &found);
         let next = self.draw_racer(random);
         let cap = self.inputs.queue.weak_cap;
@@ -443,7 +486,7 @@ impl<'a> RaceQueue<'a> {
                 found.carrying
             };
             self.tally_expired(expired.0 + parent_expired, expired.1);
-            let (_, carried) = self.add_share(next, ratio, random);
+            let (_, carried) = self.add_share(next, weak_work, random);
             self.tip_ratio = child_ratio;
             self.tip_carried = carried.total();
         }
@@ -456,7 +499,7 @@ impl<'a> RaceQueue<'a> {
         }
     }
 
-    fn run(mut self, random: &mut SimulationRandom) -> RaceOutcome {
+    fn run(mut self, random: &mut SimulationRandom) -> (RaceOutcome, Option<Vec<ClassWeakStats>>) {
         let inputs = self.inputs;
         let queue = &inputs.queue;
         let total_steps = queue.warmup_shares + queue.shares;
@@ -469,7 +512,11 @@ impl<'a> RaceQueue<'a> {
             }
             step += 1;
         }
-        summarise(&self.tally)
+        let stats = self
+            .class_accum
+            .as_ref()
+            .map(|accum| accum.finish(self.tally.time));
+        (summarise(&self.tally), stats)
     }
 }
 
@@ -529,7 +576,18 @@ fn summarise(tally: &RaceTally) -> RaceOutcome {
 
 /// Run the race queue and report what it settles at.
 pub fn simulate_race_queue(inputs: &RaceQueueInputs, random: &mut SimulationRandom) -> RaceOutcome {
-    RaceQueue::new(inputs).run(random)
+    RaceQueue::new(inputs, None).run(random).0
+}
+
+/// Run the race queue with per-class weak-ratio caps and report both the race
+/// outcome and each class's time-weighted weak-target statistics.
+pub fn simulate_race_queue_with_classes(
+    inputs: &RaceQueueInputs,
+    classes: &[WeakClass],
+    random: &mut SimulationRandom,
+) -> (RaceOutcome, Vec<ClassWeakStats>) {
+    let (outcome, stats) = RaceQueue::new(inputs, Some(classes)).run(random);
+    (outcome, stats.unwrap_or_default())
 }
 
 #[cfg(test)]

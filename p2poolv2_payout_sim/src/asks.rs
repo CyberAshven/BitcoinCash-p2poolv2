@@ -27,7 +27,7 @@ use crate::constants::{
     WEAK_RATIO_ASK_MAX, WEAK_RATIO_MAX, WEAK_RATIO_STEP_DIVISOR,
 };
 use crate::sampling::poisson;
-use crate::weak::{Carried, WaitingWeakShares, WeakQueueOutcome};
+use crate::weak::{Carried, ClassWeakAccum, ClassWeakStats, WaitingWeakShares, WeakQueueOutcome};
 use p2poolv2_netsim::random::SimulationRandom;
 
 /// How the ratio comes down after a share that was not asked and carried
@@ -395,6 +395,122 @@ pub fn simulate_ask_queue(
         full_share_fraction: ratio_or_zero(tally.full_shares as f64, shares),
         asking_fraction: ratio_or_zero(tally.carried_asking as f64, tally.carried as f64),
     }
+}
+
+/// One class of miners at the minimum in the credit-target ask queue.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CreditAskClass {
+    /// Full shares a share period this slice of the class finds.
+    pub minimum_shares_per_period: f64,
+    /// Weak ratio below which this slice's weak shares ask.
+    pub asks_below_ratio: f64,
+    /// Largest weak ratio applied to this slice (`f64::INFINITY` when uncapped).
+    pub max_ratio: f64,
+    /// Index of the owning class in the chain's class slice.
+    pub chain_class_index: usize,
+    /// Fraction of the owning class represented by this slice.
+    pub class_weight: f64,
+}
+
+/// Inputs for the ask queue with per-job credit targets.
+#[derive(Debug, Clone)]
+pub struct CreditAskQueueInputs {
+    /// The slices of classes at the minimum.
+    pub classes: Vec<CreditAskClass>,
+    /// Number of classes in the chain (classes omitted from `classes` get
+    /// default stats).
+    pub chain_class_count: usize,
+    /// The ask rule.
+    pub rule: AskRule,
+    /// `WEAK_DEPTH`.
+    pub weak_depth: usize,
+    /// Weak ratio at which the weak target reaches the chain's ceiling.
+    pub ceiling_ratio: f64,
+    /// Fraction of chain shares from nodes that carry no asking weak share.
+    pub censoring_share_fraction: f64,
+    /// Chain shares to measure over.
+    pub shares: usize,
+    /// Warmup shares run before measuring.
+    pub warmup_shares: usize,
+}
+
+/// Run the ask queue with per-class weak-ratio caps and report both the
+/// aggregate queue outcome and each chain class's time-weighted statistics.
+pub fn simulate_credit_ask_queue(
+    inputs: &CreditAskQueueInputs,
+    random: &mut SimulationRandom,
+) -> (WeakQueueOutcome, Vec<ClassWeakStats>) {
+    let cap = inputs.rule.weak_cap();
+    let mut waiting = WaitingWeakShares::new(inputs.weak_depth);
+    let mut tip_ratio = inputs.rule.genesis_ratio * FIXED_POINT_ONE;
+    let mut tip_carried = 0;
+    let mut tip_asking = 0;
+    let mut tally = Tally::default();
+    let mut accum = ClassWeakAccum::new(inputs.chain_class_count);
+    (0..inputs.warmup_shares + inputs.shares).for_each(|share| {
+        let interval = random.next_exponential(1.0);
+        let ratio = (tip_ratio as f64 / FIXED_POINT_ONE as f64)
+            .min(inputs.ceiling_ratio)
+            .max(1.0);
+        let (found_asking, found_silent) =
+            inputs
+                .classes
+                .iter()
+                .fold((0, 0), |(asking, silent), class| {
+                    let r_c = ratio.min(class.max_ratio).max(1.0);
+                    let found = poisson(
+                        random,
+                        (r_c - 1.0) * class.minimum_shares_per_period * interval,
+                    );
+                    if share >= inputs.warmup_shares {
+                        accum.record(class.chain_class_index, interval * class.class_weight, r_c);
+                    }
+                    if ratio < class.asks_below_ratio.min(inputs.ceiling_ratio) {
+                        (asking + found, silent)
+                    } else {
+                        (asking, silent + found)
+                    }
+                });
+        let child_ratio =
+            next_weak_ratio_with_asks(tip_ratio, tip_carried, tip_asking, &inputs.rule);
+        let (expired_asking, expired_silent) = waiting.deepen(found_asking, found_silent);
+        let censoring = random.next_bool(inputs.censoring_share_fraction);
+        let plan = carry_plan(
+            &waiting.carrying,
+            &waiting.non_carrying,
+            &inputs.rule,
+            censoring,
+        );
+        let carried = take_plan(&mut waiting, &plan);
+        tip_ratio = child_ratio;
+        tip_carried = carried.total();
+        tip_asking = carried.carrying;
+        if share >= inputs.warmup_shares {
+            tally.shares += 1;
+            tally.time += interval;
+            tally.ratio_time += ratio * interval;
+            tally.found += found_asking + found_silent;
+            tally.carried += carried.total();
+            tally.carried_asking += carried.carrying;
+            tally.expired += expired_asking + expired_silent;
+            if carried.total() >= cap {
+                tally.full_shares += 1;
+            }
+        }
+    });
+    let shares = tally.shares as f64;
+    let carried_per_share = ratio_or_zero(tally.carried as f64, shares);
+    let outcome = WeakQueueOutcome {
+        mean_ratio: ratio_or_zero(tally.ratio_time, tally.time).max(1.0),
+        arrivals_per_share: ratio_or_zero(tally.found as f64, shares),
+        carried_per_share,
+        carried_per_carrying_share: carried_per_share,
+        carrying_expired_fraction: ratio_or_zero(tally.expired as f64, tally.found as f64),
+        non_carrying_expired_fraction: 0.0,
+        full_share_fraction: ratio_or_zero(tally.full_shares as f64, shares),
+        asking_fraction: ratio_or_zero(tally.carried_asking as f64, tally.carried as f64),
+    };
+    (outcome, accum.finish(tally.time))
 }
 
 #[cfg(test)]

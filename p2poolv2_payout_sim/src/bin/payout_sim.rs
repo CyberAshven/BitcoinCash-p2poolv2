@@ -32,7 +32,9 @@ struct Cli {
     /// weak-credit, band-cap, weak-constants, includer-cut, levels, period,
     /// attack-minimum, attack-carriers, attack-spam, and study #85's
     /// refusing-races, mixes, arrivals, tiny-pool, floods, draw-steering,
-    /// losses, weak-depth, r-max, selfish-mining and selfish-mdp).
+    /// losses, weak-depth, r-max, selfish-mining, selfish-mdp, ticket,
+    /// ticket-load, credit-target, credit-target-budget,
+    /// credit-target-refusing, and credit-target-weak-depth).
     #[arg(long, default_value = "all")]
     scenario: String,
     /// Months each scenario simulates.
@@ -139,6 +141,9 @@ struct RunArgs {
     /// page, a proposal), with the proposed constants and node default.
     #[arg(long)]
     asks: bool,
+    /// Optional per-job credit target in expected weak shares a month.
+    #[arg(long)]
+    credit_target: Option<f64>,
 }
 
 fn design(argument: DesignArg) -> Design {
@@ -172,6 +177,13 @@ fn scenario_from(arguments: &RunArgs, months: usize, seed: u64) -> Result<Scenar
     ] {
         require_payout_level(level)?;
     }
+    if let Some(target) = arguments.credit_target
+        && (!target.is_finite() || target <= 0.0)
+    {
+        return Err(format!(
+            "credit target must be a finite positive number, got {target}"
+        ));
+    }
     let base = base_scenario(months, seed);
     let mut scenario = Scenario {
         label: "run".to_string(),
@@ -198,6 +210,7 @@ fn scenario_from(arguments: &RunArgs, months: usize, seed: u64) -> Result<Scenar
         non_carrying_fraction: arguments.non_carrying,
         spam_multiple: arguments.spam,
         weak_asks: arguments.asks.then(WeakAsks::default),
+        credit_target_per_month: arguments.credit_target,
         ..base
     };
     scenario.tracked[0].level = arguments.bitaxe_level;
@@ -291,5 +304,38 @@ fn main() -> ExitCode {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credit_target_flag_rejects_non_positive_and_non_finite_values() {
+        let cli_zero = Cli::parse_from(["payout-sim", "run", "--credit-target", "0.0"]);
+        let Some(Command::Run(args_zero)) = cli_zero.command else {
+            panic!("expected run subcommand");
+        };
+        assert!(scenario_from(&args_zero, 1, 1).is_err());
+
+        let cli_neg = Cli::parse_from(["payout-sim", "run", "--credit-target=-1.0"]);
+        let Some(Command::Run(args_neg)) = cli_neg.command else {
+            panic!("expected run subcommand");
+        };
+        assert!(scenario_from(&args_neg, 1, 1).is_err());
+
+        let cli_nan = Cli::parse_from(["payout-sim", "run", "--credit-target", "NaN"]);
+        let Some(Command::Run(args_nan)) = cli_nan.command else {
+            panic!("expected run subcommand");
+        };
+        assert!(scenario_from(&args_nan, 1, 1).is_err());
+
+        let cli_ok = Cli::parse_from(["payout-sim", "run", "--credit-target", "16.0"]);
+        let Some(Command::Run(args_ok)) = cli_ok.command else {
+            panic!("expected run subcommand");
+        };
+        let scenario = scenario_from(&args_ok, 1, 1).expect("valid credit target");
+        assert_eq!(scenario.credit_target_per_month, Some(16.0));
     }
 }
