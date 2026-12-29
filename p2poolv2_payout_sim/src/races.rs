@@ -241,7 +241,7 @@ impl<'a> RaceQueue<'a> {
         Self {
             inputs,
             classes,
-            class_accum: classes.map(|cs| ClassWeakAccum::new(cs.len())),
+            class_accum: classes.map(|classes| ClassWeakAccum::new(classes.len())),
             cumulative_found,
             waiting: WaitingWeakShares::new(inputs.queue.weak_depth),
             tip_ratio: inputs.queue.ratio_max * FIXED_POINT_ONE,
@@ -318,8 +318,8 @@ impl<'a> RaceQueue<'a> {
             self.tally.lost_non_carrying += found.lost_non_carrying;
             if let (Some(classes), Some(accum)) = (self.classes, &mut self.class_accum) {
                 classes.iter().enumerate().for_each(|(index, class)| {
-                    let r_c = ratio.min(class.max_ratio).max(1.0);
-                    accum.record(index, interval, r_c);
+                    let class_ratio = ratio.min(class.max_ratio).max(1.0);
+                    accum.record(index, interval, class_ratio);
                 });
             }
         }

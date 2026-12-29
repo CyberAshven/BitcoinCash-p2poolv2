@@ -1305,17 +1305,22 @@ impl Scenario {
             };
             let raw_non_carrying_bonus =
                 self.includer_cut * carried_by_non_carrying * mean_non_carrying_weak_work;
-            let non_carrying_bonus = if non_carrying_chain_shares > 0.0 {
-                raw_non_carrying_bonus.min(total_cut_paid / non_carrying_chain_shares)
+            let (carrying_bonus, non_carrying_bonus) = if carrying_chain_shares > 0.0 {
+                let non_carrying_bonus = if non_carrying_chain_shares > 0.0 {
+                    raw_non_carrying_bonus.min(total_cut_paid / non_carrying_chain_shares)
+                } else {
+                    0.0
+                };
+                let carrying_cut_received =
+                    (total_cut_paid - non_carrying_chain_shares * non_carrying_bonus).max(0.0);
+                (
+                    carrying_cut_received / carrying_chain_shares,
+                    non_carrying_bonus,
+                )
+            } else if non_carrying_chain_shares > 0.0 {
+                (0.0, total_cut_paid / non_carrying_chain_shares)
             } else {
-                0.0
-            };
-            let carrying_cut_received =
-                (total_cut_paid - non_carrying_chain_shares * non_carrying_bonus).max(0.0);
-            let carrying_bonus = if carrying_chain_shares > 0.0 {
-                carrying_cut_received / carrying_chain_shares
-            } else {
-                0.0
+                (0.0, 0.0)
             };
             (carrying_bonus, non_carrying_bonus)
         } else {

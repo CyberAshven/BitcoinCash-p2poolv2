@@ -457,13 +457,17 @@ pub fn simulate_credit_ask_queue(
                 .classes
                 .iter()
                 .fold((0, 0), |(asking, silent), class| {
-                    let r_c = ratio.min(class.max_ratio).max(1.0);
+                    let class_ratio = ratio.min(class.max_ratio).max(1.0);
                     let found = poisson(
                         random,
-                        (r_c - 1.0) * class.minimum_shares_per_period * interval,
+                        (class_ratio - 1.0) * class.minimum_shares_per_period * interval,
                     );
                     if share >= inputs.warmup_shares {
-                        accum.record(class.chain_class_index, interval * class.class_weight, r_c);
+                        accum.record(
+                            class.chain_class_index,
+                            interval * class.class_weight,
+                            class_ratio,
+                        );
                     }
                     if ratio < class.asks_below_ratio.min(inputs.ceiling_ratio) {
                         (asking + found, silent)

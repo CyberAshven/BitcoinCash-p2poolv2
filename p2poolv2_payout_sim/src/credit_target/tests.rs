@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 use super::*;
-use crate::scenario::WeakCredit;
+use crate::miners::{MinerKind, TrackedMiner};
+use crate::scenario::{Report, WeakCredit};
 use crate::tables::{Table, base_scenario, tracked_with_non_carrying_asic};
 use crate::weak::{
     WeakClass, WeakQueueInputs, simulate_weak_queue, simulate_weak_queue_with_classes,
@@ -40,36 +41,94 @@ fn expected_income_equals_fair_income_with_zero_cut_and_no_stale_shares() {
         ..scale_scenario(&base_scenario(1, 1), 1.0, 0.10)
     });
     let report = scenario.run();
-    report.classes.iter().for_each(|class| {
-        let ratio = class.expected_income_per_month / class.fair_income_per_month;
-        assert!(
-            (ratio - 1.0).abs() < 1e-3,
-            "class {} ratio {ratio}",
-            class.name
-        );
-    });
+    let outliers: Vec<String> = report
+        .classes
+        .iter()
+        .filter_map(|class| {
+            let ratio = class.expected_income_per_month / class.fair_income_per_month;
+            ((ratio - 1.0).abs() >= 1e-3).then(|| format!("{}={ratio}", class.name))
+        })
+        .collect();
+    assert!(outliers.is_empty(), "class income outliers: {outliers:?}");
 }
 
 #[test]
-fn includer_cut_is_conserved_across_refusing_fractions_and_races() {
-    let base = base_scenario(1, 7);
-    [0.0, 0.5, 0.9].into_iter().for_each(|refusing| {
-        let flat = CreditRule::Credit4096.apply(Scenario {
+fn includer_cut_is_conserved_with_zero_refusing_and_races() {
+    let flat = CreditRule::Credit4096.apply(Scenario {
+        mix: MinerMix::HalfIndustrial,
+        pool_fraction: 0.10,
+        non_carrying_fraction: 0.0,
+        includer_cut: 0.01,
+        weak_queue_shares: 50_000,
+        ..scale_scenario(&base_scenario(1, 7), 1.0, 0.10)
+    });
+    assert_cut_conserved(&flat.run());
+
+    let raced = Scenario {
+        share_races: Some(ShareRaces::without_losses(ForkChoice::WeakWorkSiblings)),
+        ..flat
+    };
+    assert_cut_conserved(&raced.run());
+}
+
+#[test]
+fn includer_cut_is_conserved_with_half_refusing_and_races() {
+    let flat = CreditRule::Credit4096.apply(Scenario {
+        mix: MinerMix::HalfIndustrial,
+        pool_fraction: 0.10,
+        non_carrying_fraction: 0.5,
+        includer_cut: 0.01,
+        weak_queue_shares: 50_000,
+        ..scale_scenario(&base_scenario(1, 7), 1.0, 0.10)
+    });
+    assert_cut_conserved(&flat.run());
+
+    let raced = Scenario {
+        share_races: Some(ShareRaces::without_losses(ForkChoice::WeakWorkSiblings)),
+        ..flat
+    };
+    assert_cut_conserved(&raced.run());
+}
+
+#[test]
+fn includer_cut_is_conserved_with_ninety_percent_refusing_and_races() {
+    let flat = CreditRule::Credit4096.apply(Scenario {
+        mix: MinerMix::HalfIndustrial,
+        pool_fraction: 0.10,
+        non_carrying_fraction: 0.9,
+        includer_cut: 0.01,
+        weak_queue_shares: 50_000,
+        ..scale_scenario(&base_scenario(1, 7), 1.0, 0.10)
+    });
+    assert_cut_conserved(&flat.run());
+
+    let raced = Scenario {
+        share_races: Some(ShareRaces::without_losses(ForkChoice::WeakWorkSiblings)),
+        ..flat
+    };
+    assert_cut_conserved(&raced.run());
+}
+
+#[test]
+fn includer_cut_is_conserved_when_all_nodes_are_non_carrying() {
+    let report = CreditRule::Credit4096
+        .apply(Scenario {
             mix: MinerMix::HalfIndustrial,
             pool_fraction: 0.10,
-            non_carrying_fraction: refusing,
+            non_carrying_fraction: 1.0,
             includer_cut: 0.01,
+            tracked: vec![
+                TrackedMiner {
+                    on_carrying_node: false,
+                    ..TrackedMiner::bitaxe()
+                },
+                TrackedMiner::non_carrying_asic(),
+            ],
             weak_queue_shares: 50_000,
-            ..scale_scenario(&base, 1.0, 0.10)
-        });
-        assert_cut_conserved(&flat.run());
-
-        let raced = Scenario {
-            share_races: Some(ShareRaces::without_losses(ForkChoice::WeakWorkSiblings)),
-            ..flat
-        };
-        assert_cut_conserved(&raced.run());
-    });
+            ..scale_scenario(&base_scenario(1, 7), 1.0, 0.10)
+        })
+        .run();
+    assert_cut_conserved(&report);
 }
 
 #[test]
@@ -123,16 +182,30 @@ fn large_miners_produce_no_weak_shares_and_pay_no_cut_under_credit_target() {
         ..scale_scenario(&base_scenario(1, 1), 1.0, 0.10)
     });
     let report = scenario.run();
-    let industrial: Vec<_> = report
+    let industrial_count = report
         .classes
         .iter()
         .filter(|class| class.kind == MinerKind::Industrial)
+        .count();
+    assert!(industrial_count > 0);
+    let violating: Vec<String> = report
+        .classes
+        .iter()
+        .filter(|class| {
+            class.kind == MinerKind::Industrial
+                && (class.weak_rate != 0.0 || class.includer_paid_per_month != 0.0)
+        })
+        .map(|class| {
+            format!(
+                "{}(weak_rate={}, paid={})",
+                class.name, class.weak_rate, class.includer_paid_per_month
+            )
+        })
         .collect();
-    assert!(!industrial.is_empty());
-    industrial.iter().for_each(|class| {
-        assert_eq!(class.weak_rate, 0.0, "class {}", class.name);
-        assert_eq!(class.includer_paid_per_month, 0.0, "class {}", class.name);
-    });
+    assert!(
+        violating.is_empty(),
+        "industrial classes with weak shares or cut: {violating:?}"
+    );
 }
 
 #[test]
@@ -208,43 +281,67 @@ fn all_four_credit_target_tables_are_registered() {
 }
 
 #[test]
-fn lone_refuser_gain_is_zero_at_zero_cut_without_races() {
+fn lone_refuser_gain_is_zero_at_zero_cut_half_industrial_without_races() {
     let base = base_scenario(1, 1);
-    [MinerMix::HalfIndustrial, MinerMix::MostlyIndustrial]
-        .into_iter()
-        .for_each(|mix| {
-            let zero_cut = CreditRule::Credit4096
-                .apply(Scenario {
-                    mix,
-                    pool_fraction: 0.10,
-                    includer_cut: 0.0,
-                    share_races: None,
-                    tracked: tracked_with_non_carrying_asic(),
-                    weak_queue_shares: 50_000,
-                    ..scale_scenario(&base, 1.0, 0.10)
-                })
-                .run();
-            let zero_gain = refusing_asic_gain(&zero_cut, &zero_cut);
-            assert!(
-                zero_gain.abs() < 1e-12,
-                "mix {} zero_gain={zero_gain}",
-                mix.name()
-            );
+    let zero_cut = CreditRule::Credit4096
+        .apply(Scenario {
+            mix: MinerMix::HalfIndustrial,
+            pool_fraction: 0.10,
+            includer_cut: 0.0,
+            share_races: None,
+            tracked: tracked_with_non_carrying_asic(),
+            weak_queue_shares: 50_000,
+            ..scale_scenario(&base, 1.0, 0.10)
+        })
+        .run();
+    let zero_gain = refusing_asic_gain(&zero_cut, &zero_cut);
+    assert!(zero_gain.abs() < 1e-12, "zero_gain={zero_gain}");
 
-            let one_percent = CreditRule::Credit4096
-                .apply(Scenario {
-                    mix,
-                    pool_fraction: 0.10,
-                    includer_cut: 0.01,
-                    share_races: None,
-                    tracked: tracked_with_non_carrying_asic(),
-                    weak_queue_shares: 50_000,
-                    ..scale_scenario(&base, 1.0, 0.10)
-                })
-                .run();
-            let one_gain = refusing_asic_gain(&one_percent, &one_percent);
-            assert!(one_gain < 0.0, "mix {} one_gain={one_gain}", mix.name());
-        });
+    let one_percent = CreditRule::Credit4096
+        .apply(Scenario {
+            mix: MinerMix::HalfIndustrial,
+            pool_fraction: 0.10,
+            includer_cut: 0.01,
+            share_races: None,
+            tracked: tracked_with_non_carrying_asic(),
+            weak_queue_shares: 50_000,
+            ..scale_scenario(&base, 1.0, 0.10)
+        })
+        .run();
+    let one_gain = refusing_asic_gain(&one_percent, &one_percent);
+    assert!(one_gain < 0.0, "one_gain={one_gain}");
+}
+
+#[test]
+fn lone_refuser_gain_is_zero_at_zero_cut_mostly_industrial_without_races() {
+    let base = base_scenario(1, 1);
+    let zero_cut = CreditRule::Credit4096
+        .apply(Scenario {
+            mix: MinerMix::MostlyIndustrial,
+            pool_fraction: 0.10,
+            includer_cut: 0.0,
+            share_races: None,
+            tracked: tracked_with_non_carrying_asic(),
+            weak_queue_shares: 50_000,
+            ..scale_scenario(&base, 1.0, 0.10)
+        })
+        .run();
+    let zero_gain = refusing_asic_gain(&zero_cut, &zero_cut);
+    assert!(zero_gain.abs() < 1e-12, "zero_gain={zero_gain}");
+
+    let one_percent = CreditRule::Credit4096
+        .apply(Scenario {
+            mix: MinerMix::MostlyIndustrial,
+            pool_fraction: 0.10,
+            includer_cut: 0.01,
+            share_races: None,
+            tracked: tracked_with_non_carrying_asic(),
+            weak_queue_shares: 50_000,
+            ..scale_scenario(&base, 1.0, 0.10)
+        })
+        .run();
+    let one_gain = refusing_asic_gain(&one_percent, &one_percent);
+    assert!(one_gain < 0.0, "one_gain={one_gain}");
 }
 
 #[test]
@@ -296,27 +393,35 @@ fn credit_fill_320_conserves_includer_cut() {
 }
 
 #[test]
-fn zipf_10x_30_percent_lone_refuser_loses_includer_cut() {
-    let base = base_scenario(1, 1);
-    [CreditRule::Credit4096, CreditRule::CreditFill320]
-        .into_iter()
-        .for_each(|rule| {
-            let report = rule
-                .apply(Scenario {
-                    mix: MinerMix::Zipf,
-                    includer_cut: 0.01,
-                    share_races: None,
-                    tracked: tracked_with_non_carrying_asic(),
-                    weak_queue_shares: 50_000,
-                    ..scale_scenario(&base, 10.0, 0.30)
-                })
-                .run();
-            let gain = refusing_asic_gain(&report, &report);
-            assert!(
-                gain < -0.002,
-                "rule {} expected loss below -0.2%, got {gain}",
-                rule.name()
-            );
-            assert_cut_conserved(&report);
-        });
+fn zipf_10x_30_percent_lone_refuser_loses_includer_cut_at_ratio_max_4096() {
+    let report = CreditRule::Credit4096
+        .apply(Scenario {
+            mix: MinerMix::Zipf,
+            includer_cut: 0.01,
+            share_races: None,
+            tracked: tracked_with_non_carrying_asic(),
+            weak_queue_shares: 50_000,
+            ..scale_scenario(&base_scenario(1, 1), 10.0, 0.30)
+        })
+        .run();
+    let gain = refusing_asic_gain(&report, &report);
+    assert!(gain < -0.002, "expected loss below -0.2%, got {gain}");
+    assert_cut_conserved(&report);
+}
+
+#[test]
+fn zipf_10x_30_percent_lone_refuser_loses_includer_cut_at_fill_320() {
+    let report = CreditRule::CreditFill320
+        .apply(Scenario {
+            mix: MinerMix::Zipf,
+            includer_cut: 0.01,
+            share_races: None,
+            tracked: tracked_with_non_carrying_asic(),
+            weak_queue_shares: 50_000,
+            ..scale_scenario(&base_scenario(1, 1), 10.0, 0.30)
+        })
+        .run();
+    let gain = refusing_asic_gain(&report, &report);
+    assert!(gain < -0.002, "expected loss below -0.2%, got {gain}");
+    assert_cut_conserved(&report);
 }

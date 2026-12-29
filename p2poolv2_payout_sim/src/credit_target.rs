@@ -5,21 +5,22 @@
 //! Study tables comparing a per-job credit target against today's single
 //! chain-wide weak target (`MAINNET-READY.md`, section 5).
 
+use crate::ask_study::{home_cuts, three_decimals_percent};
 use crate::asks::{AskRule, CapRule, WeakAsks};
 use crate::constants::{
     ASK_WEAK_SHARES_PER_MONTH, MINI_CEILING_DIFFICULTY, WEAK_ASK_DIVISOR, WEAK_FILL, WEAK_FILL_MAX,
     WEAK_RATIO_MAX,
 };
-use crate::miners::{MinerKind, MinerMix};
+use crate::miners::MinerMix;
 use crate::races::ForkChoice;
 use crate::report::{
     expected_ratio, income_ratio, markdown_table, optional, percent, pool_percent, rounded,
     two_decimals,
 };
-use crate::scenario::{Report, Scenario, ShareRaces};
+use crate::scenario::{Scenario, ShareRaces};
 use crate::study::{
-    REFUSING_FRACTIONS, coalition_gain, refusing_asic_gain, run_refusing_groups, scale_scenario,
-    signed_percent, smallest_regular_miner, vs_fair,
+    REFUSING_FRACTIONS, coalition_gain, fork_choice_name, honest_weak_lost, refusing_asic_gain,
+    run_refusing_groups, scale_scenario, signed_percent, smallest_regular_miner, stale_of, vs_fair,
 };
 use crate::tables::{run_scenarios, weak_ratio};
 
@@ -130,57 +131,6 @@ impl CreditRule {
             },
         }
     }
-}
-
-fn three_decimals_percent(fraction: f64) -> String {
-    format!("{:.3}%", fraction * 100.0)
-}
-
-fn home_cuts(report: &Report) -> (f64, f64) {
-    let (fair, paid, received) = report
-        .classes
-        .iter()
-        .filter(|class| class.kind == MinerKind::Home)
-        .fold((0.0, 0.0, 0.0), |(fair, paid, received), class| {
-            (
-                fair + class.fair_income_per_month,
-                paid + class.includer_paid_per_month,
-                received + class.includer_received_per_month,
-            )
-        });
-    (paid / fair, received / fair)
-}
-
-fn honest_weak_lost(report: &Report) -> f64 {
-    let races = report
-        .home_chain()
-        .races
-        .as_ref()
-        .expect("refusing tables run share races");
-    races.queue.carrying_expired_fraction + races.carrying_lost_fraction
-}
-
-fn stale_of(report: &Report, on_carrying_node: bool) -> Option<f64> {
-    let (stale, found) = report
-        .classes
-        .iter()
-        .filter(|class| {
-            class.kind != MinerKind::Tracked && class.on_carrying_node == on_carrying_node
-        })
-        .fold((0.0, 0.0), |(stale, found), class| {
-            (
-                stale + class.found_share_rate * class.stale_rate,
-                found + class.found_share_rate,
-            )
-        });
-    (found > 0.0).then(|| stale / found)
-}
-
-fn fork_choice_name(report: &Report) -> &'static str {
-    report
-        .scenario
-        .share_races
-        .map_or("-", |share_races| share_races.fork_choice.name())
 }
 
 /// Table 1: per-job credit target versus today's single weak target across
@@ -377,7 +327,7 @@ pub fn credit_target_refusing(base: &Scenario) -> String {
             rows.push(vec![
                 pool_percent(scenario.pool_fraction),
                 scenario.mix.name().to_string(),
-                fork_choice_name(report).to_string(),
+                fork_choice_name(report),
                 percent(scenario.includer_cut),
                 percent(scenario.non_carrying_fraction),
                 percent(honest_weak_lost(report)),
@@ -442,7 +392,7 @@ pub fn credit_target_weak_depth(base: &Scenario) -> String {
             let scenario = &report.scenario;
             rows.push(vec![
                 pool_percent(scenario.pool_fraction),
-                fork_choice_name(report).to_string(),
+                fork_choice_name(report),
                 scenario.weak_depth.to_string(),
                 percent(scenario.includer_cut),
                 percent(scenario.non_carrying_fraction),

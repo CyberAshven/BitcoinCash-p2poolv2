@@ -696,20 +696,30 @@ use the adopted asks rule (v4: genesis ratio 32 and cap following asks).
   (`0.821 KB/s`) in `50% industrial`, 1.81 (`0.247 KB/s`) in `medium`, and
   1.38 (`0.212 KB/s`) in `zipf`. The tracked 100 TH/s ASIC drops from
   2,410 to 2,664 weak shares a month to 0, while the Bitaxe stays at 15.1 a
-  month (24.6 payments a month, no empty months).
-- **Asks and `R_MAX`.** Asks are still needed. Without asks, `WEAK_FILL` 32
-  stops `R` at 68 (`50% industrial`), 38 to 262 (`medium`), and 113 to 291
-  (`zipf`) at `x10` to `x100`, so raising `R_MAX` from 256 to 4,096 without
-  asks changes almost nothing and leaves the Bitaxe worse off than
-  `today + asks`. Combining credit targets with asks (`credit + asks`) beats
-  both: at `x10, 10%` (`50% industrial`) it halves bandwidth (`7.65` vs
-  `15.1 KB/s`) at the same Bitaxe credit (15.7 vs 15.5 a month); at
-  `x10, 30%` it delivers 15.2 vs 9.37 weak shares a month (`0.90%` vs
-  `2.10%` empty months) in `50% industrial` and 15.8 vs 9.13 at a fifth of
-  the bandwidth (`5.28` vs `26.8 KB/s`) in `medium`; at `x100, 30%` it gives
-  2 times (`50% industrial`), 7.5 times (`medium`), and 11.3 times (`zipf`)
-  more weak shares for the Bitaxe while staying within `R_ASK_MAX` 4,096
-  (`R` reaches 3,818 in `zipf`).
+  month (24.4 to 24.6 payments a month, no empty months).
+- **Asks and `R_MAX`.** At `x10, 10%`, `medium` (`21.0` weak a share) and
+  `zipf` (`14.2` weak a share) stay below `WEAK_FILL` 32, so `R` hits
+  `R_MAX` (`255` to `256` at `R_MAX` 256, `4,087` to `4,094` at `R_MAX`
+  4,096) and `credit` already beats `today + asks` (`medium`: 15.7 vs 15.5
+  weak shares a month at `1.78` vs `15.0 KB/s`; `zipf`: 15.7 vs 12.5 at
+  `1.24` vs `11.2 KB/s`). Asks are still needed once `WEAK_FILL` 32 binds:
+  at `x10, 10%` in `50% industrial` (`R` 68.5 to 68.6), and in all three
+  mixes at `x10, 30%` (`R` 68.5 to 68.7 in `50% industrial`, `260` in
+  `medium`, and `289` in `zipf` at `R_MAX` 4,096) and `x100` (`R` 65.6 to
+  67.8 in `50% industrial`, `37.6` to `69.2` in `medium`, and `113` to
+  `146` in `zipf`). In those rows raising `R_MAX` alone from 256 to 4,096
+  makes little or no difference (`medium x10 30%` moves `6.87` to `7.22`
+  and `zipf x10 30%` moves `6.92` to `8.02`, with no change where `R` is
+  below 256) and leaves the Bitaxe worse off than `today + asks`.
+  Combining credit targets with asks (`credit + asks`) beats both: at
+  `x10, 10%` (`50% industrial`) it halves bandwidth (`7.65` vs `15.1 KB/s`)
+  at the same Bitaxe credit (15.7 vs 15.5 a month); at `x10, 30%` it
+  delivers 15.2 vs 9.37 weak shares a month (`0.90%` vs `2.10%` empty
+  months) in `50% industrial` and 15.8 vs 9.13 at a fifth of the bandwidth
+  (`5.28` vs `26.8 KB/s`) in `medium`; at `x100, 30%` it gives 2 times
+  (`50% industrial`), 7.5 times (`medium`), and 11.3 times (`zipf`) more
+  weak shares for the Bitaxe while staying within `R_ASK_MAX` 4,096 (`R`
+  reaches 3,818 in `zipf`).
 - **`INCLUDER_CUT` transfer and deterrence.** `credit-target-budget` runs at
   the flat stale rate (matching `includer-cut-budget`), with `R_MAX` 4,096
   and `fill 320` at `x10, 30%`. At a 1% cut, large miners make few or no weak
@@ -717,8 +727,9 @@ use the adopted asks rule (v4: genesis ratio 32 and cap following asks).
   miners: net `-0.473%` to `-0.499%` in `50% industrial`, `-0.852%` to
   `-0.898%` in `90% industrial`, `-0.170%` to `-0.852%` in `medium`, and
   `-0.610%` to `-0.613%` in `zipf`. Slightly higher nephew bonuses on full
-  shares add `+0.1%` to `+0.2%` to the Bitaxe at 0% cut (`1.001` to
-  `1.002`), leaving it at `0.993` to `0.999` of fair at a 1% cut. A lone
+  shares add `+0.1%` to `+0.2%` to the Bitaxe at 0% cut (`1.000` to
+  `1.002`; `1.000` at `x10, 30%, medium` where medium miners also make weak
+  shares), leaving it at `0.993` to `0.999` of fair at a 1% cut. A lone
   refuser loses less than under today's `-0.97%`: `-0.47%` to `-0.50%` in
   `50% industrial`, `-0.09%` to `-0.10%` in `90% industrial`, `-0.09%` to
   `-0.83%` in `medium`, and `-0.19%` to `-0.38%` in `zipf`. Lowering the cut

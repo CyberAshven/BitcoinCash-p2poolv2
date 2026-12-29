@@ -234,11 +234,11 @@ pub struct WeakClass {
 /// Time-weighted weak-target statistics for one class over the measured shares.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClassWeakStats {
-    /// `E[1 / r_c]`: expected credit of a full share in units of minimum-share work.
+    /// `E[1 / class_ratio]`: expected credit of a full share in units of minimum-share work.
     pub mean_inv_ratio: f64,
-    /// `E[r_c - 1]`: expected weak shares found per full share.
+    /// `E[class_ratio - 1]`: expected weak shares found per full share.
     pub mean_weak_per_share: f64,
-    /// `E[(r_c - 1) / r_c]`: expected weak-share work found per full share, in
+    /// `E[(class_ratio - 1) / class_ratio]`: expected weak-share work found per full share, in
     /// units of minimum-share work.
     pub mean_weak_work_per_share: f64,
 }
@@ -302,9 +302,9 @@ impl ClassWeakAccum {
 pub(crate) fn class_arrival_summary(classes: &[WeakClass], ratio: f64) -> ((f64, f64), (f64, f64)) {
     let (mut carry_rate, mut carry_work, mut refuse_rate, mut refuse_work) = (0.0, 0.0, 0.0, 0.0);
     classes.iter().for_each(|class| {
-        let r_c = ratio.min(class.max_ratio).max(1.0);
-        let rate = class.shares_per_period * (r_c - 1.0);
-        let work = class.shares_per_period * (1.0 - 1.0 / r_c);
+        let class_ratio = ratio.min(class.max_ratio).max(1.0);
+        let rate = class.shares_per_period * (class_ratio - 1.0);
+        let work = class.shares_per_period * (1.0 - 1.0 / class_ratio);
         if class.on_carrying_node {
             carry_rate += rate;
             carry_work += work;
@@ -465,8 +465,8 @@ pub fn simulate_weak_queue_with_classes(
                 tally.full_shares += 1;
             }
             classes.iter().enumerate().for_each(|(index, class)| {
-                let r_c = ratio.min(class.max_ratio).max(1.0);
-                accum.record(index, interval, r_c);
+                let class_ratio = ratio.min(class.max_ratio).max(1.0);
+                accum.record(index, interval, class_ratio);
             });
         }
         share += 1;
