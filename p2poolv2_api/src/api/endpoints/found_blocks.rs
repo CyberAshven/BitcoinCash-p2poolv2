@@ -53,7 +53,7 @@ pub struct FoundBlockSummaryQuery {
     pub num: Option<u32>,
     /// Number of newest rows to skip.
     pub offset: Option<u32>,
-    /// Seconds around now for the chart points and tag counts. Without it,
+    /// Seconds before now for the chart points and tag counts. Without it,
     /// `window` is omitted from the response.
     pub window: Option<u64>,
 }

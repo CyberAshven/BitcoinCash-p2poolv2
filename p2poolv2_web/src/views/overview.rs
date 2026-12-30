@@ -317,6 +317,13 @@ fn loaded_optional<T: 'static, R>(
     })
 }
 
+/// Whether an optional resource still waits for its first answer: a chart
+/// tab holds nothing while it is hidden, so it is empty for a moment after
+/// a switch. An answer that failed is an answer.
+fn awaits_answer<T>(value: Option<&Option<T>>) -> bool {
+    !matches!(value, Some(Some(_)))
+}
+
 /// A resource's error, once it failed.
 fn failure<T: 'static>(resource: &LocalResource<Result<T, String>>) -> Option<String> {
     resource.with(|value| match value {
@@ -695,12 +702,31 @@ pub fn OverviewPage() -> impl IntoView {
             }
         })
         .collect_view();
+    // Only a node that answered without data is still collecting; before
+    // the visible tab's first answer the chart says that it loads.
+    let chart_loading = Memo::new(move |_| match chart_tab.get() {
+        "blocks" => chart_summary.with(|value| awaits_answer(value.as_ref())),
+        "sharechain" => sharechain.with(|value| awaits_answer(value.as_ref())),
+        _ => hashrate.with(|value| awaits_answer(value.as_ref())),
+    });
     let chart = move || {
         let seconds = window.get();
         let label = WINDOWS
             .iter()
             .find(|(window_seconds, ..)| *window_seconds == seconds)
             .map_or(WINDOWS[0].3, |(.., label)| label);
+        if chart_loading.get() {
+            // The donut's empty note holds the height that the donut tab
+            // has below its row, so the card does not jump.
+            let note = (chart_tab.get() == "blocks").then(|| view! { <p class="donut-note"></p> });
+            return view! {
+                <div class="chart-wrap" class:donut-row=note.is_some()>
+                    <figure class="chart"><p class="empty">"Loading\u{2026}"</p></figure>
+                </div>
+                {note}
+            }
+            .into_any();
+        }
         // The blocks tab brings its own row and note (the donut's
         // fragment sizes itself), so it returns before the generic
         // wrapper the other two tabs take.
@@ -1320,6 +1346,16 @@ mod tests {
         let capped = capped_history(history);
         assert_eq!(capped.len(), MAX_HISTORY_POINTS);
         assert_eq!(capped[0].time, 5);
+    }
+
+    #[test]
+    fn test_a_chart_tab_loads_until_its_first_answer() {
+        assert!(awaits_answer::<Result<u8, String>>(None));
+        assert!(awaits_answer::<Result<u8, String>>(Some(&None)));
+        assert!(!awaits_answer(Some(&Some(Ok::<u8, String>(1)))));
+        assert!(!awaits_answer(Some(&Some(Err::<u8, String>(
+            "no answer".to_string()
+        )))));
     }
 
     #[test]

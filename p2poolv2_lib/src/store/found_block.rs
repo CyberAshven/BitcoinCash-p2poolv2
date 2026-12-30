@@ -555,7 +555,7 @@ impl Store {
 
     /// Read the data for the found-block summary: every accepted block
     /// newest first with its effort snapshot, plus compact chart points and
-    /// exact coinbase-tag counts inside `window_seconds` around `now`.
+    /// exact coinbase-tag counts of the last `window_seconds` before `now`.
     /// Without a window no coinbase tags are read and both window lists are
     /// empty.
     pub fn get_found_block_summary(
