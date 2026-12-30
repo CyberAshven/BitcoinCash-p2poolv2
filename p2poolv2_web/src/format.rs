@@ -233,8 +233,13 @@ pub fn optional(value: Option<f64>, format: fn(f64) -> String) -> String {
 
 /// Satoshis as BCH, to four decimals, e.g. `3.1250`. Used by the Payouts
 /// card and page for expected payouts and the window's coinbase total;
-/// four places read as a payout and keep the columns narrow.
+/// four places read as a payout and keep the columns narrow. A smaller
+/// amount than the last place prints `<0.0001`, because `0.0000` would read
+/// as nothing.
 pub fn fmt_bch(sats: f64) -> String {
+    if sats > 0.0 && sats < 10_000.0 {
+        return "<0.0001".to_string();
+    }
     format!("{:.4}", sats / 100_000_000.0)
 }
 
@@ -398,7 +403,10 @@ mod tests {
     #[test]
     fn test_payout_amounts_print_as_bch_to_four_decimals() {
         assert_eq!(fmt_bch(0.0), "0.0000");
-        assert_eq!(fmt_bch(1.0), "0.0000");
+        assert_eq!(fmt_bch(0.4), "<0.0001");
+        assert_eq!(fmt_bch(1.0), "<0.0001");
+        assert_eq!(fmt_bch(9_999.0), "<0.0001");
+        assert_eq!(fmt_bch(10_000.0), "0.0001");
         assert_eq!(fmt_bch(125_000_000.0), "1.2500");
         assert_eq!(fmt_bch(312_500_000.0), "3.1250");
     }
