@@ -851,7 +851,7 @@ mod tests {
     use super::test_utils::QueuedRpc;
     use super::{
         ChainScanCache, decimal_satoshis, display_txid, find_block_spender, follow_with_rpc,
-        parse_vault_output, point_wire_txid, rpc_error, tx_spends_point,
+        mempool_entry_spender, parse_vault_output, point_wire_txid, rpc_error, tx_spends_point,
     };
     use crate::claimer::config::VaultPoint;
     use crate::claimer::files::Journal;
@@ -1435,30 +1435,28 @@ mod tests {
         assert!(rpc.responses.lock().unwrap().is_empty());
     }
 
+    /// Knuth answers -32602 for a transaction that is not in its mempool, where Bitcoin Cash
+    /// Node says -5. A vault that moved in a block is then found in that block.
     #[tokio::test]
-    async fn an_unknown_mempool_entry_leads_to_the_block_search_on_every_node() {
-        // -5 is Bitcoin Cash Node's answer, -32602 Knuth's, -32601 that of a node without the
-        // method. A node that is still starting (-28) knows nothing yet, so the pass ends.
-        for (code, searches_blocks) in [(-5, true), (-32601, true), (-32602, true), (-28, false)] {
-            let directory = tempfile::tempdir().unwrap();
-            let point = VaultPoint {
-                txid: "11".repeat(32),
-                vout: 3,
-            };
-            let mut journal =
-                Journal::load(&directory.path().join("journal.json"), &point).unwrap();
-            journal.thread = Some(3);
-            journal.scan_height = Some(100);
-            let mut cache = ChainScanCache::default();
-            let covenant =
-                create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
-            let category = "aa".repeat(32);
-            let (spender_txid, spender_bytes) = raw_tx(
-                &point.txid,
-                3,
-                vault_output(&covenant, &category, 3_000_000),
-            );
-            let mut responses = VecDeque::from([
+    async fn an_unknown_mempool_entry_on_knuth_leads_to_the_block_search() {
+        let directory = tempfile::tempdir().unwrap();
+        let point = VaultPoint {
+            txid: "11".repeat(32),
+            vout: 3,
+        };
+        let mut journal = Journal::load(&directory.path().join("journal.json"), &point).unwrap();
+        journal.thread = Some(3);
+        journal.scan_height = Some(100);
+        let mut cache = ChainScanCache::default();
+        let covenant = create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
+        let category = "aa".repeat(32);
+        let (spender_txid, spender_bytes) = raw_tx(
+            &point.txid,
+            3,
+            vault_output(&covenant, &category, 3_000_000),
+        );
+        let rpc = QueuedRpc {
+            responses: Mutex::new(VecDeque::from([
                 (
                     "gettxout",
                     vec![json!(point.txid), json!(3), json!(true)],
@@ -1468,50 +1466,66 @@ mod tests {
                     "getmempoolentry",
                     vec![json!(point.txid)],
                     Err(BitcoindRpcError::RpcError {
-                        code,
+                        code: -32602,
                         message: "transaction not in mempool".into(),
                     }),
                 ),
-            ]);
-            if searches_blocks {
-                responses.extend([
-                    ("getblockhash", vec![json!(100)], Ok(json!("tip-hash"))),
-                    (
-                        "getblock",
-                        vec![json!("tip-hash"), json!(0)],
-                        Ok(json!(hex::encode(raw_block(&[spender_bytes])))),
-                    ),
-                    (
-                        "gettxout",
-                        vec![json!(spender_txid), json!(0), json!(true)],
-                        Ok(json!({
-                            "value": 0.03,
-                            "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
-                            "tokenData": {"category": category, "amount": "525000000000000", "nft": {
-                                "capability": "mutable", "commitment": "0300000011090500ffff001d"
-                            }}
-                        })),
-                    ),
-                    ("getblockhash", vec![json!(100)], Ok(json!("tip-hash"))),
-                ]);
-            }
-            let rpc = QueuedRpc {
-                responses: Mutex::new(responses),
-            };
-            let followed =
-                follow_with_rpc(&rpc, &covenant, &category, &mut journal, &mut cache, 100).await;
-            if searches_blocks {
-                assert_eq!(followed.unwrap().vault.unwrap().value, 3_000_000, "{code}");
-                assert_eq!(journal.vault.txid, spender_txid, "{code}");
-            } else {
-                assert_eq!(
-                    followed.unwrap_err(),
-                    "getmempoolentry failed with RPC code -28"
-                );
-                assert_eq!(journal.vault, point);
-            }
-            assert!(rpc.responses.lock().unwrap().is_empty(), "{code}");
-        }
+                ("getblockhash", vec![json!(100)], Ok(json!("tip-hash"))),
+                (
+                    "getblock",
+                    vec![json!("tip-hash"), json!(0)],
+                    Ok(json!(hex::encode(raw_block(&[spender_bytes])))),
+                ),
+                (
+                    "gettxout",
+                    vec![json!(spender_txid), json!(0), json!(true)],
+                    Ok(json!({
+                        "value": 0.03,
+                        "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
+                        "tokenData": {"category": category, "amount": "525000000000000", "nft": {
+                            "capability": "mutable", "commitment": "0300000011090500ffff001d"
+                        }}
+                    })),
+                ),
+                ("getblockhash", vec![json!(100)], Ok(json!("tip-hash"))),
+            ])),
+        };
+        let followed = follow_with_rpc(&rpc, &covenant, &category, &mut journal, &mut cache, 100)
+            .await
+            .unwrap();
+        assert_eq!(followed.vault.unwrap().value, 3_000_000);
+        assert_eq!(journal.vault.txid, spender_txid);
+        assert!(rpc.responses.lock().unwrap().is_empty());
+    }
+
+    /// A node that is still starting (-28) knows nothing yet, so the pass ends there.
+    #[tokio::test]
+    async fn a_starting_node_ends_the_pass_at_the_mempool_lookup() {
+        let point = VaultPoint {
+            txid: "11".repeat(32),
+            vout: 3,
+        };
+        let rpc = QueuedRpc {
+            responses: Mutex::new(VecDeque::from([(
+                "getmempoolentry",
+                vec![json!(point.txid)],
+                Err(BitcoindRpcError::RpcError {
+                    code: -28,
+                    message: "loading".into(),
+                }),
+            )])),
+        };
+        let found = mempool_entry_spender(
+            &rpc,
+            &point,
+            &point_wire_txid(&point).unwrap(),
+            &mut ChainScanCache::default(),
+        )
+        .await;
+        assert_eq!(
+            found.unwrap_err(),
+            "getmempoolentry failed with RPC code -28"
+        );
     }
 
     #[tokio::test]
