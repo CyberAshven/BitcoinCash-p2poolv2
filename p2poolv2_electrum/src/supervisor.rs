@@ -100,7 +100,7 @@ pub(crate) async fn supervise(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_utils::{TestClient, test_config};
+    use crate::test_utils::{TestClient, listening_on, test_config};
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::test_utils::setup_test_chain_store_handle;
     use serde_json::json;
@@ -114,16 +114,6 @@ mod tests {
         initial: Duration::from_millis(10),
         maximum: Duration::from_millis(50),
     };
-
-    /// The address the supervised server listens on, once it does. A test
-    /// connects only then: until the supervisor holds a port, a listener of
-    /// another test may be on it.
-    async fn listening_on(ready_rx: &mut mpsc::UnboundedReceiver<SocketAddr>) -> SocketAddr {
-        timeout(TEST_TIMEOUT, ready_rx.recv())
-            .await
-            .expect("timed out waiting for the Electrum server to listen")
-            .expect("the supervisor ended")
-    }
 
     #[tokio::test]
     async fn restarts_after_bind_failure() {

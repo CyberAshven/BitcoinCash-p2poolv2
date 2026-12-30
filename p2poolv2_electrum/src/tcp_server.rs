@@ -235,7 +235,9 @@ fn log_connection_result(joined: Result<(), JoinError>) {
 mod tests {
     use super::*;
     use crate::connection::MAX_LINE_LENGTH;
-    use crate::test_utils::{TestClient, build_current_test_chain, start_test_server, test_config};
+    use crate::test_utils::{
+        TestClient, build_current_test_chain, listening_on, start_test_server, test_config,
+    };
     use crate::tip::read_tip;
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::test_utils::{free_dual_stack_port, setup_test_chain_store_handle};
@@ -286,11 +288,12 @@ mod tests {
         let shutdown = CancellationToken::new();
         let mut config = test_config();
         config.hostname = "localhost".to_string();
-        config.port = free_dual_stack_port();
         let (ready_tx, mut ready_rx) = mpsc::unbounded_channel();
         let server_shutdown = shutdown.clone();
         let (chain_store_handle, _store_dir) = setup_test_chain_store_handle(false).await;
         let monitoring_event_sender = create_monitoring_event_channel();
+        // Last of all: the port is free for others until the server has it.
+        config.port = free_dual_stack_port();
         let server = tokio::spawn(async move {
             run_server(
                 &config,
@@ -301,7 +304,7 @@ mod tests {
             )
             .await
         });
-        let port = ready_rx.recv().await.unwrap().port();
+        let port = listening_on(&mut ready_rx).await.port();
 
         let mut ipv6_client =
             TestClient::connect(SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port))).await;
@@ -364,7 +367,7 @@ mod tests {
             )
             .await
         });
-        let address = ready_rx.recv().await.unwrap();
+        let address = listening_on(&mut ready_rx).await;
         let mut first = TestClient::connect(address).await;
         assert_eq!(
             first.call(PING).await,

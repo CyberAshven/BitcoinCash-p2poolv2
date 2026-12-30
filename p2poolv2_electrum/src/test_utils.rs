@@ -41,8 +41,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
-/// Bound on every client read, so a broken server fails the test instead
-/// of hanging it.
+/// Bound on every client read and on the wait for a server to listen, so a
+/// broken server fails the test instead of hanging it.
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// In-memory buffer per direction of a duplex test connection.
@@ -124,6 +124,15 @@ pub(crate) fn ping_only_dispatch(method: &str, _params: &Value) -> Result<Value,
     }
 }
 
+/// The address a server listens on, once it does. A test connects only then:
+/// until the server holds a port, a listener of another test may be on it.
+pub(crate) async fn listening_on(ready_rx: &mut mpsc::UnboundedReceiver<SocketAddr>) -> SocketAddr {
+    timeout(READ_TIMEOUT, ready_rx.recv())
+        .await
+        .expect("timed out waiting for the Electrum server to listen")
+        .expect("the server ended before it listened")
+}
+
 /// Spawn `run_server` with `test_config` and wait until it is listening.
 /// The server task owns its monitoring channel, which no test sends on.
 pub(crate) async fn start_test_server(
@@ -143,7 +152,7 @@ pub(crate) async fn start_test_server(
         )
         .await
     });
-    let address = ready_rx.recv().await.unwrap();
+    let address = listening_on(&mut ready_rx).await;
     (address, server)
 }
 
