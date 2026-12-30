@@ -196,6 +196,16 @@ pub(crate) fn commitment_output(commitment_hash: &sha256::Hash) -> TxOut {
     }
 }
 
+/// Whether `output` is a share commitment output: zero value and the exact
+/// 34-byte script `OP_RETURN OP_PUSHBYTES_32 <32 bytes>`.
+pub(crate) fn is_share_commitment_output(output: &TxOut) -> bool {
+    let script = output.script_pubkey.as_bytes();
+    output.value == Amount::ZERO
+        && script.len() == COMMITMENT_SCRIPT_LENGTH
+        && script[0] == OP_RETURN.to_u8()
+        && script[1] == OP_PUSHBYTES_32.to_u8()
+}
+
 /// A zero-value `OP_RETURN` output pushing `padding_length` zero bytes.
 ///
 /// `padding_length` is below `SHA256_BLOCK_SIZE`, so the push is a single

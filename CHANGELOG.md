@@ -21,6 +21,52 @@ consensus is unchanged: the pool's blocks are ordinary Bitcoin Cash blocks.
 `docs/sharechain/rule-history.md` lists every segment, store format and
 genesis re-pin.
 
+### Added
+
+- Per-job credit target simulation tables in `p2poolv2_payout_sim` (part of
+  #374): adds `credit-target`, `credit-target-budget`,
+  `credit-target-refusing`, and `credit-target-weak-depth`, a
+  `--credit-target` option on `payout-sim run`, and `ClassWeakOutcome` so
+  non-carrying shares are counted directly when estimating includer cuts.
+  Compares today's single weak target, adopted asks (v4), and per-job credit
+  targets across miner mixes, scale, `INCLUDER_CUT`, share races, and
+  `WEAK_DEPTH`. No share-chain rule, P2P message, or store format change.
+- Deep share-chain split stop and refused-fork alerts (part of #374): a node
+  that is behind and sees two valid branches splitting more than
+  `max_reorg_depth` below the better tip, where the weaker branch has at least
+  half of the exact 256-bit work accumulated since the split (in either
+  arrival order, unless a configured trusted share sits above the split), stops
+  choosing, withdraws mining work (including `503 Service Unavailable` from
+  `/jd_prepare`), pauses sync retries, and shows height, work, work since the
+  split, and time of both tips in `GET /trusted_share` and an urgent dashboard
+  banner asking for `[network] trusted_share`. A running node refusing a
+  heavier fork below the reorg floor reports the fork in the same banner and
+  JSON field without pausing mining. Header sync stops paging a peer whose
+  branch was refused and asks other connected peers instead, clearing the
+  refusal when that peer disconnects. No share-chain rule, P2P message, or
+  store format change.
+- Trusted share checkpoints on Bitcoin Cash (part of #374): each release can
+  pin a recent confirmed share (`BUILTIN_TRUSTED_SHARE_CHIPNET` is set to
+  chipnet height 73,044), operators can set `[network] trusted_share =
+  "HEIGHT:HASH"`, and both apply during header organisation without skipping
+  validation or marking conflicting shares invalid. Startup stops if an
+  existing store disagrees with a trusted share, logs and banners warn a
+  syncing node when its newest trusted share is older than 14 days,
+  `GET /trusted_share` plus the dashboard overview and help page show a
+  confirmed share at least 8,640 shares below the tip to copy, and the
+  release workflow refuses a built-in share older than 7 days. No
+  share-chain rule, P2P message, or store format change.
+- Unknown pool block watch on Bitcoin Cash (part of #374): inspects recent
+  best-chain blocks (two blocks below the tip, skipping minimum-difficulty
+  blocks on chipnet and scalenet) for the two mandatory pool coinbase outputs
+  (merge-mining v2 commitment in output 0 and 32-byte share commitment in the
+  last output), grouping unknown blocks by their optional coinbase chain line
+  tag (`same_line`, `other_line`, `no_tag`). One unknown block within 14 days
+  of chain time is listed; two or more raise an alarm through logs,
+  `GET /unknown_pool_blocks`, Prometheus metrics (`unknown_pool_blocks_recent`,
+  `unknown_pool_blocks_total`, `unknown_pool_blocks_alarm`), and a dashboard
+  banner. No share-chain rule, P2P message, or store format change.
+
 ### Breaking
 
 - Bitcoin Cash reorg-safe payouts and uncle coinbase verification (flag day,
@@ -267,52 +313,87 @@ genesis re-pin.
 - Pool nodes tell each other about out-of-band transactions, so one handed to
   one node can be mined in the blocks of all of them. A note names the
   transaction, its fee, its size and the last height it may be mined at,
-  signed with a share key that found shares in the last week (60,480 share
-  heights, 100 deep, weak shares and uncles included). An envelope needs no
-  note: its commit in the newest block speaks for the bytes until the next
-  one. A node offers its peers only what it checked itself, and they fetch it
-  in parts on the connection they already have. With `[out_of_band]
-  share_key_path` the node signs the notes of what it is handed with
-  `"announce": "fast"`; `p2poolv2_cli out-of-band sign-note` signs one where
-  the key is kept, for `"note"` in the same request. A key may lose two notes
-  for each weak share's worth of work in the week, and a false claim pauses it
-  for a week. A peer that sends a bad signature, wrong bytes or nothing three
-  times in a row is not listened to about these transactions for a day, while
-  shares go on. `GET /out_of_band` shows the peers, what is queued and offered
-  and the key's allowance. P2P message version 2 (`OutOfBand`, type 18), sent
+  proving a share key that found shares in the last week (60,480 share
+  heights, 100 deep, weak shares and uncles included). A miner's own page
+  signs a ticket line in the wallet that owns their shares, and a node signs
+  for the opt-in relayer role with its own dedicated key: the node holds no
+  miner key and asks for no wallet key export. An envelope needs no note: its commit in
+  the newest block speaks for the bytes until the next one. A node offers its
+  peers only what it checked itself, and they fetch it in parts on the
+  connection they already have. A key may lose two notes for each weak share's
+  worth of work in the week, and a false claim pauses it for a week. A peer
+  that sends a bad signature, wrong bytes or nothing three times in a row is
+  not listened to about these transactions for a day, while shares go on.
+  `GET /out_of_band` shows the peers, what is queued and offered and the
+  relayer key's allowance. P2P message version 2 (`OutOfBand`, type 18), sent
   only to peers that read it: nodes on version 1 keep peering, and no
   share-chain rule changes (porting specification 02 section 6.16 and 08
   section 12a, `sharechain-spec-5`).
 - Another miner can announce an out-of-band transaction, so that the pool does
-  not learn who sent it: `"announce": "private"` on `POST /out_of_band`, or a
-  request signed elsewhere with `out-of-band sign-note --private`. The node
-  checks the transaction, asks one connected miner at a time, drawn by work,
-  and lends that one the bytes; the miner's node checks it too and announces it
-  with its own key. Three miners learn of it at most, and what the request
-  costs falls on the key that asked. Nodes with a share key do this for each
-  other with at most half of their own allowance (`[out_of_band] relay_swap`,
-  on by default). With `relay_price` and `relay_address` a node also announces
+  not learn who sent it: `"announce": "private"` with a wallet signature on
+  `POST /out_of_band`, or a request signed elsewhere with `out-of-band
+  sign-note --private`. The node checks the transaction, asks one connected
+  miner at a time, drawn by work, and lends that one the bytes; the miner's
+  node checks it too and announces it with its dedicated relayer key. Three
+  miners learn of it at most, and what the request costs falls on the key
+  that asked. Announcing for others is an opt-in relayer role with a dedicated
+  key (`[out_of_band] relayer_key_path`, a node-made 32-byte secret key file
+  with mode 600, never a wallet key export or the miner's wallet key; free swaps
+  need `relay_swap` and use at most half of the relayer key's allowance). With
+  `relay_price` and `relay_address` a node also announces
   anyone's transaction that pays that price in one of its outputs
   (`"announce": "paid"`). `GET /out_of_band` shows who announces for others,
   what was sent out and what this node relays and earned.
 - "Get a transaction mined", a page of the dashboard
   (`/dashboard/transaction`) for transactions that nodes do not pass on: paste
-  one, see what it has to pay and how soon the pool usually mines one, and
-  send it through another miner, with the node's own key, through a miner it
-  pays, or as an envelope. A link there tells later what became of it. A form
-  sent from another web page is refused.
+  one, see what it has to pay and how soon the pool usually mines one, sign
+  the ticket line in the miner's wallet, and send it fast, through another
+  miner, through a miner it pays, or as an envelope. The node holds no miner
+  key. A link there tells later what became of it. A form sent from another
+  web page is refused.
+- WizardConnect in Rust on "Get a transaction mined": a "Sign with WizardConnect"
+  button on the operator Fast and Private forms and on the public visitor form
+  starts a server-side WizardConnect session. The node renders the `wiz://`
+  pairing link and QR as Rust HTML with no script, pairs over the WizardConnect
+  Nostr relay, derives addresses from the wallet's `hdwalletv1` xpubs, finds
+  one with share work in the last week, asks the wallet to sign the ticket line
+  with `sign_message_request`, verifies the recovered key, and submits through
+  the existing out-of-band service. Manual copy/paste signing stays as the
+  fallback.
+- WalletConnect HD in Rust on "Get a transaction mined": "Sign with
+  WalletConnect" buttons on the operator Fast and Private forms and on the
+  public visitor form start a server-side WalletConnect v2 session. The node
+  renders the `wc:` pairing URI and QR as Rust HTML with no script, connects to
+  the WalletConnect relay directly (X25519/HKDF session keys,
+  ChaCha20-Poly1305 envelopes, EdDSA relay JWT), reads `bch_getAddresses`, asks
+  `bch_signMessage` for the ticket line, verifies the recovered share key, and
+  submits through the existing out-of-band service. Operator sessions keep the
+  paired session in memory for later tickets, so the QR is not needed again;
+  the relay keeps a request while the wallet is offline. Manual copy/paste
+  signing stays as the fallback.
+- CashConnect v1 (Nostr) in Rust on "Get a transaction mined": "Sign with
+  CashConnect" buttons and `bch-cc-v1:` pairing. The node speaks CashConnect's
+  kind 5001 channel with AES-256-GCM/gzip extended-JSON envelopes and the
+  `sessionProposal`/`sessionCreate` handshake, keeps a paired session in memory
+  for operator tickets, and asks the P2Pool template's `signTicket` action for
+  a BCH Schnorr signature over the ticket line. Ticket signing is not complete
+  on CashConnect v1: the wallet signs template actions with a sandboxed
+  CashConnect key derived from its identity key and the dapp URL, not with the
+  key that owns the P2Pool share address, and v1 has no share-key
+  message-signing request. The node verifies the signature and refuses the
+  ticket with that explanation instead of claiming it was accepted.
 - On a public node (`public_dashboard`) visitors send from that page without a
   login. A miner without a P2Pool node signs a line in the wallet that owns
-  their shares, and the node announces the transaction with its own key, for
-  free (`relay_swap`); someone who does not mine pays the node through an output
+  their shares, and the node announces the transaction with its dedicated
+  relayer key, for free (`relay_swap`); someone who does not mine pays the node through an output
   (`relay_price`), or uses an envelope. The node checks nothing before one of
   these answers for the transaction, and visitors wait in places of their own.
-  On a public node without a login, the API routes that send with the node's
-  own key answer nobody (403).
+  On a public node without a login, the API routes that sign with the node's
+  relayer key answer nobody (403).
 - The nginx role passes requests of up to 3 MB
   (`p2poolv2_nginx_max_body_size`), and no longer adds the API login to
   requests for `/out_of_band`, `/out_of_band/quote` and
-  `/dashboard/transaction`, which send with the node's own mining key.
+  `/dashboard/transaction`, which sign for the operator's miner.
 - What the pool earned with out-of-band transactions, on the dashboard's
   overview, in the web app and in the terminal app. The node keeps in its
   store each of them that it saw mined, and counts those in the pool's blocks.
@@ -1043,6 +1124,14 @@ genesis re-pin.
 
 ### Fixed
 
+- `start_gbt` no longer waits up to the full 10 second poll interval after the
+  node briefly refuses `getblocktemplate` on a new block (for example Knuth
+  answering `-32603` while its connected chain catches up with its headers).
+  Transient template refusals now retry with doubling waits from 500 ms
+  (500 ms, 1 s, 2 s, 4 s) within a 10 second window before falling back to
+  the regular poll interval so a busy or unreachable node is not flooded;
+  work withdrawal after 60 seconds without a template is unchanged. No
+  share-chain rule, message or store change.
 - One failed `getblockheader` call for a new template's parent no longer takes
   mining work away from every miner (#370). The Bitcoin Cash template relay
   now retries learning the parent header up to four times with doubling waits

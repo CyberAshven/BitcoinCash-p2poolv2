@@ -11,11 +11,15 @@
 //! every payload, so no Bitcoin Cash node is needed.
 
 use crate::common;
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use bitcoin::absolute::LockTime;
 use bitcoin::consensus::encode::serialize;
 use bitcoin::hashes::Hash;
 use bitcoin::hex::DisplayHex;
 use bitcoin::script::PushBytesBuf;
+use bitcoin::secp256k1::{Message, Secp256k1, SecretKey};
+use bitcoin::sign_message::{MessageSignature, signed_msg_hash};
 use bitcoin::transaction::Version;
 use bitcoin::{
     Amount, BlockHash, CompactTarget, NetworkKind, OutPoint, PrivateKey, ScriptBuf, Sequence,
@@ -29,7 +33,7 @@ use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
 use p2poolv2_lib::node::actor::NodeHandle;
 use p2poolv2_lib::out_of_band::bar::{BarSettings, Route};
 use p2poolv2_lib::out_of_band::envelope::{Commit, EnvelopeSettings, Note};
-use p2poolv2_lib::out_of_band::note::Claim;
+use p2poolv2_lib::out_of_band::note::{Claim, Purpose, SignedClaim};
 use p2poolv2_lib::out_of_band::notes::book::NotesSettings;
 use p2poolv2_lib::out_of_band::notes::{
     Announce, ErrandState, NotesHandle, NotesNetwork, NotesStatus,
@@ -40,6 +44,7 @@ use p2poolv2_lib::out_of_band::service::{
     Accepted, Fate, News, OutOfBandCmd, OutOfBandHandle, Placed, Quote, Settled, Tip,
 };
 use p2poolv2_lib::out_of_band::shelf::CHUNK_BYTES;
+use p2poolv2_lib::out_of_band::voucher;
 use p2poolv2_lib::out_of_band::work::WORK_DEPTH;
 use p2poolv2_lib::shares::bch_trade::TradeKey;
 use p2poolv2_lib::shares::share_block::ShareBlock;
@@ -276,7 +281,11 @@ impl PoolNode {
     /// the shares of its own key on [`share_chain`].
     pub(crate) async fn wait_until_it_can_announce(&self) {
         self.wait_for("a peer and work of its own", |status| {
-            status.peers == 1 && status.own_key.as_ref().is_some_and(|key| key.worth == 10)
+            status.peers == 1
+                && status
+                    .relayer_key
+                    .as_ref()
+                    .is_some_and(|key| key.worth == 10)
         })
         .await;
     }
@@ -386,6 +395,73 @@ async fn test_a_note_brings_its_payload_from_node_to_node() {
     }
 }
 
+/// A note signed in the miner's wallet travels between nodes, with no wallet
+/// key on either node.
+#[test_log::test(tokio::test)]
+async fn test_a_wallet_signed_note_brings_its_payload_from_node_to_node() {
+    let ports = [7921, 7922, 7923];
+    let secret = SecretKey::from_slice(&TRADE_SELLER_SECRET_KEY).unwrap();
+    let wallet = trade_key(TRADE_SELLER_SECRET_KEY);
+    let chain = share_chain(std::slice::from_ref(&wallet));
+    let payload = large_payload();
+    let raw: Vec<Vec<u8>> = payload.transactions().iter().map(serialize).collect();
+    let claim = Claim {
+        id: payload.id(),
+        fee: FEE,
+        size: u32::try_from(payload.size()).unwrap(),
+        expiry: NEXT_HEIGHT + 900,
+    };
+    let line = voucher::ticket_text(BitcoinCashNetwork::Regtest, Purpose::Note, &claim);
+    let digest = signed_msg_hash(&line);
+    let message = Message::from_digest(digest.to_byte_array());
+    let signature = Secp256k1::new().sign_ecdsa_recoverable(&message, &secret);
+    let signature = BASE64_STANDARD.encode(MessageSignature::new(signature, true).serialize());
+    let note = SignedClaim::wallet(
+        claim,
+        Purpose::Note,
+        &signature,
+        BitcoinCashNetwork::Regtest,
+    )
+    .unwrap();
+
+    let mut first = PlayedNode::start(ports[0], &[], &chain, None, Vec::new()).await;
+    let mut second = PlayedNode::start(ports[1], &ports[..1], &chain, None, Vec::new()).await;
+    first
+        .pool
+        .wait_for("the week's work counted", |status| {
+            status.peers == 1 && status.work_counted && status.next_height == NEXT_HEIGHT
+        })
+        .await;
+    let submitted = first
+        .pool
+        .notes
+        .submit(raw, Announce::With(note))
+        .await
+        .unwrap();
+    assert_eq!(submitted.accepted.id, payload.id());
+    assert_eq!(submitted.not_announced, None);
+    assert_eq!(first.next_checked().await.0, payload);
+    let (received, route, received_claim) = second.next_checked().await;
+    assert_eq!(received, payload);
+    assert_eq!(route, Route::Note);
+    assert_eq!(received_claim.unwrap().fee, FEE);
+    second
+        .pool
+        .wait_for("the wallet's payload offered on", |status| status.live == 1)
+        .await;
+    first.pool.stop().await;
+    second
+        .pool
+        .wait_for("the first node gone", |status| status.peers == 0)
+        .await;
+    let mut third = PlayedNode::start(ports[2], &ports[1..2], &chain, None, Vec::new()).await;
+    let (passed_on, route_on, _) = third.next_checked().await;
+    assert_eq!(passed_on, payload);
+    assert_eq!(route_on, Route::Note);
+    second.pool.stop().await;
+    third.pool.stop().await;
+}
+
 #[test_log::test(tokio::test)]
 async fn test_an_envelopes_bytes_travel_from_node_to_node() {
     let payload = large_payload();
@@ -423,13 +499,14 @@ async fn test_another_node_announces_a_private_payload() {
     sender
         .pool
         .wait_for("a node that announces for others", |status| {
-            status.relayers.len() == 1 && status.own_key.as_ref().is_some_and(|key| key.worth > 0)
+            status.relayers.len() == 1
+                && status.relayer_key.as_ref().is_some_and(|key| key.worth > 0)
         })
         .await;
     relayer
         .pool
         .wait_for("both peers and work of its own", |status| {
-            status.peers == 2 && status.own_key.as_ref().is_some_and(|key| key.worth > 0)
+            status.peers == 2 && status.relayer_key.as_ref().is_some_and(|key| key.worth > 0)
         })
         .await;
 

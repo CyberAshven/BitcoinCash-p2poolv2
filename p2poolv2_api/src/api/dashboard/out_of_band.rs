@@ -31,13 +31,15 @@ use axum::routing::get;
 use axum::{Extension, Router};
 use bitcoin::Txid;
 use bitcoin::consensus::serialize;
+use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::out_of_band::bar::Route;
 use p2poolv2_lib::out_of_band::envelope::Note;
+use p2poolv2_lib::out_of_band::note::{Claim, Purpose, SignedClaim};
 use p2poolv2_lib::out_of_band::notes::book::OWN_NOTE_BLOCKS;
 use p2poolv2_lib::out_of_band::notes::{Announce, NotesHandle, NotesStatus, Submitted};
 use p2poolv2_lib::out_of_band::payload::Payload;
 use p2poolv2_lib::out_of_band::rules::DEFAULT_MAX_INPUTS;
-use p2poolv2_lib::out_of_band::service::{Quote, Refused};
+use p2poolv2_lib::out_of_band::service::{OutOfBandHandle, Quote, Refused};
 use p2poolv2_lib::store::mined_payload::PoolIncome;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -46,7 +48,11 @@ use tokio::time::timeout;
 use tower_http::csrf::{CsrfLayer, ProtectionError};
 use tracing::warn;
 
+pub(crate) mod cashconnect;
+pub(crate) mod connector;
 pub(crate) mod visit;
+pub(crate) mod walletconnect;
+pub(crate) mod wizard;
 
 /// The page.
 pub(crate) const PAGE: &str = "/dashboard/transaction";
@@ -62,9 +68,9 @@ const FIGURES_WAIT: Duration = Duration::from_millis(500);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Way {
-    /// Another miner announces it.
+    /// Another miner announces it, against a wallet-signed request.
     Private,
-    /// This node announces it with its share key.
+    /// This node announces it with the miner's wallet-signed ticket.
     Fast,
     /// The miner it pays announces it.
     Paid,
@@ -75,10 +81,10 @@ pub(crate) enum Way {
 }
 
 impl Way {
+    /// The ways that do not sign a ticket in the miner's wallet.
     fn announce(self) -> Option<Announce> {
         match self {
-            Self::Private => Some(Announce::Private),
-            Self::Fast => Some(Announce::Fast),
+            Self::Private | Self::Fast => None,
             Self::Paid => Some(Announce::Paid),
             Self::Envelope => Some(Announce::Envelope),
             Self::Local => None,
@@ -100,6 +106,21 @@ struct Pasted {
     transactions: String,
     /// How to send them; none only checks them.
     way: Option<Way>,
+    /// The wallet signature of the line for [`Way::Fast`].
+    #[serde(default)]
+    signature_fast: String,
+    /// The wallet signature of the line for [`Way::Private`].
+    #[serde(default)]
+    signature_private: String,
+    /// Ask for a WizardConnect wallet signature: `fast` or `private`.
+    #[serde(default)]
+    wizard: Option<String>,
+    /// Ask for a WalletConnect wallet signature: `fast` or `private`.
+    #[serde(default)]
+    walletconnect: Option<String>,
+    /// Ask for a CashConnect wallet signature: `fast` or `private`.
+    #[serde(default)]
+    cashconnect: Option<String>,
 }
 
 /// What came of the last button pressed.
@@ -112,6 +133,10 @@ pub(crate) enum Outcome {
         way: Option<Way>,
         submitted: Submitted,
     },
+    /// A fast or private send needs the miner's wallet signature, and it was
+    /// missing or malformed. The quote stays on the page so the line can be
+    /// signed and sent again.
+    BadSignature { checked: Checked, reason: String },
     /// No miner can take them, or not now.
     Refused(Refused),
     /// A visitor sent them, and nothing answers for them.
@@ -223,27 +248,122 @@ async fn send(
             return error_page(state, ApiError::BadRequest(rejection.body_text()));
         }
     };
-    let outcome = match &state.out_of_band {
-        Some(out_of_band) => Some(
-            outcome(out_of_band, &pasted)
+    let network = state
+        .app_config
+        .cash_network
+        .map(BitcoinCashNetwork::from_share_network);
+    if let Some(choice) = pasted.cashconnect.as_deref() {
+        let Some(out_of_band) = &state.out_of_band else {
+            return error_page(
+                state,
+                ApiError::BadRequest("The out-of-band service is off on this node.".to_string()),
+            );
+        };
+        let Some(network) = network else {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        };
+        return match cashconnect::start_operator(out_of_band, &pasted.transactions, choice, network)
+            .await
+        {
+            Ok(token) => crate::api::dashboard::connector_redirect(&format!(
+                "/dashboard/transaction/cashconnect/{token}"
+            )),
+            Err(reason) => error_page(state, ApiError::BadRequest(reason)),
+        };
+    }
+    if let Some(choice) = pasted.walletconnect.as_deref() {
+        let Some(out_of_band) = &state.out_of_band else {
+            return error_page(
+                state,
+                ApiError::BadRequest("The out-of-band service is off on this node.".to_string()),
+            );
+        };
+        let Some(network) = network else {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        };
+        return match walletconnect::start_operator(
+            out_of_band,
+            &pasted.transactions,
+            choice,
+            network,
+        )
+        .await
+        {
+            Ok(token) => crate::api::dashboard::connector_redirect(&format!(
+                "/dashboard/transaction/walletconnect/{token}"
+            )),
+            Err(reason) => error_page(state, ApiError::BadRequest(reason)),
+        };
+    }
+    if let Some(choice) = pasted.wizard.as_deref() {
+        let Some(out_of_band) = &state.out_of_band else {
+            return error_page(
+                state,
+                ApiError::BadRequest("The out-of-band service is off on this node.".to_string()),
+            );
+        };
+        let Some(network) = network else {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        };
+        return match wizard::start_operator(out_of_band, &pasted.transactions, choice, network)
+            .await
+        {
+            Ok(token) => crate::api::dashboard::wizard_redirect(&token),
+            Err(reason) => error_page(state, ApiError::BadRequest(reason)),
+        };
+    }
+    let outcome = match (&state.out_of_band, network) {
+        (Some(out_of_band), Some(network)) => Some(
+            outcome(out_of_band, &pasted, network)
                 .await
                 .unwrap_or_else(Outcome::Refused),
         ),
-        None => None,
+        (Some(_), None) => {
+            return error_page(
+                state,
+                ApiError::BadRequest("This node has no Bitcoin Cash network set.".to_string()),
+            );
+        }
+        (None, _) => None,
     };
-    let transactions = match outcome {
-        Some(Outcome::Sent { .. }) => String::new(),
-        _ => pasted.transactions,
-    };
+    let is_sent = matches!(outcome, Some(Outcome::Sent { .. }));
+    let keep_signatures = matches!(outcome, Some(Outcome::BadSignature { .. }));
     let filled = Filled {
-        transactions,
+        transactions: if is_sent {
+            String::new()
+        } else {
+            pasted.transactions
+        },
         voucher: None,
+        fast_signature: if keep_signatures {
+            pasted.signature_fast
+        } else {
+            String::new()
+        },
+        private_signature: if keep_signatures {
+            pasted.signature_private
+        } else {
+            String::new()
+        },
     };
     answer(&dashboard, &web, true, filled, outcome).await
 }
 
 /// What the service says to `pasted`.
-async fn outcome(out_of_band: &OutOfBand, pasted: &Pasted) -> Result<Outcome, Refused> {
+async fn outcome(
+    out_of_band: &OutOfBand,
+    pasted: &Pasted,
+    network: BitcoinCashNetwork,
+) -> Result<Outcome, Refused> {
     let OutOfBand { service, notes, .. } = out_of_band;
     let payload = read_pasted(&pasted.transactions)?;
     let Some(way) = pasted.way else {
@@ -255,6 +375,9 @@ async fn outcome(out_of_band: &OutOfBand, pasted: &Pasted) -> Result<Outcome, Re
             quote,
         }));
     };
+    if matches!(way, Way::Fast | Way::Private) {
+        return signed_out(service, notes, &payload, pasted, way, network).await;
+    }
     let submitted = match way.announce() {
         Some(announce) => notes.submit(raw(&payload), announce).await?,
         None => Submitted {
@@ -262,6 +385,61 @@ async fn outcome(out_of_band: &OutOfBand, pasted: &Pasted) -> Result<Outcome, Re
             not_announced: None,
         },
     };
+    Ok(Outcome::Sent {
+        way: Some(way),
+        submitted,
+    })
+}
+
+/// Send a transaction with the ticket its miner signed in their wallet: a
+/// note for [`Way::Fast`], or a request for another miner for [`Way::Private`].
+async fn signed_out(
+    service: &OutOfBandHandle,
+    notes: &NotesHandle,
+    payload: &Payload,
+    pasted: &Pasted,
+    way: Way,
+    network: BitcoinCashNetwork,
+) -> Result<Outcome, Refused> {
+    let status = notes.status().await.ok_or_else(|| Refused::NoVerdict {
+        reason: "the out-of-band service has stopped".to_string(),
+        kept: false,
+    })?;
+    if status.next_height == 0 {
+        return Err(Refused::NoVerdict {
+            reason: "there is no template yet".to_string(),
+            kept: false,
+        });
+    }
+    let quote = service.quote(payload.clone()).await?;
+    let commit = commit_at(payload, status.next_height);
+    let checked = Checked {
+        quote: quote.clone(),
+        commit: Some(commit),
+        pays_a_miner: pays_a_miner(payload, &status),
+    };
+    let claim = Claim {
+        id: payload.id(),
+        fee: quote.fee,
+        size: u32::try_from(quote.size).unwrap_or(u32::MAX),
+        expiry: commit.expiry,
+    };
+    let (purpose, signature) = match way {
+        Way::Fast => (Purpose::Note, pasted.signature_fast.trim()),
+        Way::Private => (Purpose::Swap, pasted.signature_private.trim()),
+        _ => unreachable!("only fast and private sign a ticket"),
+    };
+    if signature.is_empty() {
+        return Ok(Outcome::BadSignature {
+            checked,
+            reason: "the signature is missing".to_string(),
+        });
+    }
+    let note = match SignedClaim::wallet(claim, purpose, signature, network) {
+        Ok(note) => note,
+        Err(reason) => return Ok(Outcome::BadSignature { checked, reason }),
+    };
+    let submitted = notes.submit(raw(payload), Announce::With(note)).await?;
     Ok(Outcome::Sent {
         way: Some(way),
         submitted,
@@ -321,6 +499,10 @@ async fn answer(
     } else {
         Reader::Visitor(visit::terms(state).await)
     };
+    let network = state
+        .app_config
+        .cash_network
+        .map(BitcoinCashNetwork::from_share_network);
     let page = html(pages::out_of_band::transaction(&TransactionView {
         site: site(state),
         pool_block_every: pool_block_every(dashboard).await,
@@ -329,6 +511,7 @@ async fn answer(
             .out_of_band
             .as_ref()
             .map_or(DEFAULT_MAX_INPUTS, |out_of_band| out_of_band.max_inputs),
+        network,
         reader,
         filled,
         outcome,

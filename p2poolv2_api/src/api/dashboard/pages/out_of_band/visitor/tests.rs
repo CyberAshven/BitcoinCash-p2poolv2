@@ -114,10 +114,12 @@ fn view(terms: Option<Terms>, outcome: Option<Outcome>) -> TransactionView {
             ..extra_fees()
         }),
         max_inputs: 500,
+        network: Some(BitcoinCashNetwork::Chipnet),
         reader: Reader::Visitor(terms),
         filled: Filled {
             transactions: "0200".to_string(),
             voucher: None,
+            ..Filled::default()
         },
         outcome,
     }

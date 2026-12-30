@@ -145,6 +145,10 @@ dial_timeout_secs = 10
 # See docs/p2p-network.md.
 # nostr_relays = ["wss://nos.lol", "wss://relay.primal.net", "wss://relay.nostr.net", "wss://relay.snort.social", "wss://nostr.bitcoiner.social", "wss://relay.nostrcheck.me"]
 # nostr_announce = true
+# Optional trusted share hash ("HEIGHT:HASH") from a node run by somebody you
+# trust, not from the node you sync from. Applies alongside the share hash
+# built into the release.
+# trusted_share = "73044:5129d1c56ca9a3364d829a6f6dc9596beef894c0b79ae4077ece6b09cdd704ff"
 
 [store]
 # The directory holding the store also holds the node key and
@@ -274,7 +278,9 @@ sv2_port = 3336
 # Coinbase-Only Job Declaration: the declarator keeps its transactions and
 # broadcasts its own blocks. The share chain pays nothing for a share whose
 # found block never reaches the Bitcoin Cash chain, so every client may use
-# it. false refuses it from every client; Full-Template is always taken.
+# it. Out-of-band transactions held by the node are not in Coinbase-Only
+# blocks; Full-Template clients need the service on their side. false refuses
+# it from every client; Full-Template is always taken.
 # sv2_coinbase_only = true
 # Where block templates come from. Default "rpc": getblocktemplate from the
 # node in [bitcoinrpc]. "rpc_light" asks that node for light templates
@@ -401,9 +407,14 @@ port = 46884
 # Cash consensus allows them but default relay refuses them; this node mines
 # them in its templates for their own fee, which PPLNS splits like any other.
 # On by default on a Bitcoin Cash node with template_source "rpc" or "sv2"; off
-# with "rpc_light". Each is checked by a block proposal, must pay at least its
-# cost to the pool (the bar), and is dropped when the public mempool spends one
-# of its coins: at the next template, or at once with zmqpubrawtx (below). The
+# with "rpc_light". The service inserts held transactions into this node's
+# templates, so standard SV2 jobs carry them. Job Declaration clients build
+# their own template: Coinbase-Only blocks never carry them, and Full-Template
+# clients need the service on their side. A Template Provider's transactions
+# do not make way for a held one. Each is checked by a block proposal, must
+# pay at least its cost to the pool (the bar), and is dropped when the public
+# mempool spends one of its coins: at the next template, or at once with
+# zmqpubrawtx (below). The
 # dashboard takes them on its page "Get a transaction mined" and the API at
 # POST /out_of_band. See docs/out-of-band/. Every value has a default.
 # [out_of_band]
@@ -453,20 +464,32 @@ port = 46884
 # proofs.
 # double_spend_proof_message = "dsproof-beta"
 # The pool's nodes pass these transactions on to each other when a note
-# announces them, signed with a share key that found shares in the last week.
-# This node signs its own notes ("announce": "fast" on the API) with the key in
-# this file, in WIF: the key of the share address your shares are owned by. It
-# can also spend those shares, so let only the node read the file. Without it
-# the node still takes and passes on the pool's transactions.
-# share_key_path = "/etc/p2poolv2/share-key.wif"
-# With a share key, this node also announces transactions for other miners, so
-# that the pool does not learn who sent them ("announce": "private" on their
-# node, or a line signed in their wallet on this node's page when it is public).
-# Only miners with shares can ask, this node checks a transaction before it
-# signs, and others use at most half of what your key may lose in a week.
+# announces them, signed with a wallet ticket or a share key that found shares
+# in the last week. Sending from this node's own page signs the ticket line in
+# the miner's wallet, so the node holds no miner key and needs no wallet key export.
+# Optional. A node operator who chooses to announce for other miners sets this
+# to a file for a dedicated relayer key. On the first start with this path the
+# node makes a new 32-byte secret key there (mode 600) and logs its share
+# address; point a miner's p2p= at that share address so the key owns shares
+# in the last week. An existing file must hold exactly 32 raw bytes, never a
+# wallet key export or other text. It is never the miner's wallet key, payout
+# key or wallet seed;
+# that key can spend the shares of its own share address and signs as that
+# mining identity, so let only the node read the file. The node never sends
+# the key: offers and notes carry only a public key or recovered key hash and
+# a signature. Without it the node announces nothing for other miners; it
+# still takes and passes on the pool's transactions and sends for its operator
+# with a wallet signature.
+# relayer_key_path = "/etc/p2poolv2/relayer.key"
+# With a relayer key, this node announces transactions for other miners, so
+# that the pool does not learn who sent them (a wallet-signed request from
+# their node, or a line signed in their wallet on this node's page when it is
+# public). Only miners with shares can ask, this node checks a transaction
+# before it signs, and others use at most half of what the relayer key may
+# lose in a week.
 # relay_swap = true
 # Announce anyone's transactions that pay this many satoshis to relay_address in
-# their own outputs. 0 is off. A price needs share_key_path and relay_address,
+# their own outputs. 0 is off. A price needs relayer_key_path and relay_address,
 # and is at least the dust limit of that address (546 for most).
 # relay_price = 0
 # relay_address = "bitcoincash:qr..."

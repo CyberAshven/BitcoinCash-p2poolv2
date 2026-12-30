@@ -28,7 +28,7 @@ fn the_share_carrying_more_weak_work_wins_when_weak_work_counts() {
     assert!(!first_wins_race(
         (&refuser, refused),
         (&carrier, carried),
-        35.0,
+        (1.0 / 35.0, 1.0 / 35.0),
         ForkChoice::WeakWork,
         &mut random,
     ));
@@ -54,7 +54,7 @@ fn the_heavier_share_wins_under_share_work_whatever_it_carries() {
     assert!(!first_wins_race(
         (&light, full),
         (&heavy, Carried::default()),
-        35.0,
+        (1.0 / 35.0, 1.0 / 35.0),
         ForkChoice::ShareWork,
         &mut random,
     ));
@@ -81,7 +81,7 @@ fn carried_weak_work_can_outweigh_a_heavier_share_when_it_counts() {
     assert!(first_wins_race(
         (&light, full),
         (&heavy, Carried::default()),
-        35.0,
+        (1.0 / 35.0, 1.0 / 35.0),
         ForkChoice::WeakWork,
         &mut random,
     ));
@@ -113,7 +113,7 @@ fn equal_share_work_is_a_coin_toss_under_share_work() {
             first_wins_race(
                 (&carrier, carried),
                 (&refuser, refused),
-                35.0,
+                (1.0 / 35.0, 1.0 / 35.0),
                 ForkChoice::ShareWork,
                 &mut random,
             )
@@ -140,7 +140,12 @@ fn a_refusing_tip_carrying_less_than_an_honest_share_would_is_light() {
         carrying: 24,
         non_carrying: 10,
     };
-    assert!(is_light_tip(&refuser, refused, honest, 35.0));
+    assert!(is_light_tip(
+        &refuser,
+        refused,
+        honest,
+        (1.0 / 35.0, 1.0 / 35.0)
+    ));
 }
 
 #[test]
@@ -154,7 +159,12 @@ fn a_carrying_nodes_tip_is_never_light() {
         carrying: 34,
         non_carrying: 0,
     };
-    assert!(!is_light_tip(&carrier, Carried::default(), honest, 35.0));
+    assert!(!is_light_tip(
+        &carrier,
+        Carried::default(),
+        honest,
+        (1.0 / 35.0, 1.0 / 35.0)
+    ));
 }
 
 #[test]
@@ -169,7 +179,12 @@ fn a_heavy_refusing_tip_is_not_light() {
         carrying: 34,
         non_carrying: 0,
     };
-    assert!(!is_light_tip(&heavy, Carried::default(), honest, 35.0));
+    assert!(!is_light_tip(
+        &heavy,
+        Carried::default(),
+        honest,
+        (1.0 / 35.0, 1.0 / 35.0)
+    ));
 }
 
 #[test]

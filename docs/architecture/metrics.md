@@ -486,6 +486,18 @@ a Bitcoin Cash share.
   are waste, and a rise in `weak_share_fills_fetched_whole_total` means a
   peer that does not answer.
 
+### Unknown pool blocks (Bitcoin Cash)
+
+Emitted at scrape time from `p2poolv2_lib::node::unknown_pool_blocks::current()`
+when `cash_network` is set (`GET /unknown_pool_blocks` exposes the full JSON
+snapshot and recent block list):
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `unknown_pool_blocks_recent` | gauge | `group` (`same_line`, `other_line`, `no_tag`) | Unknown pool blocks inside the trailing 14 days of BCH chain time |
+| `unknown_pool_blocks_total` | counter | `group` (`same_line`, `other_line`, `no_tag`) | Distinct unknown pool blocks detected since process start |
+| `unknown_pool_blocks_alarm` | gauge | none | `1` when two or more unknown pool blocks appeared within 14 days, else `0` |
+
 ## Planned metrics (later releases)
 
 These are documented here so the design is visible; they are not yet

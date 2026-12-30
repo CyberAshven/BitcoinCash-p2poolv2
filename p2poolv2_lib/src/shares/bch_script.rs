@@ -593,6 +593,9 @@ pub(crate) fn verify_schnorr(
     input_index: usize,
 ) -> Result<(), BchScriptError> {
     let rejected = BchScriptError::SignatureRejected { input_index };
+    if signature.len() != SCHNORR_SIGNATURE_LENGTH {
+        return Err(rejected);
+    }
     let (r_bytes, s_bytes) = signature.split_at(32);
     let r_bytes = FieldBytes::try_from(r_bytes).map_err(|_| rejected.clone())?;
     if bool::from(FieldElement::from_bytes(&r_bytes).is_none()) {

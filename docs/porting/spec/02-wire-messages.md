@@ -557,37 +557,42 @@ another length, or another `offset` than it asked for. A node answers
 `NotFound` for a payload it does not offer, and for an `offset` at or past
 the payload's end (`Shelf::chunk`, `lib/out_of_band/shelf.rs`).
 
-**Signed claim.** What a share key signs to announce a payload
-(`SignedClaim`, `lib/out_of_band/note.rs`):
+**Signed claim.** What a miner's wallet or a node's relayer key signs to
+announce a payload (`SignedClaim`, `lib/out_of_band/note.rs`):
 
 | Offset | Size | Type | Field |
 |---|---|---|---|
-| 0 | 1 | u8 | `version`, 1 |
+| 0 | 1 | u8 | `version`: 1 |
 | 1 | 1 | u8 | `purpose`: 0, a note; 1, a request to another miner to announce the payload with a note of their own |
 | 2 | 32 | Hash | Payload id |
 | 34 | 8 | u64 LE | Claimed fee, in satoshis |
 | 42 | 4 | u32 LE | Claimed size, in bytes |
 | 46 | 4 | u32 LE | Expiry: the last height the payload may be mined at |
-| 50 | 33 or 65 | bytes | The share key's public key, SEC1: 33 bytes when the first is `0x02` or `0x03`, 65 when it is `0x04` |
-| 83 or 115 | 64 | bytes | Signature: Bitcoin Cash Schnorr (the May 2019 upgrade's) over the digest below, with no hash type byte |
+| 50 | 65 | bytes | The signer's message signature of the line below, in Bitcoin's signed-message format, header byte 27 to 34 |
+| 115 | 20 | bytes | HASH160 of the key the signature recovers |
 
-147 or 179 bytes. Another version, an unknown purpose, or a public key that
-starts with another byte is a decoding error, so each claim has one
-encoding. The digest (`Claim::digest`) is a single SHA-256:
+A claim is 135 bytes. Another version, an unknown purpose, or a signature
+header byte outside 27 to 34 is a decoding error.
+
+The signer signs UTF-8 text with the network's name, the purpose's words,
+and every field of the claim:
 
 ```text
-SHA-256( SHA-256(tag) || SHA-256(tag) || genesis || bytes 0 to 49 of the claim )
+P2Pool <network>: my shares vouch for <id>, fee <fee> sat, size <size> bytes, until block <expiry>
+P2Pool <network>: my shares ask another miner to announce <id>, fee <fee> sat, size <size> bytes, until block <expiry>
 ```
 
-`tag` is the ASCII text `p2poolv2/out-of-band/claim`, and `genesis` the hash
-of the share chain's genesis share
-([01](01-transport-and-handshake.md) section 2.3) in internal byte order. A
-claim is thus good on one network only, and is never the signature of a
-transaction. The signer is known by the HASH160 of the public key as
-written, which is the `miner_address` in the headers of the shares it found
-([03](03-share-format.md)).
+The first line is for purpose 0 and the second for purpose 1. The signature
+is over Bitcoin's signed-message hash of that line (`signed_msg_hash`). To
+check it, recover the public key from the signature and the line, take its
+HASH160 as the key's identity, and compare it with the key hash. A signature
+of another line recovers another key, with no work in the share chain. A
+claim carries no key of its own; its signer is the key the signature
+recovers, which must have work in the last week like any other. A miner's
+wallet signs for its own node; a node signs for the opt-in relayer role with
+its own dedicated relayer key, never with the miner's wallet key.
 
-The purpose is inside the signed bytes, so a request is never a note. A
+The purpose is inside the signed line, so a request is never a note. A
 receiver MUST take a claim in `Notes` only with purpose 0 and one in `Swap`
 only with purpose 1.
 
@@ -604,8 +609,8 @@ one against the peer that sent it ([08](08-sync-and-relay.md) section 12a).
 | 8 | u64 LE | With flag 2 only: the price in satoshis, at least 1 |
 | 1 | u8 | With flag 2 only: the length of the locking script the price is paid to |
 | 23, 25 or 35 | bytes | With flag 2 only: that script, one a Bitcoin Cash address stands for: P2SH20, P2PKH or P2SH32. Any other is a decoding error |
-| 33 or 65 | bytes | The share key's public key, as in a claim |
-| 64 | bytes | Signature, as in a claim, over the digest below |
+| 33 or 65 | bytes | The share key's public key, SEC1 |
+| 64 | bytes | Bitcoin Cash Schnorr signature over the digest below |
 
 The digest (`Offer::digest`) covers the libp2p peer id of the node that
 makes the offer (its multihash bytes), so no other node can pass it on as its
@@ -772,13 +777,13 @@ parentheses give the older round-trip test that uses the same inputs.
 | `ack` | `Ack` (`:641`) | `01000000` `2ad16b18` `09` |
 | `out_of_band_get_notes` | `OutOfBand` `GetNotes` | `02000000` `a10d5233` `1200` |
 | `out_of_band_notes_none` | `OutOfBand` `Notes`, none | `03000000` `f7df2229` `120100` |
-| `out_of_band_notes_one` | `OutOfBand` `Notes`, one: the claim `chipnet_note_compressed_key`, below | `96000000` `b77dbcb5` `120101` + the 147 bytes of its `encoded` |
+| `out_of_band_notes_one` | `OutOfBand` `Notes`, one: the claim `chipnet_note`, below | `8a000000` `3954fdf2` `120101` + the 135 bytes of its `encoded` |
 | `out_of_band_inventory_t` | `OutOfBand` `Inventory` `[T]` | `23000000` `e7b64618` `1202014e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 | `out_of_band_get_payload_t_offset_262144` | `OutOfBand` `GetPayload` `T`, offset 262,144 | `26000000` `380f6381` `12034e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d200000400` |
 | `out_of_band_payload_t_offset_262144` | `OutOfBand` `Payload` `T`, size 262,149, offset 262,144, its last 5 bytes `0102030405` | `30000000` `c0fc87bb` `12044e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d20500040000000400050102030405` |
 | `out_of_band_not_found_t` | `OutOfBand` `NotFound` `T` | `22000000` `734b53db` `12054e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 | `out_of_band_offer` | `OutOfBand` `Offer`: `mainnet_offer_for_miners_and_for_pay`, below | `a7000000` `58e98622` `1206` + the 165 bytes of its `encoded` |
-| `out_of_band_swap` | `OutOfBand` `Swap`: the claim `chipnet_request_compressed_key`, below | `95000000` `f3dfbce6` `1207` + the 147 bytes of its `encoded` |
+| `out_of_band_swap` | `OutOfBand` `Swap`: the claim `chipnet_request`, below | `89000000` `c4d4eaf2` `1207` + the 135 bytes of its `encoded` |
 | `out_of_band_relay_t` | `OutOfBand` `Relay` `T`, fee 1,904,695, size 974,144, expiry 332,600 | `32000000` `28616e33` `12084e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d237101d000000000040dd0e0038130500` |
 | `out_of_band_declined_t` | `OutOfBand` `Declined` `T` | `22000000` `9fe3a239` `12094e30df8ee5cf27b01239e4f07d6698605b897c150f8697ce5af9a4d7c28f52d2` |
 
@@ -799,9 +804,9 @@ decoded as protocol version 1.1.0.
 | `share_headers_621_branches` | `04` + CompactSize 621 (`fd6d02`) + 621 empty branches (`00` each) + header count `00` | Branch table above 620 | `test_share_header_batch_decode_rejects_branch_table_over_limit`, `:1031` (620 accepted, `:1045`) |
 | `share_headers_branch_index_outside_table` | `04` `00` `01` `0000`: 0 branches and one header naming branch 0. The decoder reads the branch index before the header, so it refuses the batch before any header byte | Branch index outside the table | `test_share_header_batch_decode_rejects_branch_index_outside_table`, `:1013` |
 | `out_of_band_unknown_kind` | `12ff` | `OutOfBand` kind 255 (section 6.16) | |
-| `out_of_band_257_notes`, `out_of_band_257_ids` | `1201` or `1202` + CompactSize 257 (`fd0101`) + 257 x 147, or 257 x 32, zero bytes | More than 256 notes or ids | |
+| `out_of_band_257_notes`, `out_of_band_257_ids` | `1201` or `1202` + CompactSize 257 (`fd0101`) + 257 x 135, or 257 x 32, zero bytes | More than 256 notes or ids | |
 | `out_of_band_payload_one_byte_over` | `1204` + `T` + size 262,145 + offset 0 + CompactSize 262,145 (`fe01000400`) + 262,145 zero bytes | More than 262,144 payload bytes | |
-| `out_of_band_note_unknown_purpose` | `12010101ff` + 145 zero bytes | Claim purpose 255 | |
+| `out_of_band_note_unknown_purpose` | `12010101ff` + 133 zero bytes | Claim purpose 255 | |
 | (none) | `ShareWithoutPayouts` whose coinbase has outputs, whose share carries weak shares whole, or whose header is not a Bitcoin Cash one | Section 6.15 | `test_share_without_payouts_decode_refuses_malformed_shares`, `:877` |
 
 The `ShareWithoutPayouts` row has no entry in `wire.json`: its bytes contain
@@ -809,11 +814,10 @@ a whole share built by `TestShareBlockBuilder`, as the next paragraph
 explains.
 
 Signed claims and offers (section 6.16) have vectors of their own in
-[out_of_band.json](../vectors/out_of_band.json): three whole claims, two
-notes, with either form of public key and for chipnet and mainnet, and a
-request; two whole offers, without and with a price; and five claims and four
-offers that MUST fail to decode. Each whole one comes with the share key, the
-signed bytes, the digest, the key hash and the signature. The entries are
+[out_of_band.json](../vectors/out_of_band.json): two whole claims, a note and a
+request on chipnet; two whole offers, without and with a price; and five
+claims and four offers that MUST fail to decode. Each whole one comes with the
+signing key, the signed line, the key hash and the signature. The entries are
 asserted by `claim_vector_<name>` and `claim_vector_must_fail_<name>` in
 `lib/out_of_band/note/tests.rs`, and by `offer_vector_<name>` and
 `offer_vector_must_fail_<name>` in `lib/out_of_band/offer/tests.rs`.

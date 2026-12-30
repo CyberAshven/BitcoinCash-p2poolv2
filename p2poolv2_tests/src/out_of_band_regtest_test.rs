@@ -744,7 +744,7 @@ async fn node_regtest_out_of_band_another_node_mines_a_private_transaction() {
             .pool
             .wait_for("a node that announces for others", |status| {
                 status.relayers.len() == 1
-                    && status.own_key.as_ref().is_some_and(|key| key.worth > 0)
+                    && status.relayer_key.as_ref().is_some_and(|key| key.worth > 0)
             })
             .await;
     }
@@ -803,7 +803,7 @@ async fn node_regtest_out_of_band_a_wallets_signature_gets_a_transaction_mined()
     miner.work_on(&next).await;
     host.pool
         .wait_for("a peer and work of its own", |status| {
-            status.peers == 1 && status.own_key.as_ref().is_some_and(|key| key.worth > 0)
+            status.peers == 1 && status.relayer_key.as_ref().is_some_and(|key| key.worth > 0)
         })
         .await;
 

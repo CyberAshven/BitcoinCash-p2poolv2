@@ -656,6 +656,16 @@ impl BitcoindRpcClient {
             .await
     }
 
+    /// The serialized block with `block_hash`, as hex, from `getblock` at
+    /// verbosity `0`. Works on BCHN, BCHD, and Knuth (v1.9.0 and later).
+    pub async fn get_raw_block_hex(&self, block_hash: &str) -> Result<String, BitcoindRpcError> {
+        self.request(
+            "getblock",
+            vec![serde_json::json!(block_hash), serde_json::json!(0)],
+        )
+        .await
+    }
+
     /// Height of the block with `block_hash`, and the size limit BCHN applies
     /// to a block built on it, from a verbose `getblockheader`.
     ///

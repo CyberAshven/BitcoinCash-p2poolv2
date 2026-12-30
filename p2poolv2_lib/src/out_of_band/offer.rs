@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! What a node offers to do for others with its share key: announce their
+//! What a node offers to do for others with its dedicated relayer key: announce their
 //! payloads with notes of its own ([`crate::out_of_band::notes`]).
 //!
 //! A node tells each peer its offer, signed, so that a peer with a payload
@@ -20,7 +20,7 @@
 //! | 1 | the length of the script it is paid to, only with flag 2 |
 //! | 23, 25 or 35 | that locking script, only with flag 2: P2SH, P2PKH or P2SH32 |
 //! | 33 or 65 | the share key's public key, SEC1 |
-//! | 64 | the signature, Bitcoin Cash Schnorr (2019-05-15) |
+//! | 64 | Bitcoin Cash Schnorr signature (2019-05-15), over the digest below |
 //!
 //! The key signs the SHA-256 of: SHA-256 of [`OFFER_TAG`] twice, the share
 //! chain's genesis hash in internal byte order, everything above before the
@@ -76,7 +76,7 @@ impl Price {
     }
 }
 
-/// What a node does for others with its share key.
+/// What a node does for others with its dedicated relayer key.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Offer {
     /// It announces another miner's payload for free, against a request

@@ -15,6 +15,10 @@ mod found_block_rule_regtest_test;
 #[cfg(test)]
 mod found_block_verifier_regtest_test;
 #[cfg(test)]
+mod hidden_fork_attack_regtest_test;
+#[cfg(test)]
+mod hidden_fork_attack_test;
+#[cfg(test)]
 mod missing_input_test;
 #[cfg(test)]
 mod node_swarm_test;
@@ -50,6 +54,8 @@ mod stratum_server_test;
 mod sync_scenarios_test;
 #[cfg(test)]
 mod test_api_server_health_check;
+#[cfg(test)]
+mod unknown_pool_blocks_regtest_test;
 #[cfg(test)]
 mod weak_anchor_prune_depth_test;
 #[cfg(test)]

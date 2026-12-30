@@ -1154,3 +1154,31 @@ fn test_is_invalid_parameter_false_for_initial_download() {
 
     assert!(!error.is_invalid_parameter());
 }
+
+#[tokio::test]
+async fn test_get_raw_block_hex_requests_verbosity_zero() {
+    let mock_server = MockServer::start().await;
+    let block_hash = "00000000000005ffb96d629320b16dda2493995a180bd1f73d44747a35afeedd";
+    let expected_hex = "01000000deadbeef";
+
+    Mock::given(method("POST"))
+        .and(path("/"))
+        .and(body_json(serde_json::json!({
+            "method": "getblock",
+            "params": [block_hash, 0],
+            "id": 0
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "result": expected_hex,
+            "error": null,
+            "id": 0
+        })))
+        .expect(1)
+        .mount(&mock_server)
+        .await;
+
+    let client = BitcoindRpcClient::new(&mock_server.uri(), "p2pool", "p2pool").unwrap();
+    let result = client.get_raw_block_hex(block_hash).await.unwrap();
+
+    assert_eq!(result, expected_hex);
+}

@@ -1,0 +1,2202 @@
+// SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
+//
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+//! CashConnect v1 (Nostr) in Rust.
+//!
+//! The node acts as the dapp: it generates a `bch-cc-v1:` invite, waits for a
+//! CashConnect wallet to send a `sessionProposal` request over a Nostr kind
+//! 5001 channel, answers with the P2Pool template, confirms `sessionCreate`,
+//! and keeps the paired wallet for later tickets. Requests to the wallet are
+//! `executeAction` calls on the P2Pool template's `signTicket` action.
+//!
+//! CashConnect's template actions are signed with a sandboxed CashConnect key
+//! derived by the wallet from its CashConnect identity key and the dapp's URL,
+//! not with the wallet's share key. The node verifies the returned BCH Schnorr
+//! signature over the ticket line, then checks whether that key has share
+//! work; a sandboxed key does not, so ticket signing cannot complete through
+//! CashConnect v1 until the protocol offers a share-key signing request. The
+//! status page says so instead of claiming the ticket was accepted.
+//!
+//! No browser script or browser SDK is involved. The relay connection is
+//! opened only while a ticket waits for a signature, and the wallet can
+//! answer from its relay inbox when the user opens it.
+
+use super::connector::{
+    Connector, Job, JobStatus, Sessions as StatusSessions, chain_id, random_bytes, status_page_for,
+    token, unix_now,
+};
+use super::wizard;
+use super::{FORM, PAGE};
+use crate::api::dashboard::DashboardState;
+use crate::api::endpoints::out_of_band::OutOfBand;
+use aes_gcm::Aes256Gcm;
+use aes_gcm::aead::{Aead, KeyInit};
+use axum::extract::{Path, State};
+use axum::response::Response;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use bitcoin::hashes::{Hash, hash160, sha256};
+use bitcoin::secp256k1::{Parity, PublicKey as SecpPublicKey, SecretKey, XOnlyPublicKey, ecdh};
+use flate2::Compression;
+use flate2::read::GzDecoder;
+use flate2::write::GzEncoder;
+use futures::{SinkExt, StreamExt};
+use nostr::prelude::{Event, EventBuilder, FinalizeEvent, Keys, Kind, PublicKey, Tag, Timestamp};
+use p2poolv2_lib::config::BitcoinCashNetwork;
+use p2poolv2_lib::out_of_band::notes::Submitted;
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::Mutex;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+
+/// The default CashConnect Nostr relay.
+const RELAY_URL: &str = "wss://nostr.infra.cash";
+/// Environment variable that overrides the relay.
+const RELAY_ENV: &str = "P2POOL_CASHCONNECT_RELAY_URL";
+/// The CashConnect v1 invite scheme.
+const PROTOCOL_HANDLER: &str = "bch-cc-v1:";
+/// The stored Nostr event kind CashConnect v1 uses.
+const CHANNEL_KIND: u16 = 5001;
+/// How long a pairing invite stays valid.
+const PAIRING_TTL: u64 = 300;
+/// How long to wait for a wallet to pair.
+const PAIRING_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long to wait for a wallet's action signature.
+const SIGNING_WAIT: Duration = Duration::from_secs(10 * 60);
+/// How long a request and its relay copy stay valid.
+const REQUEST_TTL: u64 = 600;
+/// A saved CashConnect session expires after this many seconds.
+const SESSION_TTL: u64 = 7 * 24 * 60 * 60;
+/// The largest decompressed CashConnect envelope this node accepts.
+const MAX_ENVELOPE_BYTES: u64 = 256 * 1024;
+/// The largest base64 CashConnect envelope this node accepts.
+const MAX_ENVELOPE_CONTENT: usize = 512 * 1024;
+/// The status note shown while waiting for a CashConnect action signature.
+const ACTION_NOTE: &str = "CashConnect signs dapp actions with a sandboxed CashConnect key, not the key that owns your P2Pool share address.";
+/// Why a verified CashConnect signature still cannot claim a ticket.
+const SHARE_KEY_BLOCKER: &str = "CashConnect signed your ticket with its sandboxed CashConnect key, which does not own P2Pool share work. CashConnect v1 has no request to sign with your share key, so this node cannot credit the ticket. Use WalletConnect HD, WizardConnect, or the copy/paste line below.";
+/// The dapp name shown in the wallet's session proposal.
+const DAPP_NAME: &str = "P2Poolv2";
+/// The dapp URL shown in the wallet's session proposal. The wallet uses it to
+/// derive its sandboxed CashConnect key, so it must stay stable.
+const DAPP_URL: &str = "https://github.com/CyberAshven/BitcoinCash-p2poolv2";
+
+/// A wallet paired with this node's CashConnect identity.
+#[derive(Debug, Clone)]
+pub(crate) struct SavedSession {
+    /// The wallet's session Nostr public key, x-only hex.
+    wallet: String,
+    /// The token categories the wallet allowed this session to see.
+    allowed_tokens: Vec<String>,
+    /// When this saved session stops being used.
+    expires: u64,
+}
+
+impl SavedSession {
+    fn new(wallet: String, allowed_tokens: Vec<String>) -> Self {
+        Self {
+            wallet,
+            allowed_tokens,
+            expires: unix_now() + SESSION_TTL,
+        }
+    }
+
+    fn is_usable(&self, now: u64) -> bool {
+        self.expires > now + 60
+            && self.wallet.len() == 64
+            && self.allowed_tokens.iter().all(|token| !token.is_empty())
+    }
+}
+
+/// The sessions and paired wallet for this node's CashConnect connector.
+#[derive(Clone, Default)]
+pub(crate) struct Sessions {
+    jobs: StatusSessions,
+    /// The node's CashConnect identity secret, kept for the life of the node
+    /// so a wallet's saved session keeps working across tickets.
+    identity: Arc<Mutex<Option<String>>>,
+    paired: Arc<Mutex<Option<SavedSession>>>,
+    /// The newest wallet event timestamp already processed for this identity.
+    /// The next subscription starts after it, so stored relay events cannot
+    /// replay an old proposal, session or delete into a newer session.
+    cursor: Arc<Mutex<Option<u64>>>,
+}
+
+impl Sessions {
+    pub(crate) fn jobs(&self) -> &StatusSessions {
+        &self.jobs
+    }
+
+    async fn dapp_secret(&self) -> String {
+        let mut identity = self.identity.lock().await;
+        if identity.is_none() {
+            *identity = Some(Keys::generate().secret_key().to_secret_hex());
+        }
+        identity.clone().expect("the identity was just set")
+    }
+
+    async fn saved(&self) -> Option<SavedSession> {
+        let now = unix_now();
+        let mut paired = self.paired.lock().await;
+        if paired
+            .as_ref()
+            .is_some_and(|session| !session.is_usable(now))
+        {
+            *paired = None;
+        }
+        paired.clone()
+    }
+
+    async fn save(&self, session: SavedSession) {
+        *self.paired.lock().await = Some(session);
+    }
+
+    async fn clear(&self) {
+        *self.paired.lock().await = None;
+    }
+
+    async fn cursor(&self) -> Option<u64> {
+        *self.cursor.lock().await
+    }
+
+    async fn record_cursor(&self, last_event: Option<u64>) {
+        if let Some(last_event) = last_event {
+            let mut cursor = self.cursor.lock().await;
+            *cursor = Some(cursor.map_or(last_event, |current| current.max(last_event)));
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn insert_for_test(
+        &self,
+        token: String,
+        status: JobStatus,
+        back: &'static str,
+    ) {
+        self.jobs.insert_for_test(token, status, back).await;
+    }
+}
+
+/// Start an operator's CashConnect session for `way` (`fast` or `private`).
+pub(crate) async fn start_operator(
+    out_of_band: &OutOfBand,
+    transactions: &str,
+    way: &str,
+    network: BitcoinCashNetwork,
+) -> Result<String, String> {
+    let (line, finish) = wizard::prepare_operator(out_of_band, transactions, way, network).await?;
+    spawn_session(out_of_band, token(), line, finish, FORM, true, relay_url()).await
+}
+
+/// Start a public visitor's CashConnect session.
+pub(crate) async fn start_visitor(
+    out_of_band: &OutOfBand,
+    transactions: &str,
+    network: BitcoinCashNetwork,
+) -> Result<String, String> {
+    let (line, finish) = wizard::prepare_visitor(out_of_band, transactions, network).await?;
+    spawn_session(out_of_band, token(), line, finish, PAGE, false, relay_url()).await
+}
+
+/// Start a visitor session against an unreachable local relay, for tests that
+/// exercise the session setup without network access.
+#[cfg(test)]
+pub(crate) async fn start_visitor_for_test(
+    out_of_band: &OutOfBand,
+    network: BitcoinCashNetwork,
+) -> Result<String, String> {
+    let finish = wizard::Finish::Voucher {
+        until: 123_456,
+        network,
+        raw: vec![vec![0xaa]],
+    };
+    spawn_session(
+        out_of_band,
+        token(),
+        "P2Pool chipnet: test".to_string(),
+        finish,
+        PAGE,
+        false,
+        "ws://127.0.0.1:1".to_string(),
+    )
+    .await
+}
+
+fn relay_url() -> String {
+    std::env::var(RELAY_ENV)
+        .ok()
+        .map(|url| url.trim().to_string())
+        .filter(|url| !url.is_empty())
+        .unwrap_or_else(|| RELAY_URL.to_string())
+}
+
+/// The pairing URI for a dapp public key and relay.
+pub(crate) fn invite_uri(pubkey_hex: &str, relay_url: &str) -> String {
+    format!(
+        "{PROTOCOL_HANDLER}{pubkey_hex}?relay={}",
+        query_encode(relay_url)
+    )
+}
+
+fn query_encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_.*".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+async fn spawn_session(
+    out_of_band: &OutOfBand,
+    token: String,
+    line: String,
+    finish: wizard::Finish,
+    back: &'static str,
+    reuse: bool,
+    relay: String,
+) -> Result<String, String> {
+    let secret_hex = if reuse {
+        out_of_band.cashconnect.dapp_secret().await
+    } else {
+        Keys::generate().secret_key().to_secret_hex()
+    };
+    let keys = Keys::parse(&secret_hex).map_err(|error| error.to_string())?;
+    let saved = if reuse {
+        out_of_band.cashconnect.saved().await
+    } else {
+        None
+    };
+    let initial = match &saved {
+        Some(_) => JobStatus::Connecting {
+            wallet: "CashConnect wallet".to_string(),
+        },
+        None => {
+            let uri = invite_uri(&keys.public_key().to_hex(), &relay);
+            let qr = wizard::qr_svg(&uri);
+            JobStatus::Pairing { uri, qr }
+        }
+    };
+    let job = Arc::new(Mutex::new(Job::with_connector(
+        Connector::CashConnect,
+        initial,
+        back,
+    )));
+    if !out_of_band
+        .cashconnect
+        .jobs()
+        .add(token.clone(), job.clone())
+        .await
+    {
+        return Err(
+            "Too many wallet connections are waiting. Try again in a few minutes.".to_string(),
+        );
+    }
+    let notes = out_of_band.notes.clone();
+    let sessions = out_of_band.cashconnect.clone();
+    tokio::spawn(async move {
+        let outcome = run_session_on(
+            &job,
+            &secret_hex,
+            saved,
+            &line,
+            finish,
+            &notes,
+            &sessions,
+            reuse,
+            &relay,
+        )
+        .await;
+        let mut state = job.lock().await;
+        state.status = match outcome {
+            Ok((submitted, way)) => JobStatus::Done { submitted, way },
+            Err(reason) => JobStatus::Failed { reason },
+        };
+        state.changed = std::time::Instant::now();
+    });
+    Ok(token)
+}
+
+/// The CashConnect template the wallet instantiates for this dapp's actions.
+///
+/// `signTicket` resolves `key.public_key` and a BCH Schnorr data signature
+/// over the ticket line's SHA-256 with the wallet's sandboxed CashConnect key.
+/// The wallet's key is the only private key in the template compilation data.
+pub(crate) fn template() -> Value {
+    json!({
+        "name": "P2Poolv2",
+        "description": "P2Pool v2 out-of-band transaction tickets",
+        "actions": {
+            "signTicket": {
+                "meta": {
+                    "title": "Verify P2Pool ticket request",
+                    "description": "Sign the P2Pool ticket request with this dapp's sandboxed CashConnect key",
+                    "requiresApproval": false,
+                },
+                "params": {
+                    "message": {"type": "string", "name": "Ticket line"},
+                },
+                "instructions": [
+                    {
+                        "type": "resolve",
+                        "payload": {
+                            "publicKey": "<key.public_key>",
+                            "signature": "<key.schnorr_data_signature.ticketText>",
+                        },
+                    },
+                ],
+                "returns": {
+                    "publicKey": {"type": "publicKey", "name": "Public key"},
+                    "signature": {"type": "signature", "name": "Signature"},
+                },
+            },
+        },
+        "scripts": {
+            "ticketText": {"script": "$(<message>)"},
+        },
+    })
+}
+
+/// Extended JSON bytes, as CashConnect encodes `Uint8Array` values.
+fn ext_bytes(bytes: &[u8]) -> Value {
+    Value::String(format!("<Uint8Array: {}>", hex::encode(bytes)))
+}
+
+/// Decode an extended JSON `Uint8Array` value.
+fn ext_to_bytes(value: &Value) -> Result<Vec<u8>, String> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| "expected an extended JSON byte string".to_string())?;
+    let hex = text
+        .strip_prefix("<Uint8Array: ")
+        .and_then(|rest| rest.strip_suffix('>'))
+        .ok_or_else(|| "expected an extended JSON byte string".to_string())?;
+    hex::decode(hex).map_err(|error| format!("bad extended JSON bytes: {error}"))
+}
+
+/// Derive CashConnect's per-peer AES key:
+/// SHA256(x(dapp_secret * wallet_xonly_pubkey)).
+pub(crate) fn derive_shared_key(
+    secret_hex: &str,
+    peer_pubkey_hex: &str,
+) -> Result<[u8; 32], String> {
+    let secret_bytes = hex::decode(secret_hex).map_err(|_| "invalid secret key".to_string())?;
+    let secret =
+        SecretKey::from_slice(&secret_bytes).map_err(|_| "invalid secret key".to_string())?;
+    let peer_bytes: [u8; 32] = hex::decode(peer_pubkey_hex)
+        .map_err(|_| "invalid peer public key".to_string())?
+        .try_into()
+        .map_err(|_| "invalid peer public key".to_string())?;
+    let xonly = XOnlyPublicKey::from_slice(&peer_bytes)
+        .map_err(|_| "invalid peer public key".to_string())?;
+    // CashConnect lifts x-only keys with the even-Y prefix.
+    let peer = SecpPublicKey::from_x_only_public_key(xonly, Parity::Even);
+    let point = ecdh::shared_secret_point(&peer, &secret);
+    Ok(sha256::Hash::hash(&point[..32]).to_byte_array())
+}
+
+fn gzip(data: &[u8]) -> Result<Vec<u8>, String> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
+    encoder.write_all(data).map_err(|error| error.to_string())?;
+    encoder.finish().map_err(|error| error.to_string())
+}
+
+fn gunzip(data: &[u8], limit: u64) -> Result<Vec<u8>, String> {
+    let decoder = GzDecoder::new(data);
+    let mut out = Vec::new();
+    decoder
+        .take(limit + 1)
+        .read_to_end(&mut out)
+        .map_err(|error| error.to_string())?;
+    if out.len() as u64 > limit {
+        return Err("the CashConnect envelope is too large".to_string());
+    }
+    Ok(out)
+}
+
+/// Encrypt a CashConnect envelope: base64(iv || AES-256-GCM(gzip(json))).
+fn seal_envelope(key: &[u8; 32], envelope: &Value) -> Result<String, String> {
+    let json = serde_json::to_string(envelope).map_err(|error| error.to_string())?;
+    let compressed = gzip(json.as_bytes())?;
+    let iv = random_bytes::<12>();
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|_| "could not start the CashConnect cipher".to_string())?;
+    let nonce = iv.into();
+    let encrypted = cipher
+        .encrypt(&nonce, compressed.as_slice())
+        .map_err(|_| "could not encrypt the CashConnect envelope".to_string())?;
+    let mut out = Vec::with_capacity(iv.len() + encrypted.len());
+    out.extend_from_slice(&iv);
+    out.extend_from_slice(&encrypted);
+    Ok(STANDARD.encode(out))
+}
+
+/// Decrypt a CashConnect envelope.
+fn open_envelope(key: &[u8; 32], content: &str) -> Result<Value, String> {
+    if content.len() > MAX_ENVELOPE_CONTENT {
+        return Err("the CashConnect envelope is too large".to_string());
+    }
+    let bytes = STANDARD
+        .decode(content.as_bytes())
+        .map_err(|error| format!("not base64: {error}"))?;
+    if bytes.len() < 12 + 16 {
+        return Err("too short for a CashConnect envelope".to_string());
+    }
+    let (iv, encrypted) = bytes.split_at(12);
+    let iv: [u8; 12] = iv
+        .try_into()
+        .map_err(|_| "too short for a CashConnect envelope".to_string())?;
+    let cipher = Aes256Gcm::new_from_slice(key)
+        .map_err(|_| "could not start the CashConnect cipher".to_string())?;
+    let nonce = iv.into();
+    let compressed = cipher
+        .decrypt(&nonce, encrypted)
+        .map_err(|_| "the CashConnect envelope did not decrypt".to_string())?;
+    let json = gunzip(&compressed, MAX_ENVELOPE_BYTES)?;
+    let text =
+        String::from_utf8(json).map_err(|_| "the CashConnect envelope is not UTF-8".to_string())?;
+    serde_json::from_str(&text).map_err(|error| error.to_string())
+}
+
+fn rpc_id() -> String {
+    hex::encode(random_bytes::<8>())
+}
+
+type RelaySocket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Whether `event` is a valid, unexpired CashConnect event addressed to
+/// `dapp_pubkey` and newer than `min_created_at`.
+fn event_is_acceptable(
+    event: &Event,
+    dapp_pubkey: &str,
+    min_created_at: Option<u64>,
+    now: u64,
+) -> bool {
+    if event.kind != Kind::Custom(CHANNEL_KIND) || event.verify().is_err() {
+        return false;
+    }
+    if let Some(min) = min_created_at
+        && event.created_at.as_secs() < min
+    {
+        return false;
+    }
+    let expired = event.tags.iter().any(|tag| {
+        let parts = tag.as_slice();
+        parts.len() >= 2
+            && parts[0] == "expiration"
+            && parts[1].parse::<u64>().is_ok_and(|expires| expires <= now)
+    });
+    if expired {
+        return false;
+    }
+    event.tags.iter().any(|tag| {
+        let parts = tag.as_slice();
+        parts.len() >= 2 && parts[0] == "p" && parts[1] == dapp_pubkey
+    })
+}
+
+/// A Nostr relay connection subscribed to this dapp's CashConnect events.
+struct Relay {
+    ws: RelaySocket,
+    subscription: String,
+    dapp_pubkey: String,
+    pending: VecDeque<Event>,
+    /// First event timestamp this subscription accepts, when resuming.
+    min_created_at: Option<u64>,
+    /// Newest accepted event timestamp.
+    last_event_at: Option<u64>,
+}
+
+impl Relay {
+    async fn connect(
+        relay_url: &str,
+        dapp_pubkey: &str,
+        cursor: Option<u64>,
+    ) -> Result<Self, String> {
+        let (mut ws, _) = connect_async(relay_url)
+            .await
+            .map_err(|error| format!("Could not reach the CashConnect relay: {error}"))?;
+        let subscription = format!("p2pool-{}", token());
+        let mut filter = json!({
+            "kinds": [CHANNEL_KIND],
+            "#p": [dapp_pubkey],
+        });
+        let min_created_at = cursor.map(|cursor| cursor.saturating_add(1));
+        if let Some(since) = min_created_at {
+            filter["since"] = json!(since);
+        }
+        ws.send(WsMessage::Text(
+            json!(["REQ", subscription, filter]).to_string().into(),
+        ))
+        .await
+        .map_err(|error| format!("Could not subscribe on the CashConnect relay: {error}"))?;
+        Ok(Self {
+            ws,
+            subscription,
+            dapp_pubkey: dapp_pubkey.to_string(),
+            pending: VecDeque::new(),
+            min_created_at,
+            last_event_at: cursor,
+        })
+    }
+
+    fn accepts(&self, event: &Event) -> bool {
+        event_is_acceptable(event, &self.dapp_pubkey, self.min_created_at, unix_now())
+    }
+
+    fn record(&mut self, event: &Event) {
+        let at = event.created_at.as_secs();
+        self.last_event_at = Some(self.last_event_at.map_or(at, |last| last.max(at)));
+    }
+
+    fn last_event(&self) -> Option<u64> {
+        self.last_event_at
+    }
+
+    fn push_event_frame(&mut self, message: &Value) {
+        let Some(event) = parse_event(message) else {
+            return;
+        };
+        if self.accepts(&event) {
+            self.record(&event);
+            self.pending.push_back(event);
+        }
+    }
+
+    /// Publish one signed CashConnect event and wait for the relay's OK.
+    /// Events that arrive while waiting are kept for `next_event`.
+    async fn publish(
+        &mut self,
+        keys: &Keys,
+        peer_hex: &str,
+        content: String,
+        expiration: Option<u64>,
+    ) -> Result<(), String> {
+        let peer =
+            PublicKey::parse(peer_hex).map_err(|_| "invalid wallet public key".to_string())?;
+        let mut builder =
+            EventBuilder::new(Kind::Custom(CHANNEL_KIND), content).tag(Tag::public_key(peer));
+        if let Some(expires) = expiration {
+            builder = builder.tag(Tag::expiration(Timestamp::from(expires)));
+        }
+        let event = builder.finalize(keys).map_err(|error| error.to_string())?;
+        let id = event.id.to_hex();
+        let value = serde_json::to_value(&event).map_err(|error| error.to_string())?;
+        self.ws
+            .send(WsMessage::Text(json!(["EVENT", value]).to_string().into()))
+            .await
+            .map_err(|error| format!("Could not send to the CashConnect relay: {error}"))?;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err("The CashConnect relay did not answer the publish.".to_string());
+            }
+            let frame = tokio::time::timeout(remaining, self.ws.next())
+                .await
+                .map_err(|_| "The CashConnect relay did not answer the publish.".to_string())?
+                .ok_or_else(|| "The CashConnect relay closed the connection.".to_string())?
+                .map_err(|error| format!("The CashConnect relay connection failed: {error}"))?;
+            let WsMessage::Text(text) = frame else {
+                continue;
+            };
+            let Ok(message) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            match message.get(0).and_then(Value::as_str) {
+                Some("OK") => {
+                    if message.get(1).and_then(Value::as_str) == Some(id.as_str()) {
+                        if message.get(2).and_then(Value::as_bool) == Some(true) {
+                            return Ok(());
+                        }
+                        let reason = message
+                            .get(3)
+                            .and_then(Value::as_str)
+                            .unwrap_or("the relay refused the event");
+                        return Err(format!("The CashConnect relay refused the event: {reason}"));
+                    }
+                }
+                Some("CLOSED")
+                    if message.get(1).and_then(Value::as_str)
+                        == Some(self.subscription.as_str()) =>
+                {
+                    let reason = message
+                        .get(2)
+                        .and_then(Value::as_str)
+                        .unwrap_or("the relay closed the subscription");
+                    return Err(format!(
+                        "The CashConnect relay closed the subscription: {reason}"
+                    ));
+                }
+                Some("EVENT") => self.push_event_frame(&message),
+                _ => {}
+            }
+        }
+    }
+
+    /// The next verified event addressed to this dapp before `deadline`.
+    async fn next_event(
+        &mut self,
+        deadline: tokio::time::Instant,
+        timeout_message: &str,
+    ) -> Result<Event, String> {
+        if let Some(event) = self.pending.pop_front() {
+            return Ok(event);
+        }
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return Err(timeout_message.to_string());
+            }
+            let frame = tokio::time::timeout(remaining, self.ws.next())
+                .await
+                .map_err(|_| timeout_message.to_string())?
+                .ok_or_else(|| "The CashConnect relay closed the connection.".to_string())?
+                .map_err(|error| format!("The CashConnect relay connection failed: {error}"))?;
+            let WsMessage::Text(text) = frame else {
+                continue;
+            };
+            let Ok(message) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            match message.get(0).and_then(Value::as_str) {
+                Some("EVENT") => {
+                    let Some(event) = parse_event(&message) else {
+                        continue;
+                    };
+                    if self.accepts(&event) {
+                        self.record(&event);
+                        return Ok(event);
+                    }
+                }
+                Some("CLOSED")
+                    if message.get(1).and_then(Value::as_str)
+                        == Some(self.subscription.as_str()) =>
+                {
+                    let reason = message
+                        .get(2)
+                        .and_then(Value::as_str)
+                        .unwrap_or("the relay closed the subscription");
+                    return Err(format!(
+                        "The CashConnect relay closed the subscription: {reason}"
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn parse_event(message: &Value) -> Option<Event> {
+    let value = message.get(2)?;
+    let event: Event = serde_json::from_value(value.clone()).ok()?;
+    event.verify().ok()?;
+    Some(event)
+}
+
+/// Reply to a peer's reserved `__rpcPing` request on `key`.
+async fn answer_ping(
+    relay: &mut Relay,
+    keys: &Keys,
+    secret_hex: &str,
+    peer: &str,
+    rpc_id: &str,
+) -> Result<(), String> {
+    let key = derive_shared_key(secret_hex, peer)?;
+    let response = json!({
+        "type": "response",
+        "method": "__rpcPing",
+        "rpcId": rpc_id,
+        "payload": {},
+    });
+    let sealed = seal_envelope(&key, &response)?;
+    relay.publish(keys, peer, sealed, None).await
+}
+
+/// Establish a fresh CashConnect pairing over the relay.
+async fn establish_session(
+    relay: &mut Relay,
+    keys: &Keys,
+    secret_hex: &str,
+    chain: &str,
+    reuse: bool,
+    sessions: &Sessions,
+) -> Result<SavedSession, String> {
+    let deadline = tokio::time::Instant::now() + PAIRING_WAIT;
+    let mut proposal_wallet: Option<String> = None;
+    loop {
+        let event = relay
+            .next_event(
+                deadline,
+                "The wallet did not answer the pairing in time. Scan the code or open the link in your CashConnect wallet and try again.",
+            )
+            .await?;
+        let peer = event.pubkey.to_hex();
+        let Ok(key) = derive_shared_key(secret_hex, &peer) else {
+            continue;
+        };
+        let Ok(envelope) = open_envelope(&key, &event.content) else {
+            continue;
+        };
+        let kind = envelope.get("type").and_then(Value::as_str);
+        let method = envelope.get("method").and_then(Value::as_str);
+        let rpc = envelope
+            .get("rpcId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        if kind == Some("request") && method == Some("__rpcPing") {
+            if let Some(rpc) = rpc {
+                let response = json!({
+                    "type": "response",
+                    "method": "__rpcPing",
+                    "rpcId": rpc,
+                    "payload": {},
+                });
+                let sealed = seal_envelope(&key, &response)?;
+                relay.publish(keys, &peer, sealed, None).await?;
+            }
+            continue;
+        }
+        if kind == Some("notification") && method == Some("sessionDelete") {
+            if proposal_wallet.as_deref() == Some(peer.as_str()) {
+                return Err("The wallet cancelled the pairing.".to_string());
+            }
+            continue;
+        }
+        if kind != Some("request") {
+            continue;
+        }
+        match method {
+            Some("sessionProposal") => {
+                if proposal_wallet.is_some() {
+                    continue;
+                }
+                let Some(rpc) = rpc else {
+                    continue;
+                };
+                let response = json!({
+                    "type": "response",
+                    "method": "sessionProposal",
+                    "rpcId": rpc,
+                    "payload": {
+                        "id": unix_now() * 1000,
+                        "dapp": {
+                            "name": DAPP_NAME,
+                            "url": DAPP_URL,
+                            "description": "P2Pool v2 out-of-band transaction tickets",
+                        },
+                        "chain": chain,
+                        "template": template(),
+                        "allowedTokens": [],
+                        "methods": ["getBalances", "getTokens", "executeAction"],
+                        "events": ["balancesChanged"],
+                    },
+                });
+                let sealed = seal_envelope(&key, &response)?;
+                relay
+                    .publish(keys, &peer, sealed, Some(unix_now() + PAIRING_TTL))
+                    .await?;
+                proposal_wallet = Some(peer);
+            }
+            Some("sessionCreate") => {
+                if proposal_wallet.as_deref() != Some(peer.as_str()) {
+                    continue;
+                }
+                let Some(rpc) = rpc else {
+                    continue;
+                };
+                let allowed_tokens = envelope
+                    .get("payload")
+                    .and_then(|payload| payload.get("allowedTokens"))
+                    .and_then(Value::as_array)
+                    .map(|tokens| {
+                        tokens
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let response = json!({
+                    "type": "response",
+                    "method": "sessionCreate",
+                    "rpcId": rpc,
+                    "payload": {},
+                });
+                let sealed = seal_envelope(&key, &response)?;
+                relay.publish(keys, &peer, sealed, None).await?;
+                let session = SavedSession::new(peer, allowed_tokens);
+                if reuse {
+                    sessions.save(session.clone()).await;
+                }
+                return Ok(session);
+            }
+            _ => continue,
+        }
+    }
+}
+
+struct Proof {
+    public_key: Vec<u8>,
+    signature: Vec<u8>,
+}
+
+enum ActionFailure {
+    SessionGone(String),
+    Other(String),
+}
+
+fn parse_action_proof(payload: &Value) -> Result<Proof, String> {
+    let data = payload
+        .get("data")
+        .ok_or_else(|| "The wallet sent no action data.".to_string())?;
+    let public_key = data
+        .get("publicKey")
+        .ok_or_else(|| "The wallet sent no public key.".to_string())
+        .and_then(ext_to_bytes)?;
+    let signature = data
+        .get("signature")
+        .ok_or_else(|| "The wallet sent no signature.".to_string())
+        .and_then(ext_to_bytes)?;
+    Ok(Proof {
+        public_key,
+        signature,
+    })
+}
+
+/// Verify the CashConnect template's signature over `line`, returning the
+/// HASH160 of the key that signed it.
+fn verify_proof(line: &str, public_key: &[u8], signature: &[u8]) -> Result<[u8; 20], String> {
+    if signature.len() != 64 {
+        return Err("The wallet's CashConnect signature is not 64 bytes.".to_string());
+    }
+    let key = bitcoin::PublicKey::from_slice(public_key)
+        .map_err(|_| "The wallet's CashConnect public key is not valid.".to_string())?;
+    let digest = sha256::Hash::hash(line.as_bytes()).to_byte_array();
+    if !p2poolv2_lib::shares::bch_schnorr::verify(signature, public_key, &digest) {
+        return Err("The wallet's CashConnect signature did not verify.".to_string());
+    }
+    Ok(hash160::Hash::hash(&key.to_bytes()).to_byte_array())
+}
+
+/// Ask the paired wallet to run the template's `signTicket` action over
+/// `line` and wait for its signature.
+async fn request_ticket_signature(
+    relay: &mut Relay,
+    keys: &Keys,
+    secret_hex: &str,
+    session: &SavedSession,
+    line: &str,
+) -> Result<Proof, ActionFailure> {
+    let key = derive_shared_key(secret_hex, &session.wallet).map_err(ActionFailure::Other)?;
+    let rpc = rpc_id();
+    let request = json!({
+        "type": "request",
+        "method": "executeAction",
+        "rpcId": rpc,
+        "payload": {
+            "action": "signTicket",
+            "params": {
+                "message": ext_bytes(line.as_bytes()),
+            },
+        },
+    });
+    let sealed = seal_envelope(&key, &request).map_err(ActionFailure::Other)?;
+    relay
+        .publish(
+            keys,
+            &session.wallet,
+            sealed,
+            Some(unix_now() + REQUEST_TTL),
+        )
+        .await
+        .map_err(ActionFailure::Other)?;
+    let deadline = tokio::time::Instant::now() + SIGNING_WAIT;
+    loop {
+        let event = relay
+            .next_event(
+                deadline,
+                "The wallet did not answer the signing request in time. Open the CashConnect wallet and try again.",
+            )
+            .await
+            .map_err(ActionFailure::Other)?;
+        if event.pubkey.to_hex() != session.wallet {
+            continue;
+        }
+        let Ok(envelope) = open_envelope(&key, &event.content) else {
+            continue;
+        };
+        let kind = envelope.get("type").and_then(Value::as_str);
+        let method = envelope.get("method").and_then(Value::as_str);
+        let incoming_rpc = envelope.get("rpcId").and_then(Value::as_str);
+        let payload = envelope.get("payload").unwrap_or(&Value::Null);
+        if kind == Some("response") && incoming_rpc == Some(rpc.as_str()) {
+            if method == Some("__rpcError") {
+                let message = payload
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Unknown remote error");
+                return Err(ActionFailure::Other(format!(
+                    "The wallet refused the request: {message}"
+                )));
+            }
+            if method == Some("executeAction") {
+                return parse_action_proof(payload).map_err(ActionFailure::Other);
+            }
+            continue;
+        }
+        if kind == Some("notification") {
+            match method {
+                Some("sessionDelete") => {
+                    return Err(ActionFailure::SessionGone(
+                        "The wallet disconnected the session. (6000)".to_string(),
+                    ));
+                }
+                Some("__rpcCancel")
+                    if payload.get("requestId").and_then(Value::as_str) == Some(rpc.as_str()) =>
+                {
+                    return Err(ActionFailure::Other(
+                        "The wallet cancelled the signing request.".to_string(),
+                    ));
+                }
+                _ => continue,
+            }
+        }
+        if kind == Some("request") && method == Some("__rpcPing") {
+            let Some(incoming_rpc) = incoming_rpc else {
+                continue;
+            };
+            answer_ping(relay, keys, secret_hex, &session.wallet, incoming_rpc)
+                .await
+                .map_err(ActionFailure::Other)?;
+        }
+    }
+}
+
+/// Whether an error means the saved CashConnect session should be forgotten
+/// so the next attempt can pair again. The expected sandbox-key result and
+/// relay transport errors keep the session.
+fn saved_session_broken(reason: &str) -> bool {
+    reason != SHARE_KEY_BLOCKER
+        && !reason.starts_with("The CashConnect key signed the ticket and has share work")
+        && !reason.contains("CashConnect relay")
+        && !reason.contains("out-of-band service has stopped")
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_session_on<P: wizard::Pool>(
+    job: &Arc<Mutex<Job>>,
+    secret_hex: &str,
+    saved: Option<SavedSession>,
+    line: &str,
+    finish: wizard::Finish,
+    notes: &P,
+    sessions: &Sessions,
+    reuse: bool,
+    relay_url: &str,
+) -> Result<(Submitted, Option<&'static str>), String> {
+    let keys = Keys::parse(secret_hex).map_err(|error| error.to_string())?;
+    let dapp_pubkey = keys.public_key().to_hex();
+    let cursor = if reuse { sessions.cursor().await } else { None };
+    let mut relay = Relay::connect(relay_url, &dapp_pubkey, cursor).await?;
+    let result = run_session_with_relay(
+        &mut relay, &keys, secret_hex, saved, line, finish, notes, sessions, reuse, job,
+    )
+    .await;
+    if reuse {
+        sessions.record_cursor(relay.last_event()).await;
+        if let Err(reason) = &result
+            && saved_session_broken(reason)
+        {
+            sessions.clear().await;
+        }
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_session_with_relay<P: wizard::Pool>(
+    relay: &mut Relay,
+    keys: &Keys,
+    secret_hex: &str,
+    saved: Option<SavedSession>,
+    line: &str,
+    finish: wizard::Finish,
+    notes: &P,
+    sessions: &Sessions,
+    reuse: bool,
+    job: &Arc<Mutex<Job>>,
+) -> Result<(Submitted, Option<&'static str>), String> {
+    let chain = chain_id(finish.network());
+    let session = match saved {
+        Some(session) => session,
+        None => establish_session(relay, keys, secret_hex, chain, reuse, sessions).await?,
+    };
+    {
+        let mut state = job.lock().await;
+        state.status = JobStatus::Waiting {
+            wallet: "CashConnect wallet".to_string(),
+            note: ACTION_NOTE.to_string(),
+        };
+        state.changed = std::time::Instant::now();
+    }
+    let proof = match request_ticket_signature(relay, keys, secret_hex, &session, line).await {
+        Ok(proof) => proof,
+        Err(ActionFailure::SessionGone(reason)) | Err(ActionFailure::Other(reason)) => {
+            return Err(reason);
+        }
+    };
+    let hash = verify_proof(line, &proof.public_key, &proof.signature)?;
+    let worths = notes
+        .worth(&[hash])
+        .await
+        .ok_or_else(|| "The out-of-band service has stopped.".to_string())?;
+    if worths.first().copied().unwrap_or(0) == 0 {
+        return Err(SHARE_KEY_BLOCKER.to_string());
+    }
+    Err(
+        "The CashConnect key signed the ticket and has share work, but CashConnect v1 signatures are BCH Schnorr, not the Bitcoin signed-message signature the P2Pool ticket verifier checks. Use WalletConnect HD, WizardConnect, or copy/paste signing."
+            .to_string(),
+    )
+}
+
+/// The status page for a CashConnect session token.
+pub(crate) async fn status_page(
+    State(dashboard): State<Arc<DashboardState>>,
+    Path(token): Path<String>,
+) -> Response {
+    let sessions = dashboard
+        .app
+        .out_of_band
+        .as_ref()
+        .map(|out| out.cashconnect.jobs());
+    status_page_for(&dashboard, sessions, &token).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitcoin::hashes::Hash;
+    use bitcoin::{NetworkKind, PrivateKey, Txid};
+    use p2poolv2_lib::address::bch_share::{CashAddrType, encode_cashaddr};
+    use p2poolv2_lib::out_of_band::note::KeyHash;
+    use p2poolv2_lib::out_of_band::notes::Announce;
+    use p2poolv2_lib::out_of_band::voucher;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    struct FakePool {
+        key: KeyHash,
+        txid: Txid,
+        submitted: Mutex<Option<Announce>>,
+    }
+
+    impl wizard::Pool for FakePool {
+        async fn worth(&self, keys: &[KeyHash]) -> Option<Vec<u64>> {
+            Some(
+                keys.iter()
+                    .map(|key| if *key == self.key { 42 } else { 0 })
+                    .collect(),
+            )
+        }
+
+        async fn submit(
+            &self,
+            _raw: Vec<Vec<u8>>,
+            announce: Announce,
+        ) -> Result<Submitted, String> {
+            *self.submitted.lock().await = Some(announce);
+            Ok(Submitted {
+                accepted: p2poolv2_lib::out_of_band::service::Accepted {
+                    id: self.txid,
+                    txids: vec![],
+                    size: 0,
+                    fee: 0,
+                    bar: 0,
+                    pool_bar: 0,
+                    check_ms: 0,
+                    placed: p2poolv2_lib::out_of_band::service::Placed::Held,
+                },
+                not_announced: None,
+            })
+        }
+    }
+
+    #[derive(Clone)]
+    struct Ticket {
+        hash: KeyHash,
+        address: String,
+        line: String,
+        until: u32,
+        txid: Txid,
+    }
+
+    fn ticket() -> Ticket {
+        let key = PrivateKey::from_slice(&[0x5e; 32], NetworkKind::Test).unwrap();
+        let public = key.public_key(&bitcoin::secp256k1::Secp256k1::new());
+        let hash = public.pubkey_hash().to_byte_array();
+        let address = encode_cashaddr("bchtest", CashAddrType::PayToPublicKeyHash, &hash);
+        let until = 123_456u32;
+        let txid = Txid::from_byte_array([0x22; 32]);
+        let line = voucher::text(BitcoinCashNetwork::Chipnet, &txid, until);
+        Ticket {
+            hash,
+            address,
+            line,
+            until,
+            txid,
+        }
+    }
+
+    fn finish(ticket: &Ticket) -> wizard::Finish {
+        wizard::Finish::Voucher {
+            until: ticket.until,
+            network: BitcoinCashNetwork::Chipnet,
+            raw: vec![vec![0xaa]],
+        }
+    }
+
+    fn job() -> Arc<Mutex<Job>> {
+        Arc::new(Mutex::new(Job::with_connector(
+            Connector::CashConnect,
+            JobStatus::Pairing {
+                uri: "bch-cc-v1:test".to_string(),
+                qr: String::new(),
+            },
+            PAGE,
+        )))
+    }
+
+    fn sandbox_key() -> ([u8; 32], Vec<u8>) {
+        let secret = [0x77u8; 32];
+        let key = PrivateKey::from_slice(&secret, NetworkKind::Test).unwrap();
+        let public = key
+            .public_key(&bitcoin::secp256k1::Secp256k1::new())
+            .to_bytes();
+        (secret, public)
+    }
+
+    type WalletSocket = tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >;
+
+    async fn read_wallet_event(ws: &mut WalletSocket) -> Value {
+        loop {
+            let Some(Ok(WsMessage::Text(text))) = ws.next().await else {
+                panic!("wallet link closed");
+            };
+            let Ok(message) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if message.get(0).and_then(Value::as_str) == Some("EVENT") {
+                return message.get(2).cloned().expect("event value");
+            }
+        }
+    }
+
+    /// Wallet event timestamps strictly increase across tests, so a later
+    /// subscription's `since` cursor never filters a new test event.
+    fn next_wallet_timestamp() -> u64 {
+        static CLOCK: AtomicU64 = AtomicU64::new(0);
+        let tick = CLOCK.fetch_add(1, Ordering::Relaxed) + 1;
+        unix_now().saturating_add(tick)
+    }
+
+    fn build_wallet_event(
+        keys: &Keys,
+        dapp_hex: &str,
+        wallet_secret: &str,
+        envelope: &Value,
+        created_at: u64,
+        expiration: Option<u64>,
+    ) -> Value {
+        let key = derive_shared_key(wallet_secret, dapp_hex).unwrap();
+        let content = seal_envelope(&key, envelope).unwrap();
+        let peer = PublicKey::parse(dapp_hex).unwrap();
+        let mut builder = EventBuilder::new(Kind::Custom(CHANNEL_KIND), content)
+            .tag(Tag::public_key(peer))
+            .custom_created_at(Timestamp::from(created_at));
+        if let Some(expires) = expiration {
+            builder = builder.tag(Tag::expiration(Timestamp::from(expires)));
+        }
+        let event = builder.finalize(keys).unwrap();
+        serde_json::to_value(&event).unwrap()
+    }
+
+    async fn wallet_publish(
+        ws: &mut WalletSocket,
+        keys: &Keys,
+        dapp_hex: &str,
+        wallet_secret: &str,
+        envelope: &Value,
+        expiration: Option<u64>,
+    ) {
+        let value = build_wallet_event(
+            keys,
+            dapp_hex,
+            wallet_secret,
+            envelope,
+            next_wallet_timestamp(),
+            expiration,
+        );
+        ws.send(WsMessage::Text(json!(["EVENT", value]).to_string().into()))
+            .await
+            .unwrap();
+        loop {
+            let Some(Ok(WsMessage::Text(text))) = ws.next().await else {
+                panic!("wallet link closed");
+            };
+            let Ok(message) = serde_json::from_str::<Value>(&text) else {
+                continue;
+            };
+            if message.get(0).and_then(Value::as_str) == Some("OK") {
+                assert_eq!(message.get(2).and_then(Value::as_bool), Some(true));
+                return;
+            }
+        }
+    }
+
+    async fn wallet_request(
+        ws: &mut WalletSocket,
+        keys: &Keys,
+        dapp_hex: &str,
+        wallet_secret: &str,
+        method: &str,
+        payload: Value,
+        rpc_id: &str,
+    ) -> Value {
+        wallet_publish(
+            ws,
+            keys,
+            dapp_hex,
+            wallet_secret,
+            &json!({
+                "type": "request",
+                "method": method,
+                "rpcId": rpc_id,
+                "payload": payload,
+            }),
+            None,
+        )
+        .await;
+        loop {
+            let event = read_wallet_event(ws).await;
+            assert_eq!(event.get("pubkey").and_then(Value::as_str), Some(dapp_hex));
+            let key = derive_shared_key(wallet_secret, dapp_hex).unwrap();
+            let Some(content) = event.get("content").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(envelope) = open_envelope(&key, content) else {
+                continue;
+            };
+            if envelope.get("type").and_then(Value::as_str) == Some("response")
+                && envelope.get("rpcId").and_then(Value::as_str) == Some(rpc_id)
+            {
+                return envelope;
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum WalletMode {
+        Normal,
+        PingThenNormal,
+        Cancel,
+        BadSignature,
+        SessionDelete,
+        Refuse(&'static str),
+    }
+
+    /// A simulated CashConnect wallet: optionally pairs through
+    /// `sessionProposal`/`sessionCreate`, then answers `executeAction`.
+    #[allow(clippy::too_many_arguments)]
+    async fn wallet_serve(
+        ws: &mut WalletSocket,
+        keys: &Keys,
+        wallet_secret: &str,
+        dapp_hex: &str,
+        sandbox_secret: [u8; 32],
+        sandbox_public: &[u8],
+        ticket: &Ticket,
+        pair: bool,
+        mode: WalletMode,
+        actions: Arc<std::sync::atomic::AtomicUsize>,
+        saw_proposal: Option<Arc<AtomicBool>>,
+    ) {
+        let key = derive_shared_key(wallet_secret, dapp_hex).unwrap();
+        if pair {
+            if matches!(mode, WalletMode::PingThenNormal) {
+                wallet_publish(
+                    ws,
+                    keys,
+                    dapp_hex,
+                    wallet_secret,
+                    &json!({
+                        "type": "request",
+                        "method": "__rpcPing",
+                        "rpcId": "pair-ping",
+                        "payload": {},
+                    }),
+                    None,
+                )
+                .await;
+            }
+            let response = wallet_request(
+                ws,
+                keys,
+                dapp_hex,
+                wallet_secret,
+                "sessionProposal",
+                json!({}),
+                "proposal-1",
+            )
+            .await;
+            assert_eq!(
+                response.get("method").and_then(Value::as_str),
+                Some("sessionProposal")
+            );
+            let proposal = &response["payload"];
+            assert_eq!(proposal["chain"], "bch:bchtest");
+            assert_eq!(proposal["dapp"]["name"], "P2Poolv2");
+            let action = &proposal["template"]["actions"]["signTicket"];
+            assert_eq!(
+                proposal["template"]["scripts"]["ticketText"]["script"],
+                "$(<message>)"
+            );
+            assert_eq!(
+                action["instructions"][0]["payload"]["signature"],
+                "<key.schnorr_data_signature.ticketText>"
+            );
+            if let Some(flag) = &saw_proposal {
+                flag.store(true, Ordering::Relaxed);
+            }
+            let response = wallet_request(
+                ws,
+                keys,
+                dapp_hex,
+                wallet_secret,
+                "sessionCreate",
+                json!({"allowedTokens": []}),
+                "create-1",
+            )
+            .await;
+            assert_eq!(
+                response.get("method").and_then(Value::as_str),
+                Some("sessionCreate")
+            );
+            assert_eq!(response["payload"], json!({}));
+        }
+        loop {
+            let event = read_wallet_event(ws).await;
+            let Some(content) = event.get("content").and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(envelope) = open_envelope(&key, content) else {
+                continue;
+            };
+            if envelope.get("type").and_then(Value::as_str) != Some("request") {
+                continue;
+            }
+            if envelope.get("method").and_then(Value::as_str) == Some("__rpcPing") {
+                let rpc = envelope["rpcId"].as_str().unwrap();
+                wallet_publish(
+                    ws,
+                    keys,
+                    dapp_hex,
+                    wallet_secret,
+                    &json!({
+                        "type": "response",
+                        "method": "__rpcPing",
+                        "rpcId": rpc,
+                        "payload": {},
+                    }),
+                    None,
+                )
+                .await;
+                continue;
+            }
+            assert_eq!(
+                envelope.get("method").and_then(Value::as_str),
+                Some("executeAction")
+            );
+            let rpc = envelope["rpcId"].as_str().unwrap().to_string();
+            assert_eq!(envelope["payload"]["action"], "signTicket");
+            let message = ext_to_bytes(&envelope["payload"]["params"]["message"]).unwrap();
+            assert_eq!(message, ticket.line.as_bytes());
+            actions.fetch_add(1, Ordering::Relaxed);
+            if matches!(mode, WalletMode::PingThenNormal) {
+                wallet_publish(
+                    ws,
+                    keys,
+                    dapp_hex,
+                    wallet_secret,
+                    &json!({
+                        "type": "request",
+                        "method": "__rpcPing",
+                        "rpcId": "action-ping",
+                        "payload": {},
+                    }),
+                    None,
+                )
+                .await;
+            }
+            if matches!(mode, WalletMode::Cancel) {
+                wallet_publish(
+                    ws,
+                    keys,
+                    dapp_hex,
+                    wallet_secret,
+                    &json!({
+                        "type": "notification",
+                        "method": "__rpcCancel",
+                        "payload": {"requestId": rpc},
+                    }),
+                    None,
+                )
+                .await;
+                return;
+            }
+            match mode {
+                WalletMode::Normal | WalletMode::PingThenNormal => {
+                    let digest = sha256::Hash::hash(&message).to_byte_array();
+                    let signature =
+                        p2poolv2_lib::shares::bch_schnorr::sign(&sandbox_secret, &digest).unwrap();
+                    wallet_publish(
+                        ws,
+                        keys,
+                        dapp_hex,
+                        wallet_secret,
+                        &json!({
+                            "type": "response",
+                            "method": "executeAction",
+                            "rpcId": rpc,
+                            "payload": {
+                                "data": {
+                                    "publicKey": ext_bytes(sandbox_public),
+                                    "signature": ext_bytes(&signature),
+                                },
+                                "transactions": [],
+                                "utxos": {"consumed": [], "emitted": []},
+                                "balanceChanges": {},
+                            },
+                        }),
+                        None,
+                    )
+                    .await;
+                }
+                WalletMode::BadSignature => {
+                    let digest = sha256::Hash::hash(&message).to_byte_array();
+                    let mut signature =
+                        p2poolv2_lib::shares::bch_schnorr::sign(&sandbox_secret, &digest).unwrap();
+                    signature[0] ^= 0xff;
+                    wallet_publish(
+                        ws,
+                        keys,
+                        dapp_hex,
+                        wallet_secret,
+                        &json!({
+                            "type": "response",
+                            "method": "executeAction",
+                            "rpcId": rpc,
+                            "payload": {
+                                "data": {
+                                    "publicKey": ext_bytes(sandbox_public),
+                                    "signature": ext_bytes(&signature),
+                                },
+                            },
+                        }),
+                        None,
+                    )
+                    .await;
+                }
+                WalletMode::Cancel => unreachable!("handled above"),
+                WalletMode::SessionDelete => {
+                    wallet_publish(
+                        ws,
+                        keys,
+                        dapp_hex,
+                        wallet_secret,
+                        &json!({
+                            "type": "notification",
+                            "method": "sessionDelete",
+                            "payload": {},
+                        }),
+                        None,
+                    )
+                    .await;
+                    return;
+                }
+                WalletMode::Refuse(reason) => {
+                    wallet_publish(
+                        ws,
+                        keys,
+                        dapp_hex,
+                        wallet_secret,
+                        &json!({
+                            "type": "response",
+                            "method": "__rpcError",
+                            "rpcId": rpc,
+                            "payload": {"message": reason},
+                        }),
+                        None,
+                    )
+                    .await;
+                }
+            }
+            return;
+        }
+    }
+
+    async fn test_relay(listener: tokio::net::TcpListener) {
+        test_relay_seeded(listener, Vec::new()).await
+    }
+
+    /// A relay that replays stored wallet events to the dapp on REQ without
+    /// applying the filter's `since`, so the client's own stale-event guard
+    /// is what is tested.
+    async fn test_relay_seeded(listener: tokio::net::TcpListener, seeds: Vec<Value>) {
+        let (dapp_tcp, _) = listener.accept().await.expect("dapp socket");
+        let mut dapp = tokio_tungstenite::accept_async(dapp_tcp)
+            .await
+            .expect("dapp handshake");
+        let (wallet_tcp, _) = listener.accept().await.expect("wallet socket");
+        let mut wallet = tokio_tungstenite::accept_async(wallet_tcp)
+            .await
+            .expect("wallet handshake");
+        let mut stored = seeds;
+        let mut dapp_sub: Option<String> = None;
+        let mut dapp_filter_p: Option<String> = None;
+        let mut dapp_open = true;
+        let mut wallet_open = true;
+        while dapp_open || wallet_open {
+            tokio::select! {
+                frame = dapp.next(), if dapp_open => {
+                    let Some(Ok(WsMessage::Text(text))) = frame else {
+                        if frame.is_none() || matches!(frame, Some(Err(_))) || matches!(frame, Some(Ok(WsMessage::Close(_)))) {
+                            dapp_open = false;
+                        }
+                        continue;
+                    };
+                    let Ok(message) = serde_json::from_str::<Value>(&text) else { continue };
+                    match message.get(0).and_then(Value::as_str) {
+                        Some("REQ") => {
+                            let sub = message.get(1).and_then(Value::as_str).unwrap_or("").to_string();
+                            dapp_sub = Some(sub.clone());
+                            dapp_filter_p = message.get(2)
+                                .and_then(|filter| filter.get("#p"))
+                                .and_then(Value::as_array)
+                                .and_then(|topics| topics.first())
+                                .and_then(Value::as_str)
+                                .map(str::to_string);
+                            for event in &stored {
+                                let recipient = event.get("tags").and_then(Value::as_array).and_then(|tags| {
+                                    tags.iter().find_map(|tag| {
+                                        let parts = tag.as_array()?;
+                                        if parts.first()?.as_str()? != "p" {
+                                            return None;
+                                        }
+                                        parts.get(1)?.as_str().map(str::to_string)
+                                    })
+                                });
+                                if recipient.as_deref() == dapp_filter_p.as_deref() {
+                                    let _ = dapp.send(WsMessage::Text(json!(["EVENT", sub, event]).to_string().into())).await;
+                                }
+                            }
+                            let _ = dapp.send(WsMessage::Text(json!(["EOSE", sub]).to_string().into())).await;
+                        }
+                        Some("EVENT") => {
+                            let Some(event) = message.get(1).cloned() else { continue };
+                            let id = event.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                            let _ = dapp.send(WsMessage::Text(json!(["OK", id, true, ""]).to_string().into())).await;
+                            if wallet_open {
+                                let _ = wallet.send(WsMessage::Text(json!(["EVENT", "wallet", event]).to_string().into())).await;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                frame = wallet.next(), if wallet_open => {
+                    let Some(Ok(WsMessage::Text(text))) = frame else {
+                        if frame.is_none() || matches!(frame, Some(Err(_))) || matches!(frame, Some(Ok(WsMessage::Close(_)))) {
+                            wallet_open = false;
+                        }
+                        continue;
+                    };
+                    let Ok(message) = serde_json::from_str::<Value>(&text) else { continue };
+                    match message.get(0).and_then(Value::as_str) {
+                        Some("EVENT") => {
+                            let Some(event) = message.get(1).cloned() else { continue };
+                            let id = event.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                            stored.push(event.clone());
+                            let _ = wallet.send(WsMessage::Text(json!(["OK", id, true, ""]).to_string().into())).await;
+                            let recipient = event.get("tags").and_then(Value::as_array).and_then(|tags| {
+                                tags.iter().find_map(|tag| {
+                                    let parts = tag.as_array()?;
+                                    if parts.first()?.as_str()? != "p" {
+                                        return None;
+                                    }
+                                    parts.get(1)?.as_str().map(str::to_string)
+                                })
+                            });
+                            if let (Some(sub), Some(filter_p)) = (&dapp_sub, &dapp_filter_p)
+                                && recipient.as_deref() == Some(filter_p.as_str())
+                            {
+                                let _ = dapp.send(WsMessage::Text(json!(["EVENT", sub, event]).to_string().into())).await;
+                            }
+                        }
+                        Some("REQ") => {
+                            let sub = message.get(1).and_then(Value::as_str).unwrap_or("").to_string();
+                            let _ = wallet.send(WsMessage::Text(json!(["EOSE", sub]).to_string().into())).await;
+                        }
+                        _ => {}
+                    }
+                }
+                else => break,
+            }
+        }
+    }
+
+    #[test]
+    fn shared_key_matches_cashconnect_js() {
+        // Computed with @cashconnect-js/core 1.0.0-alpha.31's
+        // PrivateKey.deriveSharedKey for secret 0x11*32 and peer 0x22*32.
+        let shared = derive_shared_key(
+            &hex::encode([0x11u8; 32]),
+            "466d7fcae563e5cb09a0d1870bb580344804617879a14949cf22285f1bae3f27",
+        )
+        .unwrap();
+        assert_eq!(
+            hex::encode(shared),
+            "fd264454c8f37c9c4b000f0672399b9c76011de71f489fd8a043e25e558226f9"
+        );
+        let reverse = derive_shared_key(
+            &hex::encode([0x22u8; 32]),
+            "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa",
+        )
+        .unwrap();
+        assert_eq!(shared, reverse);
+    }
+
+    #[test]
+    fn invite_uri_matches_cashconnect_js() {
+        let pubkey = "ab".repeat(32);
+        assert_eq!(
+            invite_uri(&pubkey, RELAY_URL),
+            format!("bch-cc-v1:{pubkey}?relay=wss%3A%2F%2Fnostr.infra.cash")
+        );
+    }
+
+    #[test]
+    fn envelopes_round_trip_with_extended_json_bytes() {
+        let key = random_bytes::<32>();
+        let envelope = json!({
+            "type": "request",
+            "method": "executeAction",
+            "rpcId": "abc",
+            "payload": {"params": {"message": ext_bytes(b"hello world")}},
+        });
+        let sealed = seal_envelope(&key, &envelope).unwrap();
+        let opened = open_envelope(&key, &sealed).unwrap();
+        assert_eq!(opened, envelope);
+        assert_eq!(
+            ext_to_bytes(&opened["payload"]["params"]["message"]).unwrap(),
+            b"hello world"
+        );
+        assert!(open_envelope(&random_bytes::<32>(), &sealed).is_err());
+    }
+
+    #[test]
+    fn verifies_a_libauth_template_signature_vector() {
+        // Produced by @cashconnect-js/core 1.0.0-alpha.31's TemplateInstance
+        // with this module's template and sandbox key 0x77*32.
+        let line = "P2Pool chipnet: my shares vouch for 2222222222222222222222222222222222222222222222222222222222222222 until block 123456";
+        let public =
+            hex::decode("037962d45b38e8bcf82fa8efa8432a01f20c9a53e24c7d3f11df197cb8e70926da")
+                .unwrap();
+        let signature = hex::decode(
+            "548c53914688544bc46b8c4b8e1a6783d770621e594c633112e28017dd04bc877b3cfe1c71c88e49147687dc090628409bd0b7034ffc969e9c0b8a1e7ba216f0",
+        )
+        .unwrap();
+        let digest = sha256::Hash::hash(line.as_bytes()).to_byte_array();
+        assert_eq!(
+            p2poolv2_lib::shares::bch_schnorr::sign(&[0x77u8; 32], &digest).unwrap(),
+            signature.as_slice()
+        );
+        let hash = verify_proof(line, &public, &signature).unwrap();
+        assert_eq!(hash, hash160::Hash::hash(&public).to_byte_array());
+        assert!(verify_proof("another line", &public, &signature).is_err());
+        assert!(verify_proof(line, &public, &signature[..63]).is_err());
+    }
+
+    #[test]
+    fn template_carries_the_ticket_action() {
+        let template = template();
+        let action = &template["actions"]["signTicket"];
+        assert_eq!(action["params"]["message"]["type"], "string");
+        assert_eq!(template["scripts"]["ticketText"]["script"], "$(<message>)");
+        assert_eq!(
+            action["instructions"][0]["payload"]["publicKey"],
+            "<key.public_key>"
+        );
+    }
+
+    #[tokio::test]
+    async fn pairs_saves_a_session_and_reports_the_sandbox_key_limit() {
+        let ticket = ticket();
+        let (sandbox_secret, sandbox_public) = sandbox_key();
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let wallet_keys = Keys::generate();
+        let wallet_secret = wallet_keys.secret_key().to_secret_hex();
+        let wallet_hex = wallet_keys.public_key().to_hex();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay(listener));
+        let dapp_secret = Keys::generate().secret_key().to_secret_hex();
+        let dapp_hex = Keys::parse(&dapp_secret).unwrap().public_key().to_hex();
+        let dapp_hex_for_wallet = dapp_hex.clone();
+        let line = ticket.line.clone();
+        let ticket_for_wallet = Ticket {
+            hash: ticket.hash,
+            address: ticket.address.clone(),
+            line: ticket.line.clone(),
+            until: ticket.until,
+            txid: ticket.txid,
+        };
+        let actions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let actions_for_wallet = actions.clone();
+        let saw_proposal = Arc::new(AtomicBool::new(false));
+        let saw_proposal_for_wallet = saw_proposal.clone();
+        let sandbox_public_for_first_wallet = sandbox_public.clone();
+        let ticket_for_first_wallet = ticket_for_wallet.clone();
+        let wallet = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+            wallet_serve(
+                &mut ws,
+                &wallet_keys,
+                &wallet_secret,
+                &dapp_hex_for_wallet,
+                sandbox_secret,
+                &sandbox_public_for_first_wallet,
+                &ticket_for_first_wallet,
+                true,
+                WalletMode::Normal,
+                actions_for_wallet,
+                Some(saw_proposal_for_wallet),
+            )
+            .await;
+        });
+        let sessions = Sessions::default();
+        let error = run_session_on(
+            &job(),
+            &dapp_secret,
+            None,
+            &line,
+            finish(&ticket),
+            &pool,
+            &sessions,
+            true,
+            &format!("ws://{addr}"),
+        )
+        .await
+        .unwrap_err();
+        wallet.await.unwrap();
+        relay.abort();
+        assert_eq!(error, SHARE_KEY_BLOCKER);
+        assert!(saw_proposal.load(Ordering::Relaxed));
+        assert_eq!(actions.load(Ordering::Relaxed), 1);
+        let saved = sessions.saved().await.expect("session saved");
+        assert_eq!(saved.wallet, wallet_hex);
+        assert!(pool.submitted.lock().await.is_none());
+
+        // A second operator ticket reuses the saved session without pairing.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay(listener));
+        let wallet_keys = Keys::generate();
+        let wallet_secret = wallet_keys.secret_key().to_secret_hex();
+        let wallet_hex = wallet_keys.public_key().to_hex();
+        let save = SavedSession::new(wallet_hex.clone(), vec![]);
+        sessions.save(save.clone()).await;
+        let dapp_hex_for_wallet = dapp_hex.clone();
+        let actions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let actions_for_wallet = actions.clone();
+        let sandbox_public_for_wallet = sandbox_public.clone();
+        let ticket_for_second_wallet = ticket_for_wallet.clone();
+        let wallet = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+            wallet_serve(
+                &mut ws,
+                &wallet_keys,
+                &wallet_secret,
+                &dapp_hex_for_wallet,
+                sandbox_secret,
+                &sandbox_public_for_wallet,
+                &ticket_for_second_wallet,
+                false,
+                WalletMode::Normal,
+                actions_for_wallet,
+                None,
+            )
+            .await;
+        });
+        let error = run_session_on(
+            &job(),
+            &dapp_secret,
+            Some(save),
+            &line,
+            finish(&ticket),
+            &pool,
+            &sessions,
+            true,
+            &format!("ws://{addr}"),
+        )
+        .await
+        .unwrap_err();
+        wallet.await.unwrap();
+        relay.abort();
+        assert_eq!(error, SHARE_KEY_BLOCKER);
+        assert_eq!(actions.load(Ordering::Relaxed), 1);
+        assert_eq!(sessions.saved().await.unwrap().wallet, wallet_hex);
+    }
+
+    async fn run_against_wallet(
+        mode: WalletMode,
+        saved: bool,
+        clear_on_gone: bool,
+    ) -> (
+        Result<(Submitted, Option<&'static str>), String>,
+        Sessions,
+        usize,
+    ) {
+        let ticket = ticket();
+        let (sandbox_secret, sandbox_public) = sandbox_key();
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let wallet_keys = Keys::generate();
+        let wallet_secret = wallet_keys.secret_key().to_secret_hex();
+        let wallet_hex = wallet_keys.public_key().to_hex();
+        let dapp_secret = Keys::generate().secret_key().to_secret_hex();
+        let dapp_hex = Keys::parse(&dapp_secret).unwrap().public_key().to_hex();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay(listener));
+        let ticket_for_wallet = Ticket {
+            hash: ticket.hash,
+            address: ticket.address.clone(),
+            line: ticket.line.clone(),
+            until: ticket.until,
+            txid: ticket.txid,
+        };
+        let actions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let actions_for_wallet = actions.clone();
+        let dapp_hex_for_wallet = dapp_hex.clone();
+        let wallet = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+            wallet_serve(
+                &mut ws,
+                &wallet_keys,
+                &wallet_secret,
+                &dapp_hex_for_wallet,
+                sandbox_secret,
+                &sandbox_public,
+                &ticket_for_wallet,
+                !saved,
+                mode,
+                actions_for_wallet,
+                None,
+            )
+            .await;
+        });
+        let sessions = Sessions::default();
+        let saved_session = if saved {
+            let save = SavedSession::new(wallet_hex, vec![]);
+            sessions.save(save.clone()).await;
+            Some(save)
+        } else {
+            None
+        };
+        let result = run_session_on(
+            &job(),
+            &dapp_secret,
+            saved_session,
+            &ticket.line,
+            finish(&ticket),
+            &pool,
+            &sessions,
+            true,
+            &format!("ws://{addr}"),
+        )
+        .await;
+        wallet.await.unwrap();
+        relay.abort();
+        if clear_on_gone {
+            assert!(sessions.saved().await.is_none());
+        }
+        (result, sessions, actions.load(Ordering::Relaxed))
+    }
+
+    #[tokio::test]
+    async fn rejects_a_bad_template_signature_and_clears_the_session() {
+        let (result, sessions, actions) =
+            run_against_wallet(WalletMode::BadSignature, true, false).await;
+        let error = result.unwrap_err();
+        assert!(error.contains("did not verify"), "{error}");
+        assert_eq!(actions, 1);
+        assert!(sessions.saved().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn clears_a_saved_session_on_session_delete() {
+        let (result, _sessions, actions) =
+            run_against_wallet(WalletMode::SessionDelete, true, true).await;
+        let error = result.unwrap_err();
+        assert!(error.contains("disconnected the session"), "{error}");
+        assert_eq!(actions, 1);
+    }
+
+    #[tokio::test]
+    async fn reports_a_wallet_refusal_and_clears_the_session() {
+        let (result, sessions, actions) =
+            run_against_wallet(WalletMode::Refuse("User rejected"), true, false).await;
+        let error = result.unwrap_err();
+        assert!(error.contains("User rejected"), "{error}");
+        assert_eq!(actions, 1);
+        assert!(sessions.saved().await.is_none());
+    }
+
+    #[test]
+    fn saved_session_expiry_and_errors() {
+        let now = unix_now();
+        let session = SavedSession::new("ab".repeat(32), vec![]);
+        assert!(session.is_usable(now));
+        assert!(!session.is_usable(session.expires - 60));
+        assert!(session.is_usable(session.expires - 61));
+        assert!(!SavedSession::new("short".to_string(), vec![]).is_usable(now));
+        assert!(!saved_session_broken(SHARE_KEY_BLOCKER));
+        assert!(!saved_session_broken(
+            "Could not reach the CashConnect relay: offline"
+        ));
+        assert!(!saved_session_broken(
+            "The out-of-band service has stopped."
+        ));
+        assert!(saved_session_broken(
+            "The wallet did not answer the signing request in time. Open the CashConnect wallet and try again."
+        ));
+        assert!(saved_session_broken(
+            "The wallet's CashConnect signature did not verify."
+        ));
+        assert!(saved_session_broken(
+            "The wallet disconnected the session. (6000)"
+        ));
+    }
+
+    #[test]
+    fn filters_expired_and_old_events() {
+        let dapp = Keys::generate();
+        let dapp_hex = dapp.public_key().to_hex();
+        let other_dapp = Keys::generate().public_key().to_hex();
+        let wallet = Keys::generate();
+        let event = EventBuilder::new(Kind::Custom(CHANNEL_KIND), "content")
+            .tag(Tag::public_key(dapp.public_key()))
+            .custom_created_at(Timestamp::from(1_000))
+            .finalize(&wallet)
+            .unwrap();
+        assert!(event_is_acceptable(&event, &dapp_hex, None, 2_000));
+        assert!(event_is_acceptable(&event, &dapp_hex, Some(1_000), 2_000));
+        assert!(!event_is_acceptable(&event, &dapp_hex, Some(1_001), 2_000));
+        assert!(!event_is_acceptable(&event, &other_dapp, None, 2_000));
+
+        let expired = EventBuilder::new(Kind::Custom(CHANNEL_KIND), "content")
+            .tag(Tag::public_key(dapp.public_key()))
+            .tag(Tag::expiration(Timestamp::from(1_500)))
+            .custom_created_at(Timestamp::from(1_200))
+            .finalize(&wallet)
+            .unwrap();
+        assert!(!event_is_acceptable(&expired, &dapp_hex, None, 1_500));
+        assert!(event_is_acceptable(&expired, &dapp_hex, None, 1_499));
+
+        let wrong_kind = EventBuilder::new(Kind::TextNote, "content")
+            .tag(Tag::public_key(dapp.public_key()))
+            .finalize(&wallet)
+            .unwrap();
+        assert!(!event_is_acceptable(&wrong_kind, &dapp_hex, None, 2_000));
+    }
+
+    #[test]
+    fn rejects_an_oversized_envelope() {
+        let key = random_bytes::<32>();
+        let huge = json!({"value": "a".repeat(MAX_ENVELOPE_BYTES as usize + 1024)});
+        let sealed = seal_envelope(&key, &huge).unwrap();
+        let error = open_envelope(&key, &sealed).unwrap_err();
+        assert!(error.contains("too large"), "{error}");
+        let compressed = gzip(&vec![b'a'; MAX_ENVELOPE_BYTES as usize + 1024]).unwrap();
+        assert!(gunzip(&compressed, MAX_ENVELOPE_BYTES).is_err());
+        assert!(gunzip(&gzip(b"small").unwrap(), MAX_ENVELOPE_BYTES).is_ok());
+    }
+
+    #[tokio::test]
+    async fn stale_events_from_an_earlier_session_are_ignored() {
+        let ticket = ticket();
+        let (sandbox_secret, sandbox_public) = sandbox_key();
+        let pool = FakePool {
+            key: ticket.hash,
+            txid: ticket.txid,
+            submitted: Mutex::new(None),
+        };
+        let dapp_secret = Keys::generate().secret_key().to_secret_hex();
+        let dapp_hex = Keys::parse(&dapp_secret).unwrap().public_key().to_hex();
+        let old_wallet = Keys::generate();
+        let old_secret = old_wallet.secret_key().to_secret_hex();
+        let old_time = unix_now();
+        let stale_proposal = build_wallet_event(
+            &old_wallet,
+            &dapp_hex,
+            &old_secret,
+            &json!({
+                "type": "request",
+                "method": "sessionProposal",
+                "rpcId": "old-proposal",
+                "payload": {},
+            }),
+            old_time,
+            None,
+        );
+        let stale_delete = build_wallet_event(
+            &old_wallet,
+            &dapp_hex,
+            &old_secret,
+            &json!({
+                "type": "notification",
+                "method": "sessionDelete",
+                "payload": {},
+            }),
+            old_time.saturating_sub(1),
+            None,
+        );
+        let expired_proposal = build_wallet_event(
+            &old_wallet,
+            &dapp_hex,
+            &old_secret,
+            &json!({
+                "type": "request",
+                "method": "sessionProposal",
+                "rpcId": "expired-proposal",
+                "payload": {},
+            }),
+            old_time + 10,
+            Some(old_time),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let relay = tokio::spawn(test_relay_seeded(
+            listener,
+            vec![stale_proposal, stale_delete, expired_proposal],
+        ));
+        let wallet_keys = Keys::generate();
+        let wallet_secret = wallet_keys.secret_key().to_secret_hex();
+        let wallet_hex = wallet_keys.public_key().to_hex();
+        let ticket_for_wallet = ticket.clone();
+        let dapp_hex_for_wallet = dapp_hex.clone();
+        let actions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let actions_for_wallet = actions.clone();
+        let sandbox_public_for_wallet = sandbox_public.clone();
+        let wallet = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (mut ws, _) = connect_async(format!("ws://{addr}")).await.unwrap();
+            wallet_serve(
+                &mut ws,
+                &wallet_keys,
+                &wallet_secret,
+                &dapp_hex_for_wallet,
+                sandbox_secret,
+                &sandbox_public_for_wallet,
+                &ticket_for_wallet,
+                true,
+                WalletMode::Normal,
+                actions_for_wallet,
+                None,
+            )
+            .await;
+        });
+        let sessions = Sessions::default();
+        sessions.record_cursor(Some(old_time)).await;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            run_session_on(
+                &job(),
+                &dapp_secret,
+                None,
+                &ticket.line,
+                finish(&ticket),
+                &pool,
+                &sessions,
+                true,
+                &format!("ws://{addr}"),
+            ),
+        )
+        .await
+        .expect("pairing is not held up by stale events");
+        wallet.await.unwrap();
+        relay.abort();
+        assert_eq!(result.unwrap_err(), SHARE_KEY_BLOCKER);
+        assert_eq!(actions.load(Ordering::Relaxed), 1);
+        assert_eq!(sessions.saved().await.unwrap().wallet, wallet_hex);
+        assert!(sessions.cursor().await.unwrap() > old_time);
+    }
+    #[tokio::test]
+    async fn answers_wallet_pings_while_pairing_and_signing() {
+        let (result, sessions, actions) =
+            run_against_wallet(WalletMode::PingThenNormal, false, false).await;
+        assert_eq!(result.unwrap_err(), SHARE_KEY_BLOCKER);
+        assert_eq!(actions, 1);
+        assert!(sessions.saved().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn reports_a_wallet_cancel_and_clears_the_session() {
+        let (result, _sessions, actions) = run_against_wallet(WalletMode::Cancel, true, true).await;
+        let error = result.unwrap_err();
+        assert!(error.contains("cancelled"), "{error}");
+        assert_eq!(actions, 1);
+    }
+
+    #[tokio::test]
+    async fn sessions_keep_one_identity_and_reject_bad_envelopes() {
+        let sessions = Sessions::default();
+        let first = sessions.dapp_secret().await;
+        let second = sessions.dapp_secret().await;
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 64);
+        let mut expired = SavedSession::new("ab".repeat(32), vec![]);
+        expired.expires = unix_now();
+        sessions.save(expired).await;
+        assert!(sessions.saved().await.is_none());
+        sessions.record_cursor(Some(10)).await;
+        sessions.record_cursor(Some(5)).await;
+        sessions.record_cursor(None).await;
+        assert_eq!(sessions.cursor().await, Some(10));
+
+        let key = random_bytes::<32>();
+        assert!(open_envelope(&key, "not base64!").is_err());
+        assert!(open_envelope(&key, "AAAA").is_err());
+        assert!(open_envelope(&key, &"a".repeat(MAX_ENVELOPE_CONTENT + 1)).is_err());
+    }
+}

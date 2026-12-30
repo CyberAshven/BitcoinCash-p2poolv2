@@ -11,7 +11,10 @@
 //! every class's expected credit and the window, and then simulates the
 //! tracked miners' payments month by month.
 
-use crate::asks::{AskClass, AskQueueInputs, WeakAsks, simulate_ask_queue};
+use crate::asks::{
+    AskClass, AskQueueInputs, CreditAskClass, CreditAskQueueInputs, WeakAsks, simulate_ask_queue,
+    simulate_credit_ask_queue,
+};
 use crate::constants::{
     BCH_BLOCK_INTERVAL_SECONDS, BCH_BLOCKS_PER_MONTH, BCH_NETWORK_HASHRATE, BLOCK_REWARD_SATOSHIS,
     DEFAULT_BAND_CAP, DEFAULT_LEVEL, DONATION_FRACTION, HASHES_PER_DIFFICULTY, INCLUDER_CUT,
@@ -31,9 +34,13 @@ use crate::payouts::{
 };
 use crate::races::{
     ForkChoice, RaceOutcome, RaceQueueInputs, RaceSettings, Racer, simulate_race_queue,
+    simulate_race_queue_with_classes,
 };
 use crate::sampling::poisson;
-use crate::weak::{WeakQueueInputs, WeakQueueOutcome, simulate_weak_queue};
+use crate::weak::{
+    ClassWeakStats, WeakClass, WeakQueueInputs, WeakQueueOutcome, simulate_weak_queue,
+    simulate_weak_queue_with_classes,
+};
 use crate::window::{WindowGeometry, size_window_capped};
 use p2poolv2_netsim::random::SimulationRandom;
 
@@ -273,6 +280,11 @@ pub struct Scenario {
     /// The PPLNS window's cap, in seconds of shares: `WINDOW_CAP_SECONDS`,
     /// 14 days, in every table but the window cap study's.
     pub window_cap_seconds: f64,
+    /// Optional per-job credit target in expected weak shares a month
+    /// (`MAINNET-READY.md` section 5). When `Some(n)`, a miner following the
+    /// node default caps its weak ratio so it expects at most `n` weak shares
+    /// a month; `None` keeps today's single chain-wide weak target.
+    pub credit_target_per_month: Option<f64>,
 }
 
 impl Default for Scenario {
@@ -307,6 +319,7 @@ impl Default for Scenario {
             weak_queue_shares: 400_000,
             weak_asks: None,
             window_cap_seconds: WINDOW_CAP_SECONDS,
+            credit_target_per_month: None,
         }
     }
 }
@@ -642,13 +655,22 @@ impl Scenario {
             .has_band()
             .then(|| settled_band_cap(&chain.classes, &parameters, self.band_cap));
         let mut weak_random = random.derive();
-        let (weak, races) = if self.design.has_weak_shares() {
-            let (weak, races) = self.weak_queue(chain, &difficulty, &mut weak_random);
-            (Some(weak), races)
+        let (weak, races, class_stats, carried_per_non_carrying) = if self.design.has_weak_shares()
+        {
+            let (weak, races, class_stats, carried_per_non_carrying) =
+                self.weak_queue(chain, &difficulty, &mut weak_random);
+            (Some(weak), races, class_stats, carried_per_non_carrying)
         } else {
-            (None, None)
+            (None, None, None, None)
         };
-        let credits = self.credits(chain, &difficulty, weak.as_ref(), races.as_ref());
+        let credits = self.credits(
+            chain,
+            &difficulty,
+            weak.as_ref(),
+            races.as_ref(),
+            class_stats.as_deref(),
+            carried_per_non_carrying,
+        );
         let total_credited: f64 = chain
             .classes
             .iter()
@@ -959,6 +981,105 @@ impl Scenario {
         }
     }
 
+    /// Per-class weak-target descriptors for a credit-target-per-job run.
+    fn weak_classes(
+        &self,
+        chain: &Chain,
+        difficulty: &ChainDifficulty,
+        target_per_month: f64,
+    ) -> Vec<WeakClass> {
+        let mut classes = Vec::with_capacity(chain.classes.len());
+        chain
+            .classes
+            .iter()
+            .zip(&difficulty.class_difficulty)
+            .zip(&difficulty.class_at_minimum)
+            .for_each(|((class, class_difficulty), at_minimum)| {
+                if *at_minimum {
+                    let shares_per_period = class.count
+                        * found_share_rate(class, *class_difficulty)
+                        * self.period_seconds;
+                    let max_ratio = if class.follows_node_default {
+                        (target_per_month * difficulty.asert_difficulty * HASHES_PER_DIFFICULTY
+                            / (class.hashrate * MONTH_SECONDS))
+                            .max(1.0)
+                    } else {
+                        f64::INFINITY
+                    };
+                    classes.push(WeakClass {
+                        shares_per_period,
+                        max_ratio,
+                        on_carrying_node: class.on_carrying_node,
+                    });
+                } else {
+                    classes.push(WeakClass {
+                        shares_per_period: 0.0,
+                        max_ratio: 1.0,
+                        on_carrying_node: class.on_carrying_node,
+                    });
+                }
+            });
+        classes
+    }
+
+    /// Credit-target ask queue inputs, mirroring `ask_queue_inputs` while
+    /// capping each slice's weak ratio to its job's credit target.
+    fn credit_ask_queue_inputs(
+        &self,
+        chain: &Chain,
+        difficulty: &ChainDifficulty,
+        asks: &WeakAsks,
+        target_per_month: f64,
+    ) -> CreditAskQueueInputs {
+        let follows_default = (1.0 - asks.always_asking - asks.never_asking).max(0.0);
+        let classes = chain
+            .classes
+            .iter()
+            .enumerate()
+            .zip(&difficulty.class_difficulty)
+            .zip(&difficulty.class_at_minimum)
+            .filter(|(_, at_minimum)| **at_minimum)
+            .flat_map(|(((index, class), class_difficulty), _)| {
+                let shares_per_period =
+                    class.count * found_share_rate(class, *class_difficulty) * self.period_seconds;
+                let asks_below_ratio = asks.weak_shares_per_month
+                    * difficulty.asert_difficulty
+                    * HASHES_PER_DIFFICULTY
+                    / (class.hashrate * MONTH_SECONDS);
+                let target_ratio = if class.follows_node_default {
+                    (target_per_month * difficulty.asert_difficulty * HASHES_PER_DIFFICULTY
+                        / (class.hashrate * MONTH_SECONDS))
+                        .max(1.0)
+                } else {
+                    f64::INFINITY
+                };
+                [
+                    (follows_default, asks_below_ratio, target_ratio),
+                    (asks.always_asking, f64::INFINITY, f64::INFINITY),
+                    (asks.never_asking, 0.0, target_ratio),
+                ]
+                .map(|(part, asks_below_ratio, max_ratio)| CreditAskClass {
+                    minimum_shares_per_period: shares_per_period * part,
+                    asks_below_ratio,
+                    max_ratio,
+                    chain_class_index: index,
+                    class_weight: part,
+                })
+            })
+            .filter(|class| class.minimum_shares_per_period > 0.0)
+            .collect();
+        CreditAskQueueInputs {
+            classes,
+            chain_class_count: chain.classes.len(),
+            rule: asks.rule,
+            weak_depth: self.weak_depth,
+            ceiling_ratio: difficulty.asert_difficulty / chain.ceiling,
+            censoring_share_fraction: asks.censoring_shares,
+            shares: self.weak_queue_shares,
+            warmup_shares: 20_000,
+        }
+    }
+
     /// Run the weak share queue of a chain in its steady state, with share
     /// races when the scenario simulates them, or under the proposed asks
     /// when the scenario has them.
@@ -967,14 +1088,54 @@ impl Scenario {
         chain: &Chain,
         difficulty: &ChainDifficulty,
         random: &mut SimulationRandom,
-    ) -> (WeakQueueOutcome, Option<RaceOutcome>) {
+    ) -> (
+        WeakQueueOutcome,
+        Option<RaceOutcome>,
+        Option<Vec<ClassWeakStats>>,
+        Option<f64>,
+    ) {
+        if let Some(target) = self.credit_target_per_month {
+            if let Some(asks) = &self.weak_asks {
+                let inputs = self.credit_ask_queue_inputs(chain, difficulty, asks, target);
+                let (outcome, stats) = simulate_credit_ask_queue(&inputs, random);
+                return (outcome, None, Some(stats), None);
+            }
+            let inputs = self.weak_queue_inputs(chain, difficulty);
+            let classes = self.weak_classes(chain, difficulty, target);
+            return match self.share_races {
+                None => {
+                    let outcome = simulate_weak_queue_with_classes(&inputs, &classes, random);
+                    (
+                        outcome.queue,
+                        None,
+                        Some(outcome.classes),
+                        Some(outcome.carried_per_non_carrying_share),
+                    )
+                }
+                Some(share_races) => {
+                    let race_inputs = RaceQueueInputs {
+                        queue: inputs,
+                        racers: racers(chain, difficulty),
+                        settings: RaceSettings {
+                            fork_choice: share_races.fork_choice,
+                            races_per_share: races_per_share(self.stale_rate),
+                            stale_parent_loss: share_races.stale_parent_loss,
+                            uncle_carrier_drops: share_races.uncle_carrier_drops,
+                        },
+                    };
+                    let (outcome, stats) =
+                        simulate_race_queue_with_classes(&race_inputs, &classes, random);
+                    (outcome.queue, Some(outcome), Some(stats), None)
+                }
+            };
+        }
         if let Some(asks) = &self.weak_asks {
             let inputs = self.ask_queue_inputs(chain, difficulty, asks);
-            return (simulate_ask_queue(&inputs, random), None);
+            return (simulate_ask_queue(&inputs, random), None, None, None);
         }
         let inputs = self.weak_queue_inputs(chain, difficulty);
         match self.share_races {
-            None => (simulate_weak_queue(&inputs, random), None),
+            None => (simulate_weak_queue(&inputs, random), None, None, None),
             Some(share_races) => {
                 let race_inputs = RaceQueueInputs {
                     queue: inputs,
@@ -987,7 +1148,7 @@ impl Scenario {
                     },
                 };
                 let outcome = simulate_race_queue(&race_inputs, random);
-                (outcome.queue, Some(outcome))
+                (outcome.queue, Some(outcome), None, None)
             }
         }
     }
@@ -1004,18 +1165,25 @@ impl Scenario {
         difficulty: &ChainDifficulty,
         weak: Option<&WeakQueueOutcome>,
         races: Option<&RaceOutcome>,
+        class_stats: Option<&[ClassWeakStats]>,
+        carried_per_non_carrying: Option<f64>,
     ) -> Vec<ClassCredit> {
         let stale = self.stale_rate;
+        let min_work = difficulty.asert_difficulty * HASHES_PER_DIFFICULTY;
         let ratio = weak.map_or(1.0, |outcome| outcome.mean_ratio);
-        let weak_work = difficulty.asert_difficulty * HASHES_PER_DIFFICULTY / ratio;
+        let default_weak_work = min_work / ratio;
         let base_weights: Vec<f64> = chain
             .classes
             .iter()
+            .enumerate()
             .zip(&difficulty.class_difficulty)
             .zip(&difficulty.class_at_minimum)
-            .map(|((_, class_difficulty), at_minimum)| {
+            .map(|(((index, _), class_difficulty), at_minimum)| {
                 if weak.is_some() && *at_minimum && self.weak_credit == WeakCredit::WeakWork {
-                    weak_work
+                    match class_stats {
+                        Some(stats) => min_work * stats[index].mean_inv_ratio,
+                        None => default_weak_work,
+                    }
                 } else {
                     class_difficulty * HASHES_PER_DIFFICULTY
                 }
@@ -1051,73 +1219,152 @@ impl Scenario {
             }
             Some(_) => race_nephew_bonus(&chain.classes, &found_rates, &base_weights, &stale_rates),
         };
-        let (carried_by_carrying, carried_by_non_carrying) = match races {
-            None => weak.map_or((0.0, 0.0), |outcome| {
-                split_carried(outcome, chain, difficulty, stale)
-            }),
-            Some(outcome) => (
+        let (carried_by_carrying, carried_by_non_carrying) = match (races, carried_per_non_carrying)
+        {
+            (Some(outcome), _) => (
                 outcome.queue.carried_per_carrying_share,
                 outcome.carried_per_non_carrying_share,
             ),
+            (None, Some(by_non_carrying)) => (
+                weak.map_or(0.0, |outcome| outcome.carried_per_carrying_share),
+                by_non_carrying,
+            ),
+            (None, None) => weak.map_or((0.0, 0.0), |outcome| {
+                split_carried(outcome, chain, difficulty, stale)
+            }),
+        };
+        let mut weak_found_rates = Vec::with_capacity(chain.classes.len());
+        let mut weak_rates = Vec::with_capacity(chain.classes.len());
+        let mut weak_works = Vec::with_capacity(chain.classes.len());
+        chain
+            .classes
+            .iter()
+            .enumerate()
+            .zip(&difficulty.class_at_minimum)
+            .zip(&found_rates)
+            .for_each(|(((index, class), at_minimum), found_rate)| {
+                let (weak_found_rate, weak_work) = match (weak, class_stats) {
+                    (Some(_), Some(stats)) if *at_minimum => {
+                        let stat = stats[index];
+                        let work = if stat.mean_weak_per_share > 0.0 {
+                            min_work * stat.mean_weak_work_per_share / stat.mean_weak_per_share
+                        } else {
+                            0.0
+                        };
+                        (found_rate * stat.mean_weak_per_share, work)
+                    }
+                    (Some(_), None) if *at_minimum => {
+                        ((ratio - 1.0) * found_rate, default_weak_work)
+                    }
+                    _ => (0.0, 0.0),
+                };
+                let expired = weak.map_or(0.0, |outcome| {
+                    if class.on_carrying_node {
+                        outcome.carrying_expired_fraction
+                    } else {
+                        outcome.non_carrying_expired_fraction
+                    }
+                });
+                let weak_rate = match races {
+                    None => weak_found_rate * (1.0 - expired),
+                    Some(outcome) => {
+                        let lost = if class.on_carrying_node {
+                            outcome.carrying_lost_fraction
+                        } else {
+                            outcome.non_carrying_lost_fraction
+                        };
+                        weak_found_rate * (1.0 - expired - lost)
+                    }
+                };
+                weak_found_rates.push(weak_found_rate);
+                weak_rates.push(weak_rate);
+                weak_works.push(weak_work);
+            });
+        let (carrying_includer_bonus, non_carrying_includer_bonus) = if class_stats.is_some() {
+            let mut total_cut_paid = 0.0;
+            let mut refuse_weak_rate = 0.0;
+            let mut refuse_weak_work = 0.0;
+            let mut carrying_chain_shares = 0.0;
+            let mut non_carrying_chain_shares = 0.0;
+            chain.classes.iter().enumerate().for_each(|(index, class)| {
+                total_cut_paid +=
+                    class.count * weak_rates[index] * weak_works[index] * self.includer_cut;
+                let chain_rate = class.count * found_rates[index] * (1.0 - stale_rates[index]);
+                if class.on_carrying_node {
+                    carrying_chain_shares += chain_rate;
+                } else {
+                    non_carrying_chain_shares += chain_rate;
+                    refuse_weak_rate += class.count * weak_found_rates[index];
+                    refuse_weak_work += class.count * weak_found_rates[index] * weak_works[index];
+                }
+            });
+            let mean_non_carrying_weak_work = if refuse_weak_rate > 0.0 {
+                refuse_weak_work / refuse_weak_rate
+            } else {
+                0.0
+            };
+            let raw_non_carrying_bonus =
+                self.includer_cut * carried_by_non_carrying * mean_non_carrying_weak_work;
+            let (carrying_bonus, non_carrying_bonus) = if carrying_chain_shares > 0.0 {
+                let non_carrying_bonus = if non_carrying_chain_shares > 0.0 {
+                    raw_non_carrying_bonus.min(total_cut_paid / non_carrying_chain_shares)
+                } else {
+                    0.0
+                };
+                let carrying_cut_received =
+                    (total_cut_paid - non_carrying_chain_shares * non_carrying_bonus).max(0.0);
+                (
+                    carrying_cut_received / carrying_chain_shares,
+                    non_carrying_bonus,
+                )
+            } else if non_carrying_chain_shares > 0.0 {
+                (0.0, total_cut_paid / non_carrying_chain_shares)
+            } else {
+                (0.0, 0.0)
+            };
+            (carrying_bonus, non_carrying_bonus)
+        } else {
+            (
+                self.includer_cut * carried_by_carrying * default_weak_work,
+                self.includer_cut * carried_by_non_carrying * default_weak_work,
+            )
         };
         chain
             .classes
             .iter()
-            .zip(&difficulty.class_at_minimum)
-            .zip(found_rates.iter().zip(&base_weights))
-            .zip(&stale_rates)
-            .map(
-                |(((class, at_minimum), (found_rate, base_weight)), stale)| {
-                    let carried = if class.on_carrying_node {
-                        carried_by_carrying
-                    } else {
-                        carried_by_non_carrying
-                    };
-                    let includer_bonus = self.includer_cut * carried * weak_work;
-                    let bonus = nephew_bonus + includer_bonus;
-                    let weak_found_rate = match weak {
-                        Some(_) if *at_minimum => (ratio - 1.0) * found_rate,
-                        _ => 0.0,
-                    };
-                    let expired = weak.map_or(0.0, |outcome| {
-                        if class.on_carrying_node {
-                            outcome.carrying_expired_fraction
-                        } else {
-                            outcome.non_carrying_expired_fraction
-                        }
-                    });
-                    let weak_rate = match races {
-                        None => weak_found_rate * (1.0 - expired),
-                        Some(outcome) => {
-                            let lost = if class.on_carrying_node {
-                                outcome.carrying_lost_fraction
-                            } else {
-                                outcome.non_carrying_lost_fraction
-                            };
-                            weak_found_rate * (1.0 - expired - lost)
-                        }
-                    };
-                    let weak_weight = weak_work * (1.0 - self.includer_cut);
-                    let chain_weight = base_weight + bonus;
-                    let uncle_weight = UNCLE_PAID_FRACTION * base_weight;
-                    let bonus_rate = found_rate * (1.0 - stale) * bonus;
-                    let credited_rate = found_rate
-                        * ((1.0 - stale) * chain_weight + stale * uncle_weight)
-                        + weak_rate * weak_weight;
-                    ClassCredit {
-                        found_rate: *found_rate,
-                        stale_rate: *stale,
-                        chain_weight,
-                        uncle_weight,
-                        weak_rate,
-                        weak_work,
-                        weak_weight,
-                        includer_bonus,
-                        bonus_rate,
-                        credited_rate,
-                    }
-                },
-            )
+            .enumerate()
+            .map(|(index, class)| {
+                let found_rate = found_rates[index];
+                let stale = stale_rates[index];
+                let base_weight = base_weights[index];
+                let weak_rate = weak_rates[index];
+                let weak_work = weak_works[index];
+                let includer_bonus = if class.on_carrying_node {
+                    carrying_includer_bonus
+                } else {
+                    non_carrying_includer_bonus
+                };
+                let bonus = nephew_bonus + includer_bonus;
+                let weak_weight = weak_work * (1.0 - self.includer_cut);
+                let chain_weight = base_weight + bonus;
+                let uncle_weight = UNCLE_PAID_FRACTION * base_weight;
+                let bonus_rate = found_rate * (1.0 - stale) * bonus;
+                let credited_rate = found_rate
+                    * ((1.0 - stale) * chain_weight + stale * uncle_weight)
+                    + weak_rate * weak_weight;
+                ClassCredit {
+                    found_rate,
+                    stale_rate: stale,
+                    chain_weight,
+                    uncle_weight,
+                    weak_rate,
+                    weak_work,
+                    weak_weight,
+                    includer_bonus,
+                    bonus_rate,
+                    credited_rate,
+                }
+            })
             .collect()
     }
 

@@ -32,6 +32,10 @@ pub mod request_sender;
 pub mod response_worker;
 mod running_lock;
 mod tor_control;
+pub mod trusted_share;
+pub mod unknown_pool_blocks;
+#[cfg(feature = "test-utils")]
+pub use unknown_pool_blocks::TestUnknownPoolBlockWatcher;
 pub mod upgrade_watch;
 pub mod validation_worker;
 mod weak_share_fetch;
@@ -147,6 +151,12 @@ pub enum SwarmSend<C> {
     I2pServiceUp(Multiaddr),
     /// The session at this address closed: stop advertising it.
     I2pServiceDown(Multiaddr),
+    /// A peer sent a header batch whose branch was refused (trusted share or
+    /// reorg floor): stop paging it and ask another peer when behind.
+    PeerBranchRefused(PeerId),
+    /// A deep share-chain split stopped this node from choosing a chain:
+    /// withdraw mining work immediately and pause sync retries.
+    DeepSplitStopped,
 }
 
 use connection_tracker::{BlockedIps, ConnectionAction, ConnectionTracker, PING_FAILURE_THRESHOLD};
@@ -1847,6 +1857,7 @@ mod tests {
             nostr_relays: vec![],
             nostr_announce: false,
             target_outgoing_peers: 16,
+            trusted_share: None,
         };
         network_config.dial_peers = vec![unreachable_peer];
         network_config.dial_timeout_secs = 2;
@@ -2040,6 +2051,7 @@ mod tests {
                 nostr_relays: vec![],
                 nostr_announce: false,
                 target_outgoing_peers: 16,
+                trusted_share: None,
             },
             bitcoinrpc: BitcoinRpcConfig {
                 url: "http://localhost:8332".to_string(),

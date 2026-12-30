@@ -2,9 +2,9 @@
 //
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Announcing the payloads of others with this node's own share key.
+//! Announcing the payloads of others with this node's dedicated relayer key.
 //!
-//! A peer asks this node to, with a request its share key signed (a *swap*)
+//! A peer asks this node to, with a request its wallet or share key signed (a *swap*)
 //! or with a payload that pays this node's price. This node fetches the
 //! payload from it, has it checked like any other, and signs a note of its
 //! own. To the rest of the pool it is one more note of this node.
@@ -57,7 +57,7 @@ pub(super) struct Relay {
     pub(super) peer: Option<PeerId>,
     /// What the peer says of the payload. A visitor says nothing of its fee.
     pub(super) claim: Claim,
-    /// The share key that signed the request or the voucher; none when the
+    /// The share key behind the request or voucher; none when the
     /// payload pays this node instead.
     pub(super) key: Option<KeyHash>,
     /// What it pays this node, in satoshis, once its bytes are here.
@@ -171,14 +171,30 @@ impl NoteBook {
         if self.tell_if_live(peer, &claim.id) || self.is_waited_for(peer, &claim.id) {
             return;
         }
-        let key = request.key_hash();
-        if let Err(why) = self.may_swap(peer, &request, &key, now) {
-            debug!("Payload {} of {peer} is not announced: {why}", claim.id);
+        if request.purpose != Purpose::Swap || !self.settings.offer.swaps {
+            debug!(
+                "Payload {} of {peer} is not announced: this node does not do that",
+                claim.id
+            );
             self.send(peer, OutOfBandMessage::Declined(claim.id));
             return;
         }
-        if !request.is_signed(self.settings.genesis) {
+        if !self.may_check(peer, now) {
+            debug!(
+                "Payload {} of {peer} is not announced: it sends too many",
+                claim.id
+            );
+            self.send(peer, OutOfBandMessage::Declined(claim.id));
+            return;
+        }
+        if !request.is_signed(self.settings.network) {
             self.shun(peer, now, "it sent a request with a bad signature");
+            return;
+        }
+        let key = request.key_hash();
+        if let Err(why) = self.may_swap(&request, &key, now) {
+            debug!("Payload {} of {peer} is not announced: {why}", claim.id);
+            self.send(peer, OutOfBandMessage::Declined(claim.id));
             return;
         }
         let want = Want::Relay(Relay {
@@ -194,7 +210,6 @@ impl NoteBook {
     /// `key`, for `peer`. The signature is checked last, by the caller.
     fn may_swap(
         &mut self,
-        peer: PeerId,
         request: &SignedClaim,
         key: &KeyHash,
         now: Instant,
@@ -213,9 +228,6 @@ impl NoteBook {
             && !entry.wants.iter().any(|want| want.peer_key() == Some(*key))
         {
             return Err("other keys announced it");
-        }
-        if !self.may_check(peer, now) {
-            return Err("it sends too many");
         }
         Ok(())
     }
@@ -491,7 +503,7 @@ impl NoteBook {
         // is full.
         if self.has_errand(&id) || self.room_for_others(relay.key.is_none(), now) == 0 {
             return Err(Refused::NotRelayed(
-                "this node announces as much for others as its mining key may".to_string(),
+                "this node announces as much for others as its relayer key may".to_string(),
             ));
         }
         if !self.has_room(relay.lane(), &id) {
@@ -595,7 +607,7 @@ impl NoteBook {
     /// last week and what it may still lose for them, and never more than its
     /// key has left. Paid ones have half of that half.
     fn room_for_others(&mut self, is_paid: bool, now: Instant) -> u64 {
-        let Some(own) = self.own_key() else {
+        let Some(own) = self.relayer_key() else {
             return 0;
         };
         let allowance = self.key_allowance(&own, now);

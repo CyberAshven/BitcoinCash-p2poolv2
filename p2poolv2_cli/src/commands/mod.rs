@@ -175,8 +175,9 @@ pub enum Commands {
     /// Get a transaction that default relay refuses mined by the pool: sign
     /// the note that announces it, write its envelope, bring it to pool nodes
     ///
-    /// See docs/out-of-band/ for the design. The share key is read from a WIF
-    /// file or a hidden prompt and never generated.
+    /// See docs/out-of-band/ for the design. An offline share key is read as
+    /// 32 raw bytes from a file or as hex from a hidden prompt and is never
+    /// generated.
     OutOfBand {
         #[command(subcommand)]
         command: out_of_band::OutOfBandCommand,

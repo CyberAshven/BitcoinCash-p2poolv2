@@ -166,7 +166,9 @@ CTOR, checks the merkle path and the coinbase against the declaration, and
 asks its BCHN node to validate a block proposal without PoW. Only a null
 proposal result installs the job. The success carries the installed channel
 job id, and shares can be submitted at once. The node can broadcast a found
-block in this mode.
+block in this mode. Out-of-band transactions held by the node are not
+inserted into the declared template: a client that wants them needs the
+out-of-band service on its side.
 
 A proposal the node does not accept gets one of three codes. The first two
 do not say the template is bad: the client declares again and stays on the
@@ -228,7 +230,9 @@ the share PoW. It cannot check hidden transactions, CTOR, actual fees or
 the hidden block size. The declarator must validate and broadcast the
 complete block; the node never broadcasts an incomplete substitute. A
 Coinbase-Only job declares no leaves, so it merge-mines no token: its
-output 0 must be the exact empty commitment.
+output 0 must be the exact empty commitment. Out-of-band transactions held
+by the node are not in its blocks, since the node never sees its
+transactions.
 
 ### Coinbase-Only for every miner
 

@@ -358,7 +358,7 @@ fn what_another_miner_announces_for_this_node_it_announces_for_no_visitor() {
     let (_, _private) = pool.submit(&payload, Announce::Private);
     let (actions, mut answer) = pool.vouched(&payload, 1);
     assert_eq!(actions, Vec::new());
-    let full = "this node announces as much for others as its mining key may";
+    let full = "this node announces as much for others as its relayer key may";
     assert_eq!(
         told_visitor(&mut answer),
         Some(Err(Refused::NotRelayed(full.to_string())))
