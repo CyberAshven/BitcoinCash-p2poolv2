@@ -81,9 +81,9 @@ pub(crate) struct AppState {
     /// show both cuts the pool actually makes.
     pub(crate) donation_bp: u16,
     /// The node's share chain PPLNS window, shared with the payout and
-    /// validation code, with the snapshot `/miner` answers from. `None` when
-    /// the node does not pay from it (Hydrapool mode), which turns `/miner`
-    /// off.
+    /// validation code, with the snapshots `/miner` and `/share_utxos` answer
+    /// from. `None` when the node does not pay from it (Hydrapool mode),
+    /// which turns both off.
     pub(crate) pplns_window: Option<Arc<MinerWindowSource>>,
     /// The out-of-band service behind `/out_of_band`, or `None` when it is
     /// off.

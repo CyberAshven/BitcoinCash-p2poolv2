@@ -26,9 +26,8 @@ A miner needs two addresses, on two different chains:
   # tp2pool:qq...
   ```
 
-  `GET /share_address?payout=<cashaddr>&worker=<name>` and the server-rendered
-  form on `/dashboard/help` (no client-side script) perform the same conversion
-  and print the Stratum login strings and `p2p=self` shorthand.
+  The form on a node's `/dashboard/help` does the same and writes out the
+  whole login.
 
   If the node sets `miner_address`, that address owns every share and miners
   need none.
@@ -144,7 +143,7 @@ a bad value of a known key is refused. The Stratum V1 difficulty options
 
 | Option | Effect |
 |---|---|
-| `p2p=<share address>` | The share address that owns this miner's shares, or explicit `p2p=self` (case-insensitive) to reuse a self-custodied P2PKH payout key hash. Needed unless the node sets `miner_address`. |
+| `p2p=<share address>` | The share address that owns this miner's shares. Needed unless the node sets `miner_address`. `p2p=self` stands for the payout address's own key. |
 | `donation=<percent>` | Your own P2Pool donation, 0 to 10 in steps of 0.5. Without it the node's `donation` applies, 1% by default. See [Donation](#donation). |
 | `min-payout=<satoshis>` | The smallest payment you want, in whole satoshis: your payout level becomes the smallest level at or above it, at most level 7 (69,888 satoshis). See [Payout level](#payout-level). |
 | `fee-tolerance=<percent>` | The most of a payment you accept to spend when spending it, 0 to 100 with at most two decimals: your payout level becomes the smallest level whose spend costs at most that share. `min-payout=` wins if both are given. |
@@ -153,17 +152,15 @@ Rules:
 
 - `p2p=` must be a share address for the node's network: `p2pool:` on
   mainnet, `tp2pool:` on chipnet, `sp2pool:` on scalenet, `rp2pool:` on
-  regtest. On Bitcoin Cash, `p2p=self` (case-insensitive, 8 characters) is also
-  accepted as an explicit opt-in for ASIC firmware with short password limits:
-  it reuses the payout address's 20-byte P2PKH key hash, rejects P2SH20 and
-  P2SH32 payouts, and must match `[stratum] miner_address` if configured.
-  Never use `p2p=self` with an exchange deposit address; a separate receiving
-  address for `p2p=` is recommended for key separation and future post-quantum
-  setups.
+  regtest.
+- `p2p=self`, in any case, is for firmware that cuts a password short. The
+  payout address then has to be a P2PKH address (`q...`) of your own wallet.
+  Never use it with an exchange's deposit address: the exchange would own your
+  shares ([address format](architecture/address-format.md#p2pself)).
 - If the node sets `miner_address`, leave `p2p=` out or send that address;
   another refuses the channel with `invalid-share-address`.
 - Without `p2p=` and `miner_address`, the channel is refused with
-  `share-address-required`. Omitting `p2p=` never implies `p2p=self`.
+  `share-address-required`.
 - A worker suffix after the share address (`p2p=tp2pool:qq....rig1`) is
   ignored.
 - A cut share address fails its checksum and is refused; it never pays

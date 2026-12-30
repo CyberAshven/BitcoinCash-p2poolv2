@@ -1,395 +1,346 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Read-only share-chain UTXO and payout-rights lookup (`GET /share_utxos`).
+//! `GET /share_utxos`: share chain outputs and the payout rights on them, for
+//! wallets, explorers and order books. Bitcoin Cash only, and read only.
 //!
-//! Exposes spendable share outpoints, share units, root height (expiry),
-//! maturity, HTLC lock state, current holder, original owner, exact work, and
-//! active PPLNS window status so external wallets, explorers, and orderbooks
-//! can price and display shares without touching share-chain rules.
+//! An output holds share units, which its script spends. The payout right of
+//! a share sits on one output at a time and decides whom a found block pays
+//! for that share. A sale moves it with input `i` to output `i`
+//! (`docs/atomic-swap/bch-share-trading.md`, "Payout rights").
 //!
-//! A lookup by address lists the payout rights the address holds, among the
-//! shares this node's window has cached. Units without a right, such as the
-//! change of a trade, are found by their outpoint only.
+//! An address is looked up by the rights it holds, in a snapshot of the
+//! payout window that is made once per confirmed tip (`MinerWindowSource`).
+//! The window reaches every share a found block can still pay. An output
+//! without a right, such as the change of a sale, is found by its outpoint
+//! alone: the node keeps no list of outputs by script.
 
-use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
+use crate::api::endpoints::chain_info::fork_identity;
+use crate::api::endpoints::share_address::owner_key;
+use crate::api::endpoints::{MAX_NUM_SHARES_IN_RESPONSE, given};
 use crate::api::error::ApiError;
-use crate::api::server::AppState;
-use axum::Json;
-use axum::extract::{Query, State};
-use bitcoin::{OutPoint, Txid};
-use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::{
-    ChainDepths, ShareRightRecord,
+use crate::api::server::{AppConfig, AppState};
+use crate::api::store_read::{run_store_read, run_store_read_json};
+use axum::{
+    extract::{Query, State},
+    response::Response,
 };
-use p2poolv2_lib::address::bch_share::{self, BchShareNetwork};
+use bitcoin::OutPoint;
+use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::{
+    ChainDepths, ShareRightRecord, ShareRightsSnapshot,
+};
+use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::address::share_owner::{ShareOwner, to_address_string};
-use p2poolv2_lib::config::{BitcoinCashNetwork, Chain, parse_payout_address};
-use p2poolv2_lib::node::behaviour::request_response;
+use p2poolv2_lib::address_display::payout_address_string;
+use p2poolv2_lib::monitoring_events::ForkIdentity;
 use p2poolv2_lib::shares::bch_htlc::p2sh32_hash;
-use p2poolv2_lib::shares::bch_script::p2pkh_hash;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
-use p2poolv2_lib::store::transaction_store::CoinbaseRoot;
+use p2poolv2_lib::store::transaction_store::PrevoutCheck;
 use p2poolv2_lib::store::writer::StoreError;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Query parameters for `GET /share_utxos`.
+/// Query parameters of `GET /share_utxos`: either `address` or `outpoint`.
 #[derive(Deserialize)]
 pub struct ShareUtxosQuery {
-    /// Share CashAddr (`p2pool:q...`) or BCH P2PKH CashAddr (`bitcoincash:q...`).
+    /// Who holds the payout rights: a share address, or the P2PKH CashAddr of
+    /// the same key.
     pub address: Option<String>,
-    /// Specific share outpoint in `<txid>:<vout>` form.
+    /// One output, as `<txid>:<vout>`.
     pub outpoint: Option<String>,
-    /// Maximum number of items returned for `address` queries (1..=100, default 100).
+    /// With `address`: list shares up to this height, inclusive. Defaults to
+    /// the confirmed tip. The next page starts one below the last share of
+    /// the page before.
+    pub to: Option<u32>,
+    /// With `address`: the most shares listed. Defaults to the maximum.
     pub limit: Option<u32>,
 }
 
-/// Fork identity carried on every `/share_utxos` response.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ForkIdentity {
-    pub base_chain: &'static str,
-    pub network: String,
-    pub genesis_blockhash: Option<String>,
-    pub genesis_tag: Option<String>,
-    pub rule_tag: Option<String>,
+/// JSON response of `GET /share_utxos`.
+#[derive(Serialize)]
+pub struct ShareUtxosResponse {
+    /// Which share chain the outputs are on.
+    pub fork: ForkIdentity,
+    /// The confirmed tip that the payout rights are read at.
+    pub chain_tip_blockhash: String,
+    pub chain_tip_height: u32,
+    /// How many payout rights the address holds, on every page together. 1
+    /// for an outpoint.
+    pub total: usize,
+    /// The outputs those rights sit on, newest share first.
+    pub outputs: Vec<ShareOutput>,
 }
 
-/// One share UTXO and optional payout-right summary.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ShareUtxoItem {
+/// One share chain output. The three heights are named as the Electrum
+/// server names them.
+#[derive(Serialize)]
+pub struct ShareOutput {
+    /// `<txid>:<vout>`.
     pub outpoint: String,
-    pub txid: String,
-    pub vout: u32,
+    /// Height of the confirmed share that carries the output.
+    pub height: u32,
+    /// The share units in it. A share mines 100,000,000.
     pub units: u64,
-    pub root_height: Option<u32>,
-    pub expiry_height: Option<u32>,
-    pub maturity_height: Option<u32>,
-    pub mature: bool,
+    /// The script that spends it, in hex.
+    pub script_pubkey: String,
+    /// Height of the oldest share the units were mined in, or null when this
+    /// node does not know it.
+    pub coinbase_root_height: Option<u32>,
+    /// The first share that may spend it, for an output a miner was paid with
+    /// (`BCH_COINBASE_MATURITY`). Null for any other.
+    pub first_spendable_height: Option<u32>,
+    /// The last share that may spend it, before it expires
+    /// (`BCH_PAYOUT_DEPTH`). A sale does not extend it.
+    pub last_spendable_height: Option<u32>,
+    /// Whether a confirmed share has spent it.
     pub spent: bool,
+    /// Whether the next share could carry a transaction that spends it, when
+    /// its script is satisfied.
+    pub spendable: bool,
+    /// Whether it is locked in a sale: the share trading contract, a P2SH32
+    /// script.
     pub htlc_locked: bool,
-    pub share_hash: Option<String>,
-    pub share_height: Option<u32>,
-    pub owner: Option<String>,
-    pub holder: Option<String>,
-    pub payout_address: Option<String>,
-    pub exact_work: Option<String>,
+    /// The payout right that sits on it. A right on a spent output stays
+    /// there, since the transaction that spent it had no output to move it
+    /// to, and its holder is still paid.
+    pub payout_right: Option<PayoutRight>,
+}
+
+/// The payout right of one share.
+#[derive(Serialize)]
+pub struct PayoutRight {
+    /// The share whose payout it is.
+    pub share_hash: String,
+    pub share_height: u32,
+    /// Share address of the miner of that share.
+    pub owner: String,
+    /// Share address of who holds the right: the owner until it is sold.
+    pub holder: String,
+    /// The address a found block pays for the share.
+    pub payout_address: String,
+    /// The work the payout window credits the share with, as a decimal
+    /// string: its exact work, or its parent's weak work when it was mined at
+    /// the minimum difficulty.
+    pub credited_work: String,
+    /// Whether a block found by the next share would pay for this one: not
+    /// among the newest 100, nor past the end of the window.
     pub in_pplns_window: bool,
 }
 
-/// JSON response for `GET /share_utxos`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ShareUtxosResponse {
-    pub fork: ForkIdentity,
-    pub anchor: String,
-    pub anchor_height: u32,
-    pub tip_height: u32,
-    pub total_matching: usize,
-    pub utxos: Vec<ShareUtxoItem>,
+/// What a request looks for.
+enum Lookup {
+    /// The payout rights of `holder`, from `newest_height` down.
+    Holder {
+        holder: ShareOwner,
+        newest_height: u32,
+        limit: usize,
+    },
+    /// One output.
+    Output(OutPoint),
 }
 
-/// Parse an address query as a 20-byte BCH `ShareOwner::CashP2pkh`.
-fn parse_holder(address: &str, share_network: BchShareNetwork) -> Result<ShareOwner, ApiError> {
-    if let Ok(decoded) = bch_share::parse(address, share_network) {
-        return Ok(ShareOwner::CashP2pkh(decoded.hash));
-    }
-    let cash_network = BitcoinCashNetwork::from_share_network(share_network);
-    let payout = parse_payout_address(
-        address,
-        Chain::BitcoinCash,
-        cash_network.legacy_network(),
-        Some(cash_network),
-    )
-    .map_err(|error| {
-        ApiError::BadRequest(format!(
-            "Invalid address '{address}': expected a {} share address or P2PKH CashAddr ({})",
-            cash_network.name(),
-            error.message
-        ))
-    })?;
-    let hash = p2pkh_hash(payout.as_script().as_bytes())
-        .copied()
-        .ok_or_else(|| {
-            ApiError::BadRequest(format!(
-                "Invalid address '{address}': share UTXO lookups require a P2PKH (q...) address"
-            ))
-        })?;
-    Ok(ShareOwner::CashP2pkh(hash))
-}
-
-/// Parse `<txid>:<vout>`.
-fn parse_outpoint(value: &str) -> Result<OutPoint, ApiError> {
-    let (txid_str, vout_str) = value
-        .split_once(':')
-        .ok_or_else(|| ApiError::BadRequest("outpoint must be <txid>:<vout>".to_string()))?;
-    let txid: Txid = txid_str
-        .parse()
-        .map_err(|error| ApiError::BadRequest(format!("invalid txid in outpoint: {error}")))?;
-    let vout: u32 = vout_str
-        .parse()
-        .map_err(|error| ApiError::BadRequest(format!("invalid vout in outpoint: {error}")))?;
-    Ok(OutPoint::new(txid, vout))
-}
-
-/// Build the fork identity header for a BCH node.
-fn fork_identity(
-    chain_store_handle: &ChainStoreHandle,
-    share_network: BchShareNetwork,
-) -> ForkIdentity {
-    let genesis_hash = chain_store_handle.get_genesis_blockhash();
-    ForkIdentity {
-        base_chain: "bch",
-        network: BitcoinCashNetwork::from_share_network(share_network)
-            .name()
-            .to_string(),
-        genesis_blockhash: genesis_hash.map(|hash| hash.to_string()),
-        genesis_tag: genesis_hash.map(request_response::genesis_tag),
-        rule_tag: request_response::share_chain_rule_tag(Chain::BitcoinCash),
-    }
-}
-
-/// Build one `ShareUtxoItem` from store output data and an optional right record.
-fn build_utxo_item(
-    chain_store_handle: &ChainStoreHandle,
-    outpoint: OutPoint,
-    right: Option<&ShareRightRecord>,
-    share_network: BchShareNetwork,
-    tip_height: u32,
-) -> Result<Option<ShareUtxoItem>, ApiError> {
-    let (tx, origins) = match chain_store_handle.get_tx_with_output_origins(&outpoint.txid) {
-        Ok(data) => data,
-        Err(StoreError::NotFound(_)) => return Ok(None),
-        Err(error) => {
-            return Err(ApiError::ServerError(format!(
-                "Failed to read share transaction {}: {error}",
-                outpoint.txid
+impl Lookup {
+    fn from_query(
+        query: &ShareUtxosQuery,
+        share_network: BchShareNetwork,
+    ) -> Result<Self, ApiError> {
+        let limit = query.limit.unwrap_or(MAX_NUM_SHARES_IN_RESPONSE);
+        if !(1..=MAX_NUM_SHARES_IN_RESPONSE).contains(&limit) {
+            return Err(ApiError::BadRequest(format!(
+                "limit must be between 1 and {MAX_NUM_SHARES_IN_RESPONSE}, got {limit}"
             )));
         }
-    };
-    let output_index = usize::try_from(outpoint.vout)
-        .map_err(|_| ApiError::BadRequest("outpoint vout is out of range".to_string()))?;
-    let (Some(txout), Some(origin)) = (tx.output.get(output_index), origins.get(output_index))
-    else {
-        return Ok(None);
-    };
-    let spent = chain_store_handle
-        .is_any_prevout_spent(&[outpoint])
-        .map_err(|error| {
-            ApiError::ServerError(format!(
-                "Failed to check spend status for {outpoint}: {error}"
-            ))
-        })?;
-    let confirmed_height = chain_store_handle
-        .get_confirmed_block_for_txid(&outpoint.txid)
-        .map_err(|error| {
-            ApiError::ServerError(format!(
-                "Failed to look up confirmed share for {}: {error}",
-                outpoint.txid
-            ))
-        })?
-        .map(|(_, height)| height);
-    let depths = ChainDepths::for_chain(Chain::BitcoinCash);
-    let root_height = match origin.coinbase_root {
-        CoinbaseRoot::Height(height) => Some(height),
-        CoinbaseRoot::Unknown => None,
-    };
-    let expiry_height = root_height.map(|height| height.saturating_add(depths.payout_depth as u32));
-    let maturity_height = if origin.is_coinbase {
-        confirmed_height
-            .or_else(|| right.map(|record| record.share_height))
-            .map(|height| height.saturating_add(depths.maturity as u32))
-    } else {
-        None
-    };
-    let mature = maturity_height.is_none_or(|height| tip_height >= height);
-    let htlc_locked = p2sh32_hash(txout.script_pubkey.as_bytes()).is_some();
-    let legacy_network = BitcoinCashNetwork::from_share_network(share_network).legacy_network();
-    let (share_hash, share_height, owner, holder, payout_address, exact_work, in_pplns_window) =
-        match right {
-            Some(record) => {
-                let payout = if record.holder == record.owner {
-                    record.original_payout.cashaddr(share_network)
-                } else {
-                    match record.holder {
-                        ShareOwner::CashP2pkh(hash) => {
-                            Some(p2poolv2_lib::address::bch_share::encode_cashaddr(
-                                share_network.payout_prefix(),
-                                p2poolv2_lib::address::bch_share::CashAddrType::PayToPublicKeyHash,
-                                &hash,
-                            ))
-                        }
-                        ShareOwner::Taproot(_) => None,
-                    }
-                };
-                (
-                    Some(record.share_hash.to_string()),
-                    Some(record.share_height),
-                    Some(to_address_string(
-                        &record.owner,
-                        legacy_network,
-                        Some(share_network),
-                    )),
-                    Some(to_address_string(
-                        &record.holder,
-                        legacy_network,
-                        Some(share_network),
-                    )),
-                    payout,
-                    Some(record.exact_work.to_string()),
-                    record.in_pplns_window,
-                )
+        match (
+            given(query.address.as_deref()),
+            given(query.outpoint.as_deref()),
+        ) {
+            (Some(address), None) => {
+                let key = owner_key(address, share_network).map_err(ApiError::BadRequest)?;
+                Ok(Lookup::Holder {
+                    holder: ShareOwner::CashP2pkh(key),
+                    newest_height: query.to.unwrap_or(u32::MAX),
+                    limit: limit as usize,
+                })
             }
-            None => (None, confirmed_height, None, None, None, None, false),
-        };
-    Ok(Some(ShareUtxoItem {
-        outpoint: outpoint.to_string(),
-        txid: outpoint.txid.to_string(),
-        vout: outpoint.vout,
-        units: txout.value.to_sat(),
-        root_height,
-        expiry_height,
-        maturity_height,
-        mature,
-        spent,
-        htlc_locked,
-        share_hash,
-        share_height,
-        owner,
-        holder,
-        payout_address,
-        exact_work,
-        in_pplns_window,
-    }))
+            (None, Some(outpoint)) => outpoint.parse().map(Lookup::Output).map_err(|error| {
+                ApiError::BadRequest(format!("Invalid outpoint '{outpoint}': {error}"))
+            }),
+            _ => Err(ApiError::BadRequest(
+                "Give either address or outpoint".to_string(),
+            )),
+        }
+    }
 }
 
-/// `GET /share_utxos`: read-only share UTXO and payout-rights lookup.
+/// Returns the share chain outputs that carry an address's payout rights, or
+/// the one output at an outpoint.
+///
+/// Reads the store on a blocking thread and answers 503 when the API is at
+/// its store read limit.
 pub(crate) async fn share_utxos(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ShareUtxosQuery>,
-) -> Result<Json<ShareUtxosResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let share_network = state.app_config.cash_network.ok_or_else(|| {
-        ApiError::ServiceUnavailable(
-            "share_utxos is only available on Bitcoin Cash nodes".to_string(),
-        )
+        ApiError::NotFound("Only a Bitcoin Cash node has payout rights".to_string())
     })?;
-    let address = query
-        .address
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let outpoint = query
-        .outpoint
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty());
-    let limit = query.limit.unwrap_or(MAX_NUM_SHARES_IN_RESPONSE);
-    if !(1..=MAX_NUM_SHARES_IN_RESPONSE).contains(&limit) {
-        return Err(ApiError::BadRequest(format!(
-            "limit must be between 1 and {MAX_NUM_SHARES_IN_RESPONSE}, got {limit}"
-        )));
-    }
+    let lookup = Lookup::from_query(&query, share_network)?;
     let window_source = state.pplns_window.as_ref().ok_or_else(|| {
-        ApiError::ServiceUnavailable(
-            "This node does not serve share chain payout rights".to_string(),
-        )
+        ApiError::NotFound("This node does not pay from the share chain PPLNS window".to_string())
     })?;
-    let anchor = state
-        .chain_store_handle
-        .get_mining_base()
-        .map_err(|error| match error {
-            StoreError::NotFound(_) => {
-                ApiError::NotFound("No share chain tip to anchor the snapshot on".to_string())
-            }
-            error => ApiError::ServerError(format!("Failed to get the mining base: {error}")),
-        })?
-        .blockhash;
-    let tip_height = state
-        .chain_store_handle
-        .get_tip_height()
-        .map_err(|error| ApiError::ServerError(format!("Failed to get tip height: {error}")))?
-        .unwrap_or(0);
 
-    match (address, outpoint) {
-        (Some(address), None) => {
-            let holder = parse_holder(address, share_network)?;
-            let snapshot = window_source
-                .share_rights_at(anchor, &state.chain_store_handle)
-                .await?;
-            let matching: Vec<ShareRightRecord> = snapshot
-                .records
-                .iter()
-                .filter(|record| record.holder == holder)
-                .cloned()
-                .collect();
-            let total_matching = matching.len();
-            let store = state.chain_store_handle.clone();
-            let anchor_height = snapshot.anchor_height;
-            let utxos = tokio::task::spawn_blocking(move || {
-                let mut items = Vec::with_capacity(matching.len().min(limit as usize));
-                for record in matching.iter().take(limit as usize) {
-                    if let Some(item) = build_utxo_item(
-                        &store,
-                        record.outpoint,
-                        Some(record),
-                        share_network,
-                        tip_height,
-                    )? {
-                        items.push(item);
-                    }
+    let chain_store_handle = state.chain_store_handle.clone();
+    let tip = run_store_read(&state.store_reads, move || {
+        chain_store_handle
+            .get_chain_tip()
+            .map_err(|error| match error {
+                StoreError::NotFound(_) => {
+                    ApiError::NotFound("No confirmed chain tip found".to_string())
                 }
-                Ok::<Vec<ShareUtxoItem>, ApiError>(items)
+                error => read_error(error),
             })
-            .await
-            .map_err(|error| ApiError::ServerError(format!("Share UTXO task failed: {error}")))??;
-            Ok(Json(ShareUtxosResponse {
-                fork: fork_identity(&state.chain_store_handle, share_network),
-                anchor: anchor.to_string(),
-                anchor_height,
-                tip_height,
-                total_matching,
-                utxos,
-            }))
-        }
-        (None, Some(outpoint_text)) => {
-            let parsed_outpoint = parse_outpoint(outpoint_text)?;
-            let snapshot = window_source
-                .share_rights_at(anchor, &state.chain_store_handle)
-                .await?;
-            let right = snapshot
+    })
+    .await?;
+    let rights = window_source
+        .share_rights_at(tip, &state.chain_store_handle)
+        .await?;
+
+    let chain_store_handle = state.chain_store_handle.clone();
+    let app_config = state.app_config.clone();
+    run_store_read_json(&state.store_reads, move || {
+        let (total, outputs) = look_up(&lookup, &rights, &chain_store_handle, &app_config)?;
+        Ok(ShareUtxosResponse {
+            fork: fork_identity(&chain_store_handle, &app_config),
+            chain_tip_blockhash: rights.anchor.to_string(),
+            chain_tip_height: rights.anchor_height,
+            total,
+            outputs,
+        })
+    })
+    .await
+}
+
+fn read_error(error: StoreError) -> ApiError {
+    ApiError::ServerError(format!("Failed to read the share chain: {error}"))
+}
+
+/// The outputs `lookup` asks for, and how many there are on every page.
+fn look_up(
+    lookup: &Lookup,
+    rights: &ShareRightsSnapshot,
+    chain_store_handle: &ChainStoreHandle,
+    app_config: &AppConfig,
+) -> Result<(usize, Vec<ShareOutput>), ApiError> {
+    let output_at = |outpoint: OutPoint, right: Option<&ShareRightRecord>| {
+        share_output(
+            outpoint,
+            right,
+            rights.anchor_height,
+            chain_store_handle,
+            app_config,
+        )
+    };
+    match lookup {
+        Lookup::Holder {
+            holder,
+            newest_height,
+            limit,
+        } => {
+            let held: Vec<&ShareRightRecord> = rights
                 .records
                 .iter()
-                .find(|record| record.outpoint == parsed_outpoint)
-                .cloned();
-            let store = state.chain_store_handle.clone();
-            let anchor_height = snapshot.anchor_height;
-            let item = tokio::task::spawn_blocking(move || {
-                build_utxo_item(
-                    &store,
-                    parsed_outpoint,
-                    right.as_ref(),
-                    share_network,
-                    tip_height,
-                )
-            })
-            .await
-            .map_err(|error| ApiError::ServerError(format!("Share UTXO task failed: {error}")))??;
-            let item = item.ok_or_else(|| {
-                ApiError::NotFound(format!(
-                    "Share outpoint {parsed_outpoint} was not found on the confirmed chain"
-                ))
-            })?;
-            Ok(Json(ShareUtxosResponse {
-                fork: fork_identity(&state.chain_store_handle, share_network),
-                anchor: anchor.to_string(),
-                anchor_height,
-                tip_height,
-                total_matching: 1,
-                utxos: vec![item],
-            }))
+                .filter(|right| right.holder == *holder)
+                .collect();
+            //* Every right sits on an output of the chain it was read from. One
+            //* that is missing means the chain was reorganised in between.
+            let outputs = held
+                .iter()
+                .filter(|right| right.share_height <= *newest_height)
+                .take(*limit)
+                .map(|right| {
+                    output_at(right.outpoint, Some(right))?.ok_or_else(|| {
+                        ApiError::ServiceUnavailable(
+                            "The share chain changed while it was read, retry shortly".to_string(),
+                        )
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((held.len(), outputs))
         }
-        _ => Err(ApiError::BadRequest(
-            "Provide exactly one of address or outpoint".to_string(),
-        )),
+        Lookup::Output(outpoint) => {
+            let right = rights
+                .records
+                .iter()
+                .find(|right| right.outpoint == *outpoint);
+            let output = output_at(*outpoint, right)?.ok_or_else(|| {
+                ApiError::NotFound(format!("No confirmed share has the output {outpoint}"))
+            })?;
+            Ok((1, vec![output]))
+        }
+    }
+}
+
+/// The output at `outpoint` with the payout `right` that sits on it, as the
+/// share after the one at `tip_height` finds it. `None` when no confirmed
+/// share has it.
+fn share_output(
+    outpoint: OutPoint,
+    right: Option<&ShareRightRecord>,
+    tip_height: u32,
+    chain_store_handle: &ChainStoreHandle,
+    app_config: &AppConfig,
+) -> Result<Option<ShareOutput>, ApiError> {
+    let Some((_, height)) = chain_store_handle
+        .get_confirmed_block_for_txid(&outpoint.txid)
+        .map_err(read_error)?
+    else {
+        return Ok(None);
+    };
+    let (output, origin) = match chain_store_handle.get_output_with_origin(&outpoint) {
+        Ok(found) => found,
+        Err(StoreError::NotFound(_)) => return Ok(None),
+        Err(error) => return Err(read_error(error)),
+    };
+    let spent = chain_store_handle
+        .is_any_prevout_spent(&[outpoint])
+        .map_err(read_error)?;
+    //* The question share validation asks of every input of the next share.
+    let depths = ChainDepths::BITCOIN_CASH;
+    let next_height = tip_height.saturating_add(1);
+    let prevout_check = chain_store_handle
+        .check_prevouts(
+            &[outpoint],
+            next_height,
+            next_height.saturating_sub(depths.payout_depth as u32),
+            depths.coinbase_maturity,
+        )
+        .map_err(read_error)?;
+    Ok(Some(ShareOutput {
+        outpoint: outpoint.to_string(),
+        height,
+        units: output.value.to_sat(),
+        script_pubkey: output.script_pubkey.to_hex_string(),
+        coinbase_root_height: origin.coinbase_root_height(),
+        first_spendable_height: origin.first_spendable_height(depths),
+        last_spendable_height: origin.last_spendable_height(depths),
+        spent,
+        spendable: !spent && prevout_check == PrevoutCheck::Accepted,
+        htlc_locked: p2sh32_hash(output.script_pubkey.as_bytes()).is_some(),
+        payout_right: right.map(|right| payout_right(right, app_config)),
+    }))
+}
+
+/// `right` as the wire shows it, with every address for this node's chain.
+fn payout_right(right: &ShareRightRecord, app_config: &AppConfig) -> PayoutRight {
+    PayoutRight {
+        share_hash: right.share_hash.to_string(),
+        share_height: right.share_height,
+        owner: to_address_string(&right.owner, app_config.network, app_config.cash_network),
+        holder: to_address_string(&right.holder, app_config.network, app_config.cash_network),
+        payout_address: payout_address_string(&right.payout_address, app_config.cash_network),
+        credited_work: right.credited_work.to_string(),
+        in_pplns_window: right.in_pplns_window,
     }
 }
 
@@ -397,163 +348,150 @@ pub(crate) async fn share_utxos(
 mod tests {
     use super::*;
     use crate::api::endpoints::miner::MinerWindowSource;
-    use crate::api::server::{AppConfig, AppState};
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
+    use crate::api::test_utils::response_json;
     use bitcoin::hashes::Hash;
-    use bitcoin::transaction::Version;
     use bitcoin::{
-        Amount, BlockHash, Network, PubkeyHash, ScriptBuf, Sequence, Transaction, TxIn, TxOut,
-        Witness, absolute,
+        Address, Amount, Network, PubkeyHash, ScriptBuf, Transaction, TxIn, TxOut, Txid, absolute,
+        transaction,
     };
     use p2poolv2_lib::accounting::payout::sharechain_pplns::PplnsWindow;
     use p2poolv2_lib::accounting::stats::metrics;
     use p2poolv2_lib::address::bch_share::{BchShareAddress, CashAddrType, encode_cashaddr};
-    use p2poolv2_lib::config::PayoutAddress;
+    use p2poolv2_lib::config::{BitcoinCashNetwork, Chain, PayoutAddress};
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::node::actor::NodeHandle;
     use p2poolv2_lib::shares::bch_htlc::p2sh32_script;
-    use p2poolv2_lib::shares::share_block::ShareTransaction;
-    use p2poolv2_lib::shares::transactions::coinbase::compute_witness_root;
+    use p2poolv2_lib::shares::share_block::ShareBlock;
     use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
     use p2poolv2_lib::test_utils::{
-        TestShareBlockBuilder, TestShareHeaderBuilder, setup_test_chain_store_handle,
+        TestShareBlockBuilder, coinbase_outpoint, confirm_test_block, genesis_for_tests,
+        setup_test_bitcoin_cash_chain_store_handle,
     };
+    use serde_json::json;
     use std::sync::RwLock;
+    use std::time::Duration;
 
-    const MINER: [u8; 20] = [0x11; 20];
+    /// The key that mines shares 1 and 3, sells the first and locks the other
+    /// up for a sale.
+    const SELLER: [u8; 20] = [0x11; 20];
+    /// The key that buys share 1.
     const BUYER: [u8; 20] = [0x22; 20];
-    const CHANGE: [u8; 20] = [0x33; 20];
+    /// The key that mines shares 2 and 4.
+    const MINER: [u8; 20] = [0x33; 20];
+    /// The key every share names for its payout.
+    const PAYOUT: [u8; 20] = [0x44; 20];
 
-    fn p2pkh_script(hash: [u8; 20]) -> ScriptBuf {
-        ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(hash))
+    fn share_address(key: [u8; 20]) -> String {
+        BchShareAddress::new(BchShareNetwork::Regtest, key).encode()
     }
 
-    async fn build_bch_state_with_chain() -> (Arc<AppState>, OutPoint, OutPoint, OutPoint, OutPoint)
-    {
-        let (store, _temp_dir) = setup_test_chain_store_handle(true).await;
+    fn wallet_address(key: [u8; 20]) -> String {
+        encode_cashaddr("bchreg", CashAddrType::PayToPublicKeyHash, &key)
+    }
+
+    fn address_query(address: String) -> ShareUtxosQuery {
+        ShareUtxosQuery {
+            address: Some(address),
+            outpoint: None,
+            to: None,
+            limit: None,
+        }
+    }
+
+    fn outpoint_query(outpoint: OutPoint) -> ShareUtxosQuery {
+        ShareUtxosQuery {
+            address: None,
+            outpoint: Some(outpoint.to_string()),
+            to: None,
+            limit: None,
+        }
+    }
+
+    fn mined_by(key: [u8; 20], parent: &ShareBlock, height: u32) -> TestShareBlockBuilder {
+        let payout = Address::p2pkh(PubkeyHash::from_byte_array(PAYOUT), Network::Regtest);
+        TestShareBlockBuilder::new()
+            .prev_share_blockhash(parent.block_hash().to_string())
+            .share_owner(ShareOwner::CashP2pkh(key))
+            .payout_address(PayoutAddress::from(payout))
+            .time(1_700_000_000 + height)
+    }
+
+    fn spend(inputs: &[OutPoint], outputs: &[(u64, ScriptBuf)]) -> Transaction {
+        Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: inputs
+                .iter()
+                .map(|previous_output| TxIn {
+                    previous_output: *previous_output,
+                    ..TxIn::default()
+                })
+                .collect(),
+            output: outputs
+                .iter()
+                .map(|(units, script_pubkey)| TxOut {
+                    value: Amount::from_sat(*units),
+                    script_pubkey: script_pubkey.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    /// A node on a chain of four shares above genesis, and those shares by
+    /// height. Share 2 carries the sale of share 1: 0.4 of its units go to
+    /// the buyer, with its payout right, and 0.6 back to the seller. Share 4
+    /// carries a lock of share 3 in the trading contract, which burns the
+    /// units of share 2 as a second input. That one has no output to move a
+    /// right to. All four are too new for a block to pay them yet.
+    async fn build_test_state() -> (Arc<AppState>, Vec<ShareBlock>, tempfile::TempDir) {
+        let (chain_store_handle, temp_dir) =
+            setup_test_bitcoin_cash_chain_store_handle(BitcoinCashNetwork::Regtest).await;
+        let genesis = genesis_for_tests();
+        chain_store_handle
+            .init_or_setup_genesis(genesis.clone())
+            .await
+            .unwrap();
+        let first = mined_by(SELLER, &genesis, 1).build();
+        confirm_test_block(&chain_store_handle, &first).await;
+        let sale = spend(
+            &[coinbase_outpoint(&first)],
+            &[
+                (
+                    40_000_000,
+                    ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(BUYER)),
+                ),
+                (
+                    60_000_000,
+                    ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(SELLER)),
+                ),
+            ],
+        );
+        let second = mined_by(MINER, &first, 2).add_transaction(sale).build();
+        confirm_test_block(&chain_store_handle, &second).await;
+        let third = mined_by(SELLER, &second, 3).build();
+        confirm_test_block(&chain_store_handle, &third).await;
+        let lock = spend(
+            &[coinbase_outpoint(&third), coinbase_outpoint(&second)],
+            &[(100_000_000, p2sh32_script(&[0x77; 32]))],
+        );
+        let fourth = mined_by(MINER, &third, 4).add_transaction(lock).build();
+        confirm_test_block(&chain_store_handle, &fourth).await;
+        let mut window = PplnsWindow::new(Network::Regtest).for_chain(Chain::BitcoinCash);
+        window.update(&chain_store_handle).unwrap();
+
         let metrics_temp = tempfile::tempdir().unwrap();
         let metrics_handle =
             metrics::start_metrics(metrics_temp.path().to_str().unwrap().to_string())
                 .await
                 .unwrap();
-
-        let genesis = TestShareBlockBuilder::new()
-            .header(
-                TestShareHeaderBuilder::new()
-                    .miner_address(ShareOwner::CashP2pkh(MINER))
-                    .miner_bitcoin_address(
-                        PayoutAddress::from_script(&p2pkh_script(MINER), Network::Regtest).unwrap(),
-                    )
-                    .build(),
-            )
-            .build();
-        let genesis_hash = genesis.block_hash();
-        let genesis_cb = OutPoint::new(genesis.share_txs[0].compute_txid(), 0);
-        store.init_or_setup_genesis(genesis).await.unwrap();
-
-        // Share 1: miner earns coinbase 1.
-        let share1 = TestShareBlockBuilder::new()
-            .header(
-                TestShareHeaderBuilder::new()
-                    .previous_share_blockhash(genesis_hash)
-                    .miner_address(ShareOwner::CashP2pkh(MINER))
-                    .miner_bitcoin_address(
-                        PayoutAddress::from_script(&p2pkh_script(MINER), Network::Regtest).unwrap(),
-                    )
-                    .build(),
-            )
-            .build();
-        let share1_hash = share1.block_hash();
-        let share1_cb = OutPoint::new(share1.share_txs[0].compute_txid(), 0);
-        store.insert_test_confirmed_share(share1, 1).await.unwrap();
-
-        // Share 2: transfers share 1's right to BUYER (output 0) with unit change (output 1).
-        let transfer = Transaction {
-            version: Version::TWO,
-            lock_time: absolute::LockTime::ZERO,
-            input: vec![TxIn {
-                previous_output: share1_cb,
-                script_sig: ScriptBuf::new(),
-                sequence: Sequence::MAX,
-                witness: Witness::new(),
-            }],
-            output: vec![
-                TxOut {
-                    value: Amount::from_sat(40_000_000),
-                    script_pubkey: p2pkh_script(BUYER),
-                },
-                TxOut {
-                    value: Amount::from_sat(60_000_000),
-                    script_pubkey: p2pkh_script(CHANGE),
-                },
-            ],
-        };
-        let transfer_txid = transfer.compute_txid();
-        let traded_out = OutPoint::new(transfer_txid, 0);
-        let change_out = OutPoint::new(transfer_txid, 1);
-        let mut share2_txs = vec![ShareTransaction::new(transfer)];
-        let share2_base = TestShareBlockBuilder::new()
-            .header(
-                TestShareHeaderBuilder::new()
-                    .previous_share_blockhash(share1_hash)
-                    .miner_address(ShareOwner::CashP2pkh(MINER))
-                    .miner_bitcoin_address(
-                        PayoutAddress::from_script(&p2pkh_script(MINER), Network::Regtest).unwrap(),
-                    )
-                    .build(),
-            )
-            .build();
-        let mut share2 = share2_base;
-        let share2_cb_tx = share2.share_txs[0].clone();
-        share2_txs.insert(0, share2_cb_tx);
-        share2.share_txs = share2_txs;
-        share2.header.coinbase_proof.share_witness_root = compute_witness_root(&share2.share_txs);
-        let share2_hash = share2.block_hash();
-        store.insert_test_confirmed_share(share2, 2).await.unwrap();
-
-        // Share 3: locks genesis coinbase into a P2SH32 HTLC (seller remains holder).
-        let lock = Transaction {
-            version: Version::TWO,
-            lock_time: absolute::LockTime::ZERO,
-            input: vec![TxIn {
-                previous_output: genesis_cb,
-                script_sig: ScriptBuf::new(),
-                sequence: Sequence::MAX,
-                witness: Witness::new(),
-            }],
-            output: vec![TxOut {
-                value: Amount::from_sat(50_000_000),
-                script_pubkey: p2sh32_script(&[0x77; 32]),
-            }],
-        };
-        let locked_out = OutPoint::new(lock.compute_txid(), 0);
-        let mut share3 = TestShareBlockBuilder::new()
-            .header(
-                TestShareHeaderBuilder::new()
-                    .previous_share_blockhash(share2_hash)
-                    .miner_address(ShareOwner::CashP2pkh(MINER))
-                    .miner_bitcoin_address(
-                        PayoutAddress::from_script(&p2pkh_script(MINER), Network::Regtest).unwrap(),
-                    )
-                    .build(),
-            )
-            .build();
-        let share3_cb_tx = share3.share_txs[0].clone();
-        share3.share_txs = vec![share3_cb_tx, ShareTransaction::new(lock)];
-        share3.header.coinbase_proof.share_witness_root = compute_witness_root(&share3.share_txs);
-        let share3_hash = share3.block_hash();
-        let share3_cb = OutPoint::new(share3.share_txs[0].compute_txid(), 0);
-        store.insert_test_confirmed_share(share3, 3).await.unwrap();
-
-        let mut window = PplnsWindow::new(Network::Regtest).for_chain(Chain::BitcoinCash);
-        let _ = window.update(share3_hash, 3, &store);
         let state = Arc::new(AppState {
             app_config: AppConfig {
                 network: Network::Regtest,
                 cash_network: Some(BchShareNetwork::Regtest),
                 cors_allowed: false,
             },
-            chain_store_handle: store,
+            chain_store_handle,
             metrics_handle,
             tracker_handle: start_tracker_actor(),
             node_handle: NodeHandle::new_for_test(),
@@ -570,137 +508,332 @@ mod tests {
             out_of_band: None,
             store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
         });
-        (state, traded_out, change_out, locked_out, share3_cb)
+        (state, vec![genesis, first, second, third, fourth], temp_dir)
     }
 
+    /// The buyer of a share finds it under either spelling of the key, with
+    /// what it bought, until when it can sell it on, and whom a block pays.
     #[tokio::test]
-    async fn lists_share_rights_for_share_and_payout_addresses() {
-        let (state, traded_out, _change_out, locked_out, share3_cb) =
-            build_bch_state_with_chain().await;
-        let buyer_share = BchShareAddress::new(BchShareNetwork::Regtest, BUYER).encode();
-        let buyer_payout = encode_cashaddr("bchreg", CashAddrType::PayToPublicKeyHash, &BUYER);
-
-        for addr in [buyer_share, buyer_payout.clone()] {
-            let Json(resp) = share_utxos(
-                State(Arc::clone(&state)),
-                Query(ShareUtxosQuery {
-                    address: Some(addr),
-                    outpoint: None,
-                    limit: None,
-                }),
-            )
+    async fn test_a_buyer_finds_the_right_it_bought() {
+        let (state, shares, _temp_dir) = build_test_state().await;
+        let tip = shares[4].block_hash();
+        let rights = state
+            .pplns_window
+            .as_ref()
+            .unwrap()
+            .share_rights_at(tip, &state.chain_store_handle)
             .await
             .unwrap();
-            assert_eq!(resp.fork.base_chain, "bch");
-            assert_eq!(resp.fork.network, "regtest");
-            assert_eq!(resp.total_matching, 1);
-            let item = &resp.utxos[0];
-            assert_eq!(item.outpoint, traded_out.to_string());
-            assert_eq!(item.units, 40_000_000);
-            assert_eq!(item.root_height, Some(1));
-            assert!(!item.spent);
-            assert!(!item.htlc_locked);
-            assert_eq!(item.payout_address.as_deref(), Some(buyer_payout.as_str()));
-        }
 
-        // Miner still holds genesis (HTLC locked) and immature share 3 coinbase.
-        let miner_share = BchShareAddress::new(BchShareNetwork::Regtest, MINER).encode();
-        let Json(resp) = share_utxos(
-            State(state),
-            Query(ShareUtxosQuery {
-                address: Some(miner_share),
-                outpoint: None,
-                limit: Some(10),
-            }),
-        )
-        .await
-        .unwrap();
-        let locked = resp
-            .utxos
-            .iter()
-            .find(|item| item.outpoint == locked_out.to_string())
-            .expect("HTLC-locked right stays with miner");
-        assert!(locked.htlc_locked);
-        let newest = resp
-            .utxos
-            .iter()
-            .find(|item| item.outpoint == share3_cb.to_string())
-            .expect("newest coinbase present");
-        assert!(!newest.mature);
-        assert_eq!(newest.maturity_height, Some(103));
-    }
-
-    #[tokio::test]
-    async fn looks_up_plain_change_and_missing_outpoints() {
-        let (state, _traded_out, change_out, _locked_out, _share3_cb) =
-            build_bch_state_with_chain().await;
-        let Json(resp) = share_utxos(
+        let by_wallet_address = share_utxos(
             State(Arc::clone(&state)),
-            Query(ShareUtxosQuery {
-                address: None,
-                outpoint: Some(change_out.to_string()),
-                limit: None,
-            }),
+            Query(address_query(wallet_address(BUYER))),
         )
         .await
         .unwrap();
-        assert_eq!(resp.total_matching, 1);
-        assert_eq!(resp.utxos[0].units, 60_000_000);
-        assert!(resp.utxos[0].holder.is_none());
-
-        let missing = OutPoint::new(Txid::from_byte_array([0xee; 32]), 9);
-        let error = share_utxos(
-            State(state),
-            Query(ShareUtxosQuery {
-                address: None,
-                outpoint: Some(missing.to_string()),
-                limit: None,
-            }),
+        let by_share_address = share_utxos(
+            State(Arc::clone(&state)),
+            Query(address_query(share_address(BUYER))),
         )
         .await
-        .unwrap_err();
-        assert!(matches!(error, ApiError::NotFound(_)), "{error:?}");
+        .unwrap();
+
+        let answer = response_json(by_wallet_address).await;
+        assert_eq!(answer, response_json(by_share_address).await);
+        assert_eq!(
+            answer["fork"],
+            json!(fork_identity(&state.chain_store_handle, &state.app_config))
+        );
+        assert_eq!(answer["chain_tip_blockhash"], tip.to_string());
+        assert_eq!(answer["chain_tip_height"], 4);
+        assert_eq!(answer["total"], 1);
+        assert_eq!(
+            answer["outputs"],
+            json!([{
+                "outpoint": OutPoint::new(shares[2].transactions[1].compute_txid(), 0).to_string(),
+                "height": 2,
+                "units": 40_000_000,
+                "script_pubkey": format!("76a914{}88ac", "22".repeat(20)),
+                "coinbase_root_height": 1,
+                "first_spendable_height": null,
+                "last_spendable_height": 1 + ChainDepths::BITCOIN_CASH.payout_depth,
+                "spent": false,
+                "spendable": true,
+                "htlc_locked": false,
+                "payout_right": {
+                    "share_hash": shares[1].block_hash().to_string(),
+                    "share_height": 1,
+                    "owner": share_address(SELLER),
+                    "holder": share_address(BUYER),
+                    "payout_address": wallet_address(BUYER),
+                    "credited_work": rights.records[3].credited_work.to_string(),
+                    "in_pplns_window": false,
+                },
+            }])
+        );
     }
 
+    /// A share locked up for a sale is the seller's until the buyer claims
+    /// it, and is still paid where its miner said.
     #[tokio::test]
-    async fn validates_query_parameters_and_chain_mode() {
-        let (state, _traded_out, _change_out, _locked_out, _share3_cb) =
-            build_bch_state_with_chain().await;
-        for (address, outpoint) in [
-            (None, None),
-            (Some("a".to_string()), Some("b".to_string())),
-            (Some("bad".to_string()), None),
-            (None, Some("bad".to_string())),
-        ] {
-            let error = share_utxos(
-                State(Arc::clone(&state)),
-                Query(ShareUtxosQuery {
-                    address,
-                    outpoint,
-                    limit: None,
-                }),
+    async fn test_a_locked_share_stays_with_its_seller() {
+        let (state, shares, _temp_dir) = build_test_state().await;
+
+        let answer = response_json(
+            share_utxos(State(state), Query(address_query(share_address(SELLER))))
+                .await
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(answer["total"], 1);
+        let locked = &answer["outputs"][0];
+        assert_eq!(
+            locked["outpoint"],
+            OutPoint::new(shares[4].transactions[1].compute_txid(), 0).to_string()
+        );
+        assert_eq!(locked["htlc_locked"], true);
+        assert_eq!(locked["spent"], false);
+        assert_eq!(locked["payout_right"]["share_height"], 3);
+        assert_eq!(locked["payout_right"]["holder"], share_address(SELLER));
+        assert_eq!(
+            locked["payout_right"]["payout_address"],
+            wallet_address(PAYOUT)
+        );
+    }
+
+    /// Share 4 is newer than share 2, whose units were burned: its right
+    /// stays on the spent output, and the miner is still paid for it.
+    #[tokio::test]
+    async fn test_pages_run_from_the_newest_share_down() {
+        let (state, shares, _temp_dir) = build_test_state().await;
+        let mut newest = address_query(share_address(MINER));
+        newest.limit = Some(1);
+        let mut below_it = address_query(share_address(MINER));
+        below_it.to = Some(3);
+
+        let newest = response_json(
+            share_utxos(State(Arc::clone(&state)), Query(newest))
+                .await
+                .unwrap(),
+        )
+        .await;
+        let below_it =
+            response_json(share_utxos(State(state), Query(below_it)).await.unwrap()).await;
+
+        assert_eq!(newest["total"], 2);
+        assert_eq!(newest["outputs"].as_array().unwrap().len(), 1);
+        assert_eq!(newest["outputs"][0]["payout_right"]["share_height"], 4);
+        assert_eq!(newest["outputs"][0]["spent"], false);
+        assert_eq!(below_it["total"], 2);
+        assert_eq!(below_it["outputs"].as_array().unwrap().len(), 1);
+        assert_eq!(below_it["outputs"][0]["payout_right"]["share_height"], 2);
+        assert_eq!(
+            below_it["outputs"][0]["outpoint"],
+            coinbase_outpoint(&shares[2]).to_string()
+        );
+        assert_eq!(below_it["outputs"][0]["spent"], true);
+        assert_eq!(below_it["outputs"][0]["spendable"], false);
+    }
+
+    /// The change of a sale has no payout right, so only its outpoint finds
+    /// it.
+    #[tokio::test]
+    async fn test_an_outpoint_finds_units_without_a_right() {
+        let (state, shares, _temp_dir) = build_test_state().await;
+        let change = OutPoint::new(shares[2].transactions[1].compute_txid(), 1);
+
+        let answer = response_json(
+            share_utxos(State(state), Query(outpoint_query(change)))
+                .await
+                .unwrap(),
+        )
+        .await;
+
+        assert_eq!(answer["total"], 1);
+        assert_eq!(answer["outputs"][0]["outpoint"], change.to_string());
+        assert_eq!(answer["outputs"][0]["units"], 60_000_000);
+        assert_eq!(answer["outputs"][0]["spendable"], true);
+        assert!(answer["outputs"][0]["payout_right"].is_null());
+    }
+
+    /// The right on a sold share left its coinbase output, which is spent.
+    #[tokio::test]
+    async fn test_an_outpoint_finds_a_spent_output() {
+        let (state, shares, _temp_dir) = build_test_state().await;
+
+        let answer = response_json(
+            share_utxos(
+                State(state),
+                Query(outpoint_query(coinbase_outpoint(&shares[1]))),
             )
             .await
-            .unwrap_err();
-            assert!(matches!(error, ApiError::BadRequest(_)), "{error:?}");
-        }
-
-        // Bitcoin mode returns 503.
-        let mut btc_state = (*state).clone();
-        btc_state.app_config.cash_network = None;
-        let error = share_utxos(
-            State(Arc::new(btc_state)),
-            Query(ShareUtxosQuery {
-                address: Some("bc1qexample".to_string()),
-                outpoint: None,
-                limit: None,
-            }),
+            .unwrap(),
         )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(error, ApiError::ServiceUnavailable(_)),
-            "{error:?}"
-        );
+        .await;
+
+        assert_eq!(answer["outputs"][0]["height"], 1);
+        assert_eq!(answer["outputs"][0]["spent"], true);
+        assert_eq!(answer["outputs"][0]["spendable"], false);
+        assert!(answer["outputs"][0]["payout_right"].is_null());
+    }
+
+    /// The node may hold a share that never became part of the chain, such as
+    /// an uncle. Its outputs can never be spent, so they are not shown.
+    #[tokio::test]
+    async fn test_an_output_of_an_unconfirmed_share_is_not_found() {
+        let (state, shares, _temp_dir) = build_test_state().await;
+        let unconfirmed = mined_by(MINER, &shares[4], 5).build();
+        state
+            .chain_store_handle
+            .add_share_block(unconfirmed.clone())
+            .await
+            .unwrap();
+
+        let stored = share_utxos(
+            State(Arc::clone(&state)),
+            Query(outpoint_query(coinbase_outpoint(&unconfirmed))),
+        )
+        .await;
+        let unknown = share_utxos(
+            State(Arc::clone(&state)),
+            Query(outpoint_query(OutPoint::new(Txid::all_zeros(), 0))),
+        )
+        .await;
+        let past_the_last = share_utxos(
+            State(state),
+            Query(outpoint_query(OutPoint::new(
+                shares[2].transactions[1].compute_txid(),
+                2,
+            ))),
+        )
+        .await;
+
+        assert!(matches!(stored, Err(ApiError::NotFound(_))));
+        assert!(matches!(unknown, Err(ApiError::NotFound(_))));
+        assert!(matches!(past_the_last, Err(ApiError::NotFound(_))));
+    }
+
+    /// What the next share could spend: with share 4 as the output's origin,
+    /// share 104 is the first and share 4 + `BCH_PAYOUT_DEPTH` the last.
+    #[tokio::test]
+    async fn test_spendable_asks_about_the_next_share() {
+        let (state, shares, _temp_dir) = build_test_state().await;
+        let depths = ChainDepths::BITCOIN_CASH;
+        let first = 4 + depths.coinbase_maturity as u32;
+        let last = 4 + depths.payout_depth as u32;
+        let spendable_at_tip = |tip_height: u32| {
+            share_output(
+                coinbase_outpoint(&shares[4]),
+                None,
+                tip_height,
+                &state.chain_store_handle,
+                &state.app_config,
+            )
+            .unwrap()
+            .unwrap()
+            .spendable
+        };
+
+        assert!(!spendable_at_tip(first - 2));
+        assert!(spendable_at_tip(first - 1));
+        assert!(spendable_at_tip(last - 1));
+        assert!(!spendable_at_tip(last));
+    }
+
+    #[tokio::test]
+    async fn test_a_request_names_one_thing_to_look_for() {
+        let share_network = BchShareNetwork::Regtest;
+        let nothing = ShareUtxosQuery {
+            address: Some(" ".to_string()),
+            outpoint: None,
+            to: None,
+            limit: None,
+        };
+        let mut both = address_query(share_address(MINER));
+        both.outpoint = Some(OutPoint::new(Txid::all_zeros(), 0).to_string());
+        let mut bad_outpoint = outpoint_query(OutPoint::null());
+        bad_outpoint.outpoint = Some("no outpoint".to_string());
+        let mut no_shares = address_query(share_address(MINER));
+        no_shares.limit = Some(0);
+        let mut too_many = address_query(share_address(MINER));
+        too_many.limit = Some(MAX_NUM_SHARES_IN_RESPONSE + 1);
+        let mut the_most = address_query(share_address(MINER));
+        the_most.limit = Some(MAX_NUM_SHARES_IN_RESPONSE);
+
+        assert!(matches!(
+            Lookup::from_query(&nothing, share_network),
+            Err(ApiError::BadRequest(_))
+        ));
+        assert!(matches!(
+            Lookup::from_query(&both, share_network),
+            Err(ApiError::BadRequest(_))
+        ));
+        assert!(matches!(
+            Lookup::from_query(&bad_outpoint, share_network),
+            Err(ApiError::BadRequest(_))
+        ));
+        assert!(matches!(
+            Lookup::from_query(&address_query("no address".to_string()), share_network),
+            Err(ApiError::BadRequest(_))
+        ));
+        assert!(matches!(
+            Lookup::from_query(&no_shares, share_network),
+            Err(ApiError::BadRequest(_))
+        ));
+        assert!(matches!(
+            Lookup::from_query(&too_many, share_network),
+            Err(ApiError::BadRequest(_))
+        ));
+        assert!(matches!(
+            Lookup::from_query(&the_most, share_network),
+            Ok(Lookup::Holder { limit: 100, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn test_a_node_without_payout_rights_has_nothing_to_look_up() {
+        let (state, _shares, _temp_dir) = build_test_state().await;
+        let mut bitcoin = (*state).clone();
+        bitcoin.app_config.cash_network = None;
+        let mut hydrapool = (*state).clone();
+        hydrapool.pplns_window = None;
+
+        let on_bitcoin = share_utxos(
+            State(Arc::new(bitcoin)),
+            Query(address_query(share_address(MINER))),
+        )
+        .await;
+        let on_hydrapool = share_utxos(
+            State(Arc::new(hydrapool)),
+            Query(address_query(share_address(MINER))),
+        )
+        .await;
+
+        assert!(matches!(on_bitcoin, Err(ApiError::NotFound(_))));
+        assert!(matches!(on_hydrapool, Err(ApiError::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn test_share_utxos_returns_503_when_store_reads_saturated() {
+        let (state, _shares, _temp_dir) = build_test_state().await;
+        //* One read slot with a short wait, held by the test, as when the
+        //* API is already serving its limit of reads.
+        let mut saturated = (*state).clone();
+        saturated.store_reads = StoreReadLimit::new(1, Duration::from_millis(10));
+        let _held = saturated
+            .store_reads
+            .permits()
+            .acquire_owned()
+            .await
+            .unwrap();
+
+        let result = share_utxos(
+            State(Arc::new(saturated)),
+            Query(address_query(share_address(MINER))),
+        )
+        .await;
+
+        assert!(matches!(result, Err(ApiError::ServiceUnavailable(_))));
     }
 }

@@ -20,25 +20,40 @@ use tokio::sync::broadcast;
 /// events.
 const MONITORING_EVENT_CHANNEL_CAPACITY: usize = 256;
 
+/// Which share chain a node is on, so that a wallet or an explorer does not
+/// take the shares of one fork for those of another. An address cannot tell
+/// it: every pool on one network spells its share addresses alike.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ForkIdentity {
+    /// The chain the pool mines: `bch` or `btc`.
+    pub base_chain: &'static str,
+    /// The network of that chain, such as `mainnet` or `chipnet`.
+    pub network: String,
+    /// Blockhash of the genesis share, or `None` before the store has one.
+    pub genesis_blockhash: Option<String>,
+    /// The start of `genesis_blockhash` that names the share chain in
+    /// protocol strings and signed lines. It tells pools apart that were
+    /// never meant to meet, and is too short to prove anything: compare
+    /// `genesis_blockhash` where money depends on it.
+    pub genesis_tag: Option<String>,
+    /// The share-chain rules beyond upstream's, one segment for each. `None`
+    /// on Bitcoin.
+    pub rule_tag: Option<String>,
+    /// What two nodes must have in common to connect: the network, the
+    /// genesis tag and the rules.
+    pub protocol_string: Option<String>,
+}
+
 /// JSON response for chain state information.
 #[derive(Clone, Debug, Serialize)]
 pub struct ChainInfo {
-    pub genesis_blockhash: Option<String>,
+    #[serde(flatten)]
+    pub fork: ForkIdentity,
     pub chain_tip_height: Option<u32>,
     pub total_work: String,
     pub chain_tip_blockhash: Option<String>,
     pub top_candidate_height: Option<u32>,
     pub top_candidate_blockhash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub base_chain: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub genesis_tag: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rule_tag: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol_string: Option<String>,
 }
 
 /// JSON response for a peer event.

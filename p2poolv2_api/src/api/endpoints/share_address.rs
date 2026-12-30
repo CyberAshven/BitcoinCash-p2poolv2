@@ -1,173 +1,246 @@
 // SPDX-FileCopyrightText: 2024-2026 P2Poolv2 Developers (see AUTHORS)
 //
-// SPDX-License-Identifier: MIT OR Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
-//! Share-address onboarding helper: derives a Bitcoin Cash share-chain address
-//! (`p2pool:q...`) and ready-to-copy Stratum settings from a self-custodied
-//! P2PKH receiving address.
+//! `GET /share_address`: the share address of a wallet's key, and the login
+//! of a miner whose shares that key is to own. Bitcoin Cash only.
+//!
+//! A share address names the same key as a P2PKH address of the miner's own
+//! wallet; only the prefix and the checksum differ
+//! (`docs/architecture/address-format.md`). The dashboard's help page gives
+//! the same answer in a form that needs no scripts.
+//!
+//! The owner is always the address the request names as the owner. It is
+//! never filled in from the payout address.
 
+use crate::api::endpoints::given;
+use crate::api::endpoints::miner::{MinerAddress, parse_bitcoin_cash_miner};
 use crate::api::error::ApiError;
 use crate::api::server::AppState;
-use axum::Json;
-use axum::extract::{Query, State};
-use p2poolv2_lib::address::bch_share::{BchShareAddress, BchShareNetwork};
-use p2poolv2_lib::config::{BitcoinCashNetwork, Chain, parse_payout_address};
+use axum::{
+    Json,
+    extract::{Query, State},
+};
+use p2poolv2_lib::address::bch_share::{
+    BchShareAddress, BchShareNetwork, CashAddrType, encode_cashaddr,
+};
+use p2poolv2_lib::address_display::payout_address_string;
+use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::shares::bch_script::p2pkh_hash;
+use p2poolv2_lib::stratum::validate_username::MAX_USERNAME_LENGTH;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-/// Default worker name when the caller omits `worker`.
-const DEFAULT_WORKER: &str = "rig1";
-/// Longest accepted worker name.
-const MAX_WORKER_LEN: usize = 64;
+/// Said with every answer.
+const OWN_WALLET_NOTE: &str = "The owner has to be an address of a wallet whose keys you hold. \
+     Selling shares takes a signature with that key, so an exchange's deposit address can never \
+     own shares you can sell.";
 
-/// Warnings returned alongside every derived share-address configuration.
-pub(crate) const SHARE_ADDRESS_WARNINGS: [&str; 2] = [
-    "Use a receiving address from a wallet whose seed you control, never an exchange deposit address.",
-    "Using a separate receiving address for p2p= keeps your payout key and share-signing key distinct (recommended for cold storage and future post-quantum setups); p2p=self is shorter for ASIC firmware that truncates long passwords but reuses the payout key hash.",
-];
+/// Said when the payout address has the owner's key.
+const ONE_KEY_NOTE: &str = "One key receives your payouts and owns your shares. A fresh receiving \
+     address of the same wallet as the owner keeps the two apart.";
 
-/// Query parameters for `GET /share_address`.
+/// Query parameters of `GET /share_address`.
 #[derive(Deserialize)]
 pub struct ShareAddressQuery {
-    /// Self-custodied P2PKH receiving CashAddr on this node's network.
+    /// The address that is to own the shares: a P2PKH CashAddr of the
+    /// miner's own wallet, or a share address.
+    pub owner: Option<String>,
+    /// The address a found block pays, of any type P2Pool pays. With it the
+    /// answer has the miner's login.
     pub payout: Option<String>,
-    /// Optional Stratum worker name (defaults to `rig1`).
+    /// The worker name in that login.
     pub worker: Option<String>,
 }
 
-/// JSON response for `GET /share_address`.
+/// JSON response of `GET /share_address`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ShareAddressResponse {
-    pub network: String,
-    pub payout_address: String,
+    /// The Bitcoin Cash network the addresses are for.
+    pub network: &'static str,
+    /// The owner's key, spelled for the share chain.
     pub share_address: String,
-    pub stratum_user: String,
-    pub stratum_password: String,
-    pub stratum_password_short: &'static str,
-    pub sv2_identity: String,
-    pub sv2_identity_short: String,
-    pub password_length: usize,
-    pub warnings: Vec<&'static str>,
+    /// The same key, spelled as its wallet spells it.
+    pub wallet_address: String,
+    /// The miner's login, when the request names a payout address.
+    pub login: Option<MinerLogin>,
+    /// What to know about these addresses.
+    pub notes: Vec<&'static str>,
 }
 
-/// Validate and normalize an optional worker name.
-pub(crate) fn normalize_worker(worker: Option<&str>) -> Result<String, ApiError> {
-    let raw = worker.map(str::trim).unwrap_or("");
-    if raw.is_empty() {
-        return Ok(DEFAULT_WORKER.to_string());
-    }
-    if raw.len() > MAX_WORKER_LEN {
-        return Err(ApiError::BadRequest(format!(
-            "worker must be at most {MAX_WORKER_LEN} characters"
-        )));
-    }
-    if raw
-        .chars()
-        .any(|ch| ch.is_control() || ch.is_whitespace() || ch == ',' || ch == ';')
-    {
-        return Err(ApiError::BadRequest(
-            "worker must not contain spaces, control characters, commas, or semicolons".to_string(),
-        ));
-    }
-    Ok(raw.to_string())
+/// What a miner puts into its settings so that the share address owns its
+/// shares.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MinerLogin {
+    /// The payout address, then a dot and the worker name if there is one.
+    pub user: String,
+    /// `p2p=` and the share address.
+    pub password: String,
+    /// `user` and `password` in one line, for a miner without a password
+    /// field: the `user_identity` of a Stratum V2 channel.
+    pub user_identity: String,
+    /// `p2p=self`, when the payout address has the owner's key. The node
+    /// reads it as `password`, and it fits where firmware cuts a password
+    /// short.
+    pub short_password: Option<&'static str>,
 }
 
-/// Derive a BCH share-chain address and Stratum login strings for `payout`.
-pub(crate) fn build_share_address_response(
-    share_network: BchShareNetwork,
-    payout: &str,
-    worker: Option<&str>,
-) -> Result<ShareAddressResponse, ApiError> {
-    let payout = payout.trim();
-    if payout.is_empty() {
-        return Err(ApiError::BadRequest("payout is required".to_string()));
-    }
-    let worker = normalize_worker(worker)?;
-    let cash_network = BitcoinCashNetwork::from_share_network(share_network);
-    let parsed = parse_payout_address(
-        payout,
-        Chain::BitcoinCash,
-        cash_network.legacy_network(),
-        Some(cash_network),
-    )
-    .map_err(|error| {
-        ApiError::BadRequest(format!(
-            "A BCH share address requires a P2PKH (q...) receiving address from a wallet you control on {}: {}",
-            cash_network.name(),
-            error.message
-        ))
-    })?;
-    let hash = p2pkh_hash(parsed.as_script().as_bytes())
-        .copied()
-        .ok_or_else(|| {
-            ApiError::BadRequest(format!(
-                "A BCH share address requires a P2PKH (q...) receiving address from a wallet you control on {}.",
-                cash_network.name()
-            ))
-        })?;
-    let payout_address = parsed
-        .cashaddr(share_network)
-        .unwrap_or_else(|| payout.to_string());
-    let share_address = BchShareAddress::new(share_network, hash).encode();
-    let stratum_user = format!("{payout_address}.{worker}");
-    let stratum_password = format!("p2p={share_address}");
-    let sv2_identity = format!("{stratum_user},{stratum_password}");
-    let sv2_identity_short = format!("{stratum_user},p2p=self");
-    let password_length = stratum_password.len();
-    Ok(ShareAddressResponse {
-        network: cash_network.name().to_string(),
-        payout_address,
-        share_address,
-        stratum_user,
-        stratum_password,
-        stratum_password_short: "p2p=self",
-        sv2_identity,
-        sv2_identity_short,
-        password_length,
-        warnings: SHARE_ADDRESS_WARNINGS.to_vec(),
+/// The hash of the key `address` names: a share address, or a P2PKH CashAddr
+/// with or without its prefix. The error says why it names none.
+pub(super) fn owner_key(address: &str, share_network: BchShareNetwork) -> Result<[u8; 20], String> {
+    let script = match parse_bitcoin_cash_miner(address, share_network)? {
+        MinerAddress::ShareOwner(owner) => owner.script_pubkey(),
+        MinerAddress::Payout(payout) => payout.as_script().to_owned(),
+    };
+    p2pkh_hash(script.as_bytes()).copied().ok_or_else(|| {
+        format!(
+            "Invalid address '{address}': only a P2PKH address (q...) can own shares. Ask the \
+             wallet for a regular receiving address."
+        )
     })
 }
 
-/// `GET /share_address`: derive a BCH share address and Stratum configuration.
+/// Answer for the shares `owner` is to own, mined by a miner that is paid at
+/// `payout`. The error says which of them to change, and why.
+pub(crate) fn describe_share_address(
+    share_network: BchShareNetwork,
+    owner: &str,
+    payout: Option<&str>,
+    worker: Option<&str>,
+) -> Result<ShareAddressResponse, String> {
+    let key = owner_key(owner, share_network)?;
+    let share_address = BchShareAddress::new(share_network, key);
+    let login = payout
+        .map(|payout| miner_login(share_address, payout, worker))
+        .transpose()?;
+    let mut notes = vec![OWN_WALLET_NOTE];
+    if login
+        .as_ref()
+        .is_some_and(|login| login.short_password.is_some())
+    {
+        notes.push(ONE_KEY_NOTE);
+    }
+    Ok(ShareAddressResponse {
+        network: BitcoinCashNetwork::from_share_network(share_network).name(),
+        share_address: share_address.encode(),
+        wallet_address: encode_cashaddr(
+            share_network.payout_prefix(),
+            CashAddrType::PayToPublicKeyHash,
+            &key,
+        ),
+        login,
+        notes,
+    })
+}
+
+/// The login of a miner that is paid at `payout` and whose shares
+/// `share_address` owns.
+fn miner_login(
+    share_address: BchShareAddress,
+    payout: &str,
+    worker: Option<&str>,
+) -> Result<MinerLogin, String> {
+    let share_network = share_address.network;
+    let MinerAddress::Payout(payout_address) = parse_bitcoin_cash_miner(payout, share_network)?
+    else {
+        return Err(format!(
+            "'{payout}' is a share address. The payout address is the one a found block pays, \
+             such as {}:q...",
+            share_network.payout_prefix()
+        ));
+    };
+    let one_key = p2pkh_hash(payout_address.as_script().as_bytes()) == Some(&share_address.hash);
+    let user = user_name(
+        payout_address_string(&payout_address, Some(share_network)),
+        worker,
+    )?;
+    let password = format!("p2p={}", share_address.encode());
+    Ok(MinerLogin {
+        user_identity: format!("{user},{password}"),
+        user,
+        password,
+        short_password: one_key.then_some("p2p=self"),
+    })
+}
+
+/// `payout_address` with the worker name after a dot, as a node reads it
+/// back: a space, comma or semicolon would start the login's options.
+fn user_name(payout_address: String, worker: Option<&str>) -> Result<String, String> {
+    let Some(worker) = worker else {
+        return Ok(payout_address);
+    };
+    if !worker
+        .chars()
+        .all(|character| character.is_ascii_graphic() && !matches!(character, ',' | ';'))
+    {
+        return Err(
+            "A worker name has letters, digits and signs, but no spaces, commas or semicolons."
+                .to_string(),
+        );
+    }
+    let user = format!("{payout_address}.{worker}");
+    if user.len() > MAX_USERNAME_LENGTH {
+        return Err(format!(
+            "The worker name is too long: with the payout address it makes {} characters, and a \
+             node reads {MAX_USERNAME_LENGTH}.",
+            user.len()
+        ));
+    }
+    Ok(user)
+}
+
+/// Returns the share address of a wallet's key, and with a payout address the
+/// login of a miner whose shares that key is to own.
+///
+/// Works on the addresses alone. It reads no share and no store.
 pub(crate) async fn share_address(
     State(state): State<Arc<AppState>>,
     Query(query): Query<ShareAddressQuery>,
 ) -> Result<Json<ShareAddressResponse>, ApiError> {
     let share_network = state.app_config.cash_network.ok_or_else(|| {
-        ApiError::ServiceUnavailable(
-            "share_address is only available on Bitcoin Cash nodes".to_string(),
-        )
+        ApiError::NotFound("Only a Bitcoin Cash node makes share addresses this way".to_string())
     })?;
-    let payout = query
-        .payout
-        .as_deref()
-        .ok_or_else(|| ApiError::BadRequest("payout is required".to_string()))?;
-    build_share_address_response(share_network, payout, query.worker.as_deref()).map(Json)
+    let owner = given(query.owner.as_deref()).ok_or_else(|| {
+        ApiError::BadRequest("owner is required: the address that is to own the shares".to_string())
+    })?;
+    describe_share_address(
+        share_network,
+        owner,
+        given(query.payout.as_deref()),
+        given(query.worker.as_deref()),
+    )
+    .map(Json)
+    .map_err(ApiError::BadRequest)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::server::{AppConfig, AppState};
+    use crate::api::server::AppConfig;
     use crate::api::store_read::{MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT, StoreReadLimit};
     use p2poolv2_lib::accounting::stats::metrics;
-    use p2poolv2_lib::address::bch_share::{CashAddrType, encode_cashaddr, encode_p2sh32_cashaddr};
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::node::actor::NodeHandle;
+    use p2poolv2_lib::stratum::validate_username::validate_bitcoin_cash;
     use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
     use p2poolv2_lib::test_utils::setup_test_chain_store_handle;
 
-    async fn build_test_state(cash_network: Option<BchShareNetwork>) -> Arc<AppState> {
-        let (chain_store_handle, _temp_dir) = setup_test_chain_store_handle(true).await;
+    /// One regtest key, as a wallet and as the share chain spell it.
+    const WALLET_ADDRESS: &str = "bchreg:qrr4pe4ret3zwmj0428rtksq83ql80w6myqjlk828q";
+    const SHARE_ADDRESS: &str = "rp2pool:qrr4pe4ret3zwmj0428rtksq83ql80w6my7w2wp75h";
+
+    async fn build_test_state(
+        cash_network: Option<BchShareNetwork>,
+    ) -> (Arc<AppState>, tempfile::TempDir) {
+        let (chain_store_handle, temp_dir) = setup_test_chain_store_handle(true).await;
         let metrics_temp = tempfile::tempdir().unwrap();
         let metrics_handle =
             metrics::start_metrics(metrics_temp.path().to_str().unwrap().to_string())
                 .await
                 .unwrap();
-        Arc::new(AppState {
+        let state = Arc::new(AppState {
             app_config: AppConfig {
-                network: bitcoin::Network::Testnet,
+                network: bitcoin::Network::Regtest,
                 cash_network,
                 cors_allowed: false,
             },
@@ -185,95 +258,187 @@ mod tests {
             pplns_window: None,
             out_of_band: None,
             store_reads: StoreReadLimit::new(MAX_CONCURRENT_STORE_READS, STORE_READ_WAIT),
-        })
+        });
+        (state, temp_dir)
+    }
+
+    /// A wallet names its key with the prefix or without it, and a miner may
+    /// know only the share address. All three get the same answer.
+    #[test]
+    fn test_every_spelling_of_a_key_gets_the_same_answer() {
+        let answer =
+            describe_share_address(BchShareNetwork::Regtest, WALLET_ADDRESS, None, None).unwrap();
+
+        assert_eq!(
+            answer,
+            ShareAddressResponse {
+                network: "regtest",
+                share_address: SHARE_ADDRESS.to_string(),
+                wallet_address: WALLET_ADDRESS.to_string(),
+                login: None,
+                notes: vec![OWN_WALLET_NOTE],
+            }
+        );
+        assert_eq!(
+            describe_share_address(
+                BchShareNetwork::Regtest,
+                "qrr4pe4ret3zwmj0428rtksq83ql80w6myqjlk828q",
+                None,
+                None
+            ),
+            Ok(answer.clone())
+        );
+        assert_eq!(
+            describe_share_address(BchShareNetwork::Regtest, SHARE_ADDRESS, None, None),
+            Ok(answer)
+        );
     }
 
     #[test]
-    fn derives_share_address_for_each_bch_network() {
-        for (share_net, payout_prefix, share_prefix, name) in [
-            (BchShareNetwork::Mainnet, "bitcoincash", "p2pool", "mainnet"),
-            (BchShareNetwork::Chipnet, "bchtest", "tp2pool", "chipnet"),
-            (BchShareNetwork::Regtest, "bchreg", "rp2pool", "regtest"),
-        ] {
-            let payout =
-                encode_cashaddr(payout_prefix, CashAddrType::PayToPublicKeyHash, &[0x22; 20]);
-            let response = build_share_address_response(share_net, &payout, Some("asic1")).unwrap();
-            assert_eq!(response.network, name);
-            assert_eq!(response.payout_address, payout);
-            assert!(
-                response
-                    .share_address
-                    .starts_with(&format!("{share_prefix}:q")),
-                "{}",
-                response.share_address
-            );
-            assert_eq!(response.stratum_user, format!("{payout}.asic1"));
-            assert_eq!(
-                response.stratum_password,
-                format!("p2p={}", response.share_address)
-            );
-            assert_eq!(response.stratum_password_short, "p2p=self");
-            assert_eq!(response.password_length, response.stratum_password.len());
-            assert_eq!(
-                response.sv2_identity,
-                format!("{payout}.asic1,p2p={}", response.share_address)
-            );
-            assert_eq!(
-                response.sv2_identity_short,
-                format!("{payout}.asic1,p2p=self")
-            );
-            assert_eq!(response.warnings.len(), 2);
-        }
+    fn test_only_a_key_can_own_shares() {
+        let p2sh = encode_cashaddr("bchreg", CashAddrType::PayToScriptHash, &[0x33; 20]);
+
+        let error =
+            describe_share_address(BchShareNetwork::Regtest, &p2sh, None, None).unwrap_err();
+
+        assert!(error.contains("only a P2PKH address (q...)"), "{error}");
     }
 
     #[test]
-    fn rejects_p2sh20_and_p2sh32() {
-        let p2sh20 = encode_cashaddr("bchtest", CashAddrType::PayToScriptHash, &[0x33; 20]);
-        let p2sh32 = encode_p2sh32_cashaddr("bchtest", &[0x44; 32]);
-        for payout in [p2sh20, p2sh32] {
-            let error =
-                build_share_address_response(BchShareNetwork::Chipnet, &payout, None).unwrap_err();
-            assert!(
-                matches!(error, ApiError::BadRequest(msg) if msg.contains("P2PKH (q...)")),
-                "{error:?}"
-            );
-        }
+    fn test_an_address_of_another_network_is_refused() {
+        let error = describe_share_address(BchShareNetwork::Mainnet, WALLET_ADDRESS, None, None)
+            .unwrap_err();
+
+        assert!(error.contains(WALLET_ADDRESS), "{error}");
+    }
+
+    /// The payout may be an address that could never own shares. The login
+    /// keeps the two apart, and the node reads its user name as it is.
+    #[test]
+    fn test_login_for_a_payout_of_another_key() {
+        let payout = encode_cashaddr("bchreg", CashAddrType::PayToScriptHash, &[0x33; 20]);
+
+        let answer = describe_share_address(
+            BchShareNetwork::Regtest,
+            WALLET_ADDRESS,
+            Some(&payout),
+            Some("rig1"),
+        )
+        .unwrap();
+
+        let user = format!("{payout}.rig1");
+        let read_back = validate_bitcoin_cash(&user, true, BitcoinCashNetwork::Regtest).unwrap();
+        assert_eq!(read_back.user_key, payout);
+        assert_eq!(read_back.worker_name, Some("rig1"));
+        assert_eq!(
+            answer.login,
+            Some(MinerLogin {
+                user: user.clone(),
+                password: format!("p2p={SHARE_ADDRESS}"),
+                user_identity: format!("{user},p2p={SHARE_ADDRESS}"),
+                short_password: None,
+            })
+        );
+        assert_eq!(answer.notes, [OWN_WALLET_NOTE]);
+    }
+
+    /// Paid at the key that owns the shares, a miner may say `p2p=self`, and
+    /// is told what the two apart would give it.
+    #[test]
+    fn test_login_for_a_payout_of_the_same_key() {
+        let answer = describe_share_address(
+            BchShareNetwork::Regtest,
+            SHARE_ADDRESS,
+            Some("qrr4pe4ret3zwmj0428rtksq83ql80w6myqjlk828q"),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(
+            answer.login,
+            Some(MinerLogin {
+                user: WALLET_ADDRESS.to_string(),
+                password: format!("p2p={SHARE_ADDRESS}"),
+                user_identity: format!("{WALLET_ADDRESS},p2p={SHARE_ADDRESS}"),
+                short_password: Some("p2p=self"),
+            })
+        );
+        assert_eq!(answer.notes, [OWN_WALLET_NOTE, ONE_KEY_NOTE]);
     }
 
     #[test]
-    fn rejects_wrong_network_and_bad_worker() {
-        let mainnet = encode_cashaddr("bitcoincash", CashAddrType::PayToPublicKeyHash, &[0x22; 20]);
-        assert!(matches!(
-            build_share_address_response(BchShareNetwork::Chipnet, &mainnet, None),
-            Err(ApiError::BadRequest(_))
-        ));
-        let chipnet = encode_cashaddr("bchtest", CashAddrType::PayToPublicKeyHash, &[0x22; 20]);
-        for bad in ["a,b", "a;b", "a b", "a\nb", &"x".repeat(65)] {
-            assert!(
-                matches!(
-                    build_share_address_response(BchShareNetwork::Chipnet, &chipnet, Some(bad)),
-                    Err(ApiError::BadRequest(_))
-                ),
-                "{bad:?}"
-            );
-        }
+    fn test_a_share_address_is_no_payout_address() {
+        let error = describe_share_address(
+            BchShareNetwork::Regtest,
+            WALLET_ADDRESS,
+            Some(SHARE_ADDRESS),
+            None,
+        )
+        .unwrap_err();
+
+        assert!(error.contains("is a share address"), "{error}");
+        assert!(error.contains("bchreg:q..."), "{error}");
+    }
+
+    /// Whatever would start the login's options cannot be in a worker name.
+    #[test]
+    fn test_a_worker_name_cannot_carry_options() {
+        let payout = "bchreg:payout".to_string();
+
+        assert!(user_name(payout.clone(), Some("rig,donation=0")).is_err());
+        assert!(user_name(payout.clone(), Some("rig;donation=0")).is_err());
+        assert!(user_name(payout.clone(), Some("rig 1")).is_err());
+        assert!(user_name(payout.clone(), Some("rig\u{e9}")).is_err());
+        assert_eq!(
+            user_name(payout, Some("rig_1.a-b=c")),
+            Ok("bchreg:payout.rig_1.a-b=c".to_string())
+        );
+    }
+
+    /// The longest user name is the longest one the node's own check takes.
+    #[test]
+    fn test_a_user_name_is_as_long_as_the_node_reads() {
+        let room = MAX_USERNAME_LENGTH - WALLET_ADDRESS.len() - 1;
+
+        let longest = user_name(WALLET_ADDRESS.to_string(), Some(&"x".repeat(room))).unwrap();
+        let too_long = user_name(WALLET_ADDRESS.to_string(), Some(&"x".repeat(room + 1)));
+
+        assert!(validate_bitcoin_cash(&longest, true, BitcoinCashNetwork::Regtest).is_ok());
+        assert!(
+            validate_bitcoin_cash(&format!("{longest}x"), true, BitcoinCashNetwork::Regtest)
+                .is_err()
+        );
+        assert!(too_long.is_err(), "{too_long:?}");
     }
 
     #[tokio::test]
-    async fn bitcoin_mode_returns_503() {
-        let state = build_test_state(None).await;
-        let error = share_address(
-            State(state),
-            Query(ShareAddressQuery {
-                payout: Some("bc1qexample".to_string()),
-                worker: None,
-            }),
-        )
-        .await
-        .unwrap_err();
+    async fn test_the_owner_is_required_and_never_taken_from_the_payout() {
+        let (state, _temp_dir) = build_test_state(Some(BchShareNetwork::Regtest)).await;
+
+        let query = Query(ShareAddressQuery {
+            owner: Some(" ".to_string()),
+            payout: Some(WALLET_ADDRESS.to_string()),
+            worker: None,
+        });
+        let result = share_address(State(state), query).await;
+
         assert!(
-            matches!(error, ApiError::ServiceUnavailable(_)),
-            "{error:?}"
+            matches!(&result, Err(ApiError::BadRequest(message)) if message.contains("owner")),
+            "{result:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_a_bitcoin_node_has_no_such_address() {
+        let (state, _temp_dir) = build_test_state(None).await;
+
+        let query = Query(ShareAddressQuery {
+            owner: Some(WALLET_ADDRESS.to_string()),
+            payout: None,
+            worker: None,
+        });
+        let result = share_address(State(state), query).await;
+
+        assert!(matches!(result, Err(ApiError::NotFound(_))));
     }
 }

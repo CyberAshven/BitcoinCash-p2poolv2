@@ -26,9 +26,10 @@ pub(crate) mod share_series_cache;
 mod style_guard;
 
 use crate::api::auth::is_operator;
-use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
 use crate::api::endpoints::miner::miner_report;
 use crate::api::endpoints::share::build_share_output;
+use crate::api::endpoints::share_address::describe_share_address;
+use crate::api::endpoints::{MAX_NUM_SHARES_IN_RESPONSE, given};
 use crate::api::error::{ApiError, RETRY_AFTER_SECONDS};
 use crate::api::server::{AppState, WebOptions, hide_peer_addresses};
 use crate::api::store_read::run_store_read;
@@ -981,11 +982,11 @@ async fn share(State(dashboard): State<Arc<DashboardState>>, Path(hash): Path<St
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+/// The form on the help page that makes a share address.
+#[derive(Deserialize)]
 struct HelpQuery {
-    #[serde(default)]
+    owner: Option<String>,
     payout: Option<String>,
-    #[serde(default)]
     worker: Option<String>,
 }
 
@@ -1008,38 +1009,22 @@ async fn help(
     .await
     .ok()
     .flatten();
-    let payout_input = query.payout.as_deref().map(str::trim).unwrap_or("");
-    let worker_input = query.worker.as_deref().map(str::trim).unwrap_or("");
-    let builder = state.app_config.cash_network.map(|share_network| {
-        let result = if payout_input.is_empty() {
-            None
-        } else {
-            Some(
-                crate::api::endpoints::share_address::build_share_address_response(
-                    share_network,
-                    payout_input,
-                    query.worker.as_deref(),
-                )
-                .map_err(|error| match error {
-                    ApiError::BadRequest(message)
-                    | ApiError::Forbidden(message)
-                    | ApiError::ServiceUnavailable(message)
-                    | ApiError::ServerError(message)
-                    | ApiError::NotFound(message) => message,
-                }),
-            )
-        };
-        pages::ShareAddressBuilderView {
-            payout: payout_input.to_string(),
-            worker: worker_input.to_string(),
-            result,
+    let share_address = state.app_config.cash_network.map(|share_network| {
+        let owner = given(query.owner.as_deref());
+        let payout = given(query.payout.as_deref());
+        let worker = given(query.worker.as_deref());
+        pages::ShareAddressForm {
+            answer: owner.map(|owner| describe_share_address(share_network, owner, payout, worker)),
+            owner: owner.unwrap_or_default().to_string(),
+            payout: payout.unwrap_or_default().to_string(),
+            worker: worker.unwrap_or_default().to_string(),
         }
     });
-    html(pages::help_with_builder(
+    html(pages::help(
         &site(state),
         &request_host(&headers),
         share_to_copy.as_ref(),
-        builder.as_ref(),
+        share_address.as_ref(),
     ))
 }
 

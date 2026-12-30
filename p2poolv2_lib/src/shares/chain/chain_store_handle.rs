@@ -284,6 +284,15 @@ impl ChainStoreHandle {
         self.store_handle.get_output(txid, vout)
     }
 
+    /// Get one transaction output and its coinbase origin. See
+    /// `Store::get_output_with_origin`.
+    pub fn get_output_with_origin(
+        &self,
+        outpoint: &bitcoin::OutPoint,
+    ) -> Result<(bitcoin::TxOut, OutputOrigin), StoreError> {
+        self.store_handle.store().get_output_with_origin(outpoint)
+    }
+
     /// Whether any outpoint is spent by a transaction on the confirmed chain.
     pub fn is_any_prevout_spent(
         &self,
@@ -1721,6 +1730,7 @@ mockall::mock! {
         pub fn check_prevouts(&self, outpoints: &[bitcoin::OutPoint], spending_height: u32, min_coinbase_root_height: u32, coinbase_maturity: usize) -> Result<PrevoutCheck, StoreError>;
         pub fn all_block_and_uncle_data_available(&self, blockhashes: &[BlockHash], prune_height: u32) -> Result<bool, StoreError>;
         pub fn get_output(&self, txid: &bitcoin::Txid, vout: u32) -> Result<bitcoin::TxOut, StoreError>;
+        pub fn get_output_with_origin(&self, outpoint: &bitcoin::OutPoint) -> Result<(bitcoin::TxOut, OutputOrigin), StoreError>;
         pub fn is_any_prevout_spent(&self, outpoints: &[bitcoin::OutPoint]) -> Result<bool, StoreError>;
         pub fn are_all_txids_confirmed(&self, txids: &[bitcoin::Txid]) -> Result<bool, StoreError>;
         pub fn get_share_transactions(&self, share_hash: &BlockHash) -> Result<Vec<ShareTransaction>, StoreError>;

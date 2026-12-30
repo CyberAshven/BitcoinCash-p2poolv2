@@ -15,7 +15,7 @@ use p2poolv2_lib::accounting::payout::sharechain_pplns::pplns_window::ChainDepth
 use p2poolv2_lib::address::bch_share::BchShareNetwork;
 use p2poolv2_lib::config::BitcoinCashNetwork;
 use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
-use p2poolv2_lib::store::transaction_store::{CoinbaseRoot, OutputOrigin};
+use p2poolv2_lib::store::transaction_store::OutputOrigin;
 use p2poolv2_lib::store::writer::StoreError;
 use serde_json::{Value, json};
 use std::str::FromStr;
@@ -240,23 +240,15 @@ fn output_json(
     cash_network: Option<BchShareNetwork>,
     depths: ChainDepths,
 ) -> Value {
-    let coinbase_root_height = match origin.coinbase_root {
-        CoinbaseRoot::Height(height) => Some(u64::from(height)),
-        CoinbaseRoot::Unknown => None,
-    };
-    let first_spendable_height = coinbase_root_height
-        .filter(|_| origin.is_coinbase)
-        .map(|height| height + depths.coinbase_maturity as u64);
     json!({
         "value": output.value.to_btc(),
         "n": index,
         "scriptPubKey": script_pubkey_json(&output.script_pubkey, network, cash_network),
         "p2pool": {
             "coinbase": origin.is_coinbase,
-            "coinbase_root_height": coinbase_root_height,
-            "first_spendable_height": first_spendable_height,
-            "last_spendable_height": coinbase_root_height
-                .map(|height| height + depths.payout_depth as u64),
+            "coinbase_root_height": origin.coinbase_root_height(),
+            "first_spendable_height": origin.first_spendable_height(depths),
+            "last_spendable_height": origin.last_spendable_height(depths),
         },
     })
 }
@@ -274,6 +266,7 @@ mod tests {
     };
     use p2poolv2_lib::address::Address;
     use p2poolv2_lib::address::share_owner::{self, ShareOwner};
+    use p2poolv2_lib::store::transaction_store::CoinbaseRoot;
     use p2poolv2_lib::test_utils::{
         TestShareBlockBuilder, build_confirmed_test_chain, coinbase_outpoint, confirm_test_block,
         funding_outpoint, genesis_for_tests, make_test_share_address,

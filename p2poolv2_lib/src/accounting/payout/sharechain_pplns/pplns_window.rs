@@ -65,9 +65,9 @@ pub struct ShareRightRecord {
     /// share names, or the holder's P2PKH once the right has moved to
     /// someone else.
     pub payout_address: PayoutAddress,
-    /// The share's exact work. A share mined at the minimum is credited at
-    /// its parent's weak work instead (`weak_credit`).
-    pub exact_work: u128,
+    /// The work the window credits the share with: its exact work, or its
+    /// parent's weak work when it was mined at the minimum (`weak_credit`).
+    pub credited_work: u128,
     /// Whether the window that the share after the anchor pays reaches this
     /// share: not among the newest, still immature ones, nor below its end.
     pub in_pplns_window: bool,
@@ -1872,11 +1872,7 @@ impl PplnsWindow {
         chain_store_handle: &ChainStoreHandle,
     ) -> Result<ShareRightsSnapshot, WindowError> {
         let resolved = self.resolve_window(start_hash, paying_block, chain_store_handle)?;
-        let mut snapshot = ShareRightsSnapshot {
-            anchor: start_hash,
-            anchor_height: resolved.height_at(0),
-            records: Vec::new(),
-        };
+        let anchor_height = resolved.height_at(0);
         let (candidate_headers, confirmed_start_index) =
             self.resolve_start_hash(start_hash, chain_store_handle)?;
         let Some(rights) = self.rights_at(
@@ -1886,7 +1882,11 @@ impl PplnsWindow {
             chain_store_handle,
         )?
         else {
-            return Ok(snapshot);
+            return Ok(ShareRightsSnapshot {
+                anchor: start_hash,
+                anchor_height,
+                records: Vec::new(),
+            });
         };
 
         //* The window is one unbroken run of heights on the anchor's chain.
@@ -1896,32 +1896,38 @@ impl PplnsWindow {
             window_heights = Some((newest, height));
         });
 
-        let confirmed = self.confirmed_entries.iter().skip(confirmed_start_index);
-        snapshot.records.reserve_exact(confirmed.len());
-        for entry in confirmed {
-            let (Some(owner), Some(payout_address)) = (
-                self.owner_keys.value_for(entry.owner_key),
-                self.address_keys.value_for(resolved.share_payee(entry)),
-            ) else {
-                continue;
-            };
-            let (outpoint, holder) = match rights.right_of(&entry.blockhash) {
-                Some(moved) => (moved.location, moved.holder),
-                None => (OutPoint::new(entry.coinbase_txid, 0), *owner),
-            };
-            snapshot.records.push(ShareRightRecord {
-                share_hash: entry.blockhash,
-                share_height: entry.height,
-                outpoint,
-                owner: *owner,
-                holder,
-                payout_address: payout_address.clone(),
-                exact_work: entry.difficulty,
-                in_pplns_window: window_heights
-                    .is_some_and(|(newest, oldest)| (oldest..=newest).contains(&entry.height)),
-            });
-        }
-        Ok(snapshot)
+        let records = self
+            .confirmed_entries
+            .iter()
+            .skip(confirmed_start_index)
+            .filter_map(|entry| {
+                let owner = *self.owner_keys.value_for(entry.owner_key)?;
+                let payout_address = self
+                    .address_keys
+                    .value_for(resolved.share_payee(entry))?
+                    .clone();
+                let (outpoint, holder) = match rights.right_of(&entry.blockhash) {
+                    Some(moved) => (moved.location, moved.holder),
+                    None => (OutPoint::new(entry.coinbase_txid, 0), owner),
+                };
+                Some(ShareRightRecord {
+                    share_hash: entry.blockhash,
+                    share_height: entry.height,
+                    outpoint,
+                    owner,
+                    holder,
+                    payout_address,
+                    credited_work: entry.difficulty,
+                    in_pplns_window: window_heights
+                        .is_some_and(|(newest, oldest)| (oldest..=newest).contains(&entry.height)),
+                })
+            })
+            .collect();
+        Ok(ShareRightsSnapshot {
+            anchor: start_hash,
+            anchor_height,
+            records,
+        })
     }
 
     /// Resolve the anchor and work out where its window starts and what
@@ -2295,13 +2301,14 @@ impl PplnsWindow {
             return Ok(None);
         };
         let fork_height = self.confirmed_entries[confirmed_start_index].height;
-        let mut overlay = rights
-            .overlay(confirmed_start_index, fork_height)
-            .map_err(|too_shallow| WindowError::RightsHistoryTooShallow {
-                anchor: start_hash,
-                fork_depth: too_shallow.requested,
-                undo_depth: too_shallow.available,
-            })?;
+        let mut overlay =
+            rights
+                .overlay(confirmed_start_index, fork_height)
+                .map_err(|too_shallow| WindowError::RightsHistoryTooShallow {
+                    anchor: start_hash,
+                    fork_depth: too_shallow.requested,
+                    undo_depth: too_shallow.available,
+                })?;
         for (height_above_fork, (blockhash, header)) in (1u32..).zip(candidate_headers.iter().rev())
         {
             let transactions = branch_share_transactions(blockhash, header, chain_store_handle)?;
@@ -3564,7 +3571,10 @@ mod tests {
     use bitcoin::consensus::{deserialize, serialize};
     use bitcoin::hashes::Hash;
     use bitcoin::hex::{DisplayHex, FromHex};
-    use bitcoin::{Network, PublicKey, TxMerkleNode, WitnessMerkleNode, Work};
+    use bitcoin::{
+        Amount, Network, PublicKey, Transaction, TxIn, TxMerkleNode, TxOut, WitnessMerkleNode,
+        Work, absolute, transaction,
+    };
     use p2poolv2_config::EXAMPLE_DONATION_PUBKEY_HASH;
     use std::collections::BTreeMap;
     use std::str::FromStr;
@@ -6815,6 +6825,224 @@ mod tests {
         assert_eq!(weights[&uncle_fee], 135_000_000);
         assert_eq!(weights[&uncle_payee], 2_565_000_000);
         assert_eq!(weights.values().sum::<u128>(), 50 * ShareCuts::SCALE);
+    }
+
+    /// A sold payout right is the buyer's from the share that carries the
+    /// transfer on, whether or not the window has cached that share yet, and
+    /// is paid at the buyer's key. One share below, it is still the seller's,
+    /// on the coinbase output of the share sold.
+    #[test]
+    fn test_share_rights_snapshot_follows_a_sold_right() {
+        let seller = ShareOwner::CashP2pkh([0x22; 20]);
+        let buyer = PubkeyHash::from_byte_array([0x33; 20]);
+        let sold = TestShareBlockBuilder::new()
+            .prev_share_blockhash(BlockHash::all_zeros().to_string())
+            .miner_pubkey(PUBKEY_G)
+            .share_owner(seller)
+            .work(2)
+            .build()
+            .header;
+        let sold_hash = sold.block_hash();
+        let unsold = ShareRightRecord {
+            share_hash: sold_hash,
+            share_height: 0,
+            outpoint: OutPoint::new(share_coinbase_txid(&sold), 0),
+            owner: seller,
+            holder: seller,
+            payout_address: sold.miner_bitcoin_address.clone(),
+            credited_work: work_to_u128(sold.get_work()),
+            in_pplns_window: true,
+        };
+        let transfer = ShareTransaction(Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: unsold.outpoint,
+                ..TxIn::default()
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(1_000),
+                script_pubkey: ScriptBuf::new_p2pkh(&buyer),
+            }],
+        });
+        let bought = ShareRightRecord {
+            outpoint: OutPoint::new(transfer.compute_txid(), 0),
+            holder: ShareOwner::CashP2pkh(buyer.to_byte_array()),
+            payout_address: Address::p2pkh(buyer, TEST_NETWORK).into(),
+            ..unsold.clone()
+        };
+        let mut carrier = build_test_header(&sold_hash.to_string(), PUBKEY_2G, 2);
+        carrier.coinbase_proof.share_witness_root = WitnessMerkleNode::from_byte_array([1; 32]);
+        let carrier_hash = carrier.block_hash();
+
+        let sold_share = ConfirmedHeaderResult {
+            height: 0,
+            blockhash: sold_hash,
+            header: sold,
+        };
+        let carrying_share = ConfirmedHeaderResult {
+            height: 1,
+            blockhash: carrier_hash,
+            header: carrier.clone(),
+        };
+        let branch_transfer = transfer.clone();
+        let mut store = MockChainStoreHandle::default();
+        store
+            .expect_get_chain_tip()
+            .returning(move || Ok(sold_hash));
+        store
+            .expect_get_block_metadata()
+            .returning(|_| Ok(metadata_at_height(0)));
+        store
+            .expect_get_confirmed_headers_in_range()
+            .returning(move |_, _| Ok(vec![sold_share.clone()]));
+        store
+            .expect_get_share_header()
+            .withf(move |share| *share == carrier_hash)
+            .returning(move |_| Ok(carrier.clone()));
+        store
+            .expect_get_share_transactions()
+            .withf(move |share| *share == carrier_hash)
+            .returning(move |_| Ok(vec![branch_transfer.clone()]));
+        let mut window = PplnsWindow::new(TEST_NETWORK)
+            .for_chain(Chain::BitcoinCash)
+            .with_window_sizes(0, 2);
+        window.update(&store).unwrap();
+        let before_it_is_cached = window
+            .share_rights_snapshot(carrier_hash, MIN_SIZING_BLOCK_DIFFICULTY.into(), &store)
+            .unwrap();
+
+        let mut store = MockChainStoreHandle::default();
+        store
+            .expect_get_chain_tip()
+            .returning(move || Ok(carrier_hash));
+        store
+            .expect_get_block_metadata()
+            .returning(|_| Ok(metadata_at_height(1)));
+        store
+            .expect_get_confirmed_at_height()
+            .returning(move |_| Ok(sold_hash));
+        store
+            .expect_get_confirmed_headers_in_range()
+            .returning(move |_, _| Ok(vec![carrying_share.clone()]));
+        store
+            .expect_get_share_transactions()
+            .withf(move |share| *share == carrier_hash)
+            .returning(move |_| Ok(vec![transfer.clone()]));
+        window.update(&store).unwrap();
+        let once_cached = window
+            .share_rights_snapshot(
+                carrier_hash,
+                MIN_SIZING_BLOCK_DIFFICULTY.into(),
+                &MockChainStoreHandle::default(),
+            )
+            .unwrap();
+        let one_share_below = window
+            .share_rights_snapshot(
+                sold_hash,
+                MIN_SIZING_BLOCK_DIFFICULTY.into(),
+                &MockChainStoreHandle::default(),
+            )
+            .unwrap();
+
+        assert_eq!(before_it_is_cached.anchor_height, 1);
+        assert_eq!(before_it_is_cached.records, [bought.clone()]);
+        assert_eq!(once_cached.anchor_height, 1);
+        assert_eq!(once_cached.records.len(), 2);
+        assert_eq!(once_cached.records[0].share_hash, carrier_hash);
+        assert_eq!(once_cached.records[1], bought);
+        assert_eq!(one_share_below.anchor_height, 0);
+        assert_eq!(one_share_below.records, [unsold]);
+    }
+
+    /// The snapshot marks exactly the shares the next coinbase pays, as the
+    /// window credits count them. With one immature share and a window of
+    /// three, that is the second to the fourth newest.
+    #[test]
+    fn test_share_rights_snapshot_marks_the_shares_the_window_reaches() {
+        let (headers, tip_hash) = build_test_chain(8, &[PUBKEY_G, PUBKEY_2G]);
+        let mut store = MockChainStoreHandle::default();
+        store.expect_get_chain_tip().returning(move || Ok(tip_hash));
+        store
+            .expect_get_block_metadata()
+            .returning(|_| Ok(metadata_at_height(7)));
+        store
+            .expect_get_confirmed_headers_in_range()
+            .returning(move |_, _| Ok(headers.clone()));
+        let mut window = PplnsWindow::new(TEST_NETWORK)
+            .for_chain(Chain::BitcoinCash)
+            .with_window_sizes(2, 3);
+        window.update(&store).unwrap();
+
+        let snapshot = window
+            .share_rights_snapshot(
+                tip_hash,
+                MIN_SIZING_BLOCK_DIFFICULTY.into(),
+                &MockChainStoreHandle::default(),
+            )
+            .unwrap();
+        let credits = window
+            .get_window_credits_from_start_hash(
+                tip_hash,
+                MIN_SIZING_BLOCK_DIFFICULTY.into(),
+                &MockChainStoreHandle::default(),
+                1,
+            )
+            .unwrap();
+
+        let marked: Vec<(u32, bool)> = snapshot
+            .records
+            .iter()
+            .map(|record| (record.share_height, record.in_pplns_window))
+            .collect();
+        assert_eq!(
+            marked,
+            [
+                (7, false),
+                (6, true),
+                (5, true),
+                (4, true),
+                (3, false),
+                (2, false)
+            ]
+        );
+        assert_eq!(
+            (credits.newest_height, credits.oldest_height),
+            (Some(6), Some(4))
+        );
+    }
+
+    /// Bitcoin has no payout rights, so there is nobody to list.
+    #[test]
+    fn test_share_rights_snapshot_lists_nothing_on_bitcoin() {
+        let (headers, tip_hash) = build_test_chain(2, &[PUBKEY_G]);
+        let mut store = MockChainStoreHandle::default();
+        store.expect_get_chain_tip().returning(move || Ok(tip_hash));
+        store
+            .expect_get_block_metadata()
+            .returning(|_| Ok(metadata_at_height(1)));
+        store
+            .expect_get_confirmed_headers_in_range()
+            .returning(move |_, _| Ok(headers.clone()));
+        let mut window = PplnsWindow::new_with_window_sizes(TEST_NETWORK, 0, 2);
+        window.update(&store).unwrap();
+
+        let snapshot = window
+            .share_rights_snapshot(
+                tip_hash,
+                BITCOIN_BLOCK_DIFFICULTY.into(),
+                &MockChainStoreHandle::default(),
+            )
+            .unwrap();
+
+        assert_eq!(
+            snapshot,
+            ShareRightsSnapshot {
+                anchor: tip_hash,
+                anchor_height: 1,
+                records: Vec::new(),
+            }
+        );
     }
 
     #[test]

@@ -56,16 +56,13 @@ or Pickaxe sends the identity to the instance.
   receiving address of a wallet whose keys they hold, not the payout address
   and never an exchange deposit address. `p2poolv2_cli bch-share-address`
   converts such an address ([Running P2Poolv2 on Bitcoin Cash](bch-quickstart.md#2-get-your-share-address)),
-  as do `GET /share_address`, the server-rendered form on `/dashboard/help`
-  (no client-side script), and the interactive dashboard's settings builder.
-  None of them fills it in from the payout address automatically
+  and so do the settings builder and the form on `/dashboard/help`, which runs
+  no script and sends the addresses to the instance. None of them fills it in
+  from the payout address
   ([Share chain address format](architecture/address-format.md)).
-- ASIC firmware that truncates long Stratum passwords may send the explicit
-  shorthand `p2p=self` (case-insensitive) when the payout address is a
-  self-custodied P2PKH (`q...`) address. Never use `p2p=self` with an exchange
-  deposit address; it is rejected for P2SH20 and P2SH32 payouts. Keeping a
-  separate receiving address for `p2p=` is recommended for cold storage and
-  future post-quantum setups.
+
+Firmware that cuts a password short can send `p2p=self`, which stands for the
+payout address's own key ([Miner options](miner-options.md#options)).
 
 ## The public instance builds the template
 

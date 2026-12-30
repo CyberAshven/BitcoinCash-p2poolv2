@@ -10,7 +10,7 @@ use std::borrow::Cow;
 /// Max username includes the dot and the worker name
 /// btcaddress.workername, with btcaddress max at 62 bytes, we get 66 character worker name
 /// npubs are 63 characters, we still get enough room for workername
-const MAX_USERNAME_LENGTH: usize = 128;
+pub const MAX_USERNAME_LENGTH: usize = 128;
 
 /// Result of a successful username validation.
 #[derive(Debug)]

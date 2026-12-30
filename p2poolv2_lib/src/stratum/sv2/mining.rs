@@ -98,6 +98,7 @@ use mining_sv2::{
     SetTarget, SubmitSharesError, SubmitSharesExtended, SubmitSharesStandard, SubmitSharesSuccess,
     UpdateChannel, UpdateChannelError,
 };
+use p2poolv2_wallet::payout_address::PayoutAddress;
 use p2poolv2_wallet::share_owner::ShareOwner;
 use std::collections::{BTreeMap, BTreeSet};
 use std::iter;
@@ -1416,7 +1417,7 @@ impl MiningChannels {
     fn resolve_share_owner(
         &self,
         options: Option<&str>,
-        payout: Option<&p2poolv2_wallet::payout_address::PayoutAddress>,
+        payout: Option<&PayoutAddress>,
     ) -> Result<Option<ShareOwner>, String> {
         match self.ctx.share_chain {
             Chain::Bitcoin => {

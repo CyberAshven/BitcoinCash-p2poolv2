@@ -3,49 +3,54 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use crate::api::error::ApiError;
-use crate::api::server::AppState;
+use crate::api::server::{AppConfig, AppState};
 use crate::api::store_read::run_store_read_json;
 use axum::{extract::State, response::Response};
 use p2poolv2_lib::config::{BitcoinCashNetwork, Chain};
-use p2poolv2_lib::monitoring_events::ChainInfo;
-use p2poolv2_lib::node::behaviour::request_response;
+use p2poolv2_lib::monitoring_events::{ChainInfo, ForkIdentity};
+use p2poolv2_lib::node::behaviour::request_response::{
+    genesis_tag, network_prologue, share_chain_rule_tag,
+};
+use p2poolv2_lib::shares::chain::chain_store_handle::ChainStoreHandle;
 use std::sync::Arc;
 
-/// Returns chain state information including tip height, total work, candidate info,
-/// and full fork identity.
+/// Which share chain this node is on.
+pub(crate) fn fork_identity(
+    chain_store_handle: &ChainStoreHandle,
+    app_config: &AppConfig,
+) -> ForkIdentity {
+    let (chain, base_chain, network) = match app_config.cash_network {
+        Some(share_network) => (
+            Chain::BitcoinCash,
+            "bch",
+            BitcoinCashNetwork::from_share_network(share_network)
+                .name()
+                .to_string(),
+        ),
+        None => (Chain::Bitcoin, "btc", app_config.network.to_string()),
+    };
+    let genesis = chain_store_handle.get_genesis_blockhash();
+    ForkIdentity {
+        base_chain,
+        network,
+        genesis_blockhash: genesis.map(|genesis| genesis.to_string()),
+        genesis_tag: genesis.map(genesis_tag),
+        rule_tag: share_chain_rule_tag(chain),
+        protocol_string: genesis
+            .map(|genesis| network_prologue(app_config.network, chain, genesis)),
+    }
+}
+
+/// Returns which share chain this node is on and its state: tip height, total
+/// work and candidate info.
 ///
 /// Reads the store on a blocking thread and answers 503 when the API
 /// is at its store read limit.
 pub(crate) async fn chain_info(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
     let chain_store_handle = state.chain_store_handle.clone();
-    let app_network = state.app_config.network;
-    let cash_network = state.app_config.cash_network;
+    let app_config = state.app_config.clone();
     run_store_read_json(&state.store_reads, move || {
-        let genesis_hash = chain_store_handle.get_genesis_blockhash();
-        let genesis_blockhash = genesis_hash.map(|hash| hash.to_string());
-        let chain = if cash_network.is_some() {
-            Chain::BitcoinCash
-        } else {
-            Chain::Bitcoin
-        };
-        let base_chain = Some(
-            match chain {
-                Chain::BitcoinCash => "bch",
-                Chain::Bitcoin => "btc",
-            }
-            .to_string(),
-        );
-        let network = Some(match cash_network {
-            Some(cash_network) => BitcoinCashNetwork::from_share_network(cash_network)
-                .name()
-                .to_string(),
-            None => app_network.to_string(),
-        });
-        let genesis_tag = genesis_hash.map(request_response::genesis_tag);
-        let rule_tag = request_response::share_chain_rule_tag(chain);
-        let protocol_string = genesis_hash.map(|hash| {
-            request_response::request_response_protocol_string(chain, app_network, hash)
-        });
+        let fork = fork_identity(&chain_store_handle, &app_config);
 
         let chain_tip_height = chain_store_handle
             .get_tip_height()
@@ -82,17 +87,12 @@ pub(crate) async fn chain_info(State(state): State<Arc<AppState>>) -> Result<Res
         });
 
         let response = ChainInfo {
-            genesis_blockhash,
+            fork,
             chain_tip_height,
             total_work,
             chain_tip_blockhash,
             top_candidate_height,
             top_candidate_blockhash,
-            base_chain,
-            network,
-            genesis_tag,
-            rule_tag,
-            protocol_string,
         };
 
         Ok(response)
@@ -108,6 +108,7 @@ mod tests {
     use crate::api::test_utils::response_json;
     use axum::extract::State;
     use p2poolv2_lib::accounting::stats::metrics;
+    use p2poolv2_lib::address::bch_share::BchShareNetwork;
     use p2poolv2_lib::monitoring_events::create_monitoring_event_channel;
     use p2poolv2_lib::node::actor::NodeHandle;
     use p2poolv2_lib::stratum::work::tracker::start_tracker_actor;
@@ -172,62 +173,49 @@ mod tests {
         assert!(result.is_ok());
 
         let response = response_json(result.unwrap()).await;
-        let expected_tag = request_response::genesis_tag(genesis_hash);
-        assert!(response["genesis_blockhash"].is_string());
+        assert_eq!(response["genesis_blockhash"], genesis_hash.to_string());
         assert_eq!(response["chain_tip_height"], 0);
         assert!(response["chain_tip_blockhash"].is_string());
         assert!(!response["total_work"].as_str().unwrap().is_empty());
         assert_eq!(response["base_chain"], "btc");
         assert_eq!(response["network"], "signet");
-        assert_eq!(response["genesis_tag"], expected_tag);
-        assert!(response.get("rule_tag").is_none());
-        assert!(
-            response["protocol_string"]
-                .as_str()
-                .unwrap()
-                .contains("/p2pool/")
-        );
-        assert!(
-            response["protocol_string"]
-                .as_str()
-                .unwrap()
-                .contains(&expected_tag)
+        let tag = &genesis_hash.to_string()[..8];
+        assert_eq!(response["genesis_tag"], tag);
+        assert!(response["rule_tag"].is_null());
+        assert_eq!(
+            response["protocol_string"],
+            format!("/p2pool/signet/{tag}/1.0.0")
         );
     }
 
+    /// The fields by which a wallet tells two Bitcoin Cash pools apart, spelled
+    /// as the nodes' own handshake spells them: chipnet is `test` there.
     #[tokio::test]
-    async fn test_chain_info_bch_fork_identity() {
-        let node_handle = NodeHandle::new_for_test();
-        let (mut base_state, _temp_dir) = build_test_state(node_handle).await;
-        let state_mut = Arc::get_mut(&mut base_state).unwrap();
-        state_mut.app_config.network = bitcoin::Network::Testnet;
-        state_mut.app_config.cash_network =
-            Some(p2poolv2_lib::address::bch_share::BchShareNetwork::Chipnet);
-
+    async fn test_chain_info_names_the_bitcoin_cash_share_chain() {
+        let (state, _temp_dir) = build_test_state(NodeHandle::new_for_test()).await;
+        let mut state = (*state).clone();
+        state.app_config.network = bitcoin::Network::Testnet;
+        state.app_config.cash_network = Some(BchShareNetwork::Chipnet);
         let genesis = genesis_for_tests();
         let genesis_hash = genesis.block_hash();
-        base_state
+        state
             .chain_store_handle
             .init_or_setup_genesis(genesis)
             .await
             .unwrap();
 
-        let response = response_json(chain_info(State(base_state)).await.unwrap()).await;
-        let expected_tag = request_response::genesis_tag(genesis_hash);
-        assert_eq!(expected_tag.len(), 8);
+        let response = response_json(chain_info(State(Arc::new(state))).await.unwrap()).await;
+
+        let tag = &genesis_hash.to_string()[..8];
+        let rules = share_chain_rule_tag(Chain::BitcoinCash).unwrap();
         assert_eq!(response["base_chain"], "bch");
         assert_eq!(response["network"], "chipnet");
-        assert_eq!(response["genesis_tag"], expected_tag);
-        assert!(
-            !response["rule_tag"].as_str().unwrap().is_empty(),
-            "BCH chain info must carry rule_tag"
-        );
-        let protocol = response["protocol_string"].as_str().unwrap();
-        assert!(protocol.contains("/p2pool/"), "{protocol}");
-        assert!(protocol.contains(&expected_tag), "{protocol}");
-        assert!(
-            protocol.contains(response["rule_tag"].as_str().unwrap()),
-            "{protocol}"
+        assert_eq!(response["genesis_blockhash"], genesis_hash.to_string());
+        assert_eq!(response["genesis_tag"], tag);
+        assert_eq!(response["rule_tag"], rules);
+        assert_eq!(
+            response["protocol_string"],
+            format!("/p2pool/test/{tag}/{rules}/messages-by-handshake/1.0.0")
         );
     }
 

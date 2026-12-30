@@ -426,10 +426,11 @@ says what can:
 
 - **One signature buys one look.** It names the transaction, the base chain,
   the network, the genesis tag and the last block, so a copy of it is good for
-  nothing else. After a look that
-  came to nothing, a line for a later block buys another. The line gives no
-  fee, so it can claim nothing false, and costs the key one of its allowance
-  and never a week.
+  nothing else. After a look that came to nothing, a line for a later block
+  buys another. The line gives no fee, so it can claim nothing false, and costs
+  the key one of its allowance and never a week. The tag names a pool and
+  proves none: it is 32 bits, and a pool that split off has the same one. On
+  such a pool the line counts too, for the same transaction and no other.
 - **Visitors have places of their own:** four who mine and four who pay, apart
   from the places of peers. So a crowd on a web page does not hold up the
   pool's nodes, and those who pay do not hold up those who mine. After a check

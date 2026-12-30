@@ -15,9 +15,10 @@
 //! per anchor, on a blocking thread: one walk records every miner's credits
 //! (`MinerWindowSource`), and every lookup until the anchor moves reads that
 //! snapshot alone. A stream of requests, for any addresses, therefore cannot
-//! hold up job creation.
+//! hold up job creation. `/share_utxos` reads a snapshot of its own, of who
+//! holds each share's payout right, made in one walk per tip the same way.
 
-use crate::api::endpoints::MAX_NUM_SHARES_IN_RESPONSE;
+use crate::api::endpoints::{MAX_NUM_SHARES_IN_RESPONSE, given};
 use crate::api::error::ApiError;
 use crate::api::server::{AppConfig, AppState};
 use axum::{
@@ -174,8 +175,8 @@ pub struct MinerShare {
     pub weak_shares: u32,
 }
 
-/// The node's share chain PPLNS window, and the snapshot of it `/miner`
-/// answers from.
+/// The node's share chain PPLNS window, and the snapshots of it that
+/// `/miner` and `/share_utxos` answer from.
 pub(crate) struct MinerWindowSource {
     /// The window the payout and validation code share.
     window: Arc<RwLock<PplnsWindow>>,
@@ -187,8 +188,9 @@ pub(crate) struct MinerWindowSource {
     snapshot: Arc<Mutex<Option<Arc<WindowSnapshot>>>>,
     /// The payout weights last asked for, built and stored the same way.
     preparation: Arc<Mutex<Option<PreparationSnapshot>>>,
-    /// Cached payout rights across confirmed shares at the last anchor queried.
-    rights_snapshot: Arc<Mutex<Option<Arc<ShareRightsSnapshot>>>>,
+    /// The payout rights at the last tip asked about, built and stored the
+    /// same way.
+    rights: Arc<Mutex<Option<Arc<ShareRightsSnapshot>>>>,
 }
 
 /// All `/miner` reads from the store at one anchor, read together on a
@@ -217,19 +219,19 @@ impl MinerWindowSource {
             window,
             snapshot: Arc::new(Mutex::new(None)),
             preparation: Arc::new(Mutex::new(None)),
-            rights_snapshot: Arc::new(Mutex::new(None)),
+            rights: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Payout rights across cached confirmed shares at `anchor`, cached per
-    /// anchor on a blocking thread so repeated `/share_utxos` lookups never
-    /// hold up job creation.
+    /// Who holds the payout right of each share the window caches, as of the
+    /// share at `anchor`. Built once per anchor on a blocking thread, as
+    /// `snapshot_at` builds its own.
     pub(crate) async fn share_rights_at(
         &self,
         anchor: BlockHash,
         chain_store_handle: &ChainStoreHandle,
     ) -> Result<Arc<ShareRightsSnapshot>, ApiError> {
-        let mut newest = Arc::clone(&self.rights_snapshot).lock_owned().await;
+        let mut newest = Arc::clone(&self.rights).lock_owned().await;
         if let Some(snapshot) = newest.as_ref()
             && snapshot.anchor == anchor
         {
@@ -238,30 +240,14 @@ impl MinerWindowSource {
         let window = Arc::clone(&self.window);
         let chain_store_handle = chain_store_handle.clone();
         tokio::task::spawn_blocking(move || {
-            let anchor_share = chain_store_handle
-                .get_share_header(&anchor)
-                .map_err(|error| {
-                    ApiError::ServerError(format!("Failed to read the anchor share: {error}"))
-                })?;
-            let anchor_header = anchor_share.bitcoin_header;
-            let mut window = window
-                .write()
-                .map_err(|_| ApiError::ServerError("PPLNS window lock poisoned".to_string()))?;
-            if window.is_empty() {
-                return Err(ApiError::ServiceUnavailable(
-                    "PPLNS window is not loaded yet".to_string(),
-                ));
-            }
-            let paying_block = PayingBlock::new(
-                bitcoin_block_difficulty(anchor_header.bits, window.network()),
-                anchor_header.prev_blockhash,
-                anchor_share.share_version.version,
-            );
-            let snapshot = Arc::new(
-                window
-                    .share_rights_snapshot(anchor, paying_block, &chain_store_handle)
-                    .map_err(window_error)?,
-            );
+            let snapshot = Arc::new(with_window_at(
+                &window,
+                anchor,
+                &chain_store_handle,
+                |window, paying_block| {
+                    window.share_rights_snapshot(anchor, paying_block, &chain_store_handle)
+                },
+            )?);
             *newest = Some(Arc::clone(&snapshot));
             Ok(snapshot)
         })
@@ -377,6 +363,27 @@ fn build_window_snapshot(
     })
 }
 
+/// Every miner's credits in the window at `anchor`.
+fn build_window_credits(
+    window: &RwLock<PplnsWindow>,
+    anchor: BlockHash,
+    chain_store_handle: &ChainStoreHandle,
+) -> Result<WindowCredits, ApiError> {
+    with_window_at(
+        window,
+        anchor,
+        chain_store_handle,
+        |window, paying_block| {
+            window.get_window_credits_from_start_hash(
+                anchor,
+                paying_block,
+                chain_store_handle,
+                MAX_NUM_SHARES_IN_RESPONSE as usize,
+            )
+        },
+    )
+}
+
 /// Walk the window once for `anchor`, under its write lock. Blocks, so it
 /// runs on a blocking thread.
 ///
@@ -384,15 +391,16 @@ fn build_window_snapshot(
 /// pays the work on its BCH chain, and the next block has no header yet. The
 /// anchor share's own bitcoin header carries the bits and the previous block
 /// this node last mined on, which the next share carries too unless a new
-/// bitcoin block arrives first, so the view is resolved from them. The next
-/// share follows the anchor's share version too, except the one share that
-/// switches the chain to the next version. The fixed Bitcoin window does not
-/// read them.
-fn build_window_credits(
+/// bitcoin block arrives first, so `walk` is given the paying block they
+/// make. The next share follows the anchor's share version too, except the
+/// one share that switches the chain to the next version. The fixed Bitcoin
+/// window does not read them.
+fn with_window_at<T>(
     window: &RwLock<PplnsWindow>,
     anchor: BlockHash,
     chain_store_handle: &ChainStoreHandle,
-) -> Result<WindowCredits, ApiError> {
+    walk: impl FnOnce(&mut PplnsWindow, PayingBlock) -> Result<T, WindowError>,
+) -> Result<T, ApiError> {
     let anchor_share = chain_store_handle
         .get_share_header(&anchor)
         .map_err(|error| {
@@ -412,18 +420,11 @@ fn build_window_credits(
         anchor_header.prev_blockhash,
         anchor_share.share_version.version,
     );
-    window
-        .get_window_credits_from_start_hash(
-            anchor,
-            paying_block,
-            chain_store_handle,
-            MAX_NUM_SHARES_IN_RESPONSE as usize,
-        )
-        .map_err(window_error)
+    walk(&mut window, paying_block).map_err(window_error)
 }
 
 /// Which of a share header's two addresses a query names.
-enum MinerAddress {
+pub(super) enum MinerAddress {
     /// The payout address, `miner_bitcoin_address`.
     Payout(PayoutAddress),
     /// The share owner, `miner_address`: the share chain address.
@@ -440,11 +441,7 @@ pub(crate) async fn miner(
     State(state): State<Arc<AppState>>,
     Query(query): Query<MinerQuery>,
 ) -> Result<Json<MinerResponse>, ApiError> {
-    let address = query
-        .address
-        .as_deref()
-        .map(str::trim)
-        .filter(|address| !address.is_empty())
+    let address = given(query.address.as_deref())
         .ok_or_else(|| ApiError::BadRequest("address is required".to_string()))?;
     let limit = query.limit.unwrap_or(MAX_NUM_SHARES_IN_RESPONSE);
     if !(1..=MAX_NUM_SHARES_IN_RESPONSE).contains(&limit) {
@@ -559,16 +556,17 @@ fn parse_miner(address: &str, app_config: &AppConfig) -> Result<MinerAddress, Ap
         Some(share_network) => parse_bitcoin_cash_miner(address, share_network),
         None => parse_bitcoin_miner(address, app_config.network),
     }
+    .map_err(ApiError::BadRequest)
 }
 
 /// A `p2pool:`, `tp2pool:` or `rp2pool:` share address, or a CashAddr
 /// payout. A payout's prefix (`bitcoincash:`, `bchtest:`, `bchreg:`) may be
 /// left out, as in a stratum username; the network's prefix is then assumed
-/// and the checksum still has to match it.
-fn parse_bitcoin_cash_miner(
+/// and the checksum still has to match it. The error says why it is neither.
+pub(super) fn parse_bitcoin_cash_miner(
     address: &str,
     share_network: BchShareNetwork,
-) -> Result<MinerAddress, ApiError> {
+) -> Result<MinerAddress, String> {
     let share_error = match bch_share::parse(address, share_network) {
         Ok(share_address) => {
             return Ok(MinerAddress::ShareOwner(ShareOwner::CashP2pkh(
@@ -591,15 +589,15 @@ fn parse_bitcoin_cash_miner(
     )
     .map(MinerAddress::Payout)
     .map_err(|payout_error| {
-        ApiError::BadRequest(format!(
+        format!(
             "Invalid address '{address}': not a share address ({share_error}) nor a payout address ({})",
             payout_error.message
-        ))
+        )
     })
 }
 
 /// A share chain address for `network`, or a Bitcoin payout address.
-fn parse_bitcoin_miner(address: &str, network: Network) -> Result<MinerAddress, ApiError> {
+fn parse_bitcoin_miner(address: &str, network: Network) -> Result<MinerAddress, String> {
     let share_error = match parse_share_address(address, network) {
         Ok(share_address) => {
             return Ok(MinerAddress::ShareOwner(ShareOwner::from(
@@ -611,10 +609,10 @@ fn parse_bitcoin_miner(address: &str, network: Network) -> Result<MinerAddress, 
     parse_payout_address(address, Chain::Bitcoin, network, None)
         .map(MinerAddress::Payout)
         .map_err(|payout_error| {
-            ApiError::BadRequest(format!(
+            format!(
                 "Invalid address '{address}': not a share address ({}) nor a payout address ({})",
                 share_error.message, payout_error.message
-            ))
+            )
         })
 }
 

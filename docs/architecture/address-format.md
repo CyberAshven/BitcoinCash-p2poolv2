@@ -382,10 +382,9 @@ Implemented in `resolve_share_address`
 Two rules drive that table: never silently derive an address, and never
 silently substitute one for another. `set + unparseable` rejects rather
 than quietly falling back to the config address, because the miner asked
-for something specific and the node cannot verify it matches. On Bitcoin
-Cash, `p2p=self` is treated as an explicit miner request for the P2PKH
-payout key hash (never implicit when `p2p=` is omitted) and is checked
-against the same conflict rule when `[stratum] miner_address` is set.
+for something specific and the node cannot verify it matches.
+[`p2p=self`](#p2pself) on Bitcoin Cash goes through the table as the share
+address it stands for.
 
 Rejection sends a stratum error (`UnauthorizedWorker`, code 24) naming
 the actual cause. A second failure on the same connection disconnects
@@ -450,22 +449,9 @@ p2poolv2_cli bch-share-address --network mainnet bitcoincash:q...
 The command only changes the prefix and checksum. It takes no private key
 and rejects a P2SH address, because a share is owned by a P2PKH script.
 
-A miner can also derive the same share address and Stratum settings from the
-node's `GET /share_address?payout=<cashaddr>&worker=<name>` endpoint or the
-server-rendered form on `/dashboard/help` (no client-side script). Both reject
-P2SH20 and P2SH32 addresses and remind miners never to use an exchange deposit
-address.
-
-With explicit opt-in, a miner whose P2PKH payout address belongs to their own
-wallet can pass `p2p=self` (case-insensitive, 8 characters) instead of the full
-`p2p=p2pool:...` share address. It reuses the payout address's 20-byte key hash
-and is shorter for ASIC firmware that truncates long Stratum passwords. It is
-rejected for P2SH20 and P2SH32 payouts and when `[stratum] miner_address` is set
-to a different key hash. Leaving `p2p=` out is still rejected when no
-`miner_address` is configured, so nothing is derived implicitly. Reusing one
-key hash couples payouts and share ownership (and complicates cold storage and
-future post-quantum setups), so a separate receiving address for `p2p=` remains
-recommended.
+A node does the same at `GET /share_address` and in the form on
+`/dashboard/help`, which runs no script. Both also write out the miner's login
+([API](../../p2poolv2_api/README.md#get-share_address)).
 
 The share owner's key signs share transactions the way a Bitcoin Cash
 wallet does (`SIGHASH_FORKID`, ECDSA or Bitcoin Cash Schnorr), checked by
@@ -474,6 +460,39 @@ the script and output rules are on
 [Share transactions](../sharechain/transactions.md).
 `p2poolv2_cli bch-trade` builds and signs those transactions with a key the
 owner's wallet exports.
+
+### `p2p=self`
+
+A miner may write `p2p=self` for the share address of its payout address's own
+key. That is eight characters, for firmware that cuts a password short. The
+payout address has to be P2PKH, and leaving `p2p=` out never means it.
+
+Never use it with an exchange's deposit address: the exchange has the key, so
+the shares would be the exchange's to sell. The node cannot tell such an
+address from one of a miner's own wallet. One key also ties what a miner is
+paid to what it owns: a second receiving address for the shares keeps the two
+apart, and the payout address can then be of any type.
+
+### Which pool a share is on
+
+A share address does not say. The prefix names the network, and every pool on
+one network spells the same key alike, so one key can own shares on several
+share chains. A wallet asks the node: `GET /chain_info` and
+`GET /share_utxos` ([API](../../p2poolv2_api/README.md)) name the share chain
+in the same fields.
+
+- `genesis_blockhash` tells apart pools that were set up on their own. The
+  `genesis_tag`, its first eight characters, is for people and for signed
+  lines. It is 32 bits, so somebody who wants the tag of another pool can
+  search for it: compare the whole hash where money depends on it.
+- A pool that split off from another has the same genesis. `rule_tag` differs
+  when the split changed a rule.
+- A split on the same rules has no field of its own. The two chains differ in
+  the hash of the share at every height above it.
+
+What a share is worth, and its history, belong to one share chain. Shares mined
+before a split are on both sides, and a share transaction that spends only
+those is valid on both.
 
 ## Registration
 
