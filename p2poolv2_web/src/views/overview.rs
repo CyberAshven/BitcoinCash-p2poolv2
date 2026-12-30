@@ -8,7 +8,7 @@
 
 use super::blocks::{NO_BLOCKS_YET, blocks_table, effort_avg_note};
 use crate::api::{
-    ChainInfo, ExtraFees, FoundBlockSummary, Hashrate, HashratePoint, Miners, Peer, Share,
+    ExtraFees, FoundBlockSummary, Hashrate, HashratePoint, Kpi, LocalHashrateKpi, Peer, Share,
     SharechainSeries, Site,
 };
 use crate::app::{Ctx, ctx, flip, polled};
@@ -16,9 +16,8 @@ use crate::chart::{HashrateChart, SharechainChart};
 use crate::distribution::block_distribution;
 use crate::donut::distribution_figure;
 use crate::format::{
-    BLOCK_INTERVAL_SECONDS, UNKNOWN, agent_version, difficulty_from_bits,
-    difficulty_from_network_hashrate, fmt_ago, fmt_count, fmt_difficulty, fmt_duration, fmt_effort,
-    fmt_hashrate, fmt_latency, fmt_sats, optional,
+    UNKNOWN, agent_version, difficulty_from_bits, fmt_ago, fmt_count, fmt_difficulty, fmt_duration,
+    fmt_effort, fmt_hashrate, fmt_latency, fmt_sats, optional,
 };
 use crate::layout::{KpiCard, Tone, ago_cell, loading, miner_link, share_link};
 use crate::route::{Route, Tab};
@@ -179,25 +178,6 @@ pub fn capped_peers(peers: &[Peer]) -> Vec<Peer> {
     peers.iter().take(RECENT_PEERS).cloned().collect()
 }
 
-/// The network difficulty `hashrate` implies: its current network hashrate,
-/// else the newest sampled one, over the node's block interval, ten minutes
-/// from a node that sends none.
-pub fn implied_network_difficulty(hashrate: &Hashrate) -> Option<f64> {
-    let interval = hashrate
-        .block_interval_secs
-        .unwrap_or(BLOCK_INTERVAL_SECONDS);
-    hashrate
-        .network_hashrate
-        .or_else(|| {
-            hashrate
-                .history
-                .iter()
-                .rev()
-                .find_map(|point| point.network_hashrate)
-        })
-        .map(|rate| difficulty_from_network_hashrate(rate, interval))
-}
-
 fn share_row_view(row: ShareRow) -> impl IntoView {
     let height = row
         .height
@@ -328,43 +308,17 @@ fn failure<T: 'static>(resource: &LocalResource<Result<T, String>>) -> Option<St
     })
 }
 
-/// The sliding window the node's local hashrate is measured over, in
-/// seconds. Kept in sync with p2poolv2_lib's metrics `SUBMISSION_WINDOW_SECS`
-/// (the web crate does not depend on the node), the same way
-/// `format.rs` carries `BLOCK_INTERVAL_SECONDS`.
-const SUBMISSION_WINDOW_SECS: u64 = 600;
-
-/// The node's hashrate the KPI card shows: `current`, the rate `/hashrate`
-/// read live, else the newest of `history` inside the window that has one.
-/// Samples only accumulate when a metric goes quiet, so the newest one can
-/// be the stale value a stopped miner left behind; `fresh` cuts a sample
-/// that has outlived the window it measures, so the card shows zero
-/// instead of a frozen value. With history, `current` is the newest
-/// sample's own value, so it takes the same test; with no samples
-/// `current` is the live window read and passes on its own. `now` is unix
+/// The node's hashrate the KPI card shows: the newest sample's rate while it
+/// is still inside the window it measures, else none. A live read before the
+/// first sample carries no sample time and stands on its own. `now` is unix
 /// seconds the caller holds already (the page clock), not a clock read of
 /// its own.
-fn local_rate(
-    current: Option<f64>,
-    history: &[HashratePoint],
-    now: u64,
-    fresh: impl Fn(u64) -> bool,
-) -> Option<f64> {
-    let current = if history
-        .last()
-        .is_none_or(|newest| fresh(now.saturating_sub(newest.time)))
-    {
-        current
-    } else {
-        None
-    };
-    current.or_else(|| {
-        history
-            .iter()
-            .rev()
-            .filter(|point| fresh(now.saturating_sub(point.time)))
-            .find_map(|point| point.local_hashrate)
-    })
+fn local_rate(local: &LocalHashrateKpi, now: u64) -> Option<f64> {
+    match (local.value, local.sample_time) {
+        (Some(value), Some(time)) if now.saturating_sub(time) <= local.window_secs => Some(value),
+        (Some(value), None) => Some(value),
+        _ => None,
+    }
 }
 
 /// The Node hashrate card's text for `rate`: formatted, or `0.00 H/s`
@@ -375,7 +329,7 @@ fn fmt_local_rate(rate: Option<f64>) -> String {
 
 /// The first error among the overview's requests, shown above it as the
 /// node's error page would.
-fn first_error(errors: [Option<String>; 6]) -> Option<String> {
+fn first_error(errors: [Option<String>; 5]) -> Option<String> {
     errors.into_iter().flatten().next()
 }
 
@@ -455,9 +409,9 @@ pub fn OverviewPage() -> impl IntoView {
     let miners_visible = RwSignal::new(crate::app::stored_opt_in_flag("p2pool.miners-visible"));
     let workers_visible = RwSignal::new(crate::app::stored_opt_in_flag("p2pool.workers-visible"));
     let hashrate = polled::<Hashrate>(move || format!("/hashrate?window={}", window.get()));
+    let kpi = polled::<Kpi>(|| "/kpi".into());
     let sharechain =
         polled::<SharechainSeries>(move || format!("/sharechain?window={}", window.get()));
-    let chain = polled::<ChainInfo>(|| "/chain_info".into());
     let blocks = polled::<FoundBlockSummary>(move || {
         format!(
             "/found_blocks/summary?num={RECENT_BLOCKS}&window={}",
@@ -474,12 +428,11 @@ pub fn OverviewPage() -> impl IntoView {
         async move { connection.found_block_shares(&hashes).await }
     });
     let extra_fees = polled::<ExtraFees>(|| "/out_of_band/mined".into());
-    let miners = polled::<Miners>(|| "/miners".into());
     let peers = polled::<Vec<Peer>>(|| "/peers".into());
 
     // The live feed moves the tip between polls.
     let tip = Signal::derive(move || {
-        let polled = loaded(&chain, |info| info.chain_tip_height).flatten();
+        let polled = loaded(&kpi, |kpi| kpi.chain.tip_height).flatten();
         let live = recent.with(|shares| shares.first().map(|share| share.height));
         polled.max(live)
     });
@@ -554,41 +507,33 @@ pub fn OverviewPage() -> impl IntoView {
     // value or the dash together; the node card prints zero for a rate
     // still unknown.
     let pool_rate = Signal::derive(move || {
-        loaded(&hashrate, |hashrate| {
-            let newest = hashrate.pool_hashrate.or_else(|| {
-                hashrate
-                    .history
-                    .iter()
-                    .rev()
-                    .find_map(|point| point.pool_hashrate)
-            });
-            optional(newest, fmt_hashrate)
+        loaded(&kpi, |kpi| {
+            optional(kpi.hashrate.pool_hashrate, fmt_hashrate)
         })
         .unwrap_or_else(|| UNKNOWN.to_string())
     });
     let error = Signal::derive(move || {
         first_error([
             failure(&hashrate),
-            failure(&chain),
+            failure(&kpi),
             failure(&blocks),
             failure(&membership),
-            failure(&miners),
             failure(&peers),
         ])
     });
 
     let local_note = Signal::derive(move || {
-        let totals = loaded(&miners, |miners| {
+        let totals = loaded(&kpi, |kpi| {
             format!(
                 "{} rejected of {} shares",
-                miners.rejected_shares_total, miners.accepted_shares_total
+                kpi.miners.rejected_shares_total, kpi.miners.accepted_shares_total
             )
         });
         vec![
-            loaded(&miners, |miners| {
+            loaded(&kpi, |kpi| {
                 format!(
                     "{} miners, {} workers online",
-                    miners.miners_online, miners.workers_online
+                    kpi.miners.miners_online, kpi.miners.workers_online
                 )
             })
             .unwrap_or_else(|| format!("{UNKNOWN} miners, {UNKNOWN} workers online")),
@@ -601,29 +546,21 @@ pub fn OverviewPage() -> impl IntoView {
     // for a live rate that no longer exists.
     let local_rate = Signal::derive(move || {
         let now = clock.get();
-        loaded(&hashrate, |hashrate| {
-            let newest = local_rate(hashrate.local_hashrate, &hashrate.history, now, |age| {
-                age <= SUBMISSION_WINDOW_SECS
-            });
+        loaded(&kpi, |kpi| {
+            let newest = local_rate(&kpi.hashrate.local_hashrate, now);
             fmt_local_rate(newest)
         })
         .unwrap_or_else(|| UNKNOWN.to_string())
     });
     let network_rate = Signal::derive(move || {
-        loaded(&hashrate, |hashrate| {
-            let newest = hashrate.network_hashrate.or_else(|| {
-                hashrate
-                    .history
-                    .iter()
-                    .rev()
-                    .find_map(|point| point.network_hashrate)
-            });
-            optional(newest, fmt_hashrate)
+        loaded(&kpi, |kpi| {
+            optional(kpi.hashrate.network_hashrate, fmt_hashrate)
         })
         .unwrap_or_else(|| UNKNOWN.to_string())
     });
     let network_notes = Signal::derive(move || {
-        let network_difficulty = loaded(&hashrate, implied_network_difficulty).flatten();
+        let network_difficulty =
+            loaded(&kpi, |kpi| kpi.hashrate.network_difficulty_from_hashrate).flatten();
         vec![
             format!(
                 "Difficulty {}",
@@ -643,7 +580,7 @@ pub fn OverviewPage() -> impl IntoView {
         notes
     });
     let share_notes = Signal::derive(move || {
-        let share_difficulty = loaded(&hashrate, |hashrate| hashrate.share_difficulty).flatten();
+        let share_difficulty = loaded(&kpi, |kpi| kpi.hashrate.share_difficulty).flatten();
         vec![format!(
             "Min. Difficulty {}",
             optional(share_difficulty, fmt_difficulty)
@@ -654,24 +591,21 @@ pub fn OverviewPage() -> impl IntoView {
             .map_or_else(|| UNKNOWN.to_string(), |tip| tip.to_string())
     });
     let blocks_found = Signal::derive(move || {
-        loaded(&blocks, |summary| summary.total.to_string()).unwrap_or_else(|| UNKNOWN.to_string())
+        loaded(&kpi, |kpi| kpi.blocks.total.to_string()).unwrap_or_else(|| UNKNOWN.to_string())
     });
     let blocks_note = Signal::derive(move || {
-        let last = loaded(&blocks, |summary| {
-            summary.blocks.first().map(|block| block.bitcoin_time)
-        })
-        .flatten();
+        let last = loaded(&kpi, |kpi| kpi.blocks.last_bitcoin_time).flatten();
         // Effort: the metrics actor's accumulated work over the network
         // difficulty, live first, then inverted from the sampled network
         // hashrate (the same fallback the difficulty card uses).
-        let effort = loaded(&hashrate, |hashrate| {
-            let difficulty = hashrate
-                .network_difficulty
-                .or_else(|| implied_network_difficulty(hashrate));
-            fmt_effort(hashrate.work_since_last_block, difficulty)
+        let effort = loaded(&kpi, |kpi| {
+            fmt_effort(
+                kpi.hashrate.work_since_last_block,
+                kpi.hashrate.network_difficulty,
+            )
         });
         vec![
-            last.map(|time| format!("Last {}", fmt_ago(clock.get(), time)))
+            last.map(|time| format!("Last {}", fmt_ago(clock.get(), u64::from(time))))
                 .unwrap_or_else(|| "None yet".to_string()),
             format!("Effort {}", effort.unwrap_or_else(|| UNKNOWN.to_string())),
         ]
@@ -982,7 +916,7 @@ pub fn OverviewPage() -> impl IntoView {
     };
     let shares_panel = move || {
         let known_tip = tip.get();
-        let answered = chain.with(Option::is_some) || known_tip.is_some();
+        let answered = kpi.with(Option::is_some) || known_tip.is_some();
         if !answered {
             return loading();
         }
@@ -1467,88 +1401,55 @@ mod tests {
                 Some("a".to_string()),
                 Some("b".to_string()),
                 None,
-                None,
                 None
             ]),
             Some("a".to_string())
         );
-        assert_eq!(first_error([None, None, None, None, None, None]), None);
-    }
-
-    /// A history point carrying only this node's rate, at `time`.
-    fn local_point(time: u64, local: f64) -> HashratePoint {
-        HashratePoint {
-            time,
-            pool_hashrate: None,
-            local_hashrate: Some(local),
-            network_hashrate: None,
-        }
-    }
-
-    /// The freshness test the KPI signal applies: a sample must sit inside
-    /// the submission window it measures.
-    fn fresh(age: u64) -> bool {
-        age <= SUBMISSION_WINDOW_SECS
+        assert_eq!(first_error([None, None, None, None, None]), None);
     }
 
     #[test]
-    fn test_the_local_rate_drops_a_sample_older_than_the_submission_window() {
-        // The miner stopped and the last sample froze on its decay value;
-        // with history, the response's top-level rate *is* that newest
-        // sample, so both the direct read and the scan must age out.
-        let history = [local_point(8_000, 37.3e9)];
-        assert_eq!(local_rate(Some(37.3e9), &history, 10_000, fresh), None);
+    fn test_the_local_rate_drops_a_sample_older_than_its_window() {
+        let local = LocalHashrateKpi {
+            value: Some(37.3e9),
+            sample_time: Some(8_000),
+            window_secs: 600,
+        };
+        assert_eq!(local_rate(&local, 10_000), None);
     }
 
     #[test]
-    fn test_the_local_rate_keeps_a_sample_inside_the_submission_window() {
-        let history = [local_point(9_600, 37.3e9)];
+    fn test_the_local_rate_keeps_a_sample_inside_its_window() {
+        let local = LocalHashrateKpi {
+            value: Some(37.3e9),
+            sample_time: Some(9_600),
+            window_secs: 600,
+        };
         assert_eq!(
-            local_rate(None, &history, 10_000, fresh),
+            local_rate(&local, 10_000),
             Some(37.3e9),
             "a sample young enough to describe the window still carries the card"
         );
     }
 
     #[test]
-    fn test_the_local_rate_looks_past_a_fresh_sample_with_no_value() {
-        // The newest sample is fresh but carries no rate (a sampler tick
-        // between submissions): the scan must continue to the sample behind
-        // it instead of stopping at the first fresh point. What sits behind
-        // is older, though, so a rate can only come from the stale side.
-        let without_rate = HashratePoint {
-            time: 9_600,
-            pool_hashrate: None,
-            local_hashrate: None,
-            network_hashrate: None,
+    fn test_the_local_rate_trusts_a_live_read_without_a_sample_time() {
+        let local = LocalHashrateKpi {
+            value: Some(42.0e9),
+            sample_time: None,
+            window_secs: 600,
         };
-        assert_eq!(
-            local_rate(
-                None,
-                &[without_rate, local_point(8_000, 37.3e9)],
-                10_000,
-                fresh
-            ),
-            None,
-            "all other samples are stale once the fresh ones carry nothing"
-        );
-        assert_eq!(
-            local_rate(
-                None,
-                &[local_point(9_600, 5.0e6), local_point(8_000, 37.3e9)],
-                10_000,
-                fresh
-            ),
-            Some(5.0e6),
-            "the fresh newest sample's own value is what answers"
-        );
+        assert_eq!(local_rate(&local, 10_000), Some(42.0e9));
     }
 
     #[test]
-    fn test_the_local_rate_trusts_the_live_read_without_history() {
-        // No samples yet: the response's rate is the live window read, not
-        // a stored value, and stands on its own.
-        assert_eq!(local_rate(Some(42.0e9), &[], 10_000, fresh), Some(42.0e9));
+    fn test_the_local_rate_is_unknown_without_a_value() {
+        let local = LocalHashrateKpi {
+            value: None,
+            sample_time: Some(9_600),
+            window_secs: 600,
+        };
+        assert_eq!(local_rate(&local, 10_000), None);
     }
 
     #[test]

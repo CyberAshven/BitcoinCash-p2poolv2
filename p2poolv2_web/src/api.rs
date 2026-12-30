@@ -322,6 +322,57 @@ pub struct Hashrate {
     pub history: Vec<HashratePoint>,
 }
 
+/// `/kpi`: the overview's KPI tiles as fixed-size scalars.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct Kpi {
+    pub hashrate: HashrateKpi,
+    pub miners: MinersKpi,
+    pub chain: ChainKpi,
+    pub blocks: BlocksKpi,
+}
+
+/// The hashrate tile values of `/kpi`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct HashrateKpi {
+    pub pool_hashrate: Option<f64>,
+    pub local_hashrate: LocalHashrateKpi,
+    pub network_hashrate: Option<f64>,
+    pub share_difficulty: Option<f64>,
+    pub work_since_last_block: Option<f64>,
+    pub network_difficulty: Option<f64>,
+    pub network_difficulty_from_hashrate: Option<f64>,
+}
+
+/// This node's hashrate and how the browser ages a sampled value.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct LocalHashrateKpi {
+    pub value: Option<f64>,
+    pub sample_time: Option<u64>,
+    pub window_secs: u64,
+}
+
+/// The miner tile values of `/kpi`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct MinersKpi {
+    pub miners_online: usize,
+    pub workers_online: usize,
+    pub accepted_shares_total: u64,
+    pub rejected_shares_total: u64,
+}
+
+/// The chain tile value of `/kpi`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct ChainKpi {
+    pub tip_height: Option<u32>,
+}
+
+/// The found-block tile values of `/kpi`.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct BlocksKpi {
+    pub total: usize,
+    pub last_bitcoin_time: Option<u32>,
+}
+
 /// An uncle a confirmed share includes.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub struct Uncle {
@@ -956,6 +1007,36 @@ mod tests {
         assert_eq!(report.expected_payments_a_month, None);
         assert_eq!(report.expected_income_a_month, None);
         assert_eq!(report.monthly_swing, None);
+    }
+
+    #[test]
+    fn test_kpi_parses_the_tile_scalars() {
+        let body = r#"{"hashrate":{"pool_hashrate":1.0,"local_hashrate":
+            {"value":2.0,"sample_time":1700000000,"window_secs":600},
+            "network_hashrate":3.0,"share_difficulty":4.0,
+            "work_since_last_block":5.0,"network_difficulty":6.0,
+            "network_difficulty_from_hashrate":7.0},
+            "miners":{"miners_online":1,"workers_online":2,
+            "accepted_shares_total":3,"rejected_shares_total":4},
+            "chain":{"tip_height":5},
+            "blocks":{"total":6,"last_bitcoin_time":1700000000}}"#;
+        let kpi: Kpi = serde_json::from_str(body).unwrap();
+        assert_eq!(kpi.hashrate.pool_hashrate, Some(1.0));
+        assert_eq!(kpi.hashrate.local_hashrate.value, Some(2.0));
+        assert_eq!(kpi.hashrate.local_hashrate.sample_time, Some(1_700_000_000));
+        assert_eq!(kpi.hashrate.local_hashrate.window_secs, 600);
+        assert_eq!(kpi.hashrate.network_hashrate, Some(3.0));
+        assert_eq!(kpi.hashrate.share_difficulty, Some(4.0));
+        assert_eq!(kpi.hashrate.work_since_last_block, Some(5.0));
+        assert_eq!(kpi.hashrate.network_difficulty, Some(6.0));
+        assert_eq!(kpi.hashrate.network_difficulty_from_hashrate, Some(7.0));
+        assert_eq!(kpi.miners.miners_online, 1);
+        assert_eq!(kpi.miners.workers_online, 2);
+        assert_eq!(kpi.miners.accepted_shares_total, 3);
+        assert_eq!(kpi.miners.rejected_shares_total, 4);
+        assert_eq!(kpi.chain.tip_height, Some(5));
+        assert_eq!(kpi.blocks.total, 6);
+        assert_eq!(kpi.blocks.last_bitcoin_time, Some(1_700_000_000));
     }
 
     #[test]
