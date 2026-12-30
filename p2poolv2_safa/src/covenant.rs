@@ -430,7 +430,18 @@ pub fn create_covenant(
     threads: u32,
     emission: Emission,
 ) -> Result<Covenant, String> {
-    let library = library_source(&network_parameters(network)?)?;
+    create_covenant_for(network, &network_parameters(network)?, threads, emission)
+}
+
+/// [`create_covenant`] for explicit `parameters`, such as a regtest deployment
+/// with its own ASERT anchor and pinned interval switch.
+pub fn create_covenant_for(
+    network: &str,
+    parameters: &NetworkParameters,
+    threads: u32,
+    emission: Emission,
+) -> Result<Covenant, String> {
+    let library = library_source(parameters)?;
     if !(MIN_THREADS..=MAX_THREADS).contains(&threads) {
         return Err(format!(
             "threads must be an integer from {MIN_THREADS} to {MAX_THREADS}"

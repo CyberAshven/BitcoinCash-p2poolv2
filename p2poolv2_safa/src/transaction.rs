@@ -11,11 +11,11 @@ use libauth::{
 
 use crate::{
     Covenant, Economics, Input, LOCKTIME_THRESHOLD, Leaf, MAX_FEE_RATE, MAX_PAYOUT_SCRIPT_BYTES,
-    MAX_SPLIT_BPS, MAX_UNLOCKING_BYTES, MIN_FEE_RATE, Nft, NonFungibleTokenCapability, OUTPUT_SATS,
-    Output, Proof, Shares, SplitCommitment, State, Token, TransactionCommon, claim_target_bits,
-    coinbase_height, decode_proof, decode_state_for, encode_state, expand_token_target, hash256,
-    leaf_hash, legacy_claim_target_bits, network_parameters, next_state_target_bits, read_uint32,
-    split_ext, split_preimage,
+    MAX_SPLIT_BPS, MAX_UNLOCKING_BYTES, MIN_FEE_RATE, NetworkParameters, Nft,
+    NonFungibleTokenCapability, OUTPUT_SATS, Output, Proof, Shares, SplitCommitment, State, Token,
+    TransactionCommon, claim_target_bits, coinbase_height, decode_proof, decode_state_for,
+    encode_state, expand_token_target, hash256, leaf_hash, legacy_claim_target_bits,
+    network_parameters, next_state_target_bits, read_uint32, split_ext, split_preimage,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +80,28 @@ pub fn claim_leaf_with_target(
     height: u32,
     leaf_target_bits: Option<u32>,
 ) -> Result<ClaimLeaf, String> {
+    claim_leaf_for(
+        covenant,
+        &network_parameters(&covenant.network)?,
+        vault,
+        payout,
+        split,
+        height,
+        leaf_target_bits,
+    )
+}
+
+/// [`claim_leaf_with_target`] for explicit `parameters`, such as a regtest
+/// deployment compiled with [`crate::create_covenant_for`].
+pub fn claim_leaf_for(
+    covenant: &Covenant,
+    parameters: &NetworkParameters,
+    vault: &Vault,
+    payout: &[u8],
+    split: Option<&Split>,
+    height: u32,
+    leaf_target_bits: Option<u32>,
+) -> Result<ClaimLeaf, String> {
     let state = decode_state_for(&covenant.economics, &vault.commitment)?;
     if height >= LOCKTIME_THRESHOLD {
         return Err("the height must be a block height".into());
@@ -98,7 +120,7 @@ pub fn claim_leaf_with_target(
         );
     }
     let height_delta = height - state.height;
-    let tick_delta = network_parameters(&covenant.network)?
+    let tick_delta = parameters
         .tick_delta(state.height, height)
         .ok_or("the coinbase is not newer than the thread state")?;
     let (claim_bits, next_target_bits) = match covenant.economics {
@@ -217,9 +239,38 @@ pub fn plan_claim_with_leaf_target(
     leaf_target_bits: Option<u32>,
     proof: &[u8],
 ) -> Result<ClaimPlan, String> {
+    plan_claim_for(
+        covenant,
+        &network_parameters(&covenant.network)?,
+        vault,
+        payout,
+        split,
+        leaf_target_bits,
+        proof,
+    )
+}
+
+/// [`plan_claim_with_leaf_target`] for explicit `parameters`.
+pub fn plan_claim_for(
+    covenant: &Covenant,
+    parameters: &NetworkParameters,
+    vault: &Vault,
+    payout: &[u8],
+    split: Option<&Split>,
+    leaf_target_bits: Option<u32>,
+    proof: &[u8],
+) -> Result<ClaimPlan, String> {
     let parts = decode_proof(proof)?;
     let height = coinbase_height(&parts.head)?;
-    let info = claim_leaf_with_target(covenant, vault, payout, split, height, leaf_target_bits)?;
+    let info = claim_leaf_for(
+        covenant,
+        parameters,
+        vault,
+        payout,
+        split,
+        height,
+        leaf_target_bits,
+    )?;
     let reward = covenant.economics.reward(vault.token_amount);
     if reward == 0 {
         // A market vault could buy tokens back; a vault of this covenant
@@ -441,14 +492,49 @@ pub fn build_claim_with_options(
     options: ClaimBuildOptions,
     locktime: Option<u32>,
 ) -> Result<BuiltClaim, String> {
+    build_claim_for(
+        covenant,
+        &network_parameters(&covenant.network)?,
+        outpoint,
+        vault,
+        payout,
+        split,
+        leaf_target_bits,
+        proof,
+        options,
+        locktime,
+    )
+}
+
+/// [`build_claim_with_options`] for explicit `parameters`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_claim_for(
+    covenant: &Covenant,
+    parameters: &NetworkParameters,
+    outpoint: &Outpoint,
+    vault: &Vault,
+    payout: &[u8],
+    split: Option<&Split>,
+    leaf_target_bits: Option<u32>,
+    proof: &[u8],
+    options: ClaimBuildOptions,
+    locktime: Option<u32>,
+) -> Result<BuiltClaim, String> {
     if outpoint.txid.len() != 32 {
         return Err("outpoint.txid must be 32 bytes".into());
     }
     if options.output_sats > OUTPUT_SATS {
         return Err("output_sats must be at most 800 satoshis".into());
     }
-    let mut plan =
-        plan_claim_with_leaf_target(covenant, vault, payout, split, leaf_target_bits, proof)?;
+    let mut plan = plan_claim_for(
+        covenant,
+        parameters,
+        vault,
+        payout,
+        split,
+        leaf_target_bits,
+        proof,
+    )?;
     let size_bound = u64::try_from(plan.size_bound).map_err(|_| "claim fee overflow")?;
     let max_fee = size_bound
         .checked_mul(u64::from(MAX_FEE_RATE))
@@ -501,7 +587,7 @@ pub fn build_claim_with_options(
         })?;
     // The covenant locks a claim to its coinbase block's ticks in the
     // 600-tick units of a lock height, rounded up (Function 21).
-    let lock_height = network_parameters(&covenant.network)?.lock_height(plan.height);
+    let lock_height = parameters.lock_height(plan.height);
     let locktime = locktime.unwrap_or(lock_height);
     if locktime < lock_height || locktime >= LOCKTIME_THRESHOLD {
         return Err(format!(

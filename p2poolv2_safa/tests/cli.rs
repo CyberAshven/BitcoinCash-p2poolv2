@@ -349,6 +349,29 @@ fn genesis_prepares_one_unsigned_vault_per_thread_without_minting_baton() {
 }
 
 #[test]
+fn genesis_formats_exact_bch_amounts_in_signing_command() {
+    for (sats, expected) in [
+        ("100000000", "\"amount\":1}"),
+        ("12345678", "\"amount\":0.12345678}"),
+        ("8100000", "\"amount\":0.081}"),
+    ] {
+        let input = json!({
+            "network": "chipnet", "threads": 4, "supply_per_thread": "525000000000000",
+            "first_reward": "5000000000", "seed_sats": "2000000",
+            "start_height": 329001, "target_bits": "1d00ffff",
+            "funding": { "txid": "11".repeat(32), "vout": 0, "value_sats": sats, "script": "51" },
+            "change_script": "76a914cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd88ac", "fee_rate": 1,
+        });
+        let output = successful_json(run_cli_json("genesis", &[input]));
+        let sign_with = output["sign_with"].as_str().unwrap();
+        assert!(
+            sign_with.contains(expected),
+            "expected {expected} in {sign_with}"
+        );
+    }
+}
+
+#[test]
 fn genesis_refuses_mainnet() {
     let output = run_cli_json("genesis", &[json!({ "network": "mainnet" })]);
     assert!(!output.status.success());
