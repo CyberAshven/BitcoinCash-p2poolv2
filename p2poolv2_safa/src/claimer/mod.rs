@@ -18,12 +18,12 @@ use crate::{
     legacy_claim_target_bits, network_parameters,
 };
 
-mod chain;
+pub mod chain;
 pub mod config;
 pub mod files;
 pub mod wins;
 
-use chain::{ChainRpc, follow_vault};
+use chain::{ChainRpc, ChainScanCache, follow_vault};
 use config::{Config, VaultPoint};
 use files::{
     DeploymentIdentity, Journal, PendingClaim, lock_state_file, read_wins, rewrite_token_state,
@@ -73,6 +73,7 @@ struct Claimer<Rpc = BitcoindRpcClient> {
     category_wire: String,
     client: Rpc,
     journal: Journal,
+    scan_cache: ChainScanCache,
     dry_run: bool,
 }
 
@@ -133,6 +134,7 @@ pub async fn run_claimer(options: Options) -> Result<(), String> {
         category_wire,
         client,
         journal,
+        scan_cache: ChainScanCache::default(),
         dry_run: options.dry_run,
     };
     claimer.check_network().await?;
@@ -297,6 +299,7 @@ impl<Rpc: ChainRpc> Claimer<Rpc> {
             &self.covenant,
             &self.category_display,
             &mut self.journal,
+            &mut self.scan_cache,
             tip,
         )
         .await?;

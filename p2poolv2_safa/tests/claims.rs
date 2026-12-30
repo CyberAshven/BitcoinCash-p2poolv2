@@ -1399,6 +1399,74 @@ fn top_up_cannot_move_the_vault() {
     refuses(&moving);
 }
 #[test]
+fn top_up_at_nonzero_input_index_checks_its_own_output() {
+    let scenario = default_scenario();
+    let vault = scenario.claim.source_outputs[0].clone();
+    let sponsor = Output {
+        locking_bytecode: vec![0x51],
+        value_satoshis: 100_000,
+        token: None,
+    };
+    let build = |added: u64| {
+        let mut vault_out = vault.clone();
+        vault_out.value_satoshis += added;
+        let change = Output {
+            locking_bytecode: vec![0x51],
+            value_satoshis: sponsor.value_satoshis - added - 1_000,
+            token: None,
+        };
+        let tx = safa::TransactionCommon {
+            version: 2,
+            locktime: 0,
+            inputs: vec![
+                Input {
+                    outpoint_transaction_hash: vec![0x22; 32],
+                    outpoint_index: 0,
+                    sequence_number: 0xffff_ffff,
+                    unlocking_bytecode: vec![],
+                },
+                Input {
+                    outpoint_transaction_hash: vec![0x11; 32],
+                    outpoint_index: 0,
+                    sequence_number: 0xffff_ffff,
+                    unlocking_bytecode: safa::top_up_unlocking_bytecode(&scenario.covenant),
+                },
+            ],
+            outputs: vec![change, vault_out],
+        };
+        (tx, vec![sponsor.clone(), vault.clone()])
+    };
+    let (ok_tx, ok_src) = build(safa::TOP_UP_MIN_SATS);
+    safa::verify_transaction(&ok_tx, &ok_src).unwrap();
+    let (zero_tx, zero_src) = build(0);
+    assert!(safa::verify_transaction(&zero_tx, &zero_src).is_err());
+}
+#[test]
+fn extreme_tick_delta_clamps_without_overflow() {
+    let caller = FunctionCaller::new("chipnet");
+    let max_dt = 499_999_998_i64 * 600;
+    let easy_target = safa::expand_token_target(0x1f00_ffff).unwrap();
+    let easy_bits = ok(caller.call(
+        24,
+        &[big_numeric(&easy_target), numeric(max_dt), numeric(2_400)],
+    ));
+    assert_eq!(easy_bits[0], uint32(0x207f_ffff));
+    let hard_scaled = ok(caller.call(
+        23,
+        &[
+            big_numeric(&safa::expand_token_target(0x1d00_ffff).unwrap()),
+            numeric(-max_dt),
+            numeric(21_600),
+        ],
+    ));
+    assert_eq!(stack_number(&hard_scaled[0]), number(0));
+    let hard_bits = ok(caller.call(
+        24,
+        &[big_numeric(&easy_target), numeric(-max_dt), numeric(2_400)],
+    ));
+    assert_eq!(hard_bits[0], uint32(0x0300_0001));
+}
+#[test]
 fn claim_after_the_last_halving_is_refused() {
     // Era 1 of the test emission pays 500,000; once the first reward is
     // shifted out the covenant and the builder both refuse.
