@@ -539,9 +539,11 @@ async fn mempool_entry_spender(
         .await
     {
         Ok(entry) => entry,
-        // Not in mempool (-5) or RPC unavailable (-32601).
+        // Not in mempool (-5, and -32602 on Knuth) or RPC unavailable (-32601). This lookup is
+        // a shortcut: the block search and the whole mempool come after it.
         Err(BitcoindRpcError::RpcError {
-            code: -5 | -32601, ..
+            code: -5 | -32601 | -32602,
+            ..
         }) => return Ok(None),
         Err(error) => return Err(rpc_error("getmempoolentry", &error)),
     };
@@ -1431,6 +1433,85 @@ mod tests {
             }
         );
         assert!(rpc.responses.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_unknown_mempool_entry_leads_to_the_block_search_on_every_node() {
+        // -5 is Bitcoin Cash Node's answer, -32602 Knuth's, -32601 that of a node without the
+        // method. A node that is still starting (-28) knows nothing yet, so the pass ends.
+        for (code, searches_blocks) in [(-5, true), (-32601, true), (-32602, true), (-28, false)] {
+            let directory = tempfile::tempdir().unwrap();
+            let point = VaultPoint {
+                txid: "11".repeat(32),
+                vout: 3,
+            };
+            let mut journal =
+                Journal::load(&directory.path().join("journal.json"), &point).unwrap();
+            journal.thread = Some(3);
+            journal.scan_height = Some(100);
+            let mut cache = ChainScanCache::default();
+            let covenant =
+                create_covenant("chipnet", 4, Emission::BITCOIN_ON_FOUR_THREADS).unwrap();
+            let category = "aa".repeat(32);
+            let (spender_txid, spender_bytes) = raw_tx(
+                &point.txid,
+                3,
+                vault_output(&covenant, &category, 3_000_000),
+            );
+            let mut responses = VecDeque::from([
+                (
+                    "gettxout",
+                    vec![json!(point.txid), json!(3), json!(true)],
+                    Ok(json!(null)),
+                ),
+                (
+                    "getmempoolentry",
+                    vec![json!(point.txid)],
+                    Err(BitcoindRpcError::RpcError {
+                        code,
+                        message: "transaction not in mempool".into(),
+                    }),
+                ),
+            ]);
+            if searches_blocks {
+                responses.extend([
+                    ("getblockhash", vec![json!(100)], Ok(json!("tip-hash"))),
+                    (
+                        "getblock",
+                        vec![json!("tip-hash"), json!(0)],
+                        Ok(json!(hex::encode(raw_block(&[spender_bytes])))),
+                    ),
+                    (
+                        "gettxout",
+                        vec![json!(spender_txid), json!(0), json!(true)],
+                        Ok(json!({
+                            "value": 0.03,
+                            "scriptPubKey": {"hex": hex::encode(&covenant.locking_bytecode)},
+                            "tokenData": {"category": category, "amount": "525000000000000", "nft": {
+                                "capability": "mutable", "commitment": "0300000011090500ffff001d"
+                            }}
+                        })),
+                    ),
+                    ("getblockhash", vec![json!(100)], Ok(json!("tip-hash"))),
+                ]);
+            }
+            let rpc = QueuedRpc {
+                responses: Mutex::new(responses),
+            };
+            let followed =
+                follow_with_rpc(&rpc, &covenant, &category, &mut journal, &mut cache, 100).await;
+            if searches_blocks {
+                assert_eq!(followed.unwrap().vault.unwrap().value, 3_000_000, "{code}");
+                assert_eq!(journal.vault.txid, spender_txid, "{code}");
+            } else {
+                assert_eq!(
+                    followed.unwrap_err(),
+                    "getmempoolentry failed (RPC code -28)"
+                );
+                assert_eq!(journal.vault, point);
+            }
+            assert!(rpc.responses.lock().unwrap().is_empty(), "{code}");
+        }
     }
 
     #[tokio::test]
