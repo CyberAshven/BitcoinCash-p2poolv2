@@ -1498,6 +1498,34 @@ mod tests {
         assert!(rpc.responses.lock().unwrap().is_empty());
     }
 
+    /// A node without this method (-32601) is no error: the block search and the whole mempool
+    /// come after the lookup.
+    #[tokio::test]
+    async fn a_node_without_the_mempool_lookup_is_searched_the_long_way() {
+        let point = VaultPoint {
+            txid: "11".repeat(32),
+            vout: 3,
+        };
+        let rpc = QueuedRpc {
+            responses: Mutex::new(VecDeque::from([(
+                "getmempoolentry",
+                vec![json!(point.txid)],
+                Err(BitcoindRpcError::RpcError {
+                    code: -32601,
+                    message: "method not found".into(),
+                }),
+            )])),
+        };
+        let found = mempool_entry_spender(
+            &rpc,
+            &point,
+            &point_wire_txid(&point).unwrap(),
+            &mut ChainScanCache::default(),
+        )
+        .await;
+        assert!(found.unwrap().is_none());
+    }
+
     /// A node that is still starting (-28) knows nothing yet, so the pass ends there.
     #[tokio::test]
     async fn a_starting_node_ends_the_pass_at_the_mempool_lookup() {
