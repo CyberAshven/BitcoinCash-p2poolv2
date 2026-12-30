@@ -521,7 +521,7 @@ impl MiningChannels {
     /// own answer about the block, a reject reason or an error for a block
     /// it cannot read, is `invalid-template`. A proposal
     /// on a parent the node has left gets `stale-chain-tip`, the code of a
-    /// job whose parent is not the pool template's, and a check that times
+    /// job whose parent or bits are not the pool template's, and a check that times
     /// out or whose request fails gets `template-unavailable`: neither says
     /// the template is bad, and the client declares again. So does a node
     /// that checks no proposals, such as Knuth: an operator error, logged as
@@ -565,7 +565,11 @@ impl MiningChannels {
         let Some(current) = current else {
             return custom_job_error(request, "template-unavailable");
         };
-        if current.template().previousblockhash != declared.prepared.template().previousblockhash {
+        // Chipnet and testnet templates switch to minimum-difficulty bits
+        // on the same parent, so a job is current only on the same bits too.
+        if current.template().previousblockhash != declared.prepared.template().previousblockhash
+            || current.template().bits != declared.prepared.template().bits
+        {
             return custom_job_error(request, ERROR_CODE_SET_CUSTOM_MINING_JOB_STALE_CHAIN_TIP);
         }
         // The token's terms carry the donation of the identity that

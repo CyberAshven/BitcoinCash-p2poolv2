@@ -258,6 +258,92 @@ async fn a_declared_job_past_the_minimum_difficulty_mark_is_refused() {
     assert_eq!(channels.channels[&1].jobs.len(), 1);
 }
 
+/// On chipnet the template can switch to minimum-difficulty bits (`1d00ffff`)
+/// while the parent hash stays the same. A declared job prepared against the
+/// earlier bits gets `stale-chain-tip`, not `invalid-custom-job`, both when
+/// carrying the old bits and when carrying the flipped bits.
+#[tokio::test]
+async fn a_declared_job_on_previous_bits_after_minimum_difficulty_switch_is_a_stale_chain_tip() {
+    let (ctx, _emissions, _directories) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let mut open = open_extended_request(&bch_identity());
+    channels
+        .handle(MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL, &mut open, None)
+        .await
+        .unwrap();
+    let prepared = test_bch_prepared();
+    let mut flipped_template = prepared.template().as_ref().clone();
+    flipped_template.bits = "1d00ffff".into();
+    assert_eq!(
+        flipped_template.previousblockhash,
+        prepared.template().previousblockhash
+    );
+    assert_ne!(flipped_template.bits, prepared.template().bits);
+    let current = test_bch_prepared_for_template(flipped_template);
+
+    for (nonce, override_nbits) in [(1u8, None), (2u8, Some(0x1d00_ffff))] {
+        let token = prepared
+            .mining_job_token([nonce; 32], prepared.template().curtime)
+            .unwrap();
+        let (mut request_bytes, declared) = test_bch_custom_job(
+            Arc::clone(&prepared),
+            token,
+            vec![],
+            false,
+            prepared.template().coinbasevalue,
+        );
+        let mut request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
+        if let Some(nbits) = override_nbits {
+            request.nbits = nbits;
+        }
+        let frames = channels
+            .install_custom_job(&request, Vec::new(), declared, Some(Arc::clone(&current)))
+            .await
+            .unwrap();
+        let mut response_payload = payload(&frames[0]);
+        let error = SetCustomMiningJobError::from_bytes(&mut response_payload).unwrap();
+        assert_eq!(
+            error.error_code.as_utf8_or_hex(),
+            ERROR_CODE_SET_CUSTOM_MINING_JOB_STALE_CHAIN_TIP
+        );
+        assert!(channels.channels[&1].jobs.is_empty());
+    }
+}
+
+/// On an unchanged template (same parent hash and same bits), a declared job
+/// whose `nbits` disagrees with the template is still `invalid-custom-job`.
+#[tokio::test]
+async fn a_declared_job_with_wrong_nbits_on_unchanged_template_is_still_invalid_custom_job() {
+    let (ctx, _emissions, _directories) = test_bch_stratum_context("http://127.0.0.1:1").await;
+    let mut channels = MiningChannels::new(ctx, DEFAULT_VERSION_MASK);
+    let mut open = open_extended_request(&bch_identity());
+    channels
+        .handle(MESSAGE_TYPE_OPEN_EXTENDED_MINING_CHANNEL, &mut open, None)
+        .await
+        .unwrap();
+    let prepared = test_bch_prepared();
+    let token = prepared
+        .mining_job_token([3; 32], prepared.template().curtime)
+        .unwrap();
+    let (mut request_bytes, declared) = test_bch_custom_job(
+        Arc::clone(&prepared),
+        token,
+        vec![],
+        false,
+        prepared.template().coinbasevalue,
+    );
+    let mut request = SetCustomMiningJob::from_bytes(&mut request_bytes).unwrap();
+    request.nbits ^= 1;
+    let frames = channels
+        .install_custom_job(&request, Vec::new(), declared, Some(prepared))
+        .await
+        .unwrap();
+    let mut response_payload = payload(&frames[0]);
+    let error = SetCustomMiningJobError::from_bytes(&mut response_payload).unwrap();
+    assert_eq!(error.error_code.as_utf8_or_hex(), "invalid-custom-job");
+    assert!(channels.channels[&1].jobs.is_empty());
+}
+
 /// A declared job is installed whatever its coinbase tag: none, the tag of
 /// another share chain, or the tag of this one. The tag is not a share
 /// chain rule; the channel notes that it warned once.

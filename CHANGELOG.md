@@ -1124,6 +1124,12 @@ genesis re-pin.
 
 ### Fixed
 
+- A declared job whose template `bits` differ from the current template's on
+  the same parent now gets `stale-chain-tip` instead of `invalid-custom-job`.
+  Chipnet switches to minimum-difficulty `bits` without a new parent, and the
+  old code made a Job Declaration client treat that as a bad job and
+  reconnect. Mainnet `bits` depend on the parent alone, so nothing changes
+  there. No share-chain rule, message or store change.
 - `start_gbt` no longer waits up to the full 10 second poll interval after the
   node briefly refuses `getblocktemplate` on a new block (for example Knuth
   answering `-32603` while its connected chain catches up with its headers).
