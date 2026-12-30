@@ -457,7 +457,8 @@ witness root bound, it follows from the header. See
   re-validated, `continue_revalidation` runs `seed_revalidation` again for the
   next window, once every block of the last one is validated, `Invalid` or off
   the candidate chain and the validation channel has room for a whole window.
-  The first window that comes out short is the last.
+  A window that the channel took only in part ends at the last block sent.
+  The first scan that finds less than a whole window is the last.
   - Until then a block that arrives above the window stays in the store, where
     a later window finds it if it is on the candidate chain. It is not
     buffered, which would push blocks of the window out of `pending_blocks`,

@@ -550,8 +550,8 @@ impl OrganiseWorker {
     /// A block above the window being re-validated is not buffered behind its
     /// parent: it stays in the store, where a later window finds it if it is on
     /// the candidate chain (`continue_revalidation`). It re-drives the window's
-    /// lowest block, which may have lacked something that has arrived since it
-    /// was checked.
+    /// lowest block if that one still has no verdict, as it may have lacked
+    /// something that has arrived since it was checked.
     async fn process_share_block(
         &mut self,
         share_block: ShareBlock,
@@ -574,7 +574,9 @@ impl OrganiseWorker {
                 if self.is_above_revalidation_window(parent_height) =>
             {
                 debug!("Leaving {blockhash} in the store for a later re-validation window");
-                if let Some(lowest) = self.revalidation_window.front() {
+                if let Some(lowest) = self.revalidation_window.front()
+                    && self.waits_for_validation(lowest)
+                {
                     self.redrive_stranded_parent(lowest);
                 }
                 Ok(ProcessOutcome::Buffered)
@@ -606,7 +608,9 @@ impl OrganiseWorker {
     /// has arrived yet, so this seeds the cascade. Best-effort via `try_send`
     /// and bounded by `REVALIDATION_WINDOW` so it cannot itself overflow the
     /// pending buffer. A full window is remembered in `revalidation_window`, as
-    /// the run may go on above it.
+    /// the run may go on above it, up to the last block that the channel took.
+    /// If it took none, the lowest block is remembered alone, for the next
+    /// arrival to re-drive.
     ///
     /// The scan starts above the candidate chain's fork point with the
     /// confirmed chain (`revalidation_start_height`), not at confirmed tip + 1:
@@ -637,19 +641,22 @@ impl OrganiseWorker {
             "Re-driving validation of {} stranded block(s) from height {from_height}",
             stranded.len()
         );
-        if stranded.len() == REVALIDATION_WINDOW {
-            self.revalidation_window.extend(&stranded);
-        }
-        for blockhash in stranded {
+        let mut sent = 0;
+        for blockhash in &stranded {
             if let Err(send_error) = self
                 .validation_tx
-                .try_send(ValidationEvent::ValidateBlockHash(blockhash))
+                .try_send(ValidationEvent::ValidateBlockHash(*blockhash))
             {
                 // A full or closed channel ends the seed but is not fatal: the
-                // inline re-drive picks up the remainder as descendants arrive.
+                // next window, or for a short run the inline re-drive, picks up
+                // the remainder.
                 debug!("Stopping re-validation seed at {blockhash}: {send_error}");
-                return Ok(());
+                break;
             }
+            sent += 1;
+        }
+        if stranded.len() == REVALIDATION_WINDOW {
+            self.revalidation_window.extend(&stranded[..sent.max(1)]);
         }
         Ok(())
     }
@@ -667,16 +674,20 @@ impl OrganiseWorker {
     /// Runs after every event. With no window open it reads nothing; otherwise
     /// it reads the metadata of the lowest block, and of the next ones while
     /// they are settled. The next window waits until the validation channel has
-    /// room for a whole one: a block that did not fit would need an arriving
-    /// block to re-drive it. A block whose metadata cannot be read counts as
-    /// settled: the scan then reads the store again, and fails if it is broken.
+    /// room for a whole one; until then the last block stays, so that the
+    /// window keeps its top (`is_above_revalidation_window`). A block whose
+    /// metadata cannot be read counts as settled: the scan then reads the store
+    /// again, and fails if it is broken.
     fn continue_revalidation(&mut self) -> Result<(), OrganiseError> {
         while let Some(lowest) = self.revalidation_window.front()
             && !self.waits_for_validation(lowest)
-            && self.validation_tx.capacity() >= REVALIDATION_WINDOW
         {
+            let is_last = self.revalidation_window.len() == 1;
+            if is_last && self.validation_tx.capacity() < REVALIDATION_WINDOW {
+                break;
+            }
             self.revalidation_window.pop_front();
-            if self.revalidation_window.is_empty() {
+            if is_last {
                 self.seed_revalidation()?;
             }
         }

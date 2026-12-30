@@ -343,10 +343,10 @@ reports the share to the organise worker, which marks it Invalid (section
 11). `Recoverable` and `Unresolvable` leave it `HeaderValid`. It is checked
 again when a peer delivers it again (rule A2), when a child arrives on top
 of it while its body is stored (`redrive_stranded_parent`,
-`lib/node/organise_worker.rs:755`), or at start-up for the stranded run on
-the candidate chain (`seed_revalidation`, `organise_worker.rs:621`), in
+`lib/node/organise_worker.rs:766`), or at start-up for the stranded run on
+the candidate chain (`seed_revalidation`, `organise_worker.rs:625`), in
 windows of 512 shares from the lowest one up (`continue_revalidation`,
-`:673`). The node does not ask peers for it, but it does for the shares the
+`:681`). The node does not ask peers for it, but it does for the shares the
 check could not read ([08](08-sync-and-relay.md) section 8). On success the
 share goes to the organise worker (section 7.3).
 
@@ -428,7 +428,7 @@ carrying such a weak share is judged by section 7.2.1 alone.
 
 The organise worker validates a share in chain context only once its parent
 is validated (`lib/node/organise_worker.rs:555`, `process_share_block`;
-`:990`, `parent_state`):
+`:1001`, `parent_state`):
 
 | Parent | Outcome |
 |---|---|
@@ -445,9 +445,9 @@ it if it is on the candidate chain.
 ### 7.4 Chain-context checks
 
 In the zone only. Below the zone the share is marked `BlockValid` without
-them (`lib/node/organise_worker.rs:838`). If the candidate tip shortened so
+them (`lib/node/organise_worker.rs:849`). If the candidate tip shortened so
 that a share content-checked below the zone is now inside it, section 7.2
-runs first (`:846` to `:858`). Order
+runs first (`:857` to `:869`). Order
 (`lib/shares/validation/mod.rs:2545`, `validate_with_chain_context`):
 
 | # | Check | Exact comparison | Source | Kind on failure |
@@ -463,13 +463,13 @@ runs first (`:846` to `:858`). Order
 | C8 | Weak share coinbases | Each carried weak share's coinbase, rebuilt from its scriptSig, value and header on the window at its own parent, folds to its header's merkle root, within its coinbase limit. | `mod.rs:2554`; `weak_shares.rs:932`, `:661` (`:679`), `:702` | as C2 to C7 |
 | C9 | Prevouts | Section 7.4.1. | `mod.rs:2555`, `:2587` `validate_prevouts` | `Consensus` |
 
-Outcomes (`lib/node/organise_worker.rs:862` to `:933`): `Consensus` marks
+Outcomes (`lib/node/organise_worker.rs:873` to `:944`): `Consensus` marks
 the share Invalid; `Recoverable` buffers it for another try when its
 parent's height drains, and the node asks peers for the shares the check
 could not read ([08](08-sync-and-relay.md) section 8); `Unresolvable` drops
 it with no verdict;
 `StoreAccess` is fatal. On success the share is marked `BlockValid`
-(`:937`) and promotion is attempted (`:953`, section 8.3).
+(`:948`) and promotion is attempted (`:964`, section 8.3).
 
 #### 7.4.1 Prevouts fixed by the share
 
